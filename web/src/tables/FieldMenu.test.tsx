@@ -3,8 +3,8 @@ import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import type { FieldDef, TableDef } from '@shortline/shared';
 import { FieldMenu } from './FieldMenu';
-import { equipment, field, linkTable } from './fixtures';
-import { mockApi, owner, renderApp } from '../test-utils';
+import { equipment, field, linkTable, machines, orders } from './fixtures';
+import { mockApi, owner, renderApp, typeText } from '../test-utils';
 
 const kind: FieldDef = { id: 'f_kind', tableId: 't1', name: 'Kind', type: 'choice', required: false, position: 0, options: ['Red', 'Gold'], config: null };
 const name: FieldDef = { id: 'f_name', tableId: 't1', name: 'Name', type: 'text', required: false, position: 1, options: null, config: null };
@@ -151,4 +151,56 @@ test('a refused record name choice shows the server message in the menu', async 
   await user.click(await screen.findByRole('button', { name: 'Field options for Serial number' }));
   await user.click(screen.getByRole('button', { name: 'Use as record name' }));
   expect(await screen.findByRole('alert')).toHaveTextContent(message);
+});
+
+const total = orders.fields.find((f) => f.id === 'f_total')!;
+
+test('Edit formula opens the current formula and saves the new text', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { body: [orders, machines] },
+    'PATCH /api/fields/f_total': { body: total } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={total} table={orders} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Total' }));
+  await user.click(screen.getByRole('button', { name: 'Edit formula' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Edit formula for Total' });
+  const box = await within(dialog).findByLabelText('Formula');
+  expect(box).toHaveValue('[Hours] * [Rate] + [Parts cost]');
+  expect(box).toHaveAccessibleDescription('Result: number');
+  expect(within(dialog).getByRole('button', { name: 'Save' })).toBeDisabled();
+  await user.clear(box);
+  await typeText(user, box, '[Hours] * [Rate]');
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit formula for Total' })).not.toBeInTheDocument());
+  expect(patchBodies()).toEqual([{ config: { expression: '[Hours] * [Rate]' } }]);
+});
+
+test('a refusal naming what depends on the formula shows under the box', async () => {
+  const message = 'Other fields depend on this formula and would stop working: Machines.Total spent';
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { body: [orders, machines] },
+    'PATCH /api/fields/f_total': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { expression: message } } } } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={total} table={orders} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Total' }));
+  await user.click(screen.getByRole('button', { name: 'Edit formula' }));
+  const box = await screen.findByLabelText('Formula');
+  await user.clear(box);
+  await typeText(user, box, '[Notes] & ""');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(box).toHaveAccessibleDescription(message));
+});
+
+test('Edit formula is offered only for formula fields', async () => {
+  mockApi({ 'GET /api/me': { body: owner } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={orders.fields[0]!} table={orders} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Hours' }));
+  expect(screen.queryByRole('button', { name: 'Edit formula' })).not.toBeInTheDocument();
+});
+
+test('a formula field has no Required button', async () => {
+  mockApi({ 'GET /api/me': { body: owner } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={total} table={orders} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Total' }));
+  expect(screen.queryByRole('button', { name: 'Required' })).not.toBeInTheDocument();
 });

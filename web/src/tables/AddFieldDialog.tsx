@@ -5,6 +5,7 @@ import { api, ApiFailure, formErrors } from '../api/client';
 import { FormAlert, TextField } from '../ui';
 import { ChoicesField, linesOf } from './ChoicesField';
 import { Modal } from './Dialogs';
+import { checkFormulaIn, FormulaEditor } from './FormulaEditor';
 import { fetchAppTables, recordsKey, tableKey, tablesKey } from './useRecords';
 
 const KINDS: { type: FieldType; label: string }[] = [
@@ -18,6 +19,7 @@ const KINDS: { type: FieldType; label: string }[] = [
 const LINK_KINDS: { type: FieldType; label: string }[] = [{ type: 'link', label: 'Link to another table' }];
 const LOOKUP_KIND = { type: 'lookup', label: 'Lookup' } as const;
 const ROLLUP_KIND = { type: 'rollup', label: 'Rollup' } as const;
+const FORMULA_KIND = { type: 'formula', label: 'Formula' } as const;
 
 const FUNCTIONS: { fn: RollupFn; label: string }[] = [
   { fn: 'count', label: 'Count' },
@@ -73,6 +75,7 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
   const [required, setRequired] = useState(false);
   // The picks of a link, lookup or rollup, in the order the selects appear; changing one clears the rest.
   const [picks, setPicks] = useState<string[]>([]);
+  const [expression, setExpression] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [general, setGeneral] = useState<string | null>(null);
 
@@ -87,6 +90,7 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
     ...(tables ? LINK_KINDS : []),
     ...(myLinks.length > 0 ? [LOOKUP_KIND] : []),
     ...(childTables.length > 0 ? [ROLLUP_KIND] : []),
+    ...(tables ? [FORMULA_KIND] : []),
   ];
 
   const [p0 = '', p1 = '', p2 = '', p3 = ''] = picks;
@@ -104,7 +108,7 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
     setPicks([]);
   };
 
-  const hasRequired = type !== 'checkbox' && type !== 'lookup' && type !== 'rollup';
+  const hasRequired = type !== 'checkbox' && type !== 'lookup' && type !== 'rollup' && type !== 'formula';
   let config: FieldConfig | undefined;
   if (type === 'link' && p0) config = { kind: 'link', targetTableId: p0 };
   if (type === 'lookup' && p0 && p1) config = { kind: 'lookup', linkFieldId: p0, targetFieldId: p1 };
@@ -113,7 +117,9 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
     else if (p3) config = { kind: 'rollup', childTableId: p0, linkFieldId: p1, fn, targetFieldId: p3 };
   }
   const needsConfig = type === 'link' || type === 'lookup' || type === 'rollup';
-  const ready = name.trim() !== '' && (type !== 'choice' || options.length > 0) && (!needsConfig || config !== undefined);
+  const formulaOk = thisTable !== undefined && tables !== undefined && checkFormulaIn(expression, thisTable, tables, null).ok;
+  const ready = name.trim() !== '' && (type !== 'choice' || options.length > 0) && (!needsConfig || config !== undefined)
+    && (type !== 'formula' || formulaOk);
 
   const save = useMutation({
     mutationFn: () => api<FieldDef>('POST', `/api/tables/${tableId}/fields`, {
@@ -122,6 +128,7 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
       ...(hasRequired ? { required } : {}),
       ...(type === 'choice' ? { options } : {}),
       ...(config ? { config } : {}),
+      ...(type === 'formula' ? { config: { expression } } : {}),
     }),
     onSuccess: async (field) => {
       await Promise.all([
@@ -134,7 +141,7 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
       onClose();
     },
     onError: (err) => {
-      const { fields, general: rest } = formErrors(err, ['name', 'options']);
+      const { fields, general: rest } = formErrors(err, ['name', 'options', 'expression']);
       // A taken name comes back as a conflict with no field key; it belongs under the name box.
       if (!fields.name && err instanceof ApiFailure && err.code === 'conflict') {
         setErrors({ ...fields, name: err.message });
@@ -164,7 +171,7 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
             {kinds.map((k) => <option key={k.type} value={k.type}>{k.label}</option>)}
           </select>
         </div>
-        {tablesQuery.isError && !tables ? <p className="hint">Other tables couldn't be loaded, so links, lookups and rollups aren't offered.</p> : null}
+        {tablesQuery.isError && !tables ? <p className="hint">Other tables couldn't be loaded, so links, lookups, rollups and formulas aren't offered.</p> : null}
         {type === 'link' ? (
           <PickField label="Table to link to" value={p0} onChange={pick(0)} choices={(tables ?? []).map((t) => ({ value: t.id, label: t.name }))} />
         ) : null}
@@ -190,6 +197,10 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
           </>
         ) : null}
         {type === 'choice' ? <ChoicesField value={choices} onChange={setChoices} error={errors.options} /> : null}
+        {type === 'formula' && thisTable && tables ? (
+          <FormulaEditor table={thisTable} tables={tables} fieldId={null} value={expression} serverError={errors.expression}
+            onChange={(next) => { setExpression(next); setErrors(({ expression: _gone, ...rest }) => rest); }} />
+        ) : null}
         {hasRequired ? (
           <label className="check">
             <input type="checkbox" checked={required} onChange={(e) => setRequired(e.target.checked)} />

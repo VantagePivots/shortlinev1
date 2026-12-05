@@ -1,14 +1,79 @@
 import { useState, type FormEvent } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { FieldDef, TableDef } from '@shortline/shared';
 import { api, ApiFailure, formErrors } from '../api/client';
 import { FormAlert, TextField } from '../ui';
 import { ChoicesField, linesOf } from './ChoicesField';
 import { ConfirmDialog, deleteQuestion, Modal } from './Dialogs';
-import { recordsKey, tableKey, tablesKey } from './useRecords';
+import { checkFormulaIn, FormulaEditor } from './FormulaEditor';
+import { fetchAppTables, recordsKey, tableKey, tablesKey } from './useRecords';
 import { isPlain, recordNameField } from './values';
 
-type View = 'closed' | 'options' | 'rename' | 'choices' | 'delete';
+type View = 'closed' | 'options' | 'rename' | 'choices' | 'formula' | 'delete';
+
+/** Change a formula's text. Values in other tables can depend on it, so every record list is refreshed on success. */
+function EditFormulaDialog({ field, table, onClose }: { field: FieldDef; table: TableDef; onClose(): void }) {
+  const queryClient = useQueryClient();
+  const appId = table.appId;
+  const tablesQuery = useQuery({ queryKey: tablesKey(appId), queryFn: () => fetchAppTables(appId) });
+  const current = field.config?.kind === 'formula' ? field.config.expression : '';
+  const [text, setText] = useState(current);
+  const [expressionError, setExpressionError] = useState<string | undefined>();
+  const [general, setGeneral] = useState<string | null>(null);
+  const tables = tablesQuery.data;
+  // The dialog may be open while the tables refresh; the table as the app now has it is the one to check against.
+  const here = tables?.find((t) => t.id === table.id) ?? table;
+
+  const save = useMutation({
+    mutationFn: () => api<FieldDef>('PATCH', `/api/fields/${field.id}`, { config: { expression: text } }),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tableKey(field.tableId) }),
+        queryClient.invalidateQueries({ queryKey: tablesKey(appId) }),
+        queryClient.invalidateQueries({ queryKey: ['records'] }),
+      ]);
+      onClose();
+    },
+    onError: (err) => {
+      const { fields, general: rest } = formErrors(err, ['expression']);
+      setExpressionError(fields.expression);
+      setGeneral(rest);
+    },
+  });
+
+  const ok = tables !== undefined && checkFormulaIn(text, here, tables, field.id).ok;
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!ok || text === current || save.isPending) return;
+    setExpressionError(undefined);
+    setGeneral(null);
+    save.mutate();
+  }
+
+  return (
+    <Modal title={`Edit formula for ${field.name}`} onClose={onClose}>
+      {tables ? (
+        <form onSubmit={submit} noValidate>
+          <FormulaEditor table={here} tables={tables} fieldId={field.id} value={text} serverError={expressionError}
+            onChange={(next) => { setText(next); setExpressionError(undefined); }} />
+          <FormAlert message={general} />
+          <div className="actions">
+            <button type="submit" className="primary" disabled={!ok || text === current || save.isPending}>Save</button>
+            <button type="button" onClick={onClose}>Cancel</button>
+          </div>
+        </form>
+      ) : (
+        <>
+          <p className="hint" role={tablesQuery.isError ? 'alert' : undefined}>
+            {tablesQuery.isError ? "The tables couldn't be loaded. Close this and try again." : 'Loading...'}
+          </p>
+          <div className="actions"><button type="button" onClick={onClose}>Cancel</button></div>
+        </>
+      )}
+    </Modal>
+  );
+}
 
 /**
  * The small menu on a grid header: rename the field, edit a choice list, make it required, name the table's records by
@@ -118,7 +183,8 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
           <div className="menu-list">
             <button type="button" onClick={() => setView('rename')}>Rename</button>
             {field.type === 'choice' ? <button type="button" onClick={editChoices}>Edit choices</button> : null}
-            {field.type !== 'checkbox' && field.type !== 'lookup' && field.type !== 'rollup' ? (
+            {field.type === 'formula' ? <button type="button" onClick={() => setView('formula')}>Edit formula</button> : null}
+            {field.type !== 'checkbox' && field.type !== 'lookup' && field.type !== 'rollup' && field.type !== 'formula' ? (
               <button type="button" aria-pressed={field.required} disabled={patch.isPending} onClick={() => patch.mutate({ required: !field.required })}>
                 Required
               </button>
@@ -159,6 +225,8 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
           </form>
         </Modal>
       ) : null}
+
+      {view === 'formula' ? <EditFormulaDialog field={field} table={table} onClose={close} /> : null}
 
       {view === 'delete' ? (
         <ConfirmDialog question={deleteQuestion(field.name)} busy={remove.isPending} error={general} onConfirm={() => remove.mutate()} onCancel={close} />

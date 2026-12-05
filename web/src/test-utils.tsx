@@ -3,6 +3,7 @@ import { render } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { AuthProvider } from './auth/AuthProvider';
+import userEvent from '@testing-library/user-event';
 import type { Me } from '@shortline/shared';
 
 export const owner: Me = { userId: 'u1', email: 'ben@example.com', accountId: 'a1', accountName: 'Vantage', isOwner: true };
@@ -30,3 +31,6 @@ export function renderApp(ui: ReactElement, path = '/', client = new QueryClient
     </QueryClientProvider>,
   );
 }
+
+/** user-event reads [ and { as key names; doubling them types them as they are. */
+export const typeText = (user: ReturnType<typeof userEvent.setup>, el: HTMLElement, text: string) => user.type(el, text.replace(/[[{]/g, '$&$&'));

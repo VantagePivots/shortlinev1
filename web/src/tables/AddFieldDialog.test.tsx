@@ -3,8 +3,8 @@ import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { AddFieldDialog } from './AddFieldDialog';
 import { RecordGrid } from './RecordGrid';
-import { mockApi, owner, renderApp } from '../test-utils';
-import { equipment, workOrder, workOrders } from './fixtures';
+import { mockApi, owner, renderApp, typeText } from '../test-utils';
+import { equipment, machines, orders, workOrder, workOrders } from './fixtures';
 
 const saved = { id: 'f9', tableId: 't1', name: 'Colour', type: 'choice', required: false, position: 2, options: ['Red', 'Green'] };
 
@@ -172,7 +172,7 @@ test('the new kinds are not offered while the tables load or when they fail to l
   mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { status: 500, body: { error: { code: 'internal', message: 'Boom' } } } });
   renderApp(<AddFieldDialog tableId="t1" appId="app1" onClose={() => undefined} />);
   expect(options('Kind')).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list']);
-  await screen.findByText("Other tables couldn't be loaded, so links, lookups and rollups aren't offered.");
+  await screen.findByText("Other tables couldn't be loaded, so links, lookups, rollups and formulas aren't offered.");
   expect(options('Kind')).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list']);
 });
 
@@ -218,6 +218,49 @@ test('the tables hint stays away when a refresh of tables already loaded fails',
   renderApp(<AddFieldDialog tableId="t2" appId="app1" onClose={() => undefined} />, '/', client);
   await vi.waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]) === '/api/apps/app1/tables')).toBe(true));
   await vi.waitFor(() => expect(client.getQueryState(['tables', 'app1'])?.status).toBe('error'));
-  expect(screen.queryByText("Other tables couldn't be loaded, so links, lookups and rollups aren't offered.")).not.toBeInTheDocument();
+  expect(screen.queryByText("Other tables couldn't be loaded, so links, lookups, rollups and formulas aren't offered.")).not.toBeInTheDocument();
   expect(options('Kind')).toContain('Lookup');
+});
+
+function openOrders() {
+  renderApp(<AddFieldDialog tableId="t5" appId="app1" onClose={() => undefined} />);
+}
+
+test('Formula: Save waits for a formula with no problems, and sends the text', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { body: [orders, machines] },
+    'POST /api/tables/t5/fields': { status: 201, body: {} } });
+  openOrders();
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Field name'), 'Total cost');
+  await screen.findByRole('option', { name: 'Formula' });
+  expect(options('Kind')).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list', 'Link to another table', 'Lookup', 'Formula']);
+  await user.selectOptions(screen.getByLabelText('Kind'), 'Formula');
+  const save = screen.getByRole('button', { name: 'Save' });
+  expect(save).toBeDisabled();
+  expect(screen.queryByLabelText('Required')).not.toBeInTheDocument();
+  const box = screen.getByLabelText('Formula');
+  await typeText(user, box, '[Hours] * 2 +');
+  expect(box).toHaveAccessibleDescription('The formula ends too soon (at character 14)');
+  expect(save).toBeDisabled();
+  await user.type(box, ' 1');
+  expect(box).toHaveAccessibleDescription('Result: number');
+  await user.click(save);
+  await vi.waitFor(() => expect(body()).toEqual({ name: 'Total cost', type: 'formula', config: { expression: '[Hours] * 2 + 1' } }));
+});
+
+test('a server message about the formula shows under the box until the text changes', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { body: [orders, machines] },
+    'POST /api/tables/t5/fields': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention',
+      fields: { expression: 'There is no field named "Hours" (at character 1)' } } } } });
+  openOrders();
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Field name'), 'Total cost');
+  await user.selectOptions(await screen.findByLabelText('Kind'), 'Formula');
+  const box = screen.getByLabelText('Formula');
+  await typeText(user, box, '[Hours]');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(box).toHaveAccessibleDescription('There is no field named "Hours" (at character 1)'));
+  expect(screen.getByRole('dialog', { name: 'Add field' })).toBeInTheDocument();
+  await user.type(box, ' ');
+  expect(box).toHaveAccessibleDescription('Result: number');
 });

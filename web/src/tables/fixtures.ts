@@ -1,4 +1,4 @@
-import type { FieldConfig, FieldDef, FieldType, LinkValue, RecordDto, TableDef } from '@shortline/shared';
+import type { FieldConfig, FieldDef, FieldType, FormulaNode, FormulaType, LinkValue, RecordDto, TableDef } from '@shortline/shared';
 
 export const NAME_ID = 'f_name';
 export const YEAR_ID = 'f_year';
@@ -75,4 +75,48 @@ export function workOrder(n: number, link: LinkValue | null): RecordDto {
     createdAt: '2026-12-01T00:00:00Z',
     updatedAt: '2026-12-01T00:00:00Z',
   };
+}
+
+export function formula(id: string, tableId: string, name: string, ast: FormulaNode, resultType: FormulaType, expression: string, position: number): FieldDef {
+  return field(id, tableId, name, 'formula', { kind: 'formula', ast, resultType, expression }, position);
+}
+
+const ref = (id: string): FormulaNode => ({ k: 'field', id });
+
+export const orders: TableDef = {
+  id: 't5',
+  appId: 'app1',
+  name: 'Work Orders',
+  labelFieldId: null,
+  fields: [
+    field('f_hours', 't5', 'Hours', 'number', null, 0),
+    field('f_rate', 't5', 'Rate', 'number', null, 1),
+    field('f_parts', 't5', 'Parts cost', 'number', null, 2),
+    field('f_notes', 't5', 'Notes', 'text', null, 3),
+    field('f_machine', 't5', 'Machine', 'link', { kind: 'link', targetTableId: 't6' }, 4),
+    formula('f_total', 't5', 'Total', {
+      k: 'op', op: '+', a: { k: 'op', op: '*', a: ref('f_hours'), b: ref('f_rate') }, b: ref('f_parts'),
+    }, 'number', '[Hours] * [Rate] + [Parts cost]', 5),
+    field('f_mname', 't5', 'Machine name', 'lookup', { kind: 'lookup', linkFieldId: 'f_machine', targetFieldId: 'f_name6' }, 6),
+    formula('f_job', 't5', 'Job', { k: 'op', op: '&', a: ref('f_mname'), b: ref('f_notes') }, 'text', '[Machine name] & [Notes]', 7),
+  ],
+};
+
+export const machines: TableDef = {
+  id: 't6',
+  appId: 'app1',
+  name: 'Machines',
+  labelFieldId: null,
+  fields: [
+    field('f_name6', 't6', 'Name', 'text', null, 0),
+    field('f_last', 't6', 'Last service', 'date', null, 1),
+    formula('f_due', 't6', 'Service due', { k: 'op', op: '+', a: ref('f_last'), b: { k: 'num', v: '180' } }, 'date', '[Last service] + 180', 2),
+    formula('f_overdue', 't6', 'Overdue', {
+      k: 'op', op: '<', a: ref('f_due'), b: { k: 'fn', fn: 'today', args: [] },
+    }, 'checkbox', '[Service due] < today()', 3),
+  ],
+};
+
+export function order(n: number, values: RecordDto['values']): RecordDto {
+  return { id: `o${n}`, version: 1, values, label: `Order ${n}`, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' };
 }

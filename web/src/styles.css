@@ -181,3 +181,15 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .linked-section .actions { flex-wrap: wrap; }
 /* A long table name with no spaces wraps inside its button instead of pushing the page sideways. */
 .linked-section .actions button { max-width: 100%; overflow-wrap: anywhere; }
+
+/* Formula editor: one column at every width; the dialog scrolls, never the page. */
+.formula-box { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; resize: vertical; overflow-wrap: anywhere; }
+.formula-result { margin: 4px 0 0; min-height: 1.45em; color: var(--muted); overflow-wrap: anywhere; }
+.formula-result.problem { color: var(--danger); }
+.formula-fields { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.formula-fields button { min-height: var(--tap); max-width: 100%; overflow-wrap: anywhere; text-align: left; }
+.formula-functions { margin-bottom: 16px; }
+.formula-functions summary { display: flex; align-items: center; min-height: var(--tap); font-weight: 600; cursor: pointer; }
+.formula-functions ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.formula-functions li { overflow-wrap: anywhere; }
+.formula-functions code { font-weight: 700; overflow-wrap: anywhere; }
