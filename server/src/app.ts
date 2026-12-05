@@ -5,6 +5,8 @@ import type { Config } from './config.js';
 import type { Pool } from './db.js';
 import { AppError } from './errors.js';
 import { registerAuthRoutes, requireUser } from './auth/routes.js';
+import { registerAppRoutes } from './apps/routes.js';
+import { registerAccountRoutes } from './accounts/routes.js';
 import type { Mailer } from './mail/mailer.js';
 
 export interface AppDeps {
@@ -44,6 +46,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
 
   app.register(async (instance) => registerAuthRoutes(instance, deps));
+
+  app.register(async (instance) => registerAccountRoutes(instance, deps));
+  app.register(async (instance) => registerAppRoutes(instance, deps));
 
   return app;
 }

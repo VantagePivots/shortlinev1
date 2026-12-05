@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Me } from '@shortline/shared';
 import type { Config } from '../config.js';
-import { withTransaction, type Pool } from '../db.js';
+import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import type { Mailer } from '../mail/mailer.js';
 import { createTenantSchema } from '../tenant/schema.js';
@@ -15,6 +15,7 @@ export interface AuthDeps {
 
 export const SESSION_DAYS = 30;
 const VERIFY_HOURS = 24;
+export const INVITE_DAYS = 7;
 const MAX_FAILURES = 10;
 const FAILURE_WINDOW_MINUTES = 15;
 
@@ -109,16 +110,22 @@ export async function logIn(deps: AuthDeps, email: string, password: string): Pr
   }
   if (!user.email_verified_at) throw new AppError('email_unverified', MSG_UNVERIFIED);
 
-  const token = newToken();
-  await withTransaction(pool, async (c) => {
-    await c.query(
-      `insert into core.sessions (id, user_id, token_hash, expires_at)
-       values ($1, $2, $3, now() + make_interval(days => $4))`,
-      [randomUUID(), user.id, hashToken(token), SESSION_DAYS],
-    );
+  return withTransaction(pool, async (c) => {
+    const token = await createSession(c, user.id);
     await c.query('delete from core.login_failures where email = $1', [email]);
+    return { token };
   });
-  return { token };
+}
+
+/** Starts a session for the user and returns the raw token for the cookie. */
+export async function createSession(c: PoolClient, userId: string): Promise<string> {
+  const token = newToken();
+  await c.query(
+    `insert into core.sessions (id, user_id, token_hash, expires_at)
+     values ($1, $2, $3, now() + make_interval(days => $4))`,
+    [randomUUID(), userId, hashToken(token), SESSION_DAYS],
+  );
+  return token;
 }
 
 export async function logOut(deps: AuthDeps, token: string): Promise<void> {

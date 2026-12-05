@@ -1,0 +1,61 @@
+import type { FastifyInstance } from 'fastify';
+import type { Me } from '@shortline/shared';
+import type { Pool } from '../db.js';
+import { AppError } from '../errors.js';
+import { authorize } from '../access/authorize.js';
+import { resolveAppContext } from '../access/context.js';
+import { isUuid } from '../schema/load.js';
+import {
+  addAdmin, createApp, deleteApp, listApps, removeAdmin, renameApp, validateName,
+} from './service.js';
+
+const nameOf = (body: unknown): unknown => (body as { name?: unknown } | null | undefined)?.name;
+
+export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool }): void {
+  const { pool } = deps;
+  const guard = { preHandler: app.requireUser };
+
+  app.get('/api/apps', guard, async (req) => listApps(pool, req.me.accountId, req.me.isOwner ? null : req.me.userId));
+
+  app.post('/api/apps', guard, async (req, reply) => {
+    if (!req.me.isOwner) throw new AppError('forbidden', 'Only the account owner can create apps');
+    const created = await createApp(pool, req.me.accountId, validateName(nameOf(req.body), 'App'));
+    return reply.status(201).send(created);
+  });
+
+  app.patch<{ Params: { appId: string } }>('/api/apps/:appId', guard, async (req) => {
+    const ctx = await resolveAppContext(pool, req.me, req.params.appId);
+    const decision = await authorize(ctx, 'design', null);
+    if (!decision.allowed) throw new AppError('forbidden', "You don't have access to this app");
+    return renameApp(pool, ctx.appId, validateName(nameOf(req.body), 'App'));
+  });
+
+  app.delete<{ Params: { appId: string } }>('/api/apps/:appId', guard, async (req, reply) => {
+    const ctx = await resolveAppContext(pool, req.me, req.params.appId);
+    if (ctx.role !== 'owner') throw new AppError('forbidden', 'Only the account owner can delete apps');
+    await deleteApp(pool, ctx.appId);
+    return reply.status(204).send();
+  });
+
+  async function ownerAdminTarget(req: { me: Me; params: { appId: string; userId: string } }) {
+    const ctx = await resolveAppContext(pool, req.me, req.params.appId);
+    if (ctx.role !== 'owner') throw new AppError('forbidden', 'Only the account owner can change app admins');
+    const { userId } = req.params;
+    if (!isUuid(userId)) throw new AppError('not_found', 'Not found');
+    const found = await pool.query('select 1 from core.users where id = $1 and account_id = $2', [userId, ctx.accountId]);
+    if (!found.rowCount) throw new AppError('not_found', 'Not found');
+    return { appId: ctx.appId, userId };
+  }
+
+  app.put<{ Params: { appId: string; userId: string } }>('/api/apps/:appId/admins/:userId', guard, async (req, reply) => {
+    const t = await ownerAdminTarget(req);
+    await addAdmin(pool, t.appId, t.userId);
+    return reply.status(204).send();
+  });
+
+  app.delete<{ Params: { appId: string; userId: string } }>('/api/apps/:appId/admins/:userId', guard, async (req, reply) => {
+    const t = await ownerAdminTarget(req);
+    await removeAdmin(pool, t.appId, t.userId);
+    return reply.status(204).send();
+  });
+}

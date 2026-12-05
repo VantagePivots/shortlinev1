@@ -13,6 +13,7 @@ export interface Harness {
   app: FastifyInstance;
   mailer: MemoryMailer;
   signUpVerified(email?: string, accountName?: string): Promise<{ userId: string; accountId: string; cookie: string }>;
+  invitedMember(ownerCookie: string, email: string): Promise<{ userId: string; cookie: string }>;
   close(): Promise<void>;
 }
 
@@ -66,6 +67,17 @@ export async function makeHarness(): Promise<Harness> {
         const me = await openApp.inject({ method: 'GET', url: '/api/me', headers: { cookie } });
         const { userId, accountId } = me.json();
         return { userId, accountId, cookie };
+      },
+      async invitedMember(ownerCookie: string, email: string) {
+        const invite = await openApp.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: ownerCookie }, payload: { email } });
+        if (invite.statusCode !== 201) throw new Error(`invite failed: ${invite.body}`);
+        const mail = [...mailer.sent].reverse().find((m) => m.to === email);
+        const token = new URL(mail!.text.match(/https?:\S+/)![0]).searchParams.get('token');
+        const accept = await openApp.inject({ method: 'POST', url: '/api/auth/accept-invite', payload: { token, password: 'member password 1' } });
+        if (accept.statusCode !== 200) throw new Error(`accept failed: ${accept.body}`);
+        const cookie = String(accept.headers['set-cookie']).split(';')[0]!;
+        const me = await openApp.inject({ method: 'GET', url: '/api/me', headers: { cookie } });
+        return { userId: me.json().userId as string, cookie };
       },
       async close() {
         await openApp.close();

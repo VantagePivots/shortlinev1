@@ -1,0 +1,63 @@
+import { randomUUID } from 'node:crypto';
+import { withTransaction, type Pool } from '../db.js';
+import { AppError } from '../errors.js';
+import { hashPassword } from '../auth/passwords.js';
+import { createSession, hashToken, INVITE_DAYS, newToken, type AuthDeps } from '../auth/service.js';
+
+export interface Member { userId: string; email: string; isOwner: boolean; pending: boolean }
+
+export const MSG_INVITE_INVALID = 'That invitation link is no longer valid';
+const MSG_EMAIL_TAKEN = 'Someone with that email already has a Shortline account';
+
+export async function listMembers(pool: Pool, accountId: string): Promise<Member[]> {
+  const { rows } = await pool.query<{ id: string; email: string; is_owner: boolean; pending: boolean }>(
+    `select id, email::text as email, is_owner, (password_hash is null) as pending
+     from core.users where account_id = $1
+     order by is_owner desc, lower(email::text), id`,
+    [accountId],
+  );
+  return rows.map((r) => ({ userId: r.id, email: r.email, isOwner: r.is_owner, pending: r.pending }));
+}
+
+export async function inviteMember(deps: AuthDeps, accountId: string, accountName: string, email: string): Promise<void> {
+  const token = newToken();
+  try {
+    await withTransaction(deps.pool, async (c) => {
+      const userId = randomUUID();
+      await c.query('insert into core.users (id, account_id, email, is_owner) values ($1, $2, $3, false)', [userId, accountId, email]);
+      await c.query(
+        `insert into core.email_tokens (id, user_id, purpose, token_hash, expires_at)
+         values ($1, $2, 'invite', $3, now() + make_interval(days => $4))`,
+        [randomUUID(), userId, hashToken(token), INVITE_DAYS],
+      );
+    });
+  } catch (err) {
+    if ((err as { code?: string }).code === '23505') throw new AppError('conflict', MSG_EMAIL_TAKEN);
+    throw err;
+  }
+  await deps.mailer.send({
+    to: email,
+    subject: `You're invited to ${accountName} on Shortline`,
+    text: `You've been invited to join ${accountName} on Shortline. Choose a password to accept:\n\n${deps.config.publicUrl}/accept-invite?token=${token}\n\nThis link works for ${INVITE_DAYS} days.`,
+  });
+}
+
+/** Spends the invite token, sets the password, verifies the email and starts a session. */
+export async function acceptInvite(deps: AuthDeps, token: string, password: string): Promise<{ token: string }> {
+  const passwordHash = await hashPassword(password);
+  return withTransaction(deps.pool, async (c) => {
+    const { rows } = await c.query<{ user_id: string }>(
+      `update core.email_tokens set used_at = now()
+       where token_hash = $1 and purpose = 'invite' and used_at is null and expires_at > now()
+       returning user_id`,
+      [hashToken(token)],
+    );
+    const row = rows[0];
+    if (!row) throw new AppError('invalid', MSG_INVITE_INVALID);
+    await c.query(
+      'update core.users set password_hash = $2, email_verified_at = coalesce(email_verified_at, now()) where id = $1',
+      [row.user_id, passwordHash],
+    );
+    return { token: await createSession(c, row.user_id) };
+  });
+}
