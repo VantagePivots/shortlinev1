@@ -4,7 +4,7 @@
 // a field change in between, the store answers from the table as it then is (a field gone is the plain `busy` clash,
 // a link default's record gone is that field's message), and the next try reads the form afresh.
 import type { FieldDef, FormDef, FormField, LinkValue, RecordDto, TableDef } from '@shortline/shared';
-import { NOT_ON_FORM, formInputs, isFormInputField, isRequiredOn } from '@shortline/shared/forms';
+import { NOT_ON_FORM, TODAY_DEFAULT, formInputs, isFormInputField, isRequiredOn } from '@shortline/shared/forms';
 import type { AccessContext } from '../access/authorize.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import type { Pool } from '../db.js';
@@ -16,7 +16,6 @@ import { plainly, readForm } from './service.js';
 export type FormValues = { ok: true; values: Record<string, unknown> } | { ok: false; fields: Record<string, string> };
 
 const REQUIRED = 'This field is required';
-const TODAY = 'today';
 
 /** The form's hidden entries that carry a default rather than asking for a value (see `formInputs`). */
 function hiddenDefaults(form: FormDef, table: TableDef): { entry: FormField; field: FieldDef }[] {
@@ -29,7 +28,7 @@ function hiddenDefaults(form: FormDef, table: TableDef): { entry: FormField; fie
   return out;
 }
 
-const isToday = (entry: FormField, field: FieldDef) => field.type === 'date' && entry.default === TODAY;
+const isToday = (entry: FormField, field: FieldDef) => field.type === 'date' && entry.default === TODAY_DEFAULT;
 
 /** A hidden entry's default as a value to save: today for a date's 'today', the record id for a link. */
 function defaultValue(entry: FormField, field: FieldDef, today: string | null): unknown {

@@ -73,6 +73,9 @@ export function formDesignProblems(entries: readonly FormFieldInput[], table: Ta
   return problems;
 }
 
+/** A date entry's default that means the day the form is filled in, in the account's time zone (`todayIn`). */
+export const TODAY_DEFAULT = 'today';
+
 /** The calendar date, `YYYY-MM-DD`, in a time zone at an instant; the UTC date for a zone the runtime does not know. */
 export function todayIn(timeZone: string, now: Date): string {
   try {

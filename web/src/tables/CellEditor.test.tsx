@@ -67,6 +67,17 @@ test('an error shows under the cell, is linked to it, and the typed text stays',
   expect(input).toHaveAttribute('aria-invalid', 'true');
 });
 
+test('a required editor marks its input aria-required, and an editor that is not required does not', () => {
+  const { unmount } = render(<CellEditor live required field={numberField} value={null} error={undefined} onCommit={vi.fn()} />);
+  expect(screen.getByLabelText('Year')).toHaveAttribute('aria-required', 'true');
+  unmount();
+  const chosen = render(<CellEditor live required field={choiceField} value={null} error={undefined} onCommit={vi.fn()} />);
+  expect(screen.getByRole('combobox', { name: 'Kind' })).toHaveAttribute('aria-required', 'true');
+  chosen.unmount();
+  render(<CellEditor live field={textField} value={null} error={undefined} onCommit={vi.fn()} />);
+  expect(screen.getByLabelText('Name')).not.toHaveAttribute('aria-required');
+});
+
 test('date, checkbox and choice cells use their own controls', async () => {
   const onCommit = vi.fn();
   const user = userEvent.setup();

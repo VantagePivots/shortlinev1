@@ -51,8 +51,11 @@ export function displayText(value: CellValue, field: FieldDef): string {
   return String(value);
 }
 
+/** A value as a request body carries it. */
+export type WireValue = string | number | boolean | null;
+
 /** The form a value takes in a request body: a link is written as the id of the record it points to. */
-export function toWire(value: CellValue): string | number | boolean | null {
+export function toWire(value: CellValue): WireValue {
   return isLinkValue(value) ? value.id : value;
 }
 

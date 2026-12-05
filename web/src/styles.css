@@ -201,3 +201,24 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 .formula-functions ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
 .formula-functions li { overflow-wrap: anywhere; }
 .formula-functions code { font-weight: 700; overflow-wrap: anywhere; }
+
+/* Filling in a form: one column at every width, labels above inputs, every control a full tap tall with 16 px text so a
+   phone does not zoom in. Nothing is wider than the screen; button groups wrap. */
+.form-page { max-width: 640px; }
+.form-page h1 { margin-top: 0; overflow-wrap: anywhere; }
+.form-table { margin: 0; color: var(--muted); font-weight: 600; overflow-wrap: anywhere; }
+.form-page > .saved { margin: 0 0 8px; min-height: 1.45em; }
+.form-fill { max-width: 640px; min-width: 0; }
+.form-fill .cell, .form-fill .link-cell { min-width: 0; }
+.form-fill input, .form-fill select { min-height: var(--tap); max-width: 100%; min-width: 0; font-size: 16px; }
+.form-fill button { min-height: var(--tap); font-size: 16px; }
+.form-fill .field-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-bottom: 4px; }
+.form-fill .field-label { display: inline; margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.required-mark { padding: 0 8px; font-size: 0.9rem; font-weight: 600; color: var(--ink); border: 1px solid var(--line); border-radius: 999px; }
+.choice-group { display: flex; flex-wrap: wrap; gap: 8px; }
+.choice-group button { min-width: var(--tap); max-width: 100%; overflow-wrap: anywhere; text-align: left; border-color: var(--line); }
+/* The chosen button is filled and carries a tick, so the choice does not rest on colour alone. */
+.choice-group button[aria-pressed='true'] { color: var(--paper); background: var(--ink); border-color: var(--ink); }
+.choice-group button[aria-pressed='true']::before { content: '\2713'; content: '\2713' / ''; margin-right: 6px; }
+.choice-group + .cell-error { margin-top: 4px; }
+.form-fill > button[type='submit'] { margin-top: 8px; }

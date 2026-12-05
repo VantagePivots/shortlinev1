@@ -7,7 +7,7 @@
 // errors a person can meet are answered plainly (`busy`, `not_found`, or a field message) and logged.
 import { randomUUID } from 'node:crypto';
 import type { AppFormSummary, FieldDef, FormDef, FormField, FormFieldInput, FormSummary, LinkValue, TableDef } from '@shortline/shared';
-import { DEFAULT_FORM_ID, DEFAULT_FORM_NAME, FORM_LIMITS, formDesignProblems, isFormInputField } from '@shortline/shared/forms';
+import { DEFAULT_FORM_ID, DEFAULT_FORM_NAME, FORM_LIMITS, TODAY_DEFAULT, formDesignProblems, isFormInputField } from '@shortline/shared/forms';
 import { authorize, type AccessContext } from '../access/authorize.js';
 import type { Pool, PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
@@ -22,7 +22,6 @@ const NOT_A_LIST = "Give the form's fields as a list";
 const NOT_OF_TABLE = 'Choose fields of this table';
 const ONCE = 'A field can be on a form only once';
 const RECORD_GONE = 'That record no longer exists';
-const TODAY = 'today';
 
 const invalid = (fields: Record<string, string>) => new AppError('invalid', 'Some fields need attention', fields);
 const nameTaken = (name: string) => new AppError('conflict', `A form named "${name}" already exists`);
@@ -152,7 +151,7 @@ function sentLinks(table: TableDef, entries: SentEntry[] | null | undefined, wan
 
 /** A sent default as it is stored, or its field message. A link default must be among the records `names` found. */
 function storedDefault(field: FieldDef, raw: string | boolean | number, names: Names): Checked {
-  if (field.type === 'date' && raw === TODAY) return { value: TODAY };
+  if (field.type === 'date' && raw === TODAY_DEFAULT) return { value: TODAY_DEFAULT };
   const checked = checkValue(field, raw);
   if ('error' in checked) return checked;
   const v = checked.value;
@@ -245,7 +244,7 @@ function readEntries(table: TableDef, rows: EntryRow[], wanted: Map<string, Set<
     let value: string | boolean | null = null;
     const raw = row.default_value;
     if (raw !== null && !isCalculatedType(field.type)) {
-      if (field.type === 'date' && raw === TODAY) value = TODAY;
+      if (field.type === 'date' && raw === TODAY_DEFAULT) value = TODAY_DEFAULT;
       else if (typeof raw === 'string' || typeof raw === 'boolean') {
         const checked = checkValue(field, raw);
         value = 'value' in checked ? checked.value : null;

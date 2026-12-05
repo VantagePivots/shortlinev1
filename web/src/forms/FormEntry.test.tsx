@@ -1,0 +1,189 @@
+import { screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { App } from '../App';
+import { mockApi, owner, renderApp } from '../test-utils';
+import { everything, loadView, pickerLists, saved1 } from './fixtures';
+
+const BUSY = 'Someone else is changing this app. Try again.';
+const base = { 'GET /api/me': { body: owner }, 'GET /api/forms/fm1': { body: loadView }, ...pickerLists };
+const calls = (method: string) => fetchMock.mock.calls.filter((c) => c[1]?.method === method);
+const bodies = (method: string) => calls(method).map((c) => JSON.parse(String(c[1]?.body)));
+const order = () => [...document.querySelectorAll('.form-fill [data-field-id]')].map((el) => el.getAttribute('data-field-id'));
+
+// jsdom has no scrollIntoView; a test that gives it one takes it away again.
+const hadScroll = Object.prototype.hasOwnProperty.call(Element.prototype, 'scrollIntoView');
+const ownScroll = Element.prototype.scrollIntoView;
+afterEach(() => {
+  if (hadScroll) Element.prototype.scrollIntoView = ownScroll;
+  else delete (Element.prototype as Partial<Element>).scrollIntoView;
+});
+
+async function pick(user: ReturnType<typeof userEvent.setup>, label: string, name: string) {
+  await user.click(screen.getByRole('searchbox', { name: `Search for ${label}` }));
+  await user.click(await screen.findByRole('button', { name }));
+}
+
+async function fillLoad(user: ReturnType<typeof userEvent.setup>, ticket = 'T-101') {
+  await pick(user, 'Farm unit', 'North 40');
+  await pick(user, 'Truck', 'Truck 1');
+  await user.type(screen.getByLabelText('Ticket'), ticket);
+  await user.type(screen.getByLabelText('Gross'), '80000');
+  await user.type(screen.getByLabelText('Tare'), '30000');
+}
+
+test('the form shows its inputs in its order, with the number keyboard for weights', async () => {
+  mockApi(base);
+  renderApp(<App />, '/forms/fm1');
+  expect(await screen.findByRole('heading', { level: 1, name: 'Load entry' })).toBeInTheDocument();
+  expect(screen.getByText('Loads', { selector: '.form-table' })).toBeInTheDocument();
+  expect(order()).toEqual(['f_unit', 'f_truck', 'f_ticket', 'f_gross', 'f_tare']);
+  const gross = screen.getByLabelText('Gross');
+  expect(gross).toHaveAttribute('inputmode', 'decimal');
+  expect(gross).toHaveAttribute('aria-required', 'true');
+  expect(screen.getByLabelText('Tare')).toHaveAttribute('inputmode', 'decimal');
+  expect(screen.getByLabelText('Ticket')).not.toHaveAttribute('inputmode');
+  for (const name of ['Date', 'Notes', 'Net weight']) expect(screen.queryByLabelText(name)).not.toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Back to tables' })).toHaveAttribute('href', '/apps/app1');
+});
+
+test('a required field says Required in words beside its name, and an optional one does not', async () => {
+  mockApi(base);
+  renderApp(<App />, '/forms/fm1');
+  await screen.findByRole('heading', { name: 'Load entry' });
+  const line = (id: string) => document.querySelector<HTMLElement>(`.form-fill [data-field-id="${id}"]`)!;
+  for (const id of ['f_unit', 'f_truck', 'f_gross']) expect(within(line(id)).getByText('Required')).toBeVisible();
+  for (const id of ['f_ticket', 'f_tare']) expect(within(line(id)).queryByText('Required')).not.toBeInTheDocument();
+});
+
+test('every kind of field gets its input, starting from the form\'s defaults; today is the account\'s date', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-05T10:30:00Z'));     // 2026-12-06 00:30 in Kiritimati
+  try {
+    mockApi({ ...base, 'GET /api/forms/fm2': { body: everything }, 'POST /api/forms/fm2/records': { status: 201, body: saved1 } });
+    renderApp(<App />, '/forms/fm2');
+    const user = userEvent.setup();
+    expect(await screen.findByLabelText('Note')).toHaveValue('T-');
+    expect(screen.getByLabelText('Count')).toHaveAttribute('inputmode', 'decimal');
+    expect(screen.getByLabelText('Day')).toHaveAttribute('type', 'date');
+    expect(screen.getByLabelText('Day')).toHaveValue('2026-12-06');
+    const done = screen.getByRole('group', { name: 'Done' });
+    expect(within(done).getByRole('button', { name: 'Yes' })).toHaveAttribute('aria-pressed', 'true');
+    const size = screen.getByRole('group', { name: 'Size' });
+    expect(within(size).getAllByRole('button').map((b) => [b.textContent, b.getAttribute('aria-pressed')]))
+      .toEqual([['S', 'false'], ['M', 'true'], ['L', 'false']]);
+    expect(within(screen.getByRole('combobox', { name: 'Colour' })).getAllByRole('option').map((o) => o.textContent))
+      .toEqual(['', 'Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Indigo', 'Violet']);
+    expect(within(screen.getByRole('group', { name: 'Unit' })).getByRole('link', { name: 'North 40' })).toBeInTheDocument();
+    await user.click(within(done).getByRole('button', { name: 'No' }));
+    await user.click(within(size).getByRole('button', { name: 'M' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Colour' }), 'Indigo');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(calls('POST')).toHaveLength(1));
+    expect(bodies('POST')[0]).toEqual({ values: { f_k_text: 'T-', f_k_date: '2026-12-06', f_k_check: false, f_k_big: 'Indigo', f_k_link: '1' } });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('Save sends the inputs that have a value, then shows the saved record through the form with Saved and its calculated lines', async () => {
+  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 201, body: saved1 }, 'GET /api/tables/t12/records/l1': { body: saved1 } });
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await fillLoad(user);
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText('Saved')).toBeInTheDocument();
+  expect(screen.getByLabelText('Net weight')).toHaveTextContent('50000');
+  expect(screen.getByLabelText('Ticket')).toHaveValue('T-101');
+  expect(bodies('POST')).toEqual([{ values: { f_unit: '1', f_truck: '5', f_ticket: 'T-101', f_gross: 80000, f_tare: 30000 } }]);
+});
+
+test('a refused save keeps what was typed, shows each message under its input, and brings the first into view', async () => {
+  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention',
+    fields: { f_tare: 'Enter a number', f_gross: 'This field is required' } } } } });
+  const scrolled = vi.fn();
+  Element.prototype.scrollIntoView = scrolled;
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await user.type(screen.getByLabelText('Ticket'), 'T-101');
+  await user.type(screen.getByLabelText('Tare'), 'abc');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const gross = screen.getByLabelText('Gross');
+  await vi.waitFor(() => expect(gross).toHaveAccessibleDescription('This field is required'));
+  expect(screen.getByLabelText('Tare')).toHaveAccessibleDescription('Enter a number');
+  expect(screen.getByLabelText('Ticket')).toHaveValue('T-101');
+  expect(screen.getByLabelText('Tare')).toHaveValue('abc');
+  expect(gross).toHaveFocus();
+  expect(scrolled.mock.contexts[0]).toBe(gross);
+  expect(scrolled).toHaveBeenCalledWith({ block: 'center' });
+  // A message goes once its field is edited; the others stay.
+  await user.type(gross, '8');
+  expect(gross).not.toHaveAccessibleDescription();
+  expect(screen.getByLabelText('Tare')).toHaveAccessibleDescription('Enter a number');
+});
+
+test('a message for a button group is the group\'s description, and a message for a link is the picker\'s', async () => {
+  mockApi({ ...base, 'GET /api/forms/fm2': { body: everything }, 'POST /api/forms/fm2/records': { status: 422, body: { error: { code: 'invalid',
+    message: 'Some fields need attention', fields: { f_k_small: 'Choose one of the choices', f_k_link: 'That record no longer exists' } } } } });
+  renderApp(<App />, '/forms/fm2');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Everything' });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const size = screen.getByRole('group', { name: 'Size' });
+  await vi.waitFor(() => expect(size).toHaveAccessibleDescription('Choose one of the choices'));
+  expect(screen.getByRole('group', { name: 'Unit' })).toHaveAccessibleDescription('That record no longer exists');
+  expect(within(size).getByRole('button', { name: 'S' })).toHaveFocus();
+});
+
+test('a busy answer says Not saved, keeps the entry, and Try again sends the same entry', async () => {
+  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 503, body: { error: { code: 'busy', message: BUSY } } } });
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await fillLoad(user);
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(`Not saved. ${BUSY}`);
+  expect(screen.getByLabelText('Gross')).toHaveValue('80000');
+  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 201, body: saved1 }, 'GET /api/tables/t12/records/l1': { body: saved1 } });
+  await user.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText('Saved')).toBeInTheDocument();
+  expect(bodies('POST')).toHaveLength(2);
+  expect(bodies('POST')[1]).toEqual(bodies('POST')[0]);
+});
+
+test('a refusal with no field of the form shows its message and keeps the entry', async () => {
+  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 403, body: { error: { code: 'forbidden', message: "You don't have access to add records here." } } } });
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await user.type(screen.getByLabelText('Ticket'), 'T-7');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent("You don't have access to add records here.");
+  expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Ticket')).toHaveValue('T-7');
+  expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+});
+
+test('Save is disabled while the entry is on its way', async () => {
+  const gate = { release: () => {} };
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (url.pathname === '/api/forms/fm1') return JSON.stringify(loadView);
+    if (req.method === 'POST') {
+      await new Promise<void>((resolve) => { gate.release = resolve; });
+      return { status: 503, body: JSON.stringify({ error: { code: 'busy', message: BUSY } }) };
+    }
+    return { status: 404, body: '{}' };
+  });
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await user.type(screen.getByLabelText('Ticket'), 'T-101');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled());
+  gate.release();
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+  expect(calls('POST')).toHaveLength(1);
+});

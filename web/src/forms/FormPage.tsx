@@ -1,0 +1,123 @@
+import { useEffect, useState } from 'react';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import type { FormView, RecordDto } from '@shortline/shared';
+import { api, ApiFailure } from '../api/client';
+import { Page } from '../ui';
+import { NotFound } from '../tables/TablePage';
+import { recordKey, recordsKey } from '../tables/useRecords';
+import type { WireValue } from '../tables/values';
+import { fetchForm, formKey } from './api';
+import { FormEdit } from './FormEdit';
+import { FormEntry } from './FormEntry';
+
+const GENERIC = 'Something went wrong. Try again.';
+const isNotFound = (err: unknown) => err instanceof ApiFailure && err.code === 'not_found';
+const formsPath = (formId: string) => `/api/forms/${encodeURIComponent(formId)}`;
+
+/** `/forms/:formId` fills in a new entry; `/forms/:formId/records/:recordId` shows a saved record through the form. */
+export function FormPage() {
+  const { formId = '', recordId } = useParams();
+  return recordId === undefined
+    ? <NewEntryPage key={formId} formId={formId} />
+    : <RecordThroughFormPage key={`${formId}/${recordId}`} formId={formId} recordId={recordId} />;
+}
+
+function useForm(formId: string) {
+  return useQuery({ queryKey: formKey(formId), queryFn: () => fetchForm(formId) });
+}
+
+/** What the page shows while the form is not there to fill in: loading, not found, or a failure to try again. */
+function formWait(form: UseQueryResult<FormView>) {
+  if (form.data) return null;
+  if (form.isPending) return <p role="status" className="page">Loading form...</p>;
+  if (isNotFound(form.error)) return <NotFound what="form" backTo="/" backLabel="Back to your apps" />;
+  return (
+    <Page title="Form">
+      <p role="alert" className="form-alert">{form.error?.message ?? GENERIC}</p>
+      <button type="button" onClick={() => void form.refetch()}>Try again</button>
+    </Page>
+  );
+}
+
+const backTo = (view: FormView) => ({ to: `/apps/${view.table.appId}`, label: 'Back to tables' });
+
+function NewEntryPage({ formId }: { formId: string }) {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const form = useForm(formId);
+  const wait = formWait(form);
+  if (wait || !form.data) return wait;
+  const view = form.data;
+
+  async function create(values: Record<string, WireValue>): Promise<RecordDto> {
+    const record = await api<RecordDto>('POST', `${formsPath(formId)}/records`, { values });
+    void queryClient.invalidateQueries({ queryKey: recordsKey(view.table.id) });
+    return record;
+  }
+
+  return (
+    <FormEntry table={view.table} form={view.form} timeZone={view.timeZone} back={backTo(view)} create={create}
+      onSaved={(record) => navigate(`/forms/${formId}/records/${record.id}`, { state: { saved: true } })} />
+  );
+}
+
+function RecordThroughFormPage({ formId, recordId }: { formId: string; recordId: string }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  // `Saved` belongs to the save that led here. The browser keeps a history entry's state through a reload of the page,
+  // so the state is taken off the entry at once: reloading the address later shows the record without claiming a save.
+  const [justSaved] = useState(() => (location.state as { saved?: unknown } | null)?.saved === true);
+  useEffect(() => {
+    if (justSaved) navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
+  }, []); // once, on arrival
+  // Increased after each Reload, so the fresh copy starts a fresh edit; a successful save stays on the same one.
+  const [generation, setGeneration] = useState(0);
+  const form = useForm(formId);
+  const tableId = form.data?.table.id ?? '';
+  const recordPath = `/api/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`;
+  const record = useQuery({
+    queryKey: recordKey(tableId, recordId),
+    queryFn: () => api<RecordDto>('GET', recordPath),
+    enabled: form.data !== undefined,
+    // Every open fetches the record again; once open, the edit keeps its own copy and only Reload starts from a new one.
+    refetchOnMount: 'always',
+    staleTime: Infinity,
+  });
+
+  const wait = formWait(form);
+  if (wait || !form.data) return wait;
+  const view = form.data;
+  const back = backTo(view);
+
+  if (isNotFound(record.error)) return <NotFound what="record" backTo={back.to} backLabel={back.label} />;
+  const ready = record.data !== undefined && record.isFetchedAfterMount;
+  if (!ready && record.isError) {
+    return (
+      <Page title={view.form.name}>
+        <p role="alert" className="form-alert">{record.error.message}</p>
+        <button type="button" onClick={() => void record.refetch()}>Try again</button>
+      </Page>
+    );
+  }
+  if (!ready || !record.data) return <p role="status" className="page">Loading record...</p>;
+
+  async function update(version: number, values: Record<string, WireValue>): Promise<RecordDto> {
+    const saved = await api<RecordDto>('PATCH', `${formsPath(formId)}/records/${encodeURIComponent(recordId)}`, { version, values });
+    queryClient.setQueryData(recordKey(view.table.id, recordId), saved);
+    void queryClient.invalidateQueries({ queryKey: recordsKey(view.table.id) });
+    return saved;
+  }
+
+  async function reload() {
+    const fresh = await record.refetch();
+    if (fresh.error) throw fresh.error;
+    setGeneration((g) => g + 1);
+  }
+
+  return (
+    <FormEdit key={generation} table={view.table} form={view.form} record={record.data} justSaved={justSaved && generation === 0}
+      back={back} update={update} reload={reload} />
+  );
+}
