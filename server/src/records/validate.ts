@@ -1,0 +1,106 @@
+import type { FieldDef } from '@shortline/shared';
+
+export type Validated =
+  | { ok: true; values: Record<string, string | boolean | null> } // keyed by field id, ready to bind
+  | { ok: false; fields: Record<string, string> }; // field id -> message
+
+const MAX_TEXT = 10_000;
+const NUMBER_STRING = /^-?\d{1,15}(\.\d{1,6})?$/;
+const DATE_STRING = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+type Checked = { value: string | boolean | null } | { error: string };
+
+const bad = (error: string): Checked => ({ error });
+const good = (value: string | boolean | null): Checked => ({ value });
+const isBlank = (s: string) => s.trim() === '';
+
+/** Plain decimal string, 6 places, trailing zeros dropped, never an exponent or "-0". */
+function decimalString(n: number): string {
+  const s = n.toFixed(6).replace(/\.?0+$/, '');
+  return s === '-0' ? '0' : s;
+}
+
+function isRealDate(s: string): boolean {
+  const m = DATE_STRING.exec(s);
+  if (!m) return false;
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]!;
+  return day <= days;
+}
+
+function checkValue(field: FieldDef, v: unknown): Checked {
+  switch (field.type) {
+    case 'text':
+      if (typeof v !== 'string') return bad('Enter text');
+      if (v.length > MAX_TEXT) return bad('Keep this under 10,000 characters');
+      return good(v === '' ? null : v);
+    case 'number':
+      if (typeof v === 'number') {
+        return Number.isFinite(v) && Math.abs(v) < 1e15 ? good(decimalString(v)) : bad('Enter a number');
+      }
+      if (typeof v === 'string') {
+        if (isBlank(v)) return good(null);
+        const t = v.trim();
+        return NUMBER_STRING.test(t) ? good(t) : bad('Enter a number');
+      }
+      return bad('Enter a number');
+    case 'date':
+      if (typeof v !== 'string') return bad('Enter a real date');
+      if (isBlank(v)) return good(null);
+      return isRealDate(v) ? good(v) : bad('Enter a real date');
+    case 'checkbox':
+      return typeof v === 'boolean' ? good(v) : bad('Choose yes or no');
+    case 'choice':
+      if (typeof v !== 'string') return bad('Pick one of the listed choices');
+      if (isBlank(v)) return good(null);
+      return field.options?.includes(v) ? good(v) : bad('Pick one of the listed choices');
+  }
+}
+
+export function validateRecordInput(
+  fields: FieldDef[],
+  input: Record<string, unknown>,
+  mode: 'create' | 'update',
+  readOnlyFieldIds: ReadonlySet<string>,
+): Validated {
+  const byId = new Map(fields.map((f) => [f.id, f]));
+  const values: Record<string, string | boolean | null> = {};
+  const problems: Record<string, string> = {};
+  const present = (id: string) => Object.hasOwn(input, id) && input[id] !== undefined;
+
+  for (const id of Object.keys(input)) {
+    if (input[id] === undefined) continue;
+    const field = byId.get(id);
+    if (!field) problems[id] = 'Unknown field';
+    else if (readOnlyFieldIds.has(id)) problems[id] = "You can't change this field";
+  }
+
+  for (const field of fields) {
+    const id = field.id;
+    if (id in problems) continue;
+    if (!present(id)) {
+      if (mode !== 'create') continue;
+      if (field.type === 'checkbox') values[id] = false;
+      else if (field.required) problems[id] = 'This field is required';
+      continue;
+    }
+    const raw = input[id];
+    if (field.type === 'checkbox' && raw === null) {
+      values[id] = false;
+      continue;
+    }
+    if (raw === null) {
+      if (field.required) problems[id] = 'This field is required';
+      else values[id] = null;
+      continue;
+    }
+    const checked = checkValue(field, raw);
+    if ('error' in checked) problems[id] = checked.error;
+    else if (checked.value === null && field.required) problems[id] = 'This field is required';
+    else values[id] = checked.value;
+  }
+
+  return Object.keys(problems).length > 0 ? { ok: false, fields: problems } : { ok: true, values };
+}

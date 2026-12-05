@@ -1,0 +1,188 @@
+import type { FieldDef, FieldType } from '@shortline/shared';
+import { validateRecordInput } from '../src/records/validate.js';
+
+const F = (id: string, type: FieldType, extra: Partial<FieldDef> = {}): FieldDef =>
+  ({ id, tableId: 't', name: id, type, required: false, position: 0, options: null, ...extra });
+const fields = [F('n', 'number'), F('d', 'date'), F('c', 'choice', { options: ['Active', 'Sold'] }),
+  F('x', 'text', { required: true }), F('b', 'checkbox')];
+
+const create = (input: Record<string, unknown>, ro: string[] = []) =>
+  validateRecordInput(fields, input, 'create', new Set(ro));
+const update = (input: Record<string, unknown>, ro: string[] = []) =>
+  validateRecordInput(fields, input, 'update', new Set(ro));
+
+test.each([
+  [{ x: 'a', n: 'abc' }, { n: 'Enter a number' }],
+  [{ x: 'a', n: 1e16 }, { n: 'Enter a number' }],
+  [{ x: 'a', d: '2026-02-30' }, { d: 'Enter a real date' }],
+  [{ x: 'a', d: '02/03/2026' }, { d: 'Enter a real date' }],
+  [{ x: 'a', c: 'active' }, { c: 'Pick one of the listed choices' }],
+  [{ x: 'a', b: 'yes' }, { b: 'Choose yes or no' }],
+  [{ x: '' }, { x: 'This field is required' }],
+  [{}, { x: 'This field is required' }],
+  [{ x: 'a', zz: 1 }, { zz: 'Unknown field' }],
+  [{ x: 'a', n: 'abc', d: 'nope' }, { n: 'Enter a number', d: 'Enter a real date' }],
+])('create %j is refused with %j', (input, expected) => {
+  expect(validateRecordInput(fields, input, 'create', new Set())).toEqual({ ok: false, fields: expected });
+});
+test('good values come back ready to store', () => {
+  expect(validateRecordInput(fields, { x: 'JD 8245R', n: 2019, d: '2024-02-29', c: 'Sold', b: true }, 'create', new Set()))
+    .toEqual({ ok: true, values: { x: 'JD 8245R', n: '2019', d: '2024-02-29', c: 'Sold', b: true } });
+});
+test('update checks only the fields sent', () => {
+  expect(validateRecordInput(fields, { n: 5 }, 'update', new Set())).toEqual({ ok: true, values: { n: '5' } });
+});
+test('update cannot blank a required field', () => {
+  expect(validateRecordInput(fields, { x: null }, 'update', new Set()))
+    .toEqual({ ok: false, fields: { x: 'This field is required' } });
+});
+test('read-only fields are refused', () => {
+  expect(validateRecordInput(fields, { n: 5 }, 'update', new Set(['n'])))
+    .toEqual({ ok: false, fields: { n: "You can't change this field" } });
+});
+
+describe('number conversion', () => {
+  test.each([
+    [1e-7, '0'],
+    [0.1 + 0.2, '0.3'],
+    [2019, '2019'],
+    [-0, '0'],
+    [-1e-7, '0'],
+    [1.5, '1.5'],
+    [-12.25, '-12.25'],
+    [1.0000004, '1'],
+    [1.0000005, '1.000001'],
+    [100, '100'],
+    [999999999999999, '999999999999999'],
+  ])('JSON number %j is stored as %j', (n, expected) => {
+    expect(create({ x: 'a', n })).toEqual({ ok: true, values: { b: false, x: 'a', n: expected } });
+  });
+  test.each([1e15, -1e15, NaN, Infinity, -Infinity, 1e21])('JSON number %j is refused', (n) => {
+    expect(create({ x: 'a', n })).toEqual({ ok: false, fields: { n: 'Enter a number' } });
+  });
+  test.each([true, [], {}, '1e5', '1.1234567', '1.', '.5', '1,5', '+5', '1234567890123456'])('%j is not a number', (n) => {
+    expect(create({ x: 'a', n })).toEqual({ ok: false, fields: { n: 'Enter a number' } });
+  });
+  test.each([
+    ['5.50', '5.50'],
+    ['  42  ', '42'],
+    ['-0.000001', '-0.000001'],
+    ['123456789012345.123456', '123456789012345.123456'],
+  ])('numeric string %j is stored as typed after trimming: %j', (n, expected) => {
+    expect(create({ x: 'a', n })).toEqual({ ok: true, values: { b: false, x: 'a', n: expected } });
+  });
+  test.each(['', '   '])('blank number string %j is null', (n) => {
+    expect(create({ x: 'a', n })).toEqual({ ok: true, values: { b: false, x: 'a', n: null } });
+  });
+});
+
+describe('blank values', () => {
+  test.each(['', '  '])('blank %j is null for date and choice', (v) => {
+    expect(create({ x: 'a', d: v, c: v })).toEqual({ ok: true, values: { b: false, x: 'a', d: null, c: null } });
+  });
+  test('null is accepted for non-required fields', () => {
+    expect(create({ x: 'a', n: null, d: null, c: null })).toEqual({ ok: true, values: { b: false, x: 'a', n: null, d: null, c: null } });
+  });
+  test('blank required number, date and choice count as missing', () => {
+    const req = [F('n', 'number', { required: true }), F('d', 'date', { required: true }), F('c', 'choice', { required: true, options: ['A'] })];
+    expect(validateRecordInput(req, { n: ' ', d: '', c: '  ' }, 'create', new Set())).toEqual({
+      ok: false,
+      fields: { n: 'This field is required', d: 'This field is required', c: 'This field is required' },
+    });
+  });
+});
+
+describe('text', () => {
+  test('is stored exactly as typed, without trimming', () => {
+    expect(create({ x: '  hi  ' })).toEqual({ ok: true, values: { b: false, x: '  hi  ' } });
+  });
+  test('spaces only is kept, so a required field is satisfied', () => {
+    expect(create({ x: '   ' })).toEqual({ ok: true, values: { b: false, x: '   ' } });
+  });
+  test('10,000 characters is accepted and 10,001 is refused', () => {
+    expect(create({ x: 'a'.repeat(10000) })).toEqual({ ok: true, values: { b: false, x: 'a'.repeat(10000) } });
+    expect(create({ x: 'a'.repeat(10001) })).toEqual({ ok: false, fields: { x: 'Keep this under 10,000 characters' } });
+  });
+  test('the limit counts JavaScript string length, not code points', () => {
+    expect(create({ x: '😀'.repeat(5000) })).toEqual({ ok: true, values: { b: false, x: '😀'.repeat(5000) } });
+    expect(create({ x: '😀'.repeat(5001) })).toEqual({ ok: false, fields: { x: 'Keep this under 10,000 characters' } });
+  });
+  test.each([5, true, {}, []])('non-string %j is refused', (x) => {
+    expect(create({ x })).toEqual({ ok: false, fields: { x: 'Enter text' } });
+  });
+});
+
+describe('dates', () => {
+  test.each(['2024-02-29', '2000-02-29', '2026-12-31', '0001-01-01'])('%s is accepted', (d) => {
+    expect(create({ x: 'a', d })).toEqual({ ok: true, values: { b: false, x: 'a', d } });
+  });
+  test.each(['2023-02-29', '1900-02-29', '2026-13-01', '2026-00-10', '2026-04-31', '2026-01-00', '2026-1-1', ' 2026-01-01', '2026-01-01T00:00', 20260101])('%j is refused', (d) => {
+    expect(create({ x: 'a', d })).toEqual({ ok: false, fields: { d: 'Enter a real date' } });
+  });
+});
+
+describe('checkbox and choice', () => {
+  test('missing checkbox is stored as false on create', () => {
+    expect(create({ x: 'a' })).toEqual({ ok: true, values: { x: 'a', b: false } });
+  });
+  test('null checkbox becomes false on create and update', () => {
+    expect(create({ x: 'a', b: null })).toEqual({ ok: true, values: { x: 'a', b: false } });
+    expect(update({ b: null })).toEqual({ ok: true, values: { b: false } });
+  });
+  test('missing checkbox is not added on update', () => {
+    expect(update({})).toEqual({ ok: true, values: {} });
+  });
+  test('a required checkbox accepts null and a missing key', () => {
+    const req = [F('b', 'checkbox', { required: true })];
+    expect(validateRecordInput(req, {}, 'create', new Set())).toEqual({ ok: true, values: { b: false } });
+    expect(validateRecordInput(req, { b: null }, 'create', new Set())).toEqual({ ok: true, values: { b: false } });
+  });
+  test.each(['Active', 'Sold'])('choice %s is accepted', (c) => {
+    expect(create({ x: 'a', c })).toEqual({ ok: true, values: { b: false, x: 'a', c } });
+  });
+  test('choice with a padded value is refused', () => {
+    expect(create({ x: 'a', c: ' Sold' })).toEqual({ ok: false, fields: { c: 'Pick one of the listed choices' } });
+  });
+  test('non-string choice is refused', () => {
+    expect(create({ x: 'a', c: 1 })).toEqual({ ok: false, fields: { c: 'Pick one of the listed choices' } });
+  });
+});
+
+describe('undefined values', () => {
+  test('undefined is treated like a missing key on create', () => {
+    expect(create({ x: undefined })).toEqual({ ok: false, fields: { x: 'This field is required' } });
+    expect(create({ x: 'a', n: undefined, b: undefined })).toEqual({ ok: true, values: { x: 'a', b: false } });
+  });
+  test('undefined is skipped on update', () => {
+    expect(update({ x: undefined, n: 3 })).toEqual({ ok: true, values: { n: '3' } });
+  });
+});
+
+describe('unknown and read-only keys', () => {
+  test('unknown field is reported on update too', () => {
+    expect(update({ zz: 1 })).toEqual({ ok: false, fields: { zz: 'Unknown field' } });
+  });
+  test('inherited property names are unknown', () => {
+    expect(create({ x: 'a', constructor: 1, toString: 1 })).toEqual({
+      ok: false, fields: { constructor: 'Unknown field', toString: 'Unknown field' },
+    });
+  });
+  test('unknown wins when the key is also read-only', () => {
+    expect(update({ zz: 1 }, ['zz'])).toEqual({ ok: false, fields: { zz: 'Unknown field' } });
+  });
+  test('read-only wins over an invalid value', () => {
+    expect(update({ n: 'abc' }, ['n'])).toEqual({ ok: false, fields: { n: "You can't change this field" } });
+  });
+  test('read-only wins over required', () => {
+    expect(update({ x: null }, ['x'])).toEqual({ ok: false, fields: { x: "You can't change this field" } });
+  });
+  test('read-only wins even when the value is valid, on create', () => {
+    expect(create({ x: 'a', n: 5 }, ['n'])).toEqual({ ok: false, fields: { n: "You can't change this field" } });
+  });
+  test('all problems are reported together', () => {
+    expect(create({ n: 'abc', zz: 1, d: '2026-01-01' }, ['d'])).toEqual({
+      ok: false,
+      fields: { x: 'This field is required', n: 'Enter a number', zz: 'Unknown field', d: "You can't change this field" },
+    });
+  });
+});
