@@ -1,11 +1,12 @@
 import type { Me } from '@shortline/shared';
 import { trackHarnesses, type Harness } from './harness.js';
-import type { AccessContext } from '../src/access/authorize.js';
+import { authorize, type AccessContext } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
 import { AppError } from '../src/errors.js';
 import { deleteApp } from '../src/apps/service.js';
 import { schemaName } from '../src/tenant/names.js';
-import { addField, createTable, deleteField, deleteTable } from '../src/schema/service.js';
+import { RecordStore } from '../src/records/store.js';
+import { addField, createTable, deleteField, deleteTable, getTable } from '../src/schema/service.js';
 
 const makeHarness = trackHarnesses();
 const ROUNDS = 20;
@@ -91,4 +92,32 @@ test('createTable after its app is deleted mid-request answers not_found', async
   }
   expect(await orphanTables(h, o.accountId)).toEqual([]);
   expect((await h.pool.query('select 1 from core.tables')).rowCount).toBe(0);
+});
+
+test(`adding a link field racing record writes ${ROUNDS} times never fails with a database error`, async () => {
+  const h = await makeHarness();
+  const o = await owner(h);
+  const ctx = await newApp(h, o.cookie, o.me, 'Shop');
+  const store = new RecordStore(h.pool, authorize);
+  const equipmentDef = await createTable(h.pool, ctx, 'Equipment');
+  const name = await addField(h.pool, ctx, equipmentDef.id, { name: 'Name', type: 'text' });
+  const workOrdersDef = await createTable(h.pool, ctx, 'Work Orders');
+  const title = await addField(h.pool, ctx, workOrdersDef.id, { name: 'Title', type: 'text' });
+  const equipment = (await getTable(h.pool, equipmentDef.id))!;
+  const workOrders = (await getTable(h.pool, workOrdersDef.id))!;
+  const records: string[] = [];
+  for (let i = 0; i <= ROUNDS; i++) records.push((await store.create(ctx, equipment, { [name.id]: `Tractor ${i}` })).id);
+  for (let i = 0; i < ROUNDS; i++) {
+    const results = await Promise.allSettled([
+      addField(h.pool, ctx, workOrders.id, { name: `Equipment ${i}`, type: 'link', config: { targetTableId: equipment.id } }),
+      store.delete(ctx, equipment, records[i]!),
+      store.create(ctx, workOrders, { [title.id]: `Job ${i}` }),
+    ]);
+    for (const r of results) {
+      if (r.status === 'rejected') {
+        expect(r.reason, String((r.reason as { code?: string }).code)).toBeInstanceOf(AppError);
+        expect((r.reason as AppError).code).toBe('conflict');
+      }
+    }
+  }
 });

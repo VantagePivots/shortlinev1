@@ -1,0 +1,118 @@
+// Settings of link, lookup and rollup fields. Ids arriving in a request body are checked for shape before any query
+// uses them, and a table or field outside the caller's app gets the same message as a missing one.
+import type { FieldConfig, FieldDef, FieldType, RollupFn, TableDef } from '@shortline/shared';
+import { AppError } from '../errors.js';
+import { isUuid, notFound } from '../lib/common.js';
+import { isPlainType } from './fieldTypes.js';
+import { getTables, type Queryable } from './load.js';
+
+const ROLLUP_FNS: readonly RollupFn[] = ['count', 'sum', 'avg', 'min', 'max'];
+
+const invalid = (key: string, message: string) => new AppError('invalid', 'Some fields need attention', { [key]: message });
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** A uuid in the lowercase form Postgres returns, or null for anything that is not one. */
+function uuidOf(v: unknown): string | null {
+  return isUuid(v) ? v.toLowerCase() : null;
+}
+
+/** The table a link field points at. Read without a lock: the caller re-checks after locking. */
+async function linkTargetOf(q: Queryable, linkFieldId: string): Promise<string | null> {
+  const { rows } = await q.query<{ target: string | null }>(
+    `select config->>'targetTableId' as target from core.fields where id = $1 and type = 'link'`, [linkFieldId],
+  );
+  return rows[0]?.target ?? null;
+}
+
+/**
+ * The core.tables rows a new field of this type touches, in the order they must be locked: the field's own table and
+ * the table its settings name. Malformed ids are dropped.
+ */
+export async function tablesToLock(q: Queryable, tableId: string, type: FieldType, raw: unknown): Promise<string[]> {
+  const ids: unknown[] = [tableId];
+  const c = isObject(raw) ? raw : {};
+  if (type === 'link') {
+    ids.push(c.targetTableId);
+  } else if (type === 'lookup') {
+    const linkFieldId = uuidOf(c.linkFieldId);
+    if (linkFieldId) ids.push(await linkTargetOf(q, linkFieldId));
+  } else if (type === 'rollup') {
+    ids.push(c.childTableId);
+  }
+  const valid = ids.map(uuidOf).filter((id): id is string => id !== null);
+  return [...new Set(valid)].sort();
+}
+
+/** A table of this app with its fields, or null when the id is malformed, unknown or belongs elsewhere. */
+async function appTable(q: Queryable, appId: string, id: unknown): Promise<TableDef | null> {
+  const tableId = uuidOf(id);
+  if (!tableId) return null;
+  const table = (await getTables(q, [tableId])).get(tableId);
+  return table && table.appId === appId ? table : null;
+}
+
+function fieldIn(table: TableDef, id: unknown): FieldDef | undefined {
+  const fieldId = uuidOf(id);
+  return fieldId ? table.fields.find((f) => f.id === fieldId) : undefined;
+}
+
+const linkTargetTableId = (f: FieldDef | undefined): string | null =>
+  f?.type === 'link' && f.config?.kind === 'link' ? f.config.targetTableId : null;
+
+/**
+ * Checks a new field's settings against the current design and returns them in stored form; null for a plain field.
+ * The first failing check is reported as a field message.
+ */
+export async function checkFieldConfig(
+  q: Queryable, appId: string, tableId: string, type: FieldType, raw: unknown,
+): Promise<FieldConfig | null> {
+  if (isPlainType(type)) {
+    if (raw !== undefined && raw !== null) throw invalid('config', 'Only link, lookup and rollup fields have settings');
+    return null;
+  }
+  if (!isObject(raw)) throw invalid('config', 'Choose what this field connects to');
+
+  if (type === 'link') {
+    const target = await appTable(q, appId, raw.targetTableId);
+    if (!target) throw invalid('targetTableId', 'Choose a table in this app');
+    return { kind: 'link', targetTableId: target.id };
+  }
+
+  const own = await appTable(q, appId, tableId);
+  if (!own) throw notFound();
+
+  if (type === 'lookup') {
+    const link = fieldIn(own, raw.linkFieldId);
+    const targetTableId = linkTargetTableId(link);
+    if (!link || !targetTableId) throw invalid('linkFieldId', 'Choose a link field in this table');
+    const target = await appTable(q, appId, targetTableId);
+    const field = target ? fieldIn(target, raw.targetFieldId) : undefined;
+    if (!field || !isPlainType(field.type)) throw invalid('targetFieldId', 'Choose a field in the linked table');
+    return { kind: 'lookup', linkFieldId: link.id, targetFieldId: field.id };
+  }
+
+  const child = await appTable(q, appId, raw.childTableId);
+  if (!child) throw invalid('childTableId', 'Choose a table in this app');
+  const link = fieldIn(child, raw.linkFieldId);
+  if (!link || linkTargetTableId(link) !== own.id) {
+    throw invalid('linkFieldId', 'Choose a link field in that table that points here');
+  }
+  const fn = raw.fn;
+  if (typeof fn !== 'string' || !(ROLLUP_FNS as readonly string[]).includes(fn)) {
+    throw invalid('fn', 'Choose count, sum, average, smallest or largest');
+  }
+  const rollupFn = fn as RollupFn;
+  if (rollupFn === 'count') {
+    if (raw.targetFieldId !== undefined && raw.targetFieldId !== null) throw invalid('targetFieldId', "Count doesn't use a field");
+    return { kind: 'rollup', childTableId: child.id, linkFieldId: link.id, fn: rollupFn, targetFieldId: null };
+  }
+  const numeric = rollupFn === 'sum' || rollupFn === 'avg';
+  const field = fieldIn(child, raw.targetFieldId);
+  if (!field || !(field.type === 'number' || (!numeric && field.type === 'date'))) {
+    throw invalid('targetFieldId', numeric ? 'Choose a number field' : 'Choose a number or date field');
+  }
+  return { kind: 'rollup', childTableId: child.id, linkFieldId: link.id, fn: rollupFn, targetFieldId: field.id };
+}

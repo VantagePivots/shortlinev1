@@ -1,4 +1,5 @@
-import type { PlainFieldType } from '@shortline/shared';
+import type { FieldType, PlainFieldType } from '@shortline/shared';
+import { linkConstraintName, qualified, quoteIdent } from '../tenant/names.js';
 
 /** Postgres column definition for each plain field type. Fixed text, never built from customer input. */
 export const PG_TYPE: Record<PlainFieldType, string> = {
@@ -10,12 +11,17 @@ export const PG_TYPE: Record<PlainFieldType, string> = {
 };
 
 export const PLAIN_TYPES = Object.keys(PG_TYPE) as readonly PlainFieldType[];
-export const FIELD_TYPES = PLAIN_TYPES;
+export const FIELD_TYPES: readonly FieldType[] = [...PLAIN_TYPES, 'link', 'lookup', 'rollup'];
 
 export function isPlainType(v: unknown): v is PlainFieldType {
   return typeof v === 'string' && Object.hasOwn(PG_TYPE, v);
 }
 
-export function isFieldType(v: unknown): v is PlainFieldType {
-  return isPlainType(v);
+export function isFieldType(v: unknown): v is FieldType {
+  return typeof v === 'string' && (FIELD_TYPES as readonly string[]).includes(v);
+}
+
+/** Column definition for a link field: the target record id, refusing deletes of a linked target record. */
+export function linkColumnSql(accountId: string, targetTableId: string, fieldId: string): string {
+  return `bigint constraint ${quoteIdent(linkConstraintName(fieldId))} references ${qualified(accountId, targetTableId)}(id) on delete restrict`;
 }

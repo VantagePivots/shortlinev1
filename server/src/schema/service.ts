@@ -1,7 +1,9 @@
 // Lock order for design changes, everywhere: app row, then table row, then field row (core.apps, core.tables,
-// core.fields). A record table's own lock is only taken while holding its core.tables row. Taking them in any other
-// order lets two design calls deadlock. Each call re-checks, after taking its locks, that the table or field still
-// belongs to the caller's app; one that finds its app or table gone answers not_found.
+// core.fields). A call that touches two tables locks both core.tables rows in id order. A record table's own lock is
+// only taken while holding its core.tables row; a link's target record table is locked before the linking table is
+// altered, the same order a record delete takes them in. Taking them in any other order lets two design calls
+// deadlock. Each call re-checks, after taking its locks, that the table or field still belongs to the caller's app;
+// one that finds its app or table gone answers not_found.
 import { randomUUID } from 'node:crypto';
 import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
 import { authorize, type AccessContext } from '../access/authorize.js';
@@ -10,8 +12,9 @@ import { AppError } from '../errors.js';
 import {
   fieldColumns, isForeignKeyViolation, isUniqueViolation, isUuid, notFound, toFieldDef, validateName, type FieldRow,
 } from '../lib/common.js';
-import { columnName, qualified, quoteIdent } from '../tenant/names.js';
-import { PG_TYPE, isFieldType } from './fieldTypes.js';
+import { columnName, linkIndexName, qualified, quoteIdent } from '../tenant/names.js';
+import { checkFieldConfig, tablesToLock } from './fieldConfig.js';
+import { PG_TYPE, isFieldType, isPlainType, linkColumnSql } from './fieldTypes.js';
 import { getTable } from './load.js';
 
 export { getTable };
@@ -21,16 +24,21 @@ const MAX_OPTIONS = 100;
 const MAX_OPTION_LENGTH = 80;
 
 const invalid = (fields: Record<string, string>) => new AppError('invalid', 'Some fields need attention', fields);
+const isDeadlock = (err: unknown): boolean => (err as { code?: string } | null | undefined)?.code === '40P01';
+const isCalculated = (type: FieldType): boolean => type === 'lookup' || type === 'rollup';
+const calculatedRequired = () => invalid({ required: "A calculated field can't be required" });
 
 /**
  * A transaction for a design change. An insert that finds its app or table deleted by a call that got there first
- * fails its foreign key; that is the same as the app or table not being there.
+ * fails its foreign key; that is the same as the app or table not being there. A deadlock Postgres broke by rolling
+ * this call back is a clash with another change, answered as one.
  */
 export async function designTransaction<T>(pool: Pool, fn: (client: PoolClient) => Promise<T>): Promise<T> {
   try {
     return await withTransaction(pool, fn);
   } catch (err) {
     if (isForeignKeyViolation(err)) throw notFound();
+    if (isDeadlock(err)) throw new AppError('conflict', 'Someone else is changing this app. Try again.');
     throw err;
   }
 }
@@ -45,6 +53,22 @@ async function lockTable(client: PoolClient, ctx: AccessContext, tableId: string
   if (!isUuid(tableId)) throw notFound();
   const { rows } = await client.query<{ app_id: string }>('select app_id from core.tables where id = $1 for update', [tableId]);
   if (!rows[0] || rows[0].app_id !== ctx.appId) throw notFound();
+}
+
+/**
+ * Locks the core.tables rows of these tables that belong to the app, one at a time in ascending id order, and returns
+ * the ids it found. Malformed ids are skipped.
+ */
+export async function lockTables(client: PoolClient, appId: string, tableIds: string[]): Promise<Set<string>> {
+  const ids = [...new Set(tableIds.filter(isUuid).map((id) => id.toLowerCase()))].sort();
+  const found = new Set<string>();
+  for (const id of ids) {
+    const { rows } = await client.query<{ id: string }>(
+      'select id from core.tables where id = $1 and app_id = $2 for update', [id, appId],
+    );
+    if (rows[0]) found.add(rows[0].id);
+  }
+  return found;
 }
 
 /** Drops the record table and its definition. Shared by deleteTable and deleteApp so both stay in one transaction. */
@@ -146,13 +170,14 @@ const duplicateField = (name: string) => new AppError('conflict', `A field named
 
 export async function addField(
   pool: Pool, ctx: AccessContext, tableId: string,
-  input: { name: string; type: FieldType; required?: boolean; options?: string[] },
+  input: { name: string; type: FieldType; required?: boolean; options?: string[]; config?: unknown },
 ): Promise<FieldDef> {
   await requireDesign(ctx, tableId);
   const name = validateName(input?.name, 'Field');
   if (!isFieldType(input.type)) throw invalid({ type: 'Choose a field type' });
   const type = input.type;
   const required = validateRequired(input.required);
+  if (required && isCalculated(type)) throw calculatedRequired();
   let options: string[] | null = null;
   if (type === 'choice') {
     options = validateOptions(input.options);
@@ -161,8 +186,10 @@ export async function addField(
   }
 
   const id = randomUUID();
-  const position = await designTransaction(pool, async (client) => {
-    await lockTable(client, ctx, tableId);
+  const { position, config } = await designTransaction(pool, async (client) => {
+    const locked = await lockTables(client, ctx.appId, await tablesToLock(client, tableId, type, input.config));
+    if (!isUuid(tableId) || !locked.has(tableId.toLowerCase())) throw notFound();
+    const config = await checkFieldConfig(client, ctx.appId, tableId, type, input.config);
     const { rows } = await client.query<{ n: number; next: number }>(
       'select count(*)::int as n, coalesce(max(position) + 1, 0)::int as next from core.fields where table_id = $1', [tableId],
     );
@@ -170,17 +197,29 @@ export async function addField(
     const next = rows[0]!.next;
     try {
       await client.query(
-        'insert into core.fields (id, table_id, name, type, required, position, options) values ($1, $2, $3, $4, $5, $6, $7::jsonb)',
-        [id, tableId, name, type, required, next, options === null ? null : JSON.stringify(options)],
+        `insert into core.fields (id, table_id, name, type, required, position, options, config)
+         values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb)`,
+        [id, tableId, name, type, required, next,
+          options === null ? null : JSON.stringify(options), config === null ? null : JSON.stringify(config)],
       );
     } catch (err) {
       if (isUniqueViolation(err)) throw duplicateField(name);
       throw err;
     }
-    await client.query(`alter table ${qualified(ctx.accountId, tableId)} add column ${quoteIdent(columnName(id))} ${PG_TYPE[type]}`);
-    return next;
+    const own = qualified(ctx.accountId, tableId);
+    const column = quoteIdent(columnName(id));
+    if (isPlainType(type)) {
+      await client.query(`alter table ${own} add column ${column} ${PG_TYPE[type]}`);
+    } else if (config?.kind === 'link') {
+      if (config.targetTableId !== tableId.toLowerCase()) {
+        await client.query(`lock table ${qualified(ctx.accountId, config.targetTableId)} in share row exclusive mode`);
+      }
+      await client.query(`alter table ${own} add column ${column} ${linkColumnSql(ctx.accountId, config.targetTableId, id)}`);
+      await client.query(`create index ${quoteIdent(linkIndexName(id))} on ${own} (${column})`);
+    }
+    return { position: next, config };
   });
-  return { id, tableId, name, type, required, position, options, config: null };
+  return { id, tableId, name, type, required, position, options, config };
 }
 
 /**
@@ -215,11 +254,13 @@ export async function updateField(
 ): Promise<FieldDef> {
   await requireDesign(ctx, null);
   if (patch && typeof patch === 'object' && 'type' in patch) throw new AppError('invalid', "A field's type can't be changed");
+  if (patch && typeof patch === 'object' && 'config' in patch) throw new AppError('invalid', "A field's settings can't be changed");
   return designTransaction(pool, async (client) => {
     const current = await lockField(client, ctx, fieldId);
     const name = patch.name === undefined ? current.name : validateName(patch.name, 'Field');
     let required = current.required;
     if (patch.required !== undefined) required = validateRequired(patch.required);
+    if (required && isCalculated(current.type)) throw calculatedRequired();
     let options = current.options ?? null;
     if (patch.options !== undefined) {
       if (current.type !== 'choice') throw invalid({ options: 'Only choice fields have choices' });
