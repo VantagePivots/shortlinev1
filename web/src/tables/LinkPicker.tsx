@@ -18,8 +18,11 @@ interface Props {
    */
   failure?: { retry: boolean; saving?: boolean } | undefined;
   onCommit(value: LinkValue | null): void;
-  /** Escape with the search closed: the holder goes back to the saved value (the grid's cells). */
-  onDiscard?: () => void;
+  /**
+   * Escape with the search closed: the holder goes back to the saved value (the grid's cells). Returns whether it did; it
+   * keeps the value while a save of it is out or its record is locked.
+   */
+  onDiscard?: () => boolean;
 }
 
 /** The results so far for one search text: the pages loaded, the cursor to the next page, and how fetching that page went. */
@@ -102,9 +105,12 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
   }, []);
 
   // Moves focus to where the user was heading once the control for it exists.
+  // Each intent is used on the render right after it is set, or dropped, so a later render never moves focus.
   useEffect(() => {
-    if (focusNext.current === 'kept') {
-      focusNext.current = null;
+    const next = focusNext.current;
+    if (next === null) return;
+    focusNext.current = null;
+    if (next === 'kept') {
       // Only while focus is still in the picker, or was lost with the control Escape replaced; never taken from elsewhere.
       const active = document.activeElement;
       if (active && active !== document.body && !box.current?.contains(active)) return;
@@ -113,12 +119,8 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
         quiet.current = true;
         input.current?.focus();
       } else change.current?.focus();
-      return;
-    }
-    if (focusNext.current === 'input' && editing) input.current?.focus();
-    else if (focusNext.current === 'change' && !editing) change.current?.focus();
-    else return;
-    focusNext.current = null;
+    } else if (next === 'input' && editing) input.current?.focus();
+    else if (next === 'change' && !editing) change.current?.focus();
   });
 
   const reposition = useCallback(() => {
@@ -205,8 +207,8 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
     if (e.key === 'Escape' && onDiscard && !(editing && (open || changing))) {
       e.preventDefault();
       close();
-      focusNext.current = 'kept';
-      onDiscard();
+      // Focus follows only a value that was dropped; when the value stays, so does focus.
+      if (onDiscard()) focusNext.current = 'kept';
     } else if (e.key === 'Escape' && editing) {
       e.preventDefault();
       close();

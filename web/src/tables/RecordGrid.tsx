@@ -215,13 +215,15 @@ export function RecordGrid({ table }: { table: TableDef }) {
   /**
    * Escape in a cell: drops its unsaved value, its message and its failure, so it shows the saved value and follows changes
    * made elsewhere again. In a locked record, or while a save of the cell is out, the value stays: only the box is put back.
+   * Returns whether the value was dropped.
    */
-  function discard(record: RecordDto, field: FieldDef) {
+  function discard(record: RecordDto, field: FieldDef): boolean {
     const key = cellKey(record.id, field.id);
-    if (lockedRef.current.has(record.id) || isOut(key)) return;
+    if (lockedRef.current.has(record.id) || isOut(key)) return false;
     setUnsaved((all) => without(all, new Set([key])));
     setCellError(record.id, field.id, undefined);
     setCellFailure(record.id, field.id, undefined);
+    return true;
   }
 
   function shownFailure(failure: Failure, saving: boolean): { retry: boolean; saving: boolean } {

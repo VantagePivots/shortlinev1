@@ -1418,3 +1418,63 @@ test('Saving... is in a status region so it is announced without moving focus', 
   gate.release();
   await vi.waitFor(() => expect(screen.queryByText('Saving...')).not.toBeInTheDocument());
 });
+
+test('Escape in a link cell while a save of it is out drops nothing and moves no focus when the answer comes later', async () => {
+  const bodies: unknown[] = [];
+  const gate = { release: () => {} };
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (req.method === 'PATCH') {
+      bodies.push(JSON.parse(await req.text()));
+      if (bodies.length === 2) await new Promise<void>((resolve) => { gate.release = resolve; });
+      return { status: 503, body: JSON.stringify({ error: { code: 'busy', message: BUSY } }) };
+    }
+    if (url.pathname === '/api/tables/t1/records') return JSON.stringify({ items: [machine('7', JD.label), machine('8', BALER.label)], nextCursor: null });
+    return JSON.stringify({ items: [workOrder(1, null)], nextCursor: null });
+  });
+  renderApp(<RecordGrid table={linkTable} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('searchbox', { name: 'Search for Equipment for record 1' }));
+  await user.click(await screen.findByRole('button', { name: 'JD 8245R' }));
+  await screen.findByText('Not saved');
+  await user.click(screen.getByRole('button', { name: 'Try saving again' }));
+  await vi.waitFor(() => expect(bodies).toHaveLength(2));
+  within(picker()).getByRole('button', { name: 'Change' }).focus();
+  await user.keyboard('{Escape}');
+  expect(within(picker()).getByRole('link', { name: 'JD 8245R' })).toBeInTheDocument();
+  (document.activeElement as HTMLElement).blur();
+  expect(document.body).toHaveFocus();
+  gate.release();
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Try saving again' })).toBeEnabled());
+  await new Promise((r) => setTimeout(r, 20));
+  expect(document.body).toHaveFocus();
+  expect(screen.getByText('Not saved')).toBeInTheDocument();
+});
+
+test('Escape in a link cell of a record locked by a conflict moves no focus, then or after Reload', async () => {
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (req.method === 'PATCH') return { status: 409, body: JSON.stringify({ error: { code: 'conflict', message: CONFLICT } }) };
+    if (url.pathname === '/api/tables/t1/records') return JSON.stringify({ items: [machine('7', JD.label), machine('8', BALER.label)], nextCursor: null });
+    return JSON.stringify({ items: [workOrder(1, BALER)], nextCursor: null });
+  });
+  renderApp(<RecordGrid table={linkTable} />);
+  const user = userEvent.setup();
+  await within(await screen.findByRole('group', { name: 'Equipment for record 1' })).findByRole('link', { name: 'Baler' });
+  await user.click(screen.getByRole('button', { name: 'Change' }));
+  await user.click(await screen.findByRole('button', { name: 'JD 8245R' }));
+  await screen.findByText(lockedAlert('Job 1'));
+  const name = within(picker()).getByRole('link', { name: 'JD 8245R' });
+  name.focus();
+  await user.keyboard('{Escape}');
+  expect(name).toHaveFocus();
+  expect(within(picker()).getByRole('link', { name: 'JD 8245R' })).toBeInTheDocument();
+  const reload = screen.getByRole('button', { name: 'Reload' });
+  reload.focus();
+  await user.keyboard('{Enter}');
+  await within(await screen.findByRole('group', { name: 'Equipment for record 1' })).findByRole('link', { name: 'Baler' });
+  await new Promise((r) => setTimeout(r, 20));
+  expect(picker()).not.toContainElement(document.activeElement as HTMLElement);
+});

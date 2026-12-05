@@ -28,8 +28,11 @@ interface Props {
   locked?: boolean;
   /** Sends the cell's unsaved value again; offered while `failure.retry` is set. */
   onRetry?: () => void;
-  /** Escape in a grid cell: drop the cell's unsaved value, its message and its Not saved mark. */
-  onDiscard?: () => void;
+  /**
+   * Escape in a grid cell: drop the cell's unsaved value, its message and its Not saved mark. Returns whether it did; the
+   * value stays while a save of it is out or its record is locked.
+   */
+  onDiscard?: () => boolean;
 }
 
 const toDraft = (value: CellValue): string => (value === null || typeof value === 'boolean' || isLinkValue(value) ? '' : String(value));
