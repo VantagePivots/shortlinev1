@@ -276,7 +276,8 @@ describe('on a phone', () => {
     expect(link).toHaveAttribute('href', '/tables/t1/records/r1');
     expect(screen.getByRole('link', { name: 'Open record 2' })).toBeInTheDocument();
     const rows = screen.getAllByRole('row');
-    expect(within(rows[1]!).getByText('Tractor 1')).toBeInTheDocument();
+    // The name is split into words so it wraps only at spaces; it reads as one text.
+    expect(within(rows[1]!).getByRole('link')).toHaveTextContent(/^Tractor 1$/);
     expect(within(rows[1]!).getByText('Yes')).toBeInTheDocument();
     expect(within(rows[2]!).getByText('No')).toBeInTheDocument();
     expect(within(screen.getByRole('table')).queryByRole('textbox')).not.toBeInTheDocument();
