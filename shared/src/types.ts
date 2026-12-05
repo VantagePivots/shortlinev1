@@ -12,7 +12,7 @@ export interface FieldDef {
   required: boolean; position: number; options: string[] | null; // options: choice only
   config: FieldConfig | null;                                     // null for the five plain types
 }
-export interface TableDef { id: string; appId: string; name: string; fields: FieldDef[] }
+export interface TableDef { id: string; appId: string; name: string; labelFieldId: string | null; fields: FieldDef[] }
 export interface LinkValue { id: string; label: string }
 export interface AppDef { id: string; name: string }
 export type CellValue = string | number | boolean | LinkValue | null; // date travels as 'YYYY-MM-DD'

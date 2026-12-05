@@ -79,3 +79,68 @@ test('picking moves focus to Change, and Escape on Change mode goes back to the 
   expect(screen.getByRole('button', { name: 'Change' })).toHaveFocus();
   expect(screen.getByRole('link', { name: 'JD 8245R' })).toBeInTheDocument();
 });
+
+/** Answers the record search: one first page, with a cursor to a second page only when there is no search text. */
+function pagedSearch() {
+  fetchMock.mockResponse((req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return Promise.resolve(JSON.stringify(owner));
+    if (url.searchParams.get('cursor') === 'c1') return Promise.resolve(JSON.stringify({ items: [machine('21', 'Second page')], nextCursor: null }));
+    const searched = url.searchParams.has('search');
+    return Promise.resolve(JSON.stringify({ items: [machine('1', searched ? 'Searched' : 'First page')], nextCursor: searched ? null : 'c1' }));
+  });
+}
+
+const searchUrls = () => fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.startsWith('/api/tables/t1/records'));
+
+test('Show more fetches the next page under the results, then goes, and focus moves to the first new result', async () => {
+  pagedSearch();
+  renderApp(<LinkPicker field={link} value={null} label="Equipment" onCommit={vi.fn()} />);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole('searchbox', { name: 'Search for Equipment' }));
+  expect(await screen.findByRole('button', { name: 'First page' })).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Show more' }));
+  expect(await screen.findByRole('button', { name: 'Second page' })).toHaveFocus();
+  expect(searchUrls().at(-1)).toBe('/api/tables/t1/records?limit=20&sort=id&dir=asc&cursor=c1');
+  expect(screen.getAllByRole('listitem').map((li) => li.textContent)).toEqual(['First page', 'Second page']);
+  expect(screen.queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument();
+});
+
+test('Show more works from the keyboard, and new search text drops the pages loaded so far', async () => {
+  pagedSearch();
+  renderApp(<LinkPicker field={link} value={null} label="Equipment" onCommit={vi.fn()} />);
+  const user = userEvent.setup();
+  const box = screen.getByRole('searchbox', { name: 'Search for Equipment' });
+  await user.click(box);
+  await screen.findByRole('button', { name: 'First page' });
+  await user.tab();
+  await user.tab();
+  expect(screen.getByRole('button', { name: 'Show more' })).toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(await screen.findByRole('button', { name: 'Second page' })).toHaveFocus();
+  await user.type(box, 's');
+  expect(await screen.findByRole('button', { name: 'Searched' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Second page' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'First page' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument();
+});
+
+test('there is no Show more when the results end on the first page', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t1/records': { body: { items: [machine('7', 'JD 8245R')], nextCursor: null } } });
+  renderApp(<LinkPicker field={link} value={null} label="Equipment" onCommit={vi.fn()} />);
+  await userEvent.setup().click(screen.getByRole('searchbox', { name: 'Search for Equipment' }));
+  expect(await screen.findByRole('button', { name: 'JD 8245R' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument();
+});
+
+test('records with the same name show their record numbers, and picking one commits its plain name', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t1/records': { body: { items: [machine('7', 'Tractor'), machine('9', 'Tractor'), machine('12', 'Baler')], nextCursor: null } } });
+  const onCommit = vi.fn();
+  renderApp(<LinkPicker field={link} value={null} label="Equipment" onCommit={onCommit} />);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole('searchbox', { name: 'Search for Equipment' }));
+  expect(await screen.findByRole('button', { name: 'Tractor (record 9)' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Baler' })).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Tractor (record 7)' }));
+  expect(onCommit).toHaveBeenCalledWith({ id: '7', label: 'Tractor' });
+});

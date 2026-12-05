@@ -100,7 +100,7 @@ test('a table linking to itself gets no section for that field', async () => {
 });
 
 test('a list that fails to load says so in its own section, retries, and leaves the rest of the page working', async () => {
-  const secondTable: TableDef = { id: 't3', appId: 'app1', name: 'Inspections', fields: [field('f_note', 't3', 'Note', 'text', null, 0), field('f_eq', 't3', 'Equipment', 'link', { kind: 'link', targetTableId: 't1' }, 1)] };
+  const secondTable: TableDef = { id: 't3', appId: 'app1', name: 'Inspections', labelFieldId: null, fields: [field('f_note', 't3', 'Note', 'text', null, 0), field('f_eq', 't3', 'Equipment', 'link', { kind: 'link', targetTableId: 't1' }, 1)] };
   const routes = { ...base, [tablesUrl]: { body: [equipment, workOrders, secondTable] }, 'GET /api/tables/t3/records': { body: { items: [], nextCursor: null } } };
   mockApi({ ...routes, 'GET /api/tables/t2/records': { status: 422, body: { error: { code: 'invalid', message: "Can't list records by that field" } } } });
   renderApp(<App />, '/tables/t1/records/r1');
@@ -114,4 +114,14 @@ test('a list that fails to load says so in its own section, retries, and leaves 
   await userEvent.setup().click(within(broken).getByRole('button', { name: 'Try again' }));
   expect(await within(broken).findByRole('link', { name: 'Job 1' })).toBeInTheDocument();
   expect(within(broken).queryByRole('alert')).not.toBeInTheDocument();
+});
+
+test('linked records with the same name show their record numbers', async () => {
+  const link = { id: 'r1', label: 'Tractor 1' };
+  mockApi({ ...base, [tablesUrl]: { body: [equipment, workOrders] },
+    'GET /api/tables/t2/records': { body: { items: [{ ...workOrder(1, link), label: 'Belt' }, { ...workOrder(2, link), label: 'Belt' }, workOrder(3, link)], nextCursor: null } } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const section = await screen.findByRole('region', { name: 'Work Orders' });
+  expect(await within(section).findByRole('link', { name: 'Belt (record w1)' })).toHaveAttribute('href', '/tables/t2/records/w1');
+  expect(within(section).getAllByRole('link').map((a) => a.textContent)).toEqual(['Belt (record w1)', 'Belt (record w2)', 'Job 3']);
 });

@@ -1,18 +1,25 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { FieldDef } from '@shortline/shared';
+import type { FieldDef, TableDef } from '@shortline/shared';
 import { api, ApiFailure, formErrors } from '../api/client';
 import { FormAlert, TextField } from '../ui';
 import { ChoicesField, linesOf } from './ChoicesField';
 import { ConfirmDialog, deleteQuestion, Modal } from './Dialogs';
 import { recordsKey, tableKey, tablesKey } from './useRecords';
+import { isCalculated, recordNameField } from './values';
 
 type View = 'closed' | 'options' | 'rename' | 'choices' | 'delete';
 
-/** The small menu on a grid header: rename the field, edit a choice list, make it required, or delete it. It opens as a dialog so a narrow screen can't clip it. */
-/** `appId` is the app the field's table belongs to: its tables list is refreshed too, since record pages build their linked lists from it. */
-export function FieldMenu({ field, appId }: { field: FieldDef; appId: string }) {
+/**
+ * The small menu on a grid header: rename the field, edit a choice list, make it required, name the table's records by
+ * it, or delete it. It opens as a dialog so a narrow screen can't clip it. `table` is the field's table; the app's
+ * tables list is refreshed too, since record pages build their linked lists from it.
+ */
+export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }) {
   const queryClient = useQueryClient();
+  const appId = table.appId;
+  const namesRecords = recordNameField(table)?.id === field.id;
+  const canNameRecords = field.type !== 'link' && !isCalculated(field);
   const [view, setView] = useState<View>('closed');
   const [name, setName] = useState(field.name);
   const [nameError, setNameError] = useState<string | undefined>();
@@ -43,6 +50,20 @@ export function FieldMenu({ field, appId }: { field: FieldDef; appId: string }) 
       setChoicesError(fields.options);
       setGeneral(taken ? null : rest);
     },
+  });
+
+  // A record's name shows through links in other tables too, so every record list is refreshed.
+  const nameRecords = useMutation({
+    mutationFn: () => api<TableDef>('PATCH', `/api/tables/${table.id}`, { labelFieldId: field.id }),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tableKey(table.id) }),
+        queryClient.invalidateQueries({ queryKey: tablesKey(appId) }),
+        queryClient.invalidateQueries({ queryKey: ['records'] }),
+      ]);
+      close();
+    },
+    onError: (err) => setGeneral(formErrors(err, []).general),
   });
 
   const remove = useMutation({
@@ -101,6 +122,10 @@ export function FieldMenu({ field, appId }: { field: FieldDef; appId: string }) 
               <button type="button" aria-pressed={field.required} disabled={patch.isPending} onClick={() => patch.mutate({ required: !field.required })}>
                 Required
               </button>
+            ) : null}
+            {canNameRecords && namesRecords ? <p className="menu-note">Records are named by this field</p> : null}
+            {canNameRecords && !namesRecords ? (
+              <button type="button" disabled={nameRecords.isPending} onClick={() => { setGeneral(null); nameRecords.mutate(); }}>Use as record name</button>
             ) : null}
             <button type="button" className="danger" onClick={() => { setGeneral(null); setView('delete'); }}>Delete field</button>
           </div>

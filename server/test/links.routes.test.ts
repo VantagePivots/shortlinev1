@@ -105,3 +105,38 @@ test("another account's link field cannot list this table's records", async () =
   const res = await s.get(`/api/tables/${s.wo}/records?linkField=${theirs}&linkedTo=1`);
   expect([res.statusCode, res.json().error.message]).toEqual([422, "Can't list records by that field"]);
 });
+
+test('PATCH a table with labelFieldId chooses the field its records are named by', async () => {
+  const s = await setup();
+  const serial = (await s.post(`/api/tables/${s.eq}/fields`, { name: 'Serial', type: 'text' })).json().id as string;
+  const link = (await s.post(`/api/tables/${s.wo}/fields`, { name: 'Equipment', type: 'link', config: { targetTableId: s.eq } })).json().id as string;
+  const fieldMessage = {
+    error: { code: 'invalid', message: 'Some fields need attention', fields: { labelFieldId: 'Choose a field of this table that is not a link or a calculated field' } },
+  };
+
+  const chosen = await s.patch(`/api/tables/${s.eq}`, { labelFieldId: serial });
+  expect([chosen.statusCode, chosen.json().labelFieldId, chosen.json().name]).toEqual([200, serial, 'Equipment']);
+
+  const refused = await s.patch(`/api/tables/${s.wo}`, { labelFieldId: link });
+  expect([refused.statusCode, refused.json()]).toEqual([422, fieldMessage]);
+  for (const bad of [42, { id: serial }]) {
+    const res = await s.patch(`/api/tables/${s.eq}`, { labelFieldId: bad });
+    expect([res.statusCode, res.json()]).toEqual([422, fieldMessage]);
+  }
+
+  const both = await s.patch(`/api/tables/${s.eq}`, { name: 'Machines', labelFieldId: s.name });
+  expect([both.statusCode, both.json().name, both.json().labelFieldId]).toEqual([200, 'Machines', s.name]);
+  const neither = await s.patch(`/api/tables/${s.eq}`, { name: 'Tractors', labelFieldId: link });
+  expect([neither.statusCode, neither.json()]).toEqual([422, fieldMessage]);
+  const after = (await s.get(`/api/tables/${s.eq}`)).json();
+  expect([after.name, after.labelFieldId]).toEqual(['Machines', s.name]);
+
+  const cleared = await s.patch(`/api/tables/${s.eq}`, { labelFieldId: null });
+  expect([cleared.statusCode, cleared.json().labelFieldId]).toEqual([200, null]);
+  const empty = await s.patch(`/api/tables/${s.eq}`, {});
+  expect([empty.statusCode, empty.json().error.fields]).toEqual([422, { name: "Table name can't be blank" }]);
+
+  const theirs = await s.otherAccountTableId();
+  const other = await s.patch(`/api/tables/${theirs}`, { labelFieldId: null });
+  expect(other.statusCode).toBe(404);
+});

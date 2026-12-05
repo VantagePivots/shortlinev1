@@ -1,20 +1,21 @@
-import { screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
-import type { FieldDef } from '@shortline/shared';
+import type { FieldDef, TableDef } from '@shortline/shared';
 import { FieldMenu } from './FieldMenu';
-import { field } from './fixtures';
+import { equipment, field, linkTable } from './fixtures';
 import { mockApi, owner, renderApp } from '../test-utils';
 
 const kind: FieldDef = { id: 'f_kind', tableId: 't1', name: 'Kind', type: 'choice', required: false, position: 0, options: ['Red', 'Gold'], config: null };
 const name: FieldDef = { id: 'f_name', tableId: 't1', name: 'Name', type: 'text', required: false, position: 1, options: null, config: null };
+const t1: TableDef = { id: 't1', appId: 'app1', name: 'Tractors', labelFieldId: null, fields: [kind, name] };
 
 const patchBodies = () => fetchMock.mock.calls.filter((c) => c[1]?.method === 'PATCH').map((c) => JSON.parse(String(c[1]?.body)));
 
 test('Edit choices opens the current list and Save sends the new one', async () => {
   mockApi({ 'GET /api/me': { body: owner }, 'PATCH /api/fields/f_kind': { body: { ...kind, options: ['Red', 'Gold', 'Green'] } } });
   const user = userEvent.setup();
-  renderApp(<FieldMenu field={kind} appId="app1" />);
+  renderApp(<FieldMenu field={kind} table={t1} />);
   await user.click(await screen.findByRole('button', { name: 'Field options for Kind' }));
   await user.click(screen.getByRole('button', { name: 'Edit choices' }));
   const box = screen.getByLabelText('Choices (one per line)');
@@ -31,7 +32,7 @@ test('a server message about the choices shows under the box', async () => {
     'PATCH /api/fields/f_kind': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { options: "Choices can't repeat" } } } },
   });
   const user = userEvent.setup();
-  renderApp(<FieldMenu field={kind} appId="app1" />);
+  renderApp(<FieldMenu field={kind} table={t1} />);
   await user.click(await screen.findByRole('button', { name: 'Field options for Kind' }));
   await user.click(screen.getByRole('button', { name: 'Edit choices' }));
   const box = screen.getByLabelText('Choices (one per line)');
@@ -45,7 +46,7 @@ test('a server message about the choices shows under the box', async () => {
 test('fields that are not choice lists have no Edit choices', async () => {
   mockApi({ 'GET /api/me': { body: owner } });
   const user = userEvent.setup();
-  renderApp(<FieldMenu field={name} appId="app1" />);
+  renderApp(<FieldMenu field={name} table={t1} />);
   await user.click(await screen.findByRole('button', { name: 'Field options for Name' }));
   expect(screen.getByRole('button', { name: 'Rename' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Edit choices' })).not.toBeInTheDocument();
@@ -58,7 +59,7 @@ test('Required is offered for a link but not for a lookup or a rollup', async ()
   mockApi({ 'GET /api/me': { body: owner } });
   const user = userEvent.setup();
   for (const [f, offered] of [[link, true], [lookup, false], [rollup, false]] as const) {
-    const { unmount } = renderApp(<FieldMenu field={f} appId="app1" />);
+    const { unmount } = renderApp(<FieldMenu field={f} table={linkTable} />);
     await user.click(await screen.findByRole('button', { name: `Field options for ${f.name}` }));
     expect(screen.getByRole('button', { name: 'Rename' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Required' }) !== null).toBe(offered);
@@ -72,7 +73,7 @@ test("renaming, requiring and deleting a field refresh the app's tables", async 
   const invalidated = vi.spyOn(client, 'invalidateQueries');
   const tablesRefreshed = () => invalidated.mock.calls.filter(([filters]) => JSON.stringify(filters?.queryKey) === '["tables","app1"]').length;
   const user = userEvent.setup();
-  renderApp(<FieldMenu field={name} appId="app1" />, '/', client);
+  renderApp(<FieldMenu field={name} table={t1} />, '/', client);
   const menu = await screen.findByRole('button', { name: 'Field options for Name' });
 
   await user.click(menu);
@@ -92,4 +93,62 @@ test("renaming, requiring and deleting a field refresh the app's tables", async 
   await user.click(screen.getByRole('button', { name: 'Delete field' }));
   await user.click(screen.getByRole('button', { name: 'Delete' }));
   await vi.waitFor(() => expect(tablesRefreshed()).toBe(3));
+});
+
+test('Use as record name is offered for a plain field that does not name records, and the one that does says so', async () => {
+  mockApi({ 'GET /api/me': { body: owner } });
+  const user = userEvent.setup();
+  const chosen: TableDef = { ...t1, labelFieldId: 'f_name' };
+  const cases: [TableDef, FieldDef, boolean][] = [[t1, kind, true], [t1, name, false], [chosen, name, true], [chosen, kind, false]];
+  for (const [table, f, names] of cases) {
+    const { unmount } = renderApp(<FieldMenu field={f} table={table} />);
+    await user.click(await screen.findByRole('button', { name: `Field options for ${f.name}` }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).queryByText('Records are named by this field') !== null, `${f.name} names records`).toBe(names);
+    expect(within(dialog).queryByRole('button', { name: 'Use as record name' }) !== null, `${f.name} offered`).toBe(!names);
+    unmount();
+  }
+});
+
+test('link, lookup and rollup fields neither offer nor show the record name', async () => {
+  mockApi({ 'GET /api/me': { body: owner } });
+  const user = userEvent.setup();
+  for (const f of linkTable.fields.filter((x) => x.type !== 'text')) {
+    const { unmount } = renderApp(<FieldMenu field={f} table={linkTable} />);
+    await user.click(await screen.findByRole('button', { name: `Field options for ${f.name}` }));
+    expect(screen.getByRole('button', { name: 'Rename' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Use as record name' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Records are named by this field')).not.toBeInTheDocument();
+    unmount();
+  }
+});
+
+test('Use as record name saves the choice on the table and refreshes the table, the app\'s tables and every record list', async () => {
+  const serial = equipment.fields.find((f) => f.id === 'f_serial')!;
+  mockApi({ 'GET /api/me': { body: owner }, 'PATCH /api/tables/t1': { body: { ...equipment, labelFieldId: 'f_serial' } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const invalidated = vi.spyOn(client, 'invalidateQueries');
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={serial} table={equipment} />, '/', client);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Serial number' }));
+  await user.click(screen.getByRole('button', { name: 'Use as record name' }));
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(patchBodies()).toEqual([{ labelFieldId: 'f_serial' }]);
+  expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'PATCH').map((c) => String(c[0]))).toEqual(['/api/tables/t1']);
+  const keys = invalidated.mock.calls.map(([filters]) => JSON.stringify(filters?.queryKey));
+  expect(keys).toEqual(expect.arrayContaining(['["table","t1"]', '["tables","app1"]', '["records"]']));
+});
+
+test('a refused record name choice shows the server message in the menu', async () => {
+  const serial = equipment.fields.find((f) => f.id === 'f_serial')!;
+  const message = 'Choose a field of this table that is not a link or a calculated field';
+  mockApi({
+    'GET /api/me': { body: owner },
+    'PATCH /api/tables/t1': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { labelFieldId: message } } } },
+  });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={serial} table={equipment} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Serial number' }));
+  await user.click(screen.getByRole('button', { name: 'Use as record name' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(message);
 });

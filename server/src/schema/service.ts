@@ -102,24 +102,74 @@ export async function createTable(pool: Pool, ctx: AccessContext, rawName: strin
         created_by uuid not null, updated_by uuid not null)`,
     );
   });
-  return { id, appId: ctx.appId, name, fields: [] };
+  return { id, appId: ctx.appId, name, labelFieldId: null, fields: [] };
 }
 
-export async function renameTable(pool: Pool, ctx: AccessContext, tableId: string, rawName: string): Promise<TableDef> {
-  await requireDesign(ctx, tableId);
-  const name = validateName(rawName, 'Table');
+const notALabelField = () => invalid({ labelFieldId: 'Choose a field of this table that is not a link or a calculated field' });
+
+/**
+ * Applies a checked change to a table's name and the field its records are named by, in one transaction: the table
+ * row, then the chosen field's row (the design lock order). The field must be a plain field of this very table; any
+ * other id, including one deleted meanwhile, gets the same field message.
+ */
+async function changeTable(
+  pool: Pool, ctx: AccessContext, tableId: string, change: { name?: string; labelFieldId?: string | null },
+): Promise<TableDef> {
   await designTransaction(pool, async (client) => {
     await lockTable(client, ctx, tableId);
-    try {
-      await client.query('update core.tables set name = $2 where id = $1', [tableId, name]);
-    } catch (err) {
-      if (isUniqueViolation(err)) throw new AppError('conflict', `A table named "${name}" already exists`);
-      throw err;
+    if (change.name !== undefined) {
+      try {
+        await client.query('update core.tables set name = $2 where id = $1', [tableId, change.name]);
+      } catch (err) {
+        if (isUniqueViolation(err)) throw new AppError('conflict', `A table named "${change.name}" already exists`);
+        throw err;
+      }
+    }
+    if (change.labelFieldId !== undefined) {
+      const fieldId = change.labelFieldId;
+      if (fieldId !== null) {
+        if (!isUuid(fieldId)) throw notALabelField();
+        const { rows } = await client.query<{ type: FieldType }>(
+          'select type from core.fields where id = $1 and table_id = $2 for update', [fieldId, tableId],
+        );
+        if (!rows[0] || !isPlainType(rows[0].type)) throw notALabelField();
+      }
+      try {
+        await client.query('update core.tables set label_field_id = $2 where id = $1', [tableId, fieldId]);
+      } catch (err) {
+        if (isForeignKeyViolation(err)) throw notALabelField();
+        throw err;
+      }
     }
   });
   const table = await getTable(pool, tableId);
   if (!table) throw notFound();
   return table;
+}
+
+export async function renameTable(pool: Pool, ctx: AccessContext, tableId: string, rawName: string): Promise<TableDef> {
+  await requireDesign(ctx, tableId);
+  return changeTable(pool, ctx, tableId, { name: validateName(rawName, 'Table') });
+}
+
+/** Chooses the plain field of this table its records are named by; null goes back to the first plain field. */
+export async function setLabelField(pool: Pool, ctx: AccessContext, tableId: string, fieldId: string | null): Promise<TableDef> {
+  await requireDesign(ctx, tableId);
+  return changeTable(pool, ctx, tableId, { labelFieldId: fieldId });
+}
+
+/**
+ * A table change from a request body: `labelFieldId` (a field id or null) and, when sent, `name`. Both are applied
+ * or neither is.
+ */
+export async function updateTable(
+  pool: Pool, ctx: AccessContext, tableId: string, patch: { name?: unknown; labelFieldId: unknown },
+): Promise<TableDef> {
+  await requireDesign(ctx, tableId);
+  const name = patch.name === undefined ? undefined : validateName(patch.name, 'Table');
+  const { labelFieldId } = patch;
+  if (labelFieldId !== null && typeof labelFieldId !== 'string') throw notALabelField();
+  return changeTable(pool, ctx, tableId, { ...(name !== undefined ? { name } : {}), labelFieldId });
 }
 
 /** The other tables this table's link fields point at, in id order. */
@@ -157,8 +207,8 @@ export async function deleteTable(pool: Pool, ctx: AccessContext, tableId: strin
 
 export async function listTables(pool: Pool, appId: string): Promise<TableDef[]> {
   if (!isUuid(appId)) return [];
-  const tables = await pool.query<{ id: string; name: string }>(
-    'select id, name from core.tables where app_id = $1 order by lower(name), id', [appId],
+  const tables = await pool.query<{ id: string; name: string; label_field_id: string | null }>(
+    'select id, name, label_field_id from core.tables where app_id = $1 order by lower(name), id', [appId],
   );
   const fields = await pool.query<FieldRow>(
     `select ${fieldColumns('f')}
@@ -171,7 +221,9 @@ export async function listTables(pool: Pool, appId: string): Promise<TableDef[]>
     list.push(toFieldDef(r));
     byTable.set(r.table_id, list);
   }
-  return tables.rows.map((t) => ({ id: t.id, appId, name: t.name, fields: byTable.get(t.id) ?? [] }));
+  return tables.rows.map((t) => ({
+    id: t.id, appId, name: t.name, labelFieldId: t.label_field_id, fields: byTable.get(t.id) ?? [],
+  }));
 }
 
 /** Trims and checks a choice list: 1 to 100 options, each 1 to 80 characters, unique ignoring case. */

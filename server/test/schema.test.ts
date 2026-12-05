@@ -52,7 +52,7 @@ test('creating a table makes a real table in the account schema', async () => {
   const t = await createTable(h.pool, ctx, 'Equipment');
   const cols = await columnsOf(h, ctx.accountId, t.id);
   expect(cols).toEqual(['id', 'version', 'created_at', 'updated_at', 'created_by', 'updated_by']);
-  expect(await getTable(h.pool, t.id)).toEqual({ id: t.id, appId: ctx.appId, name: 'Equipment', fields: [] });
+  expect(await getTable(h.pool, t.id)).toEqual({ id: t.id, appId: ctx.appId, name: 'Equipment', labelFieldId: null, fields: [] });
 });
 
 test('each field type gets its column type', async () => {

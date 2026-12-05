@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { Link } from 'react-router-dom';
 import type { FieldDef, LinkValue, Page, RecordDto } from '@shortline/shared';
 import { api } from '../api/client';
+import { namesWithNumbers } from './values';
 
 interface Props {
   /** A link field; its config names the table to search. */
@@ -15,15 +16,18 @@ interface Props {
   onCommit(value: LinkValue | null): void;
 }
 
-type Results = { items: RecordDto[] } | { failed: true } | null;
+/** The results so far for one search text: the pages loaded, the cursor to the next page, and how fetching that page went. */
+type Found = { items: RecordDto[]; nextCursor: string | null; query: string; more?: 'loading' | 'failed' };
+type Results = Found | { failed: true } | null;
 type Place = { left: number; width: number; maxHeight: number; top?: number; bottom?: number };
 
 const DEBOUNCE_MS = 250;
 const EDGE = 8;
 
-function searchPath(targetTableId: string, text: string): string {
+function searchPath(targetTableId: string, text: string, cursor: string | null = null): string {
   const query = new URLSearchParams({ limit: '20', sort: 'id', dir: 'asc' });
   if (text.trim() !== '') query.set('search', text.trim());
+  if (cursor !== null) query.set('cursor', cursor);
   return `/api/tables/${targetTableId}/records?${query.toString()}`;
 }
 
@@ -60,6 +64,8 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
   const focusNext = useRef<'input' | 'change' | null>(null);
   // Set when focus is put back on the search box by Escape, which must not open the list again.
   const quiet = useRef(false);
+  // Set by Show more to the number of results before it; once the next page is in, focus goes to the first new one.
+  const focusAfterMore = useRef<number | null>(null);
 
   // The picker shows its value; whoever holds the value (the grid, the record form) keeps the last pick until it is saved.
   const editing = value === null || changing;
@@ -68,11 +74,20 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
     const mine = ++latest.current;
     try {
       const page = await api<Page<RecordDto>>('GET', searchPath(targetTableId, query));
-      if (latest.current === mine) setResults({ items: page.items });
+      if (latest.current === mine) setResults({ items: page.items, nextCursor: page.nextCursor, query });
     } catch {
       if (latest.current === mine) setResults({ failed: true });
     }
   }, [targetTableId]);
+
+  // After Show more, focus stays on Show more while it is there; when the last page is in, it moves to the first new result.
+  useEffect(() => {
+    const from = focusAfterMore.current;
+    if (from === null) return;
+    focusAfterMore.current = null;
+    if (box.current?.querySelector('.show-more')) return;
+    box.current?.querySelectorAll<HTMLButtonElement>('.link-results li button')[from]?.focus();
+  }, [results]);
 
   useEffect(() => () => {
     clearTimeout(timer.current);
@@ -127,6 +142,22 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
     void search(text);
   }
 
+  /** Appends the next page of the same search; a newer search or closing the list drops its answer. */
+  async function showMore() {
+    if (!results || !('items' in results) || results.nextCursor === null || results.more === 'loading') return;
+    const { items, nextCursor, query } = results;
+    const mine = ++latest.current;
+    setResults({ items, nextCursor, query, more: 'loading' });
+    try {
+      const page = await api<Page<RecordDto>>('GET', searchPath(targetTableId, query, nextCursor));
+      if (latest.current !== mine) return;
+      focusAfterMore.current = items.length;
+      setResults({ items: [...items, ...page.items], nextCursor: page.nextCursor, query });
+    } catch {
+      if (latest.current === mine) setResults({ items, nextCursor, query, more: 'failed' });
+    }
+  }
+
   function close() {
     clearTimeout(timer.current);
     latest.current += 1;
@@ -162,7 +193,7 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
         input.current?.focus();
       }
     } else if (e.key === 'ArrowDown' && e.target === input.current && listed) {
-      const first = box.current?.querySelector<HTMLButtonElement>('.link-results button');
+      const first = box.current?.querySelector<HTMLButtonElement>('.link-results li button');
       if (first) {
         e.preventDefault();
         first.focus();
@@ -177,6 +208,8 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
     if (value !== null) setChanging(false);
   }
 
+  const found = results && 'items' in results ? results : null;
+  const shown = found ? namesWithNumbers(found.items) : null;
   const retry = failure?.retry ? <button type="button" onClick={() => onCommit(value)}>Try saving again</button> : null;
 
   return (
@@ -204,13 +237,17 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
               >
                 {results === null ? <p role="status" className="hint">Searching...</p> : null}
                 {results && 'failed' in results ? <p role="status" className="hint">Could not search. Try again.</p> : null}
-                {results && 'items' in results && results.items.length === 0 ? <p role="status" className="hint">No matching records</p> : null}
-                {results && 'items' in results && results.items.length > 0 ? (
+                {found && found.items.length === 0 ? <p role="status" className="hint">No matching records</p> : null}
+                {found && found.items.length > 0 ? (
                   <ul>
-                    {results.items.map((record) => (
-                      <li key={record.id}><button type="button" onClick={() => pick(record)}>{record.label}</button></li>
+                    {found.items.map((record) => (
+                      <li key={record.id}><button type="button" onClick={() => pick(record)}>{shown?.get(record.id) ?? record.label}</button></li>
                     ))}
                   </ul>
+                ) : null}
+                {found?.more === 'failed' ? <p role="status" className="hint">Could not load more records. Try again.</p> : null}
+                {found && found.nextCursor !== null ? (
+                  <button type="button" className="show-more" aria-busy={found.more === 'loading' ? true : undefined} onClick={() => void showMore()}>Show more</button>
                 ) : null}
               </div>
             ) : null}

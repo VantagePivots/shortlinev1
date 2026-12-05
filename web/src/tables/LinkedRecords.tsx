@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { FieldDef, TableDef } from '@shortline/shared';
 import { ApiFailure } from '../api/client';
 import { fetchAppTables, tablesKey, useLinkedRecords } from './useRecords';
+import { namesWithNumbers } from './values';
 
 const GENERIC = 'Something went wrong. Try again.';
 
@@ -29,6 +30,7 @@ function Section({ source, recordId }: { source: Source; recordId: string }) {
   const navigate = useNavigate();
   const titleId = useId();
   const list = useLinkedRecords(child.id, field.id, recordId);
+  const names = namesWithNumbers(list.records);
   const newRecord = `/tables/${child.id}/records/new?${new URLSearchParams({ link: field.id, to: recordId }).toString()}`;
 
   return (
@@ -44,7 +46,7 @@ function Section({ source, recordId }: { source: Source; recordId: string }) {
       {list.records.length > 0 ? (
         <ul className="linked-list">
           {list.records.map((r) => (
-            <li key={r.id}><Link className="record-link" to={`/tables/${child.id}/records/${r.id}`}>{r.label}</Link></li>
+            <li key={r.id}><Link className="record-link" to={`/tables/${child.id}/records/${r.id}`}>{names.get(r.id) ?? r.label}</Link></li>
           ))}
         </ul>
       ) : null}

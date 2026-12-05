@@ -333,3 +333,65 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'work-orders-table');
 });
+
+test('loads named by their ticket: choosing the field records are named by', async ({ page, request }, info) => {
+  await signUpAndOpenShop(page, request, info);
+  await newTable(page, info, 'Loads');
+  await addField(page, info, { name: 'Date', kind: 'Date' });
+  await addField(page, info, { name: 'Ticket', kind: 'Text' });
+  for (const ticket of ['T-100', 'T-101']) {
+    await page.getByRole('button', { name: 'New record' }).click();
+    await page.getByLabel('Date', { exact: true }).fill('2026-10-01');
+    await page.getByLabel('Ticket', { exact: true }).fill(ticket);
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+  }
+  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await newTable(page, info, 'Deliveries');
+  await addField(page, info, { name: 'Note', kind: 'Text' });
+  await addField(page, info, { name: 'Load', kind: 'Link to another table', selects: { 'Table to link to': 'Loads' } });
+
+  // Named by the date, the two loads are told apart only by their record numbers.
+  const results = page.locator('.link-results');
+  await page.getByRole('button', { name: 'New record' }).click();
+  await page.getByLabel('Search for Load').click();
+  await expect(results.getByRole('button', { name: '2026-10-01 (record 1)' })).toBeVisible();
+  await expect(results.getByRole('button', { name: '2026-10-01 (record 2)' })).toBeVisible();
+  await expect(results.getByRole('button')).toHaveCount(2);
+  await expectNoSidewaysScroll(page, info);
+
+  // Name the loads by their ticket from the Ticket field's menu.
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Shop' }).click();
+  await page.getByRole('link', { name: 'Loads', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
+  await page.getByRole('button', { name: 'Field options for Ticket' }).click();
+  const menu = page.getByRole('dialog', { name: 'Field options for Ticket' });
+  await expectNoSidewaysScroll(page, info);
+  await menu.getByRole('button', { name: 'Use as record name' }).click();
+  await expect(menu).toBeHidden();
+  await page.getByRole('button', { name: 'Field options for Ticket' }).click();
+  await expect(menu.getByText('Records are named by this field')).toBeVisible();
+  await expect(menu.getByRole('button', { name: 'Use as record name' })).toHaveCount(0);
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'field-menu-record-name');
+  await menu.getByRole('button', { name: 'Close' }).click();
+
+  // A new delivery now picks its load by ticket.
+  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await page.getByRole('link', { name: 'Deliveries', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Rename table Deliveries' })).toBeVisible();
+  await page.getByRole('button', { name: 'New record' }).click();
+  const search = page.getByLabel('Search for Load');
+  await search.click();
+  await expect(results.getByRole('button', { name: 'T-100', exact: true })).toBeVisible();
+  await expect(results.getByRole('button', { name: 'T-101', exact: true })).toBeVisible();
+  await expect(results.getByRole('button')).toHaveCount(2);
+  await expectListInsideViewport(page);
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'loads-picker');
+  await search.fill('T-101');
+  await expect(results.getByRole('button')).toHaveCount(1);
+  await results.getByRole('button', { name: 'T-101', exact: true }).click();
+  await expect(page.getByRole('group', { name: 'Load' }).getByRole('link', { name: 'T-101' })).toBeVisible();
+});

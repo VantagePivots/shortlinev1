@@ -1,7 +1,23 @@
-import type { CellValue, FieldDef, LinkValue } from '@shortline/shared';
+import type { CellValue, FieldDef, LinkValue, TableDef } from '@shortline/shared';
 
 /** Lookup and rollup values come from other records; they are shown but never written. */
 export const isCalculated = (field: FieldDef): boolean => field.type === 'lookup' || field.type === 'rollup';
+
+const isPlain = (field: FieldDef): boolean => field.type !== 'link' && !isCalculated(field);
+
+/** The field a table's records are named by, by the server's rule: the chosen field while it is a plain field of the table, else the first plain field by position. */
+export function recordNameField(table: TableDef): FieldDef | null {
+  const chosen = table.labelFieldId === null ? undefined : table.fields.find((f) => f.id === table.labelFieldId);
+  if (chosen && isPlain(chosen)) return chosen;
+  return [...table.fields].sort((a, b) => a.position - b.position).find(isPlain) ?? null;
+}
+
+/** The text to show for each record in a list, by record id: its name, with its record number when another record in the list has the same name. */
+export function namesWithNumbers(records: { id: string; label: string }[]): Map<string, string> {
+  const counts = new Map<string, number>();
+  for (const r of records) counts.set(r.label, (counts.get(r.label) ?? 0) + 1);
+  return new Map(records.map((r) => [r.id, (counts.get(r.label) ?? 0) > 1 ? `${r.label} (record ${r.id})` : r.label]));
+}
 
 export function isLinkValue(value: CellValue | undefined): value is LinkValue {
   return typeof value === 'object' && value !== null;

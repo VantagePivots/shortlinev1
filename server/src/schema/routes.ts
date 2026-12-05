@@ -6,7 +6,7 @@ import { notFound } from '../lib/common.js';
 import { authorize } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext } from '../access/context.js';
 import {
-  addField, createTable, deleteField, deleteTable, listTables, renameTable, tableIdOfField, updateField,
+  addField, createTable, deleteField, deleteTable, listTables, renameTable, tableIdOfField, updateField, updateTable,
 } from './service.js';
 
 type Body = Record<string, unknown>;
@@ -30,7 +30,9 @@ export function registerSchemaRoutes(app: FastifyInstance, deps: { pool: Pool })
 
   app.patch<{ Params: { tableId: string } }>('/api/tables/:tableId', guard, async (req) => {
     const { ctx } = await resolveTableContext(pool, req.me, req.params.tableId);
-    return renameTable(pool, ctx, req.params.tableId, bodyOf(req.body).name as string);
+    const b = bodyOf(req.body);
+    if (b.labelFieldId !== undefined) return updateTable(pool, ctx, req.params.tableId, { name: b.name, labelFieldId: b.labelFieldId });
+    return renameTable(pool, ctx, req.params.tableId, b.name as string);
   });
 
   app.delete<{ Params: { tableId: string } }>('/api/tables/:tableId', guard, async (req, reply) => {

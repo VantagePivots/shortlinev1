@@ -7,6 +7,7 @@ export const table: TableDef = {
   id: 't1',
   appId: 'app1',
   name: 'Tractors',
+  labelFieldId: null,
   fields: [
     { id: NAME_ID, tableId: 't1', name: 'Name', type: 'text', required: false, position: 0, options: null, config: null },
     { id: YEAR_ID, tableId: 't1', name: 'Year', type: 'number', required: false, position: 1, options: null, config: null },
@@ -27,6 +28,7 @@ export const equipment: TableDef = {
   id: 't1',
   appId: 'app1',
   name: 'Equipment',
+  labelFieldId: null,
   fields: [
     field(NAME_ID, 't1', 'Name', 'text', null, 0),
     field('f_serial', 't1', 'Serial number', 'text', null, 1),
@@ -38,6 +40,7 @@ export const workOrders: TableDef = {
   id: 't2',
   appId: 'app1',
   name: 'Work Orders',
+  labelFieldId: null,
   fields: [
     field('f_title', 't2', 'Title', 'text', null, 0),
     field('f_cost', 't2', 'Cost', 'number', null, 1),
@@ -54,6 +57,7 @@ export const linkTable: TableDef = {
   id: 't2',
   appId: 'app1',
   name: 'Work Orders',
+  labelFieldId: null,
   fields: [
     field('f_title', 't2', 'Title', 'text', null, 0),
     field('f_link', 't2', 'Equipment', 'link', { kind: 'link', targetTableId: 't1' }, 1),

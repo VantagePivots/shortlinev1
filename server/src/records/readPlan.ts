@@ -46,8 +46,10 @@ export function relatedTableIds(table: TableDef): string[] {
   return [...ids].sort();
 }
 
-/** The field a record is named by: the first by position whose type is plain. */
+/** The field a record is named by: the one the table's designer chose, if it is still a plain field of the table; otherwise the first by position whose type is plain. */
 export function labelField(table: TableDef): FieldDef | null {
+  const chosen = table.labelFieldId === null ? undefined : table.fields.find((f) => f.id === table.labelFieldId);
+  if (chosen && isPlainType(chosen.type)) return chosen;
   return table.fields.find((f) => isPlainType(f.type)) ?? null;
 }
 

@@ -110,6 +110,7 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .modal h2 { overflow-wrap: anywhere; }
 .menu-list { display: grid; gap: 8px; margin-bottom: 16px; }
 .menu-list button[aria-pressed='true'] { background: var(--ink); color: var(--paper); }
+.menu-list .menu-note { margin: 0; padding: 8px 0; color: var(--muted); overflow-wrap: anywhere; }
 
 .grid-wrap { margin-bottom: 16px; }
 .grid-alert { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
@@ -169,6 +170,7 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .link-results ul { list-style: none; margin: 0; padding: 0; }
 .link-results li button { width: 100%; justify-content: flex-start; text-align: left; border-color: transparent; overflow-wrap: anywhere; }
 .link-results .hint { margin: 0; padding: 8px; }
+.link-results .show-more { width: 100%; margin-top: 4px; }
 
 /* Linked records under a parent's record page */
 .linked-records { margin-top: 32px; max-width: 640px; }

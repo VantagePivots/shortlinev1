@@ -2,6 +2,19 @@
 
 Items deliberately left for later stages.
 
+## Stage 3 (forms)
+
+- A record's name is one field. A name built from two fields, such as date and ticket, is not offered.
+
+## Stage 3, grid save path
+
+- A save that fails the same way every time (403, 404, or a 422 with no message for that field) can be retried forever, and the alert offers no Reload.
+- A save that races a field deletion answers 409 "Someone else is changing this app" and the grid locks the cell until Reload; the server needs a distinct code for a retryable conflict so the grid can retry it.
+- Escape after a refused value returns to the refused value, and that cell ignores outside changes until its next save or Reload.
+- The record store's error mapper writes no log line; give the store a logger and log the Postgres code and message when it maps an error.
+- `Try saving again` does nothing while a newer save of the same cell is out, or after a save that was out when Reload was pressed fails.
+- After a version conflict on one cell, other cells of the same record still accept input that will also conflict.
+
 ## Stage 5 (permission rules)
 
 - `GET /api/tables/:tableId` and `GET /api/apps/:appId/tables` return every field definition without consulting hidden fields.
@@ -13,7 +26,7 @@ Items deliberately left for later stages.
 - The "linked from <n> records" count includes child records outside the caller's record filter.
 - Dependents messages name tables and fields whatever the caller's hidden fields.
 - `GET /api/apps/:appId/tables` shows link settings and tables the caller may not view, and the linked-records sections are built from it.
-- A hidden first plain field turns labels into `Record <id>` instead of moving to the next field.
+- A hidden record-name field (the chosen one, or the first plain field) turns labels into `Record <id>` instead of moving to the next field.
 - A write's read-back applies the write decision's hidden fields, not the view decision's, and is not filtered by the record filter.
 
 ## Before real users
