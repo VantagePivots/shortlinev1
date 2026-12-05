@@ -58,6 +58,23 @@ function isControl(c: string): boolean {
   return c !== '\t' && c !== '\r' && c !== '\n' && CONTROL.test(c);
 }
 
+/**
+ * True when the UTF-16 unit at `i` is half of a surrogate pair with its other half missing: text that is not a whole
+ * character, which nothing can store.
+ */
+function isLoneSurrogate(text: string, i: number): boolean {
+  const unit = text.charCodeAt(i);
+  if (unit >= 0xd800 && unit <= 0xdbff) {
+    const next = text.charCodeAt(i + 1);
+    return !(next >= 0xdc00 && next <= 0xdfff);
+  }
+  if (unit >= 0xdc00 && unit <= 0xdfff) {
+    const before = i > 0 ? text.charCodeAt(i - 1) : 0;
+    return !(before >= 0xd800 && before <= 0xdbff);
+  }
+  return false;
+}
+
 /** True when the text has nothing in it but spaces of any kind, so there is no formula yet. */
 export function isBlankFormula(text: string): boolean {
   return ONLY_SPACE.test(text);
@@ -68,7 +85,12 @@ class Lexer {
   private pos = 0;
   private current: Token | null = null;
 
-  constructor(private readonly text: string) {}
+  /** Half of a surrogate pair is refused wherever it is, before anything else is read: nothing can store it. */
+  constructor(private readonly text: string) {
+    for (let i = 0; i < text.length; i++) {
+      if (isLoneSurrogate(text, i)) refuse("The formula contains a character that can't be used", i);
+    }
+  }
 
   peek(): Token {
     this.current ??= this.read();

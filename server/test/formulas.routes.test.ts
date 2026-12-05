@@ -116,3 +116,17 @@ test('extra keys beside the expression are ignored: only the checked tree is sto
   expect([added.statusCode, added.json().config]).toEqual([201,
     { kind: 'formula', resultType: 'number', expression: '[Hours]', ast: { k: 'field', id: s.hours } }]);
 });
+
+test('half of a surrogate pair in a formula answers 422 under expression on add and on change, and nothing is stored', async () => {
+  const s = await setup();
+  const cut = '"Tractor \ud83d" & [Hours]';
+  const message = "The formula contains a character that can't be used (at character 10)";
+  const added = await s.call('POST', `/api/tables/${s.wo}/fields`, { name: 'Label', type: 'formula', config: { expression: cut } });
+  expect([added.statusCode, added.json().error.fields]).toEqual([422, { expression: message }]);
+  const total = (await s.call('POST', `/api/tables/${s.wo}/fields`, { name: 'Total', type: 'formula', config: { expression: '[Hours]' } })).json().id;
+  const changed = await s.call('PATCH', `/api/fields/${total}`, { config: { expression: cut } });
+  expect([changed.statusCode, changed.json().error.fields]).toEqual([422, { expression: message }]);
+  const fields = (await s.call('GET', `/api/tables/${s.wo}`)).json().fields as FieldDef[];
+  expect(fields.map((f) => f.name)).toEqual(['Hours', 'Rate', 'Total']);
+  expect(formulaOf(fields, total)).toMatchObject({ expression: '[Hours]' });
+});

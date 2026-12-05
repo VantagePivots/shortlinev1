@@ -365,3 +365,16 @@ test('every new form reads, prints in the usual way, and reads back to the same 
     expect(tree(printed)).toBe(tree(text));
   }
 });
+
+test('half of a surrogate pair anywhere in a formula is a character that can\'t be used, at its place', () => {
+  const cant = "The formula contains a character that can't be used";
+  expect(problem('1 + \ud800')).toBe(`${cant} (at character 5)`);
+  expect(problem('1 + \udc00 + 2')).toBe(`${cant} (at character 5)`);
+  expect(problem('"ab\ud83d" & 1')).toBe(`${cant} (at character 4)`);
+  expect(problem('"ab\ude00"')).toBe(`${cant} (at character 4)`);
+  expect(problem('[Ho\ud83durs]')).toBe(`${cant} (at character 4)`);
+  expect(problem('[Hours\ude00]')).toBe(`${cant} (at character 7)`);
+  expect(problem('abc\ud800')).toBe(`${cant} (at character 4)`);
+  // A whole pair is one character, in text and in names.
+  expect(tree('"🚜" & [🚜]')).toBe('(& "🚜" [🚜])');
+});
