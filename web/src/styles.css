@@ -165,3 +165,11 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .link-results ul { list-style: none; margin: 0; padding: 0; }
 .link-results li button { width: 100%; justify-content: flex-start; text-align: left; border-color: transparent; overflow-wrap: anywhere; }
 .link-results .hint { margin: 0; padding: 8px; }
+
+/* Linked records under a parent's record page */
+.linked-records { margin-top: 32px; max-width: 640px; }
+.linked-section { margin-bottom: 24px; }
+.linked-section h2 { overflow-wrap: anywhere; }
+.linked-list { list-style: none; margin: 0 0 8px; padding: 0; }
+.linked-list li { border-bottom: 1px solid var(--line); }
+.linked-section .actions { flex-wrap: wrap; }

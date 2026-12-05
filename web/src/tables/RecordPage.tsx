@@ -1,12 +1,13 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { CellValue, RecordDto, TableDef } from '@shortline/shared';
+import type { CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
 import { api, ApiFailure } from '../api/client';
 import { Page } from '../ui';
 import { CellEditor } from './CellEditor';
 import { ConfirmDialog, deleteQuestion } from './Dialogs';
 import { NotFound } from './TablePage';
+import { LinkedRecords } from './LinkedRecords';
 import { LinkPicker } from './LinkPicker';
 import { fetchTable, recordKey, tableKey, useRecordMutations } from './useRecords';
 import { displayText, isCalculated, isLinkValue, sameValue, toWire } from './values';
@@ -17,15 +18,19 @@ const failureText = (err: unknown) => (err instanceof ApiFailure ? err.message :
 interface FormProps {
   table: TableDef;
   record: RecordDto | null;
+  /** Values a new record starts with, such as the link to the record it was added from. */
+  initial?: Record<string, CellValue>;
+  /** Where Save goes after creating a record; the table page when not given. */
+  afterCreate?: string;
   onReload?(): Promise<void>;
 }
 
-function RecordForm({ table, record, onReload }: FormProps) {
+function RecordForm({ table, record, initial, afterCreate, onReload }: FormProps) {
   const navigate = useNavigate();
   const mutations = useRecordMutations(table.id);
   const fields = [...table.fields].sort((a, b) => a.position - b.position);
 
-  const [values, setValues] = useState<Record<string, CellValue>>(() => ({ ...record?.values }));
+  const [values, setValues] = useState<Record<string, CellValue>>(() => ({ ...initial, ...record?.values }));
   const saved = record;
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [alert, setAlert] = useState<{ message: string; conflict: boolean } | null>(null);
@@ -50,7 +55,7 @@ function RecordForm({ table, record, onReload }: FormProps) {
       if (!saved) {
         const sent = Object.fromEntries(fields.filter((f) => !isCalculated(f) && f.id in values).map((f) => [f.id, toWire(values[f.id] ?? null)]));
         await mutations.create(sent);
-        navigate(`/tables/${table.id}`);
+        navigate(afterCreate ?? `/tables/${table.id}`);
         return;
       }
       const changed = Object.fromEntries(fields.filter((f) => !isCalculated(f) && !sameValue(values[f.id] ?? null, saved.values[f.id] ?? null)).map((f) => [f.id, toWire(values[f.id] ?? null)]));
@@ -139,6 +144,19 @@ function RecordForm({ table, record, onReload }: FormProps) {
   );
 }
 
+// A record id from the address; anything else is never put in a request.
+const ID_IN_URL = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** What `?link=<link field>&to=<record>` asks for: the link field and the id, or null when the address does not name a link field of this table. */
+function prefillFrom(table: TableDef, params: URLSearchParams): { field: FieldDef; to: string; target: string } | null {
+  const link = params.get('link');
+  const to = params.get('to');
+  if (link === null || to === null || !ID_IN_URL.test(to)) return null;
+  const field = table.fields.find((f) => f.id === link);
+  if (!field || field.config?.kind !== 'link') return null;
+  return { field, to, target: field.config.targetTableId };
+}
+
 /** Keyed on the table and record so moving between records always mounts fresh and fetches. */
 export function RecordPage() {
   const { tableId = '', id = 'new' } = useParams();
@@ -149,12 +167,23 @@ function RecordPageBody() {
   const { tableId = '', id } = useParams();
   const queryClient = useQueryClient();
   const [generation, setGeneration] = useState(0);
+  const [params] = useSearchParams();
   const table = useQuery({ queryKey: tableKey(tableId), queryFn: () => fetchTable(tableId) });
   const record = useQuery({
     queryKey: recordKey(tableId, id ?? ''),
     queryFn: () => api<RecordDto>('GET', `/api/tables/${tableId}/records/${id}`),
     enabled: id !== undefined,
     // Every open fetches the record again; once open, the form keeps its own copy and only Reload fetches again.
+    refetchOnMount: 'always',
+    staleTime: Infinity,
+  });
+
+  const prefill = id === undefined && table.data ? prefillFrom(table.data, params) : null;
+  const parent = useQuery({
+    queryKey: recordKey(prefill?.target ?? '', prefill?.to ?? ''),
+    queryFn: () => api<RecordDto>('GET', `/api/tables/${prefill?.target}/records/${prefill?.to}`),
+    enabled: prefill !== null,
+    retry: false,
     refetchOnMount: 'always',
     staleTime: Infinity,
   });
@@ -184,7 +213,14 @@ function RecordPageBody() {
   return (
     <Page title={id === undefined ? 'New record' : 'Record'}>
       {back}
-      {id === undefined ? <RecordForm table={def} record={null} /> : null}
+      {id === undefined && prefill !== null && parent.isPending ? <p role="status">Loading linked record...</p> : null}
+      {id === undefined && (prefill === null || !parent.isPending) ? (
+        <RecordForm
+          table={def}
+          record={null}
+          {...(prefill && parent.data ? { initial: { [prefill.field.id]: { id: prefill.to, label: parent.data.label } }, afterCreate: `/tables/${prefill.target}/records/${prefill.to}` } : {})}
+        />
+      ) : null}
       {loading ? <p role="status">Loading record...</p> : null}
       {id !== undefined && record.isError ? (
         <>
@@ -193,6 +229,7 @@ function RecordPageBody() {
         </>
       ) : null}
       {id !== undefined && ready ? <RecordForm key={generation} table={def} record={record.data} onReload={reload} /> : null}
+      {id !== undefined && ready ? <LinkedRecords table={def} recordId={id} /> : null}
     </Page>
   );
 }

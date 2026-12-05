@@ -80,3 +80,27 @@ export function useRecords(tableId: string, sort: Sort) {
     ...mutations,
   };
 }
+
+/** The records of a child table whose link field points at the given record, 50 at a time. Under `recordsKey(child)`, so creating a child record refreshes it. */
+export function useLinkedRecords(childTableId: string, linkFieldId: string, recordId: string) {
+  const query = useInfiniteQuery({
+    queryKey: [...recordsKey(childTableId), 'linked', linkFieldId, recordId],
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) => {
+      const params = new URLSearchParams({ limit: String(PAGE_SIZE), sort: 'id', dir: 'asc', linkField: linkFieldId, linkedTo: recordId });
+      if (pageParam) params.set('cursor', pageParam);
+      return api<Page<RecordDto>>('GET', `/api/tables/${childTableId}/records?${params.toString()}`);
+    },
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });
+
+  return {
+    records: query.data?.pages.flatMap((p) => p.items) ?? [],
+    isPending: query.isPending,
+    isLoadingMore: query.isFetchingNextPage,
+    error: query.error,
+    hasMore: query.hasNextPage,
+    loadMore: () => void query.fetchNextPage(),
+    retry: () => void query.refetch(),
+  };
+}

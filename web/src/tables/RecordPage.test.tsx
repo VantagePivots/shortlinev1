@@ -15,6 +15,7 @@ function calls(method: string) {
 
 const base = {
   'GET /api/me': { body: owner },
+  'GET /api/apps/app1/tables': { body: [table] },
   'GET /api/tables/t1': { body: table },
   'GET /api/tables/t1/records/r1': { body: record(1) },
   'GET /api/tables/t1/records': { body: { items: [record(1)], nextCursor: null } },
@@ -184,4 +185,40 @@ test('a new record picks its link by search and sends the id, with no calculated
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await screen.findByRole('heading', { name: /Work Orders/ });
   expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { f_title: 'Belt', f_link: '7' } });
+});
+
+describe('a new record started from a parent', () => {
+  const prefilled = { ...base, 'GET /api/tables/t2': { body: linkTable }, 'GET /api/tables/t1/records/r1': { body: record(1) },
+    'POST /api/tables/t2/records': { status: 201, body: workOrder(9, { id: 'r1', label: 'Tractor 1' }) } };
+
+  test('a link that names no link field of the table is ignored', async () => {
+    mockApi(prefilled);
+    renderApp(<App />, '/tables/t2/records/new?link=f_title&to=r1');
+    await screen.findByLabelText('Title');
+    expect(within(screen.getByRole('group', { name: 'Equipment' })).queryByRole('link')).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.map((c) => String(c[0]))).not.toContain('/api/tables/t1/records/r1');
+  });
+
+  test.each([['an unknown link field', 'link=f_nope&to=r1'], ['a to that is not a record id', 'link=f_link&to=..%2F..%2Fapi%2Fme'], ['a to the fetch cannot find', 'link=f_link&to=r404']])('%s leaves the form usable with the link blank', async (_name, query) => {
+    mockApi(prefilled);
+    renderApp(<App />, `/tables/t2/records/new?${query}`);
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Title'), 'Belt');
+    expect(within(screen.getByRole('group', { name: 'Equipment' })).queryByRole('link')).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('..'))).toEqual([]);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('heading', { name: /Work Orders/ });
+    expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { f_title: 'Belt' } });
+  });
+
+  test('a prefilled link is sent on Save without being touched, and Save goes to the parent', async () => {
+    mockApi({ ...prefilled, 'GET /api/apps/app1/tables': { body: [table, linkTable] } });
+    renderApp(<App />, '/tables/t2/records/new?link=f_link&to=r1');
+    const user = userEvent.setup();
+    await screen.findByRole('link', { name: 'Tractor 1' });
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('heading', { name: 'Record' });
+    expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { f_link: 'r1' } });
+    expect(await screen.findByLabelText('Name')).toHaveValue('Tractor 1');
+  });
 });
