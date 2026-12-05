@@ -2,8 +2,10 @@ import type { FormDef, Me } from '@shortline/shared';
 import pg from 'pg';
 import type { AccessContext } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
+import { authorize } from '../src/access/authorize.js';
 import { AppError } from '../src/errors.js';
 import { createForm, deleteForm, listForms, readForm, tableIdOfForm, updateForm } from '../src/forms/service.js';
+import { RecordStore, type StoreLog } from '../src/records/store.js';
 import { addField, createTable, deleteField, getTable, updateField } from '../src/schema/service.js';
 import { trackHarnesses } from './harness.js';
 import { buildHauling, entry, loadEntry, type Hauling } from './hauling.js';
@@ -276,3 +278,95 @@ async function contextOf(s: Hauling, cookie: string, appName: string): Promise<A
   const made = await s.h.app.inject({ method: 'POST', url: '/api/apps', headers: { cookie }, payload: { name: appName } });
   return resolveAppContext(s.h.pool, me, made.json().id as string);
 }
+
+/** A store whose mapped database errors are kept, for the forms service to log through. */
+function loggingStore(s: Hauling) {
+  const lines: unknown[][] = [];
+  const log: StoreLog = { warn: (...args) => { lines.push(args); } };
+  return { store: new RecordStore(s.h.pool, authorize, { log }), log, lines };
+}
+
+/** Throws `error` from the first statement whose text matches, and lets every other statement through. */
+function failFirst(match: RegExp, error: object) {
+  const query = pg.Client.prototype.query;
+  let thrown = false;
+  vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+    const text = typeof args[0] === 'string' ? args[0] : String((args[0] as { text?: unknown })?.text);
+    if (!thrown && match.test(text)) {
+      thrown = true;
+      const err = Object.assign(new Error('planted'), error);
+      const callback = args[args.length - 1];
+      if (typeof callback === 'function') {
+        queueMicrotask(() => (callback as (e: Error) => void)(err));
+        return undefined;
+      }
+      return Promise.reject(err);
+    }
+    return (query as (...a: unknown[]) => unknown).apply(this, args);
+  } as never);
+}
+
+test('a text default holds whatever a record could hold, stored as the record would store it', async () => {
+  const s = await buildHauling(makeHarness);
+  const { f } = s;
+  const odd = 'a\ud800b';
+  const record = await s.store.create(s.ctx, s.loads, { [f.unit]: s.r.north.id, [f.truck]: s.r.truck1.id, [f.ticket]: odd });
+  const form = await create(s, { name: 'Odd text', fields: [entry(f.unit), entry(f.truck), entry(f.ticket, { default: odd })] });
+  expect(form.fields[2]!.default).toBe(record.values[f.ticket]);
+  const stored = (await s.h.pool.query('select default_value from core.form_fields where form_id = $1 and field_id = $2', [form.id, f.ticket])).rows;
+  expect(stored).toEqual([{ default_value: record.values[f.ticket] }]);
+  await expect(s.store.create(s.ctx, s.loads, { [f.unit]: s.r.north.id, [f.truck]: s.r.truck1.id, [f.ticket]: 'a\0b' }))
+    .rejects.toMatchObject({ fields: { [f.ticket]: 'Enter text' } });
+  await refused(create(s, { name: 'Nul', fields: [entry(f.unit), entry(f.truck), entry(f.ticket, { default: 'a\0b' })] }), { [f.ticket]: 'Enter text' });
+});
+
+test('a value the database cannot read in a form write is refused as the list, logged, and nothing is stored', async () => {
+  const s = await buildHauling(makeHarness);
+  const { store, lines } = loggingStore(s);
+  failFirst(/insert into core\.form_fields/, { code: '22P02', message: 'invalid input syntax for type json' });
+  await expect(createForm(s.h.pool, store, s.ctx, s.loads.id, loadEntry(s)))
+    .rejects.toMatchObject({ code: 'invalid', fields: { fields: "Give the form's fields as a list" } });
+  expect(lines).toEqual([[{ pgCode: '22P02', pgMessage: 'invalid input syntax for type json' }, 'forms answered invalid']]);
+  expect(await formCount(s)).toBe(0);
+});
+
+test('a create whose answer cannot be read back stores nothing', async () => {
+  const s = await buildHauling(makeHarness);
+  failFirst(/from core\.form_fields where form_id/, { code: '57014', message: 'canceling statement due to statement timeout' });
+  await expect(create(s, loadEntry(s))).rejects.toMatchObject({ code: 'busy' });
+  expect(await formCount(s)).toBe(0);
+  const form = await create(s, loadEntry(s));
+  expect(form.name).toBe('Load entry');
+});
+
+test('a body with thousands of entries is refused before any record is read', async () => {
+  const s = await buildHauling(makeHarness);
+  const { f } = s;
+  const many = vi.spyOn(s.store, 'getMany');
+  const fields = Array.from({ length: 5000 }, (_, i) => entry(f.unit, { default: String(i + 1) }));
+  await refused(create(s, { name: 'Huge', fields }), { fields: 'A field can be on a form only once' });
+  await refused(create(s, { name: '', fields: [...fields.slice(0, 1), entry('nope')] }),
+    { name: "Form name can't be blank", fields: 'Choose fields of this table' });
+  expect(many).not.toHaveBeenCalled();
+  expect(await formCount(s)).toBe(0);
+});
+
+test('form reads cut off at the time limit answer busy and are logged', async () => {
+  const s = await buildHauling(() => makeHarness({ statementTimeoutMs: 300 }));
+  const form = await create(s, loadEntry(s));
+  const { store, log, lines } = loggingStore(s);
+  const holder = await s.h.pool.connect();
+  try {
+    await holder.query('begin');
+    await holder.query('lock table core.forms in access exclusive mode');
+    await expect(listForms(s.h.pool, s.ctx, s.loads.id, log)).rejects.toMatchObject({ code: 'busy' });
+    await expect(readForm(s.h.pool, store, s.ctx, form.id)).rejects.toMatchObject({ code: 'busy' });
+    await expect(deleteForm(s.h.pool, s.ctx, form.id, log)).rejects.toMatchObject({ code: 'busy' });
+  } finally {
+    await holder.query('rollback');
+    holder.release();
+  }
+  expect(lines).toHaveLength(3);
+  expect(lines.every(([details, message]) => (details as { pgCode: string }).pgCode === '57014' && message === 'forms answered busy')).toBe(true);
+  expect((await readForm(s.h.pool, store, s.ctx, form.id)).form.name).toBe('Load entry');
+});

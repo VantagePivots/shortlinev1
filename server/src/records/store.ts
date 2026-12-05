@@ -55,13 +55,13 @@ const NO_LOG: StoreLog = { warn: () => undefined };
  * deadlock Postgres broke by rolling this statement back (40P01), is a clash with that change, and a statement
  * cancelled for running past the statement timeout (57014) says it took too long; both are `busy`, which a retry can
  * fix. Each of those is logged with its Postgres code and message only (never the statement or its values). Any other
- * error is returned as it is and not logged.
+ * error is returned as it is and not logged. `source` names, in the log line, what met the error.
  */
-export function storeError(err: unknown, log: StoreLog): unknown {
+export function storeError(err: unknown, log: StoreLog, source = 'record store'): unknown {
   const answered = (answer: AppError): AppError => {
     log.warn(
       { pgCode: pgCode(err) ?? '', pgMessage: String((err as { message?: unknown }).message ?? '') },
-      answer.code === 'busy' ? 'record store answered busy' : 'record store answered not found',
+      answer.code === 'busy' ? `${source} answered busy` : `${source} answered not found`,
     );
     return answer;
   };
@@ -127,7 +127,8 @@ function cursorValueFits(cast: SortCast, v: string | boolean | null): boolean {
 
 export class RecordStore {
   private readonly limits: StoreLimits;
-  private readonly log: StoreLog;
+  /** Where mapped database errors are reported; services that read beside the store report theirs here too. */
+  readonly log: StoreLog;
 
   constructor(private readonly pool: Pool, private readonly authorize: Authorize, opts: StoreOptions = {}) {
     this.limits = opts.limits ?? LIMITS;
@@ -282,8 +283,8 @@ export class RecordStore {
   }
 
   /**
-   * The records with these ids the caller can see, in one read whatever the number of ids; ids that are malformed, gone
-   * or outside the record filter are left out. The ids are bound as one array, so the bound values do not grow with them.
+   * The records with these ids the caller can see, in id order, in one read whatever the number of ids; ids that are
+   * malformed, gone or outside the record filter are left out. The ids are bound as one array, so the bound values do not grow with them.
    */
   async getMany(ctx: AccessContext, table: TableDef, ids: readonly string[]): Promise<RecordDto[]> {
     const decision = await this.decide(ctx, table, 'view');
@@ -294,7 +295,8 @@ export class RecordStore {
     const where = [`r.id = any(${p.add(wanted)}::bigint[])`];
     if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
     const { rows } = await this.guarded(() => this.pool.query<Row>(
-      `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r${plan.from} where ${where.join(' and ')}`, this.bound(p)));
+      `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r${plan.from}
+       where ${where.join(' and ')} order by r.id`, this.bound(p)));
     return rows.map((row) => rowToDto(plan, row));
   }
 

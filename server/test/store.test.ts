@@ -357,3 +357,24 @@ test('the store answers database errors plainly and logs each one it maps, at wa
     [{ pgCode: '42P01', pgMessage: 'relation "t_1" does not exist' }, 'record store answered not found'],
   ]);
 });
+
+test('getMany reads only the records the view decision allows, in id order, and nothing for ids not in the table', async () => {
+  const { h, ctx, table, store, name, year } = await setup();
+  const made = [];
+  for (const [n, y] of [['A', 2019], ['B', 1990], ['C', 2021]] as const) made.push(await store.create(ctx, table, { [name]: n, [year]: y }));
+  const [a, b, c] = made.map((r) => r.id) as [string, string, string];
+  const other = await createTable(h.pool, ctx, 'Other');
+  const otherName = (await addField(h.pool, ctx, other.id, { name: 'Name', type: 'text' })).id;
+  const otherTable = (await getTable(h.pool, other.id))!;
+  let onlyThere = '';
+  for (let i = 0; i < 5; i++) onlyThere = (await store.create(ctx, otherTable, { [otherName]: `O${i}` })).id;
+
+  expect(await store.getMany(ctx, table, [])).toEqual([]);
+  const all = await store.getMany(ctx, table, [c, onlyThere, a, 'abc', '0', b, a]);
+  expect(all.map((r) => r.id)).toEqual([a, b, c]);
+  expect(all[0]).toEqual(await store.get(ctx, table, a));
+
+  const filtered = new RecordStore(h.pool, allowAll({ filter: { sql: `${quoteIdent(columnName(year))} > ?`, params: [2000] } }));
+  expect((await filtered.getMany(ctx, table, [c, b, a])).map((r) => r.id)).toEqual([a, c]);
+  await expect(new RecordStore(h.pool, deny).getMany(ctx, table, [a])).rejects.toMatchObject({ code: 'forbidden' });
+});
