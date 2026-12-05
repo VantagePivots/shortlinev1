@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { Link } from 'react-router-dom';
 import type { FieldDef, LinkValue, Page, RecordDto } from '@shortline/shared';
 import { api } from '../api/client';
+import { RetryButton } from './RetryButton';
 import { namesWithNumbers } from './values';
 
 interface Props {
@@ -17,6 +18,8 @@ interface Props {
    */
   failure?: { retry: boolean; saving?: boolean } | undefined;
   onCommit(value: LinkValue | null): void;
+  /** Escape with the search closed: the holder goes back to the saved value (the grid's cells). */
+  onDiscard?: () => void;
 }
 
 /** The results so far for one search text: the pages loaded, the cursor to the next page, and how fetching that page went. */
@@ -49,7 +52,7 @@ function placeBelow(box: DOMRect): Place {
   return { left, width: listWidth, maxHeight: Math.min(280, Math.max(below, 96)), top: box.bottom };
 }
 
-export function LinkPicker({ field, value, label, error, failure, onCommit }: Props) {
+export function LinkPicker({ field, value, label, error, failure, onCommit, onDiscard }: Props) {
   const targetTableId = field.config?.kind === 'link' ? field.config.targetTableId : '';
   const errorId = `${useId()}-error`;
   const [changing, setChanging] = useState(false);
@@ -64,7 +67,8 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // Each search takes a number; only the newest one's answer is kept.
   const latest = useRef(0);
-  const focusNext = useRef<'input' | 'change' | null>(null);
+  // `kept`: after Escape went back to the saved value, whichever of the search box or Change is then shown.
+  const focusNext = useRef<'input' | 'change' | 'kept' | null>(null);
   // Set when focus is put back on the search box by Escape, which must not open the list again.
   const quiet = useRef(false);
   // Set by Show more to the number of results before it; once the next page is in, focus goes to the first new one.
@@ -99,6 +103,18 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
 
   // Moves focus to where the user was heading once the control for it exists.
   useEffect(() => {
+    if (focusNext.current === 'kept') {
+      focusNext.current = null;
+      // Only while focus is still in the picker, or was lost with the control Escape replaced; never taken from elsewhere.
+      const active = document.activeElement;
+      if (active && active !== document.body && !box.current?.contains(active)) return;
+      if (editing) {
+        if (active === input.current) return;
+        quiet.current = true;
+        input.current?.focus();
+      } else change.current?.focus();
+      return;
+    }
     if (focusNext.current === 'input' && editing) input.current?.focus();
     else if (focusNext.current === 'change' && !editing) change.current?.focus();
     else return;
@@ -185,7 +201,13 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
-    if (e.key === 'Escape' && editing) {
+    // With the search closed, Escape asks the holder to go back to the saved value; the first Escape closes an open search.
+    if (e.key === 'Escape' && onDiscard && !(editing && (open || changing))) {
+      e.preventDefault();
+      close();
+      focusNext.current = 'kept';
+      onDiscard();
+    } else if (e.key === 'Escape' && editing) {
       e.preventDefault();
       close();
       if (value !== null) {
@@ -213,12 +235,7 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
 
   const found = results && 'items' in results ? results : null;
   const shown = found ? namesWithNumbers(found.items) : null;
-  const retry = failure && (failure.retry || failure.saving) ? (
-    <>
-      <button type="button" disabled={failure.saving} onClick={() => onCommit(value)}>Try saving again</button>
-      {failure.saving ? <span className="hint">Saving...</span> : null}
-    </>
-  ) : null;
+  const retry = <RetryButton failure={failure} onRetry={() => onCommit(value)} />;
 
   return (
     <div className="cell link-cell">

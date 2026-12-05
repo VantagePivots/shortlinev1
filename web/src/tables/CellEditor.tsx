@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { CellValue, FieldDef, LinkValue } from '@shortline/shared';
 import { LinkPicker } from './LinkPicker';
+import { RetryButton } from './RetryButton';
 import { isLinkValue } from './values';
 
 interface Props {
@@ -85,25 +86,24 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
     'aria-describedby': error ? errorId : undefined,
   };
   const message = error ? <p id={errorId} className="field-error cell-error">{error}</p> : null;
-  const retryButton = failure && (failure.retry || failure.saving) && onRetry && !locked ? (
-    <>
-      <button type="button" className="cell-retry" disabled={failure.saving} onClick={onRetry}>Try saving again</button>
-      {failure.saving ? <span className="hint">Saving...</span> : null}
-    </>
-  ) : null;
+  const retryButton = onRetry && !locked ? <RetryButton failure={failure} onRetry={onRetry} className="cell-retry" /> : null;
+  // Escape in a grid cell goes back to the saved value (the grid keeps the cell's value while a save of it is out).
+  const escape = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key === 'Escape' && !live) onDiscard?.();
+  };
 
   if (field.type === 'link') {
     const linked = isLinkValue(value) ? value : null;
     // The picker's own Try saving again sends back the value it shows, which is the cell's unsaved value; it goes through the grid's retry.
     const commitLink = (next: LinkValue | null) => (failure?.retry && onRetry && sameLink(next, linked) ? onRetry() : onCommit(next));
-    const picker = <LinkPicker field={field} value={linked} label={label ?? field.name} error={error} failure={failure} onCommit={commitLink} />;
+    const picker = <LinkPicker field={field} value={linked} label={label ?? field.name} error={error} failure={failure} onCommit={commitLink} {...(live ? {} : { onDiscard })} />;
     return locked ? <fieldset disabled className="cell-lock">{picker}</fieldset> : picker;
   }
 
   if (field.type === 'checkbox') {
     return (
       <div className="cell">
-        <input {...common} type="checkbox" className="cell-check" disabled={locked} checked={value === true} onChange={(e) => onCommit(e.target.checked)} />
+        <input {...common} type="checkbox" className="cell-check" disabled={locked} checked={value === true} onChange={(e) => onCommit(e.target.checked)} onKeyDown={escape} />
         {retryButton}
         {message}
       </div>
@@ -115,7 +115,7 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
     const known = typeof value === 'string' && value !== '' && !options.includes(value);
     return (
       <div className="cell">
-        <select {...common} disabled={locked} value={typeof value === 'string' ? value : ''} onChange={(e) => onCommit(e.target.value === '' ? null : e.target.value)}>
+        <select {...common} disabled={locked} value={typeof value === 'string' ? value : ''} onChange={(e) => onCommit(e.target.value === '' ? null : e.target.value)} onKeyDown={escape}>
           <option value=""></option>
           {known ? <option value={value}>{value}</option> : null}
           {options.map((o) => <option key={o} value={o}>{o}</option>)}

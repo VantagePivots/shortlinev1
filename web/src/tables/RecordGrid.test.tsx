@@ -1278,3 +1278,143 @@ test('a saved record kept for one table is never shown in place of a record with
   await vi.waitFor(() => expect(screen.getByLabelText('Name for record 1')).toHaveValue('Other 1'));
   expect(screen.getByLabelText('Year for record 1')).toHaveValue('1500');
 });
+
+const busy503 = () => json(503, { error: { code: 'busy', message: BUSY } });
+
+test('Escape in a checkbox cell marked Not saved after a busy answer shows the saved value, sends nothing, and follows outside changes again', async () => {
+  answerLists((req) => (req.method === 'PATCH' ? (busy503() as never) : undefined));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderApp(<RecordGrid table={checks} />, '/', client);
+  const user = userEvent.setup();
+  const done = await screen.findByRole('checkbox', { name: 'Done for record 1' });
+  await user.click(done);
+  await screen.findByText('Not saved');
+  expect(done).toBeChecked();
+  done.focus();
+  await user.keyboard('{Escape}');
+  expect(done).not.toBeChecked();
+  expect(screen.queryByText('Not saved')).not.toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Try saving again' })).not.toBeInTheDocument();
+  await new Promise((r) => setTimeout(r, 20));
+  expect(patches()).toHaveLength(1);
+  act(() => {
+    client.setQueryData(['records', 't1', 'id', 'asc'], {
+      pages: [{ items: [record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: 2001, f_done: true }), record(2)], nextCursor: null }], pageParams: [null] });
+  });
+  await vi.waitFor(() => expect(done).toBeChecked());
+});
+
+test('Escape in a choice cell marked Not saved after a busy answer shows the saved value and sends nothing', async () => {
+  answerLists((req) => (req.method === 'PATCH' ? (busy503() as never) : undefined));
+  renderApp(<RecordGrid table={checks} />);
+  const user = userEvent.setup();
+  const kind = await screen.findByRole('combobox', { name: 'Kind for record 1' });
+  await user.selectOptions(kind, 'Green');
+  await screen.findByText('Not saved');
+  kind.focus();
+  await user.keyboard('{Escape}');
+  expect(kind).toHaveValue('');
+  expect(screen.queryByText('Not saved')).not.toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  await new Promise((r) => setTimeout(r, 20));
+  expect(patches()).toHaveLength(1);
+});
+
+test('Escape while a save of a checkbox cell is out drops nothing', async () => {
+  const gate = { release: () => {} };
+  const bodies = patchesAnswered(async (index) => {
+    if (index === 1) await new Promise<void>((resolve) => { gate.release = resolve; });
+    return busy503();
+  });
+  renderApp(<RecordGrid table={checks} />);
+  const user = userEvent.setup();
+  const done = await screen.findByRole('checkbox', { name: 'Done for record 1' });
+  await user.click(done);
+  await screen.findByText('Not saved');
+  await user.click(screen.getByRole('button', { name: 'Try saving again' }));
+  await vi.waitFor(() => expect(bodies).toHaveLength(2));
+  done.focus();
+  await user.keyboard('{Escape}');
+  expect(done).toBeChecked();
+  expect(done).toHaveAccessibleDescription('Not saved');
+  gate.release();
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Try saving again' })).toBeEnabled());
+  expect(done).toBeChecked();
+  expect(done).toHaveAccessibleDescription('Not saved');
+  expect(bodies).toHaveLength(2);
+});
+
+/** A link cell starting at `start` whose saves are all answered busy. */
+function busyLinkCell(start: typeof JD | null) {
+  const bodies: unknown[] = [];
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (req.method === 'PATCH') {
+      bodies.push(JSON.parse(await req.text()));
+      return { status: 503, body: JSON.stringify({ error: { code: 'busy', message: BUSY } }) };
+    }
+    if (url.pathname === '/api/tables/t1/records') return JSON.stringify({ items: [machine('7', JD.label), machine('8', BALER.label)], nextCursor: null });
+    return JSON.stringify({ items: [workOrder(1, start)], nextCursor: null });
+  });
+  return bodies;
+}
+
+test('Escape in a link cell whose pick is Not saved after a busy answer shows the saved value and sends nothing', async () => {
+  const bodies = busyLinkCell(null);
+  renderApp(<RecordGrid table={linkTable} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('searchbox', { name: 'Search for Equipment for record 1' }));
+  await user.click(await screen.findByRole('button', { name: 'JD 8245R' }));
+  await screen.findByText('Not saved');
+  expect(within(picker()).getByRole('button', { name: 'Change' })).toHaveFocus();
+  await user.keyboard('{Escape}');
+  expect(within(picker()).queryByRole('link')).not.toBeInTheDocument();
+  expect(within(picker()).getByRole('searchbox')).toHaveFocus();
+  expect(screen.queryByText('Searching...')).not.toBeInTheDocument();
+  expect(screen.queryByText('Not saved')).not.toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  await new Promise((r) => setTimeout(r, 20));
+  expect(bodies).toHaveLength(1);
+});
+
+test('in a link cell with its search open the first Escape closes the search and the second drops the unsaved pick', async () => {
+  const bodies = busyLinkCell(BALER);
+  renderApp(<RecordGrid table={linkTable} />);
+  const user = userEvent.setup();
+  await within(await screen.findByRole('group', { name: 'Equipment for record 1' })).findByRole('link', { name: 'Baler' });
+  await user.click(screen.getByRole('button', { name: 'Change' }));
+  await user.click(await screen.findByRole('button', { name: 'JD 8245R' }));
+  await screen.findByText('Not saved');
+  await user.click(within(picker()).getByRole('button', { name: 'Change' }));
+  await screen.findByRole('button', { name: 'Baler' });
+  await user.keyboard('{Escape}');
+  expect(within(picker()).getByRole('link', { name: 'JD 8245R' })).toBeInTheDocument();
+  expect(within(picker()).queryByRole('searchbox')).not.toBeInTheDocument();
+  expect(screen.getByText('Not saved')).toBeInTheDocument();
+  await user.keyboard('{Escape}');
+  expect(within(picker()).getByRole('link', { name: 'Baler' })).toBeInTheDocument();
+  expect(screen.queryByText('Not saved')).not.toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  await new Promise((r) => setTimeout(r, 20));
+  expect(bodies).toHaveLength(1);
+});
+
+test('Saving... is in a status region so it is announced without moving focus', async () => {
+  const gate = { release: () => {} };
+  patchesAnswered(async (index) => {
+    if (index === 1) await new Promise<void>((resolve) => { gate.release = resolve; });
+    return failed500();
+  });
+  renderApp(<RecordGrid table={table} />);
+  const { user, input } = await editYear('5');
+  await screen.findByText('Not saved');
+  await user.clear(input);
+  await user.type(input, '7{Enter}');
+  const status = await within(input.closest('td')!).findByRole('status');
+  expect(status).toHaveTextContent('Saving...');
+  expect(input).toHaveFocus();
+  gate.release();
+  await vi.waitFor(() => expect(screen.queryByText('Saving...')).not.toBeInTheDocument());
+});
