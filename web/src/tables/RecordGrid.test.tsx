@@ -357,3 +357,40 @@ test('a failed link save stays marked Not saved and can be tried again', async (
   await vi.waitFor(() => expect(patches()).toHaveLength(2));
   await vi.waitFor(() => expect(screen.queryByText('Not saved')).not.toBeInTheDocument());
 });
+
+test('two quick picks in one link cell: a failed second save keeps the second pick, and retry sends it', async () => {
+  const bodies: { version: number; values: { f_link: string | null } }[] = [];
+  const firstGate: { release: () => void } = { release: () => {} };
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (req.method === 'PATCH') {
+      const body = JSON.parse(await req.text());
+      bodies.push(body);
+      if (bodies.length === 1) {
+        await new Promise<void>((resolve) => { firstGate.release = resolve; });
+        return JSON.stringify({ ...workOrder(1, { id: '7', label: 'JD 8245R' }), version: 2 });
+      }
+      if (bodies.length === 2) return { status: 500, body: JSON.stringify({ error: { code: 'internal', message: 'Server trouble' } }) };
+      return JSON.stringify({ ...workOrder(1, { id: '8', label: 'Baler' }), version: 3 });
+    }
+    if (url.pathname === '/api/tables/t1/records') return JSON.stringify({ items: [machine('7', 'JD 8245R'), machine('8', 'Baler')], nextCursor: null });
+    return JSON.stringify({ items: [workOrder(1, null)], nextCursor: null });
+  });
+  renderApp(<RecordGrid table={linkTable} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('searchbox', { name: 'Search for Equipment for record 1' }));
+  await user.click(await screen.findByRole('button', { name: 'JD 8245R' }));
+  await user.click(screen.getByRole('button', { name: 'Change' }));
+  await user.click(await screen.findByRole('button', { name: 'Baler' }));
+  await vi.waitFor(() => expect(bodies).toHaveLength(1));
+  firstGate.release();
+  expect(await screen.findByText('Not saved')).toBeInTheDocument();
+  const group = screen.getByRole('group', { name: 'Equipment for record 1' });
+  expect(within(group).getByRole('link', { name: 'Baler' })).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Try saving again' }));
+  await vi.waitFor(() => expect(bodies).toHaveLength(3));
+  expect(bodies[2]?.values).toEqual({ f_link: '8' });
+  await vi.waitFor(() => expect(screen.queryByText('Not saved')).not.toBeInTheDocument());
+  expect(within(screen.getByRole('group', { name: 'Equipment for record 1' })).getByRole('link', { name: 'Baler' })).toBeInTheDocument();
+});

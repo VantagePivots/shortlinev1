@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { Link } from 'react-router-dom';
 import type { FieldDef, LinkValue, Page, RecordDto } from '@shortline/shared';
 import { api } from '../api/client';
+import { sameValue } from './values';
 
 interface Props {
   /** A link field; its config names the table to search. */
@@ -63,9 +64,14 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
   // Set when focus is put back on the search box by Escape, which must not open the list again.
   const quiet = useRef(false);
 
+  // The last value this picker committed that no saved value has confirmed yet; older saved values must not replace it.
+  const committed = useRef<{ value: LinkValue | null } | null>(null);
+
   const editing = shown === null || changing;
 
   useEffect(() => {
+    if (committed.current && !sameValue(committed.current.value, value)) return;
+    committed.current = null;
     setShown(value);
   }, [value?.id, value?.label]);
 
@@ -145,6 +151,7 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
     close();
     setChanging(false);
     setShown(next);
+    committed.current = sameValue(next, value) ? null : { value: next };
     focusNext.current = 'change';
     onCommit(next);
   }
@@ -153,6 +160,7 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
     close();
     setChanging(false);
     setShown(null);
+    committed.current = value === null ? null : { value: null };
     focusNext.current = 'input';
     onCommit(null);
   }
