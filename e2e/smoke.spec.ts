@@ -283,6 +283,13 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
   await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
 
+  // A fourth work order with no machine, so the grid has a row whose link is empty.
+  await page.getByRole('button', { name: 'New record' }).click();
+  await page.getByLabel('Title', { exact: true }).fill('Oil change');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+  await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
+
   if (isPhone(info)) {
     // The grid is read-only on a phone: the link shows as text in the row.
     await expect(page.getByRole('link', { name: 'Open record 3' })).toHaveText('Grease');
@@ -290,14 +297,17 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
   } else {
     await expect(page.getByRole('group', { name: 'Equipment for record 3' }).getByRole('link', { name: 'JD 8245R' })).toBeVisible();
 
-    // (c) Closed link pickers must not make a row taller than a text cell would.
-    const row = page.getByRole('row').nth(3);
-    const linkCell = row.locator('.link-cell');
-    const textCell = row.getByLabel('Title for record 3').locator('xpath=ancestor::div[contains(@class,"cell")][1]');
-    const [linkBox, textBox] = [await linkCell.boundingBox(), await textCell.boundingBox()];
-    expect(linkBox!.height).toBeLessThanOrEqual(textBox!.height + 2);
+    // (c) Closed link pickers, with a value or empty, must not make a row taller than a text cell would.
+    await expect(page.getByLabel('Search for Equipment for record 4')).toBeVisible();
+    for (const n of [3, 4]) {
+      const row = page.getByRole('row').nth(n);
+      const linkCell = row.locator('.link-cell');
+      const textCell = row.getByLabel(`Title for record ${n}`).locator('xpath=ancestor::div[contains(@class,"cell")][1]');
+      const [linkBox, textBox] = [await linkCell.boundingBox(), await textCell.boundingBox()];
+      expect(linkBox!.height, `link cell of record ${n}`).toBeLessThanOrEqual(textBox!.height + 2);
+    }
     const heights = [];
-    for (const n of [1, 2, 3]) heights.push((await page.getByRole('row').nth(n).boundingBox())!.height);
+    for (const n of [1, 2, 3, 4]) heights.push((await page.getByRole('row').nth(n).boundingBox())!.height);
     expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(2);
     await shot(page, info, 'grid-link-closed');
 
@@ -309,6 +319,16 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
     await shot(page, info, 'picker-grid-cell');
     await page.keyboard.press('Escape');
     await expect(page.locator('.link-results')).toBeHidden();
+
+    // A machine picked in the empty grid cell is saved and still there after a reload.
+    await page.getByLabel('Search for Equipment for record 4').fill('kub');
+    await expect(page.locator('.link-results').getByRole('button')).toHaveCount(1);
+    const picked = page.waitForResponse((r) => r.url().includes('/records/') && r.request().method() === 'PATCH');
+    await page.locator('.link-results').getByRole('button', { name: 'Kubota M7' }).click();
+    expect((await picked).ok()).toBe(true);
+    await expect(page.getByRole('group', { name: 'Equipment for record 4' }).getByRole('link', { name: 'Kubota M7' })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole('group', { name: 'Equipment for record 4' }).getByRole('link', { name: 'Kubota M7' })).toBeVisible();
   }
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'work-orders-table');
