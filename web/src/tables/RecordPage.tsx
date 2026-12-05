@@ -7,7 +7,9 @@ import { Page } from '../ui';
 import { CellEditor } from './CellEditor';
 import { ConfirmDialog, deleteQuestion } from './Dialogs';
 import { NotFound } from './TablePage';
+import { LinkPicker } from './LinkPicker';
 import { fetchTable, recordKey, tableKey, useRecordMutations } from './useRecords';
+import { displayText, isCalculated, isLinkValue, sameValue, toWire } from './values';
 
 const GENERIC = 'Something went wrong. Try again.';
 const failureText = (err: unknown) => (err instanceof ApiFailure ? err.message : GENERIC);
@@ -31,8 +33,7 @@ function RecordForm({ table, record, onReload }: FormProps) {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const first = fields[0] ? saved?.values[fields[0].id] : undefined;
-  const label = typeof first === 'string' && first !== '' ? first : typeof first === 'number' ? String(first) : null;
+  const label = saved?.label ?? null;
 
   function edit(fieldId: string, value: CellValue) {
     setValues((all) => ({ ...all, [fieldId]: value }));
@@ -47,11 +48,12 @@ function RecordForm({ table, record, onReload }: FormProps) {
     setAlert(null);
     try {
       if (!saved) {
-        await mutations.create(values);
+        const sent = Object.fromEntries(fields.filter((f) => !isCalculated(f) && f.id in values).map((f) => [f.id, toWire(values[f.id] ?? null)]));
+        await mutations.create(sent);
         navigate(`/tables/${table.id}`);
         return;
       }
-      const changed = Object.fromEntries(fields.filter((f) => (values[f.id] ?? null) !== (saved.values[f.id] ?? null)).map((f) => [f.id, values[f.id] ?? null]));
+      const changed = Object.fromEntries(fields.filter((f) => !isCalculated(f) && !sameValue(values[f.id] ?? null, saved.values[f.id] ?? null)).map((f) => [f.id, toWire(values[f.id] ?? null)]));
       if (Object.keys(changed).length > 0) await mutations.update(saved.id, saved.version, changed);
       navigate(`/tables/${table.id}`);
     } catch (err) {
@@ -96,6 +98,23 @@ function RecordForm({ table, record, onReload }: FormProps) {
       ) : null}
       {fields.map((field) => {
         const id = `record-field-${field.id}`;
+        if (isCalculated(field)) {
+          return (
+            <div className="field" key={field.id}>
+              <label htmlFor={id}>{field.name}</label>
+              <output id={id} className="calculated">{displayText(saved?.values[field.id] ?? null, field)}</output>
+            </div>
+          );
+        }
+        if (field.type === 'link') {
+          const current = values[field.id];
+          return (
+            <div className="field" key={field.id}>
+              <span className="field-caption">{field.name}</span>
+              <LinkPicker field={field} value={isLinkValue(current) ? current : null} label={field.name} error={errors[field.id]} onCommit={(v) => edit(field.id, v)} />
+            </div>
+          );
+        }
         return (
           <div className="field" key={field.id}>
             <label htmlFor={id}>{field.name}</label>

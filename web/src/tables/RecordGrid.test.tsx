@@ -4,7 +4,7 @@ import { Route, Routes, useParams } from 'react-router-dom';
 import type { RecordDto } from '@shortline/shared';
 import { RecordGrid } from './RecordGrid';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { NAME_ID, record, table, YEAR_ID } from './fixtures';
+import { linkTable, machine, NAME_ID, record, table, workOrder, YEAR_ID } from './fixtures';
 
 const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
 
@@ -317,3 +317,43 @@ function RecordShown() {
   const { recordId } = useParams();
   return <p>Showing {recordId}</p>;
 }
+
+test('a link cell saves the record id; lookups and rollups are plain text', async () => {
+  mockApi({ 'GET /api/me': { body: owner },
+    'GET /api/tables/t2/records': { body: { items: [workOrder(1, null)], nextCursor: null } },
+    'GET /api/tables/t1/records': { body: { items: [machine('7', 'JD 8245R')], nextCursor: null } },
+    'PATCH /api/tables/t2/records/w1': { body: { ...workOrder(1, { id: '7', label: 'JD 8245R' }), version: 2 } } });
+  renderApp(<RecordGrid table={linkTable} />);
+  const user = userEvent.setup();
+  await user.type(await screen.findByRole('searchbox', { name: 'Search for Equipment for record 1' }), 'jd');
+  await user.click(await screen.findByRole('button', { name: 'JD 8245R' }));
+  await vi.waitFor(() => expect(patches()).toHaveLength(1));
+  expect(JSON.parse(String(patches()[0]?.[1]?.body))).toEqual({ version: 1, values: { f_link: '7' } });
+  expect(await screen.findByRole('link', { name: 'JD 8245R' })).toHaveAttribute('href', '/tables/t1/records/7');
+  expect(screen.getByRole('cell', { name: 'S-1' })).toBeInTheDocument();
+  expect(screen.queryByLabelText('Serial for record 1')).not.toBeInTheDocument();
+});
+
+test('a failed link save stays marked Not saved and can be tried again', async () => {
+  let attempt = 0;
+  fetchMock.mockResponse((req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return Promise.resolve(JSON.stringify(owner));
+    if (req.method === 'PATCH') {
+      attempt += 1;
+      return attempt === 1
+        ? Promise.resolve({ status: 500, body: JSON.stringify({ error: { code: 'internal', message: 'Server trouble' } }) })
+        : Promise.resolve(JSON.stringify({ ...workOrder(1, { id: '7', label: 'JD 8245R' }), version: 2 }));
+    }
+    if (url.pathname === '/api/tables/t1/records') return Promise.resolve(JSON.stringify({ items: [machine('7', 'JD 8245R')], nextCursor: null }));
+    return Promise.resolve(JSON.stringify({ items: [workOrder(1, null)], nextCursor: null }));
+  });
+  renderApp(<RecordGrid table={linkTable} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('searchbox', { name: 'Search for Equipment for record 1' }));
+  await user.click(await screen.findByRole('button', { name: 'JD 8245R' }));
+  expect(await screen.findByText('Not saved')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Try saving again' }));
+  await vi.waitFor(() => expect(patches()).toHaveLength(2));
+  await vi.waitFor(() => expect(screen.queryByText('Not saved')).not.toBeInTheDocument());
+});

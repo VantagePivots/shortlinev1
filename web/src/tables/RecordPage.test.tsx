@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { useNavigate } from 'react-router-dom';
 import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { NAME_ID, record, table, YEAR_ID } from './fixtures';
+import { linkTable, machine, NAME_ID, record, table, workOrder, YEAR_ID } from './fixtures';
 import { recordKey } from './useRecords';
 
 const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
@@ -143,4 +143,45 @@ test('moving from one record to another fetches the second even when it is cache
   expect(await screen.findByDisplayValue('Fresh two')).toBeInTheDocument();
   expect(screen.queryByDisplayValue('Cached two')).not.toBeInTheDocument();
   expect(fetchMock.mock.calls.some((c) => String(c[0] instanceof Request ? c[0].url : c[0]).endsWith('/records/r2'))).toBe(true);
+});
+
+test('the record form shows lookups and rollups as text and never sends them', async () => {
+  const linked = { id: '7', label: 'JD 8245R' };
+  mockApi({
+    'GET /api/me': { body: owner },
+    'GET /api/tables/t2': { body: linkTable },
+    'GET /api/tables/t2/records/w1': { body: workOrder(1, linked) },
+    'GET /api/tables/t2/records': { body: { items: [], nextCursor: null } },
+    'PATCH /api/tables/t2/records/w1': { body: { ...workOrder(1, linked), version: 2 } },
+  });
+  renderApp(<App />, '/tables/t2/records/w1');
+  const user = userEvent.setup();
+  const title = await screen.findByLabelText('Title');
+  const serial = screen.getByLabelText('Serial');
+  expect(serial.tagName).toBe('OUTPUT');
+  expect(serial).toHaveTextContent('S-1');
+  expect(screen.getByLabelText('Parts')).toHaveTextContent('3');
+  expect(within(screen.getByRole('group', { name: 'Equipment' })).getByRole('link', { name: 'JD 8245R' })).toHaveAttribute('href', '/tables/t1/records/7');
+  await user.type(title, ' fixed');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('heading', { name: /Work Orders/ });
+  expect(JSON.parse(String(calls('PATCH')[0]?.[1]?.body))).toEqual({ version: 1, values: { f_title: 'Job 1 fixed' } });
+});
+
+test('a new record picks its link by search and sends the id, with no calculated fields', async () => {
+  mockApi({
+    'GET /api/me': { body: owner },
+    'GET /api/tables/t2': { body: linkTable },
+    'GET /api/tables/t2/records': { body: { items: [], nextCursor: null } },
+    'GET /api/tables/t1/records': { body: { items: [machine('7', 'JD 8245R')], nextCursor: null } },
+    'POST /api/tables/t2/records': { status: 201, body: workOrder(2, { id: '7', label: 'JD 8245R' }) },
+  });
+  renderApp(<App />, '/tables/t2/records/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Title'), 'Belt');
+  await user.type(screen.getByRole('searchbox', { name: 'Search for Equipment' }), 'jd');
+  await user.click(await screen.findByRole('button', { name: 'JD 8245R' }));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('heading', { name: /Work Orders/ });
+  expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { f_title: 'Belt', f_link: '7' } });
 });

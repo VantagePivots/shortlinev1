@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import type { CellValue, FieldDef } from '@shortline/shared';
+import { LinkPicker } from './LinkPicker';
+import { isLinkValue } from './values';
 
 interface Props {
   field: FieldDef;
@@ -22,7 +24,7 @@ interface Props {
   failure?: { retry: boolean } | undefined;
 }
 
-const toDraft = (value: CellValue): string => (value === null || typeof value === 'boolean' ? '' : String(value));
+const toDraft = (value: CellValue): string => (value === null || typeof value === 'boolean' || isLinkValue(value) ? '' : String(value));
 
 /** Empty becomes null. A number that parses is sent as a number; anything else goes as typed so the server can say what is wrong. */
 function parse(field: FieldDef, draft: string): CellValue {
@@ -61,6 +63,10 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
     'aria-describedby': error ? errorId : undefined,
   };
   const message = error ? <p id={errorId} className="field-error cell-error">{error}</p> : null;
+
+  if (field.type === 'link') {
+    return <LinkPicker field={field} value={isLinkValue(value) ? value : null} label={label ?? field.name} error={error} failure={failure} onCommit={onCommit} />;
+  }
 
   if (field.type === 'checkbox') {
     return (

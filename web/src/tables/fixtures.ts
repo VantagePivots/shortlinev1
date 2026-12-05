@@ -1,4 +1,4 @@
-import type { FieldConfig, FieldDef, FieldType, RecordDto, TableDef } from '@shortline/shared';
+import type { FieldConfig, FieldDef, FieldType, LinkValue, RecordDto, TableDef } from '@shortline/shared';
 
 export const NAME_ID = 'f_name';
 export const YEAR_ID = 'f_year';
@@ -45,3 +45,30 @@ export const workOrders: TableDef = {
     field('f_link', 't2', 'Equipment', 'link', { kind: 'link', targetTableId: 't1' }, 3),
   ],
 };
+
+export function machine(id: string, label: string): RecordDto {
+  return { id, version: 1, values: {}, label, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' };
+}
+
+export const linkTable: TableDef = {
+  id: 't2',
+  appId: 'app1',
+  name: 'Work Orders',
+  fields: [
+    field('f_title', 't2', 'Title', 'text', null, 0),
+    field('f_link', 't2', 'Equipment', 'link', { kind: 'link', targetTableId: 't1' }, 1),
+    field('f_serial', 't2', 'Serial', 'lookup', { kind: 'lookup', linkFieldId: 'f_link', targetFieldId: 'f_serial' }, 2),
+    field('f_parts', 't2', 'Parts', 'rollup', { kind: 'rollup', childTableId: 't3', linkFieldId: 'f_job', fn: 'count', targetFieldId: null }, 3),
+  ],
+};
+
+export function workOrder(n: number, link: LinkValue | null): RecordDto {
+  return {
+    id: `w${n}`,
+    version: 1,
+    values: { f_title: `Job ${n}`, f_link: link, f_serial: 'S-1', f_parts: 3 },
+    label: `Job ${n}`,
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+}

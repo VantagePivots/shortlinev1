@@ -33,8 +33,8 @@ h1 { font-size: 1.5rem; margin: 8px 0 16px; }
 h2 { font-size: 1.2rem; margin: 0 0 12px; }
 
 .field { margin-bottom: 16px; }
-.field label { display: block; font-weight: 600; margin-bottom: 4px; }
-input[type='text'], input[type='email'], input[type='password'], input:not([type]) {
+.field label, .field-caption { display: block; font-weight: 600; margin-bottom: 4px; }
+input[type='text'], input[type='email'], input[type='password'], input[type='search'], input:not([type]) {
   display: block; width: 100%; min-height: 44px; padding: 8px 12px;
   font: inherit; font-size: 16px; color: var(--ink); background: var(--paper);
   border: 2px solid var(--line); border-radius: 6px;
@@ -145,3 +145,23 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
   .grid td.pin .record-link { margin: -10px 0; }
   .toolbar button { flex: 1; }
 }
+
+/* Link picker and calculated values */
+.grid td.calc { padding-top: 15px; overflow-wrap: anywhere; }
+.calculated { display: block; min-height: 44px; padding: 8px 12px; overflow-wrap: anywhere; background: var(--ground); border: 2px solid var(--line); border-radius: 6px; }
+.link-cell { min-width: 140px; }
+.grid td:has(.link-picker) { min-width: 240px; }
+/* Closed, the picker is one line as tall as an input, so a row with a link is no taller than the others. */
+.link-picker { display: flex; align-items: center; gap: 4px; min-height: var(--tap); }
+.link-picker > input[type='search'] { min-height: var(--tap); }
+.link-picker .link-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); font-weight: 600; }
+.link-picker > button { flex: none; min-height: 40px; padding: 4px 8px; }
+.link-cell > button { margin-top: 4px; }
+/* Fixed to the screen so the grid's scrolling box cannot clip the list; the script sets its left, top or bottom, width and height. */
+.link-results {
+  position: fixed; z-index: 20; overflow-y: auto; padding: 4px;
+  background: var(--paper); border: 2px solid var(--ink); border-radius: 6px; box-shadow: 0 4px 12px rgba(23, 32, 42, 0.25);
+}
+.link-results ul { list-style: none; margin: 0; padding: 0; }
+.link-results li button { width: 100%; justify-content: flex-start; text-align: left; border-color: transparent; overflow-wrap: anywhere; }
+.link-results .hint { margin: 0; padding: 8px; }

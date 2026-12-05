@@ -5,6 +5,7 @@ import { ApiFailure } from '../api/client';
 import { CellEditor } from './CellEditor';
 import { FieldMenu } from './FieldMenu';
 import { useRecords, type Sort } from './useRecords';
+import { displayText, isCalculated, toWire } from './values';
 
 type CellErrors = Record<string, Record<string, string>>; // record id -> field id -> message
 /** A save that failed for a reason that is not a field message. Each failure is a new object so the cell notices a repeat. */
@@ -26,11 +27,6 @@ function usePhone(): boolean {
     return () => query.removeEventListener('change', update);
   }, []);
   return phone;
-}
-
-function plainText(value: CellValue, field: FieldDef): string {
-  if (field.type === 'checkbox') return value === true ? 'Yes' : 'No';
-  return value === null ? '' : String(value);
 }
 
 export function RecordGrid({ table }: { table: TableDef }) {
@@ -79,7 +75,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
     const run = async () => {
       const version = Math.max(versions.current.get(record.id) ?? 0, record.version);
       try {
-        const saved = await list.update(record.id, version, { [field.id]: value });
+        const saved = await list.update(record.id, version, { [field.id]: toWire(value) });
         versions.current.set(record.id, saved.version);
         setCellError(record.id, field.id, undefined);
         setCellFailure(record.id, field.id, undefined);
@@ -172,12 +168,13 @@ export function RecordGrid({ table }: { table: TableDef }) {
                     return (
                       <td key={field.id} className="pin">
                         <Link className="record-link" to={recordPath(record)} aria-label={`Open record ${index + 1}`}>
-                          {plainText(value, field) || 'Open'}
+                          {displayText(value, field) || 'Open'}
                         </Link>
                       </td>
                     );
                   }
-                  if (phone) return <td key={field.id}>{plainText(value, field)}</td>;
+                  if (phone) return <td key={field.id}>{displayText(value, field)}</td>;
+                  if (isCalculated(field)) return <td key={field.id} className={i === 0 ? 'pin calc' : 'calc'}>{displayText(value, field)}</td>;
                   const failure = failed[cellKey(record.id, field.id)];
                   return (
                     <td key={field.id} className={i === 0 ? 'pin' : undefined}>
