@@ -149,3 +149,19 @@ test('a failed invitation email leaves nothing behind and the address can be inv
   const member = await h.invitedMember(owner.cookie, 'sam@example.com');
   expect(member.userId).toEqual(expect.any(String));
 });
+
+test('an invitation email over 254 characters or containing NUL is refused, and accepting checks the password length', async () => {
+  const h = await makeHarness();
+  const owner = await h.signUpVerified('owner@example.com');
+  for (const email of [`${'a'.repeat(255 - '@example.com'.length)}@example.com`, 'sam\u0000@example.com']) {
+    const res = await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: owner.cookie }, payload: { email } });
+    expect(res.statusCode).toBe(422);
+    expect(res.json().error.fields).toEqual({ email: 'Enter a valid email address' });
+  }
+  await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: owner.cookie }, payload: { email: 'sam@example.com' } });
+  const mail = [...h.mailer.sent].reverse().find((m) => m.to === 'sam@example.com')!;
+  const token = new URL(mail.text.match(/https?:\S+/)![0]).searchParams.get('token');
+  const accept = await h.app.inject({ method: 'POST', url: '/api/auth/accept-invite', payload: { token, password: 'p'.repeat(201) } });
+  expect(accept.statusCode).toBe(422);
+  expect(accept.json().error.fields).toEqual({ password: 'Keep the password under 200 characters' });
+});

@@ -45,7 +45,9 @@ export async function makeHarness(opts: { devMode?: boolean } = {}): Promise<Har
     pool = createPool(url.toString());
     await runMigrations(pool);
     const mailer = new MemoryMailer();
-    const config = loadConfig({ DATABASE_URL: url.toString(), SHORTLINE_DEV: opts.devMode === false ? '' : '1' });
+    const config = loadConfig({
+      DATABASE_URL: url.toString(), PUBLIC_URL: 'http://localhost:5173', SHORTLINE_DEV: opts.devMode === false ? '' : '1',
+    });
     app = buildApp({ pool, mailer, config });
     const openPool = pool;
     const openApp = app;

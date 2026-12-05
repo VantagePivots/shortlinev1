@@ -289,3 +289,15 @@ test('design routes are forbidden to a non-admin member and 404 across accounts'
   expect((await getTable(h.pool, t.id))!.name).toBe('Crops');
   expect(await tableExists(h, ctx.accountId, t.id)).toBe(true);
 });
+
+test('a choice containing a NUL character is refused when adding or editing choices', async () => {
+  const { h, ctx } = await setup();
+  const t = await createTable(h.pool, ctx, 'Crops');
+  await expect(addField(h.pool, ctx, t.id, { name: 'Kind', type: 'choice', options: ['Red', 'Go\u0000ld'] })).rejects.toMatchObject({
+    code: 'invalid', fields: { options: "A choice contains a character that can't be used" },
+  });
+  const f = await addField(h.pool, ctx, t.id, { name: 'Kind', type: 'choice', options: ['Red'] });
+  await expect(updateField(h.pool, ctx, f.id, { options: ['\u0000'] })).rejects.toMatchObject({
+    fields: { options: "A choice contains a character that can't be used" },
+  });
+});

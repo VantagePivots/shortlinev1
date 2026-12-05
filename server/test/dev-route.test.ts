@@ -53,7 +53,7 @@ test('NODE_ENV=production without SHORTLINE_DEV leaves the route absent', async 
 });
 
 test('dev mode is on only when SHORTLINE_DEV is exactly 1', () => {
-  const base = { DATABASE_URL: 'postgres://x/y' };
+  const base = { DATABASE_URL: 'postgres://x/y', PUBLIC_URL: 'https://example.com' };
   for (const value of [undefined, '', '0', 'true', 'yes']) {
     const config = loadConfig({ ...base, ...(value === undefined ? {} : { SHORTLINE_DEV: value }) });
     expect(config.devMode, String(value)).toBe(false);
@@ -62,4 +62,15 @@ test('dev mode is on only when SHORTLINE_DEV is exactly 1', () => {
   const on = loadConfig({ ...base, SHORTLINE_DEV: '1' });
   expect(on.devMode).toBe(true);
   expect(on.cookieSecure).toBe(false);
+});
+
+test('PUBLIC_URL is required unless SHORTLINE_DEV=1', () => {
+  const base = { DATABASE_URL: 'postgres://x/y' };
+  expect(() => loadConfig(base)).toThrowError('PUBLIC_URL is required unless SHORTLINE_DEV=1');
+  expect(() => loadConfig({ ...base, PUBLIC_URL: '' })).toThrowError('PUBLIC_URL is required unless SHORTLINE_DEV=1');
+  expect(() => loadConfig({ ...base, SHORTLINE_DEV: '0' })).toThrowError('PUBLIC_URL is required unless SHORTLINE_DEV=1');
+  expect(loadConfig({ ...base, PUBLIC_URL: 'https://shortline.example.com' }).publicUrl).toBe('https://shortline.example.com');
+  expect(loadConfig({ ...base, SHORTLINE_DEV: '1' }).publicUrl).toBe('http://localhost:5173');
+  expect(loadConfig({ ...base, SHORTLINE_DEV: '1', PUBLIC_URL: '' }).publicUrl).toBe('http://localhost:5173');
+  expect(loadConfig({ ...base, SHORTLINE_DEV: '1', PUBLIC_URL: 'http://10.0.0.5:5173' }).publicUrl).toBe('http://10.0.0.5:5173');
 });

@@ -13,6 +13,8 @@ type Checked = { value: string | boolean | null } | { error: string };
 const bad = (error: string): Checked => ({ error });
 const good = (value: string | boolean | null): Checked => ({ value });
 const isBlank = (s: string) => s.trim() === '';
+/** Nothing there for Required: null, or text that is only spaces (still stored as typed when not required). */
+const isMissing = (v: string | boolean | null) => v === null || (typeof v === 'string' && isBlank(v));
 
 /** Plain decimal string, 6 places, trailing zeros dropped, never an exponent or "-0". */
 function decimalString(n: number): string {
@@ -99,7 +101,7 @@ export function validateRecordInput(
     }
     const checked = checkValue(field, raw);
     if ('error' in checked) problems[id] = checked.error;
-    else if (checked.value === null && field.required) problems[id] = 'This field is required';
+    else if (field.required && isMissing(checked.value)) problems[id] = 'This field is required';
     else values[id] = checked.value;
   }
 

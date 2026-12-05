@@ -23,8 +23,22 @@ declare module 'fastify' {
   }
 }
 
-export function buildApp(deps: AppDeps): FastifyInstance {
-  const app = Fastify({ logger: false });
+export interface BuildOptions {
+  /** Log requests and unexpected errors. On in main.ts, off in tests. */
+  logger?: boolean;
+}
+
+const MSG_UNREADABLE = 'That request could not be read';
+const MSG_TOO_LARGE = 'That request is too large';
+
+/** A client-side error raised by Fastify itself (bad JSON, empty body, too large, wrong content type). */
+function clientStatus(err: unknown): number | null {
+  const status = (err as { statusCode?: unknown } | null)?.statusCode;
+  return typeof status === 'number' && status >= 400 && status <= 499 ? status : null;
+}
+
+export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstance {
+  const app = Fastify({ logger: opts.logger ?? false });
 
   app.register(cookie);
   app.decorateRequest('me');
@@ -37,9 +51,20 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       };
       return reply.status(err.status).send(body);
     }
+    const status = clientStatus(err);
+    if (status !== null) {
+      const body: ApiError = { error: { code: 'invalid', message: status === 413 ? MSG_TOO_LARGE : MSG_UNREADABLE } };
+      return reply.status(status).send(body);
+    }
+    // The cause goes to the log only; the answer never carries it.
     req.log.error({ err }, 'unhandled error');
     const body: ApiError = { error: { code: 'invalid', message: 'Something went wrong' } };
     return reply.status(500).send(body);
+  });
+
+  app.setNotFoundHandler((_req, reply) => {
+    const body: ApiError = { error: { code: 'not_found', message: 'Not found' } };
+    return reply.status(404).send(body);
   });
 
   app.get('/api/health', async () => {

@@ -1,3 +1,7 @@
+// Lock order for design changes, everywhere: app row, then table row, then field row (core.apps, core.tables,
+// core.fields). A record table's own lock is only taken while holding its core.tables row. Taking them in any other
+// order lets two design calls deadlock. Each call re-checks, after taking its locks, that the table or field still
+// belongs to the caller's app; one that finds its app or table gone answers not_found.
 import { randomUUID } from 'node:crypto';
 import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
 import { authorize, type AccessContext } from '../access/authorize.js';
@@ -17,6 +21,21 @@ const MAX_OPTION_LENGTH = 80;
 const notFound = () => new AppError('not_found', 'Not found');
 const isUniqueViolation = (err: unknown) => (err as { code?: string }).code === '23505';
 const invalid = (fields: Record<string, string>) => new AppError('invalid', 'Some fields need attention', fields);
+
+const isForeignKeyViolation = (err: unknown) => (err as { code?: string }).code === '23503';
+
+/**
+ * A transaction for a design change. An insert that finds its app or table deleted by a call that got there first
+ * fails its foreign key; that is the same as the app or table not being there.
+ */
+export async function designTransaction<T>(pool: Pool, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  try {
+    return await withTransaction(pool, fn);
+  } catch (err) {
+    if (isForeignKeyViolation(err)) throw notFound();
+    throw err;
+  }
+}
 
 async function requireDesign(ctx: AccessContext, tableId: string | null): Promise<void> {
   const decision = await authorize(ctx, 'design', tableId);
@@ -40,7 +59,7 @@ export async function createTable(pool: Pool, ctx: AccessContext, rawName: strin
   await requireDesign(ctx, null);
   const name = validateName(rawName, 'Table');
   const id = randomUUID();
-  await withTransaction(pool, async (client) => {
+  await designTransaction(pool, async (client) => {
     try {
       await client.query('insert into core.tables (id, app_id, name) values ($1, $2, $3)', [id, ctx.appId, name]);
     } catch (err) {
@@ -61,7 +80,7 @@ export async function createTable(pool: Pool, ctx: AccessContext, rawName: strin
 export async function renameTable(pool: Pool, ctx: AccessContext, tableId: string, rawName: string): Promise<TableDef> {
   await requireDesign(ctx, tableId);
   const name = validateName(rawName, 'Table');
-  await withTransaction(pool, async (client) => {
+  await designTransaction(pool, async (client) => {
     await lockTable(client, ctx, tableId);
     try {
       await client.query('update core.tables set name = $2 where id = $1', [tableId, name]);
@@ -77,7 +96,7 @@ export async function renameTable(pool: Pool, ctx: AccessContext, tableId: strin
 
 export async function deleteTable(pool: Pool, ctx: AccessContext, tableId: string): Promise<void> {
   await requireDesign(ctx, tableId);
-  await withTransaction(pool, async (client) => {
+  await designTransaction(pool, async (client) => {
     await lockTable(client, ctx, tableId);
     await dropTableInTransaction(client, ctx.accountId, tableId);
   });
@@ -114,6 +133,7 @@ function validateOptions(raw: unknown): string[] {
   if (options.length > MAX_OPTIONS) throw invalid({ options: 'A choice field can have up to 100 choices' });
   if (options.some((o) => o.length < 1)) throw invalid({ options: "Choices can't be blank" });
   if (options.some((o) => o.length > MAX_OPTION_LENGTH)) throw invalid({ options: 'Keep each choice under 80 characters' });
+  if (options.some((o) => o.includes('\0'))) throw invalid({ options: "A choice contains a character that can't be used" });
   if (new Set(options.map((o) => o.toLowerCase())).size !== options.length) {
     throw invalid({ options: "Choices can't repeat" });
   }
@@ -145,7 +165,7 @@ export async function addField(
   }
 
   const id = randomUUID();
-  const position = await withTransaction(pool, async (client) => {
+  const position = await designTransaction(pool, async (client) => {
     await lockTable(client, ctx, tableId);
     const { rows } = await client.query<{ n: number; next: number }>(
       'select count(*)::int as n, coalesce(max(position) + 1, 0)::int as next from core.fields where table_id = $1', [tableId],
@@ -168,22 +188,29 @@ export async function addField(
 }
 
 interface FieldRow {
-  id: string; table_id: string; name: string; type: FieldType; required: boolean; position: number; options: string[] | null; app_id: string;
+  id: string; table_id: string; name: string; type: FieldType; required: boolean; position: number; options: string[] | null;
 }
 
 const toFieldDef = (r: FieldRow): FieldDef => ({
   id: r.id, tableId: r.table_id, name: r.name, type: r.type, required: r.required, position: r.position, options: r.options ?? null,
 });
 
+/**
+ * Locks the field's table row, then the field row (the documented lock order), and refuses a field outside the
+ * context's app or one that left its table between the read and the lock.
+ */
 async function lockField(client: PoolClient, ctx: AccessContext, fieldId: string): Promise<FieldRow> {
   if (!isUuid(fieldId)) throw notFound();
+  const owner = await client.query<{ table_id: string }>('select table_id from core.fields where id = $1', [fieldId]);
+  const tableId = owner.rows[0]?.table_id;
+  if (!tableId) throw notFound();
+  await lockTable(client, ctx, tableId);
   const { rows } = await client.query<FieldRow>(
-    `select f.id, f.table_id, f.name, f.type, f.required, f.position, f.options, t.app_id
-     from core.fields f join core.tables t on t.id = f.table_id
-     where f.id = $1 for update of f, t`, [fieldId],
+    `select id, table_id, name, type, required, position, options
+     from core.fields where id = $1 and table_id = $2 for update`, [fieldId, tableId],
   );
   const row = rows[0];
-  if (!row || row.app_id !== ctx.appId) throw notFound();
+  if (!row) throw notFound();
   return row;
 }
 
@@ -200,7 +227,7 @@ export async function updateField(
 ): Promise<FieldDef> {
   await requireDesign(ctx, null);
   if (patch && typeof patch === 'object' && 'type' in patch) throw new AppError('invalid', "A field's type can't be changed");
-  return withTransaction(pool, async (client) => {
+  return designTransaction(pool, async (client) => {
     const current = await lockField(client, ctx, fieldId);
     const name = patch.name === undefined ? current.name : validateName(patch.name, 'Field');
     let required = current.required;
@@ -225,7 +252,7 @@ export async function updateField(
 
 export async function deleteField(pool: Pool, ctx: AccessContext, fieldId: string): Promise<void> {
   await requireDesign(ctx, null);
-  await withTransaction(pool, async (client) => {
+  await designTransaction(pool, async (client) => {
     const current = await lockField(client, ctx, fieldId);
     await client.query(`alter table ${qualified(ctx.accountId, current.table_id)} drop column ${quoteIdent(columnName(fieldId))}`);
     await client.query('delete from core.fields where id = $1', [fieldId]);

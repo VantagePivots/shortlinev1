@@ -83,3 +83,58 @@ test('/api/me without a session is 401', async () => {
   expect(res.statusCode).toBe(401);
   expect(res.json().error.code).toBe('unauthenticated');
 });
+
+const signup = (h: Awaited<ReturnType<typeof makeHarness>>, payload: Record<string, unknown>) =>
+  h.app.inject({ method: 'POST', url: '/api/auth/signup', payload: { email: 'ben@example.com', password: 'correct horse 1', accountName: 'Farm', ...payload } });
+
+test('sign-up email is trimmed, at most 254 characters and free of NUL', async () => {
+  const h = await makeHarness();
+  const at254 = `${'a'.repeat(254 - '@example.com'.length)}@example.com`;
+  for (const email of [`${'a'.repeat(255 - '@example.com'.length)}@example.com`, 'ben\u0000@example.com', 'nope']) {
+    const res = await signup(h, { email });
+    expect(res.statusCode, email).toBe(422);
+    expect(res.json().error.fields, email).toEqual({ email: 'Enter a valid email address' });
+  }
+  expect((await signup(h, { email: `  ${at254}  ` })).statusCode).toBe(201);
+  expect(h.mailer.sent.at(-1)!.to).toBe(at254);
+});
+
+test('the business name follows the name rules', async () => {
+  const h = await makeHarness();
+  const blank = await signup(h, { accountName: '   ' });
+  expect(blank.statusCode).toBe(422);
+  expect(blank.json().error.fields).toEqual({ accountName: "Business name can't be blank" });
+  const missing = await signup(h, { accountName: undefined });
+  expect(missing.json().error.fields).toEqual({ accountName: "Business name can't be blank" });
+  const long = await signup(h, { accountName: 'x'.repeat(81) });
+  expect(long.json().error.fields).toEqual({ accountName: 'Keep the name under 80 characters' });
+  const nul = await signup(h, { accountName: 'Calaway\u0000Farms' });
+  expect(nul.json().error.fields).toEqual({ accountName: "Business name contains a character that can't be used" });
+  expect((await signup(h, { accountName: `  ${'x'.repeat(80)}  ` })).statusCode).toBe(201);
+});
+
+test('passwords over 200 characters or containing NUL are refused', async () => {
+  const h = await makeHarness();
+  const long = await signup(h, { password: 'p'.repeat(201) });
+  expect(long.statusCode).toBe(422);
+  expect(long.json().error.fields).toEqual({ password: 'Keep the password under 200 characters' });
+  const nul = await signup(h, { password: 'correct horse\u0000 1' });
+  expect(nul.statusCode).toBe(422);
+  expect(nul.json().error.fields.password).toEqual(expect.any(String));
+  expect((await signup(h, { password: 'p'.repeat(200) })).statusCode).toBe(201);
+});
+
+test('sign-in refuses an over-long or NUL email and an over-long or NUL password as invalid, not 500', async () => {
+  const h = await makeHarness();
+  const login = (payload: Record<string, unknown>) => h.app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'ben@example.com', password: 'whatever 123', ...payload } });
+  for (const email of ['ben\u0000@example.com', `${'a'.repeat(255)}@example.com`]) {
+    const res = await login({ email });
+    expect(res.statusCode).toBe(422);
+    expect(res.json().error.fields).toEqual({ email: 'Enter a valid email address' });
+  }
+  const long = await login({ password: 'p'.repeat(201) });
+  expect(long.statusCode).toBe(422);
+  expect(long.json().error.fields).toEqual({ password: 'Keep the password under 200 characters' });
+  const nul = await login({ password: 'pass\u0000word 1' });
+  expect(nul.statusCode).toBe(422);
+});

@@ -96,8 +96,14 @@ describe('text', () => {
   test('is stored exactly as typed, without trimming', () => {
     expect(create({ x: '  hi  ' })).toEqual({ ok: true, values: { b: false, x: '  hi  ' } });
   });
-  test('spaces only is kept, so a required field is satisfied', () => {
-    expect(create({ x: '   ' })).toEqual({ ok: true, values: { b: false, x: '   ' } });
+  test('spaces only does not satisfy a required text field', () => {
+    expect(create({ x: '   ' })).toEqual({ ok: false, fields: { x: 'This field is required' } });
+    expect(update({ x: ' \t\n ' })).toEqual({ ok: false, fields: { x: 'This field is required' } });
+  });
+  test('spaces only in a text field that is not required is stored exactly as typed', () => {
+    const notes = [F('t', 'text')];
+    expect(validateRecordInput(notes, { t: '   ' }, 'create', new Set())).toEqual({ ok: true, values: { t: '   ' } });
+    expect(validateRecordInput(notes, { t: ' a ' }, 'update', new Set())).toEqual({ ok: true, values: { t: ' a ' } });
   });
   test('10,000 characters is accepted and 10,001 is refused', () => {
     expect(create({ x: 'a'.repeat(10000) })).toEqual({ ok: true, values: { b: false, x: 'a'.repeat(10000) } });

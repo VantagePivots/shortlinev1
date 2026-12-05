@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Me } from '@shortline/shared';
 import { z } from 'zod';
 import { AppError } from '../errors.js';
+import { checkName } from '../apps/service.js';
 import { getSessionUser, logIn, logOut, signUp, verifyEmail, SESSION_DAYS, type AuthDeps } from './service.js';
 
 declare module 'fastify' {
@@ -15,23 +16,49 @@ export const SESSION_COOKIE = 'sl_session';
 export const MESSAGES = {
   email: 'Enter a valid email address',
   password: 'Use at least 10 characters',
-  accountName: 'Enter a name for your account',
+  passwordLong: 'Keep the password under 200 characters',
+  passwordCharacter: "The password contains a character that can't be used",
   token: 'This verification link is not valid',
 } as const;
 
-export const emailField = z.string().trim().refine((v) => v.includes('@') && !/\s/.test(v), MESSAGES.email);
+const MAX_EMAIL = 254;
+const MAX_PASSWORD = 200;
 
-export const passwordField = z.string(MESSAGES.password).min(10, MESSAGES.password);
+/** Trimmed, 1 to 254 characters, no NUL. Enough to look an address up without reaching the database with junk. */
+const emailBounds = z.string(MESSAGES.email).trim()
+  .min(1, MESSAGES.email).max(MAX_EMAIL, MESSAGES.email)
+  .refine((v) => !v.includes('\0'), MESSAGES.email);
+
+/** An address someone can be sent mail at: the bounds above, an @ and no spaces. */
+export const emailField = emailBounds.refine((v) => v.includes('@') && !/\s/.test(v), MESSAGES.email);
+
+/** At most 200 characters and no NUL, on every route that takes a password. */
+const passwordBounds = (tooShort: string, minLength: number) => z.string(tooShort)
+  .min(minLength, tooShort)
+  .max(MAX_PASSWORD, MESSAGES.passwordLong)
+  .refine((v) => !v.includes('\0'), MESSAGES.passwordCharacter);
+
+export const passwordField = passwordBounds(MESSAGES.password, 10);
+
+/** The business (account) name follows the same rules as every other name. */
+const accountNameField = z.unknown().transform((raw, ctx) => {
+  const checked = checkName(raw, 'Business');
+  if ('problem' in checked) {
+    ctx.addIssue({ code: 'custom', message: checked.problem });
+    return z.NEVER;
+  }
+  return checked.name;
+});
 
 const signUpBody = z.object({
   email: emailField,
   password: passwordField,
-  accountName: z.string(MESSAGES.accountName).trim().min(1, MESSAGES.accountName),
+  accountName: accountNameField,
 });
 const verifyBody = z.object({ token: z.string(MESSAGES.token).min(1, MESSAGES.token) });
 const loginBody = z.object({
-  email: z.string(MESSAGES.email).trim().min(1, MESSAGES.email),
-  password: z.string('Enter your password').min(1, 'Enter your password'),
+  email: emailBounds,
+  password: passwordBounds('Enter your password', 1),
 });
 
 export function parse<S extends z.ZodType>(schema: S, body: unknown): z.infer<S> {

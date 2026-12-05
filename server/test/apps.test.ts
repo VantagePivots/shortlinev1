@@ -125,3 +125,25 @@ test('the owner lists an app\'s admins; admins, members and other accounts canno
   expect((await h.app.inject({ method: 'GET', url, headers: { cookie: other.cookie } })).statusCode).toBe(404);
   expect((await h.app.inject({ method: 'GET', url })).statusCode).toBe(401);
 });
+
+test('a name containing a NUL character is refused for apps, tables and fields', async () => {
+  expect(() => validateName('Crops\u0000', 'Table')).toThrowError(expect.objectContaining({
+    code: 'invalid', fields: { name: "Table name contains a character that can't be used" },
+  }));
+  expect(() => validateName('a\u0000b', 'Field')).toThrowError(expect.objectContaining({
+    fields: { name: "Field name contains a character that can't be used" },
+  }));
+  const h = await makeHarness();
+  const { cookie } = await h.signUpVerified();
+  const res = await create(h, cookie, 'Sh\u0000op');
+  expect(res.statusCode).toBe(422);
+  expect(res.json().error).toEqual({
+    code: 'invalid', message: 'Some fields need attention', fields: { name: "App name contains a character that can't be used" },
+  });
+  const { id } = (await create(h, cookie, 'Shop')).json();
+  const rename = await h.app.inject({ method: 'PATCH', url: `/api/apps/${id}`, headers: { cookie }, payload: { name: '\u0000' } });
+  expect(rename.statusCode).toBe(422);
+  const table = await h.app.inject({ method: 'POST', url: `/api/apps/${id}/tables`, headers: { cookie }, payload: { name: 'T\u0000' } });
+  expect(table.statusCode).toBe(422);
+  expect(table.json().error.fields).toEqual({ name: "Table name contains a character that can't be used" });
+});
