@@ -12,6 +12,8 @@
 
 **Not in this stage:** real email delivery. Verification and invitation emails are written to the server log by `ConsoleMailer`. A mail provider is chosen and wired in before stage 8; it only needs to implement `Mailer`.
 
+Items deliberately left for later stages are listed in `docs/notes/stage-1-carryover.md`.
+
 ## Global Constraints
 
 - Node.js 24 or newer; PostgreSQL 16 or newer; TypeScript `strict: true` in every workspace.
@@ -111,7 +113,7 @@ HTTP status per code: `unauthenticated` 401, `email_unverified` 403, `forbidden`
 
 **Interfaces:**
 - Produces:
-  - `loadConfig(env: NodeJS.ProcessEnv): Config` with `Config { databaseUrl: string; port: number; publicUrl: string; cookieSecure: boolean }`; reads `DATABASE_URL`, `PORT` (default 3000), `PUBLIC_URL` (default `http://localhost:5173`), `NODE_ENV`.
+  - `loadConfig(env: NodeJS.ProcessEnv): Config` with `Config { databaseUrl: string; port: number; publicUrl: string; cookieSecure: boolean; devMode: boolean }`; reads `DATABASE_URL`, `PORT` (default 3000), `PUBLIC_URL` and `SHORTLINE_DEV`. `devMode` is true only when `SHORTLINE_DEV=1`; `cookieSecure` is `!devMode`. `PUBLIC_URL` defaults to `http://localhost:5173` only in dev mode; otherwise `loadConfig` throws `PUBLIC_URL is required unless SHORTLINE_DEV=1` when it is unset or empty.
   - `createPool(databaseUrl: string): Pool`; `withTransaction<T>(pool: Pool, fn: (c: PoolClient) => Promise<T>): Promise<T>`
   - `class AppError extends Error { constructor(code: ErrorCode, message: string, fields?: Record<string, string>) }`
   - `interface Mailer { send(msg: { to: string; subject: string; text: string }): Promise<void> }` and `class MemoryMailer implements Mailer { sent: Array<{ to: string; subject: string; text: string }> }`
@@ -920,7 +922,7 @@ git add -A && git commit -m "feat: table builder, record grid, record page"
 
 **Files:**
 - Create: `e2e/package.json`, `e2e/playwright.config.ts`, `e2e/smoke.spec.ts`
-- Modify: `server/src/app.ts` (when `NODE_ENV !== 'production'`, `GET /api/dev/last-email?to=<email>` returns the last entry in `deps.mailer.sent` for that address, or 404 when there is none or the mailer keeps no `sent` list; the route is not registered in production), `README.md`, root `package.json` (scripts `dev`, `test`, `e2e`)
+- Modify: `server/src/app.ts` (only when `Config.devMode` is true, that is `SHORTLINE_DEV=1`, `GET /api/dev/last-email?to=<email>` returns the last entry in `deps.mailer.sent` for that address, or 404 when there is none or the mailer keeps no `sent` list; without dev mode the route is not registered), `README.md`, root `package.json` (scripts `dev`, `test`, `e2e`)
 - Test: `e2e/smoke.spec.ts`, `server/test/dev-route.test.ts`
 
 **Interfaces:**
@@ -951,8 +953,8 @@ test('sign up, build the Equipment table, add and edit a record', async ({ page,
 
 ```ts
 // server/test/dev-route.test.ts
-test('the dev email route is absent in production', async () => {
-  // buildApp with NODE_ENV=production → GET /api/dev/last-email is 404
+test('the dev email route is absent unless dev mode is on', async () => {
+  // buildApp with a config built without SHORTLINE_DEV=1 (devMode false) → GET /api/dev/last-email is 404
 });
 ```
 

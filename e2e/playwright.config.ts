@@ -14,11 +14,12 @@ export default defineConfig({
   use: {
     baseURL: 'http://localhost:5173',
     trace: 'retain-on-failure',
-    ...channel,
   },
   projects: [
     { name: 'desktop', use: { ...devices['Desktop Chrome'], ...channel, viewport: { width: 1280, height: 800 } } },
     { name: 'phone', use: { ...devices['Desktop Chrome'], ...channel, viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true } },
+    // Safari's engine at the same size, because iPhones lay out tables differently. Install it with `npx playwright install webkit`.
+    { name: 'phone-webkit', use: { ...devices['iPhone 13'], viewport: { width: 360, height: 740 } } },
   ],
   webServer: [
     {

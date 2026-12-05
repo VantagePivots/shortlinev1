@@ -1,6 +1,6 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 
-const isPhone = (info: TestInfo) => info.project.name === 'phone';
+const isPhone = (info: TestInfo) => info.project.name.startsWith('phone');
 
 /** On a phone the page itself must never scroll sideways; only the grid's own box may. */
 async function expectNoSidewaysScroll(page: Page, info: TestInfo) {
@@ -70,7 +70,7 @@ test('sign up, build the Equipment table, add and edit a record', async ({ page,
   await page.getByRole('link', { name: 'Shop' }).click();
 
   // New table "Equipment".
-  await expect(page.getByRole('heading', { name: 'Shop' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Rename app Shop' })).toBeVisible();
   await expectNoSidewaysScroll(page, info);
   await page.getByRole('button', { name: 'New table' }).click();
   await page.getByLabel('Table name').fill('Equipment');
@@ -101,14 +101,30 @@ test('sign up, build the Equipment table, add and edit a record', async ({ page,
   await expect(page.getByText('JD 8245R').or(page.getByLabel('Name for record 1'))).toBeVisible();
   await expectNoSidewaysScroll(page, info);
 
-  // Open the record and change the year.
+  // A second record, so a tap has to find the right one.
+  await page.getByRole('button', { name: 'New record' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Kubota M7');
+  await page.getByLabel('Year', { exact: true }).fill('2015');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+  await expect(page.getByText('Kubota M7').or(page.getByLabel('Name for record 2'))).toBeVisible();
+
   if (isPhone(info)) {
-    await expect(page.getByRole('link', { name: 'Open record 1' })).toHaveCount(1);
-    // The link has no box of its own; it covers the row, so a tap on the row's text lands on it.
-    // Forced because Playwright otherwise refuses to click something the link sits on top of.
-    await page.getByRole('cell', { name: 'JD 8245R' }).click({ force: true });
+    // A tap on any cell of a row opens that row's record; nothing lies over the grid, so no forced click.
+    await expect(page.getByRole('link', { name: 'Open record 2' })).toHaveText('Kubota M7');
+    await page.getByRole('row').nth(2).getByRole('cell', { name: '2015', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
+    await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Kubota M7');
+    await page.goBack();
+    await expect(page.getByRole('button', { name: 'Rename table Equipment' })).toBeVisible();
+  }
+
+  // Open the first record and change the year.
+  if (isPhone(info)) {
+    await expect(page.getByRole('link', { name: 'Open record 1' })).toHaveText('JD 8245R');
+    await page.getByRole('link', { name: 'Open record 1' }).click();
   } else {
-    await page.getByRole('link', { name: 'Open', exact: true }).click();
+    await page.getByRole('link', { name: 'Open', exact: true }).first().click();
   }
   await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
   await expect(page.getByLabel('Year', { exact: true })).toHaveValue('2019');
@@ -122,7 +138,7 @@ test('sign up, build the Equipment table, add and edit a record', async ({ page,
   await page.reload();
   await expectNoSidewaysScroll(page, info);
   if (isPhone(info)) {
-    await expect(page.getByRole('cell', { name: 'JD 8245R' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Open record 1' })).toHaveText('JD 8245R');
     await expect(page.getByRole('cell', { name: '2020', exact: true })).toBeVisible();
     await expect(page.getByRole('cell', { name: 'Active', exact: true })).toBeVisible();
   } else {
