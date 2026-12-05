@@ -1,6 +1,6 @@
 import type { FormulaFn, FormulaOp } from '../types.js';
 import { isFormulaFn } from './functions.js';
-import { FORMULA_LIMITS, type FormulaError } from './limits.js';
+import { FORMULA_LIMITS, echoText, type FormulaError } from './limits.js';
 
 /** A formula as read from its text, with the offset each part starts at. */
 export type Expr =
@@ -39,6 +39,7 @@ function refuse(message: string, at: number): never {
 
 const KEYWORDS: ReadonlySet<string> = new Set<Keyword>(['true', 'false', 'and', 'or', 'not']);
 const SPACE = /[ \t\r\n]/;
+const ONLY_SPACE = /^[ \t\r\n]*$/;
 const CONTROL = /\p{Cc}/u;
 const WORD_START = /[\p{L}_]/u;
 const WORD_REST = /[\p{L}\p{M}\p{N}_]/u;
@@ -97,7 +98,7 @@ class Lexer {
       this.pos = at + 1;
       return { t: 'punct', p: c as Punct, at, end: this.pos };
     }
-    refuse(`"${c}" can't be used in a formula`, at);
+    refuse(`"${echoText(c)}" can't be used in a formula`, at);
   }
 
   private readText(at: number): Token {
@@ -176,14 +177,15 @@ class Lexer {
       if (!called) refuse(`Write ${lower} with ( ) after it`, at);
       return { t: 'fn', fn: lower, at, end: i };
     }
-    if (called) refuse(`There is no function named "${word}"`, at);
-    refuse(`"${word}" isn't something a formula knows. Put field names in square brackets, like [${word}]`, at);
+    const shown = echoText(word);
+    if (called) refuse(`There is no function named "${shown}"`, at);
+    refuse(`"${shown}" isn't something a formula knows. Put field names in square brackets, like [${shown}]`, at);
   }
 }
 
 /** Reads a formula's text into a tree, or says what is wrong and where. */
 export function parseFormula(text: string): ParseResult {
-  if (text.trim() === '') return { ok: false, error: { message: 'Write a formula', at: 0 } };
+  if (ONLY_SPACE.test(text)) return { ok: false, error: { message: 'Write a formula', at: 0 } };
   if (text.length > FORMULA_LIMITS.maxLength) {
     return { ok: false, error: { message: 'Keep the formula under 1,000 characters', at: FORMULA_LIMITS.maxLength } };
   }
@@ -212,7 +214,7 @@ class Parser {
 
   private misplaced(tok: Token): never {
     if (tok.t === 'end') refuse('The formula ends too soon', this.text.length);
-    refuse(`"${this.lex.written(tok)}" doesn't belong here`, tok.at);
+    refuse(`"${echoText(this.lex.written(tok))}" doesn't belong here`, tok.at);
   }
 
   /** Opens one level of nesting for the token at `at`, refusing one too many. */

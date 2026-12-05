@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import type { FormulaNode } from '../src/types.js';
-import { FORMULA_FUNCTIONS, fieldRef, formulaErrorText, parseFormula, printFormula, type Expr } from '../src/formula/index.js';
+import { FORMULA_FUNCTIONS, echoText, fieldRef, formulaErrorText, parseFormula, printFormula, type Expr } from '../src/formula/index.js';
 
 /** The parsed tree, fully bracketed so precedence shows: (+ 1 (* 2 3)). */
 function lisp(e: Expr): string {
@@ -256,4 +256,30 @@ test('printing then reading gives the same tree for many generated formulas', ()
     if (!r.ok) throw new Error(`${text}: ${formulaErrorText(r.error)}`);
     expect(node(r.expr)).toEqual(ast);
   }
+});
+
+test('only spaces, tabs and line breaks count as nothing typed; other spaces are characters that can\'t be used', () => {
+  expect(problem(' \t\r\n ')).toBe('Write a formula (at character 1)');
+  expect(problem(' ')).toBe('" " can\'t be used in a formula (at character 1)');
+  expect(problem('   ')).toBe('" " can\'t be used in a formula (at character 3)');
+  expect(problem('1 + 2')).toBe('" " can\'t be used in a formula (at character 4)');
+  expect(problem('﻿')).toBe('"﻿" can\'t be used in a formula (at character 1)');
+  expect(problem(' ')).toBe('" " can\'t be used in a formula (at character 1)');
+});
+
+test('a message repeats at most 40 characters of what was typed', () => {
+  const word = `a${'b'.repeat(200)}`;
+  const cut = `a${'b'.repeat(39)}…`;
+  expect(problem(word)).toBe(`"${cut}" isn't something a formula knows. Put field names in square brackets, like [${cut}] (at character 1)`);
+  expect(problem(`${word}(1)`)).toBe(`There is no function named "${cut}" (at character 1)`);
+  expect(problem(`1 "${'x'.repeat(100)}"`)).toBe(`""${'x'.repeat(39)}…" doesn't belong here (at character 3)`);
+  expect(problem(`1 [${'y'.repeat(100)}]`)).toBe(`"[${'y'.repeat(39)}…" doesn't belong here (at character 3)`);
+  expect(problem(`${'é'.repeat(40)} + 1`))
+    .toBe(`"${'é'.repeat(40)}" isn't something a formula knows. Put field names in square brackets, like [${'é'.repeat(40)}] (at character 1)`);
+});
+
+test('text is shortened by whole characters, never inside one', () => {
+  expect(echoText('😀'.repeat(41))).toBe(`${'😀'.repeat(40)}…`);
+  expect(echoText('😀'.repeat(40))).toBe('😀'.repeat(40));
+  expect(echoText('')).toBe('');
 });
