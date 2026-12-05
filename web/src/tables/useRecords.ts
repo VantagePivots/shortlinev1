@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { useInfiniteQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import type { CellValue, Page, RecordDto, TableDef } from '@shortline/shared';
 import { api } from '../api/client';
@@ -57,10 +58,22 @@ export function useRecordMutations(tableId: string) {
   };
 }
 
+/**
+ * The one rule for a list that is fetched while saves are out: a fetch never replaces a record with an older version of it.
+ * A fetch that read the table before a save was applied can answer after the save; the saved record, whose version is
+ * higher, is shown instead of what the fetch brought.
+ */
+function newest(fetched: RecordDto, saved: ReadonlyMap<string, RecordDto>): RecordDto {
+  const mine = saved.get(fetched.id);
+  return mine && mine.version > fetched.version ? mine : fetched;
+}
+
 /** A table's records, 50 at a time in the given order. Changing the order starts again from the first page. */
 export function useRecords(tableId: string, sort: Sort) {
   const queryClient = useQueryClient();
   const mutations = useRecordMutations(tableId);
+  // What each save made through this list returned, by record id; every read of the list goes through `newest`.
+  const saved = useRef(new Map<string, RecordDto>());
   const query = useInfiniteQuery({
     queryKey: [...recordsKey(tableId), sort.fieldId, sort.dir],
     initialPageParam: null as string | null,
@@ -69,7 +82,7 @@ export function useRecords(tableId: string, sort: Sort) {
   });
 
   return {
-    records: query.data?.pages.flatMap((p) => p.items) ?? [],
+    records: query.data?.pages.flatMap((p) => p.items.map((r) => newest(r, saved.current))) ?? [],
     isPending: query.isPending,
     isLoadingMore: query.isFetchingNextPage,
     error: query.error,
@@ -77,9 +90,20 @@ export function useRecords(tableId: string, sort: Sort) {
     loadMore: () => void query.fetchNextPage(),
     /** Forgets what was loaded and fetches the first page again. */
     reload: () => queryClient.resetQueries({ queryKey: recordsKey(tableId) }),
-    /** Fetches every loaded page again, keeping what is shown until the answers are in; throws when that fails. */
-    refresh: () => query.refetch({ throwOnError: true }),
+    /**
+     * Fetches every loaded page again, keeping what is shown until the answers are in; throws when that fails.
+     * Resolves to the ids of the records the fresh pages hold.
+     */
+    refresh: async (): Promise<Set<string>> => {
+      const result = await query.refetch({ throwOnError: true });
+      return new Set(result.data?.pages.flatMap((p) => p.items.map((r) => r.id)) ?? []);
+    },
     ...mutations,
+    async update(id: string, version: number, values: Values): Promise<RecordDto> {
+      const record = await mutations.update(id, version, values);
+      if (record.version > (saved.current.get(id)?.version ?? 0)) saved.current.set(id, record);
+      return record;
+    },
   };
 }
 

@@ -905,3 +905,90 @@ test('Reload after a refusal seen twice says which values it replaces and replac
   expect(screen.getByLabelText('Name for record 2')).toHaveValue('Theirs');
   expect(screen.getByLabelText('Name for record 2')).toHaveAccessibleDescription('Not saved');
 });
+
+/**
+ * Record 1 answers a conflict, so its alert offers Reload; record 2's save and the list fetched by Reload are each held
+ * until released, so a test can choose which answers first.
+ */
+function raceSaveAndRefetch(listAfterReload: () => RecordDto[] = () => [record(1), record(2)]) {
+  const held = { save: () => {}, list: () => {} };
+  const bodies: { url: string; body: { version: number; values: Record<string, unknown> } }[] = [];
+  let lists = 0;
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (req.method === 'PATCH') {
+      const body = JSON.parse(await req.text());
+      bodies.push({ url: url.pathname, body });
+      if (url.pathname.endsWith('/r1')) return { status: 409, body: JSON.stringify({ error: { code: 'conflict', message: CONFLICT } }) };
+      if (bodies.filter((b) => b.url.endsWith('/r2')).length === 1) await new Promise<void>((resolve) => { held.save = resolve; });
+      return JSON.stringify({ ...record(2, { [NAME_ID]: 'Tractor 2', [YEAR_ID]: body.values[YEAR_ID] as number }), version: body.version + 1 });
+    }
+    lists += 1;
+    if (lists === 1) return JSON.stringify({ items: [record(1), record(2)], nextCursor: null });
+    await new Promise<void>((resolve) => { held.list = resolve; });
+    return JSON.stringify({ items: listAfterReload(), nextCursor: null });
+  });
+  return { held, bodies };
+}
+
+async function conflictThenSaveRecord2() {
+  const { user } = await editYear('1999');
+  await screen.findByText(lockedAlert('Tractor 1'));
+  const second = screen.getByLabelText('Year for record 2');
+  await user.clear(second);
+  await user.type(second, '2222{Enter}');
+  await user.click(screen.getByRole('button', { name: 'Reload' }));
+  return user;
+}
+
+test.each([['the save', 'save', 'list'], ['the refetch', 'list', 'save']] as const)(
+  'a save answered while Reload refetches is never replaced by an older copy of its record (%s answers first)',
+  async (_name, first, second) => {
+    const { held, bodies } = raceSaveAndRefetch();
+    renderApp(<RecordGrid table={table} />);
+    const user = await conflictThenSaveRecord2();
+    await vi.waitFor(() => expect(listCalls()).toHaveLength(2));
+    held[first]();
+    await new Promise((r) => setTimeout(r, 20));
+    held[second]();
+    await vi.waitFor(() => expect(screen.getByLabelText('Year for record 1')).toBeEnabled());
+    await new Promise((r) => setTimeout(r, 20));
+    const year2 = screen.getByLabelText('Year for record 2');
+    expect(year2).toHaveValue('2222');
+    expect(screen.queryByText('Not saved')).not.toBeInTheDocument();
+    await user.clear(year2);
+    await user.type(year2, '2223{Enter}');
+    await vi.waitFor(() => expect(bodies.filter((b) => b.url.endsWith('/r2'))).toHaveLength(2));
+    expect(bodies.filter((b) => b.url.endsWith('/r2'))[1]?.body).toEqual({ version: 2, values: { [YEAR_ID]: 2223 } });
+  },
+);
+
+test('a record that is not in the list a refresh brings back loses its alerts and typed values, and the grid says so once', async () => {
+  const items = [record(1), record(2), record(3)];
+  let lists = 0;
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (req.method === 'PATCH') {
+      return url.pathname.endsWith('/r1')
+        ? { status: 409, body: JSON.stringify({ error: { code: 'conflict', message: CONFLICT } }) }
+        : { status: 503, body: JSON.stringify({ error: { code: 'busy', message: BUSY } }) };
+    }
+    lists += 1;
+    return JSON.stringify({ items: lists === 1 ? items : [record(1), record(2)], nextCursor: null });
+  });
+  renderApp(<RecordGrid table={table} />);
+  const { user } = await editYear('1999');
+  await screen.findByText(lockedAlert('Tractor 1'));
+  const third = screen.getByLabelText('Year for record 3');
+  await user.clear(third);
+  await user.type(third, '3333{Enter}');
+  await screen.findByText(BUSY);
+  await user.click(within(screen.getByText(lockedAlert('Tractor 1')).closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Reload' }));
+  await screen.findByText('A record you were changing is no longer in this list.');
+  expect(screen.queryByText(BUSY)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Record 0/)).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Year for record 3')).not.toBeInTheDocument();
+  expect(screen.getAllByText('A record you were changing is no longer in this list.')).toHaveLength(1);
+});

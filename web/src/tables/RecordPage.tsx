@@ -98,18 +98,14 @@ function RecordForm({ table, record, initial, afterCreate, onReload, reloadForm 
       failed.succeeded();
       navigate(`/tables/${table.id}`);
     } catch (err) {
-      const next = failed.failed(err, inputs);
-      setErrors(next.kind === 'fields' ? next.fields : {});
+      setErrors(failed.failed(err, inputs).fields);
     } finally {
       setBusy(false);
     }
   }
 
-  /**
-   * The reload this page offers. After a version conflict the saved record replaces what was typed; after a refusal
-   * retrying cannot fix, the table (and record) are fetched again and what was typed is kept.
-   */
-  const reloadRun = offer.lock ? onReload ?? reloadForm : reloadForm;
+  // The reload the offer names: `replace` starts a new form from the saved record, `keep` refetches and keeps what was typed.
+  const reloadRun = offer.reload ? { replace: onReload, keep: reloadForm }[offer.reload] : undefined;
   const reloadLabel = saved ? 'Reload' : 'Reload the form';
 
   async function runReload() {
@@ -147,7 +143,7 @@ function RecordForm({ table, record, initial, afterCreate, onReload, reloadForm 
         <div role="alert" className="form-alert grid-alert">
           <span>{reloadError ?? offer.alert}</span>
           {offer.tryAgain ? <button type="button" disabled={busy} onClick={() => void save()}>Try again</button> : null}
-          {offer.reload && reloadRun ? <button type="button" onClick={() => void runReload()}>{reloadLabel}</button> : null}
+          {reloadRun ? <button type="button" onClick={() => void runReload()}>{reloadLabel}</button> : null}
         </div>
       ) : null}
       <fieldset disabled={offer.lock} className="record-lock">

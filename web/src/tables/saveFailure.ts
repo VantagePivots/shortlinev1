@@ -59,8 +59,12 @@ export interface SaveOffer {
   fields: Record<string, string>;
   /** Offer `Try again`, which repeats the same save. */
   tryAgain: boolean;
-  /** Offer the page's reload (`Reload` for a record, `Reload the form` where there is no record to fetch). */
-  reload: boolean;
+  /**
+   * Offer the page's reload (`Reload` for a record, `Reload the form` where there is no record to fetch), and which:
+   * `replace` fetches the saved record and replaces what was typed (after a version conflict); `keep` fetches the form's
+   * table and record again and keeps what was typed (after a refusal seen twice); false offers none.
+   */
+  reload: 'replace' | 'keep' | false;
   /** The inputs and the form's buttons take nothing until the reload. */
   lock: boolean;
 }
@@ -75,9 +79,9 @@ export function saveOffer(failure: SaveFailure | null): SaveOffer {
     case 'retry':
       return { ...none, alert: notSaved(failure.message), tryAgain: true };
     case 'conflict':
-      return { ...none, alert: RECORD_CHANGED, reload: true, lock: true };
+      return { ...none, alert: RECORD_CHANGED, reload: 'replace', lock: true };
     case 'refused':
-      return { ...none, alert: failure.message, reload: offersReload(failure) };
+      return { ...none, alert: failure.message, reload: offersReload(failure) ? 'keep' : false };
   }
 }
 
@@ -89,8 +93,8 @@ export interface SaveFailureState {
   offer: SaveOffer;
   /** A save is on its way: nothing is shown until it answers, and the count of refusals is kept. */
   sending(): void;
-  /** The save failed: sorts it against the last failure (so a repeated refusal is stuck), shows it, and returns it. */
-  failed(err: unknown, inputs: readonly string[]): SaveFailure;
+  /** The save failed: sorts it against the last failure (so a repeated refusal is stuck), shows it, and returns its offer. */
+  failed(err: unknown, inputs: readonly string[]): SaveOffer;
   /** The save went through: nothing shown, and the count starts again. */
   succeeded(): void;
   /** A value changed: what is shown stays, and the next refusal is counted from the start. */
@@ -112,7 +116,7 @@ export function useSaveFailure(): SaveFailureState {
       const next = saveFailure(err, inputs, last.current);
       last.current = next;
       setFailure(next);
-      return next;
+      return saveOffer(next);
     },
     succeeded() {
       last.current = null;

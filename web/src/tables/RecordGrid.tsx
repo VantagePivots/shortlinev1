@@ -76,6 +76,8 @@ export function RecordGrid({ table }: { table: TableDef }) {
   const [generation, setGeneration] = useState(0);
   // Bumped for the cells a scoped Reload replaced, so just those start again from what the server holds.
   const [resets, setResets] = useState<Record<string, number>>({});
+  // Set when a refresh no longer held a record that had typed values, which were then dropped with it.
+  const [goneNotice, setGoneNotice] = useState(false);
   // Edits to one record go one after another, each with the version the one before returned.
   const queues = useRef(new Map<string, Promise<unknown>>());
   const versions = useRef(new Map<string, number>());
@@ -194,12 +196,18 @@ export function RecordGrid({ table }: { table: TableDef }) {
    * Fetches the records again and replaces only the given cells, and every cell of the given records, with what the server
    * holds. Every other cell keeps its unsaved value, its mark and its failure.
    */
-  async function reloadOnly(cells: ReadonlySet<string>, records: ReadonlySet<string>) {
+  async function reloadOnly(cells: ReadonlySet<string>, reloaded: ReadonlySet<string>) {
+    let listed: Set<string>;
     try {
-      await list.refresh();
+      listed = await list.refresh();
     } catch {
       return; // the failed fetch is shown above the grid; nothing is replaced
     }
+    // A record the fresh list no longer holds is gone from this view: its typed values, failures and alerts go with it.
+    const tracked = [...Object.keys(unsavedRef.current), ...Object.keys(failedRef.current)].map(recordOf);
+    const gone = new Set([...tracked, ...lockedRef.current].filter((id) => !listed.has(id)));
+    setGoneNotice(Object.keys(unsavedRef.current).some((key) => gone.has(recordOf(key))));
+    const records = new Set([...reloaded, ...gone]);
     const keys = new Set(cells);
     for (const id of records) for (const field of fields) keys.add(cellKey(id, field.id));
     for (const key of Object.keys(unsavedRef.current)) if (records.has(recordOf(key))) keys.add(key);
@@ -219,6 +227,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
 
   /** Starts the whole grid again from the first page, when nothing could be loaded. */
   async function reload() {
+    setGoneNotice(false);
     setFailed({});
     lockedRef.current = new Set();
     setLocked(lockedRef.current);
@@ -230,7 +239,8 @@ export function RecordGrid({ table }: { table: TableDef }) {
   }
 
   const loadFailure = list.error && list.records.length === 0 ? list.error.message : null;
-  // A record's name in a message: what it is named by, or its place in the list.
+  // A record's name in a message: what it is named by, or its place in the list. Alerts only name records on screen.
+  const onScreen = new Set(list.records.map((r) => r.id));
   const nameOf = (recordId: string) => {
     const index = list.records.findIndex((r) => r.id === recordId);
     return list.records[index]?.label || `Record ${index + 1}`;
@@ -241,7 +251,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
     ? `${listNames(lockedIds.map(nameOf))} ${lockedIds.length > 1 ? 'were' : 'was'} changed by someone else. Reload shows the saved values; what you typed in ${lockedIds.length > 1 ? 'those records' : 'that record'} will be replaced.`
     : null;
   // Failures outside locked records: one refused the same way twice offers to replace just its cell, the rest are retried.
-  const outside = Object.entries(failed).filter(([key]) => !locked.has(recordOf(key)));
+  const outside = Object.entries(failed).filter(([key]) => onScreen.has(recordOf(key)) && !locked.has(recordOf(key)));
   const stuckKeys = outside.filter(([, f]) => f.kind === 'refused' && f.stuck).map(([key]) => key);
   const stuckLatest = outside.filter(([, f]) => f.kind === 'refused' && f.stuck).at(-1)?.[1];
   const stuckAlert = stuckLatest
@@ -267,6 +277,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
         </div>
       ) : null}
       {retryLatest ? <div role="alert" className="form-alert grid-alert"><span>{retryLatest.message}</span></div> : null}
+      {goneNotice ? <p role="status" className="hint">A record you were changing is no longer in this list.</p> : null}
       {loadFailure ? (
         <div role="alert" className="form-alert grid-alert">
           <span>{loadFailure}</span>

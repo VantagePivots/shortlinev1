@@ -43,11 +43,11 @@ const offers: [string, SaveFailure | null, SaveOffer][] = [
   ['a save that may work again', { kind: 'retry', message: BUSY },
     { alert: `Not saved. ${BUSY}`, fields: {}, tryAgain: true, reload: false, lock: false }],
   ['a version conflict', { kind: 'conflict', message: CONFLICT },
-    { alert: RECORD_CHANGED, fields: {}, tryAgain: false, reload: true, lock: true }],
+    { alert: RECORD_CHANGED, fields: {}, tryAgain: false, reload: 'replace', lock: true }],
   ['a refusal', { kind: 'refused', message: FORBIDDEN, stuck: false },
     { alert: FORBIDDEN, fields: {}, tryAgain: false, reload: false, lock: false }],
   ['the same refusal twice', { kind: 'refused', message: FORBIDDEN, stuck: true },
-    { alert: FORBIDDEN, fields: {}, tryAgain: false, reload: true, lock: false }],
+    { alert: FORBIDDEN, fields: {}, tryAgain: false, reload: 'keep', lock: false }],
 ];
 
 test.each(offers)('a form offers, after %s', (_name, failure, expected) => {
@@ -67,8 +67,10 @@ test('useSaveFailure: the same refusal twice is stuck; an edit, a success or a r
   expect(result.current.offer).toMatchObject({ alert: FORBIDDEN, reload: false });
   act(() => { result.current.sending(); });
   expect(result.current.offer.alert).toBeNull();
-  act(() => { result.current.failed(forbidden, []); });
-  expect(result.current.offer).toMatchObject({ alert: FORBIDDEN, reload: true });
+  let offered: unknown;
+  act(() => { offered = result.current.failed(forbidden, []); });
+  expect(result.current.offer).toMatchObject({ alert: FORBIDDEN, reload: 'keep' });
+  expect(offered).toEqual(result.current.offer);
 
   for (const reset of ['edited', 'succeeded', 'reloaded'] as const) {
     act(() => { result.current.failed(forbidden, []); });
