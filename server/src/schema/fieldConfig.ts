@@ -106,15 +106,24 @@ const linkTargetTableId = (f: FieldDef | undefined): string | null =>
   f?.type === 'link' && f.config?.kind === 'link' ? f.config.targetTableId : null;
 
 /**
- * A new formula's settings: its text read against the fields of its own table (and the app's tables, for the kinds of
- * lookups and rollups). The length is checked before anything is read or parsed.
+ * The text of a formula's settings from a request body, before anything is read or parsed: settings that are not an
+ * object or hold no text, and text over the length limit, are refused as field messages.
  */
-async function checkFormulaConfig(q: Queryable, appId: string, tableId: string, raw: unknown): Promise<StoredFormula> {
+export function formulaTextOf(raw: unknown): string {
   const text = isObject(raw) ? raw.expression : undefined;
   if (typeof text !== 'string') throw invalid('expression', 'Write a formula');
   if (text.length > FORMULA_LIMITS.maxLength) {
     throw invalid('expression', formulaErrorText({ message: 'Keep the formula under 1,000 characters', at: FORMULA_LIMITS.maxLength }));
   }
+  return text;
+}
+
+/**
+ * A new formula's settings: its text read against the fields of its own table (and the app's tables, for the kinds of
+ * lookups and rollups). The length is checked before anything is read or parsed.
+ */
+async function checkFormulaConfig(q: Queryable, appId: string, tableId: string, raw: unknown): Promise<StoredFormula> {
+  const text = formulaTextOf(raw);
   const { rows } = await q.query<{ id: string }>('select id from core.tables where app_id = $1', [appId]);
   const tables = await getTables(q, rows.map((r) => r.id));
   const own = tables.get(tableId.toLowerCase());

@@ -6,7 +6,10 @@ import { AppError } from '../src/errors.js';
 import { deleteApp } from '../src/apps/service.js';
 import { schemaName } from '../src/tenant/names.js';
 import { RecordStore } from '../src/records/store.js';
-import { addField, createTable, deleteField, deleteTable, getTable } from '../src/schema/service.js';
+import { fieldStates } from '../src/schema/formulaDesign.js';
+import { getTables } from '../src/schema/load.js';
+import { addField, createTable, deleteField, deleteTable, getTable, updateField } from '../src/schema/service.js';
+import { buildYard, type Yard } from './yard.js';
 
 const makeHarness = trackHarnesses();
 const ROUNDS = 20;
@@ -254,4 +257,66 @@ test(`record lists and reads on linked tables racing deleteApp ${ROUNDS} times a
     if (results[2]!.status === 'rejected') await deleteApp(h.pool, ctx.appId);
   }
   expect(await orphanTables(h, o.accountId)).toEqual([]);
+});
+
+/** Every field of the yard's app, reloaded, is usable. */
+async function expectAllUsable(y: Yard): Promise<void> {
+  const { rows } = await y.h.pool.query<{ id: string }>('select id from core.tables where app_id = $1', [y.ctx.appId]);
+  const tables = [...(await getTables(y.h.pool, rows.map((r) => r.id))).values()];
+  const broken = [...fieldStates(tables)].filter(([, state]) => !state.ok).map(([id]) => id);
+  expect(broken).toEqual([]);
+}
+
+test(`changing a formula racing adding a formula that uses it ${ROUNDS} times leaves no broken formula`, async () => {
+  // A = [Hours] * 2 on Work Orders. Each round changes A, to text in odd rounds and to [Hours] * 3 in even ones, while
+  // a new formula [A] * 2 is added. Whichever goes second is checked against what the first left: A cannot become text
+  // once any number formula uses it, and a new [A] * 2 is refused while A is text. Either may be refused, always as an
+  // AppError ('invalid', or 'conflict' for a clash Postgres broke), and no formula is ever left unusable.
+  const y = await buildYard(makeHarness);
+  const a = await y.formula(y.workOrders.id, 'A', '[Hours] * 2');
+  for (let i = 0; i < ROUNDS; i++) {
+    const results = await Promise.allSettled([
+      updateField(y.h.pool, y.ctx, a.id, { config: { expression: i % 2 ? '[Hours] & ""' : '[Hours] * 3' } }),
+      addField(y.h.pool, y.ctx, y.workOrders.id, { name: `Use ${i}`, type: 'formula', config: { expression: '[A] * 2' } }),
+    ]);
+    expectOnly(results, ['invalid', 'conflict']);
+  }
+  await expectAllUsable(y);
+});
+
+test(`two changes to formulas of one app at once, ${ROUNDS} times, never leave a broken formula`, async () => {
+  // A = [Hours] * 2 and B = [Hours] + 1. Each round, at once: A becomes text, and B becomes [A] * 2. Either change alone
+  // is fine; together they are not, so one of them must be refused (an AppError, 'invalid' or 'conflict'). Then both are
+  // put back for the next round.
+  const y = await buildYard(makeHarness);
+  const a = await y.formula(y.workOrders.id, 'A', '[Hours] * 2');
+  const b = await y.formula(y.workOrders.id, 'B', '[Hours] + 1');
+  const edit = (id: string, expression: string) => updateField(y.h.pool, y.ctx, id, { config: { expression } });
+  for (let i = 0; i < ROUNDS; i++) {
+    const results = await Promise.allSettled([edit(a.id, '[Hours] & ""'), edit(b.id, '[A] * 2')]);
+    expectOnly(results, ['invalid', 'conflict']);
+    expect(results.filter((r) => r.status === 'fulfilled').length).toBeLessThanOrEqual(1);
+    await expectAllUsable(y);
+    await edit(b.id, '[Hours] + 1');
+    await edit(a.id, '[Hours] * 2');
+  }
+});
+
+test(`changing a formula racing deleting a field its new text uses ${ROUNDS} times ends with exactly one of them done`, async () => {
+  // A = [Hours] * 2. Each round adds a number field Extra i, then at once changes A to [Extra i] * 2 and deletes Extra i.
+  // If the change goes first, the delete is refused because A now uses the field ('conflict'); if the delete goes first,
+  // the change is refused because there is no such field ('invalid'). Never both, never neither, and nothing is broken.
+  const y = await buildYard(makeHarness);
+  const a = await y.formula(y.workOrders.id, 'A', '[Hours] * 2');
+  for (let i = 0; i < ROUNDS; i++) {
+    const extra = await addField(y.h.pool, y.ctx, y.workOrders.id, { name: `Extra ${i}`, type: 'number' });
+    const results = await Promise.allSettled([
+      updateField(y.h.pool, y.ctx, a.id, { config: { expression: `[Extra ${i}] * 2` } }),
+      deleteField(y.h.pool, y.ctx, extra.id),
+    ]);
+    expectOnly(results, ['invalid', 'conflict']);
+    expect(results.filter((r) => r.status === 'fulfilled').length).toBe(1);
+    await expectAllUsable(y);
+    await updateField(y.h.pool, y.ctx, a.id, { config: { expression: '[Hours] * 2' } });
+  }
 });

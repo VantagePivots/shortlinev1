@@ -1,12 +1,13 @@
 // Lock order for design changes, everywhere: app row, then table row, then field row (core.apps, core.tables,
-// core.fields). A call that touches two tables locks both core.tables rows in id order. A record table's own lock is
-// only taken while holding its core.tables row; a link's target record table is locked before the linking table is
-// altered, the same order a record delete takes them in. Taking them in any other order lets two design calls
+// core.fields). A call that touches two tables locks both core.tables rows in id order; changing a formula's text
+// locks every core.tables row of its app in id order, since what depends on a formula can be on any table. A record
+// table's own lock is only taken while holding its core.tables row; a link's target record table is locked before the
+// linking table is altered, the same order a record delete takes them in. Taking them in any other order lets two design calls
 // deadlock. Each call re-checks, after taking its locks, that the table or field still belongs to the caller's app;
 // one that finds its app or table gone answers not_found.
 import { randomUUID } from 'node:crypto';
 import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
-import { isSimpleFormula } from '@shortline/shared/formula';
+import { checkFormula, formulaErrorText, isSimpleFormula } from '@shortline/shared/formula';
 import { authorize, type AccessContext } from '../access/authorize.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
@@ -15,9 +16,10 @@ import {
 } from '../lib/common.js';
 import { columnName, linkIndexName, qualified, quoteIdent } from '../tenant/names.js';
 import { dependentsOfField, dependentsOfTable } from './dependents.js';
-import { checkFieldConfig, tablesToLock } from './fieldConfig.js';
+import { checkFieldConfig, formulaTextOf, tablesToLock } from './fieldConfig.js';
+import { brokenDependents } from './formulaDesign.js';
 import { PG_TYPE, isCalculatedType, isFieldType, isPlainType, linkColumnSql } from './fieldTypes.js';
-import { getTable, withFormulaText } from './load.js';
+import { getTable, getTables, withFormulaText } from './load.js';
 
 export { getTable };
 
@@ -315,7 +317,8 @@ export async function addField(
 /**
  * Locks the field's table row and, for a link, its target table's row (in id order), then the field row (the
  * documented lock order), and refuses a field outside the context's app or one that left its table between the read
- * and the lock. A field's type and settings never change, so the target read before locking is still its target.
+ * and the lock. A field's type never changes and only a formula's settings can (see changeFormula), so a link's target
+ * read before locking is still its target.
  */
 async function lockField(client: PoolClient, ctx: AccessContext, fieldId: string): Promise<FieldRow> {
   if (!isUuid(fieldId)) throw notFound();
@@ -343,24 +346,88 @@ export async function tableIdOfField(pool: Pool, fieldId: string): Promise<strin
   return rows[0]?.table_id ?? null;
 }
 
-export async function updateField(
-  pool: Pool, ctx: AccessContext, fieldId: string,
-  patch: { name?: string; required?: boolean; options?: string[] },
-): Promise<FieldDef> {
+type FieldPatch = { name?: string; required?: boolean; options?: string[]; config?: unknown };
+
+/** The name, required flag and choices a patch leaves a field with, checked against its type. */
+function patchedBasics(current: FieldRow, patch: FieldPatch): { name: string; required: boolean; options: string[] | null } {
+  const name = patch.name === undefined ? current.name : validateName(patch.name, 'Field');
+  let required = current.required;
+  if (patch.required !== undefined) required = validateRequired(patch.required);
+  if (required && isCalculatedType(current.type)) throw calculatedRequired();
+  let options = current.options ?? null;
+  if (patch.options !== undefined) {
+    if (current.type !== 'choice') throw invalid({ options: 'Only choice fields have choices' });
+    options = validateOptions(patch.options);
+  }
+  return { name, required, options };
+}
+
+const appTableIds = async (client: PoolClient, appId: string): Promise<string[]> =>
+  (await client.query<{ id: string }>('select id from core.tables where app_id = $1', [appId])).rows.map((r) => r.id);
+
+/**
+ * Changes a formula's text, with any name and required flag in the same patch. Every core.tables row of the app is
+ * locked in id order, then the field row: a formula, lookup or rollup that depends on this one can be on any table, and
+ * each of those is added or deleted under its own table's lock, so none can appear or go while this check runs. The
+ * text is checked against the formula's table as for a new formula, except that it may not use this formula or anything
+ * built on it. Then every field of the app is worked out again with the new tree in place, and the change is refused,
+ * naming each, when anything that works now would stop working. Only the checked tree and kind are stored.
+ */
+async function changeFormula(pool: Pool, ctx: AccessContext, fieldId: string, patch: FieldPatch): Promise<FieldDef> {
+  return designTransaction(pool, async (client) => {
+    if (!isUuid(fieldId)) throw notFound();
+    const owner = await client.query<{ table_id: string; type: string }>('select table_id, type from core.fields where id = $1', [fieldId]);
+    const tableId = owner.rows[0]?.table_id;
+    if (!tableId) throw notFound();
+    if (owner.rows[0]!.type !== 'formula') throw new AppError('invalid', "A field's settings can't be changed");
+    const text = formulaTextOf(patch.config);
+    const locked = await lockTables(client, ctx.appId, await appTableIds(client, ctx.appId));
+    if (!locked.has(tableId)) throw notFound();
+    const { rows } = await client.query<FieldRow>(
+      `select ${fieldColumns()} from core.fields where id = $1 and table_id = $2 for update`, [fieldId, tableId],
+    );
+    const current = rows[0];
+    if (!current) throw notFound();
+    const { name, required } = patchedBasics(current, patch);
+
+    const tables = await getTables(client, await appTableIds(client, ctx.appId));
+    const own = tables.get(tableId);
+    if (!own) throw notFound();
+    const checked = checkFormula(text, { fields: own.fields, tables, selfId: current.id });
+    if (!checked.ok) throw invalid({ expression: formulaErrorText(checked.error) });
+    const config = { kind: 'formula', ast: checked.ast, resultType: checked.resultType };
+    const before = [...tables.values()];
+    const after = before.map((t) => t.id !== tableId ? t : withFormulaText({
+      ...t, fields: t.fields.map((f) => f.id === current.id ? { ...f, config: config as FieldDef['config'] } : f),
+    }));
+    const broken = brokenDependents(before, after, current.id);
+    if (broken.length > 0) {
+      throw invalid({ expression: `Other fields depend on this formula and would stop working: ${broken.join(', ')}` });
+    }
+    try {
+      await client.query(
+        'update core.fields set name = $2, required = $3, config = $4::jsonb where id = $1',
+        [current.id, name, required, JSON.stringify(config)],
+      );
+    } catch (err) {
+      if (isUniqueViolation(err)) throw duplicateField(name);
+      throw err;
+    }
+    return (await getTable(client, tableId))!.fields.find((f) => f.id === current.id)!;
+  });
+}
+
+/**
+ * Changes a field's name, required flag or choices; a formula's text can change too (`config: { expression }`), and
+ * no other field's settings can.
+ */
+export async function updateField(pool: Pool, ctx: AccessContext, fieldId: string, patch: FieldPatch): Promise<FieldDef> {
   await requireDesign(ctx, null);
   if (patch && typeof patch === 'object' && 'type' in patch) throw new AppError('invalid', "A field's type can't be changed");
-  if (patch && typeof patch === 'object' && 'config' in patch) throw new AppError('invalid', "A field's settings can't be changed");
+  if (patch && typeof patch === 'object' && 'config' in patch) return changeFormula(pool, ctx, fieldId, patch);
   return designTransaction(pool, async (client) => {
     const current = await lockField(client, ctx, fieldId);
-    const name = patch.name === undefined ? current.name : validateName(patch.name, 'Field');
-    let required = current.required;
-    if (patch.required !== undefined) required = validateRequired(patch.required);
-    if (required && isCalculatedType(current.type)) throw calculatedRequired();
-    let options = current.options ?? null;
-    if (patch.options !== undefined) {
-      if (current.type !== 'choice') throw invalid({ options: 'Only choice fields have choices' });
-      options = validateOptions(patch.options);
-    }
+    const { name, required, options } = patchedBasics(current, patch);
     try {
       await client.query(
         'update core.fields set name = $2, required = $3, options = $4::jsonb where id = $1',
