@@ -113,7 +113,7 @@ export function TablePage() {
         <button type="button" onClick={() => setAddingField(true)}>Add field</button>
         <button type="button" className="primary" onClick={() => navigate(`/tables/${def.id}/records/new`)}>New record</button>
       </div>
-      <RecordGrid table={def} />
+      <RecordGrid key={def.id} table={def} />
       <div className="danger-zone">
         <button type="button" className="danger" onClick={() => { setDeleteError(null); setDeleting(true); }}>Delete table</button>
       </div>

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
-import type { CellValue, FieldDef } from '@shortline/shared';
+import type { CellValue, FieldDef, LinkValue } from '@shortline/shared';
 import { LinkPicker } from './LinkPicker';
 import { isLinkValue } from './values';
 
@@ -22,6 +22,10 @@ interface Props {
    * With `retry`, the cell may send the same value again; after a conflict it may not, the grid must reload first.
    */
   failure?: { retry: boolean } | undefined;
+  /** Set after a conflict: the cell takes no input until the grid reloads. */
+  locked?: boolean;
+  /** Sends the cell's unsaved value again; offered while `failure.retry` is set. */
+  onRetry?: () => void;
 }
 
 const toDraft = (value: CellValue): string => (value === null || typeof value === 'boolean' || isLinkValue(value) ? '' : String(value));
@@ -37,16 +41,22 @@ function parse(field: FieldDef, draft: string): CellValue {
   return draft === '' ? null : draft;
 }
 
-export function CellEditor({ field, value, error, onCommit, label, id, live = false, failure }: Props) {
+const sameLink = (a: LinkValue | null, b: CellValue) => (a === null ? b === null : isLinkValue(b) && b.id === a.id);
+
+export function CellEditor({ field, value, error, onCommit, label, id, live = false, failure, locked = false, onRetry }: Props) {
   const generated = useId();
   const inputId = id ?? generated;
   const errorId = `${generated}-error`;
   const [draft, setDraft] = useState(() => toDraft(value));
   // The value last sent from this cell; stops blur from repeating what Enter just sent.
   const sent = useRef<{ value: CellValue } | null>(null);
+  // Set while the box holds typing not yet committed. A value arriving then must not replace what is being typed.
+  const dirty = useRef(false);
 
-  // A newer saved value (a save that came back, a reload) replaces the draft, unless the draft already means that value.
+  // A newer value (a save that came back, a reload, a change made elsewhere) replaces the draft, unless the draft
+  // already means that value or the box holds typing not yet committed.
   useEffect(() => {
+    if (dirty.current) return;
     setDraft((current) => (parse(field, current) === value ? current : toDraft(value)));
     sent.current = null;
   }, [field, value]);
@@ -63,15 +73,21 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
     'aria-describedby': error ? errorId : undefined,
   };
   const message = error ? <p id={errorId} className="field-error cell-error">{error}</p> : null;
+  const retryButton = failure?.retry && onRetry && !locked ? <button type="button" className="cell-retry" onClick={onRetry}>Try saving again</button> : null;
 
   if (field.type === 'link') {
-    return <LinkPicker field={field} value={isLinkValue(value) ? value : null} label={label ?? field.name} error={error} failure={failure} onCommit={onCommit} />;
+    const linked = isLinkValue(value) ? value : null;
+    // The picker's own Try saving again sends back the value it shows, which is the cell's unsaved value; it goes through the grid's retry.
+    const commitLink = (next: LinkValue | null) => (failure?.retry && onRetry && sameLink(next, linked) ? onRetry() : onCommit(next));
+    const picker = <LinkPicker field={field} value={linked} label={label ?? field.name} error={error} failure={failure} onCommit={commitLink} />;
+    return locked ? <fieldset disabled className="cell-lock">{picker}</fieldset> : picker;
   }
 
   if (field.type === 'checkbox') {
     return (
       <div className="cell">
-        <input {...common} type="checkbox" className="cell-check" checked={value === true} onChange={(e) => onCommit(e.target.checked)} />
+        <input {...common} type="checkbox" className="cell-check" disabled={locked} checked={value === true} onChange={(e) => onCommit(e.target.checked)} />
+        {retryButton}
         {message}
       </div>
     );
@@ -82,19 +98,25 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
     const known = typeof value === 'string' && value !== '' && !options.includes(value);
     return (
       <div className="cell">
-        <select {...common} value={typeof value === 'string' ? value : ''} onChange={(e) => onCommit(e.target.value === '' ? null : e.target.value)}>
+        <select {...common} disabled={locked} value={typeof value === 'string' ? value : ''} onChange={(e) => onCommit(e.target.value === '' ? null : e.target.value)}>
           <option value=""></option>
           {known ? <option value={value}>{value}</option> : null}
           {options.map((o) => <option key={o} value={o}>{o}</option>)}
         </select>
+        {retryButton}
         {message}
       </div>
     );
   }
 
   function commit(fromEnter: boolean) {
+    dirty.current = false;
     const next = parse(field, draft);
-    if (next === value) return;
+    if (next === value) {
+      // Nothing new typed: leaving a cell whose save failed (or pressing Enter in it) sends its unsaved value again.
+      if (failure?.retry) onRetry?.();
+      return;
+    }
     if (!fromEnter && sent.current && sent.current.value === next) return;
     sent.current = { value: next };
     onCommit(next);
@@ -105,6 +127,7 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
       e.preventDefault();
       commit(true);
     } else if (e.key === 'Escape' && !live) {
+      dirty.current = false;
       setDraft(toDraft(value));
       sent.current = null;
     }
@@ -117,14 +140,17 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
         type={field.type === 'date' ? 'date' : 'text'}
         inputMode={field.type === 'number' ? 'decimal' : undefined}
         value={draft}
+        disabled={locked}
         onChange={(e) => {
           setDraft(e.target.value);
+          dirty.current = !live;
           sent.current = null;
           if (live) onCommit(parse(field, e.target.value));
         }}
         onBlur={live ? undefined : () => commit(false)}
         onKeyDown={onKeyDown}
       />
+      {retryButton}
       {message}
     </div>
   );

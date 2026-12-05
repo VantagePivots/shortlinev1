@@ -1,10 +1,18 @@
+import { useState } from 'react';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { LinkPicker } from './LinkPicker';
 import { mockApi, owner, renderApp } from '../test-utils';
+import type { LinkValue } from '@shortline/shared';
 import { linkTable, machine } from './fixtures';
 
 const link = linkTable.fields.find((f) => f.id === 'f_link')!;
+
+/** The picker shows its value; like the grid and the record form, this holds the last pick. */
+function Held({ start }: { start: LinkValue | null }) {
+  const [value, setValue] = useState(start);
+  return <LinkPicker field={link} value={value} label="Equipment" onCommit={setValue} />;
+}
 
 test('typing searches the target table and picking commits the record', async () => {
   mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t1/records': { body: { items: [machine('7', 'JD 8245R')], nextCursor: null } } });
@@ -59,7 +67,7 @@ test('a slow answer to an older search does not replace the newer results', asyn
 
 test('picking moves focus to Change, and Escape on Change mode goes back to the link', async () => {
   mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t1/records': { body: { items: [machine('7', 'JD 8245R')], nextCursor: null } } });
-  renderApp(<LinkPicker field={link} value={{ id: '3', label: 'Old' }} label="Equipment" onCommit={vi.fn()} />);
+  renderApp(<Held start={{ id: '3', label: 'Old' }} />);
   const user = userEvent.setup();
   await user.click(screen.getByRole('button', { name: 'Change' }));
   expect(screen.getByRole('searchbox', { name: 'Search for Equipment' })).toHaveFocus();

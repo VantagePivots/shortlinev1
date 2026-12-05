@@ -128,6 +128,10 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .cell input[type='text'], .cell input[type='date'], .cell select { min-height: var(--tap); }
 .cell-check { width: 28px; height: 28px; margin: 10px 0; }
 .cell-error { margin: 2px 0 4px; font-size: 0.9rem; }
+.cell-retry { margin-top: 4px; }
+/* After a conflict a cell takes no input until Reload, and looks it. */
+.cell-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
+.cell input:disabled, .cell select:disabled { color: var(--muted); background: var(--ground); border-style: dashed; cursor: not-allowed; }
 .load-more { margin-top: 12px; }
 .saved { color: var(--accent); font-weight: 600; }
 .record-form { max-width: 640px; }

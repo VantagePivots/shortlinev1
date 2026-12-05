@@ -8,8 +8,11 @@ import { useRecords, type Sort } from './useRecords';
 import { displayText, isCalculated, toWire } from './values';
 
 type CellErrors = Record<string, Record<string, string>>; // record id -> field id -> message
-/** A save that failed for a reason that is not a field message. Each failure is a new object so the cell notices a repeat. */
-interface Failure { message: string; conflict: boolean; retry: boolean }
+/**
+ * A save that failed for a reason that is not a field message. Each failure is a new object so the cell notices a repeat.
+ * `seq` is the commit it was for: only a failure of the cell's latest commit may be retried.
+ */
+interface Failure { message: string; conflict: boolean; retry: boolean; seq: number }
 /**
  * The last value committed from a cell that no save has confirmed yet. `seq` rises with every commit from that cell,
  * so a save that returns for an older commit cannot clear or replace it.
@@ -55,6 +58,8 @@ export function RecordGrid({ table }: { table: TableDef }) {
   const commits = useRef(new Map<string, number>());
   const failedRef = useRef(failed);
   failedRef.current = failed;
+  const unsavedRef = useRef(unsaved);
+  unsavedRef.current = unsaved;
 
   function sortBy(field: FieldDef) {
     setSort(activeSort.fieldId === field.id ? { fieldId: field.id, dir: activeSort.dir === 'asc' ? 'desc' : 'asc' } : { fieldId: field.id, dir: 'asc' });
@@ -105,7 +110,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
           return;
         }
         const conflict = failure?.code === 'conflict';
-        setCellFailure(record.id, field.id, { message: failure?.message ?? 'Something went wrong. Try again.', conflict, retry: !conflict });
+        setCellFailure(record.id, field.id, { message: failure?.message ?? 'Something went wrong. Try again.', conflict, retry: !conflict, seq });
       }
     };
     const previous = queues.current.get(record.id) ?? Promise.resolve();
@@ -114,6 +119,18 @@ export function RecordGrid({ table }: { table: TableDef }) {
     void next.finally(() => {
       if (queues.current.get(record.id) === next) queues.current.delete(record.id);
     });
+  }
+
+  /**
+   * Sends the cell's unsaved value again, once its latest commit has failed with a failure that may be retried.
+   * Does nothing while that commit is still on its way, so leaving the cell and pressing Try saving again send it once.
+   */
+  function retry(record: RecordDto, field: FieldDef) {
+    const key = cellKey(record.id, field.id);
+    const failure = failedRef.current[key];
+    const pending = unsavedRef.current[key];
+    if (!failure?.retry || !pending || failure.seq !== commits.current.get(key)) return;
+    save(record, field, pending.value);
   }
 
   const recordPath = (record: RecordDto) => `/tables/${table.id}/records/${record.id}`;
@@ -180,7 +197,10 @@ export function RecordGrid({ table }: { table: TableDef }) {
               <tr key={record.id} className={phone ? 'tappable' : undefined} onClick={phone ? (e) => openFromRow(e, record) : undefined}>
                 {phone ? null : <td className="open-col"><Link to={recordPath(record)}>Open</Link></td>}
                 {fields.map((field, i) => {
-                  const value = record.values[field.id] ?? null;
+                  const key = cellKey(record.id, field.id);
+                  // What was last committed in the cell until a save confirms it, then what the server holds.
+                  const pending = unsaved[key];
+                  const value = pending ? pending.value : record.values[field.id] ?? null;
                   if (phone && i === 0) {
                     // The record's one real link, in the pinned cell. Nothing positioned spans the row.
                     return (
@@ -193,19 +213,18 @@ export function RecordGrid({ table }: { table: TableDef }) {
                   }
                   if (phone) return <td key={field.id}>{displayText(value, field)}</td>;
                   if (isCalculated(field)) return <td key={field.id} className={i === 0 ? 'pin calc' : 'calc'}>{displayText(value, field)}</td>;
-                  const key = cellKey(record.id, field.id);
                   const failure = failed[key];
-                  // A link cell shows what was last picked in it until a save confirms that pick, not an older saved value coming back.
-                  const pending = field.type === 'link' ? unsaved[key] : undefined;
                   return (
                     <td key={field.id} className={i === 0 ? 'pin' : undefined}>
                       <CellEditor
                         field={field}
-                        value={pending ? pending.value : value}
+                        value={value}
                         error={errors[record.id]?.[field.id] ?? (failure ? NOT_SAVED : undefined)}
                         failure={failure}
+                        locked={failure?.conflict === true}
                         label={`${field.name} for record ${index + 1}`}
                         onCommit={(v) => save(record, field, v)}
+                        onRetry={() => retry(record, field)}
                       />
                     </td>
                   );

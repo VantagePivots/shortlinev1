@@ -2,7 +2,7 @@ import { act, screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { Route, Routes, useParams } from 'react-router-dom';
-import type { RecordDto } from '@shortline/shared';
+import type { RecordDto, TableDef } from '@shortline/shared';
 import { RecordGrid } from './RecordGrid';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { linkTable, machine, NAME_ID, record, table, workOrder, YEAR_ID } from './fixtures';
@@ -142,7 +142,7 @@ test('each record has an Open link to its page', async () => {
   expect(within(screen.getAllByRole('row')[1]!).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/tables/t1/records/r1');
 });
 
-function answerLists(extra: (req: Request) => Response | Promise<Response> | undefined) {
+function answerLists(extra: (req: Request) => Response | undefined | Promise<Response | undefined>) {
   fetchMock.mockResponse(async (req) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/api/me') return JSON.stringify(owner);
@@ -471,4 +471,144 @@ test('a link changed outside the grid is shown when nothing in the cell is unsav
     client.setQueryData(['records', 't2', 'id', 'asc'], { pages: [{ items: [workOrder(1, BALER)], nextCursor: null }], pageParams: [null] });
   });
   expect(await within(picker()).findByRole('link', { name: 'Baler' })).toBeInTheDocument();
+});
+
+/** PATCH bodies in the order sent; each answer comes from `answer`, which may wait. */
+function patchesAnswered(answer: (index: number, body: { version: number; values: Record<string, unknown> }) => Promise<Response | { status: number; body: string } | string> | Response | { status: number; body: string } | string) {
+  const bodies: { version: number; values: Record<string, unknown> }[] = [];
+  answerLists(async (req) => {
+    if (req.method !== 'PATCH') return undefined;
+    const body = JSON.parse(await req.text());
+    bodies.push(body);
+    return (await answer(bodies.length - 1, body)) as never;
+  });
+  return bodies;
+}
+
+const failed500 = () => json(500, { error: { code: 'internal', message: 'Server trouble' } });
+
+test('typing on in a cell while its save is out keeps what is typed when the save returns', async () => {
+  const gate = { release: () => {} };
+  patchesAnswered(async () => {
+    await new Promise<void>((resolve) => { gate.release = resolve; });
+    return JSON.stringify({ ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: 5 }), version: 2 });
+  });
+  renderApp(<RecordGrid table={table} />);
+  const { user, input } = await editYear('5');
+  await vi.waitFor(() => expect(patches()).toHaveLength(1));
+  await user.type(input, '7');
+  gate.release();
+  await new Promise((r) => setTimeout(r, 50));
+  expect(input).toHaveValue('57');
+  expect(input).toHaveFocus();
+  expect(patches()).toHaveLength(1);
+});
+
+test('5 then 7 with the second save failing: the cell keeps 7 marked Not saved, and leaving it resends 7', async () => {
+  const gate = { release: () => {} };
+  const bodies = patchesAnswered(async (index, body) => {
+    if (index === 0) await new Promise<void>((resolve) => { gate.release = resolve; });
+    if (index === 1) return failed500();
+    return JSON.stringify({ ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: body.values[YEAR_ID] as number }), version: index + 2 });
+  });
+  renderApp(<RecordGrid table={table} />);
+  const { user, input } = await editYear('5');
+  await user.clear(input);
+  await user.type(input, '7{Enter}');
+  await vi.waitFor(() => expect(bodies).toHaveLength(1));
+  gate.release();
+  await screen.findByText('Not saved');
+  expect(bodies).toHaveLength(2);
+  expect(input).toHaveValue('7');
+  expect(input).toHaveAccessibleDescription('Not saved');
+
+  await user.tab();
+  await vi.waitFor(() => expect(bodies).toHaveLength(3));
+  expect(bodies[2]?.values).toEqual({ [YEAR_ID]: 7 });
+  await vi.waitFor(() => expect(screen.queryByText('Not saved')).not.toBeInTheDocument());
+  expect(input).toHaveValue('7');
+  await new Promise((r) => setTimeout(r, 20));
+  expect(bodies).toHaveLength(3);
+});
+
+const checks: TableDef = {
+  ...table,
+  fields: [
+    ...table.fields,
+    { id: 'f_done', tableId: 't1', name: 'Done', type: 'checkbox', required: false, position: 2, options: null, config: null },
+    { id: 'f_kind', tableId: 't1', name: 'Kind', type: 'choice', required: false, position: 3, options: ['Red', 'Green'], config: null },
+  ],
+};
+
+test('a checkbox and a choice show the new value while the save is out and after it fails, and Try saving again resends it', async () => {
+  const gate = { release: () => {} };
+  const held = new Promise<void>((resolve) => { gate.release = resolve; });
+  let failing = true;
+  const bodies = patchesAnswered(async (_index, body) => {
+    await held;
+    if (failing) return failed500();
+    return JSON.stringify({ ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: 2001, f_done: true, f_kind: 'Green', ...body.values }), version: 5 });
+  });
+  renderApp(<RecordGrid table={checks} />);
+  const user = userEvent.setup();
+  const done = await screen.findByRole('checkbox', { name: 'Done for record 1' });
+  const kind = screen.getByRole('combobox', { name: 'Kind for record 1' });
+  await user.click(done);
+  await user.selectOptions(kind, 'Green');
+  expect(done).toBeChecked();
+  expect(kind).toHaveValue('Green');
+  await vi.waitFor(() => expect(bodies).toHaveLength(1));
+
+  gate.release();
+  await vi.waitFor(() => expect(screen.getAllByText('Not saved')).toHaveLength(2));
+  expect(done).toBeChecked();
+  expect(kind).toHaveValue('Green');
+
+  failing = false;
+  const doneCell = done.closest('td')!;
+  await user.click(within(doneCell).getByRole('button', { name: 'Try saving again' }));
+  await vi.waitFor(() => expect(bodies).toHaveLength(3));
+  expect(bodies[2]?.values).toEqual({ f_done: true });
+  await vi.waitFor(() => expect(screen.getAllByText('Not saved')).toHaveLength(1));
+  expect(done).toBeChecked();
+});
+
+test('after a version conflict the cell takes no input until Reload', async () => {
+  answerLists((req) => (req.method === 'PATCH' ? (json(409, { error: { code: 'conflict', message: CONFLICT } }) as never) : undefined));
+  renderApp(<RecordGrid table={table} />);
+  const { user, input } = await editYear('2020');
+  await screen.findByText(CONFLICT);
+  expect(input).toBeDisabled();
+  expect(input).toHaveValue('2020');
+  await user.type(input, '9');
+  expect(input).toHaveValue('2020');
+
+  await user.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Reload' }));
+  await vi.waitFor(() => expect(screen.getByLabelText('Year for record 1')).toBeEnabled());
+  expect(screen.getByLabelText('Year for record 1')).toHaveValue('2001');
+});
+
+test('after a version conflict a link cell cannot be changed or cleared until Reload', async () => {
+  const bodies: unknown[] = [];
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (req.method === 'PATCH') {
+      bodies.push(JSON.parse(await req.text()));
+      return { status: 409, body: JSON.stringify({ error: { code: 'conflict', message: CONFLICT } }) };
+    }
+    if (url.pathname === '/api/tables/t1/records') return JSON.stringify({ items: [machine('7', JD.label), machine('8', BALER.label)], nextCursor: null });
+    return JSON.stringify({ items: [workOrder(1, JD)], nextCursor: null });
+  });
+  renderApp(<RecordGrid table={linkTable} />);
+  const user = userEvent.setup();
+  await within(await screen.findByRole('group', { name: 'Equipment for record 1' })).findByRole('link', { name: 'JD 8245R' });
+  await user.click(screen.getByRole('button', { name: 'Change' }));
+  await user.click(await screen.findByRole('button', { name: 'Baler' }));
+  await screen.findByText(CONFLICT);
+  expect(within(picker()).getByRole('link', { name: 'Baler' })).toBeInTheDocument();
+  expect(within(picker()).getByRole('button', { name: 'Change' })).toBeDisabled();
+  expect(within(picker()).getByRole('button', { name: 'Clear' })).toBeDisabled();
+  expect(screen.queryByRole('button', { name: 'Try saving again' })).not.toBeInTheDocument();
+  expect(bodies).toHaveLength(1);
 });

@@ -45,8 +45,6 @@ function placeBelow(box: DOMRect): Place {
 export function LinkPicker({ field, value, label, error, failure, onCommit }: Props) {
   const targetTableId = field.config?.kind === 'link' ? field.config.targetTableId : '';
   const errorId = `${useId()}-error`;
-  // What the picker shows: the value last chosen here until a newer saved value arrives, so a failed save keeps what was picked.
-  const [shown, setShown] = useState<LinkValue | null>(value);
   const [changing, setChanging] = useState(false);
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
@@ -63,11 +61,8 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
   // Set when focus is put back on the search box by Escape, which must not open the list again.
   const quiet = useRef(false);
 
-  const editing = shown === null || changing;
-
-  useEffect(() => {
-    setShown(value);
-  }, [value?.id, value?.label]);
+  // The picker shows its value; whoever holds the value (the grid, the record form) keeps the last pick until it is saved.
+  const editing = value === null || changing;
 
   const search = useCallback(async (query: string) => {
     const mine = ++latest.current;
@@ -144,7 +139,6 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
     const next = { id: record.id, label: record.label };
     close();
     setChanging(false);
-    setShown(next);
     focusNext.current = 'change';
     onCommit(next);
   }
@@ -152,7 +146,6 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
   function clear() {
     close();
     setChanging(false);
-    setShown(null);
     focusNext.current = 'input';
     onCommit(null);
   }
@@ -161,7 +154,7 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
     if (e.key === 'Escape' && editing) {
       e.preventDefault();
       close();
-      if (shown !== null) {
+      if (value !== null) {
         setChanging(false);
         focusNext.current = 'change';
       } else if (document.activeElement !== input.current) {
@@ -181,10 +174,10 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
     if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
     if (!editing) return;
     close();
-    if (shown !== null) setChanging(false);
+    if (value !== null) setChanging(false);
   }
 
-  const retry = failure?.retry ? <button type="button" onClick={() => onCommit(shown)}>Try saving again</button> : null;
+  const retry = failure?.retry ? <button type="button" onClick={() => onCommit(value)}>Try saving again</button> : null;
 
   return (
     <div className="cell link-cell">
@@ -222,9 +215,9 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
               </div>
             ) : null}
           </>
-        ) : shown ? (
+        ) : value ? (
           <>
-            <Link className="link-name" to={`/tables/${targetTableId}/records/${shown.id}`}>{shown.label}</Link>
+            <Link className="link-name" to={`/tables/${targetTableId}/records/${value.id}`}>{value.label}</Link>
             <button ref={change} type="button" onClick={() => { setChanging(true); focusNext.current = 'input'; }}>Change</button>
             <button type="button" onClick={clear}>Clear</button>
           </>
