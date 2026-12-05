@@ -105,3 +105,64 @@ test('until reads honour them: a lookup or rollup of a formula is absent and a f
   const loads = await y.store.list(y.ctx, y.loads, { sort: 'id' });
   expect(loads.items.find((r) => r.id === l1.id)!.label).toBe('2026-10-01');
 });
+
+/** Seven formulas, each using the one before it 100 times (the most that fits in 1,000 characters is a little over 100). */
+async function wideChain(y: Awaited<ReturnType<typeof buildYard>>): Promise<string> {
+  let prev = 'Hours';
+  let id = '';
+  for (let n = 1; n <= 7; n++) {
+    const text = `[${prev}]${`+[${prev}]*0`.repeat(99)}`;
+    expect(text.length).toBeLessThan(1000);
+    id = (await y.formula(y.workOrders.id, `C${n}`, text)).id;
+    prev = `C${n}`;
+  }
+  return id;
+}
+
+test('a wide, deep chain of formulas is typed once each when a rollup is added over it', async () => {
+  const y = await buildYard(makeHarness);
+  const last = await wideChain(y);
+  const started = Date.now();
+  const added = await addField(y.h.pool, y.ctx, y.equipment.id, { name: 'Chain total', type: 'rollup',
+    config: { childTableId: y.workOrders.id, linkFieldId: y.f.machine, fn: 'sum', targetFieldId: last } });
+  expect(Date.now() - started).toBeLessThan(2000);
+  expect(added.config).toMatchObject({ fn: 'sum', targetFieldId: last });
+  const text = await y.formula(y.workOrders.id, 'Ctext', `text([C7]) & "x"`);
+  const slow = Date.now();
+  await refused(addField(y.h.pool, y.ctx, y.equipment.id, { name: 'Chain text sum', type: 'rollup',
+    config: { childTableId: y.workOrders.id, linkFieldId: y.f.machine, fn: 'sum', targetFieldId: text.id } }), 'targetFieldId', 'Choose a number field');
+  expect(Date.now() - slow).toBeLessThan(2000);
+});
+
+test('the same chain is read through the record store in well under two seconds', async () => {
+  const y = await buildYard(makeHarness);
+  const last = await wideChain(y);
+  for (let n = 1; n <= 5; n++) await y.store.create(y.ctx, y.workOrders, { [y.f.hours]: n });
+  const started = Date.now();
+  const list = await y.store.list(y.ctx, y.workOrders, { sort: 'id' });
+  expect(Date.now() - started).toBeLessThan(2000);
+  expect(list.items.map((r) => r.values[last])).toEqual([1, 2, 3, 4, 5]);
+});
+
+test('a loop planted in stored settings makes a formula target unusable instead of recursing', async () => {
+  const y = await buildYard(makeHarness);
+  const a = await y.formula(y.workOrders.id, 'A', '[Hours] + 1');
+  const b = await y.formula(y.workOrders.id, 'B', '[A] + 1');
+  await y.h.pool.query(`update core.fields set config = jsonb_set(config, '{ast}', $2::jsonb) where id = $1`,
+    [a.id, JSON.stringify({ k: 'field', id: b.id })]);
+  await refused(addField(y.h.pool, y.ctx, y.equipment.id, { name: 'Loop sum', type: 'rollup',
+    config: { childTableId: y.workOrders.id, linkFieldId: y.f.machine, fn: 'sum', targetFieldId: b.id } }),
+  'targetFieldId', "This formula uses a lookup or rollup, so it can't be used here");
+});
+
+test('sum, smallest and largest over a yes/no formula are refused; a formula that reaches its fields through another is accepted', async () => {
+  const y = await buildYard(makeHarness);
+  const rollup = (name: string, fn: string, targetFieldId: string) => addField(y.h.pool, y.ctx, y.equipment.id, { name, type: 'rollup',
+    config: { childTableId: y.workOrders.id, linkFieldId: y.f.machine, fn, targetFieldId } });
+  const flag = await y.formula(y.workOrders.id, 'Long job', '[Hours] > 2');
+  await refused(rollup('Flag sum', 'sum', flag.id), 'targetFieldId', 'Choose a number field');
+  await refused(rollup('Flag min', 'min', flag.id), 'targetFieldId', 'Choose a number or date field');
+  await refused(rollup('Flag max', 'max', flag.id), 'targetFieldId', 'Choose a number or date field');
+  const double = await y.formula(y.workOrders.id, 'Double total', '[Total] * 2');
+  expect((await rollup('Double sum', 'sum', double.id)).config).toMatchObject({ fn: 'sum', targetFieldId: double.id });
+});

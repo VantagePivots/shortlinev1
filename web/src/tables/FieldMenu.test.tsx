@@ -141,7 +141,7 @@ test('Use as record name saves the choice on the table and refreshes the table, 
 
 test('a refused record name choice shows the server message in the menu', async () => {
   const serial = equipment.fields.find((f) => f.id === 'f_serial')!;
-  const message = 'Choose a field of this table that is not a link or a calculated field';
+  const message = 'Choose a field of this table that is not a link, lookup or rollup';
   mockApi({
     'GET /api/me': { body: owner },
     'PATCH /api/tables/t1': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { labelFieldId: message } } } },

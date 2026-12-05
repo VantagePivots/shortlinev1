@@ -69,21 +69,28 @@ function fieldIn(table: TableDef, id: unknown): FieldDef | undefined {
 
 /**
  * The kind a simple formula works out to now, from its tree and the kinds of its plain fields, not from the result
- * kind stored with it; null when it works out to none. A simple formula uses only plain fields, so there is no loop.
+ * kind stored with it; null when it works out to none. Each formula is typed once however often it is used: kinds are
+ * kept by field id for this one call. A formula met again while it is being typed is in a loop and has no kind.
  */
 function currentKind(formula: FieldDef, fields: readonly FieldDef[]): FormulaType | null {
   const byId = new Map(fields.map((f) => [f.id, f]));
+  const known = new Map<string, FormulaType | null>();
   const kindOf = (f: FieldDef): FormulaType | null => {
     if (f.type !== 'formula') {
       const kind = fieldFormulaType(f, { fields, tables: new Map() });
       return kind === 'link' ? null : kind;
     }
+    if (known.has(f.id)) return known.get(f.id)!;
+    known.set(f.id, null);
     const stored = readFormulaConfig(f.config);
-    if (!stored) return null;
-    return typeStoredFormula(stored.ast, (id) => {
-      const used = byId.get(id);
-      return used ? kindOf(used) : null;
-    })?.type ?? null;
+    const kind = stored
+      ? typeStoredFormula(stored.ast, (id) => {
+        const used = byId.get(id);
+        return used ? kindOf(used) : null;
+      })?.type ?? null
+      : null;
+    known.set(f.id, kind);
+    return kind;
   };
   return kindOf(formula);
 }
