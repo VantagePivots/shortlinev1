@@ -77,6 +77,8 @@ export function useRecords(tableId: string, sort: Sort) {
     loadMore: () => void query.fetchNextPage(),
     /** Forgets what was loaded and fetches the first page again. */
     reload: () => queryClient.resetQueries({ queryKey: recordsKey(tableId) }),
+    /** Fetches every loaded page again, keeping what is shown until the answers are in; throws when that fails. */
+    refresh: () => query.refetch({ throwOnError: true }),
     ...mutations,
   };
 }

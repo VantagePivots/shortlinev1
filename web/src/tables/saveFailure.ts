@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import { ApiFailure } from '../api/client';
 
 /** What a failed save means for whoever made it. */
@@ -40,6 +41,16 @@ export function offersReload(failure: SaveFailure): boolean {
   return failure.kind === 'conflict' || (failure.kind === 'refused' && failure.stuck);
 }
 
+/** What a form editing one record says after a version conflict: Reload replaces what was typed. */
+export const RECORD_CHANGED = 'This record was changed by someone else. Reload shows the saved record; what you typed will be replaced.';
+
+/** Names in a sentence: `A`, `A and B`, `A, B and C`, or the first three and how many more. */
+export function listNames(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? '';
+  if (names.length > 3) return `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`;
+  return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+}
+
 /** What a page that saves a whole form offers after its last save. */
 export interface SaveOffer {
   /** The alert above the form, or null for none. */
@@ -64,8 +75,55 @@ export function saveOffer(failure: SaveFailure | null): SaveOffer {
     case 'retry':
       return { ...none, alert: notSaved(failure.message), tryAgain: true };
     case 'conflict':
-      return { ...none, alert: failure.message, reload: true, lock: true };
+      return { ...none, alert: RECORD_CHANGED, reload: true, lock: true };
     case 'refused':
       return { ...none, alert: failure.message, reload: offersReload(failure) };
   }
+}
+
+/** A form page's failed-save state: what it shows now, and the failure a repeated refusal is compared with. */
+export interface SaveFailureState {
+  /** The last save's failure, or null. */
+  failure: SaveFailure | null;
+  /** What the page shows and offers for it (`saveOffer(failure)`). */
+  offer: SaveOffer;
+  /** A save is on its way: nothing is shown until it answers, and the count of refusals is kept. */
+  sending(): void;
+  /** The save failed: sorts it against the last failure (so a repeated refusal is stuck), shows it, and returns it. */
+  failed(err: unknown, inputs: readonly string[]): SaveFailure;
+  /** The save went through: nothing shown, and the count starts again. */
+  succeeded(): void;
+  /** A value changed: what is shown stays, and the next refusal is counted from the start. */
+  edited(): void;
+  /** The page fetched afresh: nothing shown, and the count starts again. */
+  reloaded(): void;
+}
+
+/** Keeps a form page's failed save and when a refusal counts as the same one twice; the record page and the form pages share it. */
+export function useSaveFailure(): SaveFailureState {
+  const [failure, setFailure] = useState<SaveFailure | null>(null);
+  // Changed by edits without a render, so typing does not redraw the page.
+  const last = useRef<SaveFailure | null>(null);
+  return {
+    failure,
+    offer: saveOffer(failure),
+    sending: () => setFailure(null),
+    failed(err, inputs) {
+      const next = saveFailure(err, inputs, last.current);
+      last.current = next;
+      setFailure(next);
+      return next;
+    },
+    succeeded() {
+      last.current = null;
+      setFailure(null);
+    },
+    edited() {
+      last.current = null;
+    },
+    reloaded() {
+      last.current = null;
+      setFailure(null);
+    },
+  };
 }

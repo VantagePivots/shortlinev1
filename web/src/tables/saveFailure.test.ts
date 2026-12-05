@@ -1,5 +1,6 @@
 import { ApiFailure } from '../api/client';
-import { saveFailure, saveOffer, type SaveFailure, type SaveOffer } from './saveFailure';
+import { act, renderHook } from '@testing-library/react';
+import { listNames, RECORD_CHANGED, saveFailure, saveOffer, useSaveFailure, type SaveFailure, type SaveOffer } from './saveFailure';
 
 const BUSY = 'Someone else is changing this app. Try again.';
 const OFFLINE = "Can't reach Shortline. Check your connection and try again.";
@@ -42,7 +43,7 @@ const offers: [string, SaveFailure | null, SaveOffer][] = [
   ['a save that may work again', { kind: 'retry', message: BUSY },
     { alert: `Not saved. ${BUSY}`, fields: {}, tryAgain: true, reload: false, lock: false }],
   ['a version conflict', { kind: 'conflict', message: CONFLICT },
-    { alert: CONFLICT, fields: {}, tryAgain: false, reload: true, lock: true }],
+    { alert: RECORD_CHANGED, fields: {}, tryAgain: false, reload: true, lock: true }],
   ['a refusal', { kind: 'refused', message: FORBIDDEN, stuck: false },
     { alert: FORBIDDEN, fields: {}, tryAgain: false, reload: false, lock: false }],
   ['the same refusal twice', { kind: 'refused', message: FORBIDDEN, stuck: true },
@@ -51,4 +52,30 @@ const offers: [string, SaveFailure | null, SaveOffer][] = [
 
 test.each(offers)('a form offers, after %s', (_name, failure, expected) => {
   expect(saveOffer(failure)).toEqual(expected);
+});
+
+test.each([
+  [[], ''], [['A'], 'A'], [['A', 'B'], 'A and B'], [['A', 'B', 'C'], 'A, B and C'], [['A', 'B', 'C', 'D', 'E'], 'A, B, C and 2 more'],
+])('names %j read as %j', (names, text) => {
+  expect(listNames(names)).toBe(text);
+});
+
+test('useSaveFailure: the same refusal twice is stuck; an edit, a success or a reload starts the count again', () => {
+  const forbidden = new ApiFailure('forbidden', FORBIDDEN, undefined, 403);
+  const { result } = renderHook(() => useSaveFailure());
+  act(() => { result.current.failed(forbidden, []); });
+  expect(result.current.offer).toMatchObject({ alert: FORBIDDEN, reload: false });
+  act(() => { result.current.sending(); });
+  expect(result.current.offer.alert).toBeNull();
+  act(() => { result.current.failed(forbidden, []); });
+  expect(result.current.offer).toMatchObject({ alert: FORBIDDEN, reload: true });
+
+  for (const reset of ['edited', 'succeeded', 'reloaded'] as const) {
+    act(() => { result.current.failed(forbidden, []); });
+    act(() => { result.current[reset](); });
+    act(() => { result.current.failed(forbidden, []); });
+    expect(result.current.failure).toEqual({ kind: 'refused', message: FORBIDDEN, stuck: false });
+  }
+  act(() => { result.current.edited(); });
+  expect(result.current.failure).not.toBeNull();
 });

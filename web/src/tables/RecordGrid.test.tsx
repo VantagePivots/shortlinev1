@@ -8,6 +8,8 @@ import { mockApi, owner, renderApp } from '../test-utils';
 import { linkTable, machine, machines, NAME_ID, order, record, table, workOrder, YEAR_ID } from './fixtures';
 
 const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
+/** The grid's alert for records locked by a version conflict, naming them. */
+const lockedAlert = (names: string, several = false) => `${names} ${several ? 'were' : 'was'} changed by someone else. Reload shows the saved values; what you typed in ${several ? 'those records' : 'that record'} will be replaced.`;
 
 function patches() {
   return fetchMock.mock.calls.filter((c) => c[1]?.method === 'PATCH');
@@ -74,7 +76,7 @@ test('a conflict shows the message and a Reload button, and does not resend', as
   renderApp(<RecordGrid table={table} />);
   const { user } = await editYear('2020');
   const alert = await screen.findByRole('alert');
-  expect(alert).toHaveTextContent(CONFLICT);
+  expect(alert).toHaveTextContent(lockedAlert('Tractor 1'));
   await user.tab();
   expect(patches()).toHaveLength(1);
 
@@ -203,7 +205,7 @@ test('after a network failure blurring the cell sends again; after a conflict it
 
   await user.tab(); // away: sends again
   await vi.waitFor(() => expect(patches()).toHaveLength(2));
-  await screen.findByText(CONFLICT);
+  await screen.findByText(lockedAlert('Tractor 1'));
 
   await user.click(input);
   await user.tab();
@@ -618,7 +620,7 @@ test('after a version conflict the cell takes no input until Reload', async () =
   answerLists((req) => (req.method === 'PATCH' ? (json(409, { error: { code: 'conflict', message: CONFLICT } }) as never) : undefined));
   renderApp(<RecordGrid table={table} />);
   const { user, input } = await editYear('2020');
-  await screen.findByText(CONFLICT);
+  await screen.findByText(lockedAlert('Tractor 1'));
   expect(input).toBeDisabled();
   expect(input).toHaveValue('2020');
   await user.type(input, '9');
@@ -646,7 +648,7 @@ test('after a version conflict a link cell cannot be changed or cleared until Re
   await within(await screen.findByRole('group', { name: 'Equipment for record 1' })).findByRole('link', { name: 'JD 8245R' });
   await user.click(screen.getByRole('button', { name: 'Change' }));
   await user.click(await screen.findByRole('button', { name: 'Baler' }));
-  await screen.findByText(CONFLICT);
+  await screen.findByText(lockedAlert('Job 1'));
   expect(within(picker()).getByRole('link', { name: 'Baler' })).toBeInTheDocument();
   expect(within(picker()).getByRole('button', { name: 'Change' })).toBeDisabled();
   expect(within(picker()).getByRole('button', { name: 'Clear' })).toBeDisabled();
@@ -704,7 +706,7 @@ test('after a version conflict every cell of that record is locked until Reload,
   answerLists((req) => (req.method === 'PATCH' ? (json(409, { error: { code: 'conflict', message: CONFLICT } }) as never) : undefined));
   renderApp(<RecordGrid table={table} />);
   const { user } = await editYear('2020');
-  await screen.findByText(CONFLICT);
+  await screen.findByText(lockedAlert('Tractor 1'));
   expect(screen.getByLabelText('Year for record 1')).toBeDisabled();
   expect(screen.getByLabelText('Name for record 1')).toBeDisabled();
   expect(screen.getByLabelText('Name for record 2')).toBeEnabled();
@@ -793,7 +795,7 @@ test('a conflict on one cell keeps the record\'s other unsaved value on screen a
   await user.type(year, '1999{Enter}'); // waits its turn behind the first
   await vi.waitFor(() => expect(bodies).toHaveLength(1));
   gate.release();
-  await screen.findByText(CONFLICT);
+  await screen.findByText(lockedAlert('Tractor 1'));
   await new Promise((r) => setTimeout(r, 20));
   expect(bodies).toHaveLength(1);
   expect(name).toHaveValue('Mine');
@@ -801,4 +803,105 @@ test('a conflict on one cell keeps the record\'s other unsaved value on screen a
   expect(name).toHaveAccessibleDescription('Not saved');
   expect(year).toHaveAccessibleDescription('Not saved');
   expect(year).toBeDisabled();
+});
+
+test('Reload after a conflict refetches and replaces only the locked record; another record keeps its typed value, mark and retry', async () => {
+  answerLists((req) => {
+    if (req.method !== 'PATCH') return undefined;
+    return (req.url.endsWith('/r1') ? json(409, { error: { code: 'conflict', message: CONFLICT } }) : json(503, { error: { code: 'busy', message: BUSY } })) as never;
+  });
+  renderApp(<RecordGrid table={table} />);
+  const { user } = await editYear('1999');
+  await screen.findByText(lockedAlert('Tractor 1'));
+  const second = screen.getByLabelText('Year for record 2');
+  await user.clear(second);
+  await user.type(second, '2222{Enter}');
+  await screen.findByText(BUSY);
+  const busyAlert = screen.getByText(BUSY).closest('[role="alert"]')!;
+  expect(within(busyAlert as HTMLElement).queryByRole('button', { name: 'Reload' })).not.toBeInTheDocument();
+  const lists = listCalls().length;
+
+  await user.click(within(screen.getByText(lockedAlert('Tractor 1')).closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Reload' }));
+  await vi.waitFor(() => expect(listCalls().length).toBeGreaterThan(lists));
+  // The replaced cell starts again from the server's value.
+  await vi.waitFor(() => expect(screen.getByLabelText('Year for record 1')).toBeEnabled());
+  expect(screen.getByLabelText('Year for record 1')).toHaveValue('2001');
+  expect(screen.queryByText(lockedAlert('Tractor 1'))).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Year for record 2')).toHaveValue('2222');
+  expect(screen.getByLabelText('Year for record 2')).toHaveAccessibleDescription('Not saved');
+  expect(screen.getByRole('button', { name: 'Try saving again' })).toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent(BUSY);
+});
+
+test('one alert names every locked record: the first three, then how many more', async () => {
+  const four = { items: [record(1), record(2), record(3), record(4)], nextCursor: null };
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (req.method === 'PATCH') return { status: 409, body: JSON.stringify({ error: { code: 'conflict', message: CONFLICT } }) };
+    return JSON.stringify(four);
+  });
+  renderApp(<RecordGrid table={table} />);
+  const user = userEvent.setup();
+  await screen.findByLabelText('Year for record 4');
+  await user.clear(screen.getByLabelText('Year for record 1'));
+  await user.type(screen.getByLabelText('Year for record 1'), '1{Enter}');
+  await screen.findByText(lockedAlert('Tractor 1'));
+  await user.clear(screen.getByLabelText('Year for record 2'));
+  await user.type(screen.getByLabelText('Year for record 2'), '2{Enter}');
+  await screen.findByText(lockedAlert('Tractor 1 and Tractor 2', true));
+  await user.clear(screen.getByLabelText('Year for record 3'));
+  await user.type(screen.getByLabelText('Year for record 3'), '3{Enter}');
+  await screen.findByText(lockedAlert('Tractor 1, Tractor 2 and Tractor 3', true));
+  await user.clear(screen.getByLabelText('Year for record 4'));
+  await user.type(screen.getByLabelText('Year for record 4'), '4{Enter}');
+  await screen.findByText(lockedAlert('Tractor 1, Tractor 2, Tractor 3 and 1 more', true));
+  expect(screen.getAllByRole('alert')).toHaveLength(1);
+});
+
+test('a cell being typed in when its record locks keeps the typed text, marked Not saved, sends nothing, and Reload replaces it', async () => {
+  const gate = { release: () => {} };
+  const bodies = patchesAnswered(async () => {
+    await new Promise<void>((resolve) => { gate.release = resolve; });
+    return json(409, { error: { code: 'conflict', message: CONFLICT } });
+  });
+  renderApp(<RecordGrid table={table} />);
+  const { user } = await editYear('1999');
+  await vi.waitFor(() => expect(bodies).toHaveLength(1));
+  const name = screen.getByLabelText('Name for record 1');
+  await user.clear(name);
+  await user.type(name, 'Mine');
+  gate.release();
+  await screen.findByText(lockedAlert('Tractor 1'));
+  expect(name).toBeDisabled();
+  expect(name).toHaveValue('Mine');
+  expect(name).toHaveAccessibleDescription('Not saved');
+  await new Promise((r) => setTimeout(r, 20));
+  expect(bodies).toHaveLength(1);
+  await user.click(screen.getByRole('button', { name: 'Reload' }));
+  await vi.waitFor(() => expect(screen.getByLabelText('Name for record 1')).toHaveValue('Tractor 1'));
+  expect(screen.getByLabelText('Name for record 1')).toBeEnabled();
+  expect(screen.queryByText('Not saved')).not.toBeInTheDocument();
+});
+
+test('Reload after a refusal seen twice says which values it replaces and replaces only those', async () => {
+  const FORBIDDEN = "You don't have access to this app";
+  answerLists((req) => {
+    if (req.method !== 'PATCH') return undefined;
+    return (req.url.endsWith('/r1') ? json(403, { error: { code: 'forbidden', message: FORBIDDEN } }) : json(503, { error: { code: 'busy', message: BUSY } })) as never;
+  });
+  renderApp(<RecordGrid table={table} />);
+  const { user } = await editYear('1999');
+  await user.click(await screen.findByRole('button', { name: 'Try saving again' }));
+  const stuck = `${FORBIDDEN} Reload shows the saved value of Year in Tractor 1; what you typed there will be replaced.`;
+  await screen.findByText(stuck);
+  const second = screen.getByLabelText('Name for record 2');
+  await user.clear(second);
+  await user.type(second, 'Theirs{Enter}');
+  await screen.findByText(BUSY);
+  await user.click(within(screen.getByText(stuck).closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Reload' }));
+  await vi.waitFor(() => expect(screen.getByLabelText('Year for record 1')).toHaveValue('2001'));
+  expect(screen.queryByText(stuck)).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Name for record 2')).toHaveValue('Theirs');
+  expect(screen.getByLabelText('Name for record 2')).toHaveAccessibleDescription('Not saved');
 });

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { CellValue, FieldDef, LinkValue } from '@shortline/shared';
 import { LinkPicker } from './LinkPicker';
 import { isLinkValue } from './values';
@@ -60,6 +60,15 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
     setDraft((current) => (parse(field, current) === value ? current : toDraft(value)));
     sent.current = null;
   }, [field, value]);
+
+  // Typing not yet committed when the cell locks (its record met a version conflict) is handed to the grid, which keeps it
+  // on screen and marked with the record's other unsaved values and sends nothing. Before paint, so it is never shown unmarked.
+  useLayoutEffect(() => {
+    if (!locked || !dirty.current) return;
+    dirty.current = false;
+    const next = parse(field, draft);
+    if (next !== value) onCommit(next);
+  }, [locked]); // runs only as the cell locks
 
   // A failed save forgets what was sent, so tapping away from the cell and back tries again.
   useEffect(() => {

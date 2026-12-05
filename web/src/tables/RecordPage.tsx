@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
@@ -9,7 +9,7 @@ import { ConfirmDialog, deleteQuestion } from './Dialogs';
 import { NotFound } from './TablePage';
 import { LinkedRecords } from './LinkedRecords';
 import { LinkPicker } from './LinkPicker';
-import { saveFailure, saveOffer, type SaveFailure } from './saveFailure';
+import { useSaveFailure } from './saveFailure';
 import { fetchTable, recordKey, tableKey, useRecordMutations } from './useRecords';
 import { displayText, isCalculated, isLinkValue, sameValue, toWire } from './values';
 
@@ -23,9 +23,12 @@ interface FormProps {
   initial?: Record<string, CellValue>;
   /** Where Save goes after creating a record; the table page when not given. */
   afterCreate?: string;
-  /** Fetches the record afresh and starts a new form from it; offered as `Reload`. */
+  /** After a version conflict: fetches the record afresh and starts a new form from it, replacing what was typed. */
   onReload?(): Promise<void>;
-  /** Where there is no record to fetch: fetches the table again and keeps every typed value; offered as `Reload the form`. */
+  /**
+   * After a refusal retrying cannot fix: fetches the table (and the record, where there is one) again without starting a
+   * new form, so every typed value is kept. Offered as `Reload` on a record and `Reload the form` on a new one.
+   */
   reloadForm?(): Promise<unknown>;
 }
 
@@ -36,10 +39,10 @@ function RecordForm({ table, record, initial, afterCreate, onReload, reloadForm 
 
   const [values, setValues] = useState<Record<string, CellValue>>(() => ({ ...initial, ...record?.values }));
   const saved = record;
-  // The last save's failure, or null; what it means for the page comes from saveOffer.
-  const [failure, setFailure] = useState<SaveFailure | null>(null);
-  // The failure a repeated refusal is compared with: the last one, forgotten after a success or any change to a value.
-  const lastFailure = useRef<SaveFailure | null>(null);
+  // Fields a value was typed or picked in; a fresh copy of the record keeps those values and shows the rest as saved.
+  const touched = useRef(new Set<string>());
+  const shownRecord = useRef(record);
+  const failed = useSaveFailure();
   // Messages under inputs, each cleared when its input changes.
   const [errors, setErrors] = useState<Record<string, string>>({});
   // A message from Reload the form when the table could not be fetched again.
@@ -50,12 +53,26 @@ function RecordForm({ table, record, initial, afterCreate, onReload, reloadForm 
 
   const label = saved?.label ?? null;
   const inputs = fields.filter((f) => !isCalculated(f)).map((f) => f.id);
-  const offer = saveOffer(failure);
+  const offer = failed.offer;
+
+  // A fresh copy of the record (Reload after a refusal) replaces what was not typed and keeps what was, for fields that can
+  // still be edited.
+  useEffect(() => {
+    if (record === shownRecord.current) return;
+    shownRecord.current = record;
+    if (!record) return;
+    setValues((typed) => {
+      const next: Record<string, CellValue> = { ...initial, ...record.values };
+      for (const id of touched.current) if (inputs.includes(id) && id in typed) next[id] = typed[id] ?? null;
+      return next;
+    });
+  }, [record]);
 
   function edit(fieldId: string, value: CellValue) {
+    touched.current.add(fieldId);
     setValues((all) => ({ ...all, [fieldId]: value }));
     setErrors(({ [fieldId]: _gone, ...rest }) => rest);
-    lastFailure.current = null;
+    failed.edited();
   }
 
   async function submit(e: FormEvent) {
@@ -67,7 +84,7 @@ function RecordForm({ table, record, initial, afterCreate, onReload, reloadForm 
     if (busy || offer.lock) return;
     setBusy(true);
     setErrors({});
-    setFailure(null);
+    failed.sending();
     setReloadError(null);
     try {
       if (!saved) {
@@ -78,29 +95,29 @@ function RecordForm({ table, record, initial, afterCreate, onReload, reloadForm 
       }
       const changed = Object.fromEntries(fields.filter((f) => !isCalculated(f) && !sameValue(values[f.id] ?? null, saved.values[f.id] ?? null)).map((f) => [f.id, toWire(values[f.id] ?? null)]));
       if (Object.keys(changed).length > 0) await mutations.update(saved.id, saved.version, changed);
-      lastFailure.current = null;
+      failed.succeeded();
       navigate(`/tables/${table.id}`);
     } catch (err) {
-      const next = saveFailure(err, inputs, lastFailure.current);
-      lastFailure.current = next;
-      setFailure(next);
-      setErrors(saveOffer(next).fields);
+      const next = failed.failed(err, inputs);
+      setErrors(next.kind === 'fields' ? next.fields : {});
     } finally {
       setBusy(false);
     }
   }
 
-  /** The reload this page offers: the record afresh where there is one, otherwise the table again with every typed value kept. */
-  const reload = onReload
-    ? { label: 'Reload', run: onReload }
-    : reloadForm ? { label: 'Reload the form', run: reloadForm } : null;
+  /**
+   * The reload this page offers. After a version conflict the saved record replaces what was typed; after a refusal
+   * retrying cannot fix, the table (and record) are fetched again and what was typed is kept.
+   */
+  const reloadRun = offer.lock ? onReload ?? reloadForm : reloadForm;
+  const reloadLabel = saved ? 'Reload' : 'Reload the form';
 
   async function runReload() {
-    if (!reload) return;
+    if (!reloadRun) return;
     try {
-      await reload.run();
-      lastFailure.current = null;
-      setFailure(null);
+      await reloadRun();
+      failed.reloaded();
+      setErrors({});
       setReloadError(null);
     } catch (err) {
       setReloadError(failureText(err));
@@ -130,7 +147,7 @@ function RecordForm({ table, record, initial, afterCreate, onReload, reloadForm 
         <div role="alert" className="form-alert grid-alert">
           <span>{reloadError ?? offer.alert}</span>
           {offer.tryAgain ? <button type="button" disabled={busy} onClick={() => void save()}>Try again</button> : null}
-          {offer.reload && reload ? <button type="button" onClick={() => void runReload()}>{reload.label}</button> : null}
+          {offer.reload && reloadRun ? <button type="button" onClick={() => void runReload()}>{reloadLabel}</button> : null}
         </div>
       ) : null}
       <fieldset disabled={offer.lock} className="record-lock">
@@ -241,6 +258,26 @@ function RecordPageBody() {
     setGeneration((g) => g + 1);
   }
 
+  /**
+   * Fetches the table, and the record when `withRecord`, again and hands them to the open form, which keeps what was typed.
+   * A table or record that is gone puts the page in its not-found state; any other failure is thrown for the form to show.
+   */
+  async function refresh(withRecord: boolean) {
+    try {
+      const [freshTable, freshRecord] = await Promise.all([
+        fetchTable(tableId),
+        withRecord ? api<RecordDto>('GET', `/api/tables/${tableId}/records/${id}`) : Promise.resolve(null),
+      ]);
+      queryClient.setQueryData(tableKey(tableId), freshTable);
+      if (freshRecord) queryClient.setQueryData(recordKey(tableId, id ?? ''), freshRecord);
+    } catch (err) {
+      if (err instanceof ApiFailure && err.code === 'not_found') {
+        await Promise.all([table.refetch(), withRecord ? record.refetch() : null]);
+      }
+      throw err;
+    }
+  }
+
   const ready = record.isSuccess && record.isFetchedAfterMount;
   const loading = id !== undefined && !record.isError && !ready;
 
@@ -252,7 +289,7 @@ function RecordPageBody() {
         <RecordForm
           table={def}
           record={null}
-          reloadForm={() => table.refetch({ throwOnError: true })}
+          reloadForm={() => refresh(false)}
           {...(prefill && parent.data ? { initial: { [prefill.field.id]: { id: prefill.to, label: parent.data.label } }, afterCreate: `/tables/${prefill.target}/records/${prefill.to}` } : {})}
         />
       ) : null}
@@ -263,7 +300,7 @@ function RecordPageBody() {
           <button type="button" onClick={() => void record.refetch()}>Try again</button>
         </>
       ) : null}
-      {id !== undefined && ready ? <RecordForm key={generation} table={def} record={record.data} onReload={reload} /> : null}
+      {id !== undefined && ready ? <RecordForm key={generation} table={def} record={record.data} onReload={reload} reloadForm={() => refresh(true)} /> : null}
       {id !== undefined && ready ? <LinkedRecords table={def} recordId={id} /> : null}
     </Page>
   );

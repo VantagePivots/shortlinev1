@@ -8,6 +8,7 @@ import { linkTable, machine, machines, NAME_ID, order, orders, record, table, wo
 import { recordKey } from './useRecords';
 
 const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
+const CONFLICT_SHOWN = 'This record was changed by someone else. Reload shows the saved record; what you typed will be replaced.';
 
 function calls(method: string) {
   return fetchMock.mock.calls.filter((c) => c[1]?.method === method);
@@ -76,7 +77,7 @@ test('a conflict offers Reload, which brings back the current record', async () 
   const name = await screen.findByLabelText('Name');
   await user.type(name, ' edited');
   await user.click(screen.getByRole('button', { name: 'Save' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent(CONFLICT);
+  expect(await screen.findByRole('alert')).toHaveTextContent(CONFLICT_SHOWN);
   expect(calls('PATCH')).toHaveLength(1);
 
   mockApi({ ...base, 'GET /api/tables/t1/records/r1': { body: { ...record(1, { [NAME_ID]: 'Theirs', [YEAR_ID]: 2001 }), version: 2 } } });
@@ -281,7 +282,7 @@ test('a version conflict locks the form until Reload', async () => {
   const name = await screen.findByLabelText('Name');
   await user.type(name, ' edited');
   await user.click(screen.getByRole('button', { name: 'Save' }));
-  await screen.findByText(CONFLICT);
+  await screen.findByText(CONFLICT_SHOWN);
   expect(name).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   await user.click(screen.getByRole('button', { name: 'Reload' }));
@@ -351,4 +352,59 @@ test('on a new record a save refused the same way twice offers Reload the form, 
   await vi.waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
   expect(screen.getByLabelText('Name')).toHaveValue('Baler');
   expect(screen.getByLabelText('Year')).toHaveValue('2012');
+});
+
+test('Reload after a refusal seen twice fetches the record and table again and keeps what was typed', async () => {
+  const FORBIDDEN = "You don't have access to this app";
+  mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': { status: 403, body: { error: { code: 'forbidden', message: FORBIDDEN } } } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const user = userEvent.setup();
+  const name = await screen.findByLabelText('Name');
+  await user.type(name, ' edited');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('alert');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const reload = await screen.findByRole('button', { name: 'Reload' });
+  const gets = (path: string) => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith(path) && c[1]?.method === 'GET').length;
+  const [tableBefore, recordBefore] = [gets('/api/tables/t1'), gets('/api/tables/t1/records/r1')];
+  mockApi({ ...base, 'GET /api/tables/t1/records/r1': { body: { ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: 2005 }), version: 2 } },
+    'PATCH /api/tables/t1/records/r1': { body: { ...record(1, { [NAME_ID]: 'Tractor 1 edited', [YEAR_ID]: 2005 }), version: 3 } } });
+  await user.click(reload);
+  await vi.waitFor(() => expect(screen.getByLabelText('Year')).toHaveValue('2005'));
+  expect(gets('/api/tables/t1')).toBe(tableBefore + 1);
+  expect(gets('/api/tables/t1/records/r1')).toBe(recordBefore + 1);
+  expect(screen.getByLabelText('Name')).toHaveValue('Tractor 1 edited');
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('heading', { name: /Tractors/ });
+  expect(JSON.parse(String(calls('PATCH').at(-1)?.[1]?.body))).toEqual({ version: 2, values: { [NAME_ID]: 'Tractor 1 edited' } });
+});
+
+test('Reload after a refusal seen twice shows the not-found page when the record is gone', async () => {
+  const FORBIDDEN = "You don't have access to this app";
+  mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': { status: 403, body: { error: { code: 'forbidden', message: FORBIDDEN } } } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Name'), ' edited');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('alert');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const reload = await screen.findByRole('button', { name: 'Reload' });
+  mockApi({ ...base, 'GET /api/tables/t1/records/r1': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
+  await user.click(reload);
+  expect(await screen.findByText("This record doesn't exist or you don't have access to it.")).toBeInTheDocument();
+});
+
+test('Reload after a version conflict replaces what was typed with the saved record', async () => {
+  mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': { status: 409, body: { error: { code: 'conflict', message: CONFLICT } } } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const user = userEvent.setup();
+  const name = await screen.findByLabelText('Name');
+  await user.type(name, ' edited');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(CONFLICT_SHOWN);
+  mockApi({ ...base, 'GET /api/tables/t1/records/r1': { body: { ...record(1, { [NAME_ID]: 'Theirs', [YEAR_ID]: 2001 }), version: 2 } } });
+  await user.click(screen.getByRole('button', { name: 'Reload' }));
+  await vi.waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue('Theirs'));
+  expect(screen.getByLabelText('Name')).toBeEnabled();
 });
