@@ -8,6 +8,7 @@ import { registerAuthRoutes, requireUser } from './auth/routes.js';
 import { registerAppRoutes } from './apps/routes.js';
 import { registerSchemaRoutes } from './schema/routes.js';
 import { registerRecordRoutes } from './records/routes.js';
+import { registerFormRoutes } from './forms/routes.js';
 import { registerAccountRoutes } from './accounts/routes.js';
 import type { Mailer } from './mail/mailer.js';
 
@@ -89,6 +90,7 @@ export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstanc
   app.register(async (instance) => registerAppRoutes(instance, deps));
   app.register(async (instance) => registerSchemaRoutes(instance, deps));
   app.register(async (instance) => registerRecordRoutes(instance, deps));
+  app.register(async (instance) => registerFormRoutes(instance, deps));
 
   return app;
 }

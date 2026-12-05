@@ -6,7 +6,7 @@
 // form they answer with inside the same transaction, so a write and its answer succeed or fail together. Database
 // errors a person can meet are answered plainly (`busy`, `not_found`, or a field message) and logged.
 import { randomUUID } from 'node:crypto';
-import type { FieldDef, FormDef, FormField, FormFieldInput, FormSummary, LinkValue, TableDef } from '@shortline/shared';
+import type { AppFormSummary, FieldDef, FormDef, FormField, FormFieldInput, FormSummary, LinkValue, TableDef } from '@shortline/shared';
 import { DEFAULT_FORM_ID, DEFAULT_FORM_NAME, FORM_LIMITS, formDesignProblems, isFormInputField } from '@shortline/shared/forms';
 import { authorize, type AccessContext } from '../access/authorize.js';
 import type { Pool, PoolClient } from '../db.js';
@@ -348,6 +348,24 @@ export async function listForms(pool: Pool, ctx: AccessContext, tableId: string,
       { id: DEFAULT_FORM_ID, tableId: table.id, name: DEFAULT_FORM_NAME },
       ...rows.map((r) => ({ id: r.id, tableId: table.id, name: r.name })),
     ];
+  });
+}
+
+/**
+ * The custom forms of every table of the app, in one query: tables by lower(name), then id (as the table list), each
+ * table's forms by position, then id.
+ */
+export async function listAppForms(pool: Pool, ctx: AccessContext, log: StoreLog = NO_LOG): Promise<AppFormSummary[]> {
+  return plainly(log, 'read', async () => {
+    const decision = await authorize(ctx, 'view', null);
+    if (!decision.allowed) throw new AppError('forbidden', "You don't have access to this app");
+    const { rows } = await pool.query<{ id: string; table_id: string; name: string; table_name: string }>(
+      `select f.id, f.table_id, f.name, t.name as table_name
+         from core.forms f join core.tables t on t.id = f.table_id
+        where t.app_id = $1
+        order by lower(t.name), t.id, f.position, f.id`, [ctx.appId],
+    );
+    return rows.map((r) => ({ id: r.id, tableId: r.table_id, name: r.name, tableName: r.table_name }));
   });
 }
 
