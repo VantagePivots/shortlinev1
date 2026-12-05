@@ -1,0 +1,7 @@
+{
+  "name": "shortline",
+  "private": true,
+  "type": "module",
+  "workspaces": ["shared", "server", "web", "e2e"],
+  "engines": { "node": ">=24" }
+}
