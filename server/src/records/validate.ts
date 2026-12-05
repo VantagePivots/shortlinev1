@@ -34,6 +34,8 @@ function isRealDate(s: string): boolean {
   return day <= days;
 }
 
+const isCalculated = (field: FieldDef): boolean => field.type === 'lookup' || field.type === 'rollup';
+
 function checkValue(field: FieldDef, v: unknown): Checked {
   switch (field.type) {
     case 'text':
@@ -84,12 +86,14 @@ export function validateRecordInput(
     if (input[id] === undefined) continue;
     const field = byId.get(id);
     if (!field) problems[id] = 'Unknown field';
+    else if (isCalculated(field)) problems[id] = 'This field is calculated';
     else if (readOnlyFieldIds.has(id)) problems[id] = "You can't change this field";
   }
 
   for (const field of fields) {
     const id = field.id;
     if (id in problems) continue;
+    if (isCalculated(field)) continue;
     if (!present(id)) {
       if (mode !== 'create') continue;
       if (field.type === 'checkbox') values[id] = false;

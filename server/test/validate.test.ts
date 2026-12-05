@@ -195,3 +195,25 @@ describe('unknown and read-only keys', () => {
     });
   });
 });
+
+const linkFields = [F('x', 'text', { required: true }), F('l', 'link', { config: { kind: 'link', targetTableId: 't2' } }),
+  F('r', 'link', { required: true, config: { kind: 'link', targetTableId: 't2' } }),
+  F('k', 'lookup', { config: { kind: 'lookup', linkFieldId: 'l', targetFieldId: 'n2' } }),
+  F('u', 'rollup', { config: { kind: 'rollup', childTableId: 't3', linkFieldId: 'z', fn: 'count', targetFieldId: null } })];
+test.each([
+  [{ l: 12 }], [{ l: '0' }], [{ l: '-3' }], [{ l: 'abc' }], [{ l: '1.5' }], [{ l: '9223372036854775808' }], [{ l: { id: '3', label: 'x' } }],
+])('link values that are not a record id are refused: %j', (input) => {
+  expect(validateRecordInput(linkFields, input, 'update', new Set())).toEqual({ ok: false, fields: { l: 'Pick a record from the list' } });
+});
+test('a link takes a record id as text, and blank clears it', () => {
+  expect(validateRecordInput(linkFields, { l: '12', r: '9223372036854775807' }, 'update', new Set()))
+    .toEqual({ ok: true, values: { l: '12', r: '9223372036854775807' } });
+  expect(validateRecordInput(linkFields, { l: '' }, 'update', new Set())).toEqual({ ok: true, values: { l: null } });
+});
+test('a required link must be given on create', () => {
+  expect(validateRecordInput(linkFields, { x: 'a' }, 'create', new Set())).toEqual({ ok: false, fields: { r: 'This field is required' } });
+});
+test('calculated fields are refused even when null or read-only', () => {
+  expect(validateRecordInput(linkFields, { x: 'a', r: '1', k: 'x', u: null }, 'create', new Set(['k'])))
+    .toEqual({ ok: false, fields: { k: 'This field is calculated', u: 'This field is calculated' } });
+});

@@ -1,10 +1,10 @@
 import type { FieldDef, Page, RecordDto, TableDef } from '@shortline/shared';
 import type { AccessContext, Action, Authorize, Decision } from '../access/authorize.js';
-import type { Pool } from '../db.js';
+import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
-import { notFound } from '../lib/common.js';
+import { isForeignKeyViolation, notFound } from '../lib/common.js';
 import { getTables } from '../schema/load.js';
-import { columnName, qualified, quoteIdent } from '../tenant/names.js';
+import { columnName, fieldIdFromConstraint, qualified, quoteIdent } from '../tenant/names.js';
 import { Params } from './params.js';
 import { buildReadPlan, relatedTableIds, rowToDto, type ReadPlan, type Related, type RelatedTable, type SortCast } from './readPlan.js';
 import { validateRecordInput } from './validate.js';
@@ -202,6 +202,34 @@ export class RecordStore {
     return rowToDto(plan, rows[0]);
   }
 
+  /**
+   * Runs a write that returns only the record id, then reads that record back on the same client, so a failed
+   * read-back leaves nothing written and a self-link rollup sees the row just written. The read-back is not
+   * filtered by the record filter, as stage 1's `returning` was not. Resolves to undefined when the write matched nothing.
+   */
+  private async writeAndRead(
+    ctx: AccessContext, table: TableDef, decision: Decision, write: (c: PoolClient) => Promise<Row | undefined>,
+  ): Promise<RecordDto | undefined> {
+    // Built before the transaction so that no second connection is taken while this one is held.
+    const p = new Params();
+    const plan = await this.plan(ctx, table, decision, p);
+    try {
+      return await withTransaction(this.pool, async (c) => {
+        const written = await write(c);
+        if (!written) return undefined;
+        const { rows } = await c.query<Row>(
+          `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r where r.id = ${p.add(written.id)}::bigint`, p.values);
+        return rowToDto(plan, rows[0]!);
+      });
+    } catch (err) {
+      const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
+      if (fieldId !== null && table.fields.some((f) => f.id === fieldId && f.type === 'link')) {
+        throw new AppError('invalid', 'Some fields need attention', { [fieldId]: 'That record no longer exists' });
+      }
+      throw err;
+    }
+  }
+
   async create(ctx: AccessContext, table: TableDef, input: Record<string, unknown>): Promise<RecordDto> {
     const decision = await this.decide(ctx, table, 'add');
     const fields = this.visibleFields(table, decision);
@@ -216,11 +244,8 @@ export class RecordStore {
       cols.push(quoteIdent(columnName(fieldId)));
       vals.push(p.add(value));
     }
-    const plan = await this.plan(ctx, table, decision, p);
-    const { rows } = await this.pool.query<Row>(
-      `insert into ${qualified(ctx.accountId, table.id)} as r (${cols.join(', ')}) values (${vals.join(', ')})
-       returning ${plan.select}`, p.values);
-    return rowToDto(plan, rows[0]!);
+    const sql = `insert into ${qualified(ctx.accountId, table.id)} (${cols.join(', ')}) values (${vals.join(', ')}) returning id::text as id`;
+    return (await this.writeAndRead(ctx, table, decision, async (c) => (await c.query<Row>(sql, p.values)).rows[0]))!;
   }
 
   async update(
@@ -245,13 +270,12 @@ export class RecordStore {
     }
     const where = [`r.id = ${p.add(rid)}::bigint`, `r.version = ${p.add(version)}::integer`];
     if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
-    const plan = await this.plan(ctx, table, decision, p);
 
     const sql = entries.length > 0
-      ? `update ${target} as r set ${sets.join(', ')} where ${where.join(' and ')} returning ${plan.select}`
-      : `select ${plan.select} from ${target} as r where ${where.join(' and ')}`;
-    const { rows } = await this.pool.query<Row>(sql, p.values);
-    if (rows[0]) return rowToDto(plan, rows[0]);
+      ? `update ${target} as r set ${sets.join(', ')} where ${where.join(' and ')} returning r.id::text as id`
+      : `select r.id::text as id from ${target} as r where ${where.join(' and ')}`;
+    const written = await this.writeAndRead(ctx, table, decision, async (c) => (await c.query<Row>(sql, p.values)).rows[0]);
+    if (written) return written;
 
     // No match: either the record is gone or outside the filter, or someone else got there first.
     const q = new Params();
