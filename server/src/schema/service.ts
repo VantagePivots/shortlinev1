@@ -18,6 +18,7 @@ import {
 import { columnName, linkIndexName, qualified, quoteIdent } from '../tenant/names.js';
 import { dependentsOfField, dependentsOfTable } from './dependents.js';
 import { checkFieldConfig, formulaTextOf, tablesToLock } from './fieldConfig.js';
+import { formsLacking } from '../forms/service.js';
 import { brokenDependents } from './formulaDesign.js';
 import { PG_TYPE, isCalculatedType, isFieldType, isPlainType, linkColumnSql } from './fieldTypes.js';
 import { getTable, getTables, withFormulaText } from './load.js';
@@ -29,6 +30,7 @@ const MAX_OPTIONS = 100;
 const MAX_OPTION_LENGTH = 80;
 
 const invalid = (fields: Record<string, string>) => new AppError('invalid', 'Some fields need attention', fields);
+const formsWouldStop = (names: string[]) => invalid({ required: `These forms would stop working: ${names.join(', ')}` });
 const calculatedRequired = () => invalid({ required: "A calculated field can't be required" });
 
 /**
@@ -283,6 +285,10 @@ export async function addField(
     const locked = await lockTables(client, ctx.appId, await tablesToLock(client, tableId, type, input.config));
     if (!isUuid(tableId) || !locked.has(tableId.toLowerCase())) throw notFound();
     const config = await checkFieldConfig(client, ctx.appId, tableId, type, input.config);
+    if (required) {
+      const lacking = await formsLacking(client, tableId.toLowerCase(), null);
+      if (lacking.length > 0) throw formsWouldStop(lacking);
+    }
     const { rows } = await client.query<{ n: number; next: number }>(
       'select count(*)::int as n, coalesce(max(position) + 1, 0)::int as next from core.fields where table_id = $1', [tableId],
     );
@@ -437,6 +443,10 @@ export async function updateField(pool: Pool, ctx: AccessContext, fieldId: strin
   return designTransaction(pool, async (client) => {
     const current = await lockField(client, ctx, fieldId);
     const { name, required, options } = patchedBasics(current, patch);
+    if (required && !current.required) {
+      const lacking = await formsLacking(client, current.table_id, current.id);
+      if (lacking.length > 0) throw formsWouldStop(lacking);
+    }
     try {
       await client.query(
         'update core.fields set name = $2, required = $3, options = $4::jsonb where id = $1',
