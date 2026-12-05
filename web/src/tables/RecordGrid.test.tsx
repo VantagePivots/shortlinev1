@@ -157,7 +157,7 @@ const json = (status: number, body: unknown) => ({ status, body: JSON.stringify(
 test('a failed save keeps its cell marked and the alert up when another cell saves', async () => {
   answerLists((req) => {
     if (req.method !== 'PATCH') return undefined;
-    if (req.url.endsWith('/r1')) return json(403, { error: { code: 'forbidden', message: "You don't have access to this app" } }) as never;
+    if (req.url.endsWith('/r1')) return failed500() as never;
     return json(200, { ...record(2, { f_name: 'Tractor 2', [YEAR_ID]: 2030 }), version: 2 }) as never;
   });
   renderApp(<RecordGrid table={table} />);
@@ -175,7 +175,7 @@ test('a failed save keeps its cell marked and the alert up when another cell sav
   await vi.waitFor(() => expect(patches()).toHaveLength(3));
   await vi.waitFor(() => expect(second).toHaveValue('2030'));
   expect(screen.getByText('Not saved')).toBeInTheDocument();
-  expect(screen.getByRole('alert')).toHaveTextContent("You don't have access to this app");
+  expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong. Try again.');
   expect(first).toHaveValue('1999');
 
   // Saving the failed cell clears its mark and the alert.
@@ -680,4 +680,125 @@ test('a yes/no formula shows Yes, No, or an empty cell when the value is blank o
   const rows = screen.getAllByRole('row').slice(1);
   expect(rows).toHaveLength(4);
   expect(rows.map((r) => r.querySelectorAll('td')[overdue]?.textContent)).toEqual(['Yes', 'No', '', '']);
+});
+
+const BUSY = 'Someone else is changing this app. Try again.';
+
+test('a busy answer leaves the cell editable and marked Not saved, with Try saving again and no Reload', async () => {
+  const bodies = patchesAnswered((index, body) => (index === 0
+    ? json(503, { error: { code: 'busy', message: BUSY } })
+    : JSON.stringify({ ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: body.values[YEAR_ID] as number }), version: 2 })));
+  renderApp(<RecordGrid table={table} />);
+  const { user, input } = await editYear('2020');
+  expect(await screen.findByRole('alert')).toHaveTextContent(BUSY);
+  expect(input).toBeEnabled();
+  expect(input).toHaveAccessibleDescription('Not saved');
+  expect(screen.queryByRole('button', { name: 'Reload' })).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Try saving again' }));
+  await vi.waitFor(() => expect(bodies).toHaveLength(2));
+  expect(bodies[1]?.values).toEqual({ [YEAR_ID]: 2020 });
+  await vi.waitFor(() => expect(screen.queryByText('Not saved')).not.toBeInTheDocument());
+});
+
+test('after a version conflict every cell of that record is locked until Reload, and no other record is', async () => {
+  answerLists((req) => (req.method === 'PATCH' ? (json(409, { error: { code: 'conflict', message: CONFLICT } }) as never) : undefined));
+  renderApp(<RecordGrid table={table} />);
+  const { user } = await editYear('2020');
+  await screen.findByText(CONFLICT);
+  expect(screen.getByLabelText('Year for record 1')).toBeDisabled();
+  expect(screen.getByLabelText('Name for record 1')).toBeDisabled();
+  expect(screen.getByLabelText('Name for record 2')).toBeEnabled();
+  expect(screen.getByLabelText('Year for record 2')).toBeEnabled();
+  await user.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Reload' }));
+  await vi.waitFor(() => expect(screen.getByLabelText('Name for record 1')).toBeEnabled());
+});
+
+test('a save refused the same way twice stops offering Try saving again and offers Reload with the message', async () => {
+  const FORBIDDEN = "You don't have access to this app";
+  answerLists((req) => (req.method === 'PATCH' ? (json(403, { error: { code: 'forbidden', message: FORBIDDEN } }) as never) : undefined));
+  renderApp(<RecordGrid table={table} />);
+  const { user } = await editYear('2020');
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(FORBIDDEN);
+  expect(within(alert).queryByRole('button', { name: 'Reload' })).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Try saving again' }));
+  await vi.waitFor(() => expect(within(screen.getByRole('alert')).getByRole('button', { name: 'Reload' })).toBeInTheDocument());
+  expect(screen.getByRole('alert')).toHaveTextContent(FORBIDDEN);
+  expect(screen.queryByRole('button', { name: 'Try saving again' })).not.toBeInTheDocument();
+  await user.click(screen.getByLabelText('Year for record 1'));
+  await user.tab();
+  expect(patches()).toHaveLength(2);
+});
+
+test('a 422 with no message for the cell counts as refused: twice the same way offers Reload', async () => {
+  answerLists((req) => (req.method === 'PATCH'
+    ? (json(422, { error: { code: 'invalid', message: 'Some fields need attention', fields: { f_gone: 'Unknown field' } } }) as never)
+    : undefined));
+  renderApp(<RecordGrid table={table} />);
+  const { user } = await editYear('2020');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Unknown field');
+  await user.click(screen.getByRole('button', { name: 'Try saving again' }));
+  await vi.waitFor(() => expect(within(screen.getByRole('alert')).getByRole('button', { name: 'Reload' })).toBeInTheDocument());
+});
+
+test('busy, then a lost connection, then a success: the last typed value is saved and no mark is left', async () => {
+  const bodies = patchesAnswered((index, body) => {
+    if (index === 0) return json(503, { error: { code: 'busy', message: BUSY } });
+    if (index === 1) return Promise.reject(new Error('offline'));
+    return JSON.stringify({ ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: body.values[YEAR_ID] as number }), version: 2 });
+  });
+  renderApp(<RecordGrid table={table} />);
+  const { user, input } = await editYear('2020');
+  expect(await screen.findByRole('alert')).toHaveTextContent(BUSY);
+  await user.clear(input);
+  await user.type(input, '2021{Enter}');
+  await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("Can't reach Shortline"));
+  expect(input).toHaveValue('2021');
+  expect(input).toHaveAccessibleDescription('Not saved');
+  await user.click(screen.getByRole('button', { name: 'Try saving again' }));
+  await vi.waitFor(() => expect(bodies).toHaveLength(3));
+  expect(bodies.map((b) => b.values)).toEqual([{ [YEAR_ID]: 2020 }, { [YEAR_ID]: 2021 }, { [YEAR_ID]: 2021 }]);
+  await vi.waitFor(() => expect(screen.queryByText('Not saved')).not.toBeInTheDocument());
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(input).toHaveValue('2021');
+});
+
+test('a refusal is stuck only when the same value is refused the same way again; a new value starts the count again', async () => {
+  const FORBIDDEN = "You don't have access to this app";
+  answerLists((req) => (req.method === 'PATCH' ? (json(403, { error: { code: 'forbidden', message: FORBIDDEN } }) as never) : undefined));
+  renderApp(<RecordGrid table={table} />);
+  const { user, input } = await editYear('2020');
+  await screen.findByRole('alert');
+  await user.clear(input);
+  await user.type(input, '2021{Enter}');
+  await vi.waitFor(() => expect(patches()).toHaveLength(2));
+  await screen.findByRole('button', { name: 'Try saving again' });
+  expect(screen.queryByRole('button', { name: 'Reload' })).not.toBeInTheDocument();
+});
+
+test('a conflict on one cell keeps the record\'s other unsaved value on screen and marked until Reload, and sends nothing more', async () => {
+  const gate = { release: () => {} };
+  const bodies = patchesAnswered(async (index) => {
+    if (index === 0) await new Promise<void>((resolve) => { gate.release = resolve; });
+    return json(409, { error: { code: 'conflict', message: CONFLICT } });
+  });
+  renderApp(<RecordGrid table={table} />);
+  const user = userEvent.setup();
+  const name = await screen.findByLabelText('Name for record 1');
+  await user.clear(name);
+  await user.type(name, 'Mine');
+  await user.tab(); // first save is held open
+  const year = screen.getByLabelText('Year for record 1');
+  await user.clear(year);
+  await user.type(year, '1999{Enter}'); // waits its turn behind the first
+  await vi.waitFor(() => expect(bodies).toHaveLength(1));
+  gate.release();
+  await screen.findByText(CONFLICT);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(bodies).toHaveLength(1);
+  expect(name).toHaveValue('Mine');
+  expect(year).toHaveValue('1999');
+  expect(name).toHaveAccessibleDescription('Not saved');
+  expect(year).toHaveAccessibleDescription('Not saved');
+  expect(year).toBeDisabled();
 });

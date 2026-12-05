@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
-import { ApiFailure } from '../api/client';
 import { CellEditor } from './CellEditor';
 import { FieldMenu } from './FieldMenu';
+import { maySendAgain, offersReload, saveFailure, type SaveFailure } from './saveFailure';
 import { useRecords, type Sort } from './useRecords';
 import { displayText, isCalculated, recordNameField, toWire } from './values';
 
@@ -12,12 +12,14 @@ type CellErrors = Record<string, Record<string, string>>; // record id -> field 
  * A save that failed for a reason that is not a field message. Each failure is a new object so the cell notices a repeat.
  * `seq` is the commit it was for: only a failure of the cell's latest commit may be retried.
  */
-interface Failure { message: string; conflict: boolean; retry: boolean; seq: number }
+interface Failure { message: string; kind: 'retry' | 'conflict' | 'refused'; stuck: boolean; seq: number }
 /**
  * The last value committed from a cell that no save has confirmed yet. `seq` rises with every commit from that cell,
  * so a save that returns for an older commit cannot clear or replace it.
  */
 interface Unsaved { seq: number; value: CellValue }
+/** A cell's failure as the save rules see it. */
+const asSaveFailure = (f: Failure): SaveFailure => (f.kind === 'refused' ? { kind: 'refused', message: f.message, stuck: f.stuck } : { kind: f.kind, message: f.message });
 const NOT_SAVED = 'Not saved';
 const cellKey = (recordId: string, fieldId: string) => `${recordId}:${fieldId}`;
 
@@ -64,6 +66,9 @@ export function RecordGrid({ table }: { table: TableDef }) {
   const [errors, setErrors] = useState<CellErrors>({});
   // Cells whose last save failed, newest last. They stay marked, and the alert stays, until each is saved or the grid reloads.
   const [failed, setFailed] = useState<Record<string, Failure>>({});
+  // Records that met a version conflict: none of their cells takes input or sends anything until Reload.
+  const [locked, setLocked] = useState<ReadonlySet<string>>(new Set());
+  const lockedRef = useRef(locked);
   // Bumped on Reload so every cell starts again from what the server holds.
   const [generation, setGeneration] = useState(0);
   // Edits to one record go one after another, each with the version the one before returned.
@@ -75,6 +80,8 @@ export function RecordGrid({ table }: { table: TableDef }) {
   failedRef.current = failed;
   const unsavedRef = useRef(unsaved);
   unsavedRef.current = unsaved;
+  // What each cell is told about its failure, one object per failure so the cell sees a repeat as new.
+  const shownFailures = useRef(new WeakMap<Failure, { retry: boolean }>());
 
   function sortBy(field: FieldDef) {
     setSort(activeSort.fieldId === field.id ? { fieldId: field.id, dir: activeSort.dir === 'asc' ? 'desc' : 'asc' } : { fieldId: field.id, dir: 'asc' });
@@ -96,14 +103,25 @@ export function RecordGrid({ table }: { table: TableDef }) {
     });
   }
 
-  function save(record: RecordDto, field: FieldDef, value: CellValue) {
-    // After a conflict nothing is resent from this cell; Reload comes first.
+  function lock(recordId: string) {
+    lockedRef.current = new Set(lockedRef.current).add(recordId);
+    setLocked(lockedRef.current);
+  }
+
+  /**
+   * Commits a value from a cell and sends it after the record's earlier saves. `again` is set when the value is the cell's
+   * unsaved value sent once more; only then does a refusal count towards the same refusal twice in a row.
+   */
+  function save(record: RecordDto, field: FieldDef, value: CellValue, again = false) {
+    // After a conflict nothing is sent for this record; Reload comes first.
+    if (lockedRef.current.has(record.id)) return;
     const key = cellKey(record.id, field.id);
-    if (failedRef.current[key]?.conflict) return;
     const seq = (commits.current.get(key) ?? 0) + 1;
     commits.current.set(key, seq);
     setUnsaved((all) => ({ ...all, [key]: { seq, value } }));
     const run = async () => {
+      // A conflict met by an earlier save of this record stops this one; its value stays on screen, marked, until Reload.
+      if (lockedRef.current.has(record.id)) return;
       const version = Math.max(versions.current.get(record.id) ?? 0, record.version);
       try {
         const saved = await list.update(record.id, version, { [field.id]: toWire(value) });
@@ -117,15 +135,15 @@ export function RecordGrid({ table }: { table: TableDef }) {
         setCellError(record.id, field.id, undefined);
         setCellFailure(record.id, field.id, undefined);
       } catch (err) {
-        const failure = err instanceof ApiFailure ? err : null;
-        const own = failure?.code === 'invalid' ? failure.fields?.[field.id] : undefined;
-        if (own !== undefined) {
-          setCellError(record.id, field.id, own);
+        const current = failedRef.current[key];
+        const failure = saveFailure(err, [field.id], again && current ? asSaveFailure(current) : null);
+        if (failure.kind === 'fields') {
+          setCellError(record.id, field.id, failure.fields[field.id]);
           setCellFailure(record.id, field.id, undefined);
           return;
         }
-        const conflict = failure?.code === 'conflict';
-        setCellFailure(record.id, field.id, { message: failure?.message ?? 'Something went wrong. Try again.', conflict, retry: !conflict, seq });
+        if (failure.kind === 'conflict') lock(record.id);
+        setCellFailure(record.id, field.id, { message: failure.message, kind: failure.kind, stuck: failure.kind === 'refused' && failure.stuck, seq });
       }
     };
     const previous = queues.current.get(record.id) ?? Promise.resolve();
@@ -137,15 +155,24 @@ export function RecordGrid({ table }: { table: TableDef }) {
   }
 
   /**
-   * Sends the cell's unsaved value again, once its latest commit has failed with a failure that may be retried.
+   * Sends the cell's unsaved value again, once its latest commit has failed in a way that may be sent again.
    * Does nothing while that commit is still on its way, so leaving the cell and pressing Try saving again send it once.
    */
   function retry(record: RecordDto, field: FieldDef) {
     const key = cellKey(record.id, field.id);
     const failure = failedRef.current[key];
     const pending = unsavedRef.current[key];
-    if (!failure?.retry || !pending || failure.seq !== commits.current.get(key)) return;
-    save(record, field, pending.value);
+    if (!failure || !maySendAgain(asSaveFailure(failure)) || lockedRef.current.has(record.id) || !pending || failure.seq !== commits.current.get(key)) return;
+    save(record, field, pending.value, true);
+  }
+
+  function shownFailure(failure: Failure): { retry: boolean } {
+    let shown = shownFailures.current.get(failure);
+    if (!shown) {
+      shown = { retry: maySendAgain(asSaveFailure(failure)) };
+      shownFailures.current.set(failure, shown);
+    }
+    return shown;
   }
 
   const recordPath = (record: RecordDto) => `/tables/${table.id}/records/${record.id}`;
@@ -159,6 +186,8 @@ export function RecordGrid({ table }: { table: TableDef }) {
 
   async function reload() {
     setFailed({});
+    lockedRef.current = new Set();
+    setLocked(lockedRef.current);
     setErrors({});
     setUnsaved({});
     versions.current.clear();
@@ -170,7 +199,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
   const failures = Object.values(failed);
   const latest = failures.at(-1);
   const alert = latest
-    ? { message: latest.message, reload: failures.some((f) => f.conflict) }
+    ? { message: latest.message, reload: failures.some((f) => offersReload(asSaveFailure(f))) }
     : loadFailure ? { message: loadFailure, reload: true } : null;
   const loadMoreFailure = list.error && list.records.length > 0 ? list.error.message : null;
 
@@ -229,14 +258,17 @@ export function RecordGrid({ table }: { table: TableDef }) {
                   if (phone) return <td key={field.id}>{displayText(value, field)}</td>;
                   if (isCalculated(field)) return <td key={field.id} className={i === 0 ? 'pin calc' : 'calc'}>{displayText(value, field)}</td>;
                   const failure = failed[key];
+                  const isLocked = locked.has(record.id);
+                  // In a locked record every value no save confirmed stays marked, whether its own save failed or never went.
+                  const marked = failure !== undefined || (isLocked && pending !== undefined);
                   return (
                     <td key={field.id} className={i === 0 ? 'pin' : undefined}>
                       <CellEditor
                         field={field}
                         value={value}
-                        error={errors[record.id]?.[field.id] ?? (failure ? NOT_SAVED : undefined)}
-                        failure={failure}
-                        locked={failure?.conflict === true}
+                        error={errors[record.id]?.[field.id] ?? (marked ? NOT_SAVED : undefined)}
+                        failure={failure && !isLocked ? shownFailure(failure) : undefined}
+                        locked={isLocked}
                         label={`${field.name} for record ${index + 1}`}
                         onCommit={(v) => save(record, field, v)}
                         onRetry={() => retry(record, field)}

@@ -136,6 +136,8 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .load-more { margin-top: 12px; }
 .saved { color: var(--accent); font-weight: 600; }
 .record-form { max-width: 640px; }
+/* Holds the record form's inputs and buttons so a version conflict can lock them all at once; it draws nothing itself. */
+fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 
 /* Under 640px the grid shows plain text in its own scrolling box with the first field pinned. The pinned cell holds the
    record's link, and a tap anywhere else in the row opens the record too. Nothing positioned spans a row. */

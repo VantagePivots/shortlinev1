@@ -253,3 +253,102 @@ test('a new record with a formula sends no formula value', async () => {
   await vi.waitFor(() => expect(calls('POST')).toHaveLength(1));
   expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { f_name6: 'Kubota' } });
 });
+
+const BUSY = 'Someone else is changing this app. Try again.';
+
+test('a busy answer keeps the form editable, says Not saved, and Try again sends it again', async () => {
+  mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': { status: 503, body: { error: { code: 'busy', message: BUSY } } } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const user = userEvent.setup();
+  const name = await screen.findByLabelText('Name');
+  await user.type(name, ' edited');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(`Not saved. ${BUSY}`);
+  expect(name).toBeEnabled();
+  expect(name).toHaveValue('Tractor 1 edited');
+  expect(screen.queryByRole('button', { name: 'Reload' })).not.toBeInTheDocument();
+  mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': { body: { ...record(1, { [NAME_ID]: 'Tractor 1 edited', [YEAR_ID]: 2001 }), version: 2 } } });
+  await user.click(screen.getByRole('button', { name: 'Try again' }));
+  await screen.findByRole('heading', { name: /Tractors/ });
+  expect(calls('PATCH').map((c) => JSON.parse(String(c[1]?.body)))).toEqual([
+    { version: 1, values: { [NAME_ID]: 'Tractor 1 edited' } }, { version: 1, values: { [NAME_ID]: 'Tractor 1 edited' } }]);
+});
+
+test('a version conflict locks the form until Reload', async () => {
+  mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': { status: 409, body: { error: { code: 'conflict', message: CONFLICT } } } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const user = userEvent.setup();
+  const name = await screen.findByLabelText('Name');
+  await user.type(name, ' edited');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByText(CONFLICT);
+  expect(name).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await user.click(screen.getByRole('button', { name: 'Reload' }));
+  await vi.waitFor(() => expect(screen.getByLabelText('Name')).toBeEnabled());
+});
+
+test('a save refused the same way twice offers Reload with the message', async () => {
+  const FORBIDDEN = "You don't have access to this app";
+  mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': { status: 403, body: { error: { code: 'forbidden', message: FORBIDDEN } } } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Name'), ' edited');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(FORBIDDEN);
+  expect(screen.queryByRole('button', { name: 'Reload' })).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('button', { name: 'Reload' })).toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent(FORBIDDEN);
+});
+
+test('a refusal is counted again from the start after a field is changed', async () => {
+  const FORBIDDEN = "You don't have access to this app";
+  mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': { status: 403, body: { error: { code: 'forbidden', message: FORBIDDEN } } } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const user = userEvent.setup();
+  const name = await screen.findByLabelText('Name');
+  await user.type(name, ' edited');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('alert');
+  await user.type(name, '!');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(calls('PATCH')).toHaveLength(2));
+  await screen.findByRole('alert');
+  expect(screen.queryByRole('button', { name: 'Reload' })).not.toBeInTheDocument();
+});
+
+test('a field message for a field the page shows sits under it; the others go in the alert', async () => {
+  mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention',
+    fields: { [YEAR_ID]: 'Enter a number', f_gone: 'Unknown field' } } } } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const user = userEvent.setup();
+  const year = await screen.findByLabelText('Year');
+  await user.clear(year);
+  await user.type(year, 'abc');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Unknown field');
+  expect(year).toHaveAccessibleDescription('Enter a number');
+  expect(year).toBeEnabled();
+});
+
+test('on a new record a save refused the same way twice offers Reload the form, which fetches the table again and keeps what was typed', async () => {
+  const FORBIDDEN = "You don't have access to this app";
+  mockApi({ ...base, 'POST /api/tables/t1/records': { status: 403, body: { error: { code: 'forbidden', message: FORBIDDEN } } } });
+  renderApp(<App />, '/tables/t1/records/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Name'), 'Baler');
+  await user.type(screen.getByLabelText('Year'), '2012');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(FORBIDDEN);
+  expect(screen.queryByRole('button', { name: /Reload/ })).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const reload = await screen.findByRole('button', { name: 'Reload the form' });
+  const tableFetches = () => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/tables/t1') && c[1]?.method === 'GET').length;
+  const before = tableFetches();
+  await user.click(reload);
+  await vi.waitFor(() => expect(tableFetches()).toBe(before + 1));
+  await vi.waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  expect(screen.getByLabelText('Name')).toHaveValue('Baler');
+  expect(screen.getByLabelText('Year')).toHaveValue('2012');
+});
