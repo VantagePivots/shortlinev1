@@ -24,7 +24,7 @@ function isRealDate(s: string): boolean {
   const m = DATE_STRING.exec(s);
   if (!m) return false;
   const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  if (month < 1 || month > 12 || day < 1) return false;
+  if (year < 1 || month < 1 || month > 12 || day < 1) return false;
   const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
   const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]!;
   return day <= days;
@@ -34,6 +34,7 @@ function checkValue(field: FieldDef, v: unknown): Checked {
   switch (field.type) {
     case 'text':
       if (typeof v !== 'string') return bad('Enter text');
+      if (v.includes('\0')) return bad('Enter text');
       if (v.length > MAX_TEXT) return bad('Keep this under 10,000 characters');
       return good(v === '' ? null : v);
     case 'number':

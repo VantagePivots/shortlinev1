@@ -107,6 +107,9 @@ describe('text', () => {
     expect(create({ x: '😀'.repeat(5000) })).toEqual({ ok: true, values: { b: false, x: '😀'.repeat(5000) } });
     expect(create({ x: '😀'.repeat(5001) })).toEqual({ ok: false, fields: { x: 'Keep this under 10,000 characters' } });
   });
+  test('text containing a NUL character is refused', () => {
+    expect(create({ x: 'a\u0000b' })).toEqual({ ok: false, fields: { x: 'Enter text' } });
+  });
   test.each([5, true, {}, []])('non-string %j is refused', (x) => {
     expect(create({ x })).toEqual({ ok: false, fields: { x: 'Enter text' } });
   });
@@ -116,7 +119,7 @@ describe('dates', () => {
   test.each(['2024-02-29', '2000-02-29', '2026-12-31', '0001-01-01'])('%s is accepted', (d) => {
     expect(create({ x: 'a', d })).toEqual({ ok: true, values: { b: false, x: 'a', d } });
   });
-  test.each(['2023-02-29', '1900-02-29', '2026-13-01', '2026-00-10', '2026-04-31', '2026-01-00', '2026-1-1', ' 2026-01-01', '2026-01-01T00:00', 20260101])('%j is refused', (d) => {
+  test.each(['0000-01-01', '0000-02-29', '2023-02-29', '1900-02-29', '2026-13-01', '2026-00-10', '2026-04-31', '2026-01-00', '2026-1-1', ' 2026-01-01', '2026-01-01T00:00', 20260101])('%j is refused', (d) => {
     expect(create({ x: 'a', d })).toEqual({ ok: false, fields: { d: 'Enter a real date' } });
   });
 });
