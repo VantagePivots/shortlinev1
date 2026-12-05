@@ -6,6 +6,7 @@ Items deliberately left for later stages.
 
 - A save that fails the same way every time (403, 404, or a 422 with no message for that field) can be retried forever, and the alert offers no Reload.
 - A save that races a field deletion answers 409 "Someone else is changing this app" and the grid locks the cell until Reload; the server needs a distinct code for a retryable conflict so the grid can retry it.
+- A save cut off at the statement time limit answers 409 "That took too long. Try again. …", and the grid likewise locks the cell until Reload, although trying again may work.
 - Escape after a refused value returns to the refused value, and that cell ignores outside changes until its next save or Reload.
 - The record store's error mapper writes no log line; give the store a logger and log the Postgres code and message when it maps an error.
 - `Try saving again` does nothing while a newer save of the same cell is out, or after a save that was out when Reload was pressed fails.
@@ -55,7 +56,9 @@ Items deliberately left for later stages.
 - An advisory lock around migrations.
 - CI running the tests and type checks.
 - Later pages of a list sorted by a link label, lookup or rollup run the sort subquery for every row: at 50,000 work orders and 5,000 machines page 2 took 0.6 to 0.7 s, against about 100 ms for page 1. Revisit with reports (stage 4).
-- A read that would run longer than the statement timeout (`STATEMENT_TIMEOUT_MS`, 15 s by default) is cut off and answers "That took too long. If this table has long formulas, shorten or remove one, then try again." Formulas that do a lot of work per record (comparing or joining long text many times) can make a table's own reads end that way; the budgets bound a statement's size, not its work per record, so the timeout is what bounds it. Every account still shares the server's ten pooled connections, so a few such reads at once hold them all for up to the timeout.
+- A read that would run longer than the statement time limit (`STATEMENT_TIMEOUT_MS`, 15 s by default) is cut off and answers "That took too long. Try again. If this table has long formulas, shortening or removing one will help." Formulas that do a lot of work per record (joining or comparing long text many times) can make a table's own reads end that way; the budgets bound a statement's size, not its work per record, so the time limit is what bounds it. The person can always recover: loading a table's design computes nothing, so the formula can be changed or deleted.
+- A design change is cut off the same way when it runs longer than the limit, or waits that long behind another change or a long read; it then changes nothing and answers "Someone else is changing this app. Try again."
+- One account sending as many slow reads as the pool has connections (ten) delays every account's requests, the health check included, for up to the time limit, and sending them again keeps it so. A per-account limit on concurrent record reads, and a separate connection for the health check, are needed before launch.
 - The read guard drops formulas at a different point on each table, since each read has its own budget: a formula left out on its own table can still show through another table's lookup, and a record-name formula left out there (records read `Record <id>`) still names those records in other tables' links.
 - The read-back after a write is planned under the write's decision (`add` or `change`), and lists under `view`. Once hidden fields differ per action (stage 5), the guard could cut at a different point for the read-back than for a list.
 

@@ -51,7 +51,8 @@ async function dropDatabase(adminUrl: string, dbName: string): Promise<void> {
 
 /**
  * What a harness is made with: dev mode is on unless `devMode` is false; the app's pool has no statement timeout unless
- * `statementTimeoutMs` gives one (migrations never run under it).
+ * `statementTimeoutMs` gives one (migrations never run under it). The timeout is set on the pool only, so a test may
+ * use one far shorter than a server may be started with.
  */
 export interface HarnessOptions { devMode?: boolean; statementTimeoutMs?: number }
 
@@ -86,7 +87,6 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
     const mailer = new MemoryMailer();
     const config = loadConfig({
       DATABASE_URL: url.toString(), PUBLIC_URL: 'http://localhost:5173', SHORTLINE_DEV: opts.devMode === false ? '' : '1',
-      ...(opts.statementTimeoutMs === undefined ? {} : { STATEMENT_TIMEOUT_MS: String(opts.statementTimeoutMs) }),
     });
     app = buildApp({ pool, mailer, config });
     const openPool = pool;

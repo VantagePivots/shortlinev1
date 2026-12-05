@@ -7,7 +7,7 @@ import { Params } from '../src/records/params.js';
 import { buildReadPlan, relatedTableIds } from '../src/records/readPlan.js';
 import { RecordStore } from '../src/records/store.js';
 import { getTables } from '../src/schema/load.js';
-import { addField, createTable, deleteField, getTable, setLabelField, updateField } from '../src/schema/service.js';
+import { addField, createTable, deleteField, getTable, listTables, setLabelField, updateField } from '../src/schema/service.js';
 import { columnName, formulaAlias, qualified, quoteIdent } from '../src/tenant/names.js';
 import { buildCalc } from './calc.js';
 import { buildMixed, genFitting, rng, TYPES, usable, type Mixed } from './formulaGen.js';
@@ -680,72 +680,96 @@ test('the bound values of a read\'s formulas total at most 1,000,000 characters;
 // ---------------------------------------------------------------------------------------------------------------
 // The statement timeout
 
-const TOO_SLOW = { code: 'conflict', message: 'That took too long. If this table has long formulas, shorten or remove one, then try again.' };
-
-const LONG_T = 'ß€'.repeat(5000);
-const LONG_U = `${'ß€'.repeat(4999)}ßa`;
+const TOO_SLOW = { code: 'conflict', message: 'That took too long. Try again. If this table has long formulas, shortening or removing one will help.' };
 
 /**
- * A table whose formulas take seconds for one record: a text cell of 10,000 characters and another that differs only
- * at its end, compared 90 times in each of 13 formulas (4,667 parts, within the table's 5,000). Comparing text in the
- * database's collation reads the whole of both cells each time.
+ * A timeout far below what one record of the slow table takes (about 0.4 s here), so the tests that hit it run quickly
+ * while every other statement of the harness, each a few milliseconds, stays well inside it.
  */
-async function slowTable(c: Planted['c']): Promise<{ table: TableDef; t: string; u: string; formulas: string[] }> {
+const SHORT_TIMEOUT_MS = 100;
+
+const LONG = '€'.repeat(10000);
+
+/**
+ * A table whose formulas take far longer than the short timeout for one record, from the amount of text they handle
+ * alone: a text cell of 10,000 characters joined to itself 250 times in each of 10 formulas (4,990 parts, within the
+ * table's 5,000). Each join copies up to 20,000 characters, whatever the database's text ordering.
+ */
+async function slowTable(c: Planted['c']): Promise<{ table: TableDef; t: string; formulas: string[] }> {
   const add = async (tableId: string, input: object) => (await addField(c.h.pool, c.ctx, tableId, input as Parameters<typeof addField>[3])).id;
   const slow = await createTable(c.h.pool, c.ctx, 'Slow');
   const t = await add(slow.id, { name: 'T', type: 'text' });
-  const u = await add(slow.id, { name: 'U', type: 'text' });
-  const text = Array(90).fill('[U]<[T]').join(' or ');
+  const text = Array(250).fill('[T]').join('&');
   expect(text.length).toBeLessThanOrEqual(1000);
   const formulas: string[] = [];
-  for (let i = 0; i < 13; i++) formulas.push(await add(slow.id, { name: `S${i}`, type: 'formula', config: { expression: text } }));
+  for (let i = 0; i < 10; i++) formulas.push(await add(slow.id, { name: `S${i}`, type: 'formula', config: { expression: text } }));
   const table = (await getTable(c.h.pool, slow.id))!;
   // Written straight into the table: the store's read-back of a new record would itself run past the timeout.
   for (let i = 0; i < 2; i++) {
     await c.h.pool.query(
-      `insert into ${qualified(c.ctx.accountId, slow.id)} (created_by, updated_by, ${quoteIdent(columnName(t))}, ${quoteIdent(columnName(u))})
-       values ($1, $1, $2, $3)`,
-      [c.ctx.userId, LONG_T, LONG_U]);
+      `insert into ${qualified(c.ctx.accountId, slow.id)} (created_by, updated_by, ${quoteIdent(columnName(t))}) values ($1, $1, $2)`,
+      [c.ctx.userId, LONG]);
   }
-  return { table, t, u, formulas };
+  return { table, t, formulas };
 }
 
 const countOf = async (c: Planted['c'], table: TableDef): Promise<number> =>
   Number((await c.h.pool.query(`select count(*) as n from ${qualified(c.ctx.accountId, table.id)}`)).rows[0].n);
 
+const firstId = async (c: Planted['c'], table: TableDef): Promise<string> =>
+  (await c.h.pool.query(`select id::text from ${qualified(c.ctx.accountId, table.id)} order by id limit 1`)).rows[0].id;
+
 test('a read that runs past the statement timeout answers that it took too long, and the connection reads again afterwards', async () => {
-  const c = await buildCalc(() => makeHarness({ statementTimeoutMs: 1000 }));
+  const c = await buildCalc(() => makeHarness({ statementTimeoutMs: SHORT_TIMEOUT_MS }));
   const slow = await slowTable(c);
   const plain = await createTable(c.h.pool, c.ctx, 'Plain');
   const name = await addField(c.h.pool, c.ctx, plain.id, { name: 'Name', type: 'text' });
   const plainTable = (await getTable(c.h.pool, plain.id))!;
   await c.store.create(c.ctx, plainTable, { [name.id]: 'Still here' });
-  const [first] = (await c.h.pool.query(`select id::text from ${qualified(c.ctx.accountId, slow.table.id)} order by id limit 1`)).rows;
 
   await expect(c.store.list(c.ctx, slow.table, {})).rejects.toMatchObject(TOO_SLOW);
-  await expect(c.store.get(c.ctx, slow.table, first.id)).rejects.toMatchObject(TOO_SLOW);
+  await expect(c.store.get(c.ctx, slow.table, await firstId(c, slow.table))).rejects.toMatchObject(TOO_SLOW);
   await expect(c.store.list(c.ctx, slow.table, { sort: slow.t })).rejects.toMatchObject(TOO_SLOW);
   await expect(c.store.list(c.ctx, slow.table, { sort: slow.formulas[0]! })).rejects.toMatchObject(TOO_SLOW);
 
   // Every connection of the pool is used again: more reads at once than the pool has connections.
   const reads = await Promise.all(Array.from({ length: 12 }, () => c.store.list(c.ctx, plainTable, {})));
   for (const page of reads) expect(page.items.map((r) => r.values[name.id])).toEqual(['Still here']);
-}, 60_000);
+});
 
 test('a write whose read-back runs past the statement timeout stores nothing', async () => {
-  const c = await buildCalc(() => makeHarness({ statementTimeoutMs: 1000 }));
+  const c = await buildCalc(() => makeHarness({ statementTimeoutMs: SHORT_TIMEOUT_MS }));
   const slow = await slowTable(c);
   const before = await countOf(c, slow.table);
-  await expect(c.store.create(c.ctx, slow.table, { [slow.t]: LONG_T, [slow.u]: LONG_U })).rejects.toMatchObject(TOO_SLOW);
+  await expect(c.store.create(c.ctx, slow.table, { [slow.t]: LONG })).rejects.toMatchObject(TOO_SLOW);
   expect(await countOf(c, slow.table)).toBe(before);
 
   const { rows } = await c.h.pool.query(
     `select id::text, version, ${quoteIdent(columnName(slow.t))} as t from ${qualified(c.ctx.accountId, slow.table.id)} order by id limit 1`);
-  await expect(c.store.update(c.ctx, slow.table, rows[0].id, rows[0].version, { [slow.t]: LONG_T, [slow.u]: LONG_U })).rejects.toMatchObject(TOO_SLOW);
+  await expect(c.store.update(c.ctx, slow.table, rows[0].id, rows[0].version, { [slow.t]: `x${LONG.slice(1)}` })).rejects.toMatchObject(TOO_SLOW);
   const after = await c.h.pool.query(
     `select version, ${quoteIdent(columnName(slow.t))} as t from ${qualified(c.ctx.accountId, slow.table.id)} where id = $1`, [rows[0].id]);
   expect(after.rows[0]).toEqual({ version: rows[0].version, t: rows[0].t });
-}, 60_000);
+});
+
+test('a table whose reads are cut off can still be loaded, and its slow formula changed or deleted, on the same timed pool', async () => {
+  const c = await buildCalc(() => makeHarness({ statementTimeoutMs: SHORT_TIMEOUT_MS }));
+  const slow = await slowTable(c);
+  await expect(c.store.list(c.ctx, slow.table, {})).rejects.toMatchObject(TOO_SLOW);
+
+  // Loading a table's design computes nothing, so the table and the app's table list load as always.
+  expect((await getTable(c.h.pool, slow.table.id))!.fields.map((f) => f.name)).toEqual(['T', ...slow.formulas.map((_, i) => `S${i}`)]);
+  expect((await listTables(c.h.pool, c.ctx.appId)).map((t) => t.id)).toContain(slow.table.id);
+
+  // Shortening every formula but the last, and deleting the last, both go through; then the table reads.
+  for (const id of slow.formulas.slice(0, -1)) await updateField(c.h.pool, c.ctx, id, { config: { expression: 'len([T])' } });
+  await deleteField(c.h.pool, c.ctx, slow.formulas.at(-1)!);
+  const table = (await getTable(c.h.pool, slow.table.id))!;
+  const page = await c.store.list(c.ctx, table, {});
+  expect(page.items).toHaveLength(2);
+  expect(page.items[0]!.values[slow.formulas[0]!]).toBe(10000);
+  expect(Object.hasOwn(page.items[0]!.values, slow.formulas.at(-1)!)).toBe(false);
+});
 
 test('a design change that waits past the statement timeout for another change\'s locks answers that the app is changing', async () => {
   const c = await buildCalc(() => makeHarness({ statementTimeoutMs: 1000 }));

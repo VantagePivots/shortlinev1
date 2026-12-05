@@ -35,9 +35,12 @@ export const MAX_BOUND_VALUES = 65_535;
 export interface StoreLimits { formulas: FormulaBudget; boundValues: number }
 const LIMITS: StoreLimits = { formulas: FORMULA_BUDGET, boundValues: MAX_BOUND_VALUES };
 
-/** What a read or write that ran past the statement timeout answers; the formulas are what can make a read that slow. */
+/**
+ * What a read or write that ran past the statement timeout answers. Long formulas are the usual cause, but a statement
+ * can also have waited behind a design change, so the message only suggests them.
+ */
 const tooSlow = (): AppError =>
-  new AppError('conflict', 'That took too long. If this table has long formulas, shorten or remove one, then try again.');
+  new AppError('conflict', 'That took too long. Try again. If this table has long formulas, shortening or removing one will help.');
 
 /**
  * What a record read or write answers for a database error. When a design change made at the same time pulled the

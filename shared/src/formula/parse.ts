@@ -46,11 +46,11 @@ const WORD_START = /[\p{L}_]/u;
 const WORD_REST = /[\p{L}\p{M}\p{N}_]/u;
 const DIGIT = /[0-9]/;
 /**
- * Curly double quotes that open text. Text opened by one closes at the next curly double quote of any kind, and a
- * straight quote inside it is an ordinary character; text opened by a straight quote closes only at a straight quote.
+ * Curly double quotes. Any of them opens text (”…” as well, as Swedish and Finnish text is written), and text opened by
+ * one closes at the next of any kind, a straight quote inside it being an ordinary character; text opened by a
+ * straight quote closes only at a straight quote.
  */
-const CURLY_OPEN: ReadonlySet<string> = new Set(['\u201c', '\u201e', '\u201f']);
-const CURLY_CLOSE: ReadonlySet<string> = new Set(['\u201c', '\u201d', '\u201e', '\u201f']);
+const CURLY_QUOTES: ReadonlySet<string> = new Set(['\u201c', '\u201d', '\u201e', '\u201f']);
 /** Straight and curly single quotes, which people use for text by mistake. */
 const SINGLE_QUOTES: ReadonlySet<string> = new Set(["'", '\u2018', '\u2019', '\u201a', '\u201b']);
 /** Two-character operators, and what each is read as: <> is the spreadsheet way of writing !=. */
@@ -121,7 +121,7 @@ class Lexer {
 
     if (isControl(c)) refuse("The formula contains a character that can't be used", at);
     if (SINGLE_QUOTES.has(c)) refuse('Put text in double quotes, like "this"', at);
-    if (c === '"' || CURLY_OPEN.has(c)) return this.readText(at);
+    if (c === '"' || CURLY_QUOTES.has(c)) return this.readText(at);
     if (c === '[') return this.readField(at);
     if (DIGIT.test(c) || (c === '.' && DIGIT.test(text[at + 1] ?? ''))) return this.readNumber(at);
     if (WORD_START.test(c)) return this.readWord(at);
@@ -155,7 +155,7 @@ class Lexer {
         i += 2;
         continue;
       }
-      if (straight ? c === '"' : CURLY_CLOSE.has(c)) {
+      if (straight ? c === '"' : CURLY_QUOTES.has(c)) {
         this.pos = i + 1;
         return { t: 'str', v, at, end: this.pos };
       }

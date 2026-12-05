@@ -314,6 +314,15 @@ test('a curly double quote opens text, and any curly double quote closes it', ()
   expect(problem('\u201cabc')).toBe('Close the text with " (at character 1)');
 });
 
+test('a closing curly quote may open text too, as Swedish and Finnish text is written', () => {
+  expect(tree('\u201dOpen\u201d')).toBe('"Open"');
+  expect(reprint('\u201dOpen\u201d')).toBe('"Open"');
+  expect(tree('[S] = \u201dOpen\u201d')).toBe('(= [S] "Open")');
+  // Inside straight-quoted text it is still an ordinary character.
+  expect(tree('"6\u201d pipe"')).toBe(JSON.stringify('6\u201d pipe'));
+  expect(problem('\u201dabc')).toBe('Close the text with " (at character 1)');
+});
+
 test('text closes only at the kind of quote that opened it', () => {
   const same = (text: string, value: string) => {
     expect(tree(text)).toBe(JSON.stringify(value));

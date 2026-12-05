@@ -16,7 +16,7 @@
 - Each account's data lives in its own Postgres schema. Customer tables are real tables. Plain fields and link fields are real columns; lookup, rollup and formula fields have no column.
 - Physical names come only from ids, through `server/src/tenant/names.ts`: schemas `acct_<hex>`, tables `t_<hex>`, columns and output aliases `f_<hex>`, link label aliases `l_<hex>`, link constraints `k_<hex>`, link indexes `i_<hex>`, formula subquery aliases `x_<hex>`, and the step subqueries of a long formula `x_<hex>_<n>` through `formulaStepAlias`. No customer-typed text is ever placed in SQL text. All values are bound parameters; record filter fragments go through `Params.fragment`.
 - The formula compiler works only from the stored tree. Field references become SQL only through the read plan's own expressions for that field (built from `names.ts`); text literals and the account's time zone are bound parameters through `Params`; number literals are digits that passed `^\d{1,15}(\.\d{1,6})?$`; function and operator names in SQL come from literals in code. Nothing from a formula's text is ever concatenated into SQL.
-- No formula may make a read fail. Every construct compiles to SQL that cannot raise for any stored value, and a stored formula that fails its shape or type check is unreadable (absent from `values`), never an error.
+- A formula cannot make a read fail in a way the person cannot recover from: a read either succeeds or is cut off at the time limit with a message, and the formula can always be changed or deleted, because loading a table's design computes nothing. Every construct compiles to SQL that cannot raise for any stored value, and a stored formula that fails its shape or type check is unreadable (absent from `values`), never an error.
 - The formula language lives only in `shared/src/formula/`; the server and the web app import it from `@shortline/shared/formula`. The SQL compiler lives only in `server/src/records/formulaSql.ts`.
 - The server enforces access on every read and write. The browser never decides access. Every record read and write goes through `RecordStore` and the `Decision` from `authorize`; labels, lookups, rollups and formulas apply the `view` decision of every table they read, and a formula is unreadable when any field it uses, directly or through other fields, is unreadable.
 - An id in a request path that belongs to another account answers `not_found`, never `forbidden`. An id inside a request body that is not in this app gets the same field message whether it is missing, in another app, or in another account.
@@ -2577,11 +2577,13 @@ git add -A && git commit -m "test: formula fields end to end, with README and ca
 
 - `npm test && npm run typecheck -ws --if-present && npm run e2e` passes from a clean clone with only Node and Docker installed.
 - On a 360 px screen a person can add `Total`, `Net weight`, a load name from date and ticket, `Service due` and `Overdue`, sees the result kind or a plain message with its position while typing, and sees the values in the grid, on the record page and through links, lookups and rollups.
-- No stored formula, generated or damaged, makes a read of its table fail.
+- No stored formula, generated or damaged, makes a read of its table fail in a way the person cannot recover from: a read either succeeds or is cut off at the time limit with a message, and the formula can always be changed or deleted, because loading a table's design computes nothing.
 - A hidden field cannot be read through a formula, its sort, a record name built from it, or a lookup or rollup of it.
 - A formula change that would break anything depending on it is refused with a message naming every field it would break, and nothing changes.
 
 ## Decisions made while planning
+
+- A read is bounded by a statement time limit (15 seconds by default, `STATEMENT_TIMEOUT_MS`) rather than by a limit on the work each record can cause. Measured: one 10,000-character text cell and ten formulas of 250 joins each (within the table's 5,000 parts), 300 records: a page of 50 in record order succeeds in about 11 seconds; a page of 100 or a sorted page is cut off at the limit with a message.
 
 - Long formulas are compiled in steps of 40 levels, each step its own subquery placed just before the formula, so the deepest formula allowed reads well inside Postgres's default stack (it failed at 1.5 MB without steps; with them it reads at 200 kB).
 - Every date a formula reads is bounded to years 1 to 9999; anything else (infinity, -infinity, dates before year 1 or after 9999) reads as blank inside the formula.

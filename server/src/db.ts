@@ -1,4 +1,6 @@
 import pg from 'pg';
+// node-postgres's own connection-string reader, installed with pg.
+import { parse } from 'pg-connection-string';
 
 export type Pool = pg.Pool;
 export type PoolClient = pg.PoolClient;
@@ -26,20 +28,25 @@ export function createPool(databaseUrl: string, onError?: (err: Error) => void, 
     }
     settings.push(`-c statement_timeout=${opts.statementTimeoutMs}`);
   }
-  const pool = new pg.Pool({ connectionString: withStartupOptions(databaseUrl, settings.join(' ')) });
+  const pool = new pg.Pool(withStartupOptions(databaseUrl, settings.join(' ')));
   pool.on('error', onError ?? ((err) => console.error(`Database connection error: ${err.message}`)));
   return pool;
 }
 
 /**
- * The database URL with these start-up options added after any it already has (a later setting wins). They go in the
- * URL because node-postgres lets options read from the URL replace options given beside it.
+ * The connection settings in the database URL, read exactly as node-postgres reads a connection string (socket URLs
+ * with an empty host included), with these start-up options added after any the URL already has (a later setting
+ * wins). The URL can hold a password, so an error reading it says nothing of what it holds.
  */
-function withStartupOptions(databaseUrl: string, options: string): string {
-  const url = new URL(databaseUrl);
-  const own = url.searchParams.get('options');
-  url.searchParams.set('options', own ? `${own} ${options}` : options);
-  return url.toString();
+function withStartupOptions(databaseUrl: string, options: string): pg.PoolConfig {
+  let parsed: ReturnType<typeof parse>;
+  try {
+    parsed = parse(databaseUrl);
+  } catch {
+    throw new Error('DATABASE_URL could not be read');
+  }
+  const own = typeof parsed.options === 'string' && parsed.options !== '' ? parsed.options : null;
+  return { ...(parsed as pg.PoolConfig), options: own ? `${own} ${options}` : options };
 }
 
 export async function withTransaction<T>(pool: Pool, fn: (c: PoolClient) => Promise<T>): Promise<T> {

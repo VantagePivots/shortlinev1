@@ -1,4 +1,5 @@
 import { createPool, encodingProblem } from '../src/db.js';
+import { inspect } from 'node:util';
 import { loadConfig } from '../src/config.js';
 
 const URL = process.env.TEST_DATABASE_URL ?? 'postgres://shortline:shortline@localhost:5432/shortline';
@@ -93,5 +94,46 @@ test('STATEMENT_TIMEOUT_MS is a whole number of milliseconds from 1000 to 120000
   for (const bad of ['0', 'abc', '999', '120001', '1.5', '-5000', ' 5000', '5e3']) {
     expect(() => loadConfig({ ...base, STATEMENT_TIMEOUT_MS: bad }), bad)
       .toThrowError('STATEMENT_TIMEOUT_MS must be a whole number of milliseconds from 1000 to 120000');
+  }
+});
+
+/** What a pool was built with: node-postgres keeps its settings on `options`. */
+const settingsOf = (pool: unknown) => (pool as { options: Record<string, unknown> }).options;
+
+test('a socket URL with a user and an empty host is read as node-postgres reads it, and gains the start-up settings', async () => {
+  const pool = createPool('postgres://shortline:s3cretpw@/shortline?host=/var/run/postgresql', () => undefined, { statementTimeoutMs: 2000 });
+  try {
+    expect(settingsOf(pool)).toMatchObject({
+      host: '/var/run/postgresql', user: 'shortline', database: 'shortline', options: '-c jit=off -c statement_timeout=2000',
+    });
+  } finally {
+    await pool.end();
+  }
+});
+
+test('options a URL already carries are kept, and the start-up settings come after them', async () => {
+  const pool = createPool(`${URL}?options=-c%20search_path%3Dx`, () => undefined, { statementTimeoutMs: 1000 });
+  try {
+    expect(settingsOf(pool).options).toBe('-c search_path=x -c jit=off -c statement_timeout=1000');
+    const { rows } = await pool.query<{ s: string; t: string; j: string }>(
+      "select current_setting('search_path') as s, current_setting('statement_timeout') as t, current_setting('jit') as j");
+    expect(rows[0]).toEqual({ s: 'x', t: '1s', j: 'off' });
+  } finally {
+    await pool.end();
+  }
+});
+
+test('a database URL that cannot be read is refused with an error that carries nothing from it', () => {
+  for (const bad of ['postgres://dbuser:s3cretpw@db-host.example:notaport/shortline', 'postgres://dbuser:s3cretpw@[db-host.example/shortline']) {
+    let caught: unknown;
+    try {
+      createPool(bad, () => undefined, { statementTimeoutMs: 1000 });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toBe('DATABASE_URL could not be read');
+    const everything = `${inspect(caught, { depth: 5 })} ${JSON.stringify(caught)} ${(caught as Error).stack}`;
+    for (const part of ['s3cretpw', 'db-host', 'dbuser', 'notaport']) expect(everything).not.toContain(part);
   }
 });
