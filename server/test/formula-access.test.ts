@@ -153,14 +153,13 @@ test('record filters and bound values of formulas read through other tables take
   const y = await buildYard(makeHarness);
   const s = await seedYard(y);
   // A record name whose formula uses another formula with a bound text, so a reader who may not see Ticket compiles part of it.
-  const day = await y.formula(y.loads.id, 'Day text', '"Load of " & [Date]');
+  await y.formula(y.loads.id, 'Day text', '"Load of " & [Date]');
   const full = await y.formula(y.loads.id, 'Full name', '[Day text] & " " & [Ticket]');
   await setLabelField(y.h.pool, y.ctx, y.loads.id, full.id);
   const late = await addField(y.h.pool, y.ctx, y.workOrders.id, { name: 'Machine overdue', type: 'lookup', config: { linkFieldId: y.f.machine, targetFieldId: y.f.overdue } });
   const spent = await addField(y.h.pool, y.ctx, y.equipment.id, { name: 'Total spent', type: 'rollup',
     config: { childTableId: y.workOrders.id, linkFieldId: y.f.machine, fn: 'sum', targetFieldId: y.f.total } });
   await y.reload();
-  expect(day.id).toBeTruthy();
   const filtered = (extra: Parameters<typeof byTable>[0] = {}) => new RecordStore(y.h.pool, byTable({
     [y.loads.id]: { recordFilter: { sql: `${quoteIdent(columnName(y.f.ticket))} <> ?`, params: ['T-101'] } },
     [y.workOrders.id]: { recordFilter: { sql: `${quoteIdent(columnName(y.f.hours))} > ?`, params: [2] } },
@@ -212,4 +211,48 @@ test('a table with no formula in reach reads with no formula subqueries anywhere
   const sql = await sqlOf(y.deliveries);
   expect(sql.match(/cross join lateral/g)).toHaveLength(1);                                 // inside the link label only
   expect(sql).toContain(` as t cross join lateral`);
+});
+
+/** Reads the table by get, by list and sorted by another field; each must succeed, and `absent` must not be in any record's values. */
+async function readsWithout(y: Yard, store: RecordStore, table: TableDef, id: string, sortBy: string, absent: string): Promise<void> {
+  expect(Object.keys((await store.get(y.ctx, table, id)).values)).not.toContain(absent);
+  for (const opts of [{}, { sort: sortBy }]) {
+    const items = (await store.list(y.ctx, table, opts)).items;
+    expect(items.length).toBeGreaterThan(0);
+    for (const r of items) expect(Object.keys(r.values)).not.toContain(absent);
+  }
+}
+
+test('a planted rollup with a function the rules do not know, over a formula with bound values, is absent and the read succeeds', async () => {
+  const y = await buildYard(makeHarness);
+  const s = await seedYard(y);
+  const bound = await y.formula(y.workOrders.id, 'Hours today', '[Hours] + (today() - today())');
+  const spent = await addField(y.h.pool, y.ctx, y.equipment.id, { name: 'Hours sum', type: 'rollup',
+    config: { childTableId: y.workOrders.id, linkFieldId: y.f.machine, fn: 'sum', targetFieldId: bound.id } });
+  await plant(y, spent.id, { kind: 'rollup', childTableId: y.workOrders.id, linkFieldId: y.f.machine, fn: 'median', targetFieldId: bound.id });
+  await readsWithout(y, y.store, y.equipment, s.jd.id, y.f.name, spent.id);
+});
+
+test('a planted lookup of a formula with bound values whose link is gone is absent and the read succeeds', async () => {
+  const y = await buildYard(makeHarness);
+  const s = await seedYard(y);
+  const due = await addField(y.h.pool, y.ctx, y.workOrders.id, { name: 'Machine overdue', type: 'lookup', config: { linkFieldId: y.f.machine, targetFieldId: y.f.overdue } });
+  await y.h.pool.query('delete from core.fields where id = $1', [y.f.machine]);
+  await y.reload();
+  await readsWithout(y, y.store, y.workOrders, s.w1.id, y.f.hours, due.id);
+});
+
+test('a record-name formula using today() that a reader cannot have names records Record <id>, and the read succeeds', async () => {
+  const y = await buildYard(makeHarness);
+  const s = await seedYard(y);
+  await y.formula(y.loads.id, 'Old', '[Date] < today()');
+  const name = await y.formula(y.loads.id, 'Aged name', 'if([Old], "old", "new") & " " & [Ticket]');
+  await setLabelField(y.h.pool, y.ctx, y.loads.id, name.id);
+  await y.reload();
+  expect((await y.store.get(y.ctx, y.loads, s.l1.id)).label).toBe('old T-100');
+  const noTicket = new RecordStore(y.h.pool, byTable({ [y.loads.id]: hide([y.f.ticket]) }));
+  expect((await noTicket.get(y.ctx, y.loads, s.l1.id)).label).toBe(`Record ${s.l1.id}`);
+  expect((await noTicket.get(y.ctx, y.deliveries, s.d1.id)).values[y.f.load]).toEqual({ id: s.l1.id, label: `Record ${s.l1.id}` });
+  for (const opts of [{}, { sort: y.f.load }, { search: 'old' }]) await noTicket.list(y.ctx, y.deliveries, opts);
+  for (const opts of [{}, { sort: y.f.date }, { search: 'old' }]) await noTicket.list(y.ctx, y.loads, opts);
 });

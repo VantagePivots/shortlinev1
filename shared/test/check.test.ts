@@ -289,6 +289,13 @@ test('what a lookup may show and what a rollup may total', () => {
   expect(rollupTargetProblem('max', by('perJob'), e.fields)).toBe(notSimple);
 });
 
+test('a rollup function the rules do not know totals nothing, whatever the target', () => {
+  const w = withFields(orders);
+  for (const id of ['hours', 'total', 'opened']) {
+    expect(rollupTargetProblem('median' as never, w.fields.find((f) => f.id === id), w.fields)).toBe('Choose count, sum, average, smallest or largest');
+  }
+});
+
 test('lookups and rollups whose link or target is missing, or whose target has the wrong kind, have no kind', () => {
   const s = scopeOf(orders);
   const lookup = (linkFieldId: string, targetFieldId: string): FieldDef =>

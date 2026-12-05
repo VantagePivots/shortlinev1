@@ -3,7 +3,7 @@
 // own `view` decision on it, so a hidden field or a record outside its filter never shows through a link, and a
 // formula is read only when every field it uses, directly or through other fields, can be read.
 import type { CellValue, FieldDef, FormulaType, LinkConfig, PlainFieldType, RecordDto, TableDef } from '@shortline/shared';
-import { formulaRefs, isSimpleFormula, readFormulaConfig } from '@shortline/shared/formula';
+import { formulaRefs, isSimpleFormula, readFormulaConfig, rollupTargetProblem } from '@shortline/shared/formula';
 import type { Decision } from '../access/authorize.js';
 import { isPlainType } from '../schema/fieldTypes.js';
 import { columnName, formulaAlias, formulaStepAlias, labelAlias, qualified, quoteIdent } from '../tenant/names.js';
@@ -25,7 +25,7 @@ export interface ReadEnv { timeZone: string }
 export interface ReadPlan {
   fields: FieldDef[];                                       // fields this caller may read, position order
   select: string;                                           // select list over alias r
-  label: string;                                            // this table's label expression over alias r
+  label: string;                                            // this table's label over alias r; may read the subqueries in `from`, so use it only with them
   sort(fieldId: string): SortKey | null;                    // null for a field the caller cannot read
   readAs: ReadonlyMap<string, ReadAs>;                      // keyed by field id, one entry per readable field
   from: string;                                             // the formula subqueries that follow '<T> as r'; '' when there are none
@@ -215,6 +215,18 @@ function formulaScope(
 }
 
 /**
+ * Runs an attempt that may bind values in `p`. When it gives null, the SQL it built is not used, so every value it
+ * bound is taken back: a bound value no SQL refers to makes Postgres refuse the whole query. `Params` hands out
+ * positions in order and keeps nothing else, so dropping the values bound since the attempt began is enough.
+ */
+function keepingParamsOnlyIfUsed<T>(p: Params, attempt: () => T | null): T | null {
+  const mark = p.values.length;
+  const result = attempt();
+  if (result === null) p.values.length = mark;
+  return result;
+}
+
+/**
  * The plan for reading a table's records as this caller. A formula is compiled from its stored tree over the inputs
  * the plan itself reads, so it sees exactly what the caller may see; it is unreadable (left out of `fields`, `select`
  * and sorting) when its settings fail their check, it uses a field that is gone, hidden or unreadable, it is part of a
@@ -233,43 +245,26 @@ export function buildReadPlan(
 ): ReadPlan {
   const filter = (d: Decision): string => (d.recordFilter ? ` and ${p.fragment(d.recordFilter)}` : '');
   const visible = (f: FieldDef | undefined): f is FieldDef => f !== undefined && !decision.hiddenFieldIds.has(f.id);
-  /**
-   * A formula of a related table worked out over `alias`, with the subqueries it needs; null when it is unreadable
-   * there or `fits` refuses its kind, in which case every parameter added while compiling it is taken back, since no
-   * SQL that uses them is kept.
-   */
-  const relatedFormula = (r: RelatedTable, alias: string, f: FieldDef, fits: (v: FormulaValue) => boolean = () => true) => {
-    const mark = p.values.length;
+  /** A formula of a related table worked out over `alias`, with the subqueries it needs; null when it is unreadable there. */
+  const relatedFormula = (r: RelatedTable, alias: string, f: FieldDef) => keepingParamsOnlyIfUsed(p, () => {
     const scope = formulaScope(r.table, r.decision, plainInputs(alias, r.table, r.decision), p, env);
     const value = scope.formula(f);
-    if (!value || !fits(value)) {
-      p.values.length = mark;
-      return null;
-    }
-    return { value, from: scope.from.join('') };
-  };
+    return value ? { value, from: scope.from.join('') } : null;
+  });
 
-  const readAs = new Map<string, ReadAs>();
-  const sorts = new Map<string, SortKey>();
-  const selects = new Map<string, string[]>();
-  /**
-   * What each readable field other than a link and a formula gives a formula, with numbers and dates bounded the way
-   * a formula's own are (so a date outside years 1 to 9999 reads as blank).
-   */
-  const inputs = new Map<string, FormulaInput>();
-  const select = ['r.id::text as id', 'r.version', 'r.created_at', 'r.updated_at', ''];   // the label goes last, once formulas are known
-
-  for (const f of table.fields) {
-    if (!visible(f)) continue;
+  /** How a field other than a formula is read, and what it gives a formula; null when this caller cannot read it. */
+  const readField = (f: FieldDef): { select: string[]; readAs: ReadAs; sort: SortKey; input?: FormulaInput } | null => {
     const c = col(f.id);
     const config = f.config;
 
     if (isPlainType(f.type)) {
-      selects.set(f.id, [f.type === 'date' ? `r.${c}::text as ${c}` : `r.${c}`]);
-      readAs.set(f.id, f.type === 'number' ? 'number' : 'as-is');
-      sorts.set(f.id, { sql: `r.${c}`, cast: SORT_CAST[f.type] });
-      inputs.set(f.id, { sql: f.type === 'date' ? boundDate(`r.${c}`) : `r.${c}`, type: PLAIN_KIND[f.type] });
-    } else if (f.type === 'link' && config?.kind === 'link') {
+      return {
+        select: [f.type === 'date' ? `r.${c}::text as ${c}` : `r.${c}`],
+        readAs: f.type === 'number' ? 'number' : 'as-is',
+        sort: { sql: `r.${c}`, cast: SORT_CAST[f.type] },
+      };
+    }
+    if (f.type === 'link' && config?.kind === 'link') {
       const target = viewable(related, config.targetTableId);
       let label = `'Record ' || r.${c}::text`;
       if (target) {
@@ -279,15 +274,18 @@ export function buildReadPlan(
           + `${named?.from ?? ''} where t.id = r.${c}${filter(target.decision)}), 'Record ' || r.${c}::text)`;
       }
       const shownLabel = `case when r.${c} is null then null else ${label} end`;
-      selects.set(f.id, [`r.${c}::text as ${c}`, `${shownLabel} as ${quoteIdent(labelAlias(f.id))}`]);
-      readAs.set(f.id, 'link');
-      sorts.set(f.id, { sql: shownLabel, cast: 'text' });
-    } else if (f.type === 'lookup' && config?.kind === 'lookup') {
+      return {
+        select: [`r.${c}::text as ${c}`, `${shownLabel} as ${quoteIdent(labelAlias(f.id))}`],
+        readAs: 'link',
+        sort: { sql: shownLabel, cast: 'text' },
+      };
+    }
+    if (f.type === 'lookup' && config?.kind === 'lookup') {
       const link = table.fields.find((x) => x.id === config.linkFieldId);
-      if (!visible(link)) continue;
+      if (!visible(link)) return null;
       const target = viewable(related, linkTarget(link));
       const shown = target ? readableIn(target, config.targetFieldId) : null;
-      if (!target || !shown) continue;
+      if (!target || !shown) return null;
       let value: string;
       let kind: FormulaType;
       let inner = '';
@@ -297,60 +295,83 @@ export function buildReadPlan(
       } else if (shown.type === 'formula') {
         // Its kind is the one its tree works out to over the target table as it is now.
         const made = relatedFormula(target, 't', shown);
-        if (!made) continue;
+        if (!made) return null;
         value = formulaOutput(made.value);
         kind = made.value.type;
         inner = made.from;
       } else {
-        continue;
+        return null;
       }
       const from = ` from ${qualified(accountId, target.table.id)} as t${inner} where t.id = r.${col(link.id)}${filter(target.decision)})`;
       const looked = `(select ${value}${from}`;
-      selects.set(f.id, [`(select ${kind === 'date' ? `${value}::text` : value}${from} as ${c}`]);
-      readAs.set(f.id, kind === 'number' ? 'number' : 'as-is');
-      sorts.set(f.id, { sql: looked, cast: FORMULA_CAST[kind] });
       const input = kind === 'date' ? boundDate(looked) : shown.type === 'formula' && kind === 'number' ? boundNumber(looked) : looked;
-      inputs.set(f.id, { sql: input, type: kind, subquery: true });
-    } else if (f.type === 'rollup' && config?.kind === 'rollup') {
+      return {
+        select: [`(select ${kind === 'date' ? `${value}::text` : value}${from} as ${c}`],
+        readAs: kind === 'number' ? 'number' : 'as-is',
+        sort: { sql: looked, cast: FORMULA_CAST[kind] },
+        input: { sql: input, type: kind, subquery: true },
+      };
+    }
+    if (f.type === 'rollup' && config?.kind === 'rollup') {
       const child = viewable(related, config.childTableId);
       const link = child ? readableIn(child, config.linkFieldId) : null;
-      if (!child || !link || linkTarget(link) !== table.id) continue;
+      if (!child || !link || linkTarget(link) !== table.id) return null;
       let agg: string;
       let isDate = false;
       let inner = '';
       if (config.fn === 'count') {
         agg = 'count(*)::numeric';
       } else {
+        // What may be totalled, and by which functions, is the shared rule; a formula's compiled kind is its stored one.
         const t = readableIn(child, config.targetFieldId);
-        const numeric = config.fn === 'sum' || config.fn === 'avg';
+        if (!t || rollupTargetProblem(config.fn, t, child.table.fields) !== null) return null;
         let tc: string;
-        let kind: string | undefined;
-        if (t?.type === 'formula') {
+        if (t.type === 'formula') {
           // Totals the formula's value as it reads, so a total matches the values shown.
-          const made = relatedFormula(child, 'c', t, (v) => v.type === 'number' || (!numeric && v.type === 'date'));
-          if (!made) continue;
+          const made = relatedFormula(child, 'c', t);
+          if (!made) return null;
           tc = formulaOutput(made.value);
-          kind = made.value.type;
+          isDate = made.value.type === 'date';
           inner = made.from;
         } else {
-          if (!t || (t.type !== 'number' && t.type !== 'date')) continue;
           tc = `c.${col(t.id)}`;
-          kind = t.type;
+          isDate = t.type === 'date';
         }
         if (config.fn === 'sum') agg = `coalesce(sum(${tc}), 0)`;
         else if (config.fn === 'avg') agg = `round(avg(${tc}), 6)`;
-        else if (config.fn === 'min' || config.fn === 'max') {
-          agg = `${MIN_MAX[config.fn]}(${tc})`;
-          isDate = kind === 'date';
-        } else continue;
+        else agg = `${MIN_MAX[config.fn]}(${tc})`;
       }
       const from = ` from ${qualified(accountId, child.table.id)} as c${inner} where c.${col(link.id)} = r.id${filter(child.decision)})`;
-      selects.set(f.id, [`(select ${isDate ? `${agg}::text` : agg}${from} as ${c}`]);
-      readAs.set(f.id, isDate ? 'as-is' : 'number');
-      sorts.set(f.id, { sql: `(select ${agg}${from}`, cast: isDate ? 'date' : 'numeric' });
       const value = `(select ${agg}${from}`;
-      inputs.set(f.id, { sql: isDate ? boundDate(value) : boundNumber(value), type: isDate ? 'date' : 'number', subquery: true });
+      return {
+        select: [`(select ${isDate ? `${agg}::text` : agg}${from} as ${c}`],
+        readAs: isDate ? 'as-is' : 'number',
+        sort: { sql: value, cast: isDate ? 'date' : 'numeric' },
+        input: { sql: isDate ? boundDate(value) : boundNumber(value), type: isDate ? 'date' : 'number', subquery: true },
+      };
     }
+    return null;
+  };
+
+  const readAs = new Map<string, ReadAs>();
+  const sorts = new Map<string, SortKey>();
+  const selects = new Map<string, string[]>();
+  /**
+   * What each readable field other than a link and a formula gives a formula, with numbers and dates bounded the way
+   * a formula's own are (so a date outside years 1 to 9999 reads as blank).
+   */
+  const inputs = plainInputs('r', table, decision);
+  const select = ['r.id::text as id', 'r.version', 'r.created_at', 'r.updated_at', ''];   // the label goes last, once formulas are known
+
+  for (const f of table.fields) {
+    if (!visible(f) || f.type === 'formula') continue;
+    // Whatever binds values for a field that turns out unreadable gives them back, so none is left without SQL using it.
+    const read = keepingParamsOnlyIfUsed(p, () => readField(f));
+    if (!read) continue;
+    selects.set(f.id, read.select);
+    readAs.set(f.id, read.readAs);
+    sorts.set(f.id, read.sort);
+    if (read.input) inputs.set(f.id, read.input);
   }
 
   const scope = formulaScope(table, decision, inputs, p, env);

@@ -440,12 +440,14 @@ export function lookupTargetProblem(target: FieldDef | undefined, targetFields: 
 
 /**
  * Whether a rollup with this function may total this field of its child table: for sum and average a number field or
- * a simple number formula; for smallest and largest also a date field or a simple date formula. A formula that is not
- * simple is reported before its kind. Null when it may; otherwise the problem. Count uses no field.
+ * a simple number formula; for smallest and largest also a date field or a simple date formula. A function other than
+ * those totals nothing (a stored setting can hold one). A formula that is not simple is reported before its kind. Null
+ * when it may; otherwise the problem. Count uses no field.
  */
 export function rollupTargetProblem(
   fn: Exclude<RollupFn, 'count'>, target: FieldDef | undefined, childFields: readonly FieldDef[],
 ): string | null {
+  if (fn !== 'sum' && fn !== 'avg' && fn !== 'min' && fn !== 'max') return 'Choose count, sum, average, smallest or largest';
   if (target?.type === 'formula' && !isSimpleFormula(target, childFields)) return NOT_SIMPLE;
   const numeric = fn === 'sum' || fn === 'avg';
   const kind = target?.type === 'formula' || target?.type === 'number' || target?.type === 'date' ? targetKind(target) : null;
