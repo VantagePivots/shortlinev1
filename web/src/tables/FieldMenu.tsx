@@ -3,35 +3,40 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { FieldDef } from '@shortline/shared';
 import { api, ApiFailure, formErrors } from '../api/client';
 import { FormAlert, TextField } from '../ui';
+import { ChoicesField, linesOf } from './ChoicesField';
 import { ConfirmDialog, deleteQuestion, Modal } from './Dialogs';
 import { recordsKey, tableKey } from './useRecords';
 
-type View = 'closed' | 'options' | 'rename' | 'delete';
+type View = 'closed' | 'options' | 'rename' | 'choices' | 'delete';
 
-/** The small menu on a grid header: rename the field, make it required, or delete it. It opens as a dialog so a narrow screen can't clip it. */
+/** The small menu on a grid header: rename the field, edit a choice list, make it required, or delete it. It opens as a dialog so a narrow screen can't clip it. */
 export function FieldMenu({ field }: { field: FieldDef }) {
   const queryClient = useQueryClient();
   const [view, setView] = useState<View>('closed');
   const [name, setName] = useState(field.name);
   const [nameError, setNameError] = useState<string | undefined>();
+  const [choices, setChoices] = useState('');
+  const [choicesError, setChoicesError] = useState<string | undefined>();
   const [general, setGeneral] = useState<string | null>(null);
 
   const close = () => {
     setView('closed');
     setGeneral(null);
     setNameError(undefined);
+    setChoicesError(undefined);
   };
 
   const patch = useMutation({
-    mutationFn: (body: { name?: string; required?: boolean }) => api<FieldDef>('PATCH', `/api/fields/${field.id}`, body),
+    mutationFn: (body: { name?: string; required?: boolean; options?: string[] }) => api<FieldDef>('PATCH', `/api/fields/${field.id}`, body),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: tableKey(field.tableId) });
       close();
     },
     onError: (err) => {
-      const { fields, general: rest } = formErrors(err, ['name']);
+      const { fields, general: rest } = formErrors(err, ['name', 'options']);
       const taken = !fields.name && err instanceof ApiFailure && err.code === 'conflict' ? err.message : fields.name;
       setNameError(taken);
+      setChoicesError(fields.options);
       setGeneral(taken ? null : rest);
     },
   });
@@ -55,6 +60,20 @@ export function FieldMenu({ field }: { field: FieldDef }) {
     setView('options');
   }
 
+  function editChoices() {
+    setChoices((field.options ?? []).join('\n'));
+    setChoicesError(undefined);
+    setGeneral(null);
+    setView('choices');
+  }
+
+  function saveChoices(e: FormEvent) {
+    e.preventDefault();
+    setChoicesError(undefined);
+    setGeneral(null);
+    patch.mutate({ options: linesOf(choices) });
+  }
+
   function rename(e: FormEvent) {
     e.preventDefault();
     setNameError(undefined);
@@ -72,6 +91,7 @@ export function FieldMenu({ field }: { field: FieldDef }) {
         <Modal title={`Field options for ${field.name}`} onClose={close}>
           <div className="menu-list">
             <button type="button" onClick={() => setView('rename')}>Rename</button>
+            {field.type === 'choice' ? <button type="button" onClick={editChoices}>Edit choices</button> : null}
             {field.type !== 'checkbox' ? (
               <button type="button" aria-pressed={field.required} disabled={patch.isPending} onClick={() => patch.mutate({ required: !field.required })}>
                 Required
@@ -91,6 +111,19 @@ export function FieldMenu({ field }: { field: FieldDef }) {
             <FormAlert message={general} />
             <div className="actions">
               <button type="submit" className="primary" disabled={patch.isPending || name.trim() === ''}>Save</button>
+              <button type="button" onClick={close}>Cancel</button>
+            </div>
+          </form>
+        </Modal>
+      ) : null}
+
+      {view === 'choices' ? (
+        <Modal title={`Edit choices for ${field.name}`} onClose={close}>
+          <form onSubmit={saveChoices} noValidate>
+            <ChoicesField value={choices} onChange={setChoices} error={choicesError} autoFocus />
+            <FormAlert message={general} />
+            <div className="actions">
+              <button type="submit" className="primary" disabled={patch.isPending || linesOf(choices).length === 0}>Save</button>
               <button type="button" onClick={close}>Cancel</button>
             </div>
           </form>

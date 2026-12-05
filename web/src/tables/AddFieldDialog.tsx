@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { FieldDef, FieldType } from '@shortline/shared';
 import { api, ApiFailure, formErrors } from '../api/client';
 import { FormAlert, TextField } from '../ui';
+import { ChoicesField, linesOf } from './ChoicesField';
 import { Modal } from './Dialogs';
 import { tableKey } from './useRecords';
 
@@ -14,7 +15,6 @@ const KINDS: { type: FieldType; label: string }[] = [
   { type: 'choice', label: 'Choice list' },
 ];
 
-const linesOf = (text: string) => text.split('\n').map((l) => l.trim()).filter((l) => l !== '');
 
 interface Props {
   tableId: string;
@@ -77,20 +77,7 @@ export function AddFieldDialog({ tableId, onClose, onAdded }: Props) {
             {KINDS.map((k) => <option key={k.type} value={k.type}>{k.label}</option>)}
           </select>
         </div>
-        {type === 'choice' ? (
-          <div className="field">
-            <label htmlFor="add-field-choices">Choices (one per line)</label>
-            <textarea
-              id="add-field-choices"
-              rows={4}
-              value={choices}
-              onChange={(e) => setChoices(e.target.value)}
-              aria-invalid={errors.options ? true : undefined}
-              aria-describedby={errors.options ? 'add-field-choices-error' : undefined}
-            />
-            {errors.options ? <p id="add-field-choices-error" className="field-error">{errors.options}</p> : null}
-          </div>
-        ) : null}
+        {type === 'choice' ? <ChoicesField value={choices} onChange={setChoices} error={errors.options} /> : null}
         {type !== 'checkbox' ? (
           <label className="check">
             <input type="checkbox" checked={required} onChange={(e) => setRequired(e.target.checked)} />

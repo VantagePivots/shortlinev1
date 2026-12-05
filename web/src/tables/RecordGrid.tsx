@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import type { CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
 import { ApiFailure } from '../api/client';
 import { CellEditor } from './CellEditor';
@@ -36,6 +36,7 @@ function plainText(value: CellValue, field: FieldDef): string {
 export function RecordGrid({ table }: { table: TableDef }) {
   const fields = [...table.fields].sort((a, b) => a.position - b.position);
   const phone = usePhone();
+  const navigate = useNavigate();
   const [sort, setSort] = useState<Sort>({ fieldId: 'id', dir: 'asc' });
   // A field that was just deleted can't be sorted by any more.
   const activeSort: Sort = sort.fieldId === 'id' || fields.some((f) => f.id === sort.fieldId) ? sort : { fieldId: 'id', dir: 'asc' };
@@ -102,6 +103,15 @@ export function RecordGrid({ table }: { table: TableDef }) {
     });
   }
 
+  const recordPath = (record: RecordDto) => `/tables/${table.id}/records/${record.id}`;
+
+  /** On a phone a tap anywhere in a row opens its record; links and buttons keep their own meaning. */
+  function openFromRow(e: MouseEvent<HTMLTableRowElement>, record: RecordDto) {
+    if (e.defaultPrevented) return;
+    if (e.target instanceof Element && e.target.closest('a, button')) return;
+    navigate(recordPath(record));
+  }
+
   async function reload() {
     setFailed({});
     setErrors({});
@@ -149,16 +159,25 @@ export function RecordGrid({ table }: { table: TableDef }) {
                   </th>
                 );
               })}
-              {phone ? <th scope="col" className="row-link-col"><span className="sr-only">Open</span></th> : null}
             </tr>
           </thead>
           <tbody key={generation}>
             {list.records.map((record, index) => (
-              <tr key={record.id} className={phone ? 'tappable' : undefined}>
-                {phone ? null : <td className="open-col"><Link to={`/tables/${table.id}/records/${record.id}`}>Open</Link></td>}
+              <tr key={record.id} className={phone ? 'tappable' : undefined} onClick={phone ? (e) => openFromRow(e, record) : undefined}>
+                {phone ? null : <td className="open-col"><Link to={recordPath(record)}>Open</Link></td>}
                 {fields.map((field, i) => {
                   const value = record.values[field.id] ?? null;
-                  if (phone) return <td key={field.id} className={i === 0 ? 'pin' : undefined}>{plainText(value, field)}</td>;
+                  if (phone && i === 0) {
+                    // The record's one real link, in the pinned cell. Nothing positioned spans the row.
+                    return (
+                      <td key={field.id} className="pin">
+                        <Link className="record-link" to={recordPath(record)} aria-label={`Open record ${index + 1}`}>
+                          {plainText(value, field) || 'Open'}
+                        </Link>
+                      </td>
+                    );
+                  }
+                  if (phone) return <td key={field.id}>{plainText(value, field)}</td>;
                   const failure = failed[cellKey(record.id, field.id)];
                   return (
                     <td key={field.id} className={i === 0 ? 'pin' : undefined}>
@@ -173,11 +192,6 @@ export function RecordGrid({ table }: { table: TableDef }) {
                     </td>
                   );
                 })}
-                {phone ? (
-                  <td className="row-link-col">
-                    <Link className="row-link" to={`/tables/${table.id}/records/${record.id}`} aria-label={`Open record ${index + 1}`} />
-                  </td>
-                ) : null}
               </tr>
             ))}
           </tbody>

@@ -132,15 +132,16 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .saved { color: var(--accent); font-weight: 600; }
 .record-form { max-width: 640px; }
 
-/* Under 640px the grid shows plain text in its own scrolling box with the first field pinned. Each row is one link to its record. */
+/* Under 640px the grid shows plain text in its own scrolling box with the first field pinned. The pinned cell holds the
+   record's link, and a tap anywhere else in the row opens the record too. Nothing positioned spans a row. */
 .title-button { font: inherit; font-weight: 700; text-align: left; border-color: transparent; background: transparent; padding: 0 4px; min-height: var(--tap); overflow-wrap: anywhere; }
-.grid tr.tappable { position: relative; }
-.grid td.row-link-col, .grid th.row-link-col { width: 0; min-width: 0; padding: 0; }
-.row-link { position: static; }
-.row-link::after { content: ''; position: absolute; inset: 0; z-index: 3; }
+.grid tr.tappable { cursor: pointer; }
+.record-link { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--accent); font-weight: 600; overflow-wrap: anywhere; }
 @media (max-width: 639px) {
   .grid th.pin, .grid td.pin { position: sticky; left: 0; z-index: 1; box-shadow: 2px 0 0 var(--line); }
   .grid th, .grid td.pin { min-width: 150px; }
   .grid td { min-height: var(--tap); padding: 12px 8px; overflow-wrap: anywhere; }
+  /* The link's 44 px tap height reaches into the cell padding so its text lines up with the other cells. */
+  .grid td.pin .record-link { margin: -10px 0; }
   .toolbar button { flex: 1; }
 }

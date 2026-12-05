@@ -42,8 +42,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refresh = useCallback(async () => {
+    // A new session may belong to someone else; nothing cached for the last person may show.
+    queryClient.clear();
     setMe(await loadMe());
-  }, []);
+  }, [queryClient]);
 
   const signIn = useCallback(async (email: string, password: string) => {
     await api('POST', '/api/auth/login', { email, password });

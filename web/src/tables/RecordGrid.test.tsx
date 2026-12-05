@@ -1,9 +1,10 @@
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { Route, Routes, useParams } from 'react-router-dom';
 import type { RecordDto } from '@shortline/shared';
 import { RecordGrid } from './RecordGrid';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { record, table, YEAR_ID } from './fixtures';
+import { NAME_ID, record, table, YEAR_ID } from './fixtures';
 
 const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
 
@@ -265,4 +266,54 @@ describe('on a phone', () => {
     // Sorting still works.
     expect(screen.getByRole('button', { name: 'Sort by Year' })).toBeInTheDocument();
   });
+
+  test('the first cell holds the link, showing the first field or Open when it is blank', async () => {
+    mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t1/records': { body: { items: [record(1), record(2, { [NAME_ID]: null, [YEAR_ID]: 2002 })], nextCursor: null } } });
+    renderApp(<RecordGrid table={table} />);
+    const first = await screen.findByRole('link', { name: 'Open record 1' });
+    expect(first).toHaveTextContent('Tractor 1');
+    expect(first.closest('td')).toHaveClass('pin');
+    const second = screen.getByRole('link', { name: 'Open record 2' });
+    expect(second).toHaveTextContent(/^Open$/);
+    expect(second).toHaveAttribute('href', '/tables/t1/records/r2');
+    // One link per record, and nothing laid over the rows.
+    expect(within(screen.getByRole('table')).getAllByRole('link')).toHaveLength(2);
+    expect(document.querySelector('.row-link-col')).toBeNull();
+  });
+
+  test('tapping anywhere in a row opens that record', async () => {
+    mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t1/records': { body: { items: [record(1), record(2)], nextCursor: null } } });
+    const user = userEvent.setup();
+    renderApp(
+      <Routes>
+        <Route path="/tables/t1" element={<RecordGrid table={table} />} />
+        <Route path="/tables/t1/records/:recordId" element={<RecordShown />} />
+      </Routes>,
+      '/tables/t1',
+    );
+    await screen.findByRole('link', { name: 'Open record 2' });
+    await user.click(within(screen.getAllByRole('row')[2]!).getByText('2002'));
+    expect(await screen.findByText('Showing r2')).toBeInTheDocument();
+  });
+
+  test('tapping a header button sorts and does not open a record', async () => {
+    mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t1/records': { body: { items: [record(1)], nextCursor: null } } });
+    const user = userEvent.setup();
+    renderApp(
+      <Routes>
+        <Route path="/tables/t1" element={<RecordGrid table={table} />} />
+        <Route path="/tables/t1/records/:recordId" element={<RecordShown />} />
+      </Routes>,
+      '/tables/t1',
+    );
+    await screen.findByRole('link', { name: 'Open record 1' });
+    await user.click(screen.getByRole('button', { name: 'Sort by Year' }));
+    expect(screen.queryByText(/^Showing/)).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open record 1' })).toBeInTheDocument();
+  });
 });
+
+function RecordShown() {
+  const { recordId } = useParams();
+  return <p>Showing {recordId}</p>;
+}

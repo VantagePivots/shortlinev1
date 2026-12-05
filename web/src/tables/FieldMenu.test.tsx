@@ -1,0 +1,50 @@
+import { screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import type { FieldDef } from '@shortline/shared';
+import { FieldMenu } from './FieldMenu';
+import { mockApi, owner, renderApp } from '../test-utils';
+
+const kind: FieldDef = { id: 'f_kind', tableId: 't1', name: 'Kind', type: 'choice', required: false, position: 0, options: ['Red', 'Gold'] };
+const name: FieldDef = { id: 'f_name', tableId: 't1', name: 'Name', type: 'text', required: false, position: 1, options: null };
+
+const patchBodies = () => fetchMock.mock.calls.filter((c) => c[1]?.method === 'PATCH').map((c) => JSON.parse(String(c[1]?.body)));
+
+test('Edit choices opens the current list and Save sends the new one', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'PATCH /api/fields/f_kind': { body: { ...kind, options: ['Red', 'Gold', 'Green'] } } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={kind} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Kind' }));
+  await user.click(screen.getByRole('button', { name: 'Edit choices' }));
+  const box = screen.getByLabelText('Choices (one per line)');
+  expect(box).toHaveValue('Red\nGold');
+  await user.type(box, '\nGreen\n ');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(screen.queryByLabelText('Choices (one per line)')).not.toBeInTheDocument());
+  expect(patchBodies()).toEqual([{ options: ['Red', 'Gold', 'Green'] }]);
+});
+
+test('a server message about the choices shows under the box', async () => {
+  mockApi({
+    'GET /api/me': { body: owner },
+    'PATCH /api/fields/f_kind': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { options: "Choices can't repeat" } } } },
+  });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={kind} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Kind' }));
+  await user.click(screen.getByRole('button', { name: 'Edit choices' }));
+  const box = screen.getByLabelText('Choices (one per line)');
+  await user.type(box, '\nred');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText("Choices can't repeat")).toBeInTheDocument();
+  expect(box).toHaveAccessibleDescription("Choices can't repeat");
+  expect(box).toHaveValue('Red\nGold\nred');
+});
+
+test('fields that are not choice lists have no Edit choices', async () => {
+  mockApi({ 'GET /api/me': { body: owner } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={name} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Name' }));
+  expect(screen.getByRole('button', { name: 'Rename' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Edit choices' })).not.toBeInTheDocument();
+});

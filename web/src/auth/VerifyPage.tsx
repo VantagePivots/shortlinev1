@@ -34,7 +34,11 @@ export function VerifyPage() {
           <Link className="button primary" to="/signin">Sign in</Link>
         </>
       ) : null}
-      {state.status === 'failed' ? <p role="alert" className="form-alert">{state.message}</p> : null}
+      {state.status === 'failed' ? (
+        <p role="alert" className="form-alert">
+          {state.message} If you already verified your email, <Link to="/signin">sign in</Link>.
+        </p>
+      ) : null}
     </Page>
   );
 }
