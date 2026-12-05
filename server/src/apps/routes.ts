@@ -6,7 +6,7 @@ import { authorize } from '../access/authorize.js';
 import { resolveAppContext } from '../access/context.js';
 import { isUuid } from '../schema/load.js';
 import {
-  addAdmin, createApp, deleteApp, listApps, removeAdmin, renameApp, validateName,
+  addAdmin, createApp, deleteApp, listAdmins, listApps, removeAdmin, renameApp, validateName,
 } from './service.js';
 
 const nameOf = (body: unknown): unknown => (body as { name?: unknown } | null | undefined)?.name;
@@ -35,6 +35,12 @@ export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool }): v
     if (ctx.role !== 'owner') throw new AppError('forbidden', 'Only the account owner can delete apps');
     await deleteApp(pool, ctx.appId);
     return reply.status(204).send();
+  });
+
+  app.get<{ Params: { appId: string } }>('/api/apps/:appId/admins', guard, async (req) => {
+    const ctx = await resolveAppContext(pool, req.me, req.params.appId);
+    if (ctx.role !== 'owner') throw new AppError('forbidden', 'Only the account owner can change app admins');
+    return listAdmins(pool, ctx.appId);
   });
 
   async function ownerAdminTarget(req: { me: Me; params: { appId: string; userId: string } }) {

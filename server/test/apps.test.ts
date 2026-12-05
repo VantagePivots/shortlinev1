@@ -105,3 +105,23 @@ test('an app admin can rename the app but not delete it, and a plain member is r
   const unknown = await h.app.inject({ method: 'PATCH', url: `/api/apps/${randomUUID()}`, headers: { cookie: admin.cookie }, payload: { name: 'Z' } });
   expect(unknown.statusCode).toBe(404);
 });
+
+test('the owner lists an app\'s admins; admins, members and other accounts cannot', async () => {
+  const h = await makeHarness();
+  const owner = await h.signUpVerified();
+  const admin = await h.invitedMember(owner.cookie, 'admin@example.com');
+  const { id } = (await create(h, owner.cookie, 'Shop')).json();
+  const url = `/api/apps/${id}/admins`;
+  const none = await h.app.inject({ method: 'GET', url, headers: { cookie: owner.cookie } });
+  expect(none.statusCode).toBe(200);
+  expect(none.json()).toEqual([]);
+
+  await h.app.inject({ method: 'PUT', url: `${url}/${admin.userId}`, headers: { cookie: owner.cookie } });
+  const some = await h.app.inject({ method: 'GET', url, headers: { cookie: owner.cookie } });
+  expect(some.json()).toEqual([admin.userId]);
+
+  expect((await h.app.inject({ method: 'GET', url, headers: { cookie: admin.cookie } })).statusCode).toBe(403);
+  const other = await h.signUpVerified();
+  expect((await h.app.inject({ method: 'GET', url, headers: { cookie: other.cookie } })).statusCode).toBe(404);
+  expect((await h.app.inject({ method: 'GET', url })).statusCode).toBe(401);
+});

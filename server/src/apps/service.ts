@@ -69,3 +69,8 @@ export async function addAdmin(pool: Pool, appId: string, userId: string): Promi
 export async function removeAdmin(pool: Pool, appId: string, userId: string): Promise<void> {
   await pool.query('delete from core.app_admins where app_id = $1 and user_id = $2', [appId, userId]);
 }
+
+export async function listAdmins(pool: Pool, appId: string): Promise<string[]> {
+  const { rows } = await pool.query<{ user_id: string }>('select user_id from core.app_admins where app_id = $1 order by user_id', [appId]);
+  return rows.map((r) => r.user_id);
+}
