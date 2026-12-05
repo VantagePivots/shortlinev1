@@ -159,7 +159,7 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .link-picker { display: flex; align-items: center; gap: 4px; min-height: var(--tap); }
 .link-picker > input[type='search'] { min-height: var(--tap); }
 .link-picker .link-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); font-weight: 600; }
-.link-picker > button { flex: none; min-height: 40px; padding: 4px 8px; }
+.link-picker > button { flex: none; min-height: 44px; padding: 4px 8px; }
 .link-cell > button { margin-top: 4px; }
 /* Fixed to the screen so the grid's scrolling box cannot clip the list; the script sets its left, top or bottom, width and height. */
 .link-results {
@@ -177,3 +177,5 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .linked-list { list-style: none; margin: 0 0 8px; padding: 0; }
 .linked-list li { border-bottom: 1px solid var(--line); }
 .linked-section .actions { flex-wrap: wrap; }
+/* A long table name with no spaces wraps inside its button instead of pushing the page sideways. */
+.linked-section .actions button { max-width: 100%; overflow-wrap: anywhere; }
