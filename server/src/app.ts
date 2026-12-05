@@ -7,6 +7,7 @@ import { AppError } from './errors.js';
 import { registerAuthRoutes, requireUser } from './auth/routes.js';
 import { registerAppRoutes } from './apps/routes.js';
 import { registerSchemaRoutes } from './schema/routes.js';
+import { registerRecordRoutes } from './records/routes.js';
 import { registerAccountRoutes } from './accounts/routes.js';
 import type { Mailer } from './mail/mailer.js';
 
@@ -51,6 +52,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.register(async (instance) => registerAccountRoutes(instance, deps));
   app.register(async (instance) => registerAppRoutes(instance, deps));
   app.register(async (instance) => registerSchemaRoutes(instance, deps));
+  app.register(async (instance) => registerRecordRoutes(instance, deps));
 
   return app;
 }

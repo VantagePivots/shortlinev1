@@ -1,0 +1,68 @@
+import type { FastifyInstance } from 'fastify';
+import type { Pool } from '../db.js';
+import { AppError } from '../errors.js';
+import { authorize } from '../access/authorize.js';
+import { resolveTableContext } from '../access/context.js';
+import { RecordStore, type ListOptions } from './store.js';
+
+const invalidBody = () => new AppError('invalid', 'Some fields need attention');
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+function valuesOf(body: unknown): Record<string, unknown> {
+  if (!isObject(body) || !isObject(body.values)) throw invalidBody();
+  return body.values;
+}
+
+function listOptions(query: Record<string, unknown>): ListOptions {
+  const opts: ListOptions = {};
+  const { limit, cursor, sort, dir } = query;
+  // All-digit text becomes a number; anything else goes to the store as-is so its own check refuses it.
+  if (limit !== undefined) opts.limit = typeof limit === 'string' && /^\d+$/.test(limit) ? Number(limit) : (limit as number);
+  if (cursor !== undefined) opts.cursor = cursor as string;
+  if (sort !== undefined) opts.sort = sort as string;
+  if (dir !== undefined) {
+    if (dir !== 'asc' && dir !== 'desc') throw new AppError('invalid', 'Sort direction must be asc or desc');
+    opts.dir = dir;
+  }
+  return opts;
+}
+
+export function registerRecordRoutes(app: FastifyInstance, deps: { pool: Pool }): void {
+  const { pool } = deps;
+  const store = new RecordStore(pool, authorize);
+  const guard = { preHandler: app.requireUser };
+
+  app.get<{ Params: { tableId: string } }>('/api/tables/:tableId', guard, async (req) =>
+    (await resolveTableContext(pool, req.me, req.params.tableId)).table);
+
+  app.get<{ Params: { tableId: string }; Querystring: Record<string, unknown> }>(
+    '/api/tables/:tableId/records', guard, async (req) => {
+      const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
+      return store.list(ctx, table, listOptions(req.query));
+    });
+
+  app.post<{ Params: { tableId: string } }>('/api/tables/:tableId/records', guard, async (req, reply) => {
+    const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
+    const created = await store.create(ctx, table, valuesOf(req.body));
+    return reply.status(201).send(created);
+  });
+
+  app.get<{ Params: { tableId: string; id: string } }>('/api/tables/:tableId/records/:id', guard, async (req) => {
+    const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
+    return store.get(ctx, table, req.params.id);
+  });
+
+  app.patch<{ Params: { tableId: string; id: string } }>('/api/tables/:tableId/records/:id', guard, async (req) => {
+    const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
+    const values = valuesOf(req.body);
+    const version = (req.body as { version?: unknown }).version;
+    if (typeof version !== 'number') throw invalidBody();
+    return store.update(ctx, table, req.params.id, version, values);
+  });
+
+  app.delete<{ Params: { tableId: string; id: string } }>('/api/tables/:tableId/records/:id', guard, async (req, reply) => {
+    const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
+    await store.delete(ctx, table, req.params.id);
+    return reply.status(204).send();
+  });
+}
