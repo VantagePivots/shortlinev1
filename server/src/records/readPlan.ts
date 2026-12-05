@@ -18,15 +18,20 @@ export interface ReadPlan {
   fields: FieldDef[];                                       // fields this caller may read, position order
   select: string;                                           // select list over alias r
   label: string;                                            // this table's label expression over alias r
-  sort(fieldId: string): { sql: string; cast: SortCast } | null;
+  sort(fieldId: string): SortKey | null;                    // null for a field the caller cannot read
   readAs: ReadonlyMap<string, ReadAs>;                      // keyed by field id, one entry per readable field
 }
+
+export interface SortKey { sql: string; cast: SortCast }
 
 const SORT_CAST: Record<PlainFieldType, SortCast> = {
   text: 'text', number: 'numeric', date: 'date', checkbox: 'boolean', choice: 'text',
 };
 
 const col = (fieldId: string): string => quoteIdent(columnName(fieldId));
+
+/** Aggregate function names come from these literals only, never from stored settings. */
+const MIN_MAX = { min: 'min', max: 'max' } as const;
 
 const linkTarget = (f: FieldDef | undefined): string | null =>
   f?.type === 'link' && f.config?.kind === 'link' ? (f.config as LinkConfig).targetTableId : null;
@@ -80,6 +85,7 @@ export function buildReadPlan(accountId: string, table: TableDef, decision: Deci
 
   const fields: FieldDef[] = [];
   const readAs = new Map<string, ReadAs>();
+  const sorts = new Map<string, SortKey>();
   const select = ['r.id::text as id', 'r.version', 'r.created_at', 'r.updated_at', `${labelExpr('r', table, decision)} as _label`];
 
   for (const f of table.fields) {
@@ -90,31 +96,34 @@ export function buildReadPlan(accountId: string, table: TableDef, decision: Deci
     if (isPlainType(f.type)) {
       select.push(f.type === 'date' ? `r.${c}::text as ${c}` : `r.${c}`);
       readAs.set(f.id, f.type === 'number' ? 'number' : 'as-is');
+      sorts.set(f.id, { sql: `r.${c}`, cast: SORT_CAST[f.type] });
     } else if (f.type === 'link' && config?.kind === 'link') {
       const target = viewable(related, config.targetTableId);
       const label = target
         ? `coalesce((select ${labelExpr('t', target.table, target.decision)} from ${qualified(accountId, target.table.id)} as t`
           + ` where t.id = r.${c}${filter(target.decision)}), 'Record ' || r.${c}::text)`
         : `'Record ' || r.${c}::text`;
-      select.push(`r.${c}::text as ${c}`,
-        `case when r.${c} is null then null else ${label} end as ${quoteIdent(labelAlias(f.id))}`);
+      const shownLabel = `case when r.${c} is null then null else ${label} end`;
+      select.push(`r.${c}::text as ${c}`, `${shownLabel} as ${quoteIdent(labelAlias(f.id))}`);
       readAs.set(f.id, 'link');
+      sorts.set(f.id, { sql: shownLabel, cast: 'text' });
     } else if (f.type === 'lookup' && config?.kind === 'lookup') {
       const link = table.fields.find((x) => x.id === config.linkFieldId);
       if (!visible(link)) continue;
       const target = viewable(related, linkTarget(link));
       const shown = target ? readableIn(target, config.targetFieldId) : null;
       if (!target || !shown || !isPlainType(shown.type)) continue;
-      const value = shown.type === 'date' ? `t.${col(shown.id)}::text` : `t.${col(shown.id)}`;
-      select.push(`(select ${value} from ${qualified(accountId, target.table.id)} as t`
-        + ` where t.id = r.${col(link.id)}${filter(target.decision)}) as ${c}`);
+      const from = ` from ${qualified(accountId, target.table.id)} as t where t.id = r.${col(link.id)}${filter(target.decision)})`;
+      const value = `t.${col(shown.id)}`;
+      select.push(`(select ${shown.type === 'date' ? `${value}::text` : value}${from} as ${c}`);
       readAs.set(f.id, shown.type === 'number' ? 'number' : 'as-is');
+      sorts.set(f.id, { sql: `(select ${value}${from}`, cast: SORT_CAST[shown.type] });
     } else if (f.type === 'rollup' && config?.kind === 'rollup') {
       const child = viewable(related, config.childTableId);
       const link = child ? readableIn(child, config.linkFieldId) : null;
       if (!child || !link || linkTarget(link) !== table.id) continue;
       let agg: string;
-      let as: ReadAs = 'number';
+      let isDate = false;
       if (config.fn === 'count') {
         agg = 'count(*)::numeric';
       } else {
@@ -123,34 +132,27 @@ export function buildReadPlan(accountId: string, table: TableDef, decision: Deci
         const tc = `c.${col(t.id)}`;
         if (config.fn === 'sum') agg = `coalesce(sum(${tc}), 0)`;
         else if (config.fn === 'avg') agg = `round(avg(${tc}), 6)`;
-        else {
-          agg = `${config.fn}(${tc})`;
-          if (t.type === 'date') {
-            agg = `${agg}::text`;
-            as = 'as-is';
-          }
-        }
+        else if (config.fn === 'min' || config.fn === 'max') {
+          agg = `${MIN_MAX[config.fn]}(${tc})`;
+          isDate = t.type === 'date';
+        } else continue;
       }
-      select.push(`(select ${agg} from ${qualified(accountId, child.table.id)} as c`
-        + ` where c.${col(link.id)} = r.id${filter(child.decision)}) as ${c}`);
-      readAs.set(f.id, as);
+      const from = ` from ${qualified(accountId, child.table.id)} as c where c.${col(link.id)} = r.id${filter(child.decision)})`;
+      select.push(`(select ${isDate ? `${agg}::text` : agg}${from} as ${c}`);
+      readAs.set(f.id, isDate ? 'as-is' : 'number');
+      sorts.set(f.id, { sql: `(select ${agg}${from}`, cast: isDate ? 'date' : 'numeric' });
     } else {
       continue;
     }
     fields.push(f);
   }
 
-  const byId = new Map(fields.map((f) => [f.id, f]));
   return {
     fields,
     select: select.join(', '),
     label: labelExpr('r', table, decision),
     readAs,
-    sort(fieldId: string) {
-      const f = byId.get(fieldId);
-      if (!f || !isPlainType(f.type)) return null;
-      return { sql: `r.${col(f.id)}`, cast: SORT_CAST[f.type] };
-    },
+    sort: (fieldId: string) => sorts.get(fieldId) ?? null,
   };
 }
 

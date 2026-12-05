@@ -2,14 +2,17 @@ import type { FieldDef, Page, RecordDto, TableDef } from '@shortline/shared';
 import type { AccessContext, Action, Authorize, Decision } from '../access/authorize.js';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
-import { NUMBER_PATTERN, notFound } from '../lib/common.js';
+import { notFound } from '../lib/common.js';
 import { getTables } from '../schema/load.js';
 import { columnName, qualified, quoteIdent } from '../tenant/names.js';
 import { Params } from './params.js';
 import { buildReadPlan, relatedTableIds, rowToDto, type ReadPlan, type Related, type RelatedTable, type SortCast } from './readPlan.js';
 import { validateRecordInput } from './validate.js';
 
-export interface ListOptions { limit?: number; cursor?: string; sort?: string; dir?: 'asc' | 'desc' } // sort: field id or 'id'
+export interface ListOptions {
+  limit?: number; cursor?: string; sort?: string; dir?: 'asc' | 'desc';   // sort: field id or 'id'
+  search?: unknown; linkField?: unknown; linkedTo?: unknown;              // raw query values; the store checks them
+}
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
@@ -17,16 +20,31 @@ const MAX_BIGINT = 9223372036854775807n;
 const MAX_VERSION = 2147483647;
 const ID_RE = /^[1-9]\d{0,18}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** Wide enough for any total or average a rollup can return, as well as a number cell. */
+const SORT_NUMBER_RE = /^-?\d{1,30}(\.\d{1,6})?$/;
+const MAX_SEARCH = 100;
 
 const badCursor = () => new AppError('invalid', 'That page link is no longer valid');
+const isRecordId = (v: unknown): v is string => typeof v === 'string' && ID_RE.test(v) && BigInt(v) <= MAX_BIGINT;
 
 type Row = Record<string, unknown>;
 
 interface Cursor { s: string; d: 'asc' | 'desc'; v: string | boolean | null; i: string }
 
 function recordId(id: string): string {
-  if (typeof id !== 'string' || !ID_RE.test(id) || BigInt(id) > MAX_BIGINT) throw notFound();
+  if (!isRecordId(id)) throw notFound();
   return id;
+}
+
+/** The search text as an `ilike` pattern matching it anywhere, or null for no search. */
+function searchPattern(raw: unknown): string | null {
+  if (raw === undefined) return null;
+  if (typeof raw !== 'string') throw new AppError('invalid', 'Search must be text');
+  const text = raw.trim();
+  if (!text) return null;
+  if (text.length > MAX_SEARCH) throw new AppError('invalid', 'Keep the search under 100 characters');
+  if (text.includes('\0')) throw new AppError('invalid', "That search contains a character that can't be used");
+  return `%${text.replace(/[\\%_]/g, '\\$&')}%`;
 }
 
 function decodeCursor(raw: string): Cursor {
@@ -39,7 +57,7 @@ function decodeCursor(raw: string): Cursor {
   if (typeof parsed !== 'object' || parsed === null) throw badCursor();
   const c = parsed as Record<string, unknown>;
   const v = c.v;
-  if (typeof c.s !== 'string' || (c.d !== 'asc' && c.d !== 'desc') || typeof c.i !== 'string' || !ID_RE.test(c.i) || BigInt(c.i) > MAX_BIGINT) {
+  if (typeof c.s !== 'string' || (c.d !== 'asc' && c.d !== 'desc') || !isRecordId(c.i)) {
     throw badCursor();
   }
   if (v !== null && typeof v !== 'string' && typeof v !== 'boolean') throw badCursor();
@@ -52,7 +70,7 @@ function cursorValueFits(cast: SortCast, v: string | boolean | null): boolean {
   if (v === null) return true;
   switch (cast) {
     case 'boolean': return typeof v === 'boolean';
-    case 'numeric': return typeof v === 'string' && NUMBER_PATTERN.test(v);
+    case 'numeric': return typeof v === 'string' && SORT_NUMBER_RE.test(v);
     case 'date': return typeof v === 'string' && DATE_RE.test(v);
     default: return typeof v === 'string' && !v.includes('\0');
   }
@@ -100,6 +118,10 @@ export class RecordStore {
     const dir = opts.dir === undefined ? 'asc' : opts.dir;
     if (dir !== 'asc' && dir !== 'desc') throw new AppError('invalid', 'Sort direction must be asc or desc');
     const sortKey = opts.sort === undefined ? 'id' : opts.sort;
+    const pattern = searchPattern(opts.search);
+    if ((opts.linkField === undefined) !== (opts.linkedTo === undefined)) {
+      throw new AppError('invalid', 'Give both linkField and linkedTo');
+    }
 
     const p = new Params();
     const plan = await this.plan(ctx, table, decision, p);
@@ -110,8 +132,18 @@ export class RecordStore {
     if (cursor && (cursor.s !== sortKey || cursor.d !== dir)) throw badCursor();
     if (cursor && sort && !cursorValueFits(sort.cast, cursor.v)) throw badCursor();
 
+    let linked: { col: string; id: string } | null = null;
+    if (opts.linkField !== undefined) {
+      const link = plan.fields.find((f) => f.id === opts.linkField && f.type === 'link');
+      if (!link) throw new AppError('invalid', "Can't list records by that field");
+      if (!isRecordId(opts.linkedTo)) throw new AppError('invalid', 'That record id is not valid');
+      linked = { col: quoteIdent(columnName(link.id)), id: opts.linkedTo };
+    }
+
     const where: string[] = [];
     if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
+    if (pattern !== null) where.push(`(${plan.label}) ilike ${p.add(pattern)} escape '\\'`);
+    if (linked) where.push(`r.${linked.col} = ${p.add(linked.id)}::bigint`);
 
     const keyset: string[] = [];
     if (cursor) {
