@@ -482,3 +482,38 @@ test('a statement that would bind more values than allowed is never sent: the re
   await addField(c.h.pool, c.ctx, plain.id, { name: 'Name', type: 'text' });
   expect((await tight.list(c.ctx, (await getTable(c.h.pool, plain.id))!, {})).items).toEqual([]);
 });
+
+test('a planted sum or average over a date field or a date formula is left out, and the read succeeds', async () => {
+  const pl = await plantedTable();
+  const { c } = pl;
+  const add = async (tableId: string, input: object) => (await addField(c.h.pool, c.ctx, tableId, input as Parameters<typeof addField>[3])).id;
+  const totals = await createTable(c.h.pool, c.ctx, 'Totals');
+  await add(totals.id, { name: 'Name', type: 'text' });
+  const day = await add(pl.table.id, { name: 'Day', type: 'date' });
+  const later = await add(pl.table.id, { name: 'Later', type: 'formula', config: { expression: '[Day] + 1' } });
+  const link = await add(pl.table.id, { name: 'Total', type: 'link', config: { targetTableId: totals.id } });
+  const count = await add(totals.id, { name: 'Count', type: 'rollup', config: { childTableId: pl.table.id, linkFieldId: link, fn: 'count', targetFieldId: null } });
+  const latest = await add(totals.id, { name: 'Latest', type: 'rollup', config: { childTableId: pl.table.id, linkFieldId: link, fn: 'max', targetFieldId: later } });
+  const planted: string[] = [];
+  for (const [i, [fn, target]] of ([['sum', day], ['avg', day], ['sum', later], ['avg', later]] as const).entries()) {
+    const id = randomUUID();
+    planted.push(id);
+    await c.h.pool.query(
+      `insert into core.fields (id, table_id, name, type, required, position, options, config)
+       values ($1, $2, $3, 'rollup', false, $4, null, $5::jsonb)`,
+      [id, totals.id, `Planted ${i}`, 50 + i, JSON.stringify({ kind: 'rollup', childTableId: pl.table.id, linkFieldId: link, fn, targetFieldId: target })]);
+  }
+  const totalsTable = (await getTable(c.h.pool, totals.id))!;
+  const big = (await getTable(c.h.pool, pl.table.id))!;
+  const t = await c.store.create(c.ctx, totalsTable, {});
+  const rows = (await c.store.list(c.ctx, big, {})).items;
+  for (const r of rows) await c.store.update(c.ctx, big, r.id, r.version, { [day]: '2026-03-01', [link]: t.id });
+  const read = await c.store.get(c.ctx, totalsTable, t.id);
+  expect(read.values[count]).toBe(3);
+  expect(read.values[latest]).toBe('2026-03-02');
+  for (const id of planted) expect(Object.hasOwn(read.values, id)).toBe(false);
+  expect((await c.store.list(c.ctx, totalsTable, { sort: latest })).items).toHaveLength(1);
+  for (const id of planted) {
+    await expect(c.store.list(c.ctx, totalsTable, { sort: id })).rejects.toMatchObject({ message: "Can't sort by that field" });
+  }
+});

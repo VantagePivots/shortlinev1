@@ -470,12 +470,23 @@ test('formulas: service due dates, work order totals, and loads named by date an
   const refusal = edit.getByText(/Other fields depend on this formula and would stop working: .*Overdue/);
   await expect(refusal).toBeVisible();
   await expect(edit.getByLabel('Formula', { exact: true })).toHaveValue('[Last service] < today()');
+  await expect(edit.getByRole('button', { name: 'Save' }), 'the same text is not sent again').toBeDisabled();
   const [boxBox, refusalBox] = [await editBox.boundingBox(), await refusal.boundingBox()];
   expect(refusalBox!.y, 'the refusal is under the box').toBeGreaterThan(boxBox!.y + boxBox!.height - 1);
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'formula-edit-refused');
   await edit.getByRole('button', { name: 'Cancel' }).click();
   await expect(edit).toBeHidden();
+  // Nothing changed: the formula keeps its text, and the records their values.
+  await page.getByRole('button', { name: 'Field options for Service due' }).click();
+  await page.getByRole('dialog', { name: 'Field options for Service due' }).getByRole('button', { name: 'Edit formula' }).click();
+  await expect(editBox).toHaveValue('[Last service] + 180');
+  await edit.getByRole('button', { name: 'Cancel' }).click();
+  await expect(edit).toBeHidden();
+  await openRecord(page, info, 1);
+  await expect(page.getByLabel('Service due', { exact: true })).toHaveText(addDays(longAgo, 180));
+  await expect(page.getByLabel('Overdue', { exact: true })).toHaveText('Yes');
+  await page.getByRole('link', { name: 'Back to Equipment' }).click();
   await page.getByRole('link', { name: 'Back to tables' }).click();
 
   // Work Orders: the total, written partly by typing and partly by tapping a field; a mistake shows where it is.
@@ -498,7 +509,9 @@ test('formulas: service due dates, work order totals, and loads named by date an
 
   // (b) A tapped field name goes in at the cursor, and the box keeps the focus.
   await box.fill('[Hours] *  + [Rate]');
-  await box.evaluate((el: HTMLTextAreaElement) => { el.focus(); el.setSelectionRange(10, 10); });
+  // The box is left without focus first, so the check below sees the app put the focus back.
+  await box.evaluate((el: HTMLTextAreaElement) => { el.focus(); el.setSelectionRange(10, 10); el.blur(); });
+  await expect(box).not.toBeFocused();
   await press(info, fieldButtons.getByRole('button', { name: 'Rate' }));
   await expect(box).toHaveValue('[Hours] * [Rate] + [Rate]');
   await expect(box).toBeFocused();
@@ -604,6 +617,7 @@ test('formulas: service due dates, work order totals, and loads named by date an
     expect(ticketLines, 'T-100 sits on one line').toBe(1);
   } else {
     await expect(page.getByRole('row').nth(1)).toContainText('2026-10-01 T-100');
+    await expect(page.getByRole('row').nth(1).getByText('50000', { exact: true })).toBeVisible();
   }
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'formula-loads-table');

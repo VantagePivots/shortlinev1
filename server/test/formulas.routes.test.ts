@@ -138,3 +138,35 @@ test('a problem after an emoji is placed by characters as a person counts them',
   const long = await s.call('POST', `/api/tables/${s.wo}/fields`, { name: 'Long', type: 'formula', config: { expression: `"${'🚜'.repeat(500)}"` } });
   expect([long.statusCode, long.json().error.fields]).toEqual([422, { expression: 'Keep the formula under 1,000 characters (at character 501)' }]);
 });
+
+test('another account\'s formula is answered exactly as a missing field, as a record name and as a sort key', async () => {
+  const s = await setup();
+  const other = await s.h.signUpVerified();
+  const theirCall = (method: 'POST', url: string, payload: object) => s.h.app.inject({ method, url, headers: { cookie: other.cookie }, payload });
+  const theirApp = (await theirCall('POST', '/api/apps', { name: 'Theirs' })).json().id as string;
+  const theirTable = (await theirCall('POST', `/api/apps/${theirApp}/tables`, { name: 'T' })).json().id as string;
+  await theirCall('POST', `/api/tables/${theirTable}/fields`, { name: 'N', type: 'number' });
+  const theirs = (await theirCall('POST', `/api/tables/${theirTable}/fields`, { name: 'F', type: 'formula', config: { expression: '[N] * 2' } })).json().id as string;
+  const missing = '00000000-0000-4000-8000-000000000000';
+
+  const asName = await s.call('PATCH', `/api/tables/${s.wo}`, { labelFieldId: theirs });
+  const asNameMissing = await s.call('PATCH', `/api/tables/${s.wo}`, { labelFieldId: missing });
+  expect(asName.statusCode).toBe(422);
+  expect(asName.json()).toEqual(asNameMissing.json());
+  const sorted = await s.call('GET', `/api/tables/${s.wo}/records?sort=${theirs}`);
+  const sortedMissing = await s.call('GET', `/api/tables/${s.wo}/records?sort=${missing}`);
+  expect([sorted.statusCode, sorted.json()]).toEqual([sortedMissing.statusCode, sortedMissing.json()]);
+  expect(sorted.json().error.message).toBe("Can't sort by that field");
+});
+
+test('the text of a formula is rebuilt in the answers to a table change and to renaming the formula', async () => {
+  const s = await setup();
+  const total = (await s.call('POST', `/api/tables/${s.wo}/fields`, { name: 'Total', type: 'formula', config: { expression: '[hours]*[RATE]' } })).json().id as string;
+  await s.call('PATCH', `/api/fields/${s.hours}`, { name: 'Hours worked' });
+  const table = await s.call('PATCH', `/api/tables/${s.wo}`, { name: 'Jobs', labelFieldId: total });
+  expect(table.statusCode).toBe(200);
+  expect(formulaOf(table.json().fields, total)).toMatchObject({ kind: 'formula', resultType: 'number', expression: '[Hours worked] * [Rate]' });
+  const renamed = await s.call('PATCH', `/api/fields/${total}`, { name: 'Job total' });
+  expect([renamed.statusCode, renamed.json().name]).toEqual([200, 'Job total']);
+  expect(renamed.json().config).toMatchObject({ kind: 'formula', resultType: 'number', expression: '[Hours worked] * [Rate]' });
+});

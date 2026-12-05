@@ -147,3 +147,35 @@ test('a name containing a NUL character is refused for apps, tables and fields',
   expect(table.statusCode).toBe(422);
   expect(table.json().error.fields).toEqual({ name: "Table name contains a character that can't be used" });
 });
+
+test('app names with a control character are refused; names with accents, emoji and inner spaces are kept for apps, tables and fields', async () => {
+  const h = await makeHarness();
+  const o = await h.signUpVerified();
+  const call = (method: 'POST' | 'PATCH' | 'GET', url: string, payload?: object) =>
+    h.app.inject({ method, url, headers: { cookie: o.cookie }, ...(payload ? { payload } : {}) });
+  for (const bad of ['Shop\u0000', 'Shop\tOne', 'Shop\nOne', 'A\u007fB']) {
+    const res = await call('POST', '/api/apps', { name: bad });
+    expect([res.statusCode, res.json().error.fields], JSON.stringify(bad)).toEqual([422, { name: "App name contains a character that can't be used" }]);
+  }
+  const app = (await call('POST', '/api/apps', { name: 'Shop' })).json();
+  const renamed = await call('PATCH', `/api/apps/${app.id}`, { name: 'Shop\u0001' });
+  expect([renamed.statusCode, renamed.json().error.fields]).toEqual([422, { name: "App name contains a character that can't be used" }]);
+
+  const names = ['Ñandú Café  Farm', 'Tractor 🚜 log', 'Größe der Ernte'];
+  const madeApp = await call('POST', '/api/apps', { name: names[0] });
+  expect([madeApp.statusCode, madeApp.json().name]).toEqual([201, names[0]]);
+  expect((await call('PATCH', `/api/apps/${app.id}`, { name: names[1] })).json().name).toBe(names[1]);
+  const table = await call('POST', `/api/apps/${app.id}/tables`, { name: names[1] });
+  expect([table.statusCode, table.json().name]).toEqual([201, names[1]]);
+  for (const name of names) {
+    const field = await call('POST', `/api/tables/${table.json().id}/fields`, { name, type: 'text' });
+    expect([field.statusCode, field.json().name]).toEqual([201, name]);
+  }
+  const fields = (await call('GET', `/api/tables/${table.json().id}`)).json().fields as { name: string }[];
+  expect(fields.map((f) => f.name)).toEqual(names);
+  // Uniqueness ignores capitals, accented ones too.
+  const clash = await call('POST', `/api/tables/${table.json().id}/fields`, { name: 'größe DER ernte', type: 'text' });
+  expect([clash.statusCode, clash.json().error.message]).toEqual([409, 'A field named "größe DER ernte" already exists']);
+  const accent = await call('POST', `/api/tables/${table.json().id}/fields`, { name: 'ñANDÚ cAFÉ  fARM', type: 'text' });
+  expect(accent.statusCode).toBe(409);
+});

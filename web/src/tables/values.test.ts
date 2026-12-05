@@ -54,3 +54,11 @@ test('a formula reads as its result kind, and shows Yes/No or nothing for blank'
   expect([displayText(true, byId('f_overdue')), displayText(false, byId('f_overdue')), displayText(null, byId('f_overdue'))]).toEqual(['Yes', 'No', '']);
   expect(displayText(320.75, byId('f_total'))).toBe('320.75');
 });
+
+test('with no usable choice, records are named by the first plain field by position, not by the order the fields are listed in', () => {
+  const listedBackwards: TableDef = { ...orders, labelFieldId: null, fields: [...orders.fields].reverse() };
+  expect(listedBackwards.fields[0]!.id).not.toBe('f_hours');
+  expect(recordNameField(listedBackwards)?.id).toBe('f_hours');
+  const shuffled: TableDef = { ...orders, labelFieldId: 'f_job', fields: [orders.fields[3]!, ...orders.fields.slice(0, 3), ...orders.fields.slice(4)] };
+  expect(recordNameField(shuffled)?.id).toBe('f_hours');
+});

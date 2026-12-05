@@ -146,6 +146,7 @@ test('sign-up keeps a time zone Postgres knows and stores UTC for anything else'
   const cases: [unknown, string][] = [
     ['America/Los_Angeles', 'America/Los_Angeles'], ['Pacific/Kiritimati', 'Pacific/Kiritimati'], ['Mars/Olympus_Mons', 'UTC'],
     ["UTC'; drop table core.accounts; --", 'UTC'], [42, 'UTC'], [undefined, 'UTC'], ['x'.repeat(500), 'UTC'], ['', 'UTC'], ['UTC\u0000', 'UTC'],
+    ['UTC+25', 'UTC'], ['<x>-99', 'UTC'], ['utc', 'UTC'], ['america/los_angeles', 'UTC'],
   ];
   for (const [i, [timeZone, stored]] of cases.entries()) {
     const email = `tz-${i}@example.com`;
@@ -154,4 +155,30 @@ test('sign-up keeps a time zone Postgres knows and stores UTC for anything else'
     expect(res.statusCode, String(timeZone)).toBe(201);
     expect(await zoneOf(email)).toBe(stored);
   }
+});
+
+test('an account stored without a time zone reads back UTC', async () => {
+  const h = await makeHarness();
+  const { randomUUID } = await import('node:crypto');
+  const id = randomUUID();
+  await h.pool.query('insert into core.accounts (id, name) values ($1, $2)', [id, 'Old Farm']);
+  expect((await h.pool.query('select time_zone from core.accounts where id = $1', [id])).rows[0].time_zone).toBe('UTC');
+  const { accountTimeZone } = await import('../src/accounts/timeZone.js');
+  expect(await accountTimeZone(h.pool, id)).toBe('UTC');
+});
+
+test('a business name with a control character is refused at sign-up; accents, emoji and inner spaces are kept', async () => {
+  const h = await makeHarness();
+  const signUp = (email: string, accountName: string) => h.app.inject({ method: 'POST', url: '/api/auth/signup',
+    payload: { email, password: 'correct horse 1', accountName } });
+  for (const [i, bad] of ['Farm\u0000', 'Calaway\tFarms', 'Calaway\nFarms', 'A\u007fB', 'A\u0085B'].entries()) {
+    const res = await signUp(`cc-${i}@example.com`, bad);
+    expect([res.statusCode, res.json().error.fields], JSON.stringify(bad))
+      .toEqual([422, { accountName: "Business name contains a character that can't be used" }]);
+  }
+  const res = await signUp('ok@example.com', '  Café  Ñandú 🚜 Farms ');
+  expect(res.statusCode).toBe(201);
+  const stored = (await h.pool.query(
+    'select a.name from core.accounts a join core.users u on u.account_id = a.id where u.email = $1', ['ok@example.com'])).rows[0].name;
+  expect(stored).toBe('Café  Ñandú 🚜 Farms');
 });
