@@ -1,6 +1,7 @@
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
+import { useNavigate } from 'react-router-dom';
 import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { NAME_ID, record, table, YEAR_ID } from './fixtures';
@@ -115,4 +116,31 @@ test('opening a record fetches it again instead of showing a cached copy', async
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await vi.waitFor(() => expect(calls('PATCH')).toHaveLength(1));
   expect(JSON.parse(String(calls('PATCH')[0]?.[1]?.body)).version).toBe(2);
+});
+
+test('a failed fetch on open shows no form from a cached copy, and Try again loads the fresh record', async () => {
+  mockApi({ ...base, 'GET /api/tables/t1/records/r1': { status: 500, body: { error: { code: 'internal', message: 'Server trouble' } } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(recordKey('t1', 'r1'), record(1, { [NAME_ID]: 'Cached', [YEAR_ID]: 2001 }));
+  renderApp(<App />, '/tables/t1/records/r1', client);
+  expect(await screen.findByRole('alert')).toHaveTextContent('Something went wrong');
+  expect(screen.queryByLabelText('Name')).not.toBeInTheDocument();
+  expect(screen.queryByDisplayValue('Cached')).not.toBeInTheDocument();
+  mockApi({ ...base, 'GET /api/tables/t1/records/r1': { body: { ...record(1, { [NAME_ID]: 'Fresh', [YEAR_ID]: 2001 }), version: 2 } } });
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByDisplayValue('Fresh')).toBeInTheDocument();
+});
+
+test('moving from one record to another fetches the second even when it is cached', async () => {
+  mockApi({ ...base, 'GET /api/tables/t1/records/r2': { body: { ...record(2, { [NAME_ID]: 'Fresh two', [YEAR_ID]: 2002 }), id: 'r2' } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(recordKey('t1', 'r2'), { ...record(2, { [NAME_ID]: 'Cached two', [YEAR_ID]: 2002 }), id: 'r2' });
+  let go: (to: string) => void = () => {};
+  function Nav() { const navigate = useNavigate(); go = navigate; return null; }
+  renderApp(<><App /><Nav /></>, '/tables/t1/records/r1', client);
+  expect(await screen.findByDisplayValue('Tractor 1')).toBeInTheDocument();
+  act(() => go('/tables/t1/records/r2'));
+  expect(await screen.findByDisplayValue('Fresh two')).toBeInTheDocument();
+  expect(screen.queryByDisplayValue('Cached two')).not.toBeInTheDocument();
+  expect(fetchMock.mock.calls.some((c) => String(c[0] instanceof Request ? c[0].url : c[0]).endsWith('/records/r2'))).toBe(true);
 });

@@ -120,7 +120,13 @@ function RecordForm({ table, record, onReload }: FormProps) {
   );
 }
 
+/** Keyed on the table and record so moving between records always mounts fresh and fetches. */
 export function RecordPage() {
+  const { tableId = '', id = 'new' } = useParams();
+  return <RecordPageBody key={`${tableId}/${id}`} />;
+}
+
+function RecordPageBody() {
   const { tableId = '', id } = useParams();
   const queryClient = useQueryClient();
   const [generation, setGeneration] = useState(0);
@@ -153,13 +159,21 @@ export function RecordPage() {
     setGeneration((g) => g + 1);
   }
 
+  const ready = record.isSuccess && record.isFetchedAfterMount;
+  const loading = id !== undefined && !record.isError && !ready;
+
   return (
     <Page title={id === undefined ? 'New record' : 'Record'}>
       {back}
       {id === undefined ? <RecordForm table={def} record={null} /> : null}
-      {id !== undefined && (record.isPending || (record.data && !record.isFetchedAfterMount)) ? <p role="status">Loading record...</p> : null}
-      {id !== undefined && record.isError ? <p role="alert" className="form-alert">{record.error.message}</p> : null}
-      {id !== undefined && record.data && record.isFetchedAfterMount ? <RecordForm key={generation} table={def} record={record.data} onReload={reload} /> : null}
+      {loading ? <p role="status">Loading record...</p> : null}
+      {id !== undefined && record.isError ? (
+        <>
+          <p role="alert" className="form-alert">{record.error.message}</p>
+          <button type="button" onClick={() => void record.refetch()}>Try again</button>
+        </>
+      ) : null}
+      {id !== undefined && ready ? <RecordForm key={generation} table={def} record={record.data} onReload={reload} /> : null}
     </Page>
   );
 }
