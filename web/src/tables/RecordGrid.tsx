@@ -185,7 +185,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
                         <span className="head-name">{field.name}</span>
                         {active ? <span aria-hidden="true">{activeSort.dir === 'asc' ? ' ▲' : ' ▼'}</span> : null}
                       </button>
-                      <FieldMenu field={field} />
+                      <FieldMenu field={field} appId={table.appId} />
                     </div>
                   </th>
                 );

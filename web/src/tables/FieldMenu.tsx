@@ -5,12 +5,13 @@ import { api, ApiFailure, formErrors } from '../api/client';
 import { FormAlert, TextField } from '../ui';
 import { ChoicesField, linesOf } from './ChoicesField';
 import { ConfirmDialog, deleteQuestion, Modal } from './Dialogs';
-import { recordsKey, tableKey } from './useRecords';
+import { recordsKey, tableKey, tablesKey } from './useRecords';
 
 type View = 'closed' | 'options' | 'rename' | 'choices' | 'delete';
 
 /** The small menu on a grid header: rename the field, edit a choice list, make it required, or delete it. It opens as a dialog so a narrow screen can't clip it. */
-export function FieldMenu({ field }: { field: FieldDef }) {
+/** `appId` is the app the field's table belongs to: its tables list is refreshed too, since record pages build their linked lists from it. */
+export function FieldMenu({ field, appId }: { field: FieldDef; appId: string }) {
   const queryClient = useQueryClient();
   const [view, setView] = useState<View>('closed');
   const [name, setName] = useState(field.name);
@@ -29,7 +30,10 @@ export function FieldMenu({ field }: { field: FieldDef }) {
   const patch = useMutation({
     mutationFn: (body: { name?: string; required?: boolean; options?: string[] }) => api<FieldDef>('PATCH', `/api/fields/${field.id}`, body),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: tableKey(field.tableId) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tableKey(field.tableId) }),
+        queryClient.invalidateQueries({ queryKey: tablesKey(appId) }),
+      ]);
       close();
     },
     onError: (err) => {
@@ -47,6 +51,7 @@ export function FieldMenu({ field }: { field: FieldDef }) {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: tableKey(field.tableId) }),
         queryClient.invalidateQueries({ queryKey: recordsKey(field.tableId) }),
+        queryClient.invalidateQueries({ queryKey: tablesKey(appId) }),
       ]);
       close();
     },
