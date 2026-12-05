@@ -131,9 +131,9 @@ test('rollup settings are checked', async () => {
 test('settings on a plain field and missing settings are refused', async () => {
   const s = await setup();
   await refused(field(s.h, s.ctx, s.workOrders.id, { name: 'N', type: 'text', config: { targetTableId: s.equipment.id } }),
-    'config', 'Only link, lookup and rollup fields have settings');
+    'config', 'Only link, lookup, rollup and formula fields have settings');
   await refused(field(s.h, s.ctx, s.workOrders.id, { name: 'N', type: 'link' }), 'config', 'Choose what this field connects to');
-  await refused(field(s.h, s.ctx, s.workOrders.id, { name: 'N', type: 'formula' }), 'type', 'Choose a field type');
+  await refused(field(s.h, s.ctx, s.workOrders.id, { name: 'N', type: 'attachment' as never }), 'type', 'Choose a field type');
 });
 
 test('required is allowed on a link and refused on lookup and rollup, when adding and when changing', async () => {

@@ -1,4 +1,5 @@
 import type { FieldDef, TableDef } from '@shortline/shared';
+import { printFormula, readFormulaConfig } from '@shortline/shared/formula';
 import type { Pool, PoolClient } from '../db.js';
 import { fieldColumns, isUuid, toFieldDef, type FieldRow } from '../lib/common.js';
 
@@ -6,6 +7,22 @@ import { fieldColumns, isUuid, toFieldDef, type FieldRow } from '../lib/common.j
 export type Queryable = Pool | PoolClient;
 
 interface TableRow { id: string; app_id: string; name: string; label_field_id: string | null }
+
+/**
+ * The table with each formula's text rebuilt from its stored tree and the fields' current names. A formula whose stored
+ * settings fail the shape check gets no settings, so one damaged field never stops the table loading.
+ */
+export function withFormulaText(table: TableDef): TableDef {
+  if (!table.fields.some((f) => f.type === 'formula')) return table;
+  const names = new Map(table.fields.map((f) => [f.id, f.name]));
+  const fields = table.fields.map((f): FieldDef => {
+    if (f.type !== 'formula') return f;
+    const stored = readFormulaConfig(f.config);
+    if (!stored) return { ...f, config: null };
+    return { ...f, config: { ...stored, expression: printFormula(stored.ast, (id) => names.get(id) ?? null) } };
+  });
+  return { ...table, fields };
+}
 
 const TABLE_COLUMNS = 'id, app_id, name, label_field_id';
 
@@ -20,7 +37,7 @@ export async function getTable(pool: Queryable, tableId: string): Promise<TableD
     [tableId],
   );
   const fields: FieldDef[] = f.rows.map(toFieldDef);
-  return { id: row.id, appId: row.app_id, name: row.name, labelFieldId: row.label_field_id, fields };
+  return withFormulaText({ id: row.id, appId: row.app_id, name: row.name, labelFieldId: row.label_field_id, fields });
 }
 
 /** Loads several tables with their fields: one query for the tables, one for the fields. Malformed or unknown ids are left out. */
@@ -34,5 +51,6 @@ export async function getTables(q: Queryable, ids: string[]): Promise<Map<string
   );
   for (const r of t.rows) out.set(r.id, { id: r.id, appId: r.app_id, name: r.name, labelFieldId: r.label_field_id, fields: [] });
   for (const r of f.rows) out.get(r.table_id)?.fields.push(toFieldDef(r));
+  for (const [id, table] of out) out.set(id, withFormulaText(table));
   return out;
 }

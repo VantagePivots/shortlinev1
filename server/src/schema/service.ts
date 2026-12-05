@@ -15,8 +15,8 @@ import {
 import { columnName, linkIndexName, qualified, quoteIdent } from '../tenant/names.js';
 import { dependentsOfField, dependentsOfTable } from './dependents.js';
 import { checkFieldConfig, tablesToLock } from './fieldConfig.js';
-import { PG_TYPE, isFieldType, isPlainType, linkColumnSql } from './fieldTypes.js';
-import { getTable } from './load.js';
+import { PG_TYPE, isCalculatedType, isFieldType, isPlainType, linkColumnSql } from './fieldTypes.js';
+import { getTable, withFormulaText } from './load.js';
 
 export { getTable };
 
@@ -25,7 +25,6 @@ const MAX_OPTIONS = 100;
 const MAX_OPTION_LENGTH = 80;
 
 const invalid = (fields: Record<string, string>) => new AppError('invalid', 'Some fields need attention', fields);
-const isCalculated = (type: FieldType): boolean => type === 'lookup' || type === 'rollup';
 const calculatedRequired = () => invalid({ required: "A calculated field can't be required" });
 
 /**
@@ -221,7 +220,7 @@ export async function listTables(pool: Pool, appId: string): Promise<TableDef[]>
     list.push(toFieldDef(r));
     byTable.set(r.table_id, list);
   }
-  return tables.rows.map((t) => ({
+  return tables.rows.map((t) => withFormulaText({
     id: t.id, appId, name: t.name, labelFieldId: t.label_field_id, fields: byTable.get(t.id) ?? [],
   }));
 }
@@ -260,7 +259,7 @@ export async function addField(
   if (!isFieldType(input.type)) throw invalid({ type: 'Choose a field type' });
   const type = input.type;
   const required = validateRequired(input.required);
-  if (required && isCalculated(type)) throw calculatedRequired();
+  if (required && isCalculatedType(type)) throw calculatedRequired();
   let options: string[] | null = null;
   if (type === 'choice') {
     options = validateOptions(input.options);
@@ -300,7 +299,9 @@ export async function addField(
       await client.query(`alter table ${own} add column ${column} ${linkColumnSql(ctx.accountId, config.targetTableId, id)}`);
       await client.query(`create index ${quoteIdent(linkIndexName(id))} on ${own} (${column})`);
     }
-    return { position: next, config };
+    // A formula's text is rebuilt from its tree with the table's field names, this new field included.
+    const shown = type === 'formula' ? (await getTable(client, tableId))!.fields.find((f) => f.id === id)!.config : config;
+    return { position: next, config: shown as FieldDef['config'] };
   });
   return { id, tableId, name, type, required, position, options, config };
 }
@@ -348,7 +349,7 @@ export async function updateField(
     const name = patch.name === undefined ? current.name : validateName(patch.name, 'Field');
     let required = current.required;
     if (patch.required !== undefined) required = validateRequired(patch.required);
-    if (required && isCalculated(current.type)) throw calculatedRequired();
+    if (required && isCalculatedType(current.type)) throw calculatedRequired();
     let options = current.options ?? null;
     if (patch.options !== undefined) {
       if (current.type !== 'choice') throw invalid({ options: 'Only choice fields have choices' });
@@ -363,7 +364,9 @@ export async function updateField(
       if (isUniqueViolation(err)) throw duplicateField(name);
       throw err;
     }
-    return toFieldDef({ ...current, name, required, options });
+    const updated = toFieldDef({ ...current, name, required, options });
+    if (current.type !== 'formula') return updated;
+    return (await getTable(client, current.table_id))!.fields.find((f) => f.id === updated.id) ?? updated;
   });
 }
 
@@ -373,7 +376,7 @@ export async function deleteField(pool: Pool, ctx: AccessContext, fieldId: strin
     const current = await lockField(client, ctx, fieldId);
     const dependents = await dependentsOfField(client, current.id);
     if (dependents.length > 0) throw new AppError('conflict', `Other fields depend on this field: ${dependents.join(', ')}`);
-    if (!isCalculated(current.type)) {
+    if (!isCalculatedType(current.type)) {
       // Dropping a link column drops its constraint and index with it; the target table is locked first, as for a link add.
       const config = current.config;
       if (config?.kind === 'link' && config.targetTableId !== current.table_id) {

@@ -1,12 +1,16 @@
 // Settings of link, lookup and rollup fields. Ids arriving in a request body are checked for shape before any query
 // uses them, and a table or field outside the caller's app gets the same message as a missing one.
-import type { FieldConfig, FieldDef, FieldType, RollupFn, TableDef } from '@shortline/shared';
+import type { FieldConfig, FieldDef, FieldType, FormulaConfig, RollupFn, TableDef } from '@shortline/shared';
+import { checkFormula, formulaErrorText, FORMULA_LIMITS, type StoredFormula } from '@shortline/shared/formula';
 import { AppError } from '../errors.js';
 import { isUuid, notFound } from '../lib/common.js';
 import { isPlainType } from './fieldTypes.js';
 import { getTables, type Queryable } from './load.js';
 
 const ROLLUP_FNS: readonly RollupFn[] = ['count', 'sum', 'avg', 'min', 'max'];
+
+/** Settings as they are stored: a formula keeps its tree and result kind, and its text is rebuilt whenever it is read. */
+export type StoredConfig = Exclude<FieldConfig, FormulaConfig> | StoredFormula;
 
 const invalid = (key: string, message: string) => new AppError('invalid', 'Some fields need attention', { [key]: message });
 
@@ -42,6 +46,7 @@ export async function tablesToLock(q: Queryable, tableId: string, type: FieldTyp
   } else if (type === 'rollup') {
     ids.push(c.childTableId);
   }
+  // A formula reads only its own table's fields, which the table's lock already holds steady.
   const valid = ids.map(uuidOf).filter((id): id is string => id !== null);
   return [...new Set(valid)].sort();
 }
@@ -63,16 +68,36 @@ const linkTargetTableId = (f: FieldDef | undefined): string | null =>
   f?.type === 'link' && f.config?.kind === 'link' ? f.config.targetTableId : null;
 
 /**
+ * A new formula's settings: its text read against the fields of its own table (and the app's tables, for the kinds of
+ * lookups and rollups). The length is checked before anything is read or parsed.
+ */
+async function checkFormulaConfig(q: Queryable, appId: string, tableId: string, raw: unknown): Promise<StoredFormula> {
+  const text = isObject(raw) ? raw.expression : undefined;
+  if (typeof text !== 'string') throw invalid('expression', 'Write a formula');
+  if (text.length > FORMULA_LIMITS.maxLength) {
+    throw invalid('expression', formulaErrorText({ message: 'Keep the formula under 1,000 characters', at: FORMULA_LIMITS.maxLength }));
+  }
+  const { rows } = await q.query<{ id: string }>('select id from core.tables where app_id = $1', [appId]);
+  const tables = await getTables(q, rows.map((r) => r.id));
+  const own = tables.get(tableId.toLowerCase());
+  if (!own) throw notFound();
+  const checked = checkFormula(text, { fields: own.fields, tables, selfId: null });
+  if (!checked.ok) throw invalid('expression', formulaErrorText(checked.error));
+  return { kind: 'formula', ast: checked.ast, resultType: checked.resultType };
+}
+
+/**
  * Checks a new field's settings against the current design and returns them in stored form; null for a plain field.
  * The first failing check is reported as a field message.
  */
 export async function checkFieldConfig(
   q: Queryable, appId: string, tableId: string, type: FieldType, raw: unknown,
-): Promise<FieldConfig | null> {
+): Promise<StoredConfig | null> {
   if (isPlainType(type)) {
-    if (raw !== undefined && raw !== null) throw invalid('config', 'Only link, lookup and rollup fields have settings');
+    if (raw !== undefined && raw !== null) throw invalid('config', 'Only link, lookup, rollup and formula fields have settings');
     return null;
   }
+  if (type === 'formula') return checkFormulaConfig(q, appId, tableId, raw);
   if (!isObject(raw)) throw invalid('config', 'Choose what this field connects to');
 
   if (type === 'link') {

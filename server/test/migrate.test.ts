@@ -24,5 +24,14 @@ test('002 adds field settings and allows the three new field types', async () =>
   const insert = (type: string) => h.pool.query(
     `insert into core.fields (id, table_id, name, type, position) values (gen_random_uuid(), $1, $2, $2, 0)`, [t.id, type]);
   await expect(insert('rollup')).resolves.toBeDefined();
-  await expect(insert('formula')).rejects.toMatchObject({ code: '23514' });
+  await expect(insert('attachment')).rejects.toMatchObject({ code: '23514' });
+});
+
+test('004 allows formula fields', async () => {
+  const h = await makeHarness();
+  const o = await h.signUpVerified();
+  const app = (await h.app.inject({ method: 'POST', url: '/api/apps', headers: { cookie: o.cookie }, payload: { name: 'Shop' } })).json();
+  const t = (await h.app.inject({ method: 'POST', url: `/api/apps/${app.id}/tables`, headers: { cookie: o.cookie }, payload: { name: 'Parts' } })).json();
+  await expect(h.pool.query(
+    `insert into core.fields (id, table_id, name, type, position) values (gen_random_uuid(), $1, 'F', 'formula', 0)`, [t.id])).resolves.toBeDefined();
 });

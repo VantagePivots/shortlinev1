@@ -217,3 +217,9 @@ test('calculated fields are refused even when null or read-only', () => {
   expect(validateRecordInput(linkFields, { x: 'a', r: '1', k: 'x', u: null }, 'create', new Set(['k'])))
     .toEqual({ ok: false, fields: { k: 'This field is calculated', u: 'This field is calculated' } });
 });
+
+test('a formula is calculated: any value for it is refused', () => {
+  const fields = [F('x', 'text'), F('t', 'formula', { config: { kind: 'formula', ast: { k: 'num', v: '1' }, resultType: 'number', expression: '1' } })];
+  expect(validateRecordInput(fields, { x: 'a', t: null }, 'create', new Set())).toEqual({ ok: false, fields: { t: 'This field is calculated' } });
+  expect(validateRecordInput(fields, { x: 'a' }, 'create', new Set())).toEqual({ ok: true, values: { x: 'a' } });
+});

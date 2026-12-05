@@ -10,7 +10,7 @@ export function checkName(raw: unknown, what: NameKind): { name: string } | { pr
   const name = typeof raw === 'string' ? raw.trim() : '';
   if (!name) return { problem: `${what} name can't be blank` };
   if (name.length > MAX_NAME) return { problem: 'Keep the name under 80 characters' };
-  if (name.includes('\0')) return { problem: `${what} name contains a character that can't be used` };
+  if (/\p{Cc}/u.test(name)) return { problem: `${what} name contains a character that can't be used` };
   return { name };
 }
 

@@ -1,5 +1,6 @@
 import type { FieldDef } from '@shortline/shared';
 import { NUMBER_PATTERN } from '../lib/common.js';
+import { isCalculatedType } from '../schema/fieldTypes.js';
 
 export type Validated =
   | { ok: true; values: Record<string, string | boolean | null> } // keyed by field id, ready to bind
@@ -34,7 +35,7 @@ function isRealDate(s: string): boolean {
   return day <= days;
 }
 
-const isCalculated = (field: FieldDef): boolean => field.type === 'lookup' || field.type === 'rollup';
+const isCalculated = (field: FieldDef): boolean => isCalculatedType(field.type);
 
 function checkValue(field: FieldDef, v: unknown): Checked {
   switch (field.type) {
