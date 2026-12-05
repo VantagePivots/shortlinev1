@@ -22,6 +22,10 @@ Items deliberately left for later stages.
 - Referencing fields of other tables directly (use a lookup field, then use it).
 - A time-of-day type.
 - Text-to-number conversion.
+- The lookup and rollup pickers and the field menu leave out a formula that can't be used there (one built on a lookup or rollup) without saying why.
+- `1 / 3 * 3 = 1` is no although the field shows 1: values are rounded to 6 places for display but compared unrounded.
+- Field names in a formula are matched ignoring capitals but not accents (a decomposed `[Café]` does not find `Café`), and name uniqueness uses the database's own case folding.
+- Renaming a choice does not change formulas that compare against the old text: `[Status] = "Open"` keeps matching only records that still hold the old text.
 
 ## Stage 5 (permission rules)
 
@@ -50,8 +54,15 @@ Items deliberately left for later stages.
 - Graceful shutdown.
 - An advisory lock around migrations.
 - CI running the tests and type checks.
-- A formula's value is computed on every read; sorting or searching a large table by one runs it for every record of the table.
 - Later pages of a list sorted by a link label, lookup or rollup run the sort subquery for every row: at 50,000 work orders and 5,000 machines page 2 took 0.6 to 0.7 s, against about 100 ms for page 1. Revisit with reports (stage 4).
+
+## Stage 4 (reports)
+
+- Every formula of a table is computed for every record of the table before the sort and the page limit, whatever the sort key; only a list in record order stops after its page. Measured at 50,000 records sorted by a plain field: 34 ms with no formulas, 210 to 370 ms with 7 short ones, 6 s with 20 of about 150 characters. Compute formulas only for the page's rows: choose the page's record ids with only the subqueries the sort key, search and filters need, then work out the rest for those rows.
+
+## Stage 7 (import)
+
+- Imported dates must be held to years 1 to 9999. A date column can hold dates outside them, and a list sorted by a date field holding one fails after its first page.
 
 ## Known limits
 
@@ -66,3 +77,5 @@ Items deliberately left for later stages.
 - A formula's text value is at most 10,000 characters.
 - Formula dates are years 1 to 9999.
 - Renaming fields can make a formula's shown text longer than 1,000 characters, after which saving it again needs it shortened.
+- A table's formulas may have 5,000 parts together (values, operators and functions). A table already over that, which only a damaged design can be, keeps working, and its formulas can be made smaller or deleted.
+- One read works out at most about 400,000 characters of formula SQL and 10,000 bound values, counting other tables' formulas reached through links, lookups and rollups each time they are read. Formulas past that are left out of that read, in position order, as a damaged formula is.
