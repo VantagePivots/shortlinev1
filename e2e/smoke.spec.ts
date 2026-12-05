@@ -588,6 +588,20 @@ test('formulas: service due dates, work order totals, and loads named by date an
     await expect(page.getByRole('columnheader').first()).toHaveText(/^Name/);
     await expect(page.getByRole('link', { name: 'Open record 1' })).toHaveText('2026-10-01 T-100');
     await expect(page.getByRole('row').nth(1).getByRole('cell', { name: '50000', exact: true })).toBeVisible();
+    // The name wraps at its space, never at the hyphen inside the ticket: T-100 is on one line.
+    const ticketLines = await page.getByRole('link', { name: 'Open record 1' }).evaluate((link) => {
+      const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const at = node.textContent!.indexOf('T-100');
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + 'T-100'.length);
+        return new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top))).size;
+      }
+      return 0;
+    });
+    expect(ticketLines, 'T-100 sits on one line').toBe(1);
   } else {
     await expect(page.getByRole('row').nth(1)).toContainText('2026-10-01 T-100');
   }

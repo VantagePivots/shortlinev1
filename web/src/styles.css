@@ -142,6 +142,9 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .title-button { font: inherit; font-weight: 700; text-align: left; border-color: transparent; background: transparent; padding: 0 4px; min-height: var(--tap); overflow-wrap: anywhere; }
 .grid tr.tappable { cursor: pointer; }
 .record-link { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--accent); font-weight: 600; overflow-wrap: anywhere; }
+/* A record name breaks between its words, not at a hyphen inside one; a word too wide for the cell still wraps. */
+.record-link .words { min-width: 0; }
+.record-link .word { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 @media (max-width: 639px) {
   .grid th.pin, .grid td.pin { position: sticky; left: 0; z-index: 1; box-shadow: 2px 0 0 var(--line); }
   .grid th, .grid td.pin { min-width: 150px; }

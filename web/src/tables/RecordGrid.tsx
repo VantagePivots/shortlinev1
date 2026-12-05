@@ -37,6 +37,18 @@ function usePhone(): boolean {
   return phone;
 }
 
+/**
+ * Text that wraps only at its spaces: each word is kept whole on its line (a ticket like T-100 does not break at its
+ * hyphen), unless the word alone is wider than the space it has, which then wraps anywhere rather than widening it.
+ */
+function WrapAtSpaces({ text }: { text: string }) {
+  return (
+    <span className="words">
+      {text.split(/(\s+)/).map((part, i) => (i % 2 === 1 ? part : part === '' ? null : <span key={i} className="word">{part}</span>))}
+    </span>
+  );
+}
+
 export function RecordGrid({ table }: { table: TableDef }) {
   const fields = [...table.fields].sort((a, b) => a.position - b.position);
   const phone = usePhone();
@@ -209,7 +221,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
                     return (
                       <td key={field.id} className="pin">
                         <Link className="record-link" to={recordPath(record)} aria-label={`Open record ${index + 1}`}>
-                          {displayText(value, field) || 'Open'}
+                          <WrapAtSpaces text={displayText(value, field) || 'Open'} />
                         </Link>
                       </td>
                     );
