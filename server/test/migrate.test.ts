@@ -35,3 +35,10 @@ test('004 allows formula fields', async () => {
   await expect(h.pool.query(
     `insert into core.fields (id, table_id, name, type, position) values (gen_random_uuid(), $1, 'F', 'formula', 0)`, [t.id])).resolves.toBeDefined();
 });
+
+test('005 gives every account a time zone, UTC unless one is chosen', async () => {
+  const h = await makeHarness();
+  const col = await h.pool.query(`select is_nullable, column_default from information_schema.columns
+    where table_schema = 'core' and table_name = 'accounts' and column_name = 'time_zone'`);
+  expect(col.rows).toEqual([{ is_nullable: 'NO', column_default: "'UTC'::text" }]);
+});

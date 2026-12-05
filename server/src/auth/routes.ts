@@ -54,6 +54,7 @@ const signUpBody = z.object({
   email: emailField,
   password: passwordField,
   accountName: accountNameField,
+  timeZone: z.unknown().optional(),
 });
 const verifyBody = z.object({ token: z.string(MESSAGES.token).min(1, MESSAGES.token) });
 const loginBody = z.object({

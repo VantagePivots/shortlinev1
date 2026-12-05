@@ -138,3 +138,20 @@ test('sign-in refuses an over-long or NUL email and an over-long or NUL password
   const nul = await login({ password: 'pass\u0000word 1' });
   expect(nul.statusCode).toBe(422);
 });
+
+test('sign-up keeps a time zone Postgres knows and stores UTC for anything else', async () => {
+  const h = await makeHarness();
+  const zoneOf = async (email: string) => (await h.pool.query(
+    'select a.time_zone from core.accounts a join core.users u on u.account_id = a.id where u.email = $1', [email])).rows[0].time_zone;
+  const cases: [unknown, string][] = [
+    ['America/Los_Angeles', 'America/Los_Angeles'], ['Pacific/Kiritimati', 'Pacific/Kiritimati'], ['Mars/Olympus_Mons', 'UTC'],
+    ["UTC'; drop table core.accounts; --", 'UTC'], [42, 'UTC'], [undefined, 'UTC'], ['x'.repeat(500), 'UTC'], ['', 'UTC'], ['UTC\u0000', 'UTC'],
+  ];
+  for (const [i, [timeZone, stored]] of cases.entries()) {
+    const email = `tz-${i}@example.com`;
+    const res = await h.app.inject({ method: 'POST', url: '/api/auth/signup',
+      payload: { email, password: 'correct horse 1', accountName: 'Farm', ...(timeZone === undefined ? {} : { timeZone }) } });
+    expect(res.statusCode, String(timeZone)).toBe(201);
+    expect(await zoneOf(email)).toBe(stored);
+  }
+});

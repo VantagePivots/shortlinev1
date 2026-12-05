@@ -3,6 +3,16 @@ import { Link } from 'react-router-dom';
 import { api, formErrors } from '../api/client';
 import { FormAlert, Page, TextField } from '../ui';
 
+/** The zone this browser is in, as a body fragment; empty where the browser can't say. */
+function browserTimeZone(): { timeZone?: string } {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof zone === 'string' && zone ? { timeZone: zone } : {};
+  } catch {
+    return {};
+  }
+}
+
 export function SignUpPage() {
   const [accountName, setAccountName] = useState('');
   const [email, setEmail] = useState('');
@@ -16,7 +26,7 @@ export function SignUpPage() {
     setBusy(true);
     setErrors({ fields: {}, general: null });
     try {
-      await api('POST', '/api/auth/signup', { accountName, email, password });
+      await api('POST', '/api/auth/signup', { accountName, email, password, ...browserTimeZone() });
       setDone(true);
     } catch (err) {
       setErrors(formErrors(err, ['accountName', 'email', 'password']));

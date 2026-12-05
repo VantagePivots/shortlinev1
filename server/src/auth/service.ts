@@ -5,6 +5,7 @@ import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { isUniqueViolation } from '../lib/common.js';
 import type { Mailer } from '../mail/mailer.js';
+import { knownTimeZone } from '../accounts/timeZone.js';
 import { createTenantSchema } from '../tenant/schema.js';
 import { hashPassword, verifyPassword } from './passwords.js';
 
@@ -35,7 +36,7 @@ let dummyHash: Promise<string> | undefined;
 
 export async function signUp(
   deps: AuthDeps,
-  input: { email: string; password: string; accountName: string },
+  input: { email: string; password: string; accountName: string; timeZone?: unknown },
 ): Promise<{ userId: string; accountId: string }> {
   const passwordHash = await hashPassword(input.password);
   const accountId = randomUUID();
@@ -43,7 +44,8 @@ export async function signUp(
   const token = newToken();
   try {
     await withTransaction(deps.pool, async (c) => {
-      await c.query('insert into core.accounts (id, name) values ($1, $2)', [accountId, input.accountName]);
+      await c.query('insert into core.accounts (id, name, time_zone) values ($1, $2, $3)',
+        [accountId, input.accountName, await knownTimeZone(c, input.timeZone)]);
       await createTenantSchema(c, accountId);
       await c.query(
         'insert into core.users (id, account_id, email, password_hash, is_owner) values ($1, $2, $3, $4, true)',
