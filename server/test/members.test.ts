@@ -133,3 +133,19 @@ test('members list shows the owner first and marks pending invitees', async () =
   const theirs = await h.app.inject({ method: 'GET', url: '/api/account/members', headers: { cookie: other.cookie } });
   expect(theirs.json()).toHaveLength(1);
 });
+
+test('a failed invitation email leaves nothing behind and the address can be invited again', async () => {
+  const h = await makeHarness();
+  const owner = await h.signUpVerified('owner@example.com');
+  const realSend = h.mailer.send.bind(h.mailer);
+  h.mailer.send = async () => { h.mailer.send = realSend; throw new Error('smtp down'); };
+
+  const failed = await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: owner.cookie }, payload: { email: 'sam@example.com' } });
+  expect(failed.statusCode).toBe(422);
+  expect(failed.json().error).toMatchObject({ code: 'invalid', message: "We couldn't send the invitation email. Try again." });
+  const members = await h.app.inject({ method: 'GET', url: '/api/account/members', headers: { cookie: owner.cookie } });
+  expect(members.json().map((m: { email: string }) => m.email)).toEqual(['owner@example.com']);
+
+  const member = await h.invitedMember(owner.cookie, 'sam@example.com');
+  expect(member.userId).toEqual(expect.any(String));
+});
