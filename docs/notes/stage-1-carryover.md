@@ -14,6 +14,7 @@ Items deliberately left for later stages.
 - Dependents messages name tables and fields whatever the caller's hidden fields.
 - `GET /api/apps/:appId/tables` shows link settings and tables the caller may not view, and the linked-records sections are built from it.
 - A hidden first plain field turns labels into `Record <id>` instead of moving to the next field.
+- A write's read-back applies the write decision's hidden fields, not the view decision's, and is not filtered by the record filter.
 
 ## Before real users
 
@@ -27,10 +28,14 @@ Items deliberately left for later stages.
 - Graceful shutdown.
 - An advisory lock around migrations.
 - CI running the tests and type checks.
+- Later pages of a list sorted by a link label, lookup or rollup run the sort subquery for every row: at 50,000 work orders and 5,000 machines page 2 took 0.6 to 0.7 s, against about 100 ms for page 1. Revisit with reports (stage 4).
 
 ## Known limits
 
 - Dropped fields still count toward Postgres's 1,600-column limit per table.
 - Numbers beyond about 15 significant digits display rounded.
 - Deleting a record does not check its version.
-- A record write racing an app deletion can fail with a deadlock and answer 500.
+- A record read or write racing a design change that drops its table answers 404; one that loses a field it was reading, or is rolled back by a deadlock, answers 409 "Someone else is changing this app. Try again." Neither is retried by the server.
+- The grid treats that 409 like a version conflict and locks the cell until Reload, although the message says to try again.
+- The Add field dialog shows a message about a link, lookup or rollup setting in its general alert, not beside the select it is about.
+- The Add field dialog does not say why Lookup and Rollup are missing before a link field connects the table to another.
