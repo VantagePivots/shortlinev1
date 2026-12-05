@@ -1,5 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import type { FieldDef, FormulaConfig, FormulaType, RecordDto, TableDef } from '@shortline/shared';
-import { addField, createTable, getTable, setLabelField } from '../src/schema/service.js';
+import { checkFormula } from '@shortline/shared/formula';
+import { authorize } from '../src/access/authorize.js';
+import { RecordStore } from '../src/records/store.js';
+import { addField, createTable, deleteField, getTable, setLabelField, updateField } from '../src/schema/service.js';
 import { columnName, qualified, quoteIdent } from '../src/tenant/names.js';
 import { buildCalc } from './calc.js';
 import { buildMixed, genFitting, rng, TYPES, usable, type Mixed } from './formulaGen.js';
@@ -90,12 +94,26 @@ const EXTREMES = [
   `upper(${Array(100).fill('[Txt]').join(' & ')})`,
 ];
 
+/**
+ * Adds the formulas to Parent four at a time, reads Parent every way with each four, then deletes them: a table's
+ * formulas together, and a read's, have bounds of their own (tested below), and each formula here is near its own.
+ */
+async function readInFours(m: Mixed, prefix: string, texts: readonly string[]): Promise<void> {
+  for (let start = 0; start < texts.length; start += 4) {
+    const added: FieldDef[] = [];
+    for (const [i, text] of texts.slice(start, start + 4).entries()) {
+      expect(text.length).toBeLessThanOrEqual(1000);
+      added.push(await addFormula(m, m.parent.id, `${prefix}${start + i}`, text));
+    }
+    const { parent } = await m.tables();
+    await readEveryWay(m, parent, parent.fields.filter((f) => added.some((a) => a.id === f.id)));
+    for (const f of added) await deleteField(m.h.pool, m.ctx, f.id);
+  }
+}
+
 test('formulas at the limits of size and depth read without failing', async () => {
   const m = await buildMixed(makeHarness);
-  for (const [i, text] of EXTREMES.entries()) {
-    expect(text.length).toBeLessThanOrEqual(1000);
-    await addFormula(m, m.parent.id, `X${i}`, text);
-  }
+  await readInFours(m, 'X', EXTREMES);
   // A chain of 8 formulas, each multiplying the one before by itself as often as 1,000 characters allow.
   await addFormula(m, m.parent.id, 'C1', Array(166).fill('[Num]').join('*'));
   for (let i = 2; i <= 8; i++) await addFormula(m, m.parent.id, `C${i}`, Array(199).fill(`[C${i - 1}]`).join('*'));
@@ -123,13 +141,8 @@ const MORE_EXTREMES = [
 
 test('formulas built to make the deepest SQL read without failing, also in a time zone Postgres does not know', async () => {
   const m = await buildMixed(makeHarness);
-  for (const [i, text] of MORE_EXTREMES.entries()) {
-    expect(text.length).toBeLessThanOrEqual(1000);
-    await addFormula(m, m.parent.id, `Y${i}`, text);
-  }
   await m.h.pool.query("update core.accounts set time_zone = 'Nope/Zone' where id = $1", [m.ctx.accountId]);
-  const { parent } = await m.tables();
-  await readEveryWay(m, parent, parent.fields.filter((f) => f.type === 'formula'));
+  await readInFours(m, 'Y', MORE_EXTREMES);
 }, 120_000);
 
 /** Dates a date column can hold but the app cannot write: each reads as blank inside a formula. */
@@ -254,3 +267,218 @@ test('lookups, rollups and record names built on generated formulas never make a
   await readEveryWay(m, child, child.fields.filter((f) => f.type === 'lookup' || f.type === 'formula' || f.id === m.linkId));
   await readEveryWay(m, parent, parent.fields.filter((f) => f.type === 'rollup' || f.type === 'formula'));
 }, 300_000);
+
+// ---------------------------------------------------------------------------------------------------------------
+// A table's formulas together, and a read's
+
+const TOO_LARGE = "This table's formulas are too large together. Shorten a formula or remove one.";
+const plusOnes = (nodes: number) => `1${'+1'.repeat((nodes - 1) / 2)}`;
+
+interface Planted { c: Awaited<ReturnType<typeof buildCalc>>; table: TableDef; num: string; txt: string }
+
+/** A table with N (number) and Txt (text) and three records, N 1 to 3. */
+async function plantedTable(name = 'Big'): Promise<Planted> {
+  const c = await buildCalc(makeHarness);
+  const t = await createTable(c.h.pool, c.ctx, name);
+  const num = (await addField(c.h.pool, c.ctx, t.id, { name: 'N', type: 'number' })).id;
+  const txt = (await addField(c.h.pool, c.ctx, t.id, { name: 'Txt', type: 'text' })).id;
+  const table = (await getTable(c.h.pool, t.id))!;
+  for (let i = 1; i <= 3; i++) await c.store.create(c.ctx, table, { [num]: i, [txt]: `r${i}` });
+  return { c, table, num, txt };
+}
+
+/** Puts `count` formulas of this text straight into the table's design, as only a damaged or old design could hold them. */
+async function plant(pl: Planted, text: string, count: number, prefix = 'P'): Promise<TableDef> {
+  const { c, table } = pl;
+  const checked = checkFormula(text, { fields: table.fields.filter((f) => f.type !== 'formula'), tables: new Map(), selfId: null });
+  if (!checked.ok) throw new Error(checked.error.message);
+  const base = Math.max(...table.fields.map((f) => f.position)) + 1;
+  for (let i = 0; i < count; i++) {
+    await c.h.pool.query(
+      `insert into core.fields (id, table_id, name, type, required, position, options, config)
+       values ($1, $2, $3, 'formula', false, $4, null, $5::jsonb)`,
+      [randomUUID(), table.id, `${prefix}${i}`, base + i, JSON.stringify({ kind: 'formula', ast: checked.ast, resultType: checked.resultType })]);
+  }
+  pl.table = (await getTable(c.h.pool, table.id))!;
+  return pl.table;
+}
+
+const formulaIds = (t: TableDef) => [...t.fields].sort((a, b) => a.position - b.position).filter((f) => f.type === 'formula').map((f) => f.id);
+
+/** The formulas a record carries are the first ones in position order, at least one of them and not all. */
+function expectFirstFormulasOnly(t: TableDef, r: RecordDto): number {
+  const ids = formulaIds(t);
+  const shown = ids.filter((id) => Object.hasOwn(r.values, id));
+  expect(shown.length).toBeGreaterThan(0);
+  expect(shown.length).toBeLessThan(ids.length);
+  expect(shown).toEqual(ids.slice(0, shown.length));
+  return shown.length;
+}
+
+/** Lists, lists sorted by a plain field, creates and reads back, gets: every way must succeed with the same formulas readable. */
+async function readsPastTheGuard(pl: Planted): Promise<number> {
+  const { c, table, num, txt } = pl;
+  const listed = await c.store.list(c.ctx, table, {});
+  expect(listed.items).toHaveLength(3);
+  const shown = expectFirstFormulasOnly(table, listed.items[0]!);
+  const sorted = await c.store.list(c.ctx, table, { sort: num, dir: 'desc' });
+  expect(sorted.items.map((r) => r.values[num])).toEqual([3, 2, 1]);
+  const made = await c.store.create(c.ctx, table, { [num]: 4, [txt]: 'new' });
+  expect(expectFirstFormulasOnly(table, made)).toBe(shown);
+  const got = await c.store.get(c.ctx, table, made.id);
+  expect(got.values[num]).toBe(4);
+  expect(expectFirstFormulasOnly(table, got)).toBe(shown);
+  const firstFormula = formulaIds(table)[0]!;
+  await c.store.list(c.ctx, table, { sort: firstFormula });
+  await expect(c.store.list(c.ctx, table, { sort: formulaIds(table).at(-1)! })).rejects.toMatchObject({ message: "Can't sort by that field" });
+  return shown;
+}
+
+test('a formula that would take its table past 5,000 parts is refused on add and on change; a smaller one and a delete are not', async () => {
+  const pl = await plantedTable();
+  const { c } = pl;
+  await plant(pl, plusOnes(999), 5);                                   // 4,995 parts
+  const refused = { code: 'invalid', fields: { expression: TOO_LARGE } };
+  const small = await addField(c.h.pool, c.ctx, pl.table.id, { name: 'Small', type: 'formula', config: { expression: '1+1' } });
+  await expect(addField(c.h.pool, c.ctx, pl.table.id, { name: 'More', type: 'formula', config: { expression: '1+1' } }))
+    .rejects.toMatchObject(refused);
+  await updateField(c.h.pool, c.ctx, small.id, { config: { expression: plusOnes(5) } });   // exactly 5,000
+  await expect(updateField(c.h.pool, c.ctx, small.id, { config: { expression: plusOnes(7) } })).rejects.toMatchObject(refused);
+
+  await plant(pl, plusOnes(999), 1, 'Q');                              // 6,000 parts: over, as only a planted design can be
+  const big = pl.table.fields.find((f) => f.name === 'P0')!;
+  await expect(addField(c.h.pool, c.ctx, pl.table.id, { name: 'More', type: 'formula', config: { expression: '1' } }))
+    .rejects.toMatchObject(refused);
+  await expect(updateField(c.h.pool, c.ctx, small.id, { config: { expression: plusOnes(7) } })).rejects.toMatchObject(refused);
+  await updateField(c.h.pool, c.ctx, big.id, { config: { expression: plusOnes(999) } });
+  await updateField(c.h.pool, c.ctx, big.id, { config: { expression: '[N] * 2' } });
+  await deleteField(c.h.pool, c.ctx, small.id);
+  expect((await getTable(c.h.pool, pl.table.id))!.fields.some((f) => f.id === small.id)).toBe(false);
+});
+
+test('a table planted with 199 formulas of text literals reads, sorts, creates and gets, with the formulas past the guard left out', async () => {
+  const started = performance.now();
+  const pl = await plantedTable();
+  await plant(pl, Array(333).fill('""').join('&'), 199);
+  const shown = await readsPastTheGuard(pl);
+  // Each binds 333 values, so at most 30 could fit in 10,000; the SQL they make runs out first.
+  expect(shown).toBeLessThanOrEqual(30);
+  expect(performance.now() - started).toBeLessThan(15_000);
+}, 60_000);
+
+test('a table planted with 60 formulas of 1,000 characters of arithmetic reads, sorts, creates and gets, with the formulas past the guard left out', async () => {
+  const started = performance.now();
+  const pl = await plantedTable();
+  await plant(pl, `[N]${'+1'.repeat(498)}`, 60);
+  const shown = await readsPastTheGuard(pl);
+  expect(shown).toBeGreaterThanOrEqual(5);
+  expect(shown).toBeLessThan(20);
+  expect(performance.now() - started).toBeLessThan(15_000);
+}, 60_000);
+
+test('lookups, a rollup and record names over a planted oversized table read without error, those past the guard left out', async () => {
+  const pl = await plantedTable();
+  const { c } = pl;
+  const add = async (tableId: string, input: object) => (await addField(c.h.pool, c.ctx, tableId, input as Parameters<typeof addField>[3])).id;
+  const totals = await createTable(c.h.pool, c.ctx, 'Totals');
+  const totalName = await add(totals.id, { name: 'Name', type: 'text' });
+  const kids = await createTable(c.h.pool, c.ctx, 'Kids');
+  const kidName = await add(kids.id, { name: 'Name', type: 'text' });
+  const toTotals = await add(pl.table.id, { name: 'Total', type: 'link', config: { targetTableId: totals.id } });
+  const toBig = await add(kids.id, { name: 'Big', type: 'link', config: { targetTableId: pl.table.id } });
+  const big = await plant(pl, `[N]${'+1'.repeat(498)}`, 60);
+  const formulas = formulaIds(big);
+  await setLabelField(c.h.pool, c.ctx, big.id, formulas[0]!);
+  const lookups: string[] = [];
+  for (let i = 0; i < 20; i++) {
+    lookups.push(await add(kids.id, { name: `L${i}`, type: 'lookup', config: { linkFieldId: toBig, targetFieldId: formulas[i % 2 ? 59 : 0] } }));
+  }
+  const sum = await add(totals.id, { name: 'Sum', type: 'rollup', config: { childTableId: big.id, linkFieldId: toTotals, fn: 'sum', targetFieldId: formulas[59] } });
+  const totalsTable = (await getTable(c.h.pool, totals.id))!;
+  const kidsTable = (await getTable(c.h.pool, kids.id))!;
+  const bigTable = (await getTable(c.h.pool, big.id))!;
+  const t1 = await c.store.create(c.ctx, totalsTable, { [totalName]: 'All' });
+  const rows = (await c.store.list(c.ctx, bigTable, {})).items;
+  for (const r of rows) await c.store.update(c.ctx, bigTable, r.id, r.version, { [toTotals]: t1.id });
+  const k = await c.store.create(c.ctx, kidsTable, { [kidName]: 'Kid', [toBig]: rows[0]!.id });
+
+  // Each lookup works its formula out again: the first ones fit, the rest are left out, in position order.
+  const kid = await c.store.get(c.ctx, kidsTable, k.id);
+  const shown = lookups.filter((id) => Object.hasOwn(kid.values, id));
+  expect(shown.length).toBeGreaterThan(0);
+  expect(shown.length).toBeLessThan(lookups.length);
+  expect(shown).toEqual(lookups.slice(0, shown.length));
+  expect(kid.values[lookups[0]!]).toBe(1 + 498);
+  expect(kid.values[toBig]).toEqual({ id: rows[0]!.id, label: '499' });
+  await c.store.list(c.ctx, kidsTable, { sort: kidName });
+  await c.store.list(c.ctx, kidsTable, { sort: toBig });
+  await c.store.list(c.ctx, kidsTable, { search: '4' });
+
+  const total = await c.store.get(c.ctx, totalsTable, t1.id);
+  expect(total.values[sum]).toBe(499 + 500 + 501);
+  await c.store.list(c.ctx, totalsTable, { sort: sum });
+});
+
+test('the guard leaves formulas out in position order once the budget is spent, and everything built on them', async () => {
+  const pl = await plantedTable();
+  const { c } = pl;
+  const add = async (name: string, expression: string) =>
+    (await addField(c.h.pool, c.ctx, pl.table.id, { name, type: 'formula', config: { expression } })).id;
+  const a = await add('A', '[Txt] & "a" & "b"');          // two bound values
+  const b = await add('B', '[A] & "c"');                  // one
+  const d = await add('D', 'text(today()) & "d"');        // two: the time zone and "d"
+  const e = await add('E', '[N] + 1');                    // none
+  const kids = await createTable(c.h.pool, c.ctx, 'Kids');
+  const toBig = (await addField(c.h.pool, c.ctx, kids.id, { name: 'Big', type: 'link', config: { targetTableId: pl.table.id } })).id;
+  const la = (await addField(c.h.pool, c.ctx, kids.id, { name: 'LA', type: 'lookup', config: { linkFieldId: toBig, targetFieldId: e } })).id;
+  const table = (await getTable(c.h.pool, pl.table.id))!;
+  const kidsTable = (await getTable(c.h.pool, kids.id))!;
+  const readWith = async (t: TableDef, budget: { boundValues: number; sqlLength: number }) => {
+    const store = new RecordStore(c.h.pool, authorize, { formulas: budget, boundValues: 65_535 });
+    const listed = await store.list(c.ctx, t, { sort: t.fields.find((f) => f.type !== 'formula' && f.type !== 'lookup')!.id });
+    const one = await store.get(c.ctx, t, listed.items[0]!.id);
+    expect(Object.keys(one.values)).toEqual(Object.keys(listed.items[0]!.values));
+    return { listed, one, store };
+  };
+  const has = (r: RecordDto) => [a, b, d, e].map((id) => Object.hasOwn(r.values, id));
+
+  expect(has((await readWith(table, { boundValues: 5, sqlLength: 1e9 })).one)).toEqual([true, true, true, true]);
+  // Four values: A and B fit; D would make six, so D is out and so is E, which binds none.
+  const four = await readWith(table, { boundValues: 4, sqlLength: 1e9 });
+  expect(has(four.one)).toEqual([true, true, false, false]);
+  expect(four.one.values[b]).toBe('r1abc');
+  await expect(four.store.list(c.ctx, table, { sort: d })).rejects.toMatchObject({ message: "Can't sort by that field" });
+  // Two values: A fits; B needs one more, so B is out and everything after it.
+  expect(has((await readWith(table, { boundValues: 2, sqlLength: 1e9 })).one)).toEqual([true, false, false, false]);
+  // No room at all: no formula, and the read still succeeds.
+  expect(has((await readWith(table, { boundValues: 0, sqlLength: 1e9 })).one)).toEqual([false, false, false, false]);
+  expect(has((await readWith(table, { boundValues: 1e9, sqlLength: 1 })).one)).toEqual([false, false, false, false]);
+
+  // A lookup of a formula the guard leaves out is left out too; the link itself still reads.
+  await c.store.create(c.ctx, kidsTable, { [toBig]: four.listed.items[0]!.id });
+  const kid = (await readWith(kidsTable, { boundValues: 1e9, sqlLength: 1 })).one;
+  expect(Object.hasOwn(kid.values, la)).toBe(false);
+  expect(Object.hasOwn(kid.values, toBig)).toBe(true);
+});
+
+test('a statement that would bind more values than allowed is never sent: the read answers that the app is changing', async () => {
+  const pl = await plantedTable();
+  const { c } = pl;
+  const f = (await addField(c.h.pool, c.ctx, pl.table.id, { name: 'Many', type: 'formula',
+    config: { expression: Array(12).fill('"x"').join(' & ') } })).id;
+  const table = (await getTable(c.h.pool, pl.table.id))!;
+  const tight = new RecordStore(c.h.pool, authorize, { formulas: { boundValues: 1e9, sqlLength: 1e9 }, boundValues: 10 });
+  const changing = { code: 'conflict', message: 'Someone else is changing this app. Try again.' };
+  const before = (await c.store.list(c.ctx, table, {})).items;
+  expect(before[0]!.values[f]).toBe('x'.repeat(12));
+  await expect(tight.list(c.ctx, table, {})).rejects.toMatchObject(changing);
+  await expect(tight.get(c.ctx, table, before[0]!.id)).rejects.toMatchObject(changing);
+  await expect(tight.create(c.ctx, table, { [pl.num]: 9 })).rejects.toMatchObject(changing);
+  await expect(tight.update(c.ctx, table, before[0]!.id, before[0]!.version, { [pl.num]: 9 })).rejects.toMatchObject(changing);
+  const after = (await c.store.list(c.ctx, table, {})).items;
+  expect(after.map((r) => [r.id, r.version, r.values[pl.num]])).toEqual(before.map((r) => [r.id, r.version, r.values[pl.num]]));
+  // The same table reads under the ordinary limits, and a plain table reads under the tight one.
+  const plain = await createTable(c.h.pool, c.ctx, 'Plain');
+  await addField(c.h.pool, c.ctx, plain.id, { name: 'Name', type: 'text' });
+  expect((await tight.list(c.ctx, (await getTable(c.h.pool, plain.id))!, {})).items).toEqual([]);
+});

@@ -138,6 +138,48 @@ export function formulaRefs(ast: FormulaNode): string[] {
   return [...seen];
 }
 
+/** How many parts a tree has: every value, operator and function counts one. */
+export function formulaNodeCount(ast: FormulaNode): number {
+  let n = 0;
+  const stack: FormulaNode[] = [ast];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    n++;
+    switch (node.k) {
+      case 'neg': case 'not': stack.push(node.x); break;
+      case 'op': stack.push(node.a, node.b); break;
+      case 'fn': stack.push(...node.args); break;
+      default: break;
+    }
+  }
+  return n;
+}
+
+/** The parts of a field's formula as stored; 0 for a field that is not a formula or whose settings fail the stored check. */
+function storedNodeCount(field: FieldDef): number {
+  const stored = field.type === 'formula' ? readFormulaConfig(field.config) : null;
+  return stored ? formulaNodeCount(stored.ast) : 0;
+}
+
+export const TABLE_FORMULAS_TOO_LARGE = "This table's formulas are too large together. Shorten a formula or remove one.";
+
+/**
+ * Whether a table's formulas stay within `maxTableNodes` together once this tree is added (selfId null) or replaces the
+ * formula `selfId`. A table already over the bound may still have a formula made no larger.
+ */
+function tableBudgetProblem(ast: FormulaNode, fields: readonly FieldDef[], selfId: string | null): FormulaError | null {
+  let others = 0;
+  let old = 0;
+  for (const f of fields) {
+    if (f.id === selfId) old = storedNodeCount(f);
+    else others += storedNodeCount(f);
+  }
+  const size = formulaNodeCount(ast);
+  if (others + size <= FORMULA_LIMITS.maxTableNodes) return null;
+  if (selfId !== null && size <= old) return null;
+  return { message: TABLE_FORMULAS_TOO_LARGE, at: null };
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Kinds
 
@@ -527,8 +569,9 @@ function useField(name: string, at: number, scope: FormulaScope): string {
 }
 
 /**
- * Reads a formula's text and checks it against its table: every name must be a field it may use, and every part must
- * be of a kind its place allows. On success the tree names fields by id; otherwise the first problem and where it is.
+ * Reads a formula's text and checks it against its table: every name must be a field it may use, every part must be of
+ * a kind its place allows, and the table's formulas must stay within their bound together. On success the tree names
+ * fields by id; otherwise the first problem and where it is.
  */
 export function checkFormula(text: string, scope: FormulaScope): FormulaCheck {
   const parsed = parseFormula(text);
@@ -548,6 +591,8 @@ export function checkFormula(text: string, scope: FormulaScope): FormulaCheck {
   };
   try {
     const types = typeTree(ast, kindOf, (id) => byId.get(id)!.name);
+    const tooLarge = tableBudgetProblem(ast, scope.fields, scope.selfId);
+    if (tooLarge) return { ok: false, error: tooLarge };
     return { ok: true, ast, resultType: types.get(ast)! };
   } catch (e) {
     if (!(e instanceof Untyped)) throw e;

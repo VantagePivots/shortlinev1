@@ -8,7 +8,8 @@ import type { Decision } from '../access/authorize.js';
 import { isPlainType } from '../schema/fieldTypes.js';
 import { columnName, formulaAlias, formulaStepAlias, labelAlias, qualified, quoteIdent } from '../tenant/names.js';
 import {
-  boundDate, boundNumber, compileFormula, formulaOutput, formulaText, todaySql, type FormulaInputs, type FormulaValue,
+  boundDate, boundNumber, compileFormula, FORMULA_BUDGET, formulaOutput, formulaText, FormulaSpend, todaySql,
+  type FormulaBudget, type FormulaInputs, type FormulaValue,
 } from './formulaSql.js';
 import { Params } from './params.js';
 
@@ -19,8 +20,8 @@ export type Related = ReadonlyMap<string, RelatedTable>;                // keyed
 /** What a field's raw value turns into: a number, a link, or the text or boolean Postgres returns (dates as 'YYYY-MM-DD'). */
 export type ReadAs = 'number' | 'link' | 'as-is';
 
-/** What the records are read for: the account's time zone, for today(). */
-export interface ReadEnv { timeZone: string }
+/** What the records are read for: the account's time zone, for today(); and the formula budget, FORMULA_BUDGET when not given. */
+export interface ReadEnv { timeZone: string; budget?: FormulaBudget }
 
 export interface ReadPlan {
   fields: FieldDef[];                                       // fields this caller may read, position order
@@ -74,7 +75,7 @@ export function labelField(table: TableDef): FieldDef | null {
   const chosen = table.labelFieldId === null ? undefined : table.fields.find((f) => f.id === table.labelFieldId);
   if (chosen && isPlainType(chosen.type)) return chosen;
   if (chosen?.type === 'formula' && isSimpleFormula(chosen, table.fields)
-    && formulaScope(table, OPEN, plainInputs('t', table, OPEN), new Params(), { timeZone: 'UTC' }).formula(chosen)) {
+    && formulaScope(table, OPEN, plainInputs('t', table, OPEN), new Params(), { timeZone: 'UTC' }, null).formula(chosen)) {
     return chosen;
   }
   return table.fields.find((f) => isPlainType(f.type)) ?? null;
@@ -144,10 +145,13 @@ interface FormulaScope {
 /**
  * The formulas of one table worked out over one alias under one decision. Each formula is compiled at most once; a
  * formula met again while it is being compiled is in a loop. Each compiled formula is worked out in its own
- * `cross join lateral (… offset 0)` subquery, after the lookups and rollups it uses and its own steps.
+ * `cross join lateral (… offset 0)` subquery, after the lookups and rollups it uses and its own steps. With `spend`,
+ * each formula's SQL (its steps included) and the values it binds are counted against the plan's budget, and one that
+ * does not fit is unreadable, as is every formula after it; null counts nothing.
  */
 function formulaScope(
   table: TableDef, decision: Decision, inputs: ReadonlyMap<string, FormulaInput>, p: Params, env: ReadEnv,
+  spend: FormulaSpend | null,
 ): FormulaScope {
   const visible = (f: FieldDef | undefined): f is FieldDef => f !== undefined && !decision.hiddenFieldIds.has(f.id);
   const from: string[] = [];
@@ -155,6 +159,8 @@ function formulaScope(
   const formulas = new Map<string, FormulaValue | null | 'compiling'>();
   const byId = new Map(table.fields.map((f) => [f.id, f]));
   let today: string | null = null;
+  /** Where today's bound value is in `p`, so a formula refused after binding it can take it back. */
+  let todayAt = 0;
   /** The steps of the formula being compiled: subqueries that go into `from` just before it, if it compiles. */
   let steps: { fieldId: string; sql: string[] } | null = null;
   const lateral = (alias: string, sql: string): string => {
@@ -172,7 +178,10 @@ function formulaScope(
       return formula(f);
     },
     get today() {
-      today ??= todaySql(p, env.timeZone);
+      if (today === null) {
+        todayAt = p.values.length;
+        today = todaySql(p, env.timeZone);
+      }
       return today;
     },
     step(sql) {
@@ -185,13 +194,25 @@ function formulaScope(
     const known = formulas.get(f.id);
     if (known === 'compiling') return null;
     if (known !== undefined) return known;
+    if (spend?.exhausted) {
+      formulas.set(f.id, null);
+      return null;
+    }
     formulas.set(f.id, 'compiling');
     const outer = steps;
     const own = { fieldId: f.id, sql: [] as string[] };
     steps = own;
+    const admit = (sql: string, mark: number): boolean => {
+      if (!spend) return true;
+      const length = own.sql.reduce((n, step) => n + step.length, sql.length);
+      if (spend.admit(length, p.values.length - mark)) return true;
+      // The values this formula bound are taken back; today's is among them when this formula bound it first.
+      if (today !== null && todayAt >= mark) today = null;
+      return false;
+    };
     let compiled: FormulaValue | null;
     try {
-      compiled = compileFormula(f.config, formulaInputs, p);
+      compiled = compileFormula(f.config, formulaInputs, p, admit);
     } finally {
       steps = outer;
     }
@@ -239,15 +260,23 @@ function keepingParamsOnlyIfUsed<T>(p: Params, attempt: () => T | null): T | nul
  * A related table read under another alias (a link's target as `t`, a rollup's child table as `c`) gets the same
  * subqueries over that alias inside the subquery that reads it, built under the caller's decision on that table and
  * only for the formulas that subquery needs: a formula record name, a looked-up formula, a totalled formula.
+ *
+ * The formulas one plan works out, those of related tables included, share one budget (`env.budget`, FORMULA_BUDGET
+ * when not given) of bound values and SQL. Formulas are worked out in a fixed order: the lookups, rollups and link
+ * labels of the table's fields in position order (with the formulas each reads), then the table's own formulas in
+ * position order, each after the formulas it uses. The first formula that does not fit is unreadable, as is every
+ * formula after it and everything that needs one of them, exactly as for a damaged formula. A plan within the budget
+ * is the same as it would be with no budget at all.
  */
 export function buildReadPlan(
   accountId: string, table: TableDef, decision: Decision, related: Related, p: Params, env: ReadEnv,
 ): ReadPlan {
+  const spend = new FormulaSpend(env.budget ?? FORMULA_BUDGET);
   const filter = (d: Decision): string => (d.recordFilter ? ` and ${p.fragment(d.recordFilter)}` : '');
   const visible = (f: FieldDef | undefined): f is FieldDef => f !== undefined && !decision.hiddenFieldIds.has(f.id);
   /** A formula of a related table worked out over `alias`, with the subqueries it needs; null when it is unreadable there. */
   const relatedFormula = (r: RelatedTable, alias: string, f: FieldDef) => keepingParamsOnlyIfUsed(p, () => {
-    const scope = formulaScope(r.table, r.decision, plainInputs(alias, r.table, r.decision), p, env);
+    const scope = formulaScope(r.table, r.decision, plainInputs(alias, r.table, r.decision), p, env, spend);
     const value = scope.formula(f);
     return value ? { value, from: scope.from.join('') } : null;
   });
@@ -374,7 +403,7 @@ export function buildReadPlan(
     if (read.input) inputs.set(f.id, read.input);
   }
 
-  const scope = formulaScope(table, decision, inputs, p, env);
+  const scope = formulaScope(table, decision, inputs, p, env, spend);
   const fields: FieldDef[] = [];
   for (const f of table.fields) {
     if (!visible(f)) continue;

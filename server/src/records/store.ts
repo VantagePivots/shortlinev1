@@ -6,6 +6,7 @@ import { AppError } from '../errors.js';
 import { appChanging, isForeignKeyViolation, notFound, pgCode } from '../lib/common.js';
 import { getTables } from '../schema/load.js';
 import { columnName, fieldIdFromConstraint, qualified, quoteIdent } from '../tenant/names.js';
+import { FORMULA_BUDGET, type FormulaBudget } from './formulaSql.js';
 import { Params } from './params.js';
 import { buildReadPlan, relatedTableIds, rowToDto, type ReadPlan, type Related, type RelatedTable, type SortCast } from './readPlan.js';
 import { validateRecordInput } from './validate.js';
@@ -26,6 +27,13 @@ const SORT_NUMBER_RE = /^-?\d{1,30}(\.\d{1,6})?$/;
 const MAX_SEARCH = 100;
 
 const badCursor = () => new AppError('invalid', 'That page link is no longer valid');
+
+/** The most values Postgres takes bound to one statement. */
+export const MAX_BOUND_VALUES = 65_535;
+
+/** How large the store lets a read be: the formula budget of each read plan, and the most values bound to one statement. */
+export interface StoreLimits { formulas: FormulaBudget; boundValues: number }
+const LIMITS: StoreLimits = { formulas: FORMULA_BUDGET, boundValues: MAX_BOUND_VALUES };
 
 /**
  * What a record read or write answers when a design change made at the same time pulled the ground from under it:
@@ -101,7 +109,17 @@ function cursorValueFits(cast: SortCast, v: string | boolean | null): boolean {
 }
 
 export class RecordStore {
-  constructor(private readonly pool: Pool, private readonly authorize: Authorize) {}
+  constructor(private readonly pool: Pool, private readonly authorize: Authorize, private readonly limits: StoreLimits = LIMITS) {}
+
+  /**
+   * The values bound to a statement, once it is known there are not too many for Postgres to take. The read plan's
+   * formula budget keeps a read far below the limit; should a statement pass it anyway, the read is answered as a clash
+   * with a design change, never sent.
+   */
+  private bound(p: Params): unknown[] {
+    if (p.values.length > this.limits.boundValues) throw appChanging();
+    return p.values;
+  }
 
   /** Asks `authorize` first, then refuses a table that is not in the caller's app. */
   private async decide(ctx: AccessContext, table: TableDef, action: Action): Promise<Decision> {
@@ -132,7 +150,7 @@ export class RecordStore {
     const hasFormula = (t: TableDef) => t.fields.some((f) => f.type === 'formula');
     const formulas = hasFormula(table) || [...related.values()].some((r) => hasFormula(r.table));
     const timeZone = formulas ? await accountTimeZone(this.pool, ctx.accountId) : 'UTC';
-    return buildReadPlan(ctx.accountId, table, decision, related, p, { timeZone });
+    return buildReadPlan(ctx.accountId, table, decision, related, p, { timeZone, budget: this.limits.formulas });
   }
 
   async list(ctx: AccessContext, table: TableDef, opts: ListOptions): Promise<Page<RecordDto>> {
@@ -198,7 +216,7 @@ export class RecordStore {
 
     let rows: Row[];
     try {
-      rows = (await this.pool.query<Row>(sql, p.values)).rows;
+      rows = (await this.pool.query<Row>(sql, this.bound(p))).rows;
     } catch (err) {
       // A forged cursor value Postgres cannot read (class 22) is the caller's bad link, not a server fault.
       if (cursor && /^22/.test(pgCode(err) ?? '')) throw badCursor();
@@ -226,7 +244,7 @@ export class RecordStore {
     const where = [`r.id = ${p.add(rid)}::bigint`];
     if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
     const { rows } = await guarded(() => this.pool.query<Row>(
-      `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r${plan.from} where ${where.join(' and ')}`, p.values));
+      `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r${plan.from} where ${where.join(' and ')}`, this.bound(p)));
     if (!rows[0]) throw notFound();
     return rowToDto(plan, rows[0]);
   }
@@ -242,13 +260,15 @@ export class RecordStore {
     // Built before the transaction so that no second connection is taken while this one is held.
     const p = new Params();
     const plan = await this.plan(ctx, table, decision, p);
+    // Checked before anything is written; the read-back binds one value more, the record's id.
+    if (p.values.length + 1 > this.limits.boundValues) throw appChanging();
     try {
       return await withTransaction(this.pool, async (c) => {
         const written = await write(c);
         if (!written) return undefined;
         const { rows } = await c.query<Row>(
           `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r${plan.from} where r.id = ${p.add(written.id)}::bigint`,
-          p.values);
+          this.bound(p));
         return rowToDto(plan, rows[0]!);
       });
     } catch (err) {
@@ -275,7 +295,7 @@ export class RecordStore {
       vals.push(p.add(value));
     }
     const sql = `insert into ${qualified(ctx.accountId, table.id)} (${cols.join(', ')}) values (${vals.join(', ')}) returning id::text as id`;
-    return (await this.writeAndRead(ctx, table, decision, async (c) => (await c.query<Row>(sql, p.values)).rows[0]))!;
+    return (await this.writeAndRead(ctx, table, decision, async (c) => (await c.query<Row>(sql, this.bound(p))).rows[0]))!;
   }
 
   async update(
@@ -304,14 +324,14 @@ export class RecordStore {
     const sql = entries.length > 0
       ? `update ${target} as r set ${sets.join(', ')} where ${where.join(' and ')} returning r.id::text as id`
       : `select r.id::text as id from ${target} as r where ${where.join(' and ')}`;
-    const written = await this.writeAndRead(ctx, table, decision, async (c) => (await c.query<Row>(sql, p.values)).rows[0]);
+    const written = await this.writeAndRead(ctx, table, decision, async (c) => (await c.query<Row>(sql, this.bound(p))).rows[0]);
     if (written) return written;
 
     // No match: either the record is gone or outside the filter, or someone else got there first.
     const q = new Params();
     const exists = [`id = ${q.add(rid)}::bigint`];
     if (decision.recordFilter) exists.push(q.fragment(decision.recordFilter));
-    const found = await guarded(() => this.pool.query(`select 1 from ${target} where ${exists.join(' and ')}`, q.values));
+    const found = await guarded(() => this.pool.query(`select 1 from ${target} where ${exists.join(' and ')}`, this.bound(q)));
     if (found.rowCount) throw new AppError('conflict', 'Someone else changed this record. Reload to see their changes.');
     throw notFound();
   }
@@ -324,7 +344,7 @@ export class RecordStore {
     if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
     let deleted: number | null;
     try {
-      deleted = (await this.pool.query(`delete from ${qualified(ctx.accountId, table.id)} where ${where.join(' and ')}`, p.values)).rowCount;
+      deleted = (await this.pool.query(`delete from ${qualified(ctx.accountId, table.id)} where ${where.join(' and ')}`, this.bound(p))).rowCount;
     } catch (err) {
       const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
       if (fieldId !== null) throw await this.linkedFrom(ctx, fieldId, rid);

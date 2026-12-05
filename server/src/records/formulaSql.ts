@@ -29,6 +29,51 @@ export interface FormulaInputs {
 /** How many levels of a formula one SQL expression holds before the rest is worked out in a step of its own. */
 export const STEP_HEIGHT = 40;
 
+/**
+ * How much of one read the formulas may take: the values they bind and the characters of SQL they make, counted over
+ * every formula the read plan works out, other tables' formulas reached through links, lookups and rollups included
+ * (each time it is worked out). Each formula is bounded on its own and a table's formulas together, but a formula is
+ * worked out again for every lookup, rollup and link label that reads it, and the record store's statements must stay
+ * a size Postgres reads quickly and in modest memory.
+ */
+export interface FormulaBudget { boundValues: number; sqlLength: number }
+
+/**
+ * Measured on a table of 2,000 records whose formulas make about 390,000 characters of SQL: a page in record order in
+ * about 0.2 s and a sorted page in about 1.7 s, the Postgres backend peaking under 150 MB. Twice that SQL roughly
+ * doubles both and nears 300 MB.
+ */
+export const FORMULA_BUDGET: FormulaBudget = { boundValues: 10_000, sqlLength: 400_000 };
+
+/**
+ * What one read plan has spent of its formula budget. A formula that would take the plan past either bound is not
+ * admitted, and from then on no formula is: the formulas the plan reaches first stay readable and the rest do not.
+ */
+export class FormulaSpend {
+  private values = 0;
+  private length = 0;
+  private over = false;
+
+  constructor(private readonly budget: FormulaBudget) {}
+
+  /** True once a formula has been refused; every later one is refused too. */
+  get exhausted(): boolean {
+    return this.over;
+  }
+
+  /** Counts a formula's SQL and bound values against the budget; false (and exhausted from then on) when they do not fit. */
+  admit(sqlLength: number, boundValues: number): boolean {
+    if (this.over) return false;
+    if (this.values + boundValues > this.budget.boundValues || this.length + sqlLength > this.budget.sqlLength) {
+      this.over = true;
+      return false;
+    }
+    this.values += boundValues;
+    this.length += sqlLength;
+    return true;
+  }
+}
+
 const MAX_TEXT = FORMULA_LIMITS.maxText;
 /** Days from 0001-01-01 to 10000-01-01: the first day past the last date a formula may give. */
 const PAST_LAST_DAY = 3652059;
@@ -194,13 +239,24 @@ function emit(typed: TypedFormula, inputs: FormulaInputs, p: Params): string {
 
 /**
  * The SQL for a formula field's stored settings over the inputs given. Null when the settings fail the stored check,
- * the tree fails the kind rules with the kinds the inputs have now (a field gone, unreadable or of another kind), or
- * the kind it works out to is not the one stored. Parameters are added to `p` only for a formula that compiles.
+ * the tree fails the kind rules with the kinds the inputs have now (a field gone, unreadable or of another kind), the
+ * kind it works out to is not the one stored, or `admit` refuses the SQL made. Every field the formula uses is worked
+ * out while it is typed, before any of its own SQL is made, so `admit` is given the SQL and the position in `p` from
+ * which the values this formula bound itself begin; when it refuses, those values are taken back. Parameters are left
+ * in `p` only for a formula that compiles.
  */
-export function compileFormula(config: unknown, inputs: FormulaInputs, p: Params): FormulaValue | null {
+export function compileFormula(
+  config: unknown, inputs: FormulaInputs, p: Params, admit?: (sql: string, mark: number) => boolean,
+): FormulaValue | null {
   const stored = readFormulaConfig(config);
   if (!stored) return null;
   const typed = typeStoredFormula(stored.ast, (id) => inputs.field(id)?.type ?? null);
   if (!typed || typed.type !== stored.resultType) return null;
-  return { sql: emit(typed, inputs, p), type: typed.type };
+  const mark = p.values.length;
+  const sql = emit(typed, inputs, p);
+  if (admit && !admit(sql, mark)) {
+    p.values.length = mark;
+    return null;
+  }
+  return { sql, type: typed.type };
 }

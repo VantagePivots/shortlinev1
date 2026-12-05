@@ -1,8 +1,8 @@
 import { expect, test } from 'vitest';
 import type { FieldDef, FormulaNode, TableDef } from '../src/types.js';
 import {
-  checkFormula, fieldFormulaType, formulaChainLength, formulaErrorText, formulaRefs, isSimpleFormula, readFormulaConfig,
-  typeStoredFormula, type FormulaScope,
+  checkFormula, fieldFormulaType, formulaChainLength, formulaErrorText, formulaNodeCount, formulaRefs, isSimpleFormula,
+  readFormulaConfig, TABLE_FORMULAS_TOO_LARGE, typeStoredFormula, type FormulaScope,
 } from '../src/formula/index.js';
 import { FORMULA_FUNCTIONS, lookupTargetProblem, rollupTargetProblem } from '../src/formula/index.js';
 import { equipment, formula, orders, scopeOf, withFields } from './scope.js';
@@ -409,4 +409,49 @@ test('no message the formula checks give says column, row, expression, syntax, t
   const messages = new Set(everyProblem());
   expect(messages.size).toBeGreaterThan(60);
   for (const message of messages) expect(message).not.toMatch(/\b(columns?|rows?|expressions?|syntax|tokens?|parse[sd]?)\b/i);
+});
+
+/** A stored formula of exactly `nodes` parts (odd, at most 999): 1 + 1 + … + 1. */
+function sized(id: string, nodes: number, position: number): FieldDef {
+  let ast: FormulaNode = { k: 'num', v: '1' };
+  for (let i = 1; i < nodes; i += 2) ast = { k: 'op', op: '+', a: ast, b: { k: 'num', v: '1' } };
+  return formula('wo', id, id.toUpperCase(), ast, 'number', '', position);
+}
+const plusOnes = (nodes: number) => `1${'+1'.repeat((nodes - 1) / 2)}`;
+const TOO_LARGE = "This table's formulas are too large together. Shorten a formula or remove one.";
+/** Work Orders with Total (5 parts) and stored formulas A to E of 999, 999, 999, 999 and 991 parts: 4,992 together. */
+const nearlyFull = withFields(orders, sized('a', 999, 20), sized('b', 999, 21), sized('c', 999, 22), sized('d', 999, 23),
+  sized('e', 991, 24));
+
+test('a table\'s formulas may have 5,000 parts together, and a formula that would pass that is refused with no position', () => {
+  expect(formulaNodeCount(ok(plusOnes(7), scopeOf(nearlyFull)).ast)).toBe(7);
+  const r = checkFormula(plusOnes(9), scopeOf(nearlyFull));
+  expect(r.ok ? null : r.error).toEqual({ message: TABLE_FORMULAS_TOO_LARGE, at: null });
+  expect(problem(plusOnes(9), scopeOf(nearlyFull))).toBe(TOO_LARGE);
+  expect(problem('[Hours] + [Rate] * 2 - [Parts cost] / 4', scopeOf(nearlyFull))).toBe(TOO_LARGE);
+});
+
+test('a change is judged by the table as it would be after it: a formula may grow into room and not past it', () => {
+  // Total has 5 parts; as 13 it fills the table to exactly 5,000.
+  expect(ok(plusOnes(13), scopeOf(nearlyFull, 'total')).resultType).toBe('number');
+  expect(problem(plusOnes(15), scopeOf(nearlyFull, 'total'))).toBe(TOO_LARGE);
+  expect(ok(plusOnes(999), scopeOf(nearlyFull, 'e')).resultType).toBe('number');
+  expect(problem(plusOnes(9), scopeOf(withFields(nearlyFull, sized('f', 3, 25)), 'f'))).toBe(TOO_LARGE);
+});
+
+test('a table already over the bound can still have a formula made smaller or kept the same size, and nothing larger', () => {
+  const over = withFields(nearlyFull, sized('f', 999, 25));
+  expect(problem('1', scopeOf(over))).toBe(TOO_LARGE);
+  expect(ok(plusOnes(3), scopeOf(over, 'a')).resultType).toBe('number');
+  expect(ok(plusOnes(999), scopeOf(over, 'a')).resultType).toBe('number');
+  expect(ok('[Hours] * 2', scopeOf(over, 'total')).resultType).toBe('number');
+  expect(problem('[Hours] * [Rate] + [Parts cost] + 1', scopeOf(over, 'total'))).toBe(TOO_LARGE);
+});
+
+test('settings that fail the stored check count for nothing toward the bound, and other tables count for nothing', () => {
+  const damaged = { ...sized('bad', 999, 30), config: { kind: 'formula', ast: { k: 'nope' }, resultType: 'number' } } as unknown as FieldDef;
+  expect(ok(plusOnes(7), scopeOf(withFields(nearlyFull, damaged))).resultType).toBe('number');
+  const other = { ...equipment, fields: [...equipment.fields, ...['p', 'q', 'r', 's', 't', 'u'].map((id) => ({ ...sized(id, 999, 9), tableId: 'eq' }))] };
+  const scope: FormulaScope = { fields: orders.fields, tables: new Map([[orders.id, orders], [other.id, other]]), selfId: null };
+  expect(ok(plusOnes(999), scope).resultType).toBe('number');
 });
