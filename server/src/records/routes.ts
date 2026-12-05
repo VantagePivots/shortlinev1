@@ -15,11 +15,15 @@ function valuesOf(body: unknown): Record<string, unknown> {
 
 function listOptions(query: Record<string, unknown>): ListOptions {
   const opts: ListOptions = {};
-  const { limit, cursor, sort, dir } = query;
+  const { limit, cursor, sort, dir, search, linkField, linkedTo } = query;
   // All-digit text becomes a number; anything else goes to the store as-is so its own check refuses it.
   if (limit !== undefined) opts.limit = typeof limit === 'string' && /^\d+$/.test(limit) ? Number(limit) : (limit as number);
   if (cursor !== undefined) opts.cursor = cursor as string;
   if (sort !== undefined) opts.sort = sort as string;
+  // Handed over exactly as parsed (a repeated parameter arrives as an array); the store checks them.
+  if (search !== undefined) opts.search = search;
+  if (linkField !== undefined) opts.linkField = linkField;
+  if (linkedTo !== undefined) opts.linkedTo = linkedTo;
   if (dir !== undefined) {
     if (dir !== 'asc' && dir !== 'desc') throw new AppError('invalid', 'Sort direction must be asc or desc');
     opts.dir = dir;

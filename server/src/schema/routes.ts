@@ -47,6 +47,7 @@ export function registerSchemaRoutes(app: FastifyInstance, deps: { pool: Pool })
       type: b.type as FieldType,
       ...(b.required !== undefined ? { required: b.required as boolean } : {}),
       ...(b.options !== undefined ? { options: b.options as string[] } : {}),
+      ...(b.config !== undefined ? { config: b.config } : {}),
     });
     return reply.status(201).send(field);
   });
