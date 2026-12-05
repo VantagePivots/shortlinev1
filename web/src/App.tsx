@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, Route, Routes } from 'react-router-dom';
 import { AppListPage } from './apps/AppListPage';
 import { AcceptInvitePage } from './auth/AcceptInvitePage';
@@ -10,16 +10,28 @@ import { Placeholder } from './Placeholder';
 
 function Header() {
   const { me, signOut } = useAuth();
+  const [failed, setFailed] = useState(false);
+  async function leave() {
+    setFailed(false);
+    try {
+      await signOut();
+    } catch {
+      setFailed(true);
+    }
+  }
   return (
+    <>
     <header className="topbar">
       <Link to="/" className="brand">Shortline</Link>
       {me ? (
         <div className="who">
           <span className="account">{me.accountName}</span>
-          <button type="button" onClick={() => void signOut()}>Sign out</button>
+          <button type="button" onClick={() => void leave()}>Sign out</button>
         </div>
       ) : null}
     </header>
+    {failed ? <p role="alert" className="form-alert banner">Couldn't sign out. Check your connection and try again.</p> : null}
+    </>
   );
 }
 

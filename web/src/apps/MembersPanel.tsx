@@ -49,6 +49,8 @@ export function MembersPanel({ apps }: { apps: AppDef[] }) {
     queries: apps.map((app) => ({ queryKey: adminsKey(app.id), queryFn: () => api<string[]>('GET', `/api/apps/${app.id}/admins`) })),
   });
   const adminsByApp = new Map(apps.map((app, i) => [app.id, new Set(adminLists[i]?.data ?? [])]));
+  const adminsLoaded = new Set(apps.filter((_, i) => adminLists[i]?.isSuccess).map((a) => a.id));
+  const adminsFailed = apps.filter((_, i) => adminLists[i]?.isError);
   const [toggleError, setToggleError] = useState<string | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
 
@@ -86,7 +88,7 @@ export function MembersPanel({ apps }: { apps: AppDef[] }) {
                     <input
                       type="checkbox"
                       checked={adminsByApp.get(app.id)?.has(m.userId) ?? false}
-                      disabled={saving === `${app.id}:${m.userId}`}
+                      disabled={!adminsLoaded.has(app.id) || saving === `${app.id}:${m.userId}`}
                       onChange={(e) => toggle.mutate({ appId: app.id, userId: m.userId, admin: e.target.checked })}
                     />
                     <span>Admin of {app.name}</span>
@@ -97,6 +99,9 @@ export function MembersPanel({ apps }: { apps: AppDef[] }) {
           </li>
         ))}
       </ul>
+      {adminsFailed.map((app) => (
+        <FormAlert key={app.id} message={`Couldn't load who administers ${app.name}. Check your connection and try again.`} />
+      ))}
       <FormAlert message={toggleError} />
       <InviteForm />
     </section>

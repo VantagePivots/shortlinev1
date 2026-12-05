@@ -54,10 +54,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     try {
       await api('POST', '/api/auth/logout');
-    } finally {
-      queryClient.clear();
-      setMe(null);
+    } catch (err) {
+      // An already-expired session is as good as signed out; anything else means the server may still hold the session.
+      if (!(err instanceof ApiFailure && err.code === 'unauthenticated')) throw err;
     }
+    queryClient.clear();
+    setMe(null);
   }, [queryClient]);
 
   const value = useMemo(() => ({ me, loading, signIn, signOut, refresh }), [me, loading, signIn, signOut, refresh]);
