@@ -32,8 +32,10 @@ export function isUuid(id: unknown): id is string {
 export const NUMBER_PATTERN = /^-?\d{1,15}(\.\d{1,6})?$/;
 
 export const notFound = (): AppError => new AppError('not_found', 'Not found');
+/** A clash with a design change made at the same time by someone else; trying again works once that change is done. */
+export const appChanging = (): AppError => new AppError('conflict', 'Someone else is changing this app. Try again.');
 
-const pgCode = (err: unknown): string | undefined => (err as { code?: string } | null | undefined)?.code;
+export const pgCode = (err: unknown): string | undefined => (err as { code?: string } | null | undefined)?.code;
 export const isUniqueViolation = (err: unknown): boolean => pgCode(err) === '23505';
 export const isForeignKeyViolation = (err: unknown): boolean => pgCode(err) === '23503';
 export const isDeadlock = (err: unknown): boolean => pgCode(err) === '40P01';

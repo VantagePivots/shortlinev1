@@ -2,7 +2,7 @@ import type { FieldDef, Page, RecordDto, TableDef } from '@shortline/shared';
 import type { AccessContext, Action, Authorize, Decision } from '../access/authorize.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
-import { isDeadlock, isForeignKeyViolation, notFound } from '../lib/common.js';
+import { appChanging, isForeignKeyViolation, notFound, pgCode } from '../lib/common.js';
 import { getTables } from '../schema/load.js';
 import { columnName, fieldIdFromConstraint, qualified, quoteIdent } from '../tenant/names.js';
 import { Params } from './params.js';
@@ -25,8 +25,29 @@ const SORT_NUMBER_RE = /^-?\d{1,30}(\.\d{1,6})?$/;
 const MAX_SEARCH = 100;
 
 const badCursor = () => new AppError('invalid', 'That page link is no longer valid');
-/** A deadlock Postgres broke by rolling a record write back: a clash with a design change running at the same time. */
-const appChanging = () => new AppError('conflict', 'Someone else is changing this app. Try again.');
+
+/**
+ * What a record read or write answers when a design change made at the same time pulled the ground from under it:
+ * the record table is gone (42P01) means the table is not found; a column gone (42703), or a deadlock Postgres broke by
+ * rolling this statement back (40P01), is a clash with that change. Any other error is returned as it is.
+ */
+function designRace(err: unknown): unknown {
+  switch (pgCode(err)) {
+    case '42P01': return notFound();
+    case '42703':
+    case '40P01': return appChanging();
+    default: return err;
+  }
+}
+
+/** Runs a query, answering a clash with a design change as `designRace` says. */
+async function guarded<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    throw designRace(err);
+  }
+}
 const isRecordId = (v: unknown): v is string => typeof v === 'string' && ID_RE.test(v) && BigInt(v) <= MAX_BIGINT;
 
 type Row = Record<string, unknown>;
@@ -174,8 +195,8 @@ export class RecordStore {
       rows = (await this.pool.query<Row>(sql, p.values)).rows;
     } catch (err) {
       // A forged cursor value Postgres cannot read (class 22) is the caller's bad link, not a server fault.
-      if (cursor && /^22/.test((err as { code?: string }).code ?? '')) throw badCursor();
-      throw err;
+      if (cursor && /^22/.test(pgCode(err) ?? '')) throw badCursor();
+      throw designRace(err);
     }
 
     const pageRows = rows.slice(0, pageSize);
@@ -198,8 +219,8 @@ export class RecordStore {
     const plan = await this.plan(ctx, table, decision, p);
     const where = [`r.id = ${p.add(rid)}::bigint`];
     if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
-    const { rows } = await this.pool.query<Row>(
-      `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r where ${where.join(' and ')}`, p.values);
+    const { rows } = await guarded(() => this.pool.query<Row>(
+      `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r where ${where.join(' and ')}`, p.values));
     if (!rows[0]) throw notFound();
     return rowToDto(plan, rows[0]);
   }
@@ -228,8 +249,7 @@ export class RecordStore {
       if (fieldId !== null && table.fields.some((f) => f.id === fieldId && f.type === 'link')) {
         throw new AppError('invalid', 'Some fields need attention', { [fieldId]: 'That record no longer exists' });
       }
-      if (isDeadlock(err)) throw appChanging();
-      throw err;
+      throw designRace(err);
     }
   }
 
@@ -284,7 +304,7 @@ export class RecordStore {
     const q = new Params();
     const exists = [`id = ${q.add(rid)}::bigint`];
     if (decision.recordFilter) exists.push(q.fragment(decision.recordFilter));
-    const found = await this.pool.query(`select 1 from ${target} where ${exists.join(' and ')}`, q.values);
+    const found = await guarded(() => this.pool.query(`select 1 from ${target} where ${exists.join(' and ')}`, q.values));
     if (found.rowCount) throw new AppError('conflict', 'Someone else changed this record. Reload to see their changes.');
     throw notFound();
   }
@@ -301,8 +321,7 @@ export class RecordStore {
     } catch (err) {
       const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
       if (fieldId !== null) throw await this.linkedFrom(ctx, fieldId, rid);
-      if (isDeadlock(err)) throw appChanging();
-      throw err;
+      throw designRace(err);
     }
     if (!deleted) throw notFound();
   }
@@ -314,7 +333,7 @@ export class RecordStore {
    * clash is reported as one.
    */
   private async linkedFrom(ctx: AccessContext, fieldId: string, rid: string): Promise<AppError> {
-    return withTransaction(this.pool, async (c) => {
+    return guarded(() => withTransaction(this.pool, async (c) => {
       const child = (await c.query<{ id: string; name: string }>(
         `select id, name from core.tables
          where id = (select table_id from core.fields where id = $1 and type = 'link') and app_id = $2 for key share`,
@@ -330,6 +349,6 @@ export class RecordStore {
       const n = rows[0]!.n;
       if (n === '0') return appChanging();
       return new AppError('conflict', `This record is linked from ${n} ${n === '1' ? 'record' : 'records'} in ${child.name}. Remove those links first.`);
-    });
+    }));
   }
 }

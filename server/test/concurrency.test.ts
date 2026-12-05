@@ -218,13 +218,40 @@ test(`record creates on a linking table racing deleteApp ${ROUNDS} times answer 
       store.create(ctx, w, { [link.id]: target.id }),
       store.create(ctx, w, { [link.id]: target.id }),
     ]);
-    // A create that only starts after the app's tables are gone finds no table to insert into (42P01); the record
-    // store has never mapped that, and it is not what this test is about. Anything else must be an AppError.
-    const tableGone = (r: PromiseSettledResult<unknown>) => r.status === 'rejected' && (r.reason as { code?: string }).code === '42P01';
-    expectOnly(results.filter((r) => !tableGone(r)), ['conflict', 'not_found']);
+    // A create that only starts after the app's tables are gone finds no table to insert into: that is not_found.
+    expectOnly(results, ['conflict', 'not_found']);
     // Either side can be the one Postgres rolls back; an app delete that lost is simply run again.
     if (results[1]!.status === 'rejected') await deleteApp(h.pool, ctx.appId);
   }
   expect(await orphanTables(h, o.accountId)).toEqual([]);
   expect((await h.pool.query('select 1 from core.tables')).rowCount).toBe(0);
+});
+
+test(`record lists and reads on linked tables racing deleteApp ${ROUNDS} times answer only conflict or not_found`, async () => {
+  const h = await makeHarness();
+  const o = await owner(h);
+  const store = new RecordStore(h.pool, authorize);
+  for (let i = 0; i < ROUNDS; i++) {
+    const ctx = await newApp(h, o.cookie, o.me, `App ${i}`);
+    const eDef = await createTable(h.pool, ctx, 'Machines');
+    const wDef = await createTable(h.pool, ctx, 'Jobs');
+    await addField(h.pool, ctx, eDef.id, { name: 'Name', type: 'text' });
+    const link = await addField(h.pool, ctx, wDef.id, { name: 'Machine', type: 'link', config: { targetTableId: eDef.id } });
+    await addField(h.pool, ctx, eDef.id, { name: 'Jobs', type: 'rollup', config: { childTableId: wDef.id, linkFieldId: link.id, fn: 'count', targetFieldId: null } });
+    const e = (await getTable(h.pool, eDef.id))!;
+    const w = (await getTable(h.pool, wDef.id))!;
+    const machine = await store.create(ctx, e, {});
+    const job = await store.create(ctx, w, { [link.id]: machine.id });
+    const results = await Promise.allSettled([
+      store.list(ctx, e, {}),
+      store.get(ctx, w, job.id),
+      deleteApp(h.pool, ctx.appId),
+      store.list(ctx, w, {}),
+      store.get(ctx, e, machine.id),
+      store.list(ctx, w, { linkField: link.id, linkedTo: machine.id }),
+    ]);
+    expectOnly(results, ['conflict', 'not_found']);
+    if (results[2]!.status === 'rejected') await deleteApp(h.pool, ctx.appId);
+  }
+  expect(await orphanTables(h, o.accountId)).toEqual([]);
 });

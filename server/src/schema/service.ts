@@ -10,7 +10,7 @@ import { authorize, type AccessContext } from '../access/authorize.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import {
-  fieldColumns, isDeadlock, isForeignKeyViolation, isUniqueViolation, isUuid, notFound, toFieldDef, validateName, type FieldRow,
+  appChanging, fieldColumns, isDeadlock, isForeignKeyViolation, isUniqueViolation, isUuid, notFound, toFieldDef, validateName, type FieldRow,
 } from '../lib/common.js';
 import { columnName, linkIndexName, qualified, quoteIdent } from '../tenant/names.js';
 import { dependentsOfField, dependentsOfTable } from './dependents.js';
@@ -27,7 +27,6 @@ const MAX_OPTION_LENGTH = 80;
 const invalid = (fields: Record<string, string>) => new AppError('invalid', 'Some fields need attention', fields);
 const isCalculated = (type: FieldType): boolean => type === 'lookup' || type === 'rollup';
 const calculatedRequired = () => invalid({ required: "A calculated field can't be required" });
-const appChanging = () => new AppError('conflict', 'Someone else is changing this app. Try again.');
 
 /**
  * A transaction for a design change. An insert that finds its app or table deleted by a call that got there first

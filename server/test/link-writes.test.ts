@@ -14,6 +14,15 @@ test('a link to a record that is not there is a field error and stores nothing',
   }
   expect((await s.store.list(s.ctx, s.workOrders, {})).items).toHaveLength(0);
 });
+test('an update linking to a record that was deleted is a field error and changes nothing', async () => {
+  const s = await buildShop(makeHarness);
+  const e = await s.store.create(s.ctx, s.equipment, { [s.f.name]: 'Swather' });
+  const w = await s.store.create(s.ctx, s.workOrders, { [s.f.title]: 'Leak' });
+  await s.store.delete(s.ctx, s.equipment, e.id);
+  await expect(s.store.update(s.ctx, s.workOrders, w.id, 1, { [s.f.title]: 'Big leak', [s.f.equipmentLink]: e.id })).rejects.toMatchObject({
+    code: 'invalid', message: 'Some fields need attention', fields: { [s.f.equipmentLink]: 'That record no longer exists' } });
+  expect(await s.store.get(s.ctx, s.workOrders, w.id)).toMatchObject({ version: 1, values: { [s.f.title]: 'Leak', [s.f.equipmentLink]: null } });
+});
 test('create and update return the link label and lookup fresh from the database', async () => {
   const s = await buildShop(makeHarness);
   const e1 = await s.store.create(s.ctx, s.equipment, { [s.f.name]: 'JD 8245R', [s.f.serial]: 'S-1' });

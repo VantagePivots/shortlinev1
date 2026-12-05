@@ -160,3 +160,44 @@ test('a table can link to itself and roll itself up', async () => {
   await expect(field(s.h, s.ctx, s.equipment.id, { name: 'Attachments', type: 'rollup',
     config: { childTableId: s.equipment.id, linkFieldId: parent.id, fn: 'count', targetFieldId: null } })).resolves.toBeDefined();
 });
+
+/** Another account's linked pair: a table with a number field, and a table that links to it. */
+async function otherAccountLinks(h: Harness) {
+  const { owner, me } = await signedIn(h);
+  const ctx = await appContext(h, owner.cookie, me, 'Elsewhere');
+  const parent = await createTable(h.pool, ctx, 'Stranger');
+  const child = await createTable(h.pool, ctx, 'Stranger jobs');
+  const amount = (await addField(h.pool, ctx, child.id, { name: 'Amount', type: 'number' })).id;
+  const label = (await addField(h.pool, ctx, parent.id, { name: 'Label', type: 'text' })).id;
+  const link = (await addField(h.pool, ctx, child.id, { name: 'Owner', type: 'link', config: { targetTableId: parent.id } })).id;
+  return { parent: parent.id, child: child.id, amount, label, link };
+}
+
+/** The field message a promise is refused with. */
+async function messageOf(p: Promise<unknown>, key: string): Promise<string> {
+  const err = await p.then(() => null, (e: unknown) => e);
+  expect(err).toMatchObject({ code: 'invalid', message: 'Some fields need attention' });
+  return (err as { fields: Record<string, string> }).fields[key]!;
+}
+
+test("another account's ids in lookup and rollup settings get the same field message as missing ones", async () => {
+  const s = await setup();
+  const other = await otherAccountLinks(s.h);
+  const link = await field(s.h, s.ctx, s.workOrders.id, { name: 'Equipment', type: 'link', config: { targetTableId: s.equipment.id } });
+  const lookup = (config: object) => field(s.h, s.ctx, s.workOrders.id, { name: 'L', type: 'lookup', config });
+  const rollup = (config: object) => field(s.h, s.ctx, s.equipment.id, { name: 'R', type: 'rollup',
+    config: { childTableId: s.workOrders.id, linkFieldId: link.id, fn: 'sum', targetFieldId: s.cost, ...config } });
+
+  const cases: [string, (id: string) => Promise<unknown>, string[]][] = [
+    ['linkFieldId', (id) => lookup({ linkFieldId: id, targetFieldId: s.serial }), [other.link]],
+    ['targetFieldId', (id) => lookup({ linkFieldId: link.id, targetFieldId: id }), [other.label, other.amount]],
+    ['childTableId', (id) => rollup({ childTableId: id }), [other.child, other.parent]],
+    ['linkFieldId', (id) => rollup({ linkFieldId: id }), [other.link]],
+    ['targetFieldId', (id) => rollup({ targetFieldId: id }), [other.amount, other.label]],
+  ];
+  for (const [key, attempt, foreign] of cases) {
+    const missing = await messageOf(attempt(randomUUID()), key);
+    expect(missing, key).toMatch(/^Choose /);
+    for (const id of foreign) expect(await messageOf(attempt(id), key), key).toBe(missing);
+  }
+});
