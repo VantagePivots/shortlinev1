@@ -1,12 +1,56 @@
 # Shortline
 
-A hosted app builder: Fastify and Postgres API, React web app, TypeScript throughout.
+Shortline is a hosted app builder for farms and small businesses that want to track their own work in tables, fields and records instead of paying for a big database product. It is built to be used from a phone as easily as from a desktop.
 
-## Development
+The API is Fastify on Postgres, the web app is React with Vite, and everything is TypeScript.
 
-    docker compose up -d db
+## Prerequisites
+
+- Node 24 or newer
+- Docker, for the local Postgres 16 database (or your own Postgres 16+, see below)
+
+## Run it
+
     npm install
-    npm test -w server
+    npm run dev
 
-The server reads `DATABASE_URL`, `PORT` (default 3000) and `PUBLIC_URL` (default `http://localhost:5173`).
-Tests read `TEST_DATABASE_URL` (default `postgres://shortline:shortline@localhost:5432/shortline`) and create a throwaway database per test.
+`npm run dev` starts Postgres with Docker Compose, then runs the API on http://localhost:3000 and the web app on http://localhost:5173. The API runs its database migrations each time it starts. Open http://localhost:5173 and sign up. In development the verification email is printed in the API's console output.
+
+Without Docker, point the dev servers at a Postgres you already have:
+
+    npm run dev:local
+
+Settings come from the environment, or from a `.env` file in the repository root (copy `.env.example`):
+
+| Variable | Default |
+| --- | --- |
+| `DATABASE_URL` | `postgres://shortline:shortline@localhost:5432/shortline` |
+| `PORT` | `3000` |
+| `PUBLIC_URL` | `http://localhost:5173` |
+
+## Test
+
+    npm test
+
+runs the server and web test suites. The server tests need Postgres running. They read `TEST_DATABASE_URL` (default `postgres://shortline:shortline@localhost:5432/shortline`) and create a throwaway database for each test.
+
+    npm run e2e
+
+runs the Playwright smoke test in a desktop browser and in a 360 x 740 phone-sized one. It drops and recreates a database named `shortline_e2e` on the same server as `TEST_DATABASE_URL`, then starts the API on port 3000 and the web app on port 5173, so stop `npm run dev` first. Full-page screenshots are written to `e2e/screenshots/`.
+
+The first time, install the browser Playwright uses:
+
+    npx playwright install chromium
+
+To use an installed Google Chrome instead, set `E2E_BROWSER_CHANNEL`:
+
+    E2E_BROWSER_CHANNEL=chrome npm run e2e
+
+## Where things are
+
+- `shared/` types and rules used by both sides
+- `server/` the API
+- `web/` the web app
+- `e2e/` the browser smoke test
+- `docs/specs/` the design
+- `docs/plans/` the implementation plans

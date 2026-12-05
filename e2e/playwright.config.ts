@@ -1,0 +1,41 @@
+import { defineConfig, devices } from '@playwright/test';
+import { databaseUrls } from './urls.ts';
+
+const { url: databaseUrl } = databaseUrls();
+// Set E2E_BROWSER_CHANNEL=chrome to use an installed Google Chrome instead of the bundled Chromium.
+const channel = process.env.E2E_BROWSER_CHANNEL ? { channel: process.env.E2E_BROWSER_CHANNEL } : {};
+
+export default defineConfig({
+  testDir: '.',
+  testMatch: '*.spec.ts',
+  outputDir: 'test-results',
+  reporter: [['list'], ['html', { open: 'never', outputFolder: 'playwright-report' }]],
+  retries: 0,
+  use: {
+    baseURL: 'http://localhost:5173',
+    trace: 'retain-on-failure',
+    ...channel,
+  },
+  projects: [
+    { name: 'desktop', use: { ...devices['Desktop Chrome'], ...channel, viewport: { width: 1280, height: 800 } } },
+    { name: 'phone', use: { ...devices['Desktop Chrome'], ...channel, viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true } },
+  ],
+  webServer: [
+    {
+      // The database is dropped and recreated first; the API then runs its migrations on start.
+      command: 'node reset-db.ts && npm run start -w server',
+      cwd: import.meta.dirname,
+      url: 'http://localhost:3000/api/health',
+      reuseExistingServer: false,
+      timeout: 60_000,
+      env: { DATABASE_URL: databaseUrl, PORT: '3000', PUBLIC_URL: 'http://localhost:5173' },
+    },
+    {
+      command: 'npm run dev -w web -- --port 5173 --strictPort',
+      cwd: import.meta.dirname,
+      url: 'http://localhost:5173',
+      reuseExistingServer: false,
+      timeout: 60_000,
+    },
+  ],
+});

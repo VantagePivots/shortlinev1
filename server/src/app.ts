@@ -47,6 +47,17 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return { ok: true };
   });
 
+  // Development only: lets the browser check reach the emailed links without a mail server.
+  if (process.env.NODE_ENV !== 'production') {
+    app.get('/api/dev/last-email', async (req) => {
+      const to = (req.query as { to?: unknown }).to;
+      const sent = (deps.mailer as { sent?: Array<{ to: string; subject: string; text: string }> }).sent;
+      const last = typeof to === 'string' ? sent?.findLast((m) => m.to === to) : undefined;
+      if (!last) throw new AppError('not_found', 'No email for that address');
+      return { to: last.to, subject: last.subject, text: last.text };
+    });
+  }
+
   app.register(async (instance) => registerAuthRoutes(instance, deps));
 
   app.register(async (instance) => registerAccountRoutes(instance, deps));

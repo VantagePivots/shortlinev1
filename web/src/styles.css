@@ -113,7 +113,8 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 
 .grid-wrap { margin-bottom: 16px; }
 .grid-alert { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.grid-scroll { max-width: 100%; overflow-x: auto; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+/* Positioned so hidden helper text inside the box cannot stretch the page sideways. */
+.grid-scroll { position: relative; max-width: 100%; overflow-x: auto; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
 .grid { border-collapse: separate; border-spacing: 0; width: 100%; }
 .grid th, .grid td { padding: 4px 8px; text-align: left; vertical-align: top; background: var(--paper); border-bottom: 1px solid var(--line); }
 .grid th { min-width: 160px; background: var(--ground); }
