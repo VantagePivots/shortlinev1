@@ -40,32 +40,40 @@ const LIMITS: StoreLimits = { formulas: FORMULA_BUDGET, boundValues: MAX_BOUND_V
  * can also have waited behind a design change, so the message only suggests them.
  */
 const tooSlow = (): AppError =>
-  new AppError('conflict', 'That took too long. Try again. If this table has long formulas, shortening or removing one will help.');
+  new AppError('busy', 'That took too long. Try again. If this table has long formulas, shortening or removing one will help.');
+
+/** Where the store reports the database errors it turns into plain answers. */
+export interface StoreLog { warn(details: { pgCode: string; pgMessage: string }, message: string): void }
+
+export interface StoreOptions { limits?: StoreLimits; log?: StoreLog }
+
+const NO_LOG: StoreLog = { warn: () => undefined };
 
 /**
  * What a record read or write answers for a database error. When a design change made at the same time pulled the
  * ground from under it: the record table is gone (42P01) means the table is not found; a column gone (42703), or a
- * deadlock Postgres broke by rolling this statement back (40P01), is a clash with that change. A statement cancelled for
- * running past the statement timeout (57014) says it took too long. Any other error is returned as it is.
+ * deadlock Postgres broke by rolling this statement back (40P01), is a clash with that change, and a statement
+ * cancelled for running past the statement timeout (57014) says it took too long; both are `busy`, which a retry can
+ * fix. Each of those is logged with its Postgres code and message only (never the statement or its values). Any other
+ * error is returned as it is and not logged.
  */
-function storeError(err: unknown): unknown {
-  if (isQueryCanceled(err)) return tooSlow();
+export function storeError(err: unknown, log: StoreLog): unknown {
+  const answered = (answer: AppError): AppError => {
+    log.warn(
+      { pgCode: pgCode(err) ?? '', pgMessage: String((err as { message?: unknown }).message ?? '') },
+      answer.code === 'busy' ? 'record store answered busy' : 'record store answered not found',
+    );
+    return answer;
+  };
+  if (isQueryCanceled(err)) return answered(tooSlow());
   switch (pgCode(err)) {
-    case '42P01': return notFound();
+    case '42P01': return answered(notFound());
     case '42703':
-    case '40P01': return appChanging();
+    case '40P01': return answered(appChanging());
     default: return err;
   }
 }
 
-/** Runs a query, answering its error as `storeError` says. */
-async function guarded<T>(run: () => Promise<T>): Promise<T> {
-  try {
-    return await run();
-  } catch (err) {
-    throw storeError(err);
-  }
-}
 const isRecordId = (v: unknown): v is string => typeof v === 'string' && ID_RE.test(v) && BigInt(v) <= MAX_BIGINT;
 
 type Row = Record<string, unknown>;
@@ -118,7 +126,22 @@ function cursorValueFits(cast: SortCast, v: string | boolean | null): boolean {
 }
 
 export class RecordStore {
-  constructor(private readonly pool: Pool, private readonly authorize: Authorize, private readonly limits: StoreLimits = LIMITS) {}
+  private readonly limits: StoreLimits;
+  private readonly log: StoreLog;
+
+  constructor(private readonly pool: Pool, private readonly authorize: Authorize, opts: StoreOptions = {}) {
+    this.limits = opts.limits ?? LIMITS;
+    this.log = opts.log ?? NO_LOG;
+  }
+
+  /** Runs a query, answering its error as `storeError` says. */
+  private async guarded<T>(run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } catch (err) {
+      throw storeError(err, this.log);
+    }
+  }
 
   /**
    * The values bound to a statement, once it is known there are not too many for Postgres to take. The read plan's
@@ -229,7 +252,7 @@ export class RecordStore {
     } catch (err) {
       // A forged cursor value Postgres cannot read (class 22) is the caller's bad link, not a server fault.
       if (cursor && /^22/.test(pgCode(err) ?? '')) throw badCursor();
-      throw storeError(err);
+      throw storeError(err, this.log);
     }
 
     const pageRows = rows.slice(0, pageSize);
@@ -252,7 +275,7 @@ export class RecordStore {
     const plan = await this.plan(ctx, table, decision, p);
     const where = [`r.id = ${p.add(rid)}::bigint`];
     if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
-    const { rows } = await guarded(() => this.pool.query<Row>(
+    const { rows } = await this.guarded(() => this.pool.query<Row>(
       `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r${plan.from} where ${where.join(' and ')}`, this.bound(p)));
     if (!rows[0]) throw notFound();
     return rowToDto(plan, rows[0]);
@@ -285,7 +308,7 @@ export class RecordStore {
       if (fieldId !== null && table.fields.some((f) => f.id === fieldId && f.type === 'link')) {
         throw new AppError('invalid', 'Some fields need attention', { [fieldId]: 'That record no longer exists' });
       }
-      throw storeError(err);
+      throw storeError(err, this.log);
     }
   }
 
@@ -340,7 +363,7 @@ export class RecordStore {
     const q = new Params();
     const exists = [`id = ${q.add(rid)}::bigint`];
     if (decision.recordFilter) exists.push(q.fragment(decision.recordFilter));
-    const found = await guarded(() => this.pool.query(`select 1 from ${target} where ${exists.join(' and ')}`, this.bound(q)));
+    const found = await this.guarded(() => this.pool.query(`select 1 from ${target} where ${exists.join(' and ')}`, this.bound(q)));
     if (found.rowCount) throw new AppError('conflict', 'Someone else changed this record. Reload to see their changes.');
     throw notFound();
   }
@@ -357,7 +380,7 @@ export class RecordStore {
     } catch (err) {
       const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
       if (fieldId !== null) throw await this.linkedFrom(ctx, fieldId, rid);
-      throw storeError(err);
+      throw storeError(err, this.log);
     }
     if (!deleted) throw notFound();
   }
@@ -369,7 +392,7 @@ export class RecordStore {
    * clash is reported as one.
    */
   private async linkedFrom(ctx: AccessContext, fieldId: string, rid: string): Promise<AppError> {
-    return guarded(() => withTransaction(this.pool, async (c) => {
+    return this.guarded(() => withTransaction(this.pool, async (c) => {
       const child = (await c.query<{ id: string; name: string }>(
         `select id, name from core.tables
          where id = (select table_id from core.fields where id = $1 and type = 'link') and app_id = $2 for key share`,

@@ -40,6 +40,6 @@ export interface RecordDto {
 }
 export interface Page<T> { items: T[]; nextCursor: string | null }
 export type ErrorCode = 'unauthenticated' | 'email_unverified' | 'forbidden'
-  | 'not_found' | 'conflict' | 'invalid' | 'rate_limited';
+  | 'not_found' | 'conflict' | 'invalid' | 'rate_limited' | 'busy';
 export interface ApiError { error: { code: ErrorCode; message: string; fields?: Record<string, string> } }
 export interface Me { userId: string; email: string; accountId: string; accountName: string; isOwner: boolean }

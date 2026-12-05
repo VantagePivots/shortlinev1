@@ -40,11 +40,34 @@ test('list, get, create, update and delete after the table was dropped answer no
 test('list, get and update after a field was dropped answer that someone else is changing the app', async () => {
   const s = await setup();
   await deleteField(s.h.pool, s.ctx, s.size);
-  await answers(s.store.list(s.ctx, s.stale, {}), 'conflict', CHANGING);
-  await answers(s.store.get(s.ctx, s.stale, s.record.id), 'conflict', CHANGING);
-  await answers(s.store.update(s.ctx, s.stale, s.record.id, 1, { [s.size]: 50 }), 'conflict', CHANGING);
-  await answers(s.store.update(s.ctx, s.stale, s.record.id, 1, { [s.name]: 'Bin 9' }), 'conflict', CHANGING);
+  await answers(s.store.list(s.ctx, s.stale, {}), 'busy', CHANGING);
+  await answers(s.store.get(s.ctx, s.stale, s.record.id), 'busy', CHANGING);
+  await answers(s.store.update(s.ctx, s.stale, s.record.id, 1, { [s.size]: 50 }), 'busy', CHANGING);
+  await answers(s.store.update(s.ctx, s.stale, s.record.id, 1, { [s.name]: 'Bin 9' }), 'busy', CHANGING);
   // Nothing was written by the refused updates.
   const fresh = (await getTable(s.h.pool, s.stale.id))!;
   expect(await s.store.get(s.ctx, fresh, s.record.id)).toMatchObject({ version: 1, values: { [s.name]: 'Bin 1' } });
+});
+
+test('a read racing a field drop is answered busy and logged through the store\'s logger', async () => {
+  const s = await setup();
+  const lines: [object, string][] = [];
+  const store = new RecordStore(s.h.pool, authorize, { log: { warn: (details, message) => { lines.push([details, message]); } } });
+  await deleteField(s.h.pool, s.ctx, s.size);
+  await answers(store.get(s.ctx, s.stale, s.record.id), 'busy', CHANGING);
+  expect(lines).toEqual([[{ pgCode: '42703', pgMessage: expect.stringContaining('does not exist') }, 'record store answered busy']]);
+});
+
+test('every call that maps a database error logs it, and the log carries no statement text or values', async () => {
+  const s = await setup();
+  const lines: [{ pgCode: string; pgMessage: string }, string][] = [];
+  const store = new RecordStore(s.h.pool, authorize, { log: { warn: (details, message) => { lines.push([details, message]); } } });
+  await deleteField(s.h.pool, s.ctx, s.size);
+  await answers(store.list(s.ctx, s.stale, {}), 'busy', CHANGING);
+  await answers(store.update(s.ctx, s.stale, s.record.id, 1, { [s.name]: 'Secret Bin' }), 'busy', CHANGING);
+  expect(lines).toHaveLength(2);
+  for (const [details] of lines) {
+    expect(Object.keys(details).sort()).toEqual(['pgCode', 'pgMessage']);
+    expect(JSON.stringify(details)).not.toMatch(/Secret Bin|select |update /i);
+  }
 });

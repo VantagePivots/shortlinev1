@@ -448,7 +448,7 @@ test('the guard leaves formulas out in position order once the budget is spent, 
   const table = (await getTable(c.h.pool, pl.table.id))!;
   const kidsTable = (await getTable(c.h.pool, kids.id))!;
   const readWith = async (t: TableDef, budget: { boundValues: number; sqlLength: number }) => {
-    const store = new RecordStore(c.h.pool, authorize, { formulas: { ...budget, valueSize: 1e9 }, boundValues: 65_535 });
+    const store = new RecordStore(c.h.pool, authorize, { limits: { formulas: { ...budget, valueSize: 1e9 }, boundValues: 65_535 } });
     const listed = await store.list(c.ctx, t, { sort: t.fields.find((f) => f.type !== 'formula' && f.type !== 'lookup')!.id });
     const one = await store.get(c.ctx, t, listed.items[0]!.id);
     expect(Object.keys(one.values)).toEqual(Object.keys(listed.items[0]!.values));
@@ -481,8 +481,8 @@ test('a statement that would bind more values than allowed is never sent: the re
   const f = (await addField(c.h.pool, c.ctx, pl.table.id, { name: 'Many', type: 'formula',
     config: { expression: Array(12).fill('"x"').join(' & ') } })).id;
   const table = (await getTable(c.h.pool, pl.table.id))!;
-  const tight = new RecordStore(c.h.pool, authorize, { formulas: { boundValues: 1e9, sqlLength: 1e9, valueSize: 1e9 }, boundValues: 10 });
-  const changing = { code: 'conflict', message: 'Someone else is changing this app. Try again.' };
+  const tight = new RecordStore(c.h.pool, authorize, { limits: { formulas: { boundValues: 1e9, sqlLength: 1e9, valueSize: 1e9 }, boundValues: 10 } });
+  const changing = { code: 'busy', message: 'Someone else is changing this app. Try again.' };
   const before = (await c.store.list(c.ctx, table, {})).items;
   expect(before[0]!.values[f]).toBe('x'.repeat(12));
   await expect(tight.list(c.ctx, table, {})).rejects.toMatchObject(changing);
@@ -680,7 +680,7 @@ test('the bound values of a read\'s formulas total at most 1,000,000 characters;
 // ---------------------------------------------------------------------------------------------------------------
 // The statement timeout
 
-const TOO_SLOW = { code: 'conflict', message: 'That took too long. Try again. If this table has long formulas, shortening or removing one will help.' };
+const TOO_SLOW = { code: 'busy', message: 'That took too long. Try again. If this table has long formulas, shortening or removing one will help.' };
 
 /**
  * A timeout far below what one record of the slow table takes (about 0.4 s here), so the tests that hit it run quickly
@@ -780,7 +780,7 @@ test('a design change that waits past the statement timeout for another change\'
     await holder.query('select 1 from core.tables where id = $1 for update', [table.id]);
     const started = performance.now();
     await expect(addField(c.h.pool, c.ctx, table.id, { name: 'Waits', type: 'text' }))
-      .rejects.toMatchObject({ code: 'conflict', message: 'Someone else is changing this app. Try again.' });
+      .rejects.toMatchObject({ code: 'busy', message: 'Someone else is changing this app. Try again.' });
     expect(performance.now() - started).toBeGreaterThanOrEqual(900);
   } finally {
     await holder.query('rollback');

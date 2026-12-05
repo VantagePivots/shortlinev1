@@ -119,7 +119,7 @@ test(`adding a link field racing record writes ${ROUNDS} times never fails with 
     for (const r of results) {
       if (r.status === 'rejected') {
         expect(r.reason, String((r.reason as { code?: string }).code)).toBeInstanceOf(AppError);
-        expect((r.reason as AppError).code).toBe('conflict');
+        expect(['busy', 'conflict']).toContain((r.reason as AppError).code);
       }
     }
   }
@@ -146,7 +146,7 @@ test(`adding a link racing deleting its target table ${ROUNDS} times ends clean`
       addField(h.pool, ctx, a.id, { name: 'Machine', type: 'link', config: { targetTableId: b.id } }),
       deleteTable(h.pool, ctx, b.id),
     ]);
-    expectOnly(results, ['conflict', 'invalid']);
+    expectOnly(results, ['busy', 'conflict', 'invalid']);
     // One of the two always wins: either the link was added and the table stayed, or the table went and the link was refused.
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     const linkAdded = (await getTable(h.pool, a.id))!.fields.length === 1;
@@ -165,7 +165,7 @@ test(`deleting a link field racing deleting its target table ${ROUNDS} times end
     const b = await createTable(h.pool, ctx, `Machines ${i}`);
     const link = await addField(h.pool, ctx, a.id, { name: 'Machine', type: 'link', config: { targetTableId: b.id } });
     const results = await Promise.allSettled([deleteField(h.pool, ctx, link.id), deleteTable(h.pool, ctx, b.id)]);
-    expectOnly(results, ['conflict']);
+    expectOnly(results, ['busy', 'conflict']);
     expect(results[0]!.status).toBe('fulfilled');
     expect((await getTable(h.pool, a.id))!.fields).toHaveLength(0);
     expect((await getTable(h.pool, b.id)) !== null).toBe(results[1]!.status === 'rejected');
@@ -193,7 +193,7 @@ test(`deleting a linking table racing record deletes on its target ${ROUNDS * 3}
       deleteTable(h.pool, ctx, w.id),
       store.delete(ctx, e, linked.id),
     ]);
-    expectOnly(results, ['conflict', 'not_found']);
+    expectOnly(results, ['busy', 'conflict', 'not_found']);
     expect(results[0]!.status).toBe('fulfilled');
     expect(results[1]!.status).toBe('fulfilled');
     expect(await getTable(h.pool, w.id)).toBeNull();
@@ -203,7 +203,7 @@ test(`deleting a linking table racing record deletes on its target ${ROUNDS * 3}
   expect(await orphanTables(h, o.accountId)).toEqual([]);
 });
 
-test(`record creates on a linking table racing deleteApp ${ROUNDS} times answer only conflict or not_found`, async () => {
+test(`record creates on a linking table racing deleteApp ${ROUNDS} times answer only busy, conflict or not_found`, async () => {
   const h = await makeHarness();
   const o = await owner(h);
   const store = new RecordStore(h.pool, authorize);
@@ -222,7 +222,7 @@ test(`record creates on a linking table racing deleteApp ${ROUNDS} times answer 
       store.create(ctx, w, { [link.id]: target.id }),
     ]);
     // A create that only starts after the app's tables are gone finds no table to insert into: that is not_found.
-    expectOnly(results, ['conflict', 'not_found']);
+    expectOnly(results, ['busy', 'conflict', 'not_found']);
     // Either side can be the one Postgres rolls back; an app delete that lost is simply run again.
     if (results[1]!.status === 'rejected') await deleteApp(h.pool, ctx.appId);
   }
@@ -230,7 +230,7 @@ test(`record creates on a linking table racing deleteApp ${ROUNDS} times answer 
   expect((await h.pool.query('select 1 from core.tables')).rowCount).toBe(0);
 });
 
-test(`record lists and reads on linked tables racing deleteApp ${ROUNDS} times answer only conflict or not_found`, async () => {
+test(`record lists and reads on linked tables racing deleteApp ${ROUNDS} times answer only busy, conflict or not_found`, async () => {
   const h = await makeHarness();
   const o = await owner(h);
   const store = new RecordStore(h.pool, authorize);
@@ -253,7 +253,7 @@ test(`record lists and reads on linked tables racing deleteApp ${ROUNDS} times a
       store.get(ctx, e, machine.id),
       store.list(ctx, w, { linkField: link.id, linkedTo: machine.id }),
     ]);
-    expectOnly(results, ['conflict', 'not_found']);
+    expectOnly(results, ['busy', 'conflict', 'not_found']);
     if (results[2]!.status === 'rejected') await deleteApp(h.pool, ctx.appId);
   }
   expect(await orphanTables(h, o.accountId)).toEqual([]);
@@ -280,7 +280,7 @@ test(`changing a formula racing adding a formula that uses it ${ROUNDS} times le
       updateField(y.h.pool, y.ctx, a.id, { config: { expression: i % 2 ? '[Hours] & ""' : '[Hours] * 3' } }),
       addField(y.h.pool, y.ctx, y.workOrders.id, { name: `Use ${i}`, type: 'formula', config: { expression: '[A] * 2' } }),
     ]);
-    expectOnly(results, ['invalid', 'conflict']);
+    expectOnly(results, ['invalid', 'busy', 'conflict']);
     if (i % 2) expect(results.filter((r) => r.status === 'fulfilled').length).toBe(1);
     await expectAllUsable(y);
     if (results[1]!.status === 'fulfilled') await deleteField(y.h.pool, y.ctx, results[1].value.id);
@@ -303,7 +303,7 @@ test(`changing a formula racing adding, on another table, a formula that reaches
       updateField(y.h.pool, y.ctx, y.f.serviceDue, { config: { expression: '[Name] & ""' } }),
       addField(y.h.pool, y.ctx, y.workOrders.id, { name: `Late ${i}`, type: 'formula', config: { expression: '[Due] < today()' } }),
     ]);
-    expectOnly(results, ['invalid', 'conflict']);
+    expectOnly(results, ['invalid', 'busy', 'conflict']);
     expect(results.filter((r) => r.status === 'fulfilled').length).toBe(1);
     await expectAllUsable(y);
     if (results[1]!.status === 'fulfilled') await deleteField(y.h.pool, y.ctx, results[1].value.id);
@@ -321,7 +321,7 @@ test(`two changes to formulas of one app at once, ${ROUNDS} times, never leave a
   const edit = (id: string, expression: string) => updateField(y.h.pool, y.ctx, id, { config: { expression } });
   for (let i = 0; i < ROUNDS; i++) {
     const results = await Promise.allSettled([edit(a.id, '[Hours] & ""'), edit(b.id, '[A] * 2')]);
-    expectOnly(results, ['invalid', 'conflict']);
+    expectOnly(results, ['invalid', 'busy', 'conflict']);
     expect(results.filter((r) => r.status === 'fulfilled').length).toBeLessThanOrEqual(1);
     await expectAllUsable(y);
     await edit(b.id, '[Hours] + 1');
@@ -341,7 +341,7 @@ test(`changing a formula racing deleting a field its new text uses ${ROUNDS} tim
       updateField(y.h.pool, y.ctx, a.id, { config: { expression: `[Extra ${i}] * 2` } }),
       deleteField(y.h.pool, y.ctx, extra.id),
     ]);
-    expectOnly(results, ['invalid', 'conflict']);
+    expectOnly(results, ['invalid', 'busy', 'conflict']);
     expect(results.filter((r) => r.status === 'fulfilled').length).toBe(1);
     await expectAllUsable(y);
     await updateField(y.h.pool, y.ctx, a.id, { config: { expression: '[Hours] * 2' } });

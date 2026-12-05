@@ -16,3 +16,10 @@ test('unknown AppError codes map to their status', async () => {
   expect(res.statusCode).toBe(409);
   expect(res.json()).toEqual({ error: { code: 'conflict', message: 'Taken' } });
 });
+
+test('busy answers 503 so a client knows trying again may work', async () => {
+  const h = await makeHarness();
+  h.app.get('/busy', async () => { throw new AppError('busy', 'Someone else is changing this app. Try again.'); });
+  const res = await h.app.inject({ method: 'GET', url: '/busy' });
+  expect([res.statusCode, res.json()]).toEqual([503, { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } }]);
+});

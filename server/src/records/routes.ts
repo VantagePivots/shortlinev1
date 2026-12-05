@@ -33,7 +33,7 @@ function listOptions(query: Record<string, unknown>): ListOptions {
 
 export function registerRecordRoutes(app: FastifyInstance, deps: { pool: Pool }): void {
   const { pool } = deps;
-  const store = new RecordStore(pool, authorize);
+  const store = new RecordStore(pool, authorize, { log: app.log });
   const guard = { preHandler: app.requireUser };
 
   app.get<{ Params: { tableId: string } }>('/api/tables/:tableId', guard, async (req) =>

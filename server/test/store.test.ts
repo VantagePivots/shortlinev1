@@ -4,7 +4,7 @@ import type { Me } from '@shortline/shared';
 import { authorize, type AccessContext, type Action, type Authorize } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
 import { addField, createTable, getTable } from '../src/schema/service.js';
-import { RecordStore } from '../src/records/store.js';
+import { RecordStore, storeError, type StoreLog } from '../src/records/store.js';
 import { columnName, qualified, quoteIdent } from '../src/tenant/names.js';
 
 const makeHarness = trackHarnesses();
@@ -337,4 +337,23 @@ test('sorting and paging by a date field works with blanks last', async () => {
   expect(whole.map((r) => r.values[bought])).toEqual(['2021-05-01', '2021-05-01', '2019-01-09', null]);
   const paged = (await pageAll(store, ctx, table, { limit: 1, sort: bought, dir: 'desc' })).flat();
   expect(paged).toEqual(whole.map((r) => r.id));
+});
+
+test('the store answers database errors plainly and logs each one it maps, at warn', () => {
+  const lines: [object, string][] = [];
+  const log: StoreLog = { warn: (details, message) => { lines.push([details, message]); } };
+  const changing = { code: 'busy', message: 'Someone else is changing this app. Try again.' };
+  expect(storeError({ code: '57014', message: 'canceling statement due to statement timeout' }, log)).toMatchObject({
+    code: 'busy', message: 'That took too long. Try again. If this table has long formulas, shortening or removing one will help.' });
+  expect(storeError({ code: '42703', message: 'column "f_1" does not exist' }, log)).toMatchObject(changing);
+  expect(storeError({ code: '40P01', message: 'deadlock detected' }, log)).toMatchObject(changing);
+  expect(storeError({ code: '42P01', message: 'relation "t_1" does not exist' }, log)).toMatchObject({ code: 'not_found', message: 'Not found' });
+  const other = { code: '23502', message: 'null value in column' };
+  expect(storeError(other, log)).toBe(other);
+  expect(lines).toEqual([
+    [{ pgCode: '57014', pgMessage: 'canceling statement due to statement timeout' }, 'record store answered busy'],
+    [{ pgCode: '42703', pgMessage: 'column "f_1" does not exist' }, 'record store answered busy'],
+    [{ pgCode: '40P01', pgMessage: 'deadlock detected' }, 'record store answered busy'],
+    [{ pgCode: '42P01', pgMessage: 'relation "t_1" does not exist' }, 'record store answered not found'],
+  ]);
 });

@@ -18,7 +18,7 @@ export class ApiFailure extends Error {
 const OFFLINE = "Can't reach Shortline. Check your connection and try again.";
 const UNEXPECTED = 'Something went wrong. Try again.';
 
-const CODES: readonly ErrorCode[] = ['unauthenticated', 'email_unverified', 'forbidden', 'not_found', 'conflict', 'invalid', 'rate_limited'];
+const CODES: readonly ErrorCode[] = ['unauthenticated', 'email_unverified', 'forbidden', 'not_found', 'conflict', 'invalid', 'rate_limited', 'busy'];
 
 async function failureFrom(res: Response): Promise<ApiFailure> {
   try {

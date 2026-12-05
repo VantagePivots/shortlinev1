@@ -8,6 +8,7 @@ export const STATUS_BY_CODE: Record<ErrorCode, number> = {
   conflict: 409,
   invalid: 422,
   rate_limited: 429,
+  busy: 503,
 };
 
 export class AppError extends Error {

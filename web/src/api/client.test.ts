@@ -32,3 +32,9 @@ test('a 401 outside /api/auth/ tells the listeners; a failed sign-in does not', 
   await api('GET', '/api/tables/t1').catch(() => undefined);
   expect(heard).toHaveBeenCalledTimes(1);
 });
+
+test('a 503 busy answer is a busy failure with its status and message', async () => {
+  fetchMock.mockResponseOnce(JSON.stringify({ error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } }), { status: 503 });
+  await expect(api('PATCH', '/api/tables/t1/records/r1', { version: 1, values: {} }))
+    .rejects.toMatchObject({ code: 'busy', status: 503, message: 'Someone else is changing this app. Try again.' });
+});
