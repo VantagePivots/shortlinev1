@@ -240,6 +240,16 @@ test('two cells of one record edited before the first answer wait their turn and
   expect(patches()).toHaveLength(2);
 });
 
+test('at desktop width the fields stay in position order whatever names the records', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t1/records': { body: { items: [record(1)], nextCursor: null } } });
+  renderApp(<RecordGrid table={{ ...table, labelFieldId: YEAR_ID }} />);
+  await screen.findByLabelText('Name for record 1');
+  const sorts = screen.getAllByRole('button', { name: /^Sort by/ }).map((b) => b.textContent);
+  expect(sorts).toEqual(['Name', 'Year']);
+  const inputs = within(screen.getAllByRole('row')[1]!).getAllByRole('textbox');
+  expect(inputs[0]).toHaveAccessibleName('Name for record 1');
+});
+
 describe('on a phone', () => {
   const original = window.matchMedia;
   beforeEach(() => {
@@ -280,6 +290,29 @@ describe('on a phone', () => {
     // One link per record, and nothing laid over the rows.
     expect(within(screen.getByRole('table')).getAllByRole('link')).toHaveLength(2);
     expect(document.querySelector('.row-link-col')).toBeNull();
+  });
+
+  test('the pinned cell and its header are the record-name field when another field is chosen', async () => {
+    const named: TableDef = { ...table, labelFieldId: YEAR_ID };
+    mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t1/records': { body: { items: [record(1)], nextCursor: null } } });
+    renderApp(<RecordGrid table={named} />);
+    const link = await screen.findByRole('link', { name: 'Open record 1' });
+    expect(link).toHaveTextContent(/^2001$/);
+    expect(link.closest('td')).toHaveClass('pin');
+    const headers = screen.getAllByRole('columnheader');
+    expect(headers.map((h) => within(h).getByRole('button', { name: /^Sort by/ }).textContent)).toEqual(['Year', 'Name']);
+    expect(headers[0]).toHaveClass('pin');
+    const cells = within(screen.getAllByRole('row')[1]!).getAllByRole('cell');
+    expect(cells.map((c) => c.textContent)).toEqual(['2001', 'Tractor 1']);
+  });
+
+  test("the pinned field's menu opens above the grid, not inside its sticky header cell", async () => {
+    mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t1/records': { body: { items: [record(1)], nextCursor: null } } });
+    renderApp(<RecordGrid table={table} />);
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Field options for Name' }));
+    const dialog = screen.getByRole('dialog', { name: 'Field options for Name' });
+    expect(dialog.closest('th')).toBeNull();
+    expect(dialog.parentElement?.parentElement).toBe(document.body);
   });
 
   test('tapping anywhere in a row opens that record', async () => {

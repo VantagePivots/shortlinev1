@@ -376,6 +376,14 @@ test('loads named by their ticket: choosing the field records are named by', asy
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'field-menu-record-name');
   await menu.getByRole('button', { name: 'Close' }).click();
+  if (isPhone(info)) {
+    // On a phone the pinned first column is the record name.
+    await expect(page.getByRole('columnheader').first()).toHaveText(/^Ticket/);
+    await expect(page.getByRole('link', { name: 'Open record 1' })).toHaveText('T-100');
+    await expect(page.getByRole('link', { name: 'Open record 2' })).toHaveText('T-101');
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'loads-table');
+  }
 
   // A new delivery now picks its load by ticket.
   await page.getByRole('link', { name: 'Back to tables' }).click();

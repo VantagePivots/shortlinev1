@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { FormAlert } from '../ui';
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
@@ -10,7 +11,10 @@ interface ModalProps {
   children: ReactNode;
 }
 
-/** A small in-page dialog: Escape closes it, Tab stays inside it, and focus goes back to what opened it. */
+/**
+ * A small in-page dialog: Escape closes it, Tab stays inside it, and focus goes back to what opened it. It is drawn at
+ * the end of the page, so a sticky grid cell that opens it cannot keep it under the cells after it.
+ */
 export function Modal({ title, role = 'dialog', onClose, children }: ModalProps) {
   const titleId = useId();
   const box = useRef<HTMLDivElement>(null);
@@ -44,13 +48,14 @@ export function Modal({ title, role = 'dialog', onClose, children }: ModalProps)
     }
   }
 
-  return (
+  return createPortal(
     <div className="modal-backdrop">
       <div ref={box} className="modal" role={role} aria-modal="true" aria-labelledby={titleId} tabIndex={-1} onKeyDown={onKeyDown}>
         <h2 id={titleId}>{title}</h2>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

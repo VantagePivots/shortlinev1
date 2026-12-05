@@ -3,7 +3,8 @@ import type { CellValue, FieldDef, LinkValue, TableDef } from '@shortline/shared
 /** Lookup and rollup values come from other records; they are shown but never written. */
 export const isCalculated = (field: FieldDef): boolean => field.type === 'lookup' || field.type === 'rollup';
 
-const isPlain = (field: FieldDef): boolean => field.type !== 'link' && !isCalculated(field);
+/** Text, number, date, checkbox and choice fields: the kinds whose value is stored in the record itself. */
+export const isPlain = (field: FieldDef): boolean => field.type !== 'link' && !isCalculated(field);
 
 /** The field a table's records are named by, by the server's rule: the chosen field while it is a plain field of the table, else the first plain field by position. */
 export function recordNameField(table: TableDef): FieldDef | null {

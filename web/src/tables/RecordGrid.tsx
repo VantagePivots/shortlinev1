@@ -5,7 +5,7 @@ import { ApiFailure } from '../api/client';
 import { CellEditor } from './CellEditor';
 import { FieldMenu } from './FieldMenu';
 import { useRecords, type Sort } from './useRecords';
-import { displayText, isCalculated, toWire } from './values';
+import { displayText, isCalculated, recordNameField, toWire } from './values';
 
 type CellErrors = Record<string, Record<string, string>>; // record id -> field id -> message
 /**
@@ -40,6 +40,9 @@ function usePhone(): boolean {
 export function RecordGrid({ table }: { table: TableDef }) {
   const fields = [...table.fields].sort((a, b) => a.position - b.position);
   const phone = usePhone();
+  // On a phone the pinned first cell is the record's link, so it shows the field the record is named by.
+  const nameField = phone ? recordNameField(table) : null;
+  const columns = nameField ? [nameField, ...fields.filter((f) => f.id !== nameField.id)] : fields;
   const navigate = useNavigate();
   const [sort, setSort] = useState<Sort>({ fieldId: 'id', dir: 'asc' });
   // A field that was just deleted can't be sorted by any more.
@@ -176,7 +179,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
           <thead>
             <tr>
               {phone ? null : <th scope="col" className="open-col"><span className="sr-only">Open</span></th>}
-              {fields.map((field, i) => {
+              {columns.map((field, i) => {
                 const active = activeSort.fieldId === field.id;
                 return (
                   <th key={field.id} scope="col" className={i === 0 ? 'pin' : undefined} aria-sort={active ? (activeSort.dir === 'asc' ? 'ascending' : 'descending') : undefined}>
@@ -196,7 +199,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
             {list.records.map((record, index) => (
               <tr key={record.id} className={phone ? 'tappable' : undefined} onClick={phone ? (e) => openFromRow(e, record) : undefined}>
                 {phone ? null : <td className="open-col"><Link to={recordPath(record)}>Open</Link></td>}
-                {fields.map((field, i) => {
+                {columns.map((field, i) => {
                   const key = cellKey(record.id, field.id);
                   // What was last committed in the cell until a save confirms it, then what the server holds.
                   const pending = unsaved[key];

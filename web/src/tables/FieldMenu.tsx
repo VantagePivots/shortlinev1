@@ -6,7 +6,7 @@ import { FormAlert, TextField } from '../ui';
 import { ChoicesField, linesOf } from './ChoicesField';
 import { ConfirmDialog, deleteQuestion, Modal } from './Dialogs';
 import { recordsKey, tableKey, tablesKey } from './useRecords';
-import { isCalculated, recordNameField } from './values';
+import { isPlain, recordNameField } from './values';
 
 type View = 'closed' | 'options' | 'rename' | 'choices' | 'delete';
 
@@ -19,7 +19,7 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
   const queryClient = useQueryClient();
   const appId = table.appId;
   const namesRecords = recordNameField(table)?.id === field.id;
-  const canNameRecords = field.type !== 'link' && !isCalculated(field);
+  const canNameRecords = isPlain(field);
   const [view, setView] = useState<View>('closed');
   const [name, setName] = useState(field.name);
   const [nameError, setNameError] = useState<string | undefined>();
