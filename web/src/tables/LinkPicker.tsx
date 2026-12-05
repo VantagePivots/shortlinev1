@@ -21,6 +21,11 @@ interface Props {
   /** The value is required where the picker is used (a form's required field): the search box says so to assistive technology. */
   required?: boolean;
   /**
+   * The picker stays exactly as it is and takes no change (a form while its save is out): no search opens, and Change,
+   * Clear and the results do nothing. Its controls say they are unavailable (`aria-disabled`, which keeps focus).
+   */
+  readOnly?: boolean;
+  /**
    * Escape with the search closed: the holder goes back to the saved value (the grid's cells). Returns whether it did; it
    * keeps the value while a save of it is out or its record is locked.
    */
@@ -57,7 +62,7 @@ function placeBelow(box: DOMRect): Place {
   return { left, width: listWidth, maxHeight: Math.min(280, Math.max(below, 96)), top: box.bottom };
 }
 
-export function LinkPicker({ field, value, label, error, failure, onCommit, onDiscard, required = false }: Props) {
+export function LinkPicker({ field, value, label, error, failure, onCommit, onDiscard, required = false, readOnly = false }: Props) {
   const targetTableId = field.config?.kind === 'link' ? field.config.targetTableId : '';
   const errorId = `${useId()}-error`;
   const [changing, setChanging] = useState(false);
@@ -145,7 +150,13 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
     };
   }, [listed, reposition, results]);
 
+  // A list open as the picker turns read-only closes, leaving the closed search box or the picked record.
+  useEffect(() => {
+    if (readOnly) close();
+  }, [readOnly]);
+
   function typed(next: string) {
+    if (readOnly) return;
     setText(next);
     setOpen(true);
     // Results for the old text are not offered for the new, and an answer still on its way for it is dropped.
@@ -156,6 +167,7 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
   }
 
   function opened() {
+    if (readOnly) return;
     if (quiet.current) {
       quiet.current = false;
       return;
@@ -190,6 +202,7 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
   }
 
   function pick(record: RecordDto) {
+    if (readOnly) return;
     const next = { id: record.id, label: record.label };
     close();
     setChanging(false);
@@ -198,6 +211,7 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
   }
 
   function clear() {
+    if (readOnly) return;
     close();
     setChanging(false);
     focusNext.current = 'input';
@@ -205,6 +219,7 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    if (readOnly) return;
     // With the search closed, Escape asks the holder to go back to the saved value; the first Escape closes an open search.
     if (e.key === 'Escape' && onDiscard && !(editing && (open || changing))) {
       e.preventDefault();
@@ -253,6 +268,8 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
               aria-label={`Search for ${label}`}
               aria-invalid={error ? true : undefined}
               aria-required={required ? true : undefined}
+              aria-disabled={readOnly ? true : undefined}
+              readOnly={readOnly}
               autoComplete="off"
               value={text}
               onChange={(e) => typed(e.target.value)}
@@ -285,8 +302,9 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
         ) : value ? (
           <>
             <Link className="link-name" to={`/tables/${targetTableId}/records/${value.id}`}>{value.label}</Link>
-            <button ref={change} type="button" onClick={() => { setChanging(true); focusNext.current = 'input'; }}>Change</button>
-            <button type="button" onClick={clear}>Clear</button>
+            <button ref={change} type="button" aria-disabled={readOnly ? true : undefined}
+              onClick={() => { if (!readOnly) { setChanging(true); focusNext.current = 'input'; } }}>Change</button>
+            <button type="button" aria-disabled={readOnly ? true : undefined} onClick={clear}>Clear</button>
           </>
         ) : null}
       </div>

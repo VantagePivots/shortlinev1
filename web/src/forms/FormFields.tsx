@@ -92,7 +92,7 @@ function InputLine({ field, required, value, error, readOnly, onChange }: InputP
     return (
       <>
         <Head field={field} required={required} />
-        <LinkPicker field={field} value={isLinkValue(value) ? value : null} label={field.name} required={required} error={error} onCommit={onChange} />
+        <LinkPicker field={field} value={isLinkValue(value) ? value : null} label={field.name} required={required} readOnly={readOnly} error={error} onCommit={onChange} />
       </>
     );
   }
@@ -101,7 +101,7 @@ function InputLine({ field, required, value, error, readOnly, onChange }: InputP
     return (
       <>
         {groupHead}
-        <ButtonGroup name={field.name} describedBy={describedBy} error={error}
+        <ButtonGroup name={field.name} describedBy={describedBy} error={error} readOnly={readOnly}
           buttons={choices.map(([text, meaning]) => ({ text, pressed: value === meaning, press: () => { if (value !== meaning) onChange(meaning); } }))} />
       </>
     );
@@ -113,7 +113,7 @@ function InputLine({ field, required, value, error, readOnly, onChange }: InputP
     return (
       <>
         {groupHead}
-        <ButtonGroup name={field.name} describedBy={describedBy} error={error}
+        <ButtonGroup name={field.name} describedBy={describedBy} error={error} readOnly={readOnly}
           buttons={shown.map((option) => ({
             text: option,
             pressed: value === option,
@@ -134,10 +134,12 @@ function InputLine({ field, required, value, error, readOnly, onChange }: InputP
   );
 }
 
-function ButtonGroup({ name, describedBy, error, buttons }: {
+function ButtonGroup({ name, describedBy, error, readOnly, buttons }: {
   name: string;
   describedBy: string | undefined;
   error: string | undefined;
+  /** The buttons say they are unavailable and do nothing, keeping focus (a disabled button would lose it). */
+  readOnly: boolean;
   buttons: { text: string; pressed: boolean; press(): void }[];
 }) {
   const errorId = `${useId()}-error`;
@@ -145,7 +147,8 @@ function ButtonGroup({ name, describedBy, error, buttons }: {
   return (
     <div className="cell">
       <div role="group" aria-label={name} aria-describedby={description || undefined} className="choice-group">
-        {buttons.map((b) => <button type="button" key={b.text} aria-pressed={b.pressed} onClick={b.press}>{b.text}</button>)}
+        {buttons.map((b) => <button type="button" key={b.text} aria-pressed={b.pressed} aria-disabled={readOnly ? true : undefined}
+          onClick={() => { if (!readOnly) b.press(); }}>{b.text}</button>)}
       </div>
       {error ? <p id={errorId} className="field-error cell-error">{error}</p> : null}
     </div>

@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
@@ -268,4 +268,75 @@ test('a form id that is not a plain id is still asked for as a form, and is not 
   expect(await screen.findByText("This form doesn't exist or you don't have access to it.")).toBeInTheDocument();
   const asked = fetchMock.mock.calls.map((c) => new URL(String(c[0]), 'http://localhost').pathname).filter((p) => p !== '/api/me');
   expect(asked).toEqual(['/api/forms/..%2Fme']);
+});
+
+/** Answers fetches for the Everything form; the first POST waits for `gate.release` and every POST answers busy. */
+function gatedEverything() {
+  const gate = { release: () => {} };
+  let first = true;
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (url.pathname === '/api/forms/fm2') return JSON.stringify(everything);
+    if (req.method === 'POST') {
+      if (first) {
+        first = false;
+        await new Promise<void>((resolve) => { gate.release = resolve; });
+      }
+      return { status: 503, body: JSON.stringify({ error: { code: 'busy', message: BUSY } }) };
+    }
+    return { status: 404, body: '{}' };
+  });
+  return gate;
+}
+
+test('a change that reaches the date input while the entry is on its way is not shown, and Try again sends what was sent', async () => {
+  const gate = gatedEverything();
+  renderApp(<App />, '/forms/fm2');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Everything' });
+  const due = screen.getByLabelText('Due');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled());
+  fireEvent.change(due, { target: { value: '2027-03-04' } });
+  expect(due).toHaveValue('2027-01-15');
+  gate.release();
+  expect(await screen.findByRole('alert')).toHaveTextContent(`Not saved. ${BUSY}`);
+  expect(due).toHaveValue('2027-01-15');
+  await user.click(screen.getByRole('button', { name: 'Try again' }));
+  await vi.waitFor(() => expect(calls('POST')).toHaveLength(2));
+  expect(bodies('POST')[1]).toEqual(bodies('POST')[0]);
+  expect(bodies('POST')[0].values.f_k_due).toBe('2027-01-15');
+});
+
+test('while the entry is on its way, buttons, the choice list and the link picker say they are unavailable and change nothing', async () => {
+  const gate = gatedEverything();
+  renderApp(<App />, '/forms/fm2');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Everything' });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled());
+  const size = screen.getByRole('group', { name: 'Size' });
+  const done = screen.getByRole('group', { name: 'Done' });
+  const unit = screen.getByRole('group', { name: 'Unit' });
+  const colour = screen.getByRole('combobox', { name: 'Colour' });
+  const held = [...within(size).getAllByRole('button'), ...within(done).getAllByRole('button'), colour,
+    within(unit).getByRole('button', { name: 'Change' }), within(unit).getByRole('button', { name: 'Clear' })];
+  for (const control of held) expect(control).toHaveAttribute('aria-disabled', 'true');
+  await user.click(within(size).getByRole('button', { name: 'S' }));
+  await user.click(within(done).getByRole('button', { name: 'No' }));
+  await user.selectOptions(colour, 'Red');
+  await user.click(within(unit).getByRole('button', { name: 'Change' }));
+  await user.click(within(unit).getByRole('button', { name: 'Clear' }));
+  expect(within(size).getByRole('button', { name: 'M' })).toHaveAttribute('aria-pressed', 'true');
+  expect(within(size).getByRole('button', { name: 'S' })).toHaveAttribute('aria-pressed', 'false');
+  expect(within(done).getByRole('button', { name: 'Yes' })).toHaveAttribute('aria-pressed', 'true');
+  expect(colour).toHaveValue('');
+  expect(within(unit).getByRole('link', { name: 'North 40' })).toBeInTheDocument();
+  expect(within(unit).queryByRole('searchbox')).not.toBeInTheDocument();
+  gate.release();
+  expect(await screen.findByRole('alert')).toHaveTextContent(`Not saved. ${BUSY}`);
+  for (const control of held) expect(control).not.toHaveAttribute('aria-disabled');
+  await user.click(within(size).getByRole('button', { name: 'S' }));
+  expect(within(size).getByRole('button', { name: 'S' })).toHaveAttribute('aria-pressed', 'true');
 });

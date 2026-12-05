@@ -35,6 +35,32 @@ test('a required picker marks its search box aria-required, and one that is not 
   expect(screen.getByRole('searchbox', { name: 'Search for Equipment' })).not.toHaveAttribute('aria-required');
 });
 
+test('a read-only picker stays as it is: its search box opens no search, and Change and Clear do nothing', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t1/records': { body: { items: [machine('7', 'JD 8245R')], nextCursor: null } } });
+  const onCommit = vi.fn();
+  const user = userEvent.setup();
+  const { unmount } = renderApp(<LinkPicker field={link} value={null} label="Equipment" readOnly onCommit={onCommit} />);
+  const search = screen.getByRole('searchbox', { name: 'Search for Equipment' });
+  expect(search).toHaveAttribute('aria-disabled', 'true');
+  await user.click(search);
+  expect(search).toHaveFocus();
+  await user.type(search, 'jd');
+  expect(search).toHaveValue('');
+  expect(screen.queryByRole('button', { name: 'JD 8245R' })).not.toBeInTheDocument();
+  expect(fetchMock.mock.calls.filter((c) => String(c[0]).startsWith('/api/tables/t1/records'))).toHaveLength(0);
+  unmount();
+
+  renderApp(<LinkPicker field={link} value={{ id: '7', label: 'JD 8245R' }} label="Equipment" readOnly onCommit={onCommit} />);
+  for (const name of ['Change', 'Clear']) {
+    const button = screen.getByRole('button', { name });
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    await user.click(button);
+  }
+  expect(screen.getByRole('link', { name: 'JD 8245R' })).toBeInTheDocument();
+  expect(screen.queryByRole('searchbox')).not.toBeInTheDocument();
+  expect(onCommit).not.toHaveBeenCalled();
+});
+
 test('a saved link shows its label as a link to that record, and Clear commits null', async () => {
   mockApi({ 'GET /api/me': { body: owner } });
   const onCommit = vi.fn();

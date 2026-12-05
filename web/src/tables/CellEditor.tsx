@@ -20,7 +20,10 @@ interface Props {
   live?: boolean;
   /** The value is required where the editor is used (a form's required field): the input says so to assistive technology. */
   required?: boolean;
-  /** The text box keeps focus but takes no typing (a form while its save is out). */
+  /**
+   * The editor keeps focus but takes no change (a form while its save is out), so it always shows `value`: a text box is
+   * read-only, and a list or tick box says it is unavailable (`aria-disabled`, which unlike `disabled` keeps focus).
+   */
   readOnly?: boolean;
   /**
    * Set (as a new object each time) when the last save of this cell failed for a reason other than a field message.
@@ -93,6 +96,14 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
     'aria-required': required ? true : undefined,
     'aria-describedby': error ? errorId : undefined,
   };
+  // A read-only list or tick box is kept from changing at the press, so it never shows another value even for a moment;
+  // Tab still moves on.
+  const hold = readOnly ? {
+    'aria-disabled': true,
+    onMouseDown: (e: { preventDefault(): void }) => e.preventDefault(),
+    onClick: (e: { preventDefault(): void }) => e.preventDefault(),
+    onKeyDown: (e: KeyboardEvent<HTMLElement>) => { if (e.key !== 'Tab') e.preventDefault(); },
+  } : {};
   const message = error ? <p id={errorId} className="field-error cell-error">{error}</p> : null;
   const retryButton = onRetry && !locked ? <RetryButton failure={failure} onRetry={onRetry} className="cell-retry" /> : null;
   // Escape in a grid cell goes back to the saved value (the grid keeps the cell's value while a save of it is out).
@@ -111,7 +122,7 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
   if (field.type === 'checkbox') {
     return (
       <div className="cell">
-        <input {...common} type="checkbox" className="cell-check" disabled={locked} checked={value === true} onChange={(e) => onCommit(e.target.checked)} onKeyDown={escape} />
+        <input {...common} type="checkbox" className="cell-check" disabled={locked} checked={value === true} onChange={(e) => { if (!readOnly) onCommit(e.target.checked); }} onKeyDown={escape} {...hold} />
         {retryButton}
         {message}
       </div>
@@ -123,7 +134,7 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
     const known = typeof value === 'string' && value !== '' && !options.includes(value);
     return (
       <div className="cell">
-        <select {...common} disabled={locked} value={typeof value === 'string' ? value : ''} onChange={(e) => onCommit(e.target.value === '' ? null : e.target.value)} onKeyDown={escape}>
+        <select {...common} disabled={locked} value={typeof value === 'string' ? value : ''} onChange={(e) => { if (!readOnly) onCommit(e.target.value === '' ? null : e.target.value); }} onKeyDown={escape} {...hold}>
           <option value=""></option>
           {known ? <option value={value}>{value}</option> : null}
           {options.map((o) => <option key={o} value={o}>{o}</option>)}
@@ -135,6 +146,7 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
   }
 
   function commit(fromEnter: boolean) {
+    if (readOnly) return;
     dirty.current = false;
     const next = parse(field, draft);
     if (next === value) {
@@ -148,6 +160,7 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (readOnly) return;
     if (e.key === 'Enter' && !live) {
       e.preventDefault();
       commit(true);
@@ -170,6 +183,9 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
         disabled={locked}
         readOnly={readOnly}
         onChange={(e) => {
+          // A change can still reach a read-only box (a date picker, a paste, autofill); it is not taken, and the box
+          // goes back to showing its value.
+          if (readOnly) return;
           setDraft(e.target.value);
           dirty.current = !live;
           sent.current = null;

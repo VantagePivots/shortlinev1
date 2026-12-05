@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { FieldDef } from '@shortline/shared';
 import { CellEditor } from './CellEditor';
@@ -94,6 +94,39 @@ test('a read-only editor keeps focus and takes no typing', async () => {
   expect(input).not.toHaveAttribute('readonly');
   await user.type(input, 'x');
   expect(onCommit).toHaveBeenLastCalledWith('T-1x');
+});
+
+test('a change that reaches a read-only editor (a date picker, a paste) is not shown and not committed', () => {
+  const onCommit = vi.fn();
+  const { unmount } = render(<CellEditor live readOnly field={dateField} value="2026-12-01" error={undefined} onCommit={onCommit} />);
+  const day = screen.getByLabelText('Due');
+  fireEvent.change(day, { target: { value: '2027-03-04' } });
+  expect(day).toHaveValue('2026-12-01');
+  unmount();
+  render(<CellEditor live readOnly field={textField} value="T-1" error={undefined} onCommit={onCommit} />);
+  const name = screen.getByLabelText('Name');
+  fireEvent.change(name, { target: { value: 'pasted' } });
+  expect(name).toHaveValue('T-1');
+  expect(onCommit).not.toHaveBeenCalled();
+});
+
+test('a read-only choice list says it is unavailable, keeps focus and keeps its value', async () => {
+  const onCommit = vi.fn();
+  const user = userEvent.setup();
+  const { rerender } = render(<CellEditor live field={choiceField} value="Red" error={undefined} onCommit={onCommit} />);
+  const select = screen.getByRole('combobox', { name: 'Kind' });
+  expect(select).not.toHaveAttribute('aria-disabled');
+  await user.click(select);
+  rerender(<CellEditor live readOnly field={choiceField} value="Red" error={undefined} onCommit={onCommit} />);
+  expect(select).toHaveAttribute('aria-disabled', 'true');
+  expect(select).toBeEnabled();
+  expect(select).toHaveFocus();
+  await user.keyboard('{ArrowDown}');
+  await user.selectOptions(select, 'Green');
+  fireEvent.change(select, { target: { value: 'Green' } });
+  expect(select).toHaveValue('Red');
+  expect(select).toHaveFocus();
+  expect(onCommit).not.toHaveBeenCalled();
 });
 
 test('date, checkbox and choice cells use their own controls', async () => {
