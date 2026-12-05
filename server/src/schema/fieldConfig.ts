@@ -1,7 +1,10 @@
 // Settings of link, lookup and rollup fields. Ids arriving in a request body are checked for shape before any query
 // uses them, and a table or field outside the caller's app gets the same message as a missing one.
-import type { FieldConfig, FieldDef, FieldType, FormulaConfig, RollupFn, TableDef } from '@shortline/shared';
-import { checkFormula, formulaErrorText, FORMULA_LIMITS, type StoredFormula } from '@shortline/shared/formula';
+import type { FieldConfig, FieldDef, FieldType, FormulaConfig, FormulaType, RollupFn, TableDef } from '@shortline/shared';
+import {
+  checkFormula, fieldFormulaType, formulaErrorText, FORMULA_LIMITS, isSimpleFormula, lookupTargetProblem, readFormulaConfig,
+  rollupTargetProblem, typeStoredFormula, type StoredFormula,
+} from '@shortline/shared/formula';
 import { AppError } from '../errors.js';
 import { isUuid, notFound } from '../lib/common.js';
 import { isPlainType } from './fieldTypes.js';
@@ -64,6 +67,34 @@ function fieldIn(table: TableDef, id: unknown): FieldDef | undefined {
   return fieldId ? table.fields.find((f) => f.id === fieldId) : undefined;
 }
 
+/**
+ * The kind a simple formula works out to now, from its tree and the kinds of its plain fields, not from the result
+ * kind stored with it; null when it works out to none. A simple formula uses only plain fields, so there is no loop.
+ */
+function currentKind(formula: FieldDef, fields: readonly FieldDef[]): FormulaType | null {
+  const byId = new Map(fields.map((f) => [f.id, f]));
+  const kindOf = (f: FieldDef): FormulaType | null => {
+    if (f.type !== 'formula') {
+      const kind = fieldFormulaType(f, { fields, tables: new Map() });
+      return kind === 'link' ? null : kind;
+    }
+    const stored = readFormulaConfig(f.config);
+    if (!stored) return null;
+    return typeStoredFormula(stored.ast, (id) => {
+      const used = byId.get(id);
+      return used ? kindOf(used) : null;
+    })?.type ?? null;
+  };
+  return kindOf(formula);
+}
+
+/** The target as a rollup should judge it: a simple formula carries the kind it works out to now; one that works out to none is no target. */
+function withCurrentKind(target: FieldDef | undefined, fields: readonly FieldDef[]): FieldDef | undefined {
+  if (target?.type !== 'formula' || !isSimpleFormula(target, fields)) return target;
+  const kind = currentKind(target, fields);
+  return kind === null ? undefined : { ...target, config: { ...(target.config as FormulaConfig), resultType: kind } };
+}
+
 const linkTargetTableId = (f: FieldDef | undefined): string | null =>
   f?.type === 'link' && f.config?.kind === 'link' ? f.config.targetTableId : null;
 
@@ -115,7 +146,8 @@ export async function checkFieldConfig(
     if (!link || !targetTableId) throw invalid('linkFieldId', 'Choose a link field in this table');
     const target = await appTable(q, appId, targetTableId);
     const field = target ? fieldIn(target, raw.targetFieldId) : undefined;
-    if (!field || !isPlainType(field.type)) throw invalid('targetFieldId', 'Choose a field in the linked table');
+    const problem = lookupTargetProblem(field, target?.fields ?? []);
+    if (problem !== null || !field) throw invalid('targetFieldId', problem ?? 'Choose a field in the linked table');
     return { kind: 'lookup', linkFieldId: link.id, targetFieldId: field.id };
   }
 
@@ -134,10 +166,8 @@ export async function checkFieldConfig(
     if (raw.targetFieldId !== undefined && raw.targetFieldId !== null) throw invalid('targetFieldId', "Count doesn't use a field");
     return { kind: 'rollup', childTableId: child.id, linkFieldId: link.id, fn: rollupFn, targetFieldId: null };
   }
-  const numeric = rollupFn === 'sum' || rollupFn === 'avg';
   const field = fieldIn(child, raw.targetFieldId);
-  if (!field || !(field.type === 'number' || (!numeric && field.type === 'date'))) {
-    throw invalid('targetFieldId', numeric ? 'Choose a number field' : 'Choose a number or date field');
-  }
+  const problem = rollupTargetProblem(rollupFn, withCurrentKind(field, child.fields), child.fields);
+  if (problem !== null || !field) throw invalid('targetFieldId', problem ?? 'Choose a number or date field');
   return { kind: 'rollup', childTableId: child.id, linkFieldId: link.id, fn: rollupFn, targetFieldId: field.id };
 }

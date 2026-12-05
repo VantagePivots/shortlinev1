@@ -12,7 +12,7 @@ import { trackHarnesses, type Harness } from './harness.js';
 import { buildShop } from './shop.js';
 
 const makeHarness = trackHarnesses();
-const FIELD_MESSAGE = 'Choose a field of this table that is not a link or a calculated field';
+const FIELD_MESSAGE = 'Choose a field of this table that is not a link, lookup or rollup';
 
 async function ownerContext(h: Harness, email?: string): Promise<AccessContext> {
   const o = await h.signUpVerified(email, email ? 'Other Farm' : undefined);

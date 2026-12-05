@@ -111,7 +111,7 @@ test('PATCH a table with labelFieldId chooses the field its records are named by
   const serial = (await s.post(`/api/tables/${s.eq}/fields`, { name: 'Serial', type: 'text' })).json().id as string;
   const link = (await s.post(`/api/tables/${s.wo}/fields`, { name: 'Equipment', type: 'link', config: { targetTableId: s.eq } })).json().id as string;
   const fieldMessage = {
-    error: { code: 'invalid', message: 'Some fields need attention', fields: { labelFieldId: 'Choose a field of this table that is not a link or a calculated field' } },
+    error: { code: 'invalid', message: 'Some fields need attention', fields: { labelFieldId: 'Choose a field of this table that is not a link, lookup or rollup' } },
   };
 
   const chosen = await s.patch(`/api/tables/${s.eq}`, { labelFieldId: serial });

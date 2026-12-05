@@ -6,6 +6,7 @@
 // one that finds its app or table gone answers not_found.
 import { randomUUID } from 'node:crypto';
 import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
+import { isSimpleFormula } from '@shortline/shared/formula';
 import { authorize, type AccessContext } from '../access/authorize.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
@@ -104,12 +105,14 @@ export async function createTable(pool: Pool, ctx: AccessContext, rawName: strin
   return { id, appId: ctx.appId, name, labelFieldId: null, fields: [] };
 }
 
-const notALabelField = () => invalid({ labelFieldId: 'Choose a field of this table that is not a link or a calculated field' });
+const notALabelField = () => invalid({ labelFieldId: 'Choose a field of this table that is not a link, lookup or rollup' });
+const labelFormulaNotSimple = () => invalid({ labelFieldId: "This formula uses a lookup or rollup, so it can't name records" });
 
 /**
  * Applies a checked change to a table's name and the field its records are named by, in one transaction: the table
- * row, then the chosen field's row (the design lock order). The field must be a plain field of this very table; any
- * other id, including one deleted meanwhile, gets the same field message.
+ * row, then the chosen field's row (the design lock order). The field must be a plain field or a simple formula of
+ * this very table; a link, lookup or rollup, or any other id (one deleted meanwhile included), gets the same field
+ * message, and a formula that is not simple gets its own.
  */
 async function changeTable(
   pool: Pool, ctx: AccessContext, tableId: string, change: { name?: string; labelFieldId?: string | null },
@@ -128,10 +131,13 @@ async function changeTable(
       const fieldId = change.labelFieldId;
       if (fieldId !== null) {
         if (!isUuid(fieldId)) throw notALabelField();
-        const { rows } = await client.query<{ type: FieldType }>(
-          'select type from core.fields where id = $1 and table_id = $2 for update', [fieldId, tableId],
-        );
-        if (!rows[0] || !isPlainType(rows[0].type)) throw notALabelField();
+        // The table row is held, so its fields stay as read; the field row is locked next, as in the design lock order.
+        const own = await getTable(client, tableId);
+        const chosen = own?.fields.find((f) => f.id === fieldId.toLowerCase());
+        if (!own || !chosen || !(isPlainType(chosen.type) || chosen.type === 'formula')) throw notALabelField();
+        const locked = await client.query('select 1 from core.fields where id = $1 and table_id = $2 for update', [chosen.id, tableId]);
+        if (!locked.rows[0]) throw notALabelField();
+        if (chosen.type === 'formula' && !isSimpleFormula(chosen, own.fields)) throw labelFormulaNotSimple();
       }
       try {
         await client.query('update core.tables set label_field_id = $2 where id = $1', [tableId, fieldId]);
