@@ -25,9 +25,9 @@ test('uuids, numbers and Postgres error codes', () => {
   expect(notFound()).toMatchObject({ code: 'not_found', message: 'Not found' });
 });
 test('a fields row maps to a FieldDef', () => {
-  expect(fieldColumns('f')).toBe('f.id, f.table_id, f.name, f.type, f.required, f.position, f.options');
-  expect(toFieldDef({ id: 'a', table_id: 't', name: 'Year', type: 'number', required: false, position: 2, options: null }))
-    .toEqual({ id: 'a', tableId: 't', name: 'Year', type: 'number', required: false, position: 2, options: null });
+  expect(fieldColumns('f')).toBe('f.id, f.table_id, f.name, f.type, f.required, f.position, f.options, f.config');
+  expect(toFieldDef({ id: 'a', table_id: 't', name: 'Year', type: 'number', required: false, position: 2, options: null, config: null }))
+    .toEqual({ id: 'a', tableId: 't', name: 'Year', type: 'number', required: false, position: 2, options: null, config: null });
 });
 test('each helper is defined only in server/src/lib', () => {
   const src = fileURLToPath(new URL('../src', import.meta.url));

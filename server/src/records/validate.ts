@@ -59,6 +59,8 @@ function checkValue(field: FieldDef, v: unknown): Checked {
       if (typeof v !== 'string') return bad('Pick one of the listed choices');
       if (isBlank(v)) return good(null);
       return field.options?.includes(v) ? good(v) : bad('Pick one of the listed choices');
+    default:
+      return bad('This field is calculated');
   }
 }
 

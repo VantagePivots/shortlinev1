@@ -1,11 +1,21 @@
-export type FieldType = 'text' | 'number' | 'date' | 'checkbox' | 'choice';
+export type PlainFieldType = 'text' | 'number' | 'date' | 'checkbox' | 'choice';
+export type FieldType = PlainFieldType | 'link' | 'lookup' | 'rollup';
+export type RollupFn = 'count' | 'sum' | 'avg' | 'min' | 'max';
+export interface LinkConfig { kind: 'link'; targetTableId: string }
+export interface LookupConfig { kind: 'lookup'; linkFieldId: string; targetFieldId: string }
+export interface RollupConfig {
+  kind: 'rollup'; childTableId: string; linkFieldId: string; fn: RollupFn; targetFieldId: string | null;
+}
+export type FieldConfig = LinkConfig | LookupConfig | RollupConfig;
 export interface FieldDef {
   id: string; tableId: string; name: string; type: FieldType;
   required: boolean; position: number; options: string[] | null; // options: choice only
+  config: FieldConfig | null;                                     // null for the five plain types
 }
 export interface TableDef { id: string; appId: string; name: string; fields: FieldDef[] }
+export interface LinkValue { id: string; label: string }
 export interface AppDef { id: string; name: string }
-export type CellValue = string | number | boolean | null;      // date travels as 'YYYY-MM-DD'
+export type CellValue = string | number | boolean | LinkValue | null; // date travels as 'YYYY-MM-DD'
 export interface RecordDto {
   id: string; version: number; values: Record<string, CellValue>; // keyed by field id
   createdAt: string; updatedAt: string;

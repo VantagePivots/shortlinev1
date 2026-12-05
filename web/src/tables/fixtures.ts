@@ -8,8 +8,8 @@ export const table: TableDef = {
   appId: 'app1',
   name: 'Tractors',
   fields: [
-    { id: NAME_ID, tableId: 't1', name: 'Name', type: 'text', required: false, position: 0, options: null },
-    { id: YEAR_ID, tableId: 't1', name: 'Year', type: 'number', required: false, position: 1, options: null },
+    { id: NAME_ID, tableId: 't1', name: 'Name', type: 'text', required: false, position: 0, options: null, config: null },
+    { id: YEAR_ID, tableId: 't1', name: 'Year', type: 'number', required: false, position: 1, options: null, config: null },
   ],
 };
 

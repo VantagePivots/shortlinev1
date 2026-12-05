@@ -20,3 +20,17 @@ export async function getTable(pool: Queryable, tableId: string): Promise<TableD
   const fields: FieldDef[] = f.rows.map(toFieldDef);
   return { id: row.id, appId: row.app_id, name: row.name, fields };
 }
+
+/** Loads several tables with their fields: one query for the tables, one for the fields. Malformed or unknown ids are left out. */
+export async function getTables(q: Queryable, ids: string[]): Promise<Map<string, TableDef>> {
+  const valid = [...new Set(ids.filter(isUuid))];
+  const out = new Map<string, TableDef>();
+  if (valid.length === 0) return out;
+  const t = await q.query<TableRow>('select id, app_id, name from core.tables where id = any($1::uuid[])', [valid]);
+  const f = await q.query<FieldRow>(
+    `select ${fieldColumns()} from core.fields where table_id = any($1::uuid[]) order by position, id`, [valid],
+  );
+  for (const r of t.rows) out.set(r.id, { id: r.id, appId: r.app_id, name: r.name, fields: [] });
+  for (const r of f.rows) out.get(r.table_id)?.fields.push(toFieldDef(r));
+  return out;
+}

@@ -5,6 +5,7 @@ import type { AccessContext } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
 import { schemaName, tableName } from '../src/tenant/names.js';
 import { PG_TYPE } from '../src/schema/fieldTypes.js';
+import { getTables } from '../src/schema/load.js';
 import {
   addField, createTable, deleteField, deleteTable, getTable, updateField,
 } from '../src/schema/service.js';
@@ -300,4 +301,16 @@ test('a choice containing a NUL character is refused when adding or editing choi
   await expect(updateField(h.pool, ctx, f.id, { options: ['\u0000'] })).rejects.toMatchObject({
     fields: { options: "A choice contains a character that can't be used" },
   });
+});
+
+test('plain fields load with null settings, singly and in bulk', async () => {
+  const { h, ctx } = await setup();
+  const a = await createTable(h.pool, ctx, 'Equipment');
+  const b = await createTable(h.pool, ctx, 'Work Orders');
+  const name = await addField(h.pool, ctx, a.id, { name: 'Name', type: 'text' });
+  expect(name.config).toBeNull();
+  expect((await getTable(h.pool, a.id))!.fields[0]!.config).toBeNull();
+  const both = await getTables(h.pool, [a.id, b.id, randomUUID(), 'nope']);
+  expect([...both.keys()].sort()).toEqual([a.id, b.id].sort());
+  expect(both.get(a.id)!.fields.map((f) => f.name)).toEqual(['Name']);
 });

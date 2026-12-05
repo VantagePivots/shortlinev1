@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import type { FieldDef } from '@shortline/shared';
 import { CellEditor } from './CellEditor';
 
-const base = { tableId: 't1', required: false, position: 0, options: null };
+const base = { tableId: 't1', required: false, position: 0, options: null, config: null };
 const numberField: FieldDef = { ...base, id: 'f_year', name: 'Year', type: 'number' };
 const textField: FieldDef = { ...base, id: 'f_name', name: 'Name', type: 'text' };
 const dateField: FieldDef = { ...base, id: 'f_due', name: 'Due', type: 'date' };

@@ -1,8 +1,9 @@
-import type { CellValue, FieldDef, FieldType, Page, RecordDto, TableDef } from '@shortline/shared';
+import type { CellValue, FieldDef, FieldType, Page, PlainFieldType, RecordDto, TableDef } from '@shortline/shared';
 import type { AccessContext, Action, Authorize, Decision, SqlFragment } from '../access/authorize.js';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { NUMBER_PATTERN, notFound } from '../lib/common.js';
+import { isPlainType } from '../schema/fieldTypes.js';
 import { columnName, qualified, quoteIdent } from '../tenant/names.js';
 import { validateRecordInput } from './validate.js';
 
@@ -16,7 +17,7 @@ const ID_RE = /^[1-9]\d{0,18}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Cast applied to a bound cursor value so it compares against the column's own type. */
-const CURSOR_CAST: Record<FieldType, string> = {
+const CURSOR_CAST: Record<PlainFieldType, string> = {
   text: 'text', number: 'numeric', date: 'date', checkbox: 'boolean', choice: 'text',
 };
 
@@ -70,7 +71,7 @@ function decodeCursor(raw: string): Cursor {
 
 const encodeCursor = (c: Cursor): string => Buffer.from(JSON.stringify(c), 'utf8').toString('base64url');
 
-function cursorValueFits(type: FieldType, v: string | boolean | null): boolean {
+function cursorValueFits(type: PlainFieldType, v: string | boolean | null): boolean {
   if (v === null) return true;
   switch (type) {
     case 'checkbox': return typeof v === 'boolean';
@@ -134,11 +135,13 @@ export class RecordStore {
     if (dir !== 'asc' && dir !== 'desc') throw new AppError('invalid', 'Sort direction must be asc or desc');
     const sortKey = opts.sort === undefined ? 'id' : opts.sort;
     const sortField = sortKey === 'id' ? null : fields.find((f) => f.id === sortKey) ?? null;
-    if (sortKey !== 'id' && !sortField) throw new AppError('invalid', "Can't sort by that field");
+    if (sortKey !== 'id' && (!sortField || !isPlainType(sortField.type))) throw new AppError('invalid', "Can't sort by that field");
+
+    const sortType = sortField && isPlainType(sortField.type) ? sortField.type : null;
 
     const cursor = opts.cursor === undefined ? null : decodeCursor(opts.cursor);
     if (cursor && (cursor.s !== sortKey || cursor.d !== dir)) throw badCursor();
-    if (cursor && sortField && !cursorValueFits(sortField.type, cursor.v)) throw badCursor();
+    if (cursor && sortType && !cursorValueFits(sortType, cursor.v)) throw badCursor();
 
     const p = new Params();
     const where: string[] = [];
@@ -149,12 +152,12 @@ export class RecordStore {
     const sortCol = sortField ? `r.${quoteIdent(columnName(sortField.id))}` : null;
     if (cursor) {
       const lastId = p.add(cursor.i);
-      if (!sortCol || !sortField) {
+      if (!sortCol || !sortType) {
         where.push(`${idCol} ${dir === 'asc' ? '>' : '<'} ${lastId}::bigint`);
       } else if (cursor.v === null) {
         where.push(`(${sortCol} is null and ${idCol} > ${lastId}::bigint)`);
       } else {
-        const last = `${p.add(cursor.v)}::${CURSOR_CAST[sortField.type]}`;
+        const last = `${p.add(cursor.v)}::${CURSOR_CAST[sortType]}`;
         const past = dir === 'asc' ? '>' : '<';
         where.push(`(${sortCol} ${past} ${last} or (${sortCol} = ${last} and ${idCol} > ${lastId}::bigint) or ${sortCol} is null)`);
       }

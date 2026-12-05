@@ -1,4 +1,4 @@
-import type { FieldDef, FieldType } from '@shortline/shared';
+import type { FieldConfig, FieldDef, FieldType } from '@shortline/shared';
 import { AppError } from '../errors.js';
 
 const MAX_NAME = 80;
@@ -40,17 +40,18 @@ export const isForeignKeyViolation = (err: unknown): boolean => pgCode(err) === 
 /** A row of core.fields as Postgres returns it. */
 export interface FieldRow {
   id: string; table_id: string; name: string; type: FieldType; required: boolean; position: number; options: string[] | null;
+  config: FieldConfig | null;
 }
 
 /** The core.fields columns a FieldRow holds, each prefixed `<alias>.` when an alias is given. */
 export function fieldColumns(alias?: string): string {
   const p = alias ? `${alias}.` : '';
-  return ['id', 'table_id', 'name', 'type', 'required', 'position', 'options'].map((c) => `${p}${c}`).join(', ');
+  return ['id', 'table_id', 'name', 'type', 'required', 'position', 'options', 'config'].map((c) => `${p}${c}`).join(', ');
 }
 
 export function toFieldDef(r: FieldRow): FieldDef {
   return {
     id: r.id, tableId: r.table_id, name: r.name, type: r.type,
-    required: r.required, position: r.position, options: r.options ?? null,
+    required: r.required, position: r.position, options: r.options ?? null, config: r.config ?? null,
   };
 }

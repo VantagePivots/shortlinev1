@@ -1,6 +1,8 @@
 import { trackHarnesses } from './harness.js';
 import { withTransaction } from '../src/db.js';
-import { schemaName, tableName, columnName, quoteIdent, qualified } from '../src/tenant/names.js';
+import {
+  schemaName, tableName, columnName, quoteIdent, qualified, linkConstraintName, linkIndexName, labelAlias, fieldIdFromConstraint,
+} from '../src/tenant/names.js';
 import { createTenantSchema } from '../src/tenant/schema.js';
 
 const makeHarness = trackHarnesses();
@@ -34,4 +36,15 @@ test('createTenantSchema makes an empty schema', async () => {
   const { rowCount } = await h.pool.query(
     `select 1 from information_schema.schemata where schema_name = $1`, [schemaName(id)]);
   expect(rowCount).toBe(1);
+});
+
+test('link constraint, index and label alias names come from the field id', () => {
+  expect(linkConstraintName(id)).toBe('k_0b9d2c3e4f5a4b6c8d7e9f0a1b2c3d4e');
+  expect(linkIndexName(id)).toBe('i_0b9d2c3e4f5a4b6c8d7e9f0a1b2c3d4e');
+  expect(labelAlias(id)).toBe('l_0b9d2c3e4f5a4b6c8d7e9f0a1b2c3d4e');
+  expect(fieldIdFromConstraint('k_0b9d2c3e4f5a4b6c8d7e9f0a1b2c3d4e')).toBe(id);
+  expect(fieldIdFromConstraint('t_0b9d2c3e4f5a4b6c8d7e9f0a1b2c3d4e')).toBeNull();
+  expect(fieldIdFromConstraint('k_xyz')).toBeNull();
+  expect(fieldIdFromConstraint(undefined)).toBeNull();
+  expect(() => linkConstraintName('x"; drop')).toThrow('not a uuid');
 });

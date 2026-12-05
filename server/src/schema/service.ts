@@ -180,7 +180,7 @@ export async function addField(
     await client.query(`alter table ${qualified(ctx.accountId, tableId)} add column ${quoteIdent(columnName(id))} ${PG_TYPE[type]}`);
     return next;
   });
-  return { id, tableId, name, type, required, position, options };
+  return { id, tableId, name, type, required, position, options, config: null };
 }
 
 /**

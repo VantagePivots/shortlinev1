@@ -251,7 +251,7 @@ describe('on a phone', () => {
   });
 
   test('cells are plain text and each row is one link to its record', async () => {
-    const withCheck = { ...table, fields: [...table.fields, { id: 'f_done', tableId: 't1', name: 'Done', type: 'checkbox' as const, required: false, position: 2, options: null }] };
+    const withCheck = { ...table, fields: [...table.fields, { id: 'f_done', tableId: 't1', name: 'Done', type: 'checkbox' as const, required: false, position: 2, options: null, config: null }] };
     mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t1/records': { body: { items: [record(1, { f_name: 'Tractor 1', [YEAR_ID]: 2001, f_done: true }), record(2, { f_name: 'Tractor 2' })], nextCursor: null } } });
     renderApp(<RecordGrid table={withCheck} />);
     const link = await screen.findByRole('link', { name: 'Open record 1' });

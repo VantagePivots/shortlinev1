@@ -2,7 +2,7 @@ import type { FieldDef, FieldType } from '@shortline/shared';
 import { validateRecordInput } from '../src/records/validate.js';
 
 const F = (id: string, type: FieldType, extra: Partial<FieldDef> = {}): FieldDef =>
-  ({ id, tableId: 't', name: id, type, required: false, position: 0, options: null, ...extra });
+  ({ id, tableId: 't', name: id, type, required: false, position: 0, options: null, config: null, ...extra });
 const fields = [F('n', 'number'), F('d', 'date'), F('c', 'choice', { options: ['Active', 'Sold'] }),
   F('x', 'text', { required: true }), F('b', 'checkbox')];
 

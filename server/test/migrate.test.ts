@@ -12,3 +12,17 @@ test('migrations create the core tables and are safe to rerun', async () => {
     'login_failures', 'sessions', 'tables', 'users']);
   expect(await runMigrations(h.pool)).toEqual([]);
 });
+
+test('002 adds field settings and allows the three new field types', async () => {
+  const h = await makeHarness();
+  const col = await h.pool.query(`select data_type from information_schema.columns
+    where table_schema = 'core' and table_name = 'fields' and column_name = 'config'`);
+  expect(col.rows).toEqual([{ data_type: 'jsonb' }]);
+  const o = await h.signUpVerified();
+  const app = (await h.app.inject({ method: 'POST', url: '/api/apps', headers: { cookie: o.cookie }, payload: { name: 'Shop' } })).json();
+  const t = (await h.app.inject({ method: 'POST', url: `/api/apps/${app.id}/tables`, headers: { cookie: o.cookie }, payload: { name: 'Parts' } })).json();
+  const insert = (type: string) => h.pool.query(
+    `insert into core.fields (id, table_id, name, type, position) values (gen_random_uuid(), $1, $2, $2, 0)`, [t.id, type]);
+  await expect(insert('rollup')).resolves.toBeDefined();
+  await expect(insert('formula')).rejects.toMatchObject({ code: '23514' });
+});
