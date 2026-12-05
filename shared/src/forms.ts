@@ -1,0 +1,86 @@
+import { isCalculatedFieldType, isPlainFieldType } from './formula/fields.js';
+import type { FieldDef, FormDef, FormField, FormFieldInput, TableDef } from './types.js';
+
+export const DEFAULT_FORM_ID = 'default';
+export const DEFAULT_FORM_NAME = 'All fields';
+export const FORM_LIMITS = { maxForms: 50 } as const;
+/** The field message for a value sent for a field the form does not take. */
+export const NOT_ON_FORM = 'This field is not on this form';
+
+/** A plain field or a link: a form can take a value for it. */
+export function isFormInputField(field: FieldDef): boolean {
+  return isPlainFieldType(field.type) || field.type === 'link';
+}
+
+const byPosition = (a: FieldDef, b: FieldDef): number => a.position - b.position;
+
+/** Every field a form can take, in field order, required as the table says. */
+export function defaultForm(table: TableDef): FormDef {
+  const fields: FormField[] = table.fields.filter(isFormInputField).sort(byPosition).map((f) =>
+    ({ fieldId: f.id, hidden: false, required: f.required, default: null, keep: false }));
+  return { id: DEFAULT_FORM_ID, name: DEFAULT_FORM_NAME, tableId: table.id, fields };
+}
+
+export type AnyFormField = FormFieldInput | FormField;
+
+function withFields<E extends AnyFormField>(entries: readonly E[], table: TableDef, keep: (field: FieldDef, entry: E) => boolean) {
+  const byId = new Map(table.fields.map((f) => [f.id, f]));
+  const out: { entry: E; field: FieldDef }[] = [];
+  for (const entry of entries) {
+    const field = byId.get(entry.fieldId);
+    if (field && keep(field, entry)) out.push({ entry, field });
+  }
+  return out;
+}
+
+/**
+ * The entries that take a value on a new entry, in form order. A hidden field whose default was dropped (it reads
+ * null) is asked for instead of being left empty.
+ */
+export function formInputs<E extends AnyFormField>(entries: readonly E[], table: TableDef): { entry: E; field: FieldDef }[] {
+  return withFields(entries, table, (field, entry) => isFormInputField(field) && (!entry.hidden || entry.default === null));
+}
+
+/** The entries whose field is calculated, in form order: shown as read-only lines. */
+export function formShows<E extends AnyFormField>(entries: readonly E[], table: TableDef): { entry: E; field: FieldDef }[] {
+  return withFields(entries, table, (field) => isCalculatedFieldType(field.type));
+}
+
+export function isRequiredOn(entry: AnyFormField, field: FieldDef): boolean {
+  return entry.required || field.required;
+}
+
+/**
+ * What is wrong with a form's design, keyed by field id, or `fields` for the list as a whole. Assumes each entry
+ * names a different field of the table.
+ */
+export function formDesignProblems(entries: readonly FormFieldInput[], table: TableDef): Record<string, string> {
+  const problems: Record<string, string> = {};
+  const byId = new Map(table.fields.map((f) => [f.id, f]));
+  const present = new Set<string>();
+  for (const entry of entries) {
+    const field = byId.get(entry.fieldId);
+    if (!field) continue;
+    present.add(field.id);
+    if (isCalculatedFieldType(field.type)) {
+      if (entry.hidden || entry.required || entry.keep || entry.default !== null) problems[field.id] = 'A calculated field can only be shown';
+    } else if (entry.hidden && entry.default === null) {
+      problems[field.id] = 'A field that is not shown needs a default';
+    }
+  }
+  const missing = table.fields.filter((f) => isFormInputField(f) && f.required && !present.has(f.id)).sort(byPosition);
+  if (missing.length > 0) problems.fields = `Fields the table requires must be on the form: ${missing.map((f) => f.name).join(', ')}`;
+  return problems;
+}
+
+/** The calendar date, `YYYY-MM-DD`, in a time zone at an instant; the UTC date for a zone the runtime does not know. */
+export function todayIn(timeZone: string, now: Date): string {
+  try {
+    if (typeof timeZone !== 'string') throw new TypeError('time zone');
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+    return `${get('year').padStart(4, '0')}-${get('month')}-${get('day')}`;
+  } catch {
+    return now.toISOString().slice(0, 10);
+  }
+}

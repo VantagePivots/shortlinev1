@@ -6,7 +6,8 @@
   "types": "./src/types.ts",
   "exports": {
     ".": "./src/types.ts",
-    "./formula": "./src/formula/index.ts"
+    "./formula": "./src/formula/index.ts",
+    "./forms": "./src/forms.ts"
   },
   "scripts": {
     "test": "vitest run",

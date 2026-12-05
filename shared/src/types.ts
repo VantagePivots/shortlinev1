@@ -43,3 +43,17 @@ export type ErrorCode = 'unauthenticated' | 'email_unverified' | 'forbidden'
   | 'not_found' | 'conflict' | 'invalid' | 'rate_limited' | 'busy';
 export interface ApiError { error: { code: ErrorCode; message: string; fields?: Record<string, string> } }
 export interface Me { userId: string; email: string; accountId: string; accountName: string; isOwner: boolean }
+/**
+ * One entry of a form as it is written and stored. `default` by the field's kind: text and choice a string; number a
+ * decimal string (a number is accepted on write and stored as its decimal string); date `YYYY-MM-DD` or the keyword
+ * 'today'; checkbox true or false; link the target record's id as a string. Calculated fields (lookup, rollup, formula)
+ * are entries only as read-only lines: hidden, required and keep false, default null.
+ */
+export interface FormFieldInput { fieldId: string; hidden: boolean; required: boolean; default: string | boolean | null; keep: boolean }
+/** One entry as read: a link default comes with its record's name; a default no longer valid for its field reads null. */
+export interface FormField extends Omit<FormFieldInput, 'default'> { default: string | boolean | LinkValue | null }
+export interface FormSummary { id: string; tableId: string; name: string }    // id 'default' for the default form
+export interface AppFormSummary extends FormSummary { tableName: string }
+export interface FormDef extends FormSummary { fields: FormField[] }          // entries in form order
+export interface FormView { form: FormDef; table: TableDef; timeZone: string }
+export interface FormInput { name: string; fields: FormFieldInput[] }        // POST body; PATCH takes either key
