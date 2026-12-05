@@ -24,6 +24,8 @@ Without Docker, point the dev servers at a Postgres you already have:
 
     npm run dev:local
 
+The database must use the UTF8 encoding: text lengths, capitals and the order text sorts in all come from Postgres. The API checks this when it starts and stops with a message if the database is not UTF8. The project is tested with the `en_US.UTF-8` locale that the `postgres:16` image uses by default, which is also what Docker Compose runs here.
+
 Settings come from the environment, or from a `.env` file in the repository root (copy `.env.example`):
 
 | Variable | Default |

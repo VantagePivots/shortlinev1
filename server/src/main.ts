@@ -1,6 +1,6 @@
 import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
-import { createPool } from './db.js';
+import { createPool, encodingProblem } from './db.js';
 import { runMigrations } from './migrate.js';
 import { ConsoleMailer } from './mail/mailer.js';
 
@@ -12,6 +12,12 @@ const pool = createPool(config.databaseUrl, (err) => {
   if (app) app.log.error({ code }, `Database connection error: ${err.message}`);
   else console.error(`Database connection error: ${err.message}${typeof code === 'string' ? ` (${code})` : ''}`);
 });
+const encoding = await encodingProblem(pool);
+if (encoding) {
+  console.error(encoding);
+  await pool.end();
+  process.exit(1);
+}
 await runMigrations(pool);
 app = buildApp({ pool, mailer: new ConsoleMailer(), config }, { logger: true });
 
