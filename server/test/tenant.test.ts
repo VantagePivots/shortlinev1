@@ -1,0 +1,37 @@
+import { trackHarnesses } from './harness.js';
+import { withTransaction } from '../src/db.js';
+import { schemaName, tableName, columnName, quoteIdent, qualified } from '../src/tenant/names.js';
+import { createTenantSchema } from '../src/tenant/schema.js';
+
+const makeHarness = trackHarnesses();
+const id = '0b9d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
+
+test('names are built from ids only', () => {
+  expect(schemaName(id)).toBe('acct_0b9d2c3e4f5a4b6c8d7e9f0a1b2c3d4e');
+  expect(tableName(id)).toBe('t_0b9d2c3e4f5a4b6c8d7e9f0a1b2c3d4e');
+  expect(columnName(id)).toBe('f_0b9d2c3e4f5a4b6c8d7e9f0a1b2c3d4e');
+  expect(() => tableName('x"; drop schema core; --')).toThrow('not a uuid');
+  expect(() => quoteIdent('Robert"); drop')).toThrow();
+  expect(quoteIdent('t_abc')).toBe('"t_abc"');
+});
+
+test('upper-case ids are lower-cased and non-canonical forms are rejected', () => {
+  expect(schemaName(id.toUpperCase())).toBe('acct_0b9d2c3e4f5a4b6c8d7e9f0a1b2c3d4e');
+  expect(() => schemaName('0b9d2c3e4f5a4b6c8d7e9f0a1b2c3d4e')).toThrow('not a uuid');
+  expect(() => schemaName(`${id}\n`)).toThrow('not a uuid');
+  expect(() => columnName(`{${id}}`)).toThrow('not a uuid');
+  expect(() => columnName(undefined as unknown as string)).toThrow('not a uuid');
+});
+
+test('qualified joins quoted schema and table names', () => {
+  const t = '11111111-2222-4333-8444-555555555555';
+  expect(qualified(id, t)).toBe('"acct_0b9d2c3e4f5a4b6c8d7e9f0a1b2c3d4e"."t_11111111222243338444555555555555"');
+});
+
+test('createTenantSchema makes an empty schema', async () => {
+  const h = await makeHarness();
+  await withTransaction(h.pool, c => createTenantSchema(c, id));
+  const { rowCount } = await h.pool.query(
+    `select 1 from information_schema.schemata where schema_name = $1`, [schemaName(id)]);
+  expect(rowCount).toBe(1);
+});
