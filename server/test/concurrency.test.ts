@@ -270,8 +270,9 @@ async function expectAllUsable(y: Yard): Promise<void> {
 test(`changing a formula racing adding a formula that uses it ${ROUNDS} times leaves no broken formula`, async () => {
   // A = [Hours] * 2 on Work Orders. Each round changes A, to text in odd rounds and to [Hours] * 3 in even ones, while
   // a new formula [A] * 2 is added. Whichever goes second is checked against what the first left: A cannot become text
-  // once any number formula uses it, and a new [A] * 2 is refused while A is text. Either may be refused, always as an
-  // AppError ('invalid', or 'conflict' for a clash Postgres broke), and no formula is ever left unusable.
+  // once a number formula uses it, and a new [A] * 2 is refused while A is text, so in odd rounds exactly one of them
+  // is done and in even rounds both are. Every refusal is an AppError ('invalid', or 'conflict' for a clash Postgres
+  // broke), and no formula is ever left unusable. Each round removes what it added and puts A back, so every round races.
   const y = await buildYard(makeHarness);
   const a = await y.formula(y.workOrders.id, 'A', '[Hours] * 2');
   for (let i = 0; i < ROUNDS; i++) {
@@ -280,8 +281,34 @@ test(`changing a formula racing adding a formula that uses it ${ROUNDS} times le
       addField(y.h.pool, y.ctx, y.workOrders.id, { name: `Use ${i}`, type: 'formula', config: { expression: '[A] * 2' } }),
     ]);
     expectOnly(results, ['invalid', 'conflict']);
+    if (i % 2) expect(results.filter((r) => r.status === 'fulfilled').length).toBe(1);
+    await expectAllUsable(y);
+    if (results[1]!.status === 'fulfilled') await deleteField(y.h.pool, y.ctx, results[1].value.id);
+    await updateField(y.h.pool, y.ctx, a.id, { config: { expression: '[Hours] * 2' } });
   }
-  await expectAllUsable(y);
+});
+
+test(`changing a formula racing adding, on another table, a formula that reaches it through a lookup, ${ROUNDS} times`, async () => {
+  // Work Orders has Due, a lookup of Equipment's Service due (a date formula); Overdue, which would stop any change of
+  // Service due's kind, is removed. Each round, at once: Service due becomes text, and Work Orders gains [Due] < today().
+  // Adding that formula locks only Work Orders, so only the change's lock on every table of the app keeps the two apart.
+  // If the change goes first the new formula compares text with a date and is refused; if the add goes first the change
+  // would break it and is refused. Exactly one is done, every refusal is an AppError, and nothing is left unusable. Each
+  // round puts Service due back and removes the added formula, so every round races.
+  const y = await buildYard(makeHarness);
+  await deleteField(y.h.pool, y.ctx, y.f.overdue);
+  await addField(y.h.pool, y.ctx, y.workOrders.id, { name: 'Due', type: 'lookup', config: { linkFieldId: y.f.machine, targetFieldId: y.f.serviceDue } });
+  for (let i = 0; i < ROUNDS; i++) {
+    const results = await Promise.allSettled([
+      updateField(y.h.pool, y.ctx, y.f.serviceDue, { config: { expression: '[Name] & ""' } }),
+      addField(y.h.pool, y.ctx, y.workOrders.id, { name: `Late ${i}`, type: 'formula', config: { expression: '[Due] < today()' } }),
+    ]);
+    expectOnly(results, ['invalid', 'conflict']);
+    expect(results.filter((r) => r.status === 'fulfilled').length).toBe(1);
+    await expectAllUsable(y);
+    if (results[1]!.status === 'fulfilled') await deleteField(y.h.pool, y.ctx, results[1].value.id);
+    await updateField(y.h.pool, y.ctx, y.f.serviceDue, { config: { expression: '[Last service] + 180' } });
+  }
 });
 
 test(`two changes to formulas of one app at once, ${ROUNDS} times, never leave a broken formula`, async () => {

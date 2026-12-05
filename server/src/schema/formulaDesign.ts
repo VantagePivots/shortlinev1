@@ -93,22 +93,19 @@ export function fieldStates(tables: readonly TableDef[]): Map<string, FieldState
   return states;
 }
 
-const collator = new Intl.Collator('en-US');
-
 /**
  * What a change to one formula would stop working: every other field that works before and, after, does not or (a
  * formula) gives another kind; and every table whose record name is a formula that is simple before and not after.
- * Entries are '<Table>.<Field>' and '<Table> record name', ordered by table name ignoring case, table id, then each
- * table's fields by position and its record name last.
+ * Entries are '<Table>.<Field>' and '<Table> record name', tables in the order `after` gives them (the caller passes
+ * them as the database orders them, by lower(name) then id, the order other refusals use), then each table's fields
+ * by position and its record name last.
  */
 export function brokenDependents(before: readonly TableDef[], after: readonly TableDef[], changedFieldId: string): string[] {
   const was = fieldStates(before);
   const now = fieldStates(after);
   const beforeById = new Map(before.map((t) => [t.id, t]));
-  const ordered = [...after].sort((x, y) =>
-    collator.compare(x.name.toLowerCase(), y.name.toLowerCase()) || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
   const entries: string[] = [];
-  for (const table of ordered) {
+  for (const table of after) {
     const fields = [...table.fields].sort((x, y) => x.position - y.position || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
     for (const f of fields) {
       if (f.id === changedFieldId || !was.get(f.id)?.ok) continue;

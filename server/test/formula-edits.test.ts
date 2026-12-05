@@ -1,5 +1,5 @@
 import type { FormulaConfig } from '@shortline/shared';
-import { addField, getTable, setLabelField, updateField } from '../src/schema/service.js';
+import { addField, createTable, deleteField, getTable, setLabelField, updateField } from '../src/schema/service.js';
 import { trackHarnesses } from './harness.js';
 import { buildYard, seedYard, type Yard } from './yard.js';
 
@@ -123,4 +123,17 @@ test('a change that keeps the kind succeeds in the middle of a wide, deep chain 
   await refused(edit(y, ids[3]!, 'text([C3])'),
     'Other fields depend on this formula and would stop working: Equipment.Chain total, Work Orders.C5, Work Orders.C6, Work Orders.C7');
   expect(Date.now() - slow).toBeLessThan(2000);
+});
+
+test('a refused change names the tables in the same order as a refused delete of the same formula', async () => {
+  const y = await buildYard(makeHarness);
+  const workers = await createTable(y.h.pool, y.ctx, 'Workers');
+  const crew = await addField(y.h.pool, y.ctx, y.workOrders.id, { name: 'Crew', type: 'link', config: { targetTableId: workers.id } });
+  await addField(y.h.pool, y.ctx, workers.id, { name: 'Job total', type: 'rollup',
+    config: { childTableId: y.workOrders.id, linkFieldId: crew.id, fn: 'sum', targetFieldId: y.f.total } });
+  await y.formula(y.workOrders.id, 'Double', '[Total] * 2');
+  const deleting = await deleteField(y.h.pool, y.ctx, y.f.total).catch((e: Error) => e.message);
+  expect(deleting).toBe('Other fields depend on this field: Workers.Job total, Work Orders.Double');
+  await refused(edit(y, y.f.total, '[Hours] & ""'),
+    'Other fields depend on this formula and would stop working: Workers.Job total, Work Orders.Double');
 });

@@ -362,8 +362,10 @@ function patchedBasics(current: FieldRow, patch: FieldPatch): { name: string; re
   return { name, required, options };
 }
 
+/** The app's table ids in the order refusals name tables: lower(name), then id. */
 const appTableIds = async (client: PoolClient, appId: string): Promise<string[]> =>
-  (await client.query<{ id: string }>('select id from core.tables where app_id = $1', [appId])).rows.map((r) => r.id);
+  (await client.query<{ id: string }>('select id from core.tables where app_id = $1 order by lower(name), id', [appId]))
+    .rows.map((r) => r.id);
 
 /**
  * Changes a formula's text, with any name and required flag in the same patch. Every core.tables row of the app is
@@ -390,13 +392,17 @@ async function changeFormula(pool: Pool, ctx: AccessContext, fieldId: string, pa
     if (!current) throw notFound();
     const { name, required } = patchedBasics(current, patch);
 
-    const tables = await getTables(client, await appTableIds(client, ctx.appId));
+    // A table created before the locks were taken but after the ids were read holds no lock here, so something could
+    // come to depend on this formula through it unseen.
+    const ids = await appTableIds(client, ctx.appId);
+    if (ids.length !== locked.size || ids.some((id) => !locked.has(id))) throw appChanging();
+    const tables = await getTables(client, ids);
     const own = tables.get(tableId);
     if (!own) throw notFound();
     const checked = checkFormula(text, { fields: own.fields, tables, selfId: current.id });
     if (!checked.ok) throw invalid({ expression: formulaErrorText(checked.error) });
     const config = { kind: 'formula', ast: checked.ast, resultType: checked.resultType };
-    const before = [...tables.values()];
+    const before = ids.map((id) => tables.get(id)).filter((t): t is TableDef => t !== undefined);
     const after = before.map((t) => t.id !== tableId ? t : withFormulaText({
       ...t, fields: t.fields.map((f) => f.id === current.id ? { ...f, config: config as FieldDef['config'] } : f),
     }));
