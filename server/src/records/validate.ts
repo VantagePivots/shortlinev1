@@ -7,6 +7,8 @@ export type Validated =
 
 const MAX_TEXT = 10_000;
 const DATE_STRING = /^(\d{4})-(\d{2})-(\d{2})$/;
+const RECORD_ID = /^[1-9]\d{0,18}$/;
+const MAX_RECORD_ID = 9223372036854775807n;
 
 type Checked = { value: string | boolean | null } | { error: string };
 
@@ -59,6 +61,9 @@ function checkValue(field: FieldDef, v: unknown): Checked {
       if (typeof v !== 'string') return bad('Pick one of the listed choices');
       if (isBlank(v)) return good(null);
       return field.options?.includes(v) ? good(v) : bad('Pick one of the listed choices');
+    case 'link':
+      if (v === '') return good(null);
+      return typeof v === 'string' && RECORD_ID.test(v) && BigInt(v) <= MAX_RECORD_ID ? good(v) : bad('Pick a record from the list');
     default:
       return bad('This field is calculated');
   }

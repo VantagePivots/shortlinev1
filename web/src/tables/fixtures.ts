@@ -14,5 +14,7 @@ export const table: TableDef = {
 };
 
 export function record(n: number, values: RecordDto['values'] = { [NAME_ID]: `Tractor ${n}`, [YEAR_ID]: 2000 + n }): RecordDto {
-  return { id: `r${n}`, version: 1, values, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' };
+  const name = values[NAME_ID];
+  const label = typeof name === 'string' ? name : `Record r${n}`;
+  return { id: `r${n}`, version: 1, values, label, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' };
 }

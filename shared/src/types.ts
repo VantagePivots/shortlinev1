@@ -18,6 +18,7 @@ export interface AppDef { id: string; name: string }
 export type CellValue = string | number | boolean | LinkValue | null; // date travels as 'YYYY-MM-DD'
 export interface RecordDto {
   id: string; version: number; values: Record<string, CellValue>; // keyed by field id
+  label: string;
   createdAt: string; updatedAt: string;
 }
 export interface Page<T> { items: T[]; nextCursor: string | null }
