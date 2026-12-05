@@ -2,10 +2,6 @@
 
 Items deliberately left for later stages.
 
-## Stage 3 (forms)
-
-- A record's name is one field. A name built from two fields, such as date and ticket, is not offered.
-
 ## Stage 3, grid save path
 
 - A save that fails the same way every time (403, 404, or a 422 with no message for that field) can be retried forever, and the alert offers no Reload.
@@ -14,6 +10,18 @@ Items deliberately left for later stages.
 - The record store's error mapper writes no log line; give the store a logger and log the Postgres code and message when it maps an error.
 - `Try saving again` does nothing while a newer save of the same cell is out, or after a save that was out when Reload was pressed fails.
 - After a version conflict on one cell, other cells of the same record still accept input that will also conflict.
+
+## Stage 8 (account settings)
+
+- The account's time zone (set from the browser at sign-up, UTC when unknown) has no screen to see or change it.
+
+## Formulas, later
+
+- Number and date display formats (currency, thousands separators).
+- Functions over linked records inside a formula (use a rollup field, then use it).
+- Referencing fields of other tables directly (use a lookup field, then use it).
+- A time-of-day type.
+- Text-to-number conversion.
 
 ## Stage 5 (permission rules)
 
@@ -27,6 +35,7 @@ Items deliberately left for later stages.
 - Dependents messages name tables and fields whatever the caller's hidden fields.
 - `GET /api/apps/:appId/tables` shows link settings and tables the caller may not view, and the linked-records sections are built from it.
 - A hidden record-name field (the chosen one, or the first plain field) turns labels into `Record <id>` instead of moving to the next field.
+- The formula editor checks against every field of the table, hidden ones included, and formula refusals name fields whatever the caller's hidden fields.
 - A write's read-back applies the write decision's hidden fields, not the view decision's, and is not filtered by the record filter.
 
 ## Before real users
@@ -41,6 +50,7 @@ Items deliberately left for later stages.
 - Graceful shutdown.
 - An advisory lock around migrations.
 - CI running the tests and type checks.
+- A formula's value is computed on every read; sorting or searching a large table by one runs it for every record of the table.
 - Later pages of a list sorted by a link label, lookup or rollup run the sort subquery for every row: at 50,000 work orders and 5,000 machines page 2 took 0.6 to 0.7 s, against about 100 ms for page 1. Revisit with reports (stage 4).
 
 ## Known limits
@@ -52,3 +62,7 @@ Items deliberately left for later stages.
 - The grid treats that 409 like a version conflict and locks the cell until Reload, although the message says to try again.
 - The Add field dialog shows a message about a link, lookup or rollup setting in its general alert, not beside the select it is about.
 - The Add field dialog does not say why Lookup and Rollup are missing before a link field connects the table to another.
+- Inside a formula any number of 1,000,000,000,000,000 or more in size is blank, and steps keep 10 decimal places.
+- A formula's text value is at most 10,000 characters.
+- Formula dates are years 1 to 9999.
+- Renaming fields can make a formula's shown text longer than 1,000 characters, after which saving it again needs it shortened.

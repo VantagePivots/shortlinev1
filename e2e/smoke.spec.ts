@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page, type TestInfo } from '@playwright/test';
 
 const isPhone = (info: TestInfo) => info.project.name.startsWith('phone');
 
@@ -16,7 +16,7 @@ async function shot(page: Page, info: TestInfo, step: string) {
   await page.screenshot({ path: `screenshots/${info.project.name}-${step}.png`, fullPage: true });
 }
 
-async function addField(page: Page, info: TestInfo, field: { name: string; kind: string; required?: boolean; choices?: string[]; selects?: Record<string, string> }) {
+async function addField(page: Page, info: TestInfo, field: { name: string; kind: string; required?: boolean; choices?: string[]; selects?: Record<string, string>; formula?: string; result?: string }) {
   await page.getByRole('button', { name: 'Add field' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add field' });
   await expect(dialog).toBeVisible();
@@ -26,6 +26,10 @@ async function addField(page: Page, info: TestInfo, field: { name: string; kind:
   for (const [label, option] of Object.entries(field.selects ?? {})) await dialog.getByLabel(label, { exact: true }).selectOption({ label: option });
   if (field.choices) await dialog.getByLabel('Choices (one per line)').fill(field.choices.join('\n'));
   if (field.required) await dialog.getByLabel('Required').check();
+  if (field.formula !== undefined) {
+    await dialog.getByLabel('Formula', { exact: true }).fill(field.formula);
+    if (field.result) await expect(dialog.getByText(`Result: ${field.result}`)).toBeVisible();
+  }
   await expectNoSidewaysScroll(page, info);
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(dialog).toBeHidden();
@@ -80,6 +84,26 @@ async function newTable(page: Page, info: TestInfo, name: string) {
   await page.getByRole('link', { name, exact: true }).click();
   await expect(page.getByRole('button', { name: `Rename table ${name}` })).toBeVisible();
   await expectNoSidewaysScroll(page, info);
+}
+
+/** A tap on a phone, a click on a desktop. */
+async function press(info: TestInfo, target: Locator) {
+  if (isPhone(info)) await target.tap();
+  else await target.click();
+}
+
+/** A day as `YYYY-MM-DD`, the given number of days from today. */
+function dayFromToday(days: number): string {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/** The date `days` after a `YYYY-MM-DD` day. */
+function addDays(day: string, days: number): string {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
 }
 
 /** Opens the nth record (from 1) of the table on screen: a phone has the pinned link, a desktop the Open link of the row. */
@@ -402,4 +426,199 @@ test('loads named by their ticket: choosing the field records are named by', asy
   await expect(results.getByRole('button')).toHaveCount(1);
   await results.getByRole('button', { name: 'T-101', exact: true }).click();
   await expect(page.getByRole('group', { name: 'Load' }).getByRole('link', { name: 'T-101' })).toBeVisible();
+});
+
+test('formulas: service due dates, work order totals, and loads named by date and ticket', async ({ page, request }, info) => {
+  await signUpAndOpenShop(page, request, info);
+
+  // Equipment: when service is due, and whether that is past. Dates come from today's date, since "today" depends on the account's time zone.
+  const longAgo = dayFromToday(-400);
+  const farAhead = dayFromToday(400);
+  await newTable(page, info, 'Equipment');
+  await addField(page, info, { name: 'Name', kind: 'Text', required: true });
+  await addField(page, info, { name: 'Last service', kind: 'Date' });
+  await addField(page, info, { name: 'Service due', kind: 'Formula', formula: '[Last service] + 180', result: 'date' });
+  await addField(page, info, { name: 'Overdue', kind: 'Formula', formula: '[Service due] < today()', result: 'yes/no' });
+  for (const [name, last] of [['JD 8245R', longAgo], ['Kubota M7', farAhead]] as const) {
+    await page.getByRole('button', { name: 'New record' }).click();
+    await page.getByLabel('Name', { exact: true }).fill(name);
+    await page.getByLabel('Last service', { exact: true }).fill(last);
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+  }
+  await openRecord(page, info, 1);
+  await expect(page.getByLabel('Service due', { exact: true })).toHaveText(addDays(longAgo, 180));
+  await expect(page.getByLabel('Overdue', { exact: true })).toHaveText('Yes');
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'formula-service-due');
+  await page.getByRole('link', { name: 'Back to Equipment' }).click();
+  await openRecord(page, info, 2);
+  await expect(page.getByLabel('Service due', { exact: true })).toHaveText(addDays(farAhead, 180));
+  await expect(page.getByLabel('Overdue', { exact: true })).toHaveText('No');
+  await page.getByRole('link', { name: 'Back to Equipment' }).click();
+
+  // (d) A change that would break what depends on it is refused, naming the field, under the box.
+  await expect(page.getByRole('button', { name: 'Rename table Equipment' })).toBeVisible();
+  await page.getByRole('button', { name: 'Field options for Service due' }).click();
+  await page.getByRole('dialog', { name: 'Field options for Service due' }).getByRole('button', { name: 'Edit formula' }).click();
+  const edit = page.getByRole('dialog', { name: 'Edit formula for Service due' });
+  const editBox = edit.getByLabel('Formula', { exact: true });
+  await expect(editBox).toHaveValue('[Last service] + 180');
+  await editBox.fill('[Last service] < today()');
+  await expect(edit.getByText('Result: yes/no')).toBeVisible();
+  await press(info, edit.getByRole('button', { name: 'Save' }));
+  const refusal = edit.getByText(/Other fields depend on this formula and would stop working: .*Overdue/);
+  await expect(refusal).toBeVisible();
+  await expect(edit.getByLabel('Formula', { exact: true })).toHaveValue('[Last service] < today()');
+  const [boxBox, refusalBox] = [await editBox.boundingBox(), await refusal.boundingBox()];
+  expect(refusalBox!.y, 'the refusal is under the box').toBeGreaterThan(boxBox!.y + boxBox!.height - 1);
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'formula-edit-refused');
+  await edit.getByRole('button', { name: 'Cancel' }).click();
+  await expect(edit).toBeHidden();
+  await page.getByRole('link', { name: 'Back to tables' }).click();
+
+  // Work Orders: the total, written partly by typing and partly by tapping a field; a mistake shows where it is.
+  await newTable(page, info, 'Work Orders');
+  for (const name of ['Hours', 'Rate', 'Parts cost']) await addField(page, info, { name, kind: 'Number' });
+  await addField(page, info, { name: 'Machine', kind: 'Link to another table', selects: { 'Table to link to': 'Equipment' } });
+  await page.getByRole('button', { name: 'Add field' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add field' });
+  await dialog.getByLabel('Field name').fill('Total');
+  await dialog.getByLabel('Kind').selectOption({ label: 'Formula' });
+  const box = dialog.getByLabel('Formula', { exact: true });
+  const fieldButtons = dialog.getByRole('group', { name: 'Fields' });
+
+  // (c) A mistake names the field and its place, and fits a phone.
+  await box.fill('[Hrs] * 2');
+  await expect(dialog.getByText('There is no field named "Hrs" (at character 1)')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'formula-problem');
+
+  // (b) A tapped field name goes in at the cursor, and the box keeps the focus.
+  await box.fill('[Hours] *  + [Rate]');
+  await box.evaluate((el: HTMLTextAreaElement) => { el.focus(); el.setSelectionRange(10, 10); });
+  await press(info, fieldButtons.getByRole('button', { name: 'Rate' }));
+  await expect(box).toHaveValue('[Hours] * [Rate] + [Rate]');
+  await expect(box).toBeFocused();
+  expect(await box.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd])).toEqual([16, 16]);
+  await box.fill('[Hours] * [Rate] + ');
+  await press(info, fieldButtons.getByRole('button', { name: 'Parts cost' }));
+  await expect(box).toHaveValue('[Hours] * [Rate] + [Parts cost]');
+  await expect(box).toBeFocused();
+  expect(await box.evaluate((el: HTMLTextAreaElement) => el.selectionStart === el.value.length && el.selectionEnd === el.value.length)).toBe(true);
+  await expect(dialog.getByText('Result: number')).toBeVisible();
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'formula-editor');
+
+  // (a) The function list opens and closes, shows that it can, and Save can still be reached and pressed.
+  const functions = dialog.locator('details.formula-functions');
+  const summary = functions.locator('summary');
+  const marker = () => summary.evaluate((el) => getComputedStyle(el, '::before').content);
+  await expect(functions).not.toHaveJSProperty('open', true);
+  expect(await marker(), 'closed list shows a marker').toMatch(/\S{3,}/);
+  const closedMarker = await marker();
+  await press(info, summary);
+  await expect(functions).toHaveJSProperty('open', true);
+  expect(await marker(), 'open list shows a different marker').not.toBe(closedMarker);
+  await expect(functions.getByRole('listitem').first()).toBeVisible();
+  await expect(functions.getByText('upper(', { exact: false }).first()).toBeAttached();
+  await press(info, summary);
+  await expect(functions).not.toHaveJSProperty('open', true);
+  await press(info, summary);
+  await expect(functions).toHaveJSProperty('open', true);
+  const save = dialog.getByRole('button', { name: 'Save' });
+  await save.scrollIntoViewIfNeeded();
+  await expect(save).toBeInViewport();
+  await expect(save).toBeEnabled();
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'formula-functions-open');
+  await press(info, save);
+  await expect(dialog).toBeHidden();
+
+  // Equipment totals its work orders' formula.
+  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await page.getByRole('link', { name: 'Equipment', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Rename table Equipment' })).toBeVisible();
+  await addField(page, info, { name: 'Total spent', kind: 'Rollup',
+    selects: { 'Table that links here': 'Work Orders', 'Link field': 'Machine', Function: 'Sum', 'Field to total': 'Total' } });
+  await openRecord(page, info, 1);
+  const orders = page.getByRole('region', { name: 'Work Orders' });
+  for (const [hours, rate, parts] of [['2.5', '80', '120.75'], ['1', '80', '0']] as const) {
+    await orders.getByRole('button', { name: 'Add Work Orders record' }).click();
+    await page.getByLabel('Hours', { exact: true }).fill(hours);
+    await page.getByLabel('Rate', { exact: true }).fill(rate);
+    await page.getByLabel('Parts cost', { exact: true }).fill(parts);
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
+  }
+  await expect(page.getByLabel('Total spent', { exact: true })).toHaveText('400.75');
+  await orders.getByRole('link').first().click();
+  await expect(page.getByLabel('Total', { exact: true })).toHaveText('320.75');
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'formula-work-order');
+
+  // Loads: net weight, and a name from date and ticket that links show.
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Shop' }).click();
+  await newTable(page, info, 'Loads');
+  await addField(page, info, { name: 'Date', kind: 'Date' });
+  await addField(page, info, { name: 'Ticket', kind: 'Text' });
+  await addField(page, info, { name: 'Gross', kind: 'Number' });
+  await addField(page, info, { name: 'Tare', kind: 'Number' });
+  await addField(page, info, { name: 'Net weight', kind: 'Formula', formula: '[Gross] - [Tare]', result: 'number' });
+  await addField(page, info, { name: 'Name', kind: 'Formula', formula: 'text([Date]) & " " & [Ticket]', result: 'text' });
+  await page.getByRole('button', { name: 'Field options for Name' }).click();
+  const nameMenu = page.getByRole('dialog', { name: 'Field options for Name' });
+  await nameMenu.getByRole('button', { name: 'Use as record name' }).click();
+  await expect(nameMenu).toBeHidden();
+  await page.getByRole('button', { name: 'Field options for Name' }).click();
+  await expect(nameMenu.getByText('Records are named by this field')).toBeVisible();
+  await nameMenu.getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('button', { name: 'New record' }).click();
+  await page.getByLabel('Date', { exact: true }).fill('2026-10-01');
+  await page.getByLabel('Ticket', { exact: true }).fill('T-100');
+  await page.getByLabel('Gross', { exact: true }).fill('80000');
+  await page.getByLabel('Tare', { exact: true }).fill('30000');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+  if (isPhone(info)) {
+    // (e) The pinned first column is the formula, and it reads date and ticket.
+    await expect(page.getByRole('columnheader').first()).toHaveText(/^Name/);
+    await expect(page.getByRole('link', { name: 'Open record 1' })).toHaveText('2026-10-01 T-100');
+    await expect(page.getByRole('row').nth(1).getByRole('cell', { name: '50000', exact: true })).toBeVisible();
+  } else {
+    await expect(page.getByRole('row').nth(1)).toContainText('2026-10-01 T-100');
+  }
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'formula-loads-table');
+  await openRecord(page, info, 1);
+  await expect(page.getByLabel('Net weight', { exact: true })).toHaveText('50000');
+  await expect(page.getByLabel('Name', { exact: true })).toHaveText('2026-10-01 T-100');
+
+  // Changing the net weight formula changes the value on the record page.
+  await page.getByRole('link', { name: 'Back to Loads' }).click();
+  await page.getByRole('button', { name: 'Field options for Net weight' }).click();
+  await page.getByRole('dialog', { name: 'Field options for Net weight' }).getByRole('button', { name: 'Edit formula' }).click();
+  const netEdit = page.getByRole('dialog', { name: 'Edit formula for Net weight' });
+  await netEdit.getByLabel('Formula', { exact: true }).fill('[Gross] - [Tare] - 100');
+  await expect(netEdit.getByText('Result: number')).toBeVisible();
+  await press(info, netEdit.getByRole('button', { name: 'Save' }));
+  await expect(netEdit).toBeHidden();
+  await openRecord(page, info, 1);
+  await expect(page.getByLabel('Net weight', { exact: true })).toHaveText('49900');
+
+  // A delivery picks its load by the formula's text, and links show it.
+  await page.getByRole('link', { name: 'Back to Loads' }).click();
+  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await newTable(page, info, 'Deliveries');
+  await addField(page, info, { name: 'Note', kind: 'Text' });
+  await addField(page, info, { name: 'Load', kind: 'Link to another table', selects: { 'Table to link to': 'Loads' } });
+  await page.getByRole('button', { name: 'New record' }).click();
+  await page.getByLabel('Search for Load').fill('T-100');
+  await page.locator('.link-results').getByRole('button', { name: '2026-10-01 T-100', exact: true }).click();
+  await expect(page.getByRole('group', { name: 'Load' }).getByRole('link', { name: '2026-10-01 T-100' })).toBeVisible();
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'formula-load-name');
 });
