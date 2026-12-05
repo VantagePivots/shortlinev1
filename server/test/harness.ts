@@ -14,6 +14,15 @@ export interface Harness {
   close(): Promise<void>;
 }
 
+async function dropDatabase(adminUrl: string, dbName: string): Promise<void> {
+  const admin = createPool(adminUrl);
+  try {
+    await admin.query(`drop database if exists ${dbName} with (force)`);
+  } finally {
+    await admin.end();
+  }
+}
+
 export async function makeHarness(): Promise<Harness> {
   const adminUrl = process.env.TEST_DATABASE_URL ?? DEFAULT_TEST_DATABASE_URL;
   const dbName = `shortline_test_${randomBytes(6).toString('hex')}`;
@@ -25,26 +34,49 @@ export async function makeHarness(): Promise<Harness> {
     await admin.end();
   }
 
-  const url = new URL(adminUrl);
-  url.pathname = `/${dbName}`;
-  const pool = createPool(url.toString());
-  const mailer = new MemoryMailer();
-  const config = loadConfig({ DATABASE_URL: url.toString() });
-  const app = buildApp({ pool, mailer, config });
+  let pool: Pool | undefined;
+  let app: FastifyInstance | undefined;
+  try {
+    const url = new URL(adminUrl);
+    url.pathname = `/${dbName}`;
+    pool = createPool(url.toString());
+    const mailer = new MemoryMailer();
+    const config = loadConfig({ DATABASE_URL: url.toString() });
+    app = buildApp({ pool, mailer, config });
+    const openPool = pool;
+    const openApp = app;
+    return {
+      pool: openPool,
+      app: openApp,
+      mailer,
+      async close() {
+        await openApp.close();
+        await openPool.end();
+        await dropDatabase(adminUrl, dbName);
+      },
+    };
+  } catch (err) {
+    await app?.close().catch(() => undefined);
+    await pool?.end().catch(() => undefined);
+    await dropDatabase(adminUrl, dbName);
+    throw err;
+  }
+}
 
-  return {
-    pool,
-    app,
-    mailer,
-    async close() {
-      await app.close();
-      await pool.end();
-      const dropper = createPool(adminUrl);
-      try {
-        await dropper.query(`drop database if exists ${dbName} with (force)`);
-      } finally {
-        await dropper.end();
-      }
-    },
+/**
+ * Registers an afterEach hook that closes every harness made through the
+ * returned function, so a failing assertion cannot leave a database behind.
+ * Call once at the top of a test file.
+ */
+export function trackHarnesses(): () => Promise<Harness> {
+  const open: Harness[] = [];
+  afterEach(async () => {
+    const toClose = open.splice(0);
+    for (const h of toClose) await h.close();
+  });
+  return async () => {
+    const h = await makeHarness();
+    open.push(h);
+    return h;
   };
 }

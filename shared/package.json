@@ -7,8 +7,10 @@
   "exports": {
     ".": "./src/types.ts"
   },
-  "dependencies": {
-    "fastify": "^5.12.8",
-    "pg": "^8.23.1"
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2"
   }
 }
