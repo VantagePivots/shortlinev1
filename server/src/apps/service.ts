@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { AppDef } from '@shortline/shared';
 import type { Pool } from '../db.js';
+import { withTransaction } from '../db.js';
 import { AppError } from '../errors.js';
+import { dropTableInTransaction } from '../schema/service.js';
 
 const MAX_NAME = 80;
 
@@ -50,7 +52,14 @@ export async function renameApp(pool: Pool, appId: string, name: string): Promis
 }
 
 export async function deleteApp(pool: Pool, appId: string): Promise<void> {
-  await pool.query('delete from core.apps where id = $1', [appId]);
+  await withTransaction(pool, async (client) => {
+    const app = await client.query<{ account_id: string }>('select account_id from core.apps where id = $1 for update', [appId]);
+    const accountId = app.rows[0]?.account_id;
+    if (!accountId) return;
+    const tables = await client.query<{ id: string }>('select id from core.tables where app_id = $1', [appId]);
+    for (const t of tables.rows) await dropTableInTransaction(client, accountId, t.id);
+    await client.query('delete from core.apps where id = $1', [appId]);
+  });
 }
 
 export async function addAdmin(pool: Pool, appId: string, userId: string): Promise<void> {

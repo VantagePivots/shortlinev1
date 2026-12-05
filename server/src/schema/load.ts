@@ -1,5 +1,8 @@
 import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
-import type { Pool } from '../db.js';
+import type { Pool, PoolClient } from '../db.js';
+
+/** Anything that can run a query: the pool, or a client inside a transaction. */
+export type Queryable = Pool | PoolClient;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -15,7 +18,7 @@ interface FieldRow {
 }
 
 /** Loads a table with its fields ordered by position. Null for a malformed or unknown id. */
-export async function getTable(pool: Pool, tableId: string): Promise<TableDef | null> {
+export async function getTable(pool: Queryable, tableId: string): Promise<TableDef | null> {
   if (!isUuid(tableId)) return null;
   const t = await pool.query<TableRow>('select id, app_id, name from core.tables where id = $1', [tableId]);
   const row = t.rows[0];

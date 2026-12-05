@@ -1,0 +1,69 @@
+import type { FastifyInstance } from 'fastify';
+import type { FieldType } from '@shortline/shared';
+import type { Pool } from '../db.js';
+import { AppError } from '../errors.js';
+import { authorize } from '../access/authorize.js';
+import { resolveAppContext, resolveTableContext } from '../access/context.js';
+import {
+  addField, createTable, deleteField, deleteTable, listTables, renameTable, tableIdOfField, updateField,
+} from './service.js';
+
+type Body = Record<string, unknown>;
+const bodyOf = (body: unknown): Body => (body && typeof body === 'object' && !Array.isArray(body) ? (body as Body) : {});
+
+export function registerSchemaRoutes(app: FastifyInstance, deps: { pool: Pool }): void {
+  const { pool } = deps;
+  const guard = { preHandler: app.requireUser };
+
+  app.get<{ Params: { appId: string } }>('/api/apps/:appId/tables', guard, async (req) => {
+    const ctx = await resolveAppContext(pool, req.me, req.params.appId);
+    if (!(await authorize(ctx, 'view', null)).allowed) throw new AppError('forbidden', "You don't have access to this app");
+    return listTables(pool, ctx.appId);
+  });
+
+  app.post<{ Params: { appId: string } }>('/api/apps/:appId/tables', guard, async (req, reply) => {
+    const ctx = await resolveAppContext(pool, req.me, req.params.appId);
+    const table = await createTable(pool, ctx, bodyOf(req.body).name as string);
+    return reply.status(201).send(table);
+  });
+
+  app.patch<{ Params: { tableId: string } }>('/api/tables/:tableId', guard, async (req) => {
+    const { ctx } = await resolveTableContext(pool, req.me, req.params.tableId);
+    return renameTable(pool, ctx, req.params.tableId, bodyOf(req.body).name as string);
+  });
+
+  app.delete<{ Params: { tableId: string } }>('/api/tables/:tableId', guard, async (req, reply) => {
+    const { ctx } = await resolveTableContext(pool, req.me, req.params.tableId);
+    await deleteTable(pool, ctx, req.params.tableId);
+    return reply.status(204).send();
+  });
+
+  app.post<{ Params: { tableId: string } }>('/api/tables/:tableId/fields', guard, async (req, reply) => {
+    const { ctx } = await resolveTableContext(pool, req.me, req.params.tableId);
+    const b = bodyOf(req.body);
+    const field = await addField(pool, ctx, req.params.tableId, {
+      name: b.name as string,
+      type: b.type as FieldType,
+      ...(b.required !== undefined ? { required: b.required as boolean } : {}),
+      ...(b.options !== undefined ? { options: b.options as string[] } : {}),
+    });
+    return reply.status(201).send(field);
+  });
+
+  async function fieldContext(req: { me: import('@shortline/shared').Me }, fieldId: string) {
+    const tableId = await tableIdOfField(pool, fieldId);
+    if (!tableId) throw new AppError('not_found', 'Not found');
+    return (await resolveTableContext(pool, req.me, tableId)).ctx;
+  }
+
+  app.patch<{ Params: { fieldId: string } }>('/api/fields/:fieldId', guard, async (req) => {
+    const ctx = await fieldContext(req, req.params.fieldId);
+    return updateField(pool, ctx, req.params.fieldId, bodyOf(req.body));
+  });
+
+  app.delete<{ Params: { fieldId: string } }>('/api/fields/:fieldId', guard, async (req, reply) => {
+    const ctx = await fieldContext(req, req.params.fieldId);
+    await deleteField(pool, ctx, req.params.fieldId);
+    return reply.status(204).send();
+  });
+}
