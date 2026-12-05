@@ -3,12 +3,14 @@
 // own `view` decision on it, so a hidden field or a record outside its filter never shows through a link, and a
 // formula is read only when every field it uses, directly or through other fields, can be read.
 import type { CellValue, FieldDef, FormulaType, LinkConfig, PlainFieldType, RecordDto, TableDef } from '@shortline/shared';
-import { formulaRefs, readFormulaConfig } from '@shortline/shared/formula';
+import { formulaRefs, isSimpleFormula, readFormulaConfig } from '@shortline/shared/formula';
 import type { Decision } from '../access/authorize.js';
 import { isPlainType } from '../schema/fieldTypes.js';
 import { columnName, formulaAlias, formulaStepAlias, labelAlias, qualified, quoteIdent } from '../tenant/names.js';
-import { boundDate, boundNumber, compileFormula, formulaOutput, todaySql, type FormulaInputs, type FormulaValue } from './formulaSql.js';
-import type { Params } from './params.js';
+import {
+  boundDate, boundNumber, compileFormula, formulaOutput, formulaText, todaySql, type FormulaInputs, type FormulaValue,
+} from './formulaSql.js';
+import { Params } from './params.js';
 
 export type SortCast = 'text' | 'numeric' | 'date' | 'boolean';
 export interface RelatedTable { table: TableDef; decision: Decision }   // the caller's 'view' decision on that table
@@ -60,10 +62,21 @@ export function relatedTableIds(table: TableDef): string[] {
   return [...ids].sort();
 }
 
-/** The field a record is named by: the one the table's designer chose, if it is still a plain field of the table; otherwise the first by position whose type is plain. */
+const OPEN: Decision = { allowed: true, hiddenFieldIds: new Set(), readOnlyFieldIds: new Set(), recordFilter: null };
+
+/**
+ * The field a record is named by: the one the table's designer chose, while it is a plain field of the table or a simple
+ * formula of it that can be worked out from the table's design as it is now; otherwise the first by position whose type
+ * is plain. A chosen formula that can no longer be worked out (a field it uses gone, damaged settings, a kind that no
+ * longer matches) counts as no choice.
+ */
 export function labelField(table: TableDef): FieldDef | null {
   const chosen = table.labelFieldId === null ? undefined : table.fields.find((f) => f.id === table.labelFieldId);
   if (chosen && isPlainType(chosen.type)) return chosen;
+  if (chosen?.type === 'formula' && isSimpleFormula(chosen, table.fields)
+    && formulaScope(table, OPEN, plainInputs('t', table, OPEN), new Params(), { timeZone: 'UTC' }).formula(chosen)) {
+    return chosen;
+  }
   return table.fields.find((f) => isPlainType(f.type)) ?? null;
 }
 
@@ -77,11 +90,22 @@ function labelText(alias: string, f: FieldDef): string {
   }
 }
 
-export function labelExpr(alias: string, table: TableDef, decision: Decision): string {
+/**
+ * A record's label over `alias`: the text of its record-name field `l`, or `Record <id>` when that is blank, when there
+ * is none, when the reader may not see it, or when it is a formula this reader cannot have (`value` gives null).
+ */
+function labelOver(alias: string, l: FieldDef | null, decision: Decision, value: (f: FieldDef) => FormulaValue | null): string {
   const fallback = `'Record ' || ${alias}.id::text`;
-  const l = labelField(table);
   if (!l || decision.hiddenFieldIds.has(l.id)) return `(${fallback})`;
-  return `coalesce(nullif(btrim(${labelText(alias, l)}), ''), ${fallback})`;
+  let text: string;
+  if (l.type === 'formula') {
+    const v = value(l);
+    if (!v) return `(${fallback})`;
+    text = formulaText(v);
+  } else {
+    text = labelText(alias, l);
+  }
+  return `coalesce(nullif(btrim(${text}), ''), ${fallback})`;
 }
 
 /** A related table the caller may view, or null. */
@@ -96,94 +120,36 @@ const readableIn = (r: RelatedTable, fieldId: string | null): FieldDef | null =>
 };
 
 /**
- * The plan for reading a table's records as this caller. A formula is compiled from its stored tree over the inputs
- * the plan itself reads, so it sees exactly what the caller may see; it is unreadable (left out of `fields`, `select`
- * and sorting) when its settings fail their check, it uses a field that is gone, hidden or unreadable, it is part of a
- * loop, or the kind it works out to is not the one stored. Each readable formula is worked out once per record in its
- * own `cross join lateral (… offset 0)` subquery, which `from` holds in an order where a formula follows every formula
- * it uses; a lookup or rollup a formula uses is read once per record the same way, and a formula too long for one SQL
- * expression is worked out in steps of its own just before it. A formula that is not readable (one in a loop, one that
- * uses a field that no longer exists, …) adds nothing to `from`, and a table with no readable formula has `from` ''.
+ * What a field gives a formula. `subquery` marks a lookup or rollup: a formula reads it from a subquery of its own in
+ * `from`, so it is worked out once per record however often it is used.
  */
-export function buildReadPlan(
-  accountId: string, table: TableDef, decision: Decision, related: Related, p: Params, env: ReadEnv,
-): ReadPlan {
-  const filter = (d: Decision): string => (d.recordFilter ? ` and ${p.fragment(d.recordFilter)}` : '');
-  const visible = (f: FieldDef | undefined): f is FieldDef => f !== undefined && !decision.hiddenFieldIds.has(f.id);
+type FormulaInput = FormulaValue & { subquery?: true };
 
-  const readAs = new Map<string, ReadAs>();
-  const sorts = new Map<string, SortKey>();
-  const selects = new Map<string, string[]>();
-  /**
-   * What each readable field other than a link and a formula gives a formula, with numbers and dates bounded the way
-   * a formula's own are (so a date outside years 1 to 9999 reads as blank). `subquery` marks a lookup or rollup: a
-   * formula reads it from a subquery of its own in `from`, so it is worked out once per record however often it is used.
-   */
-  const inputs = new Map<string, FormulaValue & { subquery?: true }>();
-  const select = ['r.id::text as id', 'r.version', 'r.created_at', 'r.updated_at', `${labelExpr('r', table, decision)} as _label`];
-
+/** What the plain fields of a table the reader may see give a formula over `alias`; a date outside years 1 to 9999 reads as blank. */
+function plainInputs(alias: string, table: TableDef, decision: Decision): Map<string, FormulaInput> {
+  const inputs = new Map<string, FormulaInput>();
   for (const f of table.fields) {
-    if (!visible(f)) continue;
-    const c = col(f.id);
-    const config = f.config;
-
-    if (isPlainType(f.type)) {
-      selects.set(f.id, [f.type === 'date' ? `r.${c}::text as ${c}` : `r.${c}`]);
-      readAs.set(f.id, f.type === 'number' ? 'number' : 'as-is');
-      sorts.set(f.id, { sql: `r.${c}`, cast: SORT_CAST[f.type] });
-      inputs.set(f.id, { sql: f.type === 'date' ? boundDate(`r.${c}`) : `r.${c}`, type: PLAIN_KIND[f.type] });
-    } else if (f.type === 'link' && config?.kind === 'link') {
-      const target = viewable(related, config.targetTableId);
-      const label = target
-        ? `coalesce((select ${labelExpr('t', target.table, target.decision)} from ${qualified(accountId, target.table.id)} as t`
-          + ` where t.id = r.${c}${filter(target.decision)}), 'Record ' || r.${c}::text)`
-        : `'Record ' || r.${c}::text`;
-      const shownLabel = `case when r.${c} is null then null else ${label} end`;
-      selects.set(f.id, [`r.${c}::text as ${c}`, `${shownLabel} as ${quoteIdent(labelAlias(f.id))}`]);
-      readAs.set(f.id, 'link');
-      sorts.set(f.id, { sql: shownLabel, cast: 'text' });
-    } else if (f.type === 'lookup' && config?.kind === 'lookup') {
-      const link = table.fields.find((x) => x.id === config.linkFieldId);
-      if (!visible(link)) continue;
-      const target = viewable(related, linkTarget(link));
-      const shown = target ? readableIn(target, config.targetFieldId) : null;
-      if (!target || !shown || !isPlainType(shown.type)) continue;
-      const from = ` from ${qualified(accountId, target.table.id)} as t where t.id = r.${col(link.id)}${filter(target.decision)})`;
-      const value = `t.${col(shown.id)}`;
-      selects.set(f.id, [`(select ${shown.type === 'date' ? `${value}::text` : value}${from} as ${c}`]);
-      readAs.set(f.id, shown.type === 'number' ? 'number' : 'as-is');
-      sorts.set(f.id, { sql: `(select ${value}${from}`, cast: SORT_CAST[shown.type] });
-      const looked = `(select ${value}${from}`;
-      inputs.set(f.id, { sql: shown.type === 'date' ? boundDate(looked) : looked, type: PLAIN_KIND[shown.type], subquery: true });
-    } else if (f.type === 'rollup' && config?.kind === 'rollup') {
-      const child = viewable(related, config.childTableId);
-      const link = child ? readableIn(child, config.linkFieldId) : null;
-      if (!child || !link || linkTarget(link) !== table.id) continue;
-      let agg: string;
-      let isDate = false;
-      if (config.fn === 'count') {
-        agg = 'count(*)::numeric';
-      } else {
-        const t = readableIn(child, config.targetFieldId);
-        if (!t || (t.type !== 'number' && t.type !== 'date')) continue;
-        const tc = `c.${col(t.id)}`;
-        if (config.fn === 'sum') agg = `coalesce(sum(${tc}), 0)`;
-        else if (config.fn === 'avg') agg = `round(avg(${tc}), 6)`;
-        else if (config.fn === 'min' || config.fn === 'max') {
-          agg = `${MIN_MAX[config.fn]}(${tc})`;
-          isDate = t.type === 'date';
-        } else continue;
-      }
-      const from = ` from ${qualified(accountId, child.table.id)} as c where c.${col(link.id)} = r.id${filter(child.decision)})`;
-      selects.set(f.id, [`(select ${isDate ? `${agg}::text` : agg}${from} as ${c}`]);
-      readAs.set(f.id, isDate ? 'as-is' : 'number');
-      sorts.set(f.id, { sql: `(select ${agg}${from}`, cast: isDate ? 'date' : 'numeric' });
-      const value = `(select ${agg}${from}`;
-      inputs.set(f.id, { sql: isDate ? boundDate(value) : boundNumber(value), type: isDate ? 'date' : 'number', subquery: true });
-    }
+    if (!isPlainType(f.type) || decision.hiddenFieldIds.has(f.id)) continue;
+    const c = `${alias}.${col(f.id)}`;
+    inputs.set(f.id, { sql: f.type === 'date' ? boundDate(c) : c, type: PLAIN_KIND[f.type] });
   }
+  return inputs;
+}
 
-  // Formulas, each compiled at most once; a formula met again while it is being compiled is in a loop.
+interface FormulaScope {
+  formula(f: FieldDef): FormulaValue | null;   // the formula's value, or null when it is unreadable here
+  readonly from: string[];                     // the subqueries the formulas worked out so far need, in order
+}
+
+/**
+ * The formulas of one table worked out over one alias under one decision. Each formula is compiled at most once; a
+ * formula met again while it is being compiled is in a loop. Each compiled formula is worked out in its own
+ * `cross join lateral (… offset 0)` subquery, after the lookups and rollups it uses and its own steps.
+ */
+function formulaScope(
+  table: TableDef, decision: Decision, inputs: ReadonlyMap<string, FormulaInput>, p: Params, env: ReadEnv,
+): FormulaScope {
+  const visible = (f: FieldDef | undefined): f is FieldDef => f !== undefined && !decision.hiddenFieldIds.has(f.id);
   const from: string[] = [];
   const lifted = new Set<string>();
   const formulas = new Map<string, FormulaValue | null | 'compiling'>();
@@ -245,12 +211,154 @@ export function buildReadPlan(
     formulas.set(f.id, value);
     return value;
   };
+  return { formula, from };
+}
 
+/**
+ * The plan for reading a table's records as this caller. A formula is compiled from its stored tree over the inputs
+ * the plan itself reads, so it sees exactly what the caller may see; it is unreadable (left out of `fields`, `select`
+ * and sorting) when its settings fail their check, it uses a field that is gone, hidden or unreadable, it is part of a
+ * loop, or the kind it works out to is not the one stored. Each readable formula is worked out once per record in its
+ * own `cross join lateral (… offset 0)` subquery, which `from` holds in an order where a formula follows every formula
+ * it uses; a lookup or rollup a formula uses is read once per record the same way, and a formula too long for one SQL
+ * expression is worked out in steps of its own just before it. A formula that is not readable (one in a loop, one that
+ * uses a field that no longer exists, …) adds nothing to `from`, and a table with no readable formula has `from` ''.
+ *
+ * A related table read under another alias (a link's target as `t`, a rollup's child table as `c`) gets the same
+ * subqueries over that alias inside the subquery that reads it, built under the caller's decision on that table and
+ * only for the formulas that subquery needs: a formula record name, a looked-up formula, a totalled formula.
+ */
+export function buildReadPlan(
+  accountId: string, table: TableDef, decision: Decision, related: Related, p: Params, env: ReadEnv,
+): ReadPlan {
+  const filter = (d: Decision): string => (d.recordFilter ? ` and ${p.fragment(d.recordFilter)}` : '');
+  const visible = (f: FieldDef | undefined): f is FieldDef => f !== undefined && !decision.hiddenFieldIds.has(f.id);
+  /**
+   * A formula of a related table worked out over `alias`, with the subqueries it needs; null when it is unreadable
+   * there or `fits` refuses its kind, in which case every parameter added while compiling it is taken back, since no
+   * SQL that uses them is kept.
+   */
+  const relatedFormula = (r: RelatedTable, alias: string, f: FieldDef, fits: (v: FormulaValue) => boolean = () => true) => {
+    const mark = p.values.length;
+    const scope = formulaScope(r.table, r.decision, plainInputs(alias, r.table, r.decision), p, env);
+    const value = scope.formula(f);
+    if (!value || !fits(value)) {
+      p.values.length = mark;
+      return null;
+    }
+    return { value, from: scope.from.join('') };
+  };
+
+  const readAs = new Map<string, ReadAs>();
+  const sorts = new Map<string, SortKey>();
+  const selects = new Map<string, string[]>();
+  /**
+   * What each readable field other than a link and a formula gives a formula, with numbers and dates bounded the way
+   * a formula's own are (so a date outside years 1 to 9999 reads as blank).
+   */
+  const inputs = new Map<string, FormulaInput>();
+  const select = ['r.id::text as id', 'r.version', 'r.created_at', 'r.updated_at', ''];   // the label goes last, once formulas are known
+
+  for (const f of table.fields) {
+    if (!visible(f)) continue;
+    const c = col(f.id);
+    const config = f.config;
+
+    if (isPlainType(f.type)) {
+      selects.set(f.id, [f.type === 'date' ? `r.${c}::text as ${c}` : `r.${c}`]);
+      readAs.set(f.id, f.type === 'number' ? 'number' : 'as-is');
+      sorts.set(f.id, { sql: `r.${c}`, cast: SORT_CAST[f.type] });
+      inputs.set(f.id, { sql: f.type === 'date' ? boundDate(`r.${c}`) : `r.${c}`, type: PLAIN_KIND[f.type] });
+    } else if (f.type === 'link' && config?.kind === 'link') {
+      const target = viewable(related, config.targetTableId);
+      let label = `'Record ' || r.${c}::text`;
+      if (target) {
+        const l = labelField(target.table);
+        const named = l?.type === 'formula' && !target.decision.hiddenFieldIds.has(l.id) ? relatedFormula(target, 't', l) : null;
+        label = `coalesce((select ${labelOver('t', l, target.decision, () => named?.value ?? null)} from ${qualified(accountId, target.table.id)} as t`
+          + `${named?.from ?? ''} where t.id = r.${c}${filter(target.decision)}), 'Record ' || r.${c}::text)`;
+      }
+      const shownLabel = `case when r.${c} is null then null else ${label} end`;
+      selects.set(f.id, [`r.${c}::text as ${c}`, `${shownLabel} as ${quoteIdent(labelAlias(f.id))}`]);
+      readAs.set(f.id, 'link');
+      sorts.set(f.id, { sql: shownLabel, cast: 'text' });
+    } else if (f.type === 'lookup' && config?.kind === 'lookup') {
+      const link = table.fields.find((x) => x.id === config.linkFieldId);
+      if (!visible(link)) continue;
+      const target = viewable(related, linkTarget(link));
+      const shown = target ? readableIn(target, config.targetFieldId) : null;
+      if (!target || !shown) continue;
+      let value: string;
+      let kind: FormulaType;
+      let inner = '';
+      if (isPlainType(shown.type)) {
+        value = `t.${col(shown.id)}`;
+        kind = PLAIN_KIND[shown.type];
+      } else if (shown.type === 'formula') {
+        // Its kind is the one its tree works out to over the target table as it is now.
+        const made = relatedFormula(target, 't', shown);
+        if (!made) continue;
+        value = formulaOutput(made.value);
+        kind = made.value.type;
+        inner = made.from;
+      } else {
+        continue;
+      }
+      const from = ` from ${qualified(accountId, target.table.id)} as t${inner} where t.id = r.${col(link.id)}${filter(target.decision)})`;
+      const looked = `(select ${value}${from}`;
+      selects.set(f.id, [`(select ${kind === 'date' ? `${value}::text` : value}${from} as ${c}`]);
+      readAs.set(f.id, kind === 'number' ? 'number' : 'as-is');
+      sorts.set(f.id, { sql: looked, cast: FORMULA_CAST[kind] });
+      const input = kind === 'date' ? boundDate(looked) : shown.type === 'formula' && kind === 'number' ? boundNumber(looked) : looked;
+      inputs.set(f.id, { sql: input, type: kind, subquery: true });
+    } else if (f.type === 'rollup' && config?.kind === 'rollup') {
+      const child = viewable(related, config.childTableId);
+      const link = child ? readableIn(child, config.linkFieldId) : null;
+      if (!child || !link || linkTarget(link) !== table.id) continue;
+      let agg: string;
+      let isDate = false;
+      let inner = '';
+      if (config.fn === 'count') {
+        agg = 'count(*)::numeric';
+      } else {
+        const t = readableIn(child, config.targetFieldId);
+        const numeric = config.fn === 'sum' || config.fn === 'avg';
+        let tc: string;
+        let kind: string | undefined;
+        if (t?.type === 'formula') {
+          // Totals the formula's value as it reads, so a total matches the values shown.
+          const made = relatedFormula(child, 'c', t, (v) => v.type === 'number' || (!numeric && v.type === 'date'));
+          if (!made) continue;
+          tc = formulaOutput(made.value);
+          kind = made.value.type;
+          inner = made.from;
+        } else {
+          if (!t || (t.type !== 'number' && t.type !== 'date')) continue;
+          tc = `c.${col(t.id)}`;
+          kind = t.type;
+        }
+        if (config.fn === 'sum') agg = `coalesce(sum(${tc}), 0)`;
+        else if (config.fn === 'avg') agg = `round(avg(${tc}), 6)`;
+        else if (config.fn === 'min' || config.fn === 'max') {
+          agg = `${MIN_MAX[config.fn]}(${tc})`;
+          isDate = kind === 'date';
+        } else continue;
+      }
+      const from = ` from ${qualified(accountId, child.table.id)} as c${inner} where c.${col(link.id)} = r.id${filter(child.decision)})`;
+      selects.set(f.id, [`(select ${isDate ? `${agg}::text` : agg}${from} as ${c}`]);
+      readAs.set(f.id, isDate ? 'as-is' : 'number');
+      sorts.set(f.id, { sql: `(select ${agg}${from}`, cast: isDate ? 'date' : 'numeric' });
+      const value = `(select ${agg}${from}`;
+      inputs.set(f.id, { sql: isDate ? boundDate(value) : boundNumber(value), type: isDate ? 'date' : 'number', subquery: true });
+    }
+  }
+
+  const scope = formulaScope(table, decision, inputs, p, env);
   const fields: FieldDef[] = [];
   for (const f of table.fields) {
     if (!visible(f)) continue;
     if (f.type === 'formula') {
-      const value = formula(f);
+      const value = scope.formula(f);
       if (!value) continue;
       const out = formulaOutput(value);
       selects.set(f.id, [`${value.type === 'date' ? `${out}::text` : out} as ${col(f.id)}`]);
@@ -263,13 +371,15 @@ export function buildReadPlan(
     fields.push(f);
   }
 
+  const label = labelOver('r', labelField(table), decision, scope.formula);
+  select[4] = `${label} as _label`;
   return {
     fields,
     select: select.join(', '),
-    label: labelExpr('r', table, decision),
+    label,
     readAs,
     sort: (fieldId: string) => sorts.get(fieldId) ?? null,
-    from: from.join(''),
+    from: scope.from.join(''),
   };
 }
 

@@ -2,7 +2,7 @@ import type { FormulaConfig } from '@shortline/shared';
 import { resolveAppContext } from '../src/access/context.js';
 import { addField, createTable, setLabelField } from '../src/schema/service.js';
 import { trackHarnesses } from './harness.js';
-import { buildYard, seedYard } from './yard.js';
+import { buildYard } from './yard.js';
 
 const makeHarness = trackHarnesses();
 const refused = (p: Promise<unknown>, key: string, message: string) =>
@@ -85,25 +85,6 @@ test('a target in another app or account, or one that does not exist, gets the s
     await refused(addField(y.h.pool, y.ctx, y.equipment.id, { name: 'Sum x', type: 'rollup',
       config: { childTableId: y.workOrders.id, linkFieldId: y.f.machine, fn: 'sum', targetFieldId: id } }), 'targetFieldId', 'Choose a number field');
   }
-});
-
-test('until reads honour them: a lookup or rollup of a formula is absent and a formula record name falls back', async () => {
-  const y = await buildYard(makeHarness);
-  const rollup = await addField(y.h.pool, y.ctx, y.equipment.id, { name: 'Total spent', type: 'rollup',
-    config: { childTableId: y.workOrders.id, linkFieldId: y.f.machine, fn: 'sum', targetFieldId: y.f.total } });
-  const look = await addField(y.h.pool, y.ctx, y.workOrders.id, { name: 'Machine due', type: 'lookup',
-    config: { linkFieldId: y.f.machine, targetFieldId: y.f.serviceDue } });
-  await setLabelField(y.h.pool, y.ctx, y.loads.id, y.f.loadName);
-  await y.reload();
-  const { jd, w1, l1 } = await seedYard(y);
-
-  const machines = await y.store.list(y.ctx, y.equipment, { sort: 'id' });
-  expect(machines.items.find((r) => r.id === jd.id)!.values).not.toHaveProperty(rollup.id);
-  const orders = await y.store.list(y.ctx, y.workOrders, { sort: 'id' });
-  expect(orders.items.find((r) => r.id === w1.id)!.values).not.toHaveProperty(look.id);
-  expect(orders.items.find((r) => r.id === w1.id)!.values[y.f.total]).toBe(320.75);
-  const loads = await y.store.list(y.ctx, y.loads, { sort: 'id' });
-  expect(loads.items.find((r) => r.id === l1.id)!.label).toBe('2026-10-01');
 });
 
 /** Seven formulas, each using the one before it 100 times (the most that fits in 1,000 characters is a little over 100). */

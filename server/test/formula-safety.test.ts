@@ -1,5 +1,5 @@
 import type { FieldDef, FormulaConfig, FormulaType, RecordDto, TableDef } from '@shortline/shared';
-import { addField, createTable, getTable } from '../src/schema/service.js';
+import { addField, createTable, getTable, setLabelField } from '../src/schema/service.js';
 import { columnName, qualified, quoteIdent } from '../src/tenant/names.js';
 import { buildCalc } from './calc.js';
 import { buildMixed, genFitting, rng, TYPES, usable, type Mixed } from './formulaGen.js';
@@ -222,3 +222,35 @@ test('text of characters outside the basic plane, and letters that grow in capit
     expect(got['len([Txt] & [Txt])']).toBe(10000);
   }
 });
+
+test('lookups, rollups and record names built on generated formulas never make a read fail', async () => {
+  const m = await buildMixed(makeHarness);
+  const pick = rng(7);
+  const simple = async (which: 'parent' | 'child', n: number): Promise<FieldDef[]> => {
+    const out: FieldDef[] = [];
+    for (let i = 0; i < n; i++) {
+      const { all, [which]: table } = await m.tables();
+      out.push(await addFormula(m, table.id, `S ${which} ${i}`, genFitting(TYPES[i % 4]!, pick, usable(table, all, { simpleOnly: true }))));
+    }
+    return out;
+  };
+  const onParent = await simple('parent', 16);
+  const onChild = await simple('child', 16);
+  for (const f of onParent) {
+    await addField(m.h.pool, m.ctx, m.child.id, { name: `L ${f.name}`, type: 'lookup', config: { linkFieldId: m.linkId, targetFieldId: f.id } });
+  }
+  for (const f of onChild) {
+    const kind = (f.config as FormulaConfig).resultType;
+    const fns = kind === 'number' ? ['sum', 'avg', 'min', 'max'] : kind === 'date' ? ['min', 'max'] : [];
+    for (const fn of fns) {
+      await addField(m.h.pool, m.ctx, m.parent.id, { name: `${fn} ${f.name}`, type: 'rollup',
+        config: { childTableId: m.child.id, linkFieldId: m.linkId, fn, targetFieldId: f.id } });
+    }
+  }
+  const firstText = (fs: FieldDef[]) => fs.find((f) => (f.config as FormulaConfig).resultType === 'text')!.id;
+  await setLabelField(m.h.pool, m.ctx, m.parent.id, firstText(onParent));
+  await setLabelField(m.h.pool, m.ctx, m.child.id, firstText(onChild));
+  const { parent, child } = await m.tables();
+  await readEveryWay(m, child, child.fields.filter((f) => f.type === 'lookup' || f.type === 'formula' || f.id === m.linkId));
+  await readEveryWay(m, parent, parent.fields.filter((f) => f.type === 'rollup' || f.type === 'formula'));
+}, 300_000);
