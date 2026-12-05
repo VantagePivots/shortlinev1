@@ -1,0 +1,31 @@
+import type { ReactElement } from 'react';
+import { render } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
+import { AuthProvider } from './auth/AuthProvider';
+import type { Me } from '@shortline/shared';
+
+export const owner: Me = { userId: 'u1', email: 'ben@example.com', accountId: 'a1', accountName: 'Vantage', isOwner: true };
+
+interface Routes { [path: string]: { status?: number; body?: unknown } | undefined }
+
+/** Answers fetches by "METHOD /path"; anything unlisted is a 404 so a missed route fails loudly. */
+export function mockApi(routes: Routes): void {
+  fetchMock.mockResponse((req) => {
+    const url = new URL(req.url, 'http://localhost');
+    const hit = routes[`${req.method} ${url.pathname}`];
+    if (!hit) return Promise.resolve({ status: 404, body: JSON.stringify({ error: { code: 'not_found', message: `unmocked ${req.method} ${url.pathname}` } }) });
+    return Promise.resolve({ status: hit.status ?? 200, body: JSON.stringify(hit.body ?? {}) });
+  });
+}
+
+export function renderApp(ui: ReactElement, path = '/') {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[path]}>
+        <AuthProvider>{ui}</AuthProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}

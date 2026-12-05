@@ -1,0 +1,59 @@
+import type { ReactNode } from 'react';
+import { Link, Navigate, Outlet, Route, Routes } from 'react-router-dom';
+import { AppListPage } from './apps/AppListPage';
+import { AcceptInvitePage } from './auth/AcceptInvitePage';
+import { useAuth } from './auth/AuthProvider';
+import { SignInPage } from './auth/SignInPage';
+import { SignUpPage } from './auth/SignUpPage';
+import { VerifyPage } from './auth/VerifyPage';
+import { Placeholder } from './Placeholder';
+
+function Header() {
+  const { me, signOut } = useAuth();
+  return (
+    <header className="topbar">
+      <Link to="/" className="brand">Shortline</Link>
+      {me ? (
+        <div className="who">
+          <span className="account">{me.accountName}</span>
+          <button type="button" onClick={() => void signOut()}>Sign out</button>
+        </div>
+      ) : null}
+    </header>
+  );
+}
+
+function Layout() {
+  return (
+    <>
+      <Header />
+      <main><Outlet /></main>
+    </>
+  );
+}
+
+/** Sends anyone not signed in to the sign-in screen. The server still decides what a signed-in person may see. */
+function RequireSignIn({ children }: { children: ReactNode }) {
+  const { me, loading } = useAuth();
+  if (loading) return <p role="status" className="page">Loading...</p>;
+  if (!me) return <Navigate to="/signin" replace />;
+  return children;
+}
+
+export function App() {
+  return (
+    <Routes>
+      <Route element={<Layout />}>
+        <Route path="/signup" element={<SignUpPage />} />
+        <Route path="/verify" element={<VerifyPage />} />
+        <Route path="/signin" element={<SignInPage />} />
+        <Route path="/accept-invite" element={<AcceptInvitePage />} />
+        <Route path="/" element={<RequireSignIn><AppListPage /></RequireSignIn>} />
+        <Route path="/apps/:appId" element={<RequireSignIn><Placeholder title="App" /></RequireSignIn>} />
+        <Route path="/tables/:tableId" element={<RequireSignIn><Placeholder title="Table" /></RequireSignIn>} />
+        <Route path="/tables/:tableId/records/:id" element={<RequireSignIn><Placeholder title="Record" /></RequireSignIn>} />
+        <Route path="*" element={<RequireSignIn><Navigate to="/" replace /></RequireSignIn>} />
+      </Route>
+    </Routes>
+  );
+}
