@@ -139,3 +139,130 @@ test('each record has an Open link to its page', async () => {
   await screen.findAllByRole('link', { name: 'Open' });
   expect(within(screen.getAllByRole('row')[1]!).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/tables/t1/records/r1');
 });
+
+function answerLists(extra: (req: Request) => Response | Promise<Response> | undefined) {
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    const custom = await extra(req);
+    if (custom !== undefined) return custom as never;
+    return JSON.stringify({ items: [record(1), record(2)], nextCursor: null });
+  });
+}
+
+const json = (status: number, body: unknown) => ({ status, body: JSON.stringify(body) });
+
+test('a failed save keeps its cell marked and the alert up when another cell saves', async () => {
+  answerLists((req) => {
+    if (req.method !== 'PATCH') return undefined;
+    if (req.url.endsWith('/r1')) return json(403, { error: { code: 'forbidden', message: "You don't have access to this app" } }) as never;
+    return json(200, { ...record(2, { f_name: 'Tractor 2', [YEAR_ID]: 2030 }), version: 2 }) as never;
+  });
+  renderApp(<RecordGrid table={table} />);
+  const user = userEvent.setup();
+  const first = await screen.findByLabelText('Year for record 1');
+  await user.clear(first);
+  await user.type(first, '1999{Enter}');
+  await screen.findByText('Not saved');
+  expect(first).toHaveAccessibleDescription('Not saved');
+
+  const second = screen.getByLabelText('Year for record 2');
+  await user.clear(second);
+  await user.type(second, '2030{Enter}');
+  // Leaving the failed cell tried it again (and it failed again); then record 2 was sent.
+  await vi.waitFor(() => expect(patches()).toHaveLength(3));
+  await vi.waitFor(() => expect(second).toHaveValue('2030'));
+  expect(screen.getByText('Not saved')).toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent("You don't have access to this app");
+  expect(first).toHaveValue('1999');
+
+  // Saving the failed cell clears its mark and the alert.
+  answerLists(() => json(200, { ...record(1, { f_name: 'Tractor 1', [YEAR_ID]: 1999 }), version: 2 }) as never);
+  await user.click(first);
+  await user.tab();
+  await vi.waitFor(() => expect(screen.queryByText('Not saved')).not.toBeInTheDocument());
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+test('after a network failure blurring the cell sends again; after a conflict it does not', async () => {
+  let failures = 0;
+  answerLists((req) => {
+    if (req.method !== 'PATCH') return undefined;
+    failures += 1;
+    return failures === 1 ? (Promise.reject(new Error('offline')) as never) : (json(409, { error: { code: 'conflict', message: CONFLICT } }) as never);
+  });
+  renderApp(<RecordGrid table={table} />);
+  const user = userEvent.setup();
+  const input = await screen.findByLabelText('Year for record 1');
+  await user.clear(input);
+  await user.type(input, '1999{Enter}');
+  await screen.findByText('Not saved');
+  expect(patches()).toHaveLength(1);
+
+  await user.tab(); // away: sends again
+  await vi.waitFor(() => expect(patches()).toHaveLength(2));
+  await screen.findByText(CONFLICT);
+
+  await user.click(input);
+  await user.tab();
+  await user.click(input);
+  await user.keyboard('{Enter}');
+  expect(patches()).toHaveLength(2);
+});
+
+test('two cells of one record edited before the first answer wait their turn and carry the new version', async () => {
+  let release: (r: unknown) => void = () => {};
+  let seen = 0;
+  answerLists((req) => {
+    if (req.method !== 'PATCH') return undefined;
+    seen += 1;
+    if (seen === 1) return new Promise((resolve) => { release = resolve; }) as never;
+    return json(200, { ...record(1), version: 3 }) as never;
+  });
+  renderApp(<RecordGrid table={table} />);
+  const user = userEvent.setup();
+  const name = await screen.findByLabelText('Name for record 1');
+  await user.clear(name);
+  await user.type(name, 'A');
+  await user.tab(); // first PATCH is sent and held open
+  const year = screen.getByLabelText('Year for record 1');
+  await user.clear(year);
+  await user.type(year, '1999{Enter}');
+  await vi.waitFor(() => expect(patches()).toHaveLength(1));
+  expect(patches()).toHaveLength(1);
+
+  release(json(200, { ...record(1, { f_name: 'A', [YEAR_ID]: 2001 }), version: 2 }));
+  await vi.waitFor(() => expect(patches()).toHaveLength(2));
+  expect(JSON.parse(String(patches()[1]?.[1]?.body))).toEqual({ version: 2, values: { [YEAR_ID]: 1999 } });
+  await new Promise((r) => setTimeout(r, 50));
+  expect(patches()).toHaveLength(2);
+});
+
+describe('on a phone', () => {
+  const original = window.matchMedia;
+  beforeEach(() => {
+    window.matchMedia = ((query: string) => ({
+      matches: query === '(max-width: 639px)', media: query, addEventListener: () => {}, removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+  });
+  afterEach(() => {
+    window.matchMedia = original;
+  });
+
+  test('cells are plain text and each row is one link to its record', async () => {
+    const withCheck = { ...table, fields: [...table.fields, { id: 'f_done', tableId: 't1', name: 'Done', type: 'checkbox' as const, required: false, position: 2, options: null }] };
+    mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t1/records': { body: { items: [record(1, { f_name: 'Tractor 1', [YEAR_ID]: 2001, f_done: true }), record(2, { f_name: 'Tractor 2' })], nextCursor: null } } });
+    renderApp(<RecordGrid table={withCheck} />);
+    const link = await screen.findByRole('link', { name: 'Open record 1' });
+    expect(link).toHaveAttribute('href', '/tables/t1/records/r1');
+    expect(screen.getByRole('link', { name: 'Open record 2' })).toBeInTheDocument();
+    const rows = screen.getAllByRole('row');
+    expect(within(rows[1]!).getByText('Tractor 1')).toBeInTheDocument();
+    expect(within(rows[1]!).getByText('Yes')).toBeInTheDocument();
+    expect(within(rows[2]!).getByText('No')).toBeInTheDocument();
+    expect(within(screen.getByRole('table')).queryByRole('textbox')).not.toBeInTheDocument();
+    expect(within(screen.getByRole('table')).queryByRole('checkbox')).not.toBeInTheDocument();
+    // Sorting still works.
+    expect(screen.getByRole('button', { name: 'Sort by Year' })).toBeInTheDocument();
+  });
+});

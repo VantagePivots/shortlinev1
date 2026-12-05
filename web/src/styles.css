@@ -131,10 +131,15 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .saved { color: var(--accent); font-weight: 600; }
 .record-form { max-width: 640px; }
 
-/* Under 640px the grid scrolls inside its own box and the Open link and first field stay in view. */
+/* Under 640px the grid shows plain text in its own scrolling box with the first field pinned. Each row is one link to its record. */
+.title-button { font: inherit; font-weight: 700; text-align: left; border-color: transparent; background: transparent; padding: 0 4px; min-height: var(--tap); overflow-wrap: anywhere; }
+.grid tr.tappable { position: relative; }
+.grid td.row-link-col, .grid th.row-link-col { width: 0; min-width: 0; padding: 0; }
+.row-link { position: static; }
+.row-link::after { content: ''; position: absolute; inset: 0; z-index: 3; }
 @media (max-width: 639px) {
-  .grid th.open-col, .grid td.open-col { position: sticky; left: 0; z-index: 2; }
-  .grid th.pin, .grid td.pin { position: sticky; left: 56px; z-index: 1; box-shadow: 2px 0 0 var(--line); }
+  .grid th.pin, .grid td.pin { position: sticky; left: 0; z-index: 1; box-shadow: 2px 0 0 var(--line); }
   .grid th, .grid td.pin { min-width: 150px; }
+  .grid td { min-height: var(--tap); padding: 12px 8px; overflow-wrap: anywhere; }
   .toolbar button { flex: 1; }
 }

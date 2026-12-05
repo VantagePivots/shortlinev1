@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
 import { ApiFailure } from '../api/client';
@@ -7,22 +7,50 @@ import { FieldMenu } from './FieldMenu';
 import { useRecords, type Sort } from './useRecords';
 
 type CellErrors = Record<string, Record<string, string>>; // record id -> field id -> message
-interface Notice { message: string; reload: boolean }
+/** A save that failed for a reason that is not a field message. Each failure is a new object so the cell notices a repeat. */
+interface Failure { message: string; conflict: boolean; retry: boolean }
+const NOT_SAVED = 'Not saved';
+const cellKey = (recordId: string, fieldId: string) => `${recordId}:${fieldId}`;
+
+const PHONE = '(max-width: 639px)';
+
+/** True while the screen is under 640 px wide; follows rotation and window changes. */
+function usePhone(): boolean {
+  const [phone, setPhone] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia(PHONE).matches);
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const query = window.matchMedia(PHONE);
+    const update = () => setPhone(query.matches);
+    update();
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
+  return phone;
+}
+
+function plainText(value: CellValue, field: FieldDef): string {
+  if (field.type === 'checkbox') return value === true ? 'Yes' : 'No';
+  return value === null ? '' : String(value);
+}
 
 export function RecordGrid({ table }: { table: TableDef }) {
   const fields = [...table.fields].sort((a, b) => a.position - b.position);
+  const phone = usePhone();
   const [sort, setSort] = useState<Sort>({ fieldId: 'id', dir: 'asc' });
   // A field that was just deleted can't be sorted by any more.
   const activeSort: Sort = sort.fieldId === 'id' || fields.some((f) => f.id === sort.fieldId) ? sort : { fieldId: 'id', dir: 'asc' };
   const list = useRecords(table.id, activeSort);
 
   const [errors, setErrors] = useState<CellErrors>({});
-  const [notice, setNotice] = useState<Notice | null>(null);
+  // Cells whose last save failed, newest last. They stay marked, and the alert stays, until each is saved or the grid reloads.
+  const [failed, setFailed] = useState<Record<string, Failure>>({});
   // Bumped on Reload so every cell starts again from what the server holds.
   const [generation, setGeneration] = useState(0);
   // Edits to one record go one after another, each with the version the one before returned.
   const queues = useRef(new Map<string, Promise<unknown>>());
   const versions = useRef(new Map<string, number>());
+  const failedRef = useRef(failed);
+  failedRef.current = failed;
 
   function sortBy(field: FieldDef) {
     setSort(activeSort.fieldId === field.id ? { fieldId: field.id, dir: activeSort.dir === 'asc' ? 'desc' : 'asc' } : { fieldId: field.id, dir: 'asc' });
@@ -37,30 +65,33 @@ export function RecordGrid({ table }: { table: TableDef }) {
     });
   }
 
+  function setCellFailure(recordId: string, fieldId: string, failure: Failure | undefined) {
+    setFailed((all) => {
+      const { [cellKey(recordId, fieldId)]: _old, ...rest } = all;
+      return failure ? { ...rest, [cellKey(recordId, fieldId)]: failure } : rest;
+    });
+  }
+
   function save(record: RecordDto, field: FieldDef, value: CellValue) {
+    // After a conflict nothing is resent from this cell; Reload comes first.
+    if (failedRef.current[cellKey(record.id, field.id)]?.conflict) return;
     const run = async () => {
       const version = Math.max(versions.current.get(record.id) ?? 0, record.version);
       try {
         const saved = await list.update(record.id, version, { [field.id]: value });
         versions.current.set(record.id, saved.version);
         setCellError(record.id, field.id, undefined);
-        setNotice(null);
+        setCellFailure(record.id, field.id, undefined);
       } catch (err) {
-        if (!(err instanceof ApiFailure)) {
-          setNotice({ message: 'Something went wrong. Try again.', reload: false });
-          return;
-        }
-        if (err.code === 'conflict') {
-          setNotice({ message: err.message, reload: true });
-          return;
-        }
-        const own = err.fields?.[field.id];
+        const failure = err instanceof ApiFailure ? err : null;
+        const own = failure?.code === 'invalid' ? failure.fields?.[field.id] : undefined;
         if (own !== undefined) {
           setCellError(record.id, field.id, own);
-          setNotice(null);
-        } else {
-          setNotice({ message: err.message, reload: false });
+          setCellFailure(record.id, field.id, undefined);
+          return;
         }
+        const conflict = failure?.code === 'conflict';
+        setCellFailure(record.id, field.id, { message: failure?.message ?? 'Something went wrong. Try again.', conflict, retry: !conflict });
       }
     };
     const previous = queues.current.get(record.id) ?? Promise.resolve();
@@ -72,7 +103,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
   }
 
   async function reload() {
-    setNotice(null);
+    setFailed({});
     setErrors({});
     versions.current.clear();
     await list.reload();
@@ -80,7 +111,11 @@ export function RecordGrid({ table }: { table: TableDef }) {
   }
 
   const loadFailure = list.error && list.records.length === 0 ? list.error.message : null;
-  const alert = notice ?? (loadFailure ? { message: loadFailure, reload: true } : null);
+  const failures = Object.values(failed);
+  const latest = failures.at(-1);
+  const alert = latest
+    ? { message: latest.message, reload: failures.some((f) => f.conflict) }
+    : loadFailure ? { message: loadFailure, reload: true } : null;
   const loadMoreFailure = list.error && list.records.length > 0 ? list.error.message : null;
 
   if (fields.length === 0) return <p className="hint">This table has no fields yet. Use Add field to make the first one.</p>;
@@ -99,7 +134,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
         <table className="grid">
           <thead>
             <tr>
-              <th scope="col" className="open-col"><span className="sr-only">Open</span></th>
+              {phone ? null : <th scope="col" className="open-col"><span className="sr-only">Open</span></th>}
               {fields.map((field, i) => {
                 const active = activeSort.fieldId === field.id;
                 return (
@@ -114,23 +149,35 @@ export function RecordGrid({ table }: { table: TableDef }) {
                   </th>
                 );
               })}
+              {phone ? <th scope="col" className="row-link-col"><span className="sr-only">Open</span></th> : null}
             </tr>
           </thead>
           <tbody key={generation}>
             {list.records.map((record, index) => (
-              <tr key={record.id}>
-                <td className="open-col"><Link to={`/tables/${table.id}/records/${record.id}`}>Open</Link></td>
-                {fields.map((field, i) => (
-                  <td key={field.id} className={i === 0 ? 'pin' : undefined}>
-                    <CellEditor
-                      field={field}
-                      value={record.values[field.id] ?? null}
-                      error={errors[record.id]?.[field.id]}
-                      label={`${field.name} for record ${index + 1}`}
-                      onCommit={(value) => save(record, field, value)}
-                    />
+              <tr key={record.id} className={phone ? 'tappable' : undefined}>
+                {phone ? null : <td className="open-col"><Link to={`/tables/${table.id}/records/${record.id}`}>Open</Link></td>}
+                {fields.map((field, i) => {
+                  const value = record.values[field.id] ?? null;
+                  if (phone) return <td key={field.id} className={i === 0 ? 'pin' : undefined}>{plainText(value, field)}</td>;
+                  const failure = failed[cellKey(record.id, field.id)];
+                  return (
+                    <td key={field.id} className={i === 0 ? 'pin' : undefined}>
+                      <CellEditor
+                        field={field}
+                        value={value}
+                        error={errors[record.id]?.[field.id] ?? (failure ? NOT_SAVED : undefined)}
+                        failure={failure}
+                        label={`${field.name} for record ${index + 1}`}
+                        onCommit={(v) => save(record, field, v)}
+                      />
+                    </td>
+                  );
+                })}
+                {phone ? (
+                  <td className="row-link-col">
+                    <Link className="row-link" to={`/tables/${table.id}/records/${record.id}`} aria-label={`Open record ${index + 1}`} />
                   </td>
-                ))}
+                ) : null}
               </tr>
             ))}
           </tbody>

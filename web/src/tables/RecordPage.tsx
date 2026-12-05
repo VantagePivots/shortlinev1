@@ -24,10 +24,9 @@ function RecordForm({ table, record, onReload }: FormProps) {
   const fields = [...table.fields].sort((a, b) => a.position - b.position);
 
   const [values, setValues] = useState<Record<string, CellValue>>(() => ({ ...record?.values }));
-  const [saved, setSaved] = useState<RecordDto | null>(record);
+  const saved = record;
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [alert, setAlert] = useState<{ message: string; conflict: boolean } | null>(null);
-  const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -38,7 +37,6 @@ function RecordForm({ table, record, onReload }: FormProps) {
   function edit(fieldId: string, value: CellValue) {
     setValues((all) => ({ ...all, [fieldId]: value }));
     setErrors(({ [fieldId]: _gone, ...rest }) => rest);
-    setStatus(null);
   }
 
   async function save(e: FormEvent) {
@@ -47,7 +45,6 @@ function RecordForm({ table, record, onReload }: FormProps) {
     setBusy(true);
     setErrors({});
     setAlert(null);
-    setStatus(null);
     try {
       if (!saved) {
         await mutations.create(values);
@@ -55,8 +52,8 @@ function RecordForm({ table, record, onReload }: FormProps) {
         return;
       }
       const changed = Object.fromEntries(fields.filter((f) => (values[f.id] ?? null) !== (saved.values[f.id] ?? null)).map((f) => [f.id, values[f.id] ?? null]));
-      if (Object.keys(changed).length > 0) setSaved(await mutations.update(saved.id, saved.version, changed));
-      setStatus('Saved.');
+      if (Object.keys(changed).length > 0) await mutations.update(saved.id, saved.version, changed);
+      navigate(`/tables/${table.id}`);
     } catch (err) {
       if (!(err instanceof ApiFailure)) {
         setAlert({ message: GENERIC, conflict: false });
@@ -106,7 +103,6 @@ function RecordForm({ table, record, onReload }: FormProps) {
           </div>
         );
       })}
-      {status ? <p role="status" className="saved">{status}</p> : null}
       <div className="actions">
         <button type="submit" className="primary" disabled={busy}>Save</button>
         {saved ? <button type="button" className="danger" disabled={busy} onClick={() => { setDeleteError(null); setDeleting(true); }}>Delete</button> : null}

@@ -32,7 +32,7 @@ test('deleting a record asks first and only deletes on confirm', async () => {
 
   await user.click(screen.getByRole('button', { name: 'Delete' }));
   await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
-  await screen.findByRole('heading', { name: 'Tractors' });
+  await screen.findByRole('heading', { name: /Tractors/ });
   expect(calls('DELETE')).toHaveLength(1);
 });
 
@@ -44,7 +44,7 @@ test('a new record shows every field in one column, saves, and goes back to the 
   await user.type(screen.getByLabelText('Year'), '2012');
   expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Save' }));
-  await screen.findByRole('heading', { name: 'Tractors' });
+  await screen.findByRole('heading', { name: /Tractors/ });
   expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { [NAME_ID]: 'Baler', [YEAR_ID]: 2012 } });
 });
 
@@ -86,4 +86,15 @@ test('a record that is not there says so', async () => {
   renderApp(<App />, '/tables/t1/records/r1');
   expect(await screen.findByText("This record doesn't exist or you don't have access to it.")).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Back to Tractors' })).toHaveAttribute('href', '/tables/t1');
+});
+
+test('saving an existing record goes back to the table', async () => {
+  mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': { body: { ...record(1, { [NAME_ID]: 'Tractor 1 edited', [YEAR_ID]: 2001 }), version: 2 } } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Name'), ' edited');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('heading', { name: /Tractors/ });
+  expect(calls('PATCH')).toHaveLength(1);
+  expect(JSON.parse(String(calls('PATCH')[0]?.[1]?.body))).toEqual({ version: 1, values: { [NAME_ID]: 'Tractor 1 edited' } });
 });

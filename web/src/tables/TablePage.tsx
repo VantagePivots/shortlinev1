@@ -104,8 +104,9 @@ export function TablePage() {
         <RenameForm table={def} onDone={() => setRenaming(false)} />
       ) : (
         <div className="title-row">
-          <h1>{def.name}</h1>
-          <button type="button" onClick={() => setRenaming(true)}>Rename table</button>
+          <h1>
+            <button type="button" className="title-button" aria-label={`Rename table ${def.name}`} onClick={() => setRenaming(true)}>{def.name}</button>
+          </h1>
         </div>
       )}
       <div className="actions toolbar">

@@ -24,7 +24,7 @@ test('a table that is not there says so and links back to the app list', async (
 test('the table page shows its name, fields and the main actions', async () => {
   mockApi(base);
   renderApp(<App />, '/tables/t1');
-  expect(await screen.findByRole('heading', { name: 'Tractors' })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: /Tractors/ })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Add field' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'New record' })).toBeInTheDocument();
   expect(await screen.findByLabelText('Name for record 1')).toHaveValue('Tractor 1');
@@ -38,11 +38,12 @@ test('New record opens the record page in new mode', async () => {
   expect(screen.getByLabelText('Year')).toBeInTheDocument();
 });
 
-test('renaming the table sends the new name', async () => {
+test('the table name is the button that opens rename, and renaming sends the new name', async () => {
   mockApi({ ...base, 'PATCH /api/tables/t1': { body: { ...table, name: 'Machines' } } });
   renderApp(<App />, '/tables/t1');
   const user = userEvent.setup();
-  await user.click(await screen.findByRole('button', { name: 'Rename table' }));
+  expect(screen.queryByRole('button', { name: 'Rename table' })).not.toBeInTheDocument();
+  await user.click(await screen.findByRole('button', { name: 'Rename table Tractors' }));
   const name = screen.getByLabelText('Table name');
   await user.clear(name);
   await user.type(name, 'Machines');

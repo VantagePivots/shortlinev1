@@ -15,6 +15,11 @@ interface Props {
    * reports every change as it happens and leaves saving to its form.
    */
   live?: boolean;
+  /**
+   * Set (as a new object each time) when the last save of this cell failed for a reason other than a field message.
+   * With `retry`, the cell may send the same value again; after a conflict it may not, the grid must reload first.
+   */
+  failure?: { retry: boolean } | undefined;
 }
 
 const toDraft = (value: CellValue): string => (value === null || typeof value === 'boolean' ? '' : String(value));
@@ -30,7 +35,7 @@ function parse(field: FieldDef, draft: string): CellValue {
   return draft === '' ? null : draft;
 }
 
-export function CellEditor({ field, value, error, onCommit, label, id, live = false }: Props) {
+export function CellEditor({ field, value, error, onCommit, label, id, live = false, failure }: Props) {
   const generated = useId();
   const inputId = id ?? generated;
   const errorId = `${generated}-error`;
@@ -43,6 +48,11 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
     setDraft((current) => (parse(field, current) === value ? current : toDraft(value)));
     sent.current = null;
   }, [field, value]);
+
+  // A failed save forgets what was sent, so tapping away from the cell and back tries again.
+  useEffect(() => {
+    if (failure?.retry) sent.current = null;
+  }, [failure]);
 
   const common = {
     id: inputId,
