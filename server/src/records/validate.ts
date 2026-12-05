@@ -11,7 +11,7 @@ const DATE_STRING = /^(\d{4})-(\d{2})-(\d{2})$/;
 const RECORD_ID = /^[1-9]\d{0,18}$/;
 const MAX_RECORD_ID = 9223372036854775807n;
 
-type Checked = { value: string | boolean | null } | { error: string };
+export type Checked = { value: string | boolean | null } | { error: string };
 
 const bad = (error: string): Checked => ({ error });
 const good = (value: string | boolean | null): Checked => ({ value });
@@ -37,7 +37,8 @@ function isRealDate(s: string): boolean {
 
 const isCalculated = (field: FieldDef): boolean => isCalculatedType(field.type);
 
-function checkValue(field: FieldDef, v: unknown): Checked {
+/** A value for a plain field or a link as it is stored (an id for a link), or the message saying what is wrong with it. */
+export function checkValue(field: FieldDef, v: unknown): Checked {
   switch (field.type) {
     case 'text':
       if (typeof v !== 'string') return bad('Enter text');
@@ -70,6 +71,16 @@ function checkValue(field: FieldDef, v: unknown): Checked {
     default:
       return bad('This field is calculated');
   }
+}
+
+/**
+ * Nothing there for Required: undefined, null, or a value `checkValue` reads as null or as text of only spaces. A value
+ * `checkValue` refuses is not missing; its own message says what is wrong with it.
+ */
+export function isMissingInput(field: FieldDef, raw: unknown): boolean {
+  if (raw === undefined || raw === null) return true;
+  const checked = checkValue(field, raw);
+  return 'value' in checked && isMissing(checked.value);
 }
 
 export function validateRecordInput(

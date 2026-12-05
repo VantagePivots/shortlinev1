@@ -1,7 +1,7 @@
-// Lock order for design changes, everywhere: app row, then table row, then field row (core.apps, core.tables,
-// core.fields). A call that touches two tables locks both core.tables rows in id order; changing a formula's text
-// locks every core.tables row of its app in id order, since what depends on a formula can be on any table. A record
-// table's own lock is only taken while holding its core.tables row; a link's target record table is locked before the
+// Lock order for design changes, everywhere: app row, then table row, then form row, then field row (core.apps,
+// core.tables, core.forms, core.fields). A call that touches two tables locks both core.tables rows in id order;
+// changing a formula's text locks every core.tables row of its app in id order, since what depends on a formula can be
+// on any table. A record table's own lock is only taken while holding its core.tables row; a link's target record table is locked before the
 // linking table is altered, the same order a record delete takes them in. Taking them in any other order lets two design calls
 // deadlock. Each call re-checks, after taking its locks, that the table or field still belongs to the caller's app;
 // one that finds its app or table gone answers not_found.
@@ -47,7 +47,7 @@ export async function designTransaction<T>(pool: Pool, fn: (client: PoolClient) 
   }
 }
 
-async function requireDesign(ctx: AccessContext, tableId: string | null): Promise<void> {
+export async function requireDesign(ctx: AccessContext, tableId: string | null): Promise<void> {
   const decision = await authorize(ctx, 'design', tableId);
   if (!decision.allowed) throw new AppError('forbidden', "You don't have access to this app");
 }

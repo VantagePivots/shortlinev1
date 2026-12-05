@@ -282,6 +282,23 @@ export class RecordStore {
   }
 
   /**
+   * The records with these ids the caller can see, in one read whatever the number of ids; ids that are malformed, gone
+   * or outside the record filter are left out. The ids are bound as one array, so the bound values do not grow with them.
+   */
+  async getMany(ctx: AccessContext, table: TableDef, ids: readonly string[]): Promise<RecordDto[]> {
+    const decision = await this.decide(ctx, table, 'view');
+    const wanted = [...new Set(ids.filter(isRecordId))];
+    if (wanted.length === 0) return [];
+    const p = new Params();
+    const plan = await this.plan(ctx, table, decision, p);
+    const where = [`r.id = any(${p.add(wanted)}::bigint[])`];
+    if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
+    const { rows } = await this.guarded(() => this.pool.query<Row>(
+      `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r${plan.from} where ${where.join(' and ')}`, this.bound(p)));
+    return rows.map((row) => rowToDto(plan, row));
+  }
+
+  /**
    * Runs a write that returns only the record id, then reads that record back on the same client, so a failed
    * read-back leaves nothing written and a self-link rollup sees the row just written. The read-back is not
    * filtered by the record filter, as stage 1's `returning` was not. Resolves to undefined when the write matched nothing.

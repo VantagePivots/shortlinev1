@@ -5,10 +5,9 @@ const makeHarness = trackHarnesses();
 
 test('migrations create the core tables and are safe to rerun', async () => {
   const h = await makeHarness();                       // already ran them once
-  const { rows } = await h.pool.query(
-    `select table_name from information_schema.tables where table_schema = 'core' order by 1`);
-  expect(rows.map(r => r.table_name)).toEqual([
-    'accounts', 'app_admins', 'apps', 'email_tokens', 'fields',
+  const { rows } = await h.pool.query(`select table_name from information_schema.tables where table_schema = 'core'`);
+  expect(rows.map((r) => r.table_name as string).sort()).toEqual([
+    'accounts', 'app_admins', 'apps', 'email_tokens', 'fields', 'form_fields', 'forms',
     'login_failures', 'sessions', 'tables', 'users']);
   expect(await runMigrations(h.pool)).toEqual([]);
 });
@@ -48,4 +47,44 @@ test('006 adds date and today functions that never raise', async () => {
   const { rows } = await h.pool.query(`select core.formula_date(2026, 2, 31)::text as a, core.formula_date(2024, 2, 29)::text as b,
     core.formula_date(1e300, 1, 1)::text as c, core.formula_today('Nope/Zone') = (now() at time zone 'UTC')::date as d`);
   expect(rows).toEqual([{ a: null, b: '2024-02-29', c: null, d: true }]);
+});
+
+test('007 keeps forms and their entries, removed with their table or field', async () => {
+  const h = await makeHarness();
+  const cols = await h.pool.query(`select column_name, is_nullable from information_schema.columns
+    where table_schema = 'core' and table_name = 'form_fields'`);
+  expect(Object.fromEntries(cols.rows.map((c) => [c.column_name, c.is_nullable]))).toEqual({
+    form_id: 'NO', field_id: 'NO', position: 'NO', required: 'NO', default_value: 'YES', keep: 'NO', hidden: 'NO' });
+
+  const o = await h.signUpVerified();
+  const app = (await h.app.inject({ method: 'POST', url: '/api/apps', headers: { cookie: o.cookie }, payload: { name: 'Shop' } })).json();
+  const table = async (name: string) =>
+    (await h.app.inject({ method: 'POST', url: `/api/apps/${app.id}/tables`, headers: { cookie: o.cookie }, payload: { name } })).json().id as string;
+  const field = async (tableId: string, name: string) => (await h.app.inject({
+    method: 'POST', url: `/api/tables/${tableId}/fields`, headers: { cookie: o.cookie }, payload: { name, type: 'text' } })).json().id as string;
+  const parts = await table('Parts');
+  const bins = await table('Bins');
+  const [a, b] = [await field(parts, 'A'), await field(parts, 'B')];
+  const c = await field(bins, 'C');
+  const form = async (tableId: string, fieldIds: string[]) => {
+    const id = (await h.pool.query(`insert into core.forms (id, table_id, name, position) values (gen_random_uuid(), $1, 'F', 0) returning id`,
+      [tableId])).rows[0].id as string;
+    for (const [i, f] of fieldIds.entries()) {
+      await h.pool.query('insert into core.form_fields (form_id, field_id, position) values ($1, $2, $3)', [id, f, i]);
+    }
+    return id;
+  };
+  const partsForm = await form(parts, [a, b]);
+  const binsForm = await form(bins, [c]);
+  await expect(h.pool.query(`insert into core.forms (id, table_id, name, position) values (gen_random_uuid(), $1, 'f', 1)`, [parts]))
+    .rejects.toMatchObject({ code: '23505' });
+  const entriesOf = async (formId: string) => (await h.pool.query(
+    'select field_id from core.form_fields where form_id = $1 order by position', [formId])).rows.map((r) => r.field_id as string);
+
+  expect((await h.app.inject({ method: 'DELETE', url: `/api/fields/${a}`, headers: { cookie: o.cookie } })).statusCode).toBe(204);
+  expect(await entriesOf(partsForm)).toEqual([b]);
+  expect((await h.app.inject({ method: 'DELETE', url: `/api/tables/${bins}`, headers: { cookie: o.cookie } })).statusCode).toBe(204);
+  expect((await h.pool.query('select 1 from core.forms where id = $1', [binsForm])).rowCount).toBe(0);
+  expect(await entriesOf(binsForm)).toEqual([]);
+  expect((await h.pool.query('select 1 from core.forms where id = $1', [partsForm])).rowCount).toBe(1);
 });

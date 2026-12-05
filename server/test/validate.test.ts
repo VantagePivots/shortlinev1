@@ -1,5 +1,5 @@
 import type { FieldDef, FieldType } from '@shortline/shared';
-import { validateRecordInput } from '../src/records/validate.js';
+import { isMissingInput, validateRecordInput } from '../src/records/validate.js';
 
 const F = (id: string, type: FieldType, extra: Partial<FieldDef> = {}): FieldDef =>
   ({ id, tableId: 't', name: id, type, required: false, position: 0, options: null, config: null, ...extra });
@@ -222,4 +222,13 @@ test('a formula is calculated: any value for it is refused', () => {
   const fields = [F('x', 'text'), F('t', 'formula', { config: { kind: 'formula', ast: { k: 'num', v: '1' }, resultType: 'number', expression: '1' } })];
   expect(validateRecordInput(fields, { x: 'a', t: null }, 'create', new Set())).toEqual({ ok: false, fields: { t: 'This field is calculated' } });
   expect(validateRecordInput(fields, { x: 'a' }, 'create', new Set())).toEqual({ ok: true, values: { x: 'a' } });
+});
+
+test('isMissingInput is the one rule for Required: nothing, null, blank text and a blank pick are missing', () => {
+  const text = F('t', 'text');
+  const num = F('n', 'number');
+  const check = F('c', 'checkbox');
+  expect([undefined, null, '', '   '].map((v) => isMissingInput(text, v))).toEqual([true, true, true, true]);
+  expect([isMissingInput(text, 'x'), isMissingInput(num, 0), isMissingInput(num, ' '), isMissingInput(check, false)]).toEqual([false, false, true, false]);
+  expect([isMissingInput(F('l', 'link'), ''), isMissingInput(F('l', 'link'), '7')]).toEqual([true, false]);
 });
