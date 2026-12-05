@@ -8,8 +8,7 @@
 // field, text literals and the time zone are bound parameters, number literals are digits checked again here, and
 // function and operator names are literals in this file.
 import type { FormulaFn, FormulaNode, FormulaOp, FormulaType } from '@shortline/shared';
-import { FORMULA_LIMITS, readFormulaConfig, typeStoredFormula, type TypedFormula } from '@shortline/shared/formula';
-import { NUMBER_PATTERN } from '../lib/common.js';
+import { FORMULA_LIMITS, NUMBER_LITERAL, readFormulaConfig, typeStoredFormula, type TypedFormula } from '@shortline/shared/formula';
 import type { Params } from './params.js';
 
 export interface FormulaValue { sql: string; type: FormulaType }
@@ -176,7 +175,7 @@ function emit(typed: TypedFormula, inputs: FormulaInputs, p: Params): string {
   const nodeSql = (n: FormulaNode): string => {
     switch (n.k) {
       // The stored check already holds a literal to digits with at most one point; checked again before it is SQL.
-      case 'num': return NUMBER_PATTERN.test(n.v) && !n.v.startsWith('-') ? `${n.v}::numeric` : 'null::numeric';
+      case 'num': return NUMBER_LITERAL.test(n.v) ? `${n.v}::numeric` : 'null::numeric';
       case 'str': return `${p.add(n.v)}::text`;
       case 'bool': return n.v ? 'true' : 'false';
       case 'field': return inputs.field(n.id)!.sql;

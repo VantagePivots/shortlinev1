@@ -1,11 +1,16 @@
 import type { CellValue, FieldDef, FieldType, FormulaType, LinkValue, TableDef } from '@shortline/shared';
-import { isSimpleFormula, readFormulaConfig } from '@shortline/shared/formula';
+import {
+  isCalculatedFieldType, isPlainFieldType, isSimpleFormula, readFormulaConfig, recordNameField as sharedRecordNameField,
+} from '@shortline/shared/formula';
 
 /** Lookup, rollup and formula values are worked out by the server; they are shown but never written. */
-export const isCalculated = (field: FieldDef): boolean => field.type === 'lookup' || field.type === 'rollup' || field.type === 'formula';
+export const isCalculated = (field: FieldDef): boolean => isCalculatedFieldType(field.type);
 
 /** Text, number, date, checkbox and choice fields: the kinds whose value is stored in the record itself. */
-export const isPlain = (field: FieldDef): boolean => field.type !== 'link' && !isCalculated(field);
+export const isPlain = (field: FieldDef): boolean => isPlainFieldType(field.type);
+
+/** Whether a field of this type offers Required: a calculated field is never required, and a checkbox is always yes or no. */
+export const offersRequired = (type: FieldType): boolean => type !== 'checkbox' && !isCalculatedFieldType(type);
 
 /**
  * A plain field, or a formula that uses only plain fields (directly or through other such formulas): what a lookup can
@@ -21,11 +26,9 @@ export function valueKind(field: FieldDef): FieldType | FormulaType {
   return readFormulaConfig(field.config)?.resultType ?? 'formula';
 }
 
-/** The field a table's records are named by, by the server's rule: the chosen field while it is a plain field or a simple formula, else the first plain field by position. */
+/** The field a table's records are named by, by the shared rule the server applies. */
 export function recordNameField(table: TableDef): FieldDef | null {
-  const chosen = table.labelFieldId === null ? undefined : table.fields.find((f) => f.id === table.labelFieldId);
-  if (chosen && isSimpleValue(chosen, table)) return chosen;
-  return [...table.fields].sort((a, b) => a.position - b.position).find(isPlain) ?? null;
+  return sharedRecordNameField(table.fields, table.labelFieldId);
 }
 
 /** The text to show for each record in a list, by record id: its name, with its record number when another record in the list has the same name. */

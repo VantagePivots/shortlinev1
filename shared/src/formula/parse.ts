@@ -1,6 +1,6 @@
 import type { FormulaFn, FormulaOp } from '../types.js';
 import { isFormulaFn } from './functions.js';
-import { FORMULA_LIMITS, echoText, type FormulaError } from './limits.js';
+import { FORMULA_LIMITS, NUMBER_LITERAL, echoText, formulaLengthProblem, type FormulaError } from './limits.js';
 
 /** A formula as read from its text, with the offset each part starts at. */
 export type Expr =
@@ -183,12 +183,11 @@ class Lexer {
 
   /** A number as written, or one written from its point (.5), which is kept as 0.5. */
   private readNumber(at: number): Token {
-    const m = /^(\d*)(?:\.(\d+))?/.exec(this.text.slice(at))!;
-    if (m[1]!.length > 15 || (m[2]?.length ?? 0) > 6) {
-      refuse('Numbers in a formula can have up to 15 digits before the point and 6 after', at);
-    }
-    this.pos = at + m[0].length;
-    return { t: 'num', v: m[1] === '' ? `0${m[0]}` : m[0], at, end: this.pos };
+    const written = /^\d*(?:\.\d+)?/.exec(this.text.slice(at))![0];
+    const v = written.startsWith('.') ? `0${written}` : written;
+    if (!NUMBER_LITERAL.test(v)) refuse('Numbers in a formula can have up to 15 digits before the point and 6 after', at);
+    this.pos = at + written.length;
+    return { t: 'num', v, at, end: this.pos };
   }
 
   private readWord(at: number): Token {
@@ -219,9 +218,8 @@ class Lexer {
 /** Reads a formula's text into a tree, or says what is wrong and where. */
 export function parseFormula(text: string): ParseResult {
   if (isBlankFormula(text)) return { ok: false, error: { message: 'Write a formula', at: 0 } };
-  if (text.length > FORMULA_LIMITS.maxLength) {
-    return { ok: false, error: { message: 'Keep the formula under 1,000 characters', at: FORMULA_LIMITS.maxLength } };
-  }
+  const tooLong = formulaLengthProblem(text);
+  if (tooLong) return { ok: false, error: tooLong };
   try {
     return { ok: true, expr: new Parser(text).formula() };
   } catch (e) {

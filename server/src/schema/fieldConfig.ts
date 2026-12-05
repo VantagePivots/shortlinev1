@@ -2,7 +2,7 @@
 // uses them, and a table or field outside the caller's app gets the same message as a missing one.
 import type { FieldConfig, FieldDef, FieldType, FormulaConfig, FormulaType, RollupFn, TableDef } from '@shortline/shared';
 import {
-  checkFormula, fieldFormulaType, formulaErrorText, FORMULA_LIMITS, isSimpleFormula, lookupTargetProblem, readFormulaConfig,
+  checkFormula, fieldFormulaType, formulaErrorText, formulaLengthProblem, isSimpleFormula, lookupTargetProblem, readFormulaConfig,
   rollupTargetProblem, typeStoredFormula, type StoredFormula,
 } from '@shortline/shared/formula';
 import { AppError } from '../errors.js';
@@ -112,9 +112,8 @@ const linkTargetTableId = (f: FieldDef | undefined): string | null =>
 export function formulaTextOf(raw: unknown): string {
   const text = isObject(raw) ? raw.expression : undefined;
   if (typeof text !== 'string') throw invalid('expression', 'Write a formula');
-  if (text.length > FORMULA_LIMITS.maxLength) {
-    throw invalid('expression', formulaErrorText({ message: 'Keep the formula under 1,000 characters', at: FORMULA_LIMITS.maxLength }, text));
-  }
+  const tooLong = formulaLengthProblem(text);
+  if (tooLong) throw invalid('expression', formulaErrorText(tooLong, text));
   return text;
 }
 

@@ -7,7 +7,7 @@ import { ChoicesField, linesOf } from './ChoicesField';
 import { ConfirmDialog, deleteQuestion, Modal } from './Dialogs';
 import { checkFormulaIn, FormulaEditor } from './FormulaEditor';
 import { fetchAppTables, recordsKey, tableKey, tablesKey } from './useRecords';
-import { isSimpleValue, recordNameField } from './values';
+import { isSimpleValue, offersRequired, recordNameField } from './values';
 
 type View = 'closed' | 'options' | 'rename' | 'choices' | 'formula' | 'delete';
 
@@ -184,7 +184,7 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
             <button type="button" onClick={() => setView('rename')}>Rename</button>
             {field.type === 'choice' ? <button type="button" onClick={editChoices}>Edit choices</button> : null}
             {field.type === 'formula' ? <button type="button" onClick={() => setView('formula')}>Edit formula</button> : null}
-            {field.type !== 'checkbox' && field.type !== 'lookup' && field.type !== 'rollup' && field.type !== 'formula' ? (
+            {offersRequired(field.type) ? (
               <button type="button" aria-pressed={field.required} disabled={patch.isPending} onClick={() => patch.mutate({ required: !field.required })}>
                 Required
               </button>

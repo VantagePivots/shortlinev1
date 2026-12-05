@@ -8,6 +8,7 @@ import { ChoicesField, linesOf } from './ChoicesField';
 import { Modal } from './Dialogs';
 import { checkFormulaIn, FormulaEditor } from './FormulaEditor';
 import { fetchAppTables, recordsKey, tableKey, tablesKey } from './useRecords';
+import { offersRequired } from './values';
 
 const KINDS: { type: FieldType; label: string }[] = [
   { type: 'text', label: 'Text' },
@@ -108,7 +109,7 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
     setPicks([]);
   };
 
-  const hasRequired = type !== 'checkbox' && type !== 'lookup' && type !== 'rollup' && type !== 'formula';
+  const hasRequired = offersRequired(type);
   let config: FieldConfig | undefined;
   if (type === 'link' && p0) config = { kind: 'link', targetTableId: p0 };
   if (type === 'lookup' && p0 && p1) config = { kind: 'lookup', linkFieldId: p0, targetFieldId: p1 };

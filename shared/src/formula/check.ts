@@ -1,8 +1,9 @@
 import type {
-  FieldDef, FormulaConfig, FormulaFn, FormulaNode, FormulaOp, FormulaType, PlainFieldType, RollupFn, TableDef,
+  FieldDef, FormulaConfig, FormulaFn, FormulaNode, FormulaOp, FormulaType, RollupFn, TableDef,
 } from '../types.js';
+import { isPlainFieldType, plainFieldKind } from './fields.js';
 import { FORMULA_FUNCTIONS, isFormulaFn } from './functions.js';
-import { FORMULA_LIMITS, echoText, type FormulaError } from './limits.js';
+import { FORMULA_LIMITS, NUMBER_LITERAL, echoText, type FormulaError } from './limits.js';
 import { parseFormula, type Expr } from './parse.js';
 
 /** What a formula can see: its own table's fields, the app's tables, and which formula is being changed. */
@@ -24,9 +25,6 @@ export interface TypedFormula { ast: FormulaNode; type: FormulaType; types: Read
 const RESULT_TYPES: ReadonlySet<string> = new Set<FormulaType>(['number', 'text', 'date', 'checkbox']);
 const OPS: ReadonlySet<string> = new Set<FormulaOp>(['or', 'and', '=', '!=', '<', '<=', '>', '>=', '&', '+', '-', '*', '/']);
 const COMPARE: ReadonlySet<FormulaOp> = new Set<FormulaOp>(['=', '!=', '<', '<=', '>', '>=']);
-const PLAIN: ReadonlySet<string> = new Set<PlainFieldType>(['text', 'number', 'date', 'checkbox', 'choice']);
-const NUMBER = /^\d{1,15}(\.\d{1,6})?$/;
-const MAX_STRING = 1000;
 const MAX_ID = 64;
 
 /** How many parts each function takes: the fewest and the most. */
@@ -70,9 +68,9 @@ function copyNode(raw: unknown, count: { n: number }, nest: number): FormulaNode
   if (++count.n > FORMULA_LIMITS.maxNodes || !isRecord(raw)) return null;
   switch (raw.k) {
     case 'num':
-      return typeof raw.v === 'string' && NUMBER.test(raw.v) ? { k: 'num', v: raw.v } : null;
+      return typeof raw.v === 'string' && NUMBER_LITERAL.test(raw.v) ? { k: 'num', v: raw.v } : null;
     case 'str':
-      return typeof raw.v === 'string' && raw.v.length <= MAX_STRING && !raw.v.includes('\0') ? { k: 'str', v: raw.v } : null;
+      return typeof raw.v === 'string' && raw.v.length <= FORMULA_LIMITS.maxLength && !raw.v.includes('\0') ? { k: 'str', v: raw.v } : null;
     case 'bool':
       return typeof raw.v === 'boolean' ? { k: 'bool', v: raw.v } : null;
     case 'field':
@@ -341,21 +339,11 @@ export function typeStoredFormula(
 // ---------------------------------------------------------------------------------------------------------------
 // Fields
 
-function plainKind(type: string): FormulaType | null {
-  switch (type) {
-    case 'text': case 'choice': return 'text';
-    case 'number': return 'number';
-    case 'date': return 'date';
-    case 'checkbox': return 'checkbox';
-    default: return null;
-  }
-}
-
 /** The kind of a plain field or a formula, for what a lookup or rollup shows; null for any other field or none. */
 function targetKind(field: FieldDef | undefined): FormulaType | null {
   if (!field) return null;
   if (field.type === 'formula') return readFormulaConfig(field.config)?.resultType ?? null;
-  return plainKind(field.type);
+  return plainFieldKind(field.type);
 }
 
 /** The kind of value a field gives a formula: 'link' for a link, which has none to give, and null when it can't be used. */
@@ -381,7 +369,7 @@ export function fieldFormulaType(
       const kind = targetKind(scope.tables.get(c.childTableId)?.fields.find((f) => f.id === c.targetFieldId));
       return kind === 'number' || kind === 'date' ? kind : null;
     }
-    default: return plainKind(field.type);
+    default: return plainFieldKind(field.type);
   }
 }
 
@@ -464,9 +452,19 @@ export function isSimpleFormula(field: FieldDef, fields: readonly FieldDef[]): b
   for (const id of reachable(formulaRefs(stored.ast), refsOf)) {
     const f = byId.get(id);
     if (!f) return false;
-    if (f.type === 'formula' ? !refsOf(id) : !PLAIN.has(f.type)) return false;
+    if (f.type === 'formula' ? !refsOf(id) : !isPlainFieldType(f.type)) return false;
   }
   return true;
+}
+
+/**
+ * The field a table's records are named by: the one chosen (`labelFieldId`) while it is a plain field of the table or a
+ * simple formula of it; otherwise the first plain field by position; null when there is none.
+ */
+export function recordNameField(fields: readonly FieldDef[], labelFieldId: string | null): FieldDef | null {
+  const chosen = labelFieldId === null ? undefined : fields.find((f) => f.id === labelFieldId);
+  if (chosen && (chosen.type === 'formula' ? isSimpleFormula(chosen, fields) : isPlainFieldType(chosen.type))) return chosen;
+  return [...fields].sort((a, b) => a.position - b.position).find((f) => isPlainFieldType(f.type)) ?? null;
 }
 
 const NOT_SIMPLE = "This formula uses a lookup or rollup, so it can't be used here";
@@ -477,7 +475,7 @@ const NOT_SIMPLE = "This formula uses a lookup or rollup, so it can't be used he
  */
 export function lookupTargetProblem(target: FieldDef | undefined, targetFields: readonly FieldDef[]): string | null {
   if (target?.type === 'formula') return isSimpleFormula(target, targetFields) ? null : NOT_SIMPLE;
-  return target && PLAIN.has(target.type) ? null : 'Choose a field in the linked table';
+  return target && isPlainFieldType(target.type) ? null : 'Choose a field in the linked table';
 }
 
 /**

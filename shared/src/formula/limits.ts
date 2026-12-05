@@ -8,6 +8,12 @@ export const FORMULA_LIMITS = {
   maxLength: 1000, maxNesting: 32, maxChain: 8, maxNodes: 1000, maxText: 10000, maxTableNodes: 5000,
 } as const;
 
+const DIGITS = String.raw`\d{1,15}(\.\d{1,6})?`;
+/** A number as a formula writes it: up to 15 digits before the point and 6 after, with no sign. */
+export const NUMBER_LITERAL = new RegExp(`^${DIGITS}$`);
+/** A number as a number field holds it, written as text: the same digits, with a minus sign allowed. */
+export const NUMBER_TEXT = new RegExp(`^-?${DIGITS}$`);
+
 /** A problem with a formula, at a 0-based offset into the text as typed; null for a problem with the whole formula. */
 export interface FormulaError { message: string; at: number | null }
 
@@ -35,6 +41,13 @@ export function formulaErrorText(e: FormulaError, text: string): string {
   }
   const place = i > e.at ? characters : characters + 1 + (e.at - i);
   return `${e.message} (at character ${place})`;
+}
+
+/** The problem with a formula's text when it is longer than a formula may be; null when it is not. */
+export function formulaLengthProblem(text: string): FormulaError | null {
+  return text.length > FORMULA_LIMITS.maxLength
+    ? { message: 'Keep the formula under 1,000 characters', at: FORMULA_LIMITS.maxLength }
+    : null;
 }
 
 /** The name of each kind of result, as people read it. */

@@ -28,8 +28,8 @@ export function isUuid(id: unknown): id is string {
   return typeof id === 'string' && UUID_RE.test(id);
 }
 
-/** A number cell as text: up to 15 whole digits and 6 decimals. */
-export const NUMBER_PATTERN = /^-?\d{1,15}(\.\d{1,6})?$/;
+/** A number cell as text: up to 15 whole digits and 6 decimals (the shared rule). */
+export { NUMBER_TEXT as NUMBER_PATTERN } from '@shortline/shared/formula';
 
 export const notFound = (): AppError => new AppError('not_found', 'Not found');
 /** A clash with a design change made at the same time by someone else; trying again works once that change is done. */

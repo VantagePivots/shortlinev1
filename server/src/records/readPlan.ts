@@ -3,7 +3,7 @@
 // own `view` decision on it, so a hidden field or a record outside its filter never shows through a link, and a
 // formula is read only when every field it uses, directly or through other fields, can be read.
 import type { CellValue, FieldDef, FormulaType, LinkConfig, PlainFieldType, RecordDto, TableDef } from '@shortline/shared';
-import { formulaRefs, isSimpleFormula, readFormulaConfig, rollupTargetProblem } from '@shortline/shared/formula';
+import { formulaRefs, plainFieldKind, readFormulaConfig, recordNameField, rollupTargetProblem } from '@shortline/shared/formula';
 import type { Decision } from '../access/authorize.js';
 import { isPlainType } from '../schema/fieldTypes.js';
 import { columnName, formulaAlias, formulaStepAlias, labelAlias, qualified, quoteIdent } from '../tenant/names.js';
@@ -40,11 +40,6 @@ const SORT_CAST: Record<PlainFieldType, SortCast> = {
 
 const FORMULA_CAST: Record<FormulaType, SortCast> = { number: 'numeric', text: 'text', date: 'date', checkbox: 'boolean' };
 
-/** The kind of value a plain field gives a formula. */
-const PLAIN_KIND: Record<PlainFieldType, FormulaType> = {
-  text: 'text', number: 'number', date: 'date', checkbox: 'checkbox', choice: 'text',
-};
-
 const col = (fieldId: string): string => quoteIdent(columnName(fieldId));
 
 /** Aggregate function names come from these literals only, never from stored settings. */
@@ -66,19 +61,15 @@ export function relatedTableIds(table: TableDef): string[] {
 const OPEN: Decision = { allowed: true, hiddenFieldIds: new Set(), readOnlyFieldIds: new Set(), recordFilter: null };
 
 /**
- * The field a record is named by: the one the table's designer chose, while it is a plain field of the table or a simple
- * formula of it that can be worked out from the table's design as it is now; otherwise the first by position whose type
- * is plain. A chosen formula that can no longer be worked out (a field it uses gone, damaged settings, a kind that no
- * longer matches) counts as no choice.
+ * The field a record is named by: the shared rule (`recordNameField`), with one more condition for a chosen formula: it
+ * must be one that can be worked out from the table's design as it is now. A chosen formula that can no longer be
+ * worked out (a field it uses gone, damaged settings, a kind that no longer matches) counts as no choice.
  */
 export function labelField(table: TableDef): FieldDef | null {
-  const chosen = table.labelFieldId === null ? undefined : table.fields.find((f) => f.id === table.labelFieldId);
-  if (chosen && isPlainType(chosen.type)) return chosen;
-  if (chosen?.type === 'formula' && isSimpleFormula(chosen, table.fields)
-    && formulaScope(table, OPEN, plainInputs('t', table, OPEN), new Params(), { timeZone: 'UTC' }, null).formula(chosen)) {
-    return chosen;
-  }
-  return table.fields.find((f) => isPlainType(f.type)) ?? null;
+  const named = recordNameField(table.fields, table.labelFieldId);
+  if (named?.type !== 'formula') return named;
+  if (formulaScope(table, OPEN, plainInputs('t', table, OPEN), new Params(), { timeZone: 'UTC' }, null).formula(named)) return named;
+  return recordNameField(table.fields, null);
 }
 
 function labelText(alias: string, f: FieldDef): string {
@@ -132,7 +123,7 @@ function plainInputs(alias: string, table: TableDef, decision: Decision): Map<st
   for (const f of table.fields) {
     if (!isPlainType(f.type) || decision.hiddenFieldIds.has(f.id)) continue;
     const c = `${alias}.${col(f.id)}`;
-    inputs.set(f.id, { sql: f.type === 'date' ? boundDate(c) : c, type: PLAIN_KIND[f.type] });
+    inputs.set(f.id, { sql: f.type === 'date' ? boundDate(c) : c, type: plainFieldKind(f.type)! });
   }
   return inputs;
 }
@@ -320,7 +311,7 @@ export function buildReadPlan(
       let inner = '';
       if (isPlainType(shown.type)) {
         value = `t.${col(shown.id)}`;
-        kind = PLAIN_KIND[shown.type];
+        kind = plainFieldKind(shown.type)!;
       } else if (shown.type === 'formula') {
         // Its kind is the one its tree works out to over the target table as it is now.
         const made = relatedFormula(target, 't', shown);

@@ -7,7 +7,7 @@
 // one that finds its app or table gone answers not_found.
 import { randomUUID } from 'node:crypto';
 import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
-import { checkFormula, formulaErrorText, isSimpleFormula } from '@shortline/shared/formula';
+import { checkFormula, formulaErrorText, recordNameField } from '@shortline/shared/formula';
 import { authorize, type AccessContext } from '../access/authorize.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
@@ -136,10 +136,11 @@ async function changeTable(
         // The table row is held, so its fields stay as read; the field row is locked next, as in the design lock order.
         const own = await getTable(client, tableId);
         const chosen = own?.fields.find((f) => f.id === fieldId.toLowerCase());
-        if (!own || !chosen || !(isPlainType(chosen.type) || chosen.type === 'formula')) throw notALabelField();
+        if (!own || !chosen) throw notALabelField();
         const locked = await client.query('select 1 from core.fields where id = $1 and table_id = $2 for update', [chosen.id, tableId]);
         if (!locked.rows[0]) throw notALabelField();
-        if (chosen.type === 'formula' && !isSimpleFormula(chosen, own.fields)) throw labelFormulaNotSimple();
+        // A field may be chosen exactly when the shared record-name rule would name records by it.
+        if (recordNameField(own.fields, chosen.id) !== chosen) throw chosen.type === 'formula' ? labelFormulaNotSimple() : notALabelField();
       }
       try {
         await client.query('update core.tables set label_field_id = $2 where id = $1', [tableId, fieldId]);
