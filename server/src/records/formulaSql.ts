@@ -1,8 +1,8 @@
 // Turns a stored formula tree into a SQL value expression. Every form below is chosen so that it cannot raise for any
 // value its inputs can hold: numbers are rounded to 10 places and kept inside ±10^15 (blank outside), division by zero
-// is blank, dates stay in years 1 to 9999 (blank outside), counts given to left, right and round are clamped, and text
-// is cut to 10,000 characters wherever it can grow. Each input and each part of the tree appears exactly once in the
-// SQL it is part of, so the SQL grows in step with the formula.
+// is blank, every date read or made stays in years 1 to 9999 (blank outside; boundDate for stored dates), counts given
+// to left, right and round are clamped, and text is cut to 10,000 characters wherever it can grow. Each input and each
+// part of the tree appears exactly once in the SQL it is part of, so the SQL grows in step with the formula.
 //
 // Nothing from the formula's text reaches the SQL: field references become the read plan's own expressions for that
 // field, text literals and the time zone are bound parameters, number literals are digits checked again here, and
@@ -45,6 +45,18 @@ const MIN_MAX: Partial<Record<FormulaFn, string>> = { min: 'least', max: 'greate
 /** A number rounded to 10 places, blank unless strictly between -10^15 and 10^15. */
 export function boundNumber(sql: string): string {
   return `nullif(nullif(least(greatest(round(${sql}, 10), -1e15), 1e15), 1e15), -1e15)`;
+}
+
+/** The day before the first date a formula may read, and the day after the last. */
+const BEFORE_FIRST = "date '0001-12-31 BC'";
+const AFTER_LAST = "date '10000-01-01'";
+
+/**
+ * A stored date as a formula reads it: blank unless it is in years 1 to 9999. A date column can hold infinity,
+ * -infinity and dates far outside that range, and date arithmetic on them raises.
+ */
+export function boundDate(sql: string): string {
+  return `nullif(nullif(least(greatest(${sql}, ${BEFORE_FIRST}), ${AFTER_LAST}), ${BEFORE_FIRST}), ${AFTER_LAST})`;
 }
 
 /** The value as text, as & and text() and record names show it: numbers without trailing zeros, Yes or No. */

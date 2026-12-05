@@ -95,7 +95,7 @@ export function usable(table: TableDef, all: ReadonlyMap<string, TableDef>, opts
 }
 
 export const NUMS = [null, '0', '-0.000001', '0.000001', '1', '-1', '999999999999999.999999', '-999999999999999.999999', '123456.5'];
-export const TEXTS = [null, '   ', 'a"b', '100%', 'back\\slash', '_%\\', 'x'.repeat(10000), 'Ünïcödé ✓', 'line\nbreak', "it's"];
+export const TEXTS = [null, '   ', 'a"b', '100%', 'back\\slash', '_%\\', 'x'.repeat(10000), 'Ünïcödé ✓', 'line\nbreak', "it's", 'ß'.repeat(6000), 'ß😀'.repeat(3300)];
 export const DATES = [null, '0001-01-01', '9999-12-31', '2024-02-29', '2026-12-31', '1970-01-01'];
 export const PICKS = [null, 'A', 'B'];
 
@@ -111,8 +111,8 @@ export interface Mixed {
  * Parent: Kids (count), Kid sum (sum Num), Kid avg (average Num), Kid max day (largest Day), Kid min num (smallest Num).
  * Child: Num (number), Txt (text), Day (date), Flag (checkbox), Pick (choice A, B), Parent (link to Parent), then lookups
  * through Parent: P num, P txt, P day, P flag.
- * Twelve parents, parent i: Num NUMS[i % 9], Num2 NUMS[(5i + 3) % 9], Txt TEXTS[i % 10], Day DATES[i % 6], Flag i even,
- * Pick PICKS[i % 3]. Twenty-four children, child i: Num NUMS[(i + 4) % 9], Txt TEXTS[(i + 3) % 10], Day DATES[(i + 2) % 6],
+ * Twelve parents, parent i: Num NUMS[i % 9], Num2 NUMS[(5i + 3) % 9], Txt TEXTS[i % 12], Day DATES[i % 6], Flag i even,
+ * Pick PICKS[i % 3]. Twenty-four children, child i: Num NUMS[(i + 4) % 9], Txt TEXTS[(i + 3) % 12], Day DATES[(i + 2) % 6],
  * Flag i % 3 = 0, Pick PICKS[(i + 1) % 3], Parent: none when i % 7 = 0, else parent i % 12.
  */
 export async function buildMixed(make: () => Promise<Harness>): Promise<Mixed> {
@@ -162,13 +162,13 @@ export async function buildMixed(make: () => Promise<Harness>): Promise<Mixed> {
   const parents: RecordDto[] = [];
   for (let i = 0; i < 12; i++) {
     parents.push(await store.create(ctx, parent, {
-      [p.num]: NUMS[i % 9], [p.num2]: NUMS[(5 * i + 3) % 9], [p.txt]: TEXTS[i % 10], [p.day]: DATES[i % 6],
+      [p.num]: NUMS[i % 9], [p.num2]: NUMS[(5 * i + 3) % 9], [p.txt]: TEXTS[i % TEXTS.length], [p.day]: DATES[i % 6],
       [p.flag]: i % 2 === 0, [p.pick]: PICKS[i % 3],
     }));
   }
   for (let i = 0; i < 24; i++) {
     await store.create(ctx, child, {
-      [c.num]: NUMS[(i + 4) % 9], [c.txt]: TEXTS[(i + 3) % 10], [c.day]: DATES[(i + 2) % 6], [c.flag]: i % 3 === 0,
+      [c.num]: NUMS[(i + 4) % 9], [c.txt]: TEXTS[(i + 3) % TEXTS.length], [c.day]: DATES[(i + 2) % 6], [c.flag]: i % 3 === 0,
       [c.pick]: PICKS[(i + 1) % 3], [linkId]: i % 7 === 0 ? null : parents[i % 12]!.id,
     });
   }

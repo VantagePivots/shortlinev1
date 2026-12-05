@@ -7,7 +7,7 @@ import { formulaRefs, readFormulaConfig } from '@shortline/shared/formula';
 import type { Decision } from '../access/authorize.js';
 import { isPlainType } from '../schema/fieldTypes.js';
 import { columnName, formulaAlias, formulaStepAlias, labelAlias, qualified, quoteIdent } from '../tenant/names.js';
-import { boundNumber, compileFormula, formulaOutput, todaySql, type FormulaInputs, type FormulaValue } from './formulaSql.js';
+import { boundDate, boundNumber, compileFormula, formulaOutput, todaySql, type FormulaInputs, type FormulaValue } from './formulaSql.js';
 import type { Params } from './params.js';
 
 export type SortCast = 'text' | 'numeric' | 'date' | 'boolean';
@@ -115,7 +115,8 @@ export function buildReadPlan(
   const sorts = new Map<string, SortKey>();
   const selects = new Map<string, string[]>();
   /**
-   * What each readable field other than a link and a formula gives a formula. `subquery` marks a lookup or rollup: a
+   * What each readable field other than a link and a formula gives a formula, with numbers and dates bounded the way
+   * a formula's own are (so a date outside years 1 to 9999 reads as blank). `subquery` marks a lookup or rollup: a
    * formula reads it from a subquery of its own in `from`, so it is worked out once per record however often it is used.
    */
   const inputs = new Map<string, FormulaValue & { subquery?: true }>();
@@ -130,7 +131,7 @@ export function buildReadPlan(
       selects.set(f.id, [f.type === 'date' ? `r.${c}::text as ${c}` : `r.${c}`]);
       readAs.set(f.id, f.type === 'number' ? 'number' : 'as-is');
       sorts.set(f.id, { sql: `r.${c}`, cast: SORT_CAST[f.type] });
-      inputs.set(f.id, { sql: `r.${c}`, type: PLAIN_KIND[f.type] });
+      inputs.set(f.id, { sql: f.type === 'date' ? boundDate(`r.${c}`) : `r.${c}`, type: PLAIN_KIND[f.type] });
     } else if (f.type === 'link' && config?.kind === 'link') {
       const target = viewable(related, config.targetTableId);
       const label = target
@@ -152,7 +153,8 @@ export function buildReadPlan(
       selects.set(f.id, [`(select ${shown.type === 'date' ? `${value}::text` : value}${from} as ${c}`]);
       readAs.set(f.id, shown.type === 'number' ? 'number' : 'as-is');
       sorts.set(f.id, { sql: `(select ${value}${from}`, cast: SORT_CAST[shown.type] });
-      inputs.set(f.id, { sql: `(select ${value}${from}`, type: PLAIN_KIND[shown.type], subquery: true });
+      const looked = `(select ${value}${from}`;
+      inputs.set(f.id, { sql: shown.type === 'date' ? boundDate(looked) : looked, type: PLAIN_KIND[shown.type], subquery: true });
     } else if (f.type === 'rollup' && config?.kind === 'rollup') {
       const child = viewable(related, config.childTableId);
       const link = child ? readableIn(child, config.linkFieldId) : null;
@@ -177,7 +179,7 @@ export function buildReadPlan(
       readAs.set(f.id, isDate ? 'as-is' : 'number');
       sorts.set(f.id, { sql: `(select ${agg}${from}`, cast: isDate ? 'date' : 'numeric' });
       const value = `(select ${agg}${from}`;
-      inputs.set(f.id, isDate ? { sql: value, type: 'date', subquery: true } : { sql: boundNumber(value), type: 'number', subquery: true });
+      inputs.set(f.id, { sql: isDate ? boundDate(value) : boundNumber(value), type: isDate ? 'date' : 'number', subquery: true });
     }
   }
 
