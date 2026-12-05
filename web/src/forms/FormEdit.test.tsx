@@ -99,3 +99,32 @@ test('a form that is not there says so', async () => {
   renderApp(<App />, '/forms/fm9');
   expect(await screen.findByText("This form doesn't exist or you don't have access to it.")).toBeInTheDocument();
 });
+
+test('a record that vanishes while it is open keeps the edit, and Save then says why it was not saved', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  mockApi(base);
+  renderApp(<App />, '/forms/fm1/records/l1', client);
+  const user = userEvent.setup();
+  const gross = await screen.findByLabelText('Gross');
+  await user.clear(gross);
+  await user.type(gross, '85000');
+  const gone = { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } };
+  mockApi({ ...base, 'GET /api/tables/t12/records/l1': gone, 'PATCH /api/forms/fm1/records/l1': gone });
+  await act(() => client.invalidateQueries({ queryKey: recordKey('t12', 'l1') }));
+  // The query tells the page of the failed refetch on a zero-delay timer; one turn of the timer queue lets the page draw it first.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(client.getQueryState(recordKey('t12', 'l1'))?.status).toBe('error');
+  expect(screen.queryByText("This record doesn't exist or you don't have access to it.")).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Gross')).toHaveValue('85000');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Not found');
+  expect(screen.getByLabelText('Gross')).toHaveValue('85000');
+});
+
+test('a record id that is not a plain id is asked for inside the form\'s table, and is not found', async () => {
+  mockApi(base);
+  renderApp(<App />, '/forms/fm1/records/..%2F..%2Fme');
+  expect(await screen.findByText("This record doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  const asked = fetchMock.mock.calls.map((c) => new URL(String(c[0]), 'http://localhost').pathname).filter((p) => p !== '/api/me');
+  expect(asked).toEqual(['/api/forms/fm1', '/api/tables/t12/records/..%2F..%2Fme']);
+});

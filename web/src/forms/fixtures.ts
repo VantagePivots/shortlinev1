@@ -36,10 +36,12 @@ export const kinds: TableDef = { id: 't13', appId: 'app1', name: 'Checks', label
   withChoices(field('f_k_small', 't13', 'Size', 'choice', null, 4), ['S', 'M', 'L']),
   withChoices(field('f_k_big', 't13', 'Colour', 'choice', null, 5), ['Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Indigo', 'Violet']),
   field('f_k_link', 't13', 'Unit', 'link', { kind: 'link', targetTableId: 't10' }, 6),
+  field('f_k_due', 't13', 'Due', 'date', null, 7),
 ] };
 export const everything: FormView = { table: kinds, timeZone: 'Pacific/Kiritimati', form: { id: 'fm2', tableId: 't13', name: 'Everything', fields: [
-  entry('f_k_text', { default: 'T-' }), entry('f_k_num'), entry('f_k_date', { default: 'today' }), entry('f_k_check', { default: true }),
-  entry('f_k_small', { default: 'M' }), entry('f_k_big'), entry('f_k_link', { default: NORTH })] } };
+  entry('f_k_text', { default: 'T-' }), entry('f_k_num', { default: '12.5' }), entry('f_k_date', { default: 'today' }), entry('f_k_check', { default: true }),
+  entry('f_k_small', { default: 'M' }), entry('f_k_big'), entry('f_k_link', { default: NORTH }),
+  entry('f_k_due', { default: '2027-01-15' })] } };
 
 /** A load record: id `l<n>`, named by its ticket T-<100 + n>. */
 export function load(n: number, values: RecordDto['values']): RecordDto {

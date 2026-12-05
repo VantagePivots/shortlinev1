@@ -2,7 +2,9 @@ import { useState } from 'react';
 import type { CellValue, FormDef, RecordDto, TableDef } from '@shortline/shared';
 import { TODAY_DEFAULT, formInputs, todayIn } from '@shortline/shared/forms';
 import { isLinkValue, toWire, type WireValue } from '../tables/values';
-import { FormFields, FormFrame, SaveAlert, useFormSave } from './FormFields';
+import { FormFields } from './FormFields';
+import { FormFrame, SaveAlert } from './FormFrame';
+import { useFormSave } from './useFormSave';
 
 export interface FormEntryProps {
   table: TableDef;
@@ -55,7 +57,6 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
   }
 
   async function submit() {
-    if (offer.lock) return;
     const sent = entryToSend(form, table, values);
     await save.run(async () => {
       const record = await create(sent);
@@ -65,10 +66,11 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
 
   return (
     <FormFrame table={table} form={form} back={back} status="" onSubmit={() => void submit()}
-      // A refusal seen twice (offer.reload 'keep') gets only its message here; there is no record to fetch again.
+      // A refusal seen twice (offer.reload 'keep') gets only its message here. A new entry is never locked: a lock waits for
+      // a saved record to be fetched again, and there is none.
       alert={<SaveAlert offer={offer} busy={busy} onTryAgain={() => void submit()} />}>
-      <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={null} disabled={busy || offer.lock} />
-      <button type="submit" className="primary" disabled={busy || offer.lock}>Save</button>
+      <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={null} readOnly={busy} />
+      <button type="submit" className="primary" disabled={busy}>Save</button>
     </FormFrame>
   );
 }

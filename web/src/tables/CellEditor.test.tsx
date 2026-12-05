@@ -78,6 +78,24 @@ test('a required editor marks its input aria-required, and an editor that is not
   expect(screen.getByLabelText('Name')).not.toHaveAttribute('aria-required');
 });
 
+test('a read-only editor keeps focus and takes no typing', async () => {
+  const onCommit = vi.fn();
+  const user = userEvent.setup();
+  const { rerender } = render(<CellEditor live field={textField} value="T-1" error={undefined} onCommit={onCommit} />);
+  const input = screen.getByLabelText('Name');
+  await user.click(input);
+  rerender(<CellEditor live readOnly field={textField} value="T-1" error={undefined} onCommit={onCommit} />);
+  expect(input).toHaveAttribute('readonly');
+  expect(input).toHaveFocus();
+  await user.type(input, 'x');
+  expect(input).toHaveValue('T-1');
+  expect(onCommit).not.toHaveBeenCalled();
+  rerender(<CellEditor live field={textField} value="T-1" error={undefined} onCommit={onCommit} />);
+  expect(input).not.toHaveAttribute('readonly');
+  await user.type(input, 'x');
+  expect(onCommit).toHaveBeenLastCalledWith('T-1x');
+});
+
 test('date, checkbox and choice cells use their own controls', async () => {
   const onCommit = vi.fn();
   const user = userEvent.setup();

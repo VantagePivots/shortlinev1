@@ -26,6 +26,15 @@ test('typing searches the target table and picking commits the record', async ()
   expect(urls.at(-1)).toBe('/api/tables/t1/records?limit=20&sort=id&dir=asc&search=jd');
 });
 
+test('a required picker marks its search box aria-required, and one that is not required does not', () => {
+  mockApi({ 'GET /api/me': { body: owner } });
+  const { unmount } = renderApp(<LinkPicker field={link} value={null} label="Equipment" required onCommit={vi.fn()} />);
+  expect(screen.getByRole('searchbox', { name: 'Search for Equipment' })).toHaveAttribute('aria-required', 'true');
+  unmount();
+  renderApp(<LinkPicker field={link} value={null} label="Equipment" onCommit={vi.fn()} />);
+  expect(screen.getByRole('searchbox', { name: 'Search for Equipment' })).not.toHaveAttribute('aria-required');
+});
+
 test('a saved link shows its label as a link to that record, and Clear commits null', async () => {
   mockApi({ 'GET /api/me': { body: owner } });
   const onCommit = vi.fn();

@@ -18,6 +18,8 @@ interface Props {
    */
   failure?: { retry: boolean; saving?: boolean } | undefined;
   onCommit(value: LinkValue | null): void;
+  /** The value is required where the picker is used (a form's required field): the search box says so to assistive technology. */
+  required?: boolean;
   /**
    * Escape with the search closed: the holder goes back to the saved value (the grid's cells). Returns whether it did; it
    * keeps the value while a save of it is out or its record is locked.
@@ -55,7 +57,7 @@ function placeBelow(box: DOMRect): Place {
   return { left, width: listWidth, maxHeight: Math.min(280, Math.max(below, 96)), top: box.bottom };
 }
 
-export function LinkPicker({ field, value, label, error, failure, onCommit, onDiscard }: Props) {
+export function LinkPicker({ field, value, label, error, failure, onCommit, onDiscard, required = false }: Props) {
   const targetTableId = field.config?.kind === 'link' ? field.config.targetTableId : '';
   const errorId = `${useId()}-error`;
   const [changing, setChanging] = useState(false);
@@ -250,6 +252,7 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
               type="search"
               aria-label={`Search for ${label}`}
               aria-invalid={error ? true : undefined}
+              aria-required={required ? true : undefined}
               autoComplete="off"
               value={text}
               onChange={(e) => typed(e.target.value)}

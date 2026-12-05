@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import type { FormView, RecordDto } from '@shortline/shared';
@@ -7,13 +7,12 @@ import { Page } from '../ui';
 import { NotFound } from '../tables/TablePage';
 import { recordKey, recordsKey } from '../tables/useRecords';
 import type { WireValue } from '../tables/values';
-import { fetchForm, formKey } from './api';
+import { fetchForm, formKey, formRecordPath, formRecordsPath } from './api';
 import { FormEdit } from './FormEdit';
 import { FormEntry } from './FormEntry';
 
 const GENERIC = 'Something went wrong. Try again.';
 const isNotFound = (err: unknown) => err instanceof ApiFailure && err.code === 'not_found';
-const formsPath = (formId: string) => `/api/forms/${encodeURIComponent(formId)}`;
 
 /** `/forms/:formId` fills in a new entry; `/forms/:formId/records/:recordId` shows a saved record through the form. */
 export function FormPage() {
@@ -51,7 +50,7 @@ function NewEntryPage({ formId }: { formId: string }) {
   const view = form.data;
 
   async function create(values: Record<string, WireValue>): Promise<RecordDto> {
-    const record = await api<RecordDto>('POST', `${formsPath(formId)}/records`, { values });
+    const record = await api<RecordDto>('POST', formRecordsPath(formId), { values });
     void queryClient.invalidateQueries({ queryKey: recordsKey(view.table.id) });
     return record;
   }
@@ -86,25 +85,31 @@ function RecordThroughFormPage({ formId, recordId }: { formId: string; recordId:
     staleTime: Infinity,
   });
 
+  // Set once this open fetched the record. From then on the edit stays, whatever a later fetch answers: a record that has
+  // since gone answers the next Save, which keeps what was typed. Only a record that could not be loaded is not found.
+  const opened = useRef(false);
+  if (record.isSuccess && record.isFetchedAfterMount) opened.current = true;
+
   const wait = formWait(form);
   if (wait || !form.data) return wait;
   const view = form.data;
   const back = backTo(view);
 
-  if (isNotFound(record.error)) return <NotFound what="record" backTo={back.to} backLabel={back.label} />;
-  const ready = record.data !== undefined && record.isFetchedAfterMount;
-  if (!ready && record.isError) {
-    return (
-      <Page title={view.form.name}>
-        <p role="alert" className="form-alert">{record.error.message}</p>
-        <button type="button" onClick={() => void record.refetch()}>Try again</button>
-      </Page>
-    );
+  if (!opened.current || !record.data) {
+    if (isNotFound(record.error)) return <NotFound what="record" backTo={back.to} backLabel={back.label} />;
+    if (record.isError) {
+      return (
+        <Page title={view.form.name}>
+          <p role="alert" className="form-alert">{record.error.message}</p>
+          <button type="button" onClick={() => void record.refetch()}>Try again</button>
+        </Page>
+      );
+    }
+    return <p role="status" className="page">Loading record...</p>;
   }
-  if (!ready || !record.data) return <p role="status" className="page">Loading record...</p>;
 
   async function update(version: number, values: Record<string, WireValue>): Promise<RecordDto> {
-    const saved = await api<RecordDto>('PATCH', `${formsPath(formId)}/records/${encodeURIComponent(recordId)}`, { version, values });
+    const saved = await api<RecordDto>('PATCH', formRecordPath(formId, recordId), { version, values });
     queryClient.setQueryData(recordKey(view.table.id, recordId), saved);
     void queryClient.invalidateQueries({ queryKey: recordsKey(view.table.id) });
     return saved;

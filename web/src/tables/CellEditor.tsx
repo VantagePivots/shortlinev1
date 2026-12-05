@@ -20,6 +20,8 @@ interface Props {
   live?: boolean;
   /** The value is required where the editor is used (a form's required field): the input says so to assistive technology. */
   required?: boolean;
+  /** The text box keeps focus but takes no typing (a form while its save is out). */
+  readOnly?: boolean;
   /**
    * Set (as a new object each time) when the last save of this cell failed for a reason other than a field message.
    * With `retry`, the cell may send the same value again; after a conflict it may not, the grid must reload first.
@@ -52,7 +54,7 @@ function parse(field: FieldDef, draft: string): CellValue {
 
 const sameLink = (a: LinkValue | null, b: CellValue) => (a === null ? b === null : isLinkValue(b) && b.id === a.id);
 
-export function CellEditor({ field, value, error, onCommit, label, id, live = false, required = false, failure, locked = false, onRetry, onDiscard }: Props) {
+export function CellEditor({ field, value, error, onCommit, label, id, live = false, required = false, readOnly = false, failure, locked = false, onRetry, onDiscard }: Props) {
   const generated = useId();
   const inputId = id ?? generated;
   const errorId = `${generated}-error`;
@@ -166,6 +168,7 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
         inputMode={field.type === 'number' ? 'decimal' : undefined}
         value={draft}
         disabled={locked}
+        readOnly={readOnly}
         onChange={(e) => {
           setDraft(e.target.value);
           dirty.current = !live;

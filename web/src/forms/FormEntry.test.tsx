@@ -2,6 +2,7 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
+import { RECORD_CHANGED } from '../tables/saveFailure';
 import { everything, loadView, pickerLists, saved1 } from './fixtures';
 
 const BUSY = 'Someone else is changing this app. Try again.';
@@ -64,6 +65,8 @@ test('every kind of field gets its input, starting from the form\'s defaults; to
     const user = userEvent.setup();
     expect(await screen.findByLabelText('Note')).toHaveValue('T-');
     expect(screen.getByLabelText('Count')).toHaveAttribute('inputmode', 'decimal');
+    expect(screen.getByLabelText('Count')).toHaveValue('12.5');
+    expect(screen.getByLabelText('Due')).toHaveValue('2027-01-15');
     expect(screen.getByLabelText('Day')).toHaveAttribute('type', 'date');
     expect(screen.getByLabelText('Day')).toHaveValue('2026-12-06');
     const done = screen.getByRole('group', { name: 'Done' });
@@ -79,7 +82,8 @@ test('every kind of field gets its input, starting from the form\'s defaults; to
     await user.selectOptions(screen.getByRole('combobox', { name: 'Colour' }), 'Indigo');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await vi.waitFor(() => expect(calls('POST')).toHaveLength(1));
-    expect(bodies('POST')[0]).toEqual({ values: { f_k_text: 'T-', f_k_date: '2026-12-06', f_k_check: false, f_k_big: 'Indigo', f_k_link: '1' } });
+    expect(bodies('POST')[0]).toEqual({ values: { f_k_text: 'T-', f_k_num: 12.5, f_k_date: '2026-12-06', f_k_check: false, f_k_big: 'Indigo', f_k_link: '1',
+      f_k_due: '2027-01-15' } });
   } finally {
     vi.useRealTimers();
   }
@@ -186,4 +190,82 @@ test('Save is disabled while the entry is on its way', async () => {
   gate.release();
   await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
   expect(calls('POST')).toHaveLength(1);
+});
+
+/** `everything` with Done and Size required. */
+const requiredKinds = { ...everything, form: { ...everything.form, fields: everything.form.fields.map((e) =>
+  (e.fieldId === 'f_k_check' || e.fieldId === 'f_k_small' ? { ...e, required: true } : e)) } };
+
+test('a required button group is described as Required, and with its message too after a refusal', async () => {
+  mockApi({ ...base, 'GET /api/forms/fm2': { body: requiredKinds }, 'POST /api/forms/fm2/records': { status: 422, body: { error: { code: 'invalid',
+    message: 'Some fields need attention', fields: { f_k_small: 'Choose one of the choices' } } } } });
+  renderApp(<App />, '/forms/fm2');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Everything' });
+  const size = screen.getByRole('group', { name: 'Size' });
+  expect(size).toHaveAccessibleDescription('Required');
+  expect(screen.getByRole('group', { name: 'Done' })).toHaveAccessibleDescription('Required');
+  expect(screen.getByRole('group', { name: 'Unit' })).not.toHaveAccessibleDescription();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(size).toHaveAccessibleDescription('Required Choose one of the choices'));
+});
+
+test('a required link field\'s search box is aria-required', async () => {
+  mockApi(base);
+  renderApp(<App />, '/forms/fm1');
+  await screen.findByRole('heading', { name: 'Load entry' });
+  expect(screen.getByRole('searchbox', { name: 'Search for Farm unit' })).toHaveAttribute('aria-required', 'true');
+});
+
+test('while an entry is on its way the input being typed in keeps focus and takes no typing; after the answer it takes typing again', async () => {
+  const gate = { release: () => {} };
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (url.pathname === '/api/forms/fm1') return JSON.stringify(loadView);
+    if (req.method === 'POST') {
+      await new Promise<void>((resolve) => { gate.release = resolve; });
+      return { status: 503, body: JSON.stringify({ error: { code: 'busy', message: BUSY } }) };
+    }
+    return { status: 404, body: '{}' };
+  });
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  const ticket = screen.getByLabelText('Ticket');
+  await user.type(ticket, 'T-101{Enter}');
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled());
+  expect(ticket).toHaveFocus();
+  expect(ticket).toHaveAttribute('readonly');
+  await user.type(ticket, 'X');
+  expect(ticket).toHaveValue('T-101');
+  gate.release();
+  expect(await screen.findByRole('alert')).toHaveTextContent(`Not saved. ${BUSY}`);
+  expect(ticket).toHaveFocus();
+  expect(ticket).not.toHaveAttribute('readonly');
+  expect(ticket).toHaveValue('T-101');
+  await user.type(ticket, '2');
+  expect(ticket).toHaveValue('T-1012');
+  expect(calls('POST')).toHaveLength(1);
+});
+
+test('a conflict on a new entry shows its message and leaves the entry editable', async () => {
+  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 409, body: { error: { code: 'conflict', message: 'Changed' } } } });
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await user.type(screen.getByLabelText('Ticket'), 'T-9');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(RECORD_CHANGED);
+  expect(screen.getByLabelText('Ticket')).toBeEnabled();
+  expect(screen.getByLabelText('Ticket')).toHaveValue('T-9');
+  expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+});
+
+test('a form id that is not a plain id is still asked for as a form, and is not found', async () => {
+  mockApi({ 'GET /api/me': { body: owner } });
+  renderApp(<App />, '/forms/..%2Fme');
+  expect(await screen.findByText("This form doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  const asked = fetchMock.mock.calls.map((c) => new URL(String(c[0]), 'http://localhost').pathname).filter((p) => p !== '/api/me');
+  expect(asked).toEqual(['/api/forms/..%2Fme']);
 });

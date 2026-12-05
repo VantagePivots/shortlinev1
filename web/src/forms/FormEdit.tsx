@@ -3,7 +3,9 @@ import type { CellValue, FormDef, RecordDto, TableDef } from '@shortline/shared'
 import { formInputs } from '@shortline/shared/forms';
 import { ApiFailure } from '../api/client';
 import { sameValue, toWire, type WireValue } from '../tables/values';
-import { FormFields, FormFrame, SaveAlert, useFormSave } from './FormFields';
+import { FormFields } from './FormFields';
+import { FormFrame, SaveAlert } from './FormFrame';
+import { useFormSave } from './useFormSave';
 
 const GENERIC = 'Something went wrong. Try again.';
 
@@ -71,7 +73,7 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload 
   return (
     <FormFrame table={table} form={form} back={back} status={showSaved ? 'Saved' : ''} onSubmit={() => void submit()}
       alert={<SaveAlert offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit()} reload={reloadAction} />}>
-      <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={saved} disabled={busy || offer.lock} />
+      <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={saved} disabled={offer.lock} readOnly={busy} />
       <button type="submit" className="primary" disabled={busy || offer.lock}>Save</button>
     </FormFrame>
   );

@@ -1,10 +1,8 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
+import { useId } from 'react';
 import type { CellValue, FieldDef, FormDef, FormField, RecordDto, TableDef } from '@shortline/shared';
 import { formInputs, formShows, isRequiredOn } from '@shortline/shared/forms';
 import { CellEditor } from '../tables/CellEditor';
 import { LinkPicker } from '../tables/LinkPicker';
-import { useSaveFailure, type SaveOffer } from '../tables/saveFailure';
 import { displayText, isLinkValue } from '../tables/values';
 
 /** A choice field with at most this many choices is a row of buttons; with more it is a list to pick from. */
@@ -18,7 +16,13 @@ export interface FormFieldsProps {
   onChange(fieldId: string, value: CellValue): void;
   /** Whose calculated lines to show; null on a new entry, which shows none. */
   saved: RecordDto | null;
+  /** Locks every line (after a version conflict, until Reload). */
   disabled?: boolean;
+  /**
+   * A save is out: what is shown must stay what was sent, without taking focus from whatever holds it (a disabled control
+   * loses focus, which closes a phone's keyboard). Text boxes are read-only; buttons, lists and link picks change nothing.
+   */
+  readOnly?: boolean;
 }
 
 type Line = { entry: FormField; field: FieldDef; input: boolean };
@@ -32,14 +36,14 @@ function linesOf(form: FormDef, table: TableDef, withCalculated: boolean): Line[
 }
 
 /** One line per field, labels above inputs, in one column; each message sits under its input and describes it. */
-export function FormFields({ table, form, values, errors, onChange, saved, disabled = false }: FormFieldsProps) {
+export function FormFields({ table, form, values, errors, onChange, saved, disabled = false, readOnly = false }: FormFieldsProps) {
   return (
     <fieldset disabled={disabled} className="record-lock form-lines">
       {linesOf(form, table, saved !== null).map(({ entry, field, input }) => (
         <div className="field" data-field-id={field.id} key={field.id}>
           {input ? (
             <InputLine field={field} required={isRequiredOn(entry, field)} value={values[field.id] ?? null} error={errors[field.id]}
-              onChange={(v) => onChange(field.id, v)} />
+              readOnly={readOnly} onChange={(v) => { if (!readOnly) onChange(field.id, v); }} />
           ) : (
             <CalculatedLine field={field} value={saved?.values[field.id] ?? null} />
           )}
@@ -49,11 +53,12 @@ export function FormFields({ table, form, values, errors, onChange, saved, disab
   );
 }
 
-function Head({ field, required, htmlFor }: { field: FieldDef; required: boolean; htmlFor?: string }) {
+/** The field's name above its input, and `Required` beside it (with `requiredId`, so a group can be described by it). */
+function Head({ field, required, htmlFor, requiredId }: { field: FieldDef; required: boolean; htmlFor?: string; requiredId?: string }) {
   return (
     <div className="field-head">
       {htmlFor ? <label className="field-label" htmlFor={htmlFor}>{field.name}</label> : <span className="field-label">{field.name}</span>}
-      {required ? <span className="required-mark">Required</span> : null}
+      {required ? <span id={requiredId} className="required-mark">Required</span> : null}
     </div>
   );
 }
@@ -73,16 +78,21 @@ interface InputProps {
   required: boolean;
   value: CellValue;
   error: string | undefined;
+  readOnly: boolean;
   onChange(value: CellValue): void;
 }
 
-function InputLine({ field, required, value, error, onChange }: InputProps) {
+function InputLine({ field, required, value, error, readOnly, onChange }: InputProps) {
   const id = useId();
+  // A button group has no input to carry aria-required, so it is described by the Required mark.
+  const requiredId = `${id}-required`;
+  const groupHead = <Head field={field} required={required} requiredId={requiredId} />;
+  const describedBy = required ? requiredId : undefined;
   if (field.type === 'link') {
     return (
       <>
         <Head field={field} required={required} />
-        <LinkPicker field={field} value={isLinkValue(value) ? value : null} label={field.name} error={error} onCommit={onChange} />
+        <LinkPicker field={field} value={isLinkValue(value) ? value : null} label={field.name} required={required} error={error} onCommit={onChange} />
       </>
     );
   }
@@ -90,8 +100,8 @@ function InputLine({ field, required, value, error, onChange }: InputProps) {
     const choices: [string, boolean][] = [['Yes', true], ['No', false]];
     return (
       <>
-        <Head field={field} required={required} />
-        <ButtonGroup name={field.name} error={error}
+        {groupHead}
+        <ButtonGroup name={field.name} describedBy={describedBy} error={error}
           buttons={choices.map(([text, meaning]) => ({ text, pressed: value === meaning, press: () => { if (value !== meaning) onChange(meaning); } }))} />
       </>
     );
@@ -102,8 +112,8 @@ function InputLine({ field, required, value, error, onChange }: InputProps) {
     const shown = typeof value === 'string' && value !== '' && !options.includes(value) ? [...options, value] : options;
     return (
       <>
-        <Head field={field} required={required} />
-        <ButtonGroup name={field.name} error={error}
+        {groupHead}
+        <ButtonGroup name={field.name} describedBy={describedBy} error={error}
           buttons={shown.map((option) => ({
             text: option,
             pressed: value === option,
@@ -119,16 +129,22 @@ function InputLine({ field, required, value, error, onChange }: InputProps) {
   return (
     <>
       <Head field={field} required={required} htmlFor={id} />
-      <CellEditor live id={id} required={required} field={field} value={value} error={error} onCommit={onChange} />
+      <CellEditor live id={id} required={required} readOnly={readOnly} field={field} value={value} error={error} onCommit={onChange} />
     </>
   );
 }
 
-function ButtonGroup({ name, error, buttons }: { name: string; error: string | undefined; buttons: { text: string; pressed: boolean; press(): void }[] }) {
+function ButtonGroup({ name, describedBy, error, buttons }: {
+  name: string;
+  describedBy: string | undefined;
+  error: string | undefined;
+  buttons: { text: string; pressed: boolean; press(): void }[];
+}) {
   const errorId = `${useId()}-error`;
+  const description = [describedBy, error ? errorId : undefined].filter(Boolean).join(' ');
   return (
     <div className="cell">
-      <div role="group" aria-label={name} aria-describedby={error ? errorId : undefined} className="choice-group">
+      <div role="group" aria-label={name} aria-describedby={description || undefined} className="choice-group">
         {buttons.map((b) => <button type="button" key={b.text} aria-pressed={b.pressed} onClick={b.press}>{b.text}</button>)}
       </div>
       {error ? <p id={errorId} className="field-error cell-error">{error}</p> : null}
@@ -143,100 +159,4 @@ export function focusField(fieldId: string, scroll: boolean): void {
   if (!target) return;
   target.focus({ preventScroll: scroll });
   if (scroll && typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'center' });
-}
-
-/**
- * Saving a whole form: one save at a time (a second press while one is out sends nothing), the messages under inputs
- * (each cleared when its input changes), and what to show and offer after a failure, by the shared `useSaveFailure`. After
- * a failure with messages, the first field with one, in form order, is focused and brought into view.
- */
-export function useFormSave(form: FormDef, table: TableDef) {
-  const failed = useSaveFailure();
-  const out = useRef(false);
-  const [busy, setBusy] = useState(false);
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  // A field to focus once the page has drawn the failure (its inputs are disabled until then).
-  const [focusOn, setFocusOn] = useState<{ fieldId: string } | null>(null);
-  const inputIds = formInputs(form.fields, table).map(({ field }) => field.id);
-
-  useEffect(() => {
-    if (focusOn) focusField(focusOn.fieldId, true);
-  }, [focusOn]);
-
-  /** Sends one save; resolves true when it went through. */
-  async function run(send: () => Promise<void>): Promise<boolean> {
-    if (out.current) return false;
-    out.current = true;
-    setBusy(true);
-    setErrors({});
-    failed.sending();
-    try {
-      await send();
-      failed.succeeded();
-      return true;
-    } catch (err) {
-      const offer = failed.failed(err, inputIds);
-      setErrors(offer.fields);
-      const first = inputIds.find((id) => id in offer.fields);
-      if (first !== undefined) setFocusOn({ fieldId: first });
-      return false;
-    } finally {
-      out.current = false;
-      setBusy(false);
-    }
-  }
-
-  function edited(fieldId: string) {
-    setErrors(({ [fieldId]: _gone, ...rest }) => rest);
-    failed.edited();
-  }
-
-  return { busy, errors, offer: failed.offer, run, edited, reloaded: failed.reloaded };
-}
-
-/** A page's reload as offered after a failed save: its button text and what it does. */
-export interface ReloadAction { label: string; run(): Promise<void> }
-
-/** The alert above a form after a failed save, with `Try again` and the page's reload when the offer has them. */
-export function SaveAlert({ offer, message, busy, onTryAgain, reload }: {
-  offer: SaveOffer;
-  /** Shown in place of the offer's alert (a reload that failed). */
-  message?: string | null;
-  busy: boolean;
-  onTryAgain(): void;
-  reload?: ReloadAction | null;
-}) {
-  const text = message ?? offer.alert;
-  if (text === null) return null;
-  return (
-    <div role="alert" className="form-alert grid-alert">
-      <span>{text}</span>
-      {offer.tryAgain ? <button type="button" disabled={busy} onClick={onTryAgain}>Try again</button> : null}
-      {reload ? <button type="button" onClick={() => void reload.run()}>{reload.label}</button> : null}
-    </div>
-  );
-}
-
-/** The page a form is filled in on: back link, table name, the form's name, the Saved line, the alert, then the form. */
-export function FormFrame({ table, form, back, status, alert, onSubmit, children }: {
-  table: TableDef;
-  form: FormDef;
-  back: { to: string; label: string };
-  status: string;
-  alert: ReactNode;
-  onSubmit(): void;
-  children: ReactNode;
-}) {
-  return (
-    <section className="page form-page">
-      <Link className="back" to={back.to}>{back.label}</Link>
-      <p className="form-table">{table.name}</p>
-      <h1>{form.name}</h1>
-      <p role="status" className="saved">{status}</p>
-      {alert}
-      <form className="form-fill" noValidate onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
-        {children}
-      </form>
-    </section>
-  );
 }
