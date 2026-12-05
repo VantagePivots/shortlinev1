@@ -26,7 +26,7 @@ async function dropDatabase(adminUrl: string, dbName: string): Promise<void> {
   }
 }
 
-export async function makeHarness(): Promise<Harness> {
+export async function makeHarness(opts: { devMode?: boolean } = {}): Promise<Harness> {
   const adminUrl = process.env.TEST_DATABASE_URL ?? DEFAULT_TEST_DATABASE_URL;
   const dbName = `shortline_test_${randomBytes(6).toString('hex')}`;
 
@@ -45,7 +45,7 @@ export async function makeHarness(): Promise<Harness> {
     pool = createPool(url.toString());
     await runMigrations(pool);
     const mailer = new MemoryMailer();
-    const config = loadConfig({ DATABASE_URL: url.toString() });
+    const config = loadConfig({ DATABASE_URL: url.toString(), SHORTLINE_DEV: opts.devMode === false ? '' : '1' });
     app = buildApp({ pool, mailer, config });
     const openPool = pool;
     const openApp = app;
@@ -98,14 +98,14 @@ export async function makeHarness(): Promise<Harness> {
  * returned function, so a failing assertion cannot leave a database behind.
  * Call once at the top of a test file.
  */
-export function trackHarnesses(): () => Promise<Harness> {
+export function trackHarnesses(): (opts?: { devMode?: boolean }) => Promise<Harness> {
   const open: Harness[] = [];
   afterEach(async () => {
     const toClose = open.splice(0);
     for (const h of toClose) await h.close();
   });
-  return async () => {
-    const h = await makeHarness();
+  return async (opts) => {
+    const h = await makeHarness(opts);
     open.push(h);
     return h;
   };

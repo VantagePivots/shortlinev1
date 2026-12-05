@@ -28,7 +28,7 @@ export default defineConfig({
       url: 'http://localhost:3000/api/health',
       reuseExistingServer: false,
       timeout: 60_000,
-      env: { DATABASE_URL: databaseUrl, PORT: '3000', PUBLIC_URL: 'http://localhost:5173' },
+      env: { SHORTLINE_DEV: '1', DATABASE_URL: databaseUrl, PORT: '3000', PUBLIC_URL: 'http://localhost:5173' },
     },
     {
       command: 'npm run dev -w web -- --port 5173 --strictPort',

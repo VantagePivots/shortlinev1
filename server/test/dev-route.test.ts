@@ -1,4 +1,5 @@
 import { trackHarnesses } from './harness.js';
+import { loadConfig } from '../src/config.js';
 
 const makeHarness = trackHarnesses();
 
@@ -6,29 +7,59 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-test('the dev email route answers the last email sent to an address', async () => {
+const get = (h: { app: { inject: (o: { method: 'GET'; url: string }) => Promise<{ statusCode: number; body: string; json(): unknown }> } }, to: string) =>
+  h.app.inject({ method: 'GET', url: `/api/dev/last-email?to=${encodeURIComponent(to)}` });
+
+test('the dev email route answers the last email sent to an address in dev mode', async () => {
   const h = await makeHarness();
   await h.mailer.send({ to: 'a@example.com', subject: 'First', text: 'one' });
   await h.mailer.send({ to: 'b@example.com', subject: 'Other', text: 'other' });
   await h.mailer.send({ to: 'a@example.com', subject: 'Second', text: 'two' });
-  const res = await h.app.inject({ method: 'GET', url: '/api/dev/last-email?to=a%40example.com' });
+  const res = await get(h, 'a@example.com');
   expect(res.statusCode).toBe(200);
   expect(res.json()).toEqual({ to: 'a@example.com', subject: 'Second', text: 'two' });
 });
 
 test('the dev email route is 404 when there is no email for the address', async () => {
   const h = await makeHarness();
-  const res = await h.app.inject({ method: 'GET', url: '/api/dev/last-email?to=nobody%40example.com' });
-  expect(res.statusCode).toBe(404);
+  expect((await get(h, 'nobody@example.com')).statusCode).toBe(404);
   const missing = await h.app.inject({ method: 'GET', url: '/api/dev/last-email' });
   expect(missing.statusCode).toBe(404);
 });
 
-test('the dev email route is absent in production', async () => {
-  vi.stubEnv('NODE_ENV', 'production');
-  const h = await makeHarness();
+test('the dev email route is absent unless dev mode is on, and cookies are Secure', async () => {
+  const h = await makeHarness({ devMode: false });
   await h.mailer.send({ to: 'a@example.com', subject: 'Hello', text: 'secret link' });
-  const res = await h.app.inject({ method: 'GET', url: '/api/dev/last-email?to=a%40example.com' });
+  const res = await get(h, 'a@example.com');
   expect(res.statusCode).toBe(404);
   expect(res.body).not.toContain('secret link');
+
+  const email = 'owner@example.com';
+  const password = 'correct horse 1';
+  await h.app.inject({ method: 'POST', url: '/api/auth/signup', payload: { email, password, accountName: 'Farm' } });
+  const mail = [...h.mailer.sent].reverse().find((m) => m.to === email)!;
+  const token = new URL(mail.text.match(/https?:\S+/)![0]).searchParams.get('token');
+  await h.app.inject({ method: 'POST', url: '/api/auth/verify', payload: { token } });
+  const login = await h.app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password } });
+  expect(login.statusCode).toBe(200);
+  expect(String(login.headers['set-cookie'])).toMatch(/;\s*Secure/i);
+});
+
+test('NODE_ENV=production without SHORTLINE_DEV leaves the route absent', async () => {
+  vi.stubEnv('NODE_ENV', 'production');
+  const h = await makeHarness({ devMode: false });
+  await h.mailer.send({ to: 'a@example.com', subject: 'Hello', text: 'secret link' });
+  expect((await get(h, 'a@example.com')).statusCode).toBe(404);
+});
+
+test('dev mode is on only when SHORTLINE_DEV is exactly 1', () => {
+  const base = { DATABASE_URL: 'postgres://x/y' };
+  for (const value of [undefined, '', '0', 'true', 'yes']) {
+    const config = loadConfig({ ...base, ...(value === undefined ? {} : { SHORTLINE_DEV: value }) });
+    expect(config.devMode, String(value)).toBe(false);
+    expect(config.cookieSecure, String(value)).toBe(true);
+  }
+  const on = loadConfig({ ...base, SHORTLINE_DEV: '1' });
+  expect(on.devMode).toBe(true);
+  expect(on.cookieSecure).toBe(false);
 });

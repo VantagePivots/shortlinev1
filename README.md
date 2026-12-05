@@ -14,7 +14,7 @@ The API is Fastify on Postgres, the web app is React with Vite, and everything i
     npm install
     npm run dev
 
-`npm run dev` starts Postgres with Docker Compose, then runs the API on http://localhost:3000 and the web app on http://localhost:5173. The API runs its database migrations each time it starts. Open http://localhost:5173 and sign up. In development the verification email is printed in the API's console output.
+`npm run dev` starts Postgres with Docker Compose, then runs the API on http://localhost:3000 and the web app on http://localhost:5173. The API runs its database migrations each time it starts. Open http://localhost:5173 and sign up. In development the verification email is printed in the API's console output. The dev scripts set `SHORTLINE_DEV=1`, which turns on a development-only email route and allows cookies without `Secure`; never set it on a real server.
 
 Without Docker, point the dev servers at a Postgres you already have:
 
