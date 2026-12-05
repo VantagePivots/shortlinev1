@@ -666,9 +666,17 @@ test('formula cells are read-only text: numbers, Yes/No, and nothing for blank',
   expect(screen.queryByText('No')).not.toBeInTheDocument();
 });
 
-test('a value missing from the record reads as blank, not No, for a yes/no formula', async () => {
-  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t6/records': { body: { items: [order(1, { f_name6: 'JD 8245R' })], nextCursor: null } } });
+test('a yes/no formula shows Yes, No, or an empty cell when the value is blank or missing', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t6/records': { body: { items: [
+    order(1, { f_name6: 'A', f_overdue: true }),
+    order(2, { f_name6: 'B', f_overdue: false }),
+    order(3, { f_name6: 'C', f_overdue: null }),
+    order(4, { f_name6: 'D' }),
+  ], nextCursor: null } } });
   renderApp(<RecordGrid table={machines} />);
   await screen.findByLabelText('Name for record 1');
-  expect(screen.queryByText('No')).not.toBeInTheDocument();
+  const overdue = machines.fields.findIndex((f) => f.id === 'f_overdue') + 1; // the first cell of a row is Open
+  const rows = screen.getAllByRole('row').slice(1);
+  expect(rows).toHaveLength(4);
+  expect(rows.map((r) => r.querySelectorAll('td')[overdue]?.textContent)).toEqual(['Yes', 'No', '', '']);
 });

@@ -1,5 +1,6 @@
 import { displayText, isCalculated, isSimpleValue, recordNameField, valueKind } from './values';
-import { machines, orders } from './fixtures';
+import type { FieldDef, TableDef } from '@shortline/shared';
+import { field, formula, machines, orders } from './fixtures';
 
 const byId = (id: string) => [...orders.fields, ...machines.fields].find((f) => f.id === id)!;
 
@@ -11,9 +12,36 @@ test('records can be named by a simple formula, not by one that uses a lookup', 
   expect(['f_due', 'f_overdue'].map((id) => isSimpleValue(byId(id), machines))).toEqual([true, true]);
 });
 
-test('with no formula chosen, the first plain field names records, never a formula', () => {
-  const formulaFirst = { ...machines, fields: machines.fields.map((f) => (f.id === 'f_name6' ? { ...f, position: 9 } : f)) };
-  expect(recordNameField(formulaFirst)?.id).toBe('f_last');
+describe('record name rule', () => {
+  const plainName = field('f_pn', 't9', 'Name', 'text', null, 1);
+  const simple = formula('f_s', 't9', 'Soon', { k: 'op', op: '+', a: { k: 'field', id: 'f_d' }, b: { k: 'num', v: '1' } }, 'date', '[Day] + 1', 0);
+  const day = field('f_d', 't9', 'Day', 'date', null, 2);
+  const simple2 = formula('f_s2', 't9', 'Later', { k: 'op', op: '+', a: { k: 'field', id: 'f_d' }, b: { k: 'num', v: '2' } }, 'date', '[Day] + 2', 3);
+  const lookupF = field('f_lk', 't9', 'Look', 'lookup', { kind: 'lookup', linkFieldId: 'f_ln', targetFieldId: 'f_x' }, 4);
+  const viaLookup = formula('f_nl', 't9', 'Via', { k: 'op', op: '&', a: { k: 'field', id: 'f_lk' }, b: { k: 'str', v: 'x' } }, 'text', '[Look] & "x"', 0);
+  const make = (fields: FieldDef[], labelFieldId: string | null): TableDef => ({ id: 't9', appId: 'app1', name: 'T', labelFieldId, fields });
+
+  test('a formula at the lowest position never names records unless chosen; the next plain field does', () => {
+    const t = make([simple, plainName, day, simple2], null);
+    expect(recordNameField(t)?.id).toBe('f_pn');
+    expect(recordNameField(make(t.fields, 'f_gone'))?.id).toBe('f_pn');
+  });
+
+  test('a chosen field that is not in the table falls back to the first plain field by position', () => {
+    expect(recordNameField(make([plainName, day], 'f_gone'))?.id).toBe('f_pn');
+  });
+
+  test('a table of only simple formulas is named by the chosen one, and by nothing when none is chosen', () => {
+    const constant = (id: string, position: number) => formula(id, 't9', id, { k: 'num', v: '5' }, 'number', '5', position);
+    const only = [constant('f_c1', 0), constant('f_c2', 1)];
+    expect(recordNameField(make(only, null))).toBeNull();
+    expect(recordNameField(make(only, 'f_c2'))?.id).toBe('f_c2');
+  });
+
+  test('a chosen formula that uses a lookup falls back to the first plain field', () => {
+    const t = make([viaLookup, plainName, lookupF], 'f_nl');
+    expect(recordNameField(t)?.id).toBe('f_pn');
+  });
 });
 
 test('a formula is calculated, so it is never editable or written', () => {

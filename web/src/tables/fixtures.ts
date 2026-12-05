@@ -120,3 +120,16 @@ export const machines: TableDef = {
 export function order(n: number, values: RecordDto['values']): RecordDto {
   return { id: `o${n}`, version: 1, values, label: `Order ${n}`, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' };
 }
+
+/** A table that links to Machines and holds a date and a simple date formula over it. */
+export const visits: TableDef = {
+  id: 't7',
+  appId: 'app1',
+  name: 'Visits',
+  labelFieldId: null,
+  fields: [
+    field('f_vmachine', 't7', 'Machine', 'link', { kind: 'link', targetTableId: 't6' }, 0),
+    field('f_when', 't7', 'Visited', 'date', null, 1),
+    formula('f_next', 't7', 'Next visit', { k: 'op', op: '+', a: ref('f_when'), b: { k: 'num', v: '30' } }, 'date', '[Visited] + 30', 2),
+  ],
+};

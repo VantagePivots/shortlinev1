@@ -191,8 +191,8 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .formula-functions { margin-bottom: 16px; }
 .formula-functions summary { display: flex; align-items: center; gap: 8px; min-height: var(--tap); font-weight: 600; cursor: pointer; list-style: none; }
 .formula-functions summary::-webkit-details-marker { display: none; }
-.formula-functions summary::before { content: '\25B8'; flex: none; }
-.formula-functions[open] summary::before { content: '\25BE'; }
+.formula-functions summary::before { content: '\25B8'; content: '\25B8' / ''; flex: none; }
+.formula-functions[open] summary::before { content: '\25BE'; content: '\25BE' / ''; }
 .formula-functions ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
 .formula-functions li { overflow-wrap: anywhere; }
 .formula-functions code { font-weight: 700; overflow-wrap: anywhere; }

@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { AddFieldDialog } from './AddFieldDialog';
 import { RecordGrid } from './RecordGrid';
 import { mockApi, owner, renderApp, typeText } from '../test-utils';
-import { equipment, machines, orders, workOrder, workOrders } from './fixtures';
+import { equipment, machines, orders, visits, workOrder, workOrders } from './fixtures';
 
 const saved = { id: 'f9', tableId: 't1', name: 'Colour', type: 'choice', required: false, position: 2, options: ['Red', 'Green'] };
 
@@ -287,4 +287,19 @@ test('a rollup totals simple number formulas but not formulas that use a lookup'
   expect(options('Field to total')).toEqual(['', 'Hours', 'Rate', 'Parts cost', 'Total']);
   await user.selectOptions(screen.getByLabelText('Function'), 'Largest');
   expect(options('Field to total')).toEqual(['', 'Hours', 'Rate', 'Parts cost', 'Total']);
+});
+
+test('a simple date formula is offered to Smallest and Largest, not to Sum or Average', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { body: [orders, machines, visits] } });
+  renderApp(<AddFieldDialog tableId="t6" appId="app1" onClose={() => undefined} />);
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Field name'), 'Last visit');
+  await user.selectOptions(await screen.findByLabelText('Kind'), 'Rollup');
+  await user.selectOptions(screen.getByLabelText('Table that links here'), 'Visits');
+  await user.selectOptions(screen.getByLabelText('Link field'), 'Machine');
+  expect(options('Function')).toEqual(['', 'Count', 'Smallest', 'Largest']);
+  await user.selectOptions(screen.getByLabelText('Function'), 'Smallest');
+  expect(options('Field to total')).toEqual(['', 'Visited', 'Next visit']);
+  await user.selectOptions(screen.getByLabelText('Function'), 'Largest');
+  expect(options('Field to total')).toEqual(['', 'Visited', 'Next visit']);
 });
