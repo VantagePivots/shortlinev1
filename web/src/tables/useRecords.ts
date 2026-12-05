@@ -1,0 +1,77 @@
+import { useInfiniteQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
+import type { CellValue, Page, RecordDto, TableDef } from '@shortline/shared';
+import { api } from '../api/client';
+
+export const PAGE_SIZE = 50;
+
+export type Sort = { fieldId: string | 'id'; dir: 'asc' | 'desc' };
+type Values = Record<string, CellValue>;
+type RecordPages = InfiniteData<Page<RecordDto>, string | null>;
+
+export const tableKey = (tableId: string) => ['table', tableId] as const;
+export const recordsKey = (tableId: string) => ['records', tableId] as const;
+export const recordKey = (tableId: string, id: string) => ['record', tableId, id] as const;
+
+export async function fetchTable(tableId: string): Promise<TableDef> {
+  return api<TableDef>('GET', `/api/tables/${tableId}`);
+}
+
+function listPath(tableId: string, sort: Sort, cursor: string | null): string {
+  const query = new URLSearchParams({ limit: String(PAGE_SIZE), sort: sort.fieldId, dir: sort.dir });
+  if (cursor) query.set('cursor', cursor);
+  return `/api/tables/${tableId}/records?${query.toString()}`;
+}
+
+/** Create, update and delete for a table's records, keeping every cached list in step. */
+export function useRecordMutations(tableId: string) {
+  const queryClient: QueryClient = useQueryClient();
+
+  function changeLists(change: (items: RecordDto[]) => RecordDto[]) {
+    queryClient.setQueriesData<RecordPages>({ queryKey: recordsKey(tableId) }, (data) =>
+      data ? { ...data, pages: data.pages.map((page) => ({ ...page, items: change(page.items) })) } : data);
+  }
+
+  return {
+    async create(values: Values): Promise<RecordDto> {
+      const created = await api<RecordDto>('POST', `/api/tables/${tableId}/records`, { values });
+      await queryClient.invalidateQueries({ queryKey: recordsKey(tableId) });
+      return created;
+    },
+    /** Sends only the given values with the version they were edited from; the returned record replaces the cached one. */
+    async update(id: string, version: number, values: Values): Promise<RecordDto> {
+      const saved = await api<RecordDto>('PATCH', `/api/tables/${tableId}/records/${id}`, { version, values });
+      changeLists((items) => items.map((r) => (r.id === id ? saved : r)));
+      queryClient.setQueryData(recordKey(tableId, id), saved);
+      return saved;
+    },
+    async remove(id: string): Promise<void> {
+      await api<void>('DELETE', `/api/tables/${tableId}/records/${id}`);
+      changeLists((items) => items.filter((r) => r.id !== id));
+      queryClient.removeQueries({ queryKey: recordKey(tableId, id) });
+    },
+  };
+}
+
+/** A table's records, 50 at a time in the given order. Changing the order starts again from the first page. */
+export function useRecords(tableId: string, sort: Sort) {
+  const queryClient = useQueryClient();
+  const mutations = useRecordMutations(tableId);
+  const query = useInfiniteQuery({
+    queryKey: [...recordsKey(tableId), sort.fieldId, sort.dir],
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) => api<Page<RecordDto>>('GET', listPath(tableId, sort, pageParam)),
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });
+
+  return {
+    records: query.data?.pages.flatMap((p) => p.items) ?? [],
+    isPending: query.isPending,
+    isLoadingMore: query.isFetchingNextPage,
+    error: query.error,
+    hasMore: query.hasNextPage,
+    loadMore: () => void query.fetchNextPage(),
+    /** Forgets what was loaded and fetches the first page again. */
+    reload: () => queryClient.resetQueries({ queryKey: recordsKey(tableId) }),
+    ...mutations,
+  };
+}

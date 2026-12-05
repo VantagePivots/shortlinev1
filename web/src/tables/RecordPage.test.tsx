@@ -1,0 +1,89 @@
+import { screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { App } from '../App';
+import { mockApi, owner, renderApp } from '../test-utils';
+import { NAME_ID, record, table, YEAR_ID } from './fixtures';
+
+const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
+
+function calls(method: string) {
+  return fetchMock.mock.calls.filter((c) => c[1]?.method === method);
+}
+
+const base = {
+  'GET /api/me': { body: owner },
+  'GET /api/tables/t1': { body: table },
+  'GET /api/tables/t1/records/r1': { body: record(1) },
+  'GET /api/tables/t1/records': { body: { items: [record(1)], nextCursor: null } },
+};
+
+test('deleting a record asks first and only deletes on confirm', async () => {
+  mockApi({ ...base, 'DELETE /api/tables/t1/records/r1': { status: 204 } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Delete' }));
+  const dialog = screen.getByRole('alertdialog');
+  expect(dialog).toHaveTextContent("Delete \"Tractor 1\"? This can't be undone.");
+  expect(calls('DELETE')).toHaveLength(0);
+
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  expect(calls('DELETE')).toHaveLength(0);
+
+  await user.click(screen.getByRole('button', { name: 'Delete' }));
+  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+  await screen.findByRole('heading', { name: 'Tractors' });
+  expect(calls('DELETE')).toHaveLength(1);
+});
+
+test('a new record shows every field in one column, saves, and goes back to the table', async () => {
+  mockApi({ ...base, 'POST /api/tables/t1/records': { status: 201, body: record(7) } });
+  renderApp(<App />, '/tables/t1/records/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Name'), 'Baler');
+  await user.type(screen.getByLabelText('Year'), '2012');
+  expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('heading', { name: 'Tractors' });
+  expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { [NAME_ID]: 'Baler', [YEAR_ID]: 2012 } });
+});
+
+test('a field error from the server shows under that field and keeps what was typed', async () => {
+  mockApi({
+    ...base,
+    'PATCH /api/tables/t1/records/r1': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { [YEAR_ID]: 'Enter a number' } } } },
+  });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const user = userEvent.setup();
+  const year = await screen.findByLabelText('Year');
+  await user.clear(year);
+  await user.type(year, 'abc');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByText('Enter a number');
+  expect(year).toHaveValue('abc');
+  expect(year).toHaveAccessibleDescription('Enter a number');
+  expect(JSON.parse(String(calls('PATCH')[0]?.[1]?.body))).toEqual({ version: 1, values: { [YEAR_ID]: 'abc' } });
+});
+
+test('a conflict offers Reload, which brings back the current record', async () => {
+  mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': { status: 409, body: { error: { code: 'conflict', message: CONFLICT } } } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const user = userEvent.setup();
+  const name = await screen.findByLabelText('Name');
+  await user.type(name, ' edited');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(CONFLICT);
+  expect(calls('PATCH')).toHaveLength(1);
+
+  mockApi({ ...base, 'GET /api/tables/t1/records/r1': { body: { ...record(1, { [NAME_ID]: 'Theirs', [YEAR_ID]: 2001 }), version: 2 } } });
+  await user.click(screen.getByRole('button', { name: 'Reload' }));
+  await vi.waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue('Theirs'));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+test('a record that is not there says so', async () => {
+  mockApi({ ...base, 'GET /api/tables/t1/records/r1': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  expect(await screen.findByText("This record doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Back to Tractors' })).toHaveAttribute('href', '/tables/t1');
+});

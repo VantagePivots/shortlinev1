@@ -6,7 +6,9 @@ import { useAuth } from './auth/AuthProvider';
 import { SignInPage } from './auth/SignInPage';
 import { SignUpPage } from './auth/SignUpPage';
 import { VerifyPage } from './auth/VerifyPage';
-import { Placeholder } from './Placeholder';
+import { AppPage } from './apps/AppPage';
+import { RecordPage } from './tables/RecordPage';
+import { TablePage } from './tables/TablePage';
 
 function Header() {
   const { me, signOut } = useAuth();
@@ -61,9 +63,10 @@ export function App() {
         <Route path="/signin" element={<SignInPage />} />
         <Route path="/accept-invite" element={<AcceptInvitePage />} />
         <Route path="/" element={<RequireSignIn><AppListPage /></RequireSignIn>} />
-        <Route path="/apps/:appId" element={<RequireSignIn><Placeholder title="App" /></RequireSignIn>} />
-        <Route path="/tables/:tableId" element={<RequireSignIn><Placeholder title="Table" /></RequireSignIn>} />
-        <Route path="/tables/:tableId/records/:id" element={<RequireSignIn><Placeholder title="Record" /></RequireSignIn>} />
+        <Route path="/apps/:appId" element={<RequireSignIn><AppPage /></RequireSignIn>} />
+        <Route path="/tables/:tableId" element={<RequireSignIn><TablePage /></RequireSignIn>} />
+        <Route path="/tables/:tableId/records/new" element={<RequireSignIn><RecordPage /></RequireSignIn>} />
+        <Route path="/tables/:tableId/records/:id" element={<RequireSignIn><RecordPage /></RequireSignIn>} />
         <Route path="*" element={<RequireSignIn><Navigate to="/" replace /></RequireSignIn>} />
       </Route>
     </Routes>

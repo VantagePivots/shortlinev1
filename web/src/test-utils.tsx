@@ -15,7 +15,9 @@ export function mockApi(routes: Routes): void {
     const url = new URL(req.url, 'http://localhost');
     const hit = routes[`${req.method} ${url.pathname}`];
     if (!hit) return Promise.resolve({ status: 404, body: JSON.stringify({ error: { code: 'not_found', message: `unmocked ${req.method} ${url.pathname}` } }) });
-    return Promise.resolve({ status: hit.status ?? 200, body: JSON.stringify(hit.body ?? {}) });
+    const status = hit.status ?? 200;
+    // A 204 has no body, and Response refuses to carry one.
+    return Promise.resolve({ status, body: status === 204 ? undefined : JSON.stringify(hit.body ?? {}) });
   });
 }
 

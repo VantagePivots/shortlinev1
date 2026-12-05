@@ -1,0 +1,18 @@
+import type { RecordDto, TableDef } from '@shortline/shared';
+
+export const NAME_ID = 'f_name';
+export const YEAR_ID = 'f_year';
+
+export const table: TableDef = {
+  id: 't1',
+  appId: 'app1',
+  name: 'Tractors',
+  fields: [
+    { id: NAME_ID, tableId: 't1', name: 'Name', type: 'text', required: false, position: 0, options: null },
+    { id: YEAR_ID, tableId: 't1', name: 'Year', type: 'number', required: false, position: 1, options: null },
+  ],
+};
+
+export function record(n: number, values: RecordDto['values'] = { [NAME_ID]: `Tractor ${n}`, [YEAR_ID]: 2000 + n }): RecordDto {
+  return { id: `r${n}`, version: 1, values, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' };
+}

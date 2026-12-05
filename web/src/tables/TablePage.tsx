@@ -1,0 +1,127 @@
+import { useState, type FormEvent } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { TableDef } from '@shortline/shared';
+import { api, ApiFailure } from '../api/client';
+import { FormAlert, Page, TextField } from '../ui';
+import { AddFieldDialog } from './AddFieldDialog';
+import { ConfirmDialog, deleteQuestion } from './Dialogs';
+import { RecordGrid } from './RecordGrid';
+import { fetchTable, tableKey } from './useRecords';
+
+export const tablesKey = (appId: string) => ['tables', appId] as const;
+
+export function NotFound({ what, backTo, backLabel }: { what: string; backTo: string; backLabel: string }) {
+  return (
+    <Page title="Not found">
+      <p>{`This ${what} doesn't exist or you don't have access to it.`}</p>
+      <Link className="button" to={backTo}>{backLabel}</Link>
+    </Page>
+  );
+}
+
+function RenameForm({ table, onDone }: { table: TableDef; onDone(): void }) {
+  const queryClient = useQueryClient();
+  const [name, setName] = useState(table.name);
+  const [fieldError, setFieldError] = useState<string | undefined>();
+  const [general, setGeneral] = useState<string | null>(null);
+
+  const rename = useMutation({
+    mutationFn: () => api<TableDef>('PATCH', `/api/tables/${table.id}`, { name }),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tableKey(table.id) }),
+        queryClient.invalidateQueries({ queryKey: tablesKey(table.appId) }),
+      ]);
+      onDone();
+    },
+    onError: (err) => {
+      const failure = err instanceof ApiFailure ? err : null;
+      const forName = failure?.fields?.name ?? (failure?.code === 'conflict' ? failure.message : undefined);
+      setFieldError(forName);
+      setGeneral(forName ? null : (failure?.message ?? 'Something went wrong. Try again.'));
+    },
+  });
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    setFieldError(undefined);
+    setGeneral(null);
+    rename.mutate();
+  }
+
+  return (
+    <form onSubmit={submit} noValidate className="panel">
+      <TextField label="Table name" value={name} onChange={(e) => setName(e.target.value)} error={fieldError} autoFocus />
+      <FormAlert message={general} />
+      <div className="actions">
+        <button type="submit" className="primary" disabled={rename.isPending}>Save</button>
+        <button type="button" onClick={onDone}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+export function TablePage() {
+  const { tableId = '' } = useParams();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [renaming, setRenaming] = useState(false);
+  const [addingField, setAddingField] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const table = useQuery({ queryKey: tableKey(tableId), queryFn: () => fetchTable(tableId) });
+
+  const remove = useMutation({
+    mutationFn: () => api<void>('DELETE', `/api/tables/${tableId}`),
+    onSuccess: async () => {
+      const appId = table.data?.appId;
+      queryClient.removeQueries({ queryKey: tableKey(tableId) });
+      if (appId) await queryClient.invalidateQueries({ queryKey: tablesKey(appId) });
+      navigate(appId ? `/apps/${appId}` : '/', { replace: true });
+    },
+    onError: (err) => setDeleteError(err instanceof ApiFailure ? err.message : 'Something went wrong. Try again.'),
+  });
+
+  if (table.isPending) return <p role="status" className="page">Loading table...</p>;
+  if (table.error instanceof ApiFailure && table.error.code === 'not_found') {
+    return <NotFound what="table" backTo="/" backLabel="Back to your apps" />;
+  }
+  if (!table.data) {
+    return (
+      <Page title="Table">
+        <p role="alert" className="form-alert">{table.error?.message ?? 'Something went wrong. Try again.'}</p>
+        <Link className="button" to="/">Back to your apps</Link>
+      </Page>
+    );
+  }
+
+  const def = table.data;
+  return (
+    <section className="page wide">
+      <Link className="back" to={`/apps/${def.appId}`}>Back to tables</Link>
+      {renaming ? (
+        <RenameForm table={def} onDone={() => setRenaming(false)} />
+      ) : (
+        <div className="title-row">
+          <h1>{def.name}</h1>
+          <button type="button" onClick={() => setRenaming(true)}>Rename table</button>
+        </div>
+      )}
+      <div className="actions toolbar">
+        <button type="button" onClick={() => setAddingField(true)}>Add field</button>
+        <button type="button" className="primary" onClick={() => navigate(`/tables/${def.id}/records/new`)}>New record</button>
+      </div>
+      <RecordGrid table={def} />
+      <div className="danger-zone">
+        <button type="button" className="danger" onClick={() => { setDeleteError(null); setDeleting(true); }}>Delete table</button>
+      </div>
+
+      {addingField ? <AddFieldDialog tableId={def.id} onClose={() => setAddingField(false)} /> : null}
+      {deleting ? (
+        <ConfirmDialog question={deleteQuestion(def.name)} busy={remove.isPending} error={deleteError} onConfirm={() => remove.mutate()} onCancel={() => setDeleting(false)} />
+      ) : null}
+    </section>
+  );
+}
+
