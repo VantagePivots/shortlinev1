@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { trackHarnesses, type Harness } from './harness.js';
-import { validateName } from '../src/apps/service.js';
+import { validateName } from '../src/lib/common.js';
 
 const makeHarness = trackHarnesses();
 

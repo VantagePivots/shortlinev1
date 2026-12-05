@@ -4,9 +4,9 @@ import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { authorize } from '../access/authorize.js';
 import { resolveAppContext } from '../access/context.js';
-import { isUuid } from '../schema/load.js';
+import { isUuid, notFound, validateName } from '../lib/common.js';
 import {
-  addAdmin, createApp, deleteApp, listAdmins, listApps, removeAdmin, renameApp, validateName,
+  addAdmin, createApp, deleteApp, listAdmins, listApps, removeAdmin, renameApp,
 } from './service.js';
 
 const nameOf = (body: unknown): unknown => (body as { name?: unknown } | null | undefined)?.name;
@@ -47,9 +47,9 @@ export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool }): v
     const ctx = await resolveAppContext(pool, req.me, req.params.appId);
     if (ctx.role !== 'owner') throw new AppError('forbidden', 'Only the account owner can change app admins');
     const { userId } = req.params;
-    if (!isUuid(userId)) throw new AppError('not_found', 'Not found');
+    if (!isUuid(userId)) throw notFound();
     const found = await pool.query('select 1 from core.users where id = $1 and account_id = $2', [userId, ctx.accountId]);
-    if (!found.rowCount) throw new AppError('not_found', 'Not found');
+    if (!found.rowCount) throw notFound();
     return { appId: ctx.appId, userId };
   }
 

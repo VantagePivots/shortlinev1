@@ -2,6 +2,7 @@ import type { CellValue, FieldDef, FieldType, Page, RecordDto, TableDef } from '
 import type { AccessContext, Action, Authorize, Decision, SqlFragment } from '../access/authorize.js';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
+import { NUMBER_PATTERN, notFound } from '../lib/common.js';
 import { columnName, qualified, quoteIdent } from '../tenant/names.js';
 import { validateRecordInput } from './validate.js';
 
@@ -12,7 +13,6 @@ const MAX_LIMIT = 200;
 const MAX_BIGINT = 9223372036854775807n;
 const MAX_VERSION = 2147483647;
 const ID_RE = /^[1-9]\d{0,18}$/;
-const NUMBER_RE = /^-?\d{1,15}(\.\d{1,6})?$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Cast applied to a bound cursor value so it compares against the column's own type. */
@@ -20,7 +20,6 @@ const CURSOR_CAST: Record<FieldType, string> = {
   text: 'text', number: 'numeric', date: 'date', checkbox: 'boolean', choice: 'text',
 };
 
-const notFound = () => new AppError('not_found', 'Not found');
 const badCursor = () => new AppError('invalid', 'That page link is no longer valid');
 
 type Raw = string | number | boolean | Date | null;
@@ -75,7 +74,7 @@ function cursorValueFits(type: FieldType, v: string | boolean | null): boolean {
   if (v === null) return true;
   switch (type) {
     case 'checkbox': return typeof v === 'boolean';
-    case 'number': return typeof v === 'string' && NUMBER_RE.test(v);
+    case 'number': return typeof v === 'string' && NUMBER_PATTERN.test(v);
     case 'date': return typeof v === 'string' && DATE_RE.test(v);
     default: return typeof v === 'string' && !v.includes('\0');
   }

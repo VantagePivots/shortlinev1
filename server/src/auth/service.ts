@@ -3,6 +3,7 @@ import type { Me } from '@shortline/shared';
 import type { Config } from '../config.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
+import { isUniqueViolation } from '../lib/common.js';
 import type { Mailer } from '../mail/mailer.js';
 import { createTenantSchema } from '../tenant/schema.js';
 import { hashPassword, verifyPassword } from './passwords.js';
@@ -55,7 +56,7 @@ export async function signUp(
       );
     });
   } catch (err) {
-    if ((err as { code?: string }).code === '23505') {
+    if (isUniqueViolation(err)) {
       throw new AppError('conflict', 'An account with that email already exists');
     }
     throw err;

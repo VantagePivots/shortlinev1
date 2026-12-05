@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Me } from '@shortline/shared';
 import { z } from 'zod';
 import { AppError } from '../errors.js';
-import { checkName } from '../apps/service.js';
+import { checkName } from '../lib/common.js';
 import { getSessionUser, logIn, logOut, signUp, verifyEmail, SESSION_DAYS, type AuthDeps } from './service.js';
 
 declare module 'fastify' {

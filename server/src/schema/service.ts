@@ -7,10 +7,12 @@ import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
 import { authorize, type AccessContext } from '../access/authorize.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
-import { validateName } from '../apps/service.js';
+import {
+  fieldColumns, isForeignKeyViolation, isUniqueViolation, isUuid, notFound, toFieldDef, validateName, type FieldRow,
+} from '../lib/common.js';
 import { columnName, qualified, quoteIdent } from '../tenant/names.js';
 import { PG_TYPE, isFieldType } from './fieldTypes.js';
-import { getTable, isUuid } from './load.js';
+import { getTable } from './load.js';
 
 export { getTable };
 
@@ -18,11 +20,7 @@ const MAX_FIELDS = 200;
 const MAX_OPTIONS = 100;
 const MAX_OPTION_LENGTH = 80;
 
-const notFound = () => new AppError('not_found', 'Not found');
-const isUniqueViolation = (err: unknown) => (err as { code?: string }).code === '23505';
 const invalid = (fields: Record<string, string>) => new AppError('invalid', 'Some fields need attention', fields);
-
-const isForeignKeyViolation = (err: unknown) => (err as { code?: string }).code === '23503';
 
 /**
  * A transaction for a design change. An insert that finds its app or table deleted by a call that got there first
@@ -107,17 +105,15 @@ export async function listTables(pool: Pool, appId: string): Promise<TableDef[]>
   const tables = await pool.query<{ id: string; name: string }>(
     'select id, name from core.tables where app_id = $1 order by lower(name), id', [appId],
   );
-  const fields = await pool.query<{
-    id: string; table_id: string; name: string; type: FieldType; required: boolean; position: number; options: string[] | null;
-  }>(
-    `select f.id, f.table_id, f.name, f.type, f.required, f.position, f.options
+  const fields = await pool.query<FieldRow>(
+    `select ${fieldColumns('f')}
      from core.fields f join core.tables t on t.id = f.table_id
      where t.app_id = $1 order by f.position, f.id`, [appId],
   );
   const byTable = new Map<string, FieldDef[]>();
   for (const r of fields.rows) {
     const list = byTable.get(r.table_id) ?? [];
-    list.push({ id: r.id, tableId: r.table_id, name: r.name, type: r.type, required: r.required, position: r.position, options: r.options ?? null });
+    list.push(toFieldDef(r));
     byTable.set(r.table_id, list);
   }
   return tables.rows.map((t) => ({ id: t.id, appId, name: t.name, fields: byTable.get(t.id) ?? [] }));
@@ -187,14 +183,6 @@ export async function addField(
   return { id, tableId, name, type, required, position, options };
 }
 
-interface FieldRow {
-  id: string; table_id: string; name: string; type: FieldType; required: boolean; position: number; options: string[] | null;
-}
-
-const toFieldDef = (r: FieldRow): FieldDef => ({
-  id: r.id, tableId: r.table_id, name: r.name, type: r.type, required: r.required, position: r.position, options: r.options ?? null,
-});
-
 /**
  * Locks the field's table row, then the field row (the documented lock order), and refuses a field outside the
  * context's app or one that left its table between the read and the lock.
@@ -206,7 +194,7 @@ async function lockField(client: PoolClient, ctx: AccessContext, fieldId: string
   if (!tableId) throw notFound();
   await lockTable(client, ctx, tableId);
   const { rows } = await client.query<FieldRow>(
-    `select id, table_id, name, type, required, position, options
+    `select ${fieldColumns()}
      from core.fields where id = $1 and table_id = $2 for update`, [fieldId, tableId],
   );
   const row = rows[0];

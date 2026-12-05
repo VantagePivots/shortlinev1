@@ -1,11 +1,12 @@
 // The only place ids become SQL identifiers. Every piece of dynamic SQL that
 // names a schema, table or column must get the name from here.
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { isUuid } from '../lib/common.js';
+
 const IDENT_RE = /^[a-z_][a-z0-9_]{0,62}$/;
 
 function hex(id: string): string {
-  if (typeof id !== 'string' || !UUID_RE.test(id)) throw new Error('not a uuid');
+  if (!isUuid(id)) throw new Error('not a uuid');
   return id.replaceAll('-', '').toLowerCase();
 }
 

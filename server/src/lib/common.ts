@@ -1,0 +1,56 @@
+import type { FieldDef, FieldType } from '@shortline/shared';
+import { AppError } from '../errors.js';
+
+const MAX_NAME = 80;
+
+export type NameKind = 'App' | 'Table' | 'Field' | 'Business';
+
+/** Trims a customer-typed name; returns it, or the message saying what is wrong. `what` only words the message. */
+export function checkName(raw: unknown, what: NameKind): { name: string } | { problem: string } {
+  const name = typeof raw === 'string' ? raw.trim() : '';
+  if (!name) return { problem: `${what} name can't be blank` };
+  if (name.length > MAX_NAME) return { problem: 'Keep the name under 80 characters' };
+  if (name.includes('\0')) return { problem: `${what} name contains a character that can't be used` };
+  return { name };
+}
+
+/** Trims a customer-typed name and refuses blank, over-long or unusable ones. `what` only words the message. */
+export function validateName(raw: unknown, what: NameKind): string {
+  const checked = checkName(raw, what);
+  if ('problem' in checked) throw new AppError('invalid', 'Some fields need attention', { name: checked.problem });
+  return checked.name;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** True only for canonical uuid text, so it is safe to bind as a uuid parameter. */
+export function isUuid(id: unknown): id is string {
+  return typeof id === 'string' && UUID_RE.test(id);
+}
+
+/** A number cell as text: up to 15 whole digits and 6 decimals. */
+export const NUMBER_PATTERN = /^-?\d{1,15}(\.\d{1,6})?$/;
+
+export const notFound = (): AppError => new AppError('not_found', 'Not found');
+
+const pgCode = (err: unknown): string | undefined => (err as { code?: string } | null | undefined)?.code;
+export const isUniqueViolation = (err: unknown): boolean => pgCode(err) === '23505';
+export const isForeignKeyViolation = (err: unknown): boolean => pgCode(err) === '23503';
+
+/** A row of core.fields as Postgres returns it. */
+export interface FieldRow {
+  id: string; table_id: string; name: string; type: FieldType; required: boolean; position: number; options: string[] | null;
+}
+
+/** The core.fields columns a FieldRow holds, each prefixed `<alias>.` when an alias is given. */
+export function fieldColumns(alias?: string): string {
+  const p = alias ? `${alias}.` : '';
+  return ['id', 'table_id', 'name', 'type', 'required', 'position', 'options'].map((c) => `${p}${c}`).join(', ');
+}
+
+export function toFieldDef(r: FieldRow): FieldDef {
+  return {
+    id: r.id, tableId: r.table_id, name: r.name, type: r.type,
+    required: r.required, position: r.position, options: r.options ?? null,
+  };
+}

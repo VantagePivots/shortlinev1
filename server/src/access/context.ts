@@ -1,12 +1,11 @@
 import type { Me, TableDef } from '@shortline/shared';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
-import { getTable, isUuid } from '../schema/load.js';
+import { isUuid, notFound } from '../lib/common.js';
+import { getTable } from '../schema/load.js';
 
 export type Role = 'owner' | 'admin';
 export interface AccessContext { userId: string; accountId: string; appId: string; role: Role }
-
-const notFound = () => new AppError('not_found', 'Not found');
 
 export async function resolveAppContext(pool: Pool, me: Me, appId: string): Promise<AccessContext> {
   if (!isUuid(appId)) throw notFound();

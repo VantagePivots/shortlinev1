@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { withTransaction, type Pool } from '../db.js';
 import { AppError } from '../errors.js';
+import { isUniqueViolation } from '../lib/common.js';
 import { hashPassword } from '../auth/passwords.js';
 import { createSession, hashToken, INVITE_DAYS, newToken, type AuthDeps } from '../auth/service.js';
 
@@ -33,7 +34,7 @@ export async function inviteMember(deps: AuthDeps, accountId: string, accountNam
       );
     });
   } catch (err) {
-    if ((err as { code?: string }).code === '23505') throw new AppError('conflict', MSG_EMAIL_TAKEN);
+    if (isUniqueViolation(err)) throw new AppError('conflict', MSG_EMAIL_TAKEN);
     throw err;
   }
   try {

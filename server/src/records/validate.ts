@@ -1,11 +1,11 @@
 import type { FieldDef } from '@shortline/shared';
+import { NUMBER_PATTERN } from '../lib/common.js';
 
 export type Validated =
   | { ok: true; values: Record<string, string | boolean | null> } // keyed by field id, ready to bind
   | { ok: false; fields: Record<string, string> }; // field id -> message
 
 const MAX_TEXT = 10_000;
-const NUMBER_STRING = /^-?\d{1,15}(\.\d{1,6})?$/;
 const DATE_STRING = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 type Checked = { value: string | boolean | null } | { error: string };
@@ -46,7 +46,7 @@ function checkValue(field: FieldDef, v: unknown): Checked {
       if (typeof v === 'string') {
         if (isBlank(v)) return good(null);
         const t = v.trim();
-        return NUMBER_STRING.test(t) ? good(t) : bad('Enter a number');
+        return NUMBER_PATTERN.test(t) ? good(t) : bad('Enter a number');
       }
       return bad('Enter a number');
     case 'date':

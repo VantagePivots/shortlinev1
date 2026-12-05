@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { FieldType } from '@shortline/shared';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
+import { notFound } from '../lib/common.js';
 import { authorize } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext } from '../access/context.js';
 import {
@@ -52,7 +53,7 @@ export function registerSchemaRoutes(app: FastifyInstance, deps: { pool: Pool })
 
   async function fieldContext(req: { me: import('@shortline/shared').Me }, fieldId: string) {
     const tableId = await tableIdOfField(pool, fieldId);
-    if (!tableId) throw new AppError('not_found', 'Not found');
+    if (!tableId) throw notFound();
     return (await resolveTableContext(pool, req.me, tableId)).ctx;
   }
 

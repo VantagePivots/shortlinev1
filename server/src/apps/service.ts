@@ -2,31 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { AppDef } from '@shortline/shared';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
+import { isUniqueViolation, notFound } from '../lib/common.js';
 import { designTransaction, dropTableInTransaction } from '../schema/service.js';
 
-const MAX_NAME = 80;
-
-export type NameKind = 'App' | 'Table' | 'Field' | 'Business';
-
-/** Trims a customer-typed name; returns it, or the message saying what is wrong. `what` only words the message. */
-export function checkName(raw: unknown, what: NameKind): { name: string } | { problem: string } {
-  const name = typeof raw === 'string' ? raw.trim() : '';
-  if (!name) return { problem: `${what} name can't be blank` };
-  if (name.length > MAX_NAME) return { problem: 'Keep the name under 80 characters' };
-  if (name.includes('\0')) return { problem: `${what} name contains a character that can't be used` };
-  return { name };
-}
-
-/** Trims a customer-typed name and refuses blank, over-long or unusable ones. `what` only words the message. */
-export function validateName(raw: unknown, what: NameKind): string {
-  const checked = checkName(raw, what);
-  if ('problem' in checked) throw new AppError('invalid', 'Some fields need attention', { name: checked.problem });
-  return checked.name;
-}
-
 const duplicate = (name: string) => new AppError('conflict', `An app named "${name}" already exists`);
-const notFound = () => new AppError('not_found', 'Not found');
-const isUniqueViolation = (err: unknown) => (err as { code?: string }).code === '23505';
 
 export async function listApps(pool: Pool, accountId: string, adminUserId: string | null): Promise<AppDef[]> {
   // adminUserId null means the owner, who sees every app in the account.
