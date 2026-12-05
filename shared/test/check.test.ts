@@ -9,13 +9,13 @@ import { equipment, formula, orders, scopeOf, withFields } from './scope.js';
 
 function ok(text: string, scope: FormulaScope = scopeOf(orders)) {
   const r = checkFormula(text, scope);
-  if (!r.ok) throw new Error(`${text}: ${formulaErrorText(r.error)}`);
+  if (!r.ok) throw new Error(`${text}: ${formulaErrorText(r.error, text)}`);
   return r;
 }
 function problem(text: string, scope: FormulaScope = scopeOf(orders)): string {
   const r = checkFormula(text, scope);
   if (r.ok) throw new Error(`accepted: ${text}`);
-  return formulaErrorText(r.error);
+  return formulaErrorText(r.error, text);
 }
 const typeOf = (table: TableDef) => (id: string) => {
   const f = table.fields.find((x) => x.id === id);
@@ -454,4 +454,9 @@ test('settings that fail the stored check count for nothing toward the bound, an
   const other = { ...equipment, fields: [...equipment.fields, ...['p', 'q', 'r', 's', 't', 'u'].map((id) => ({ ...sized(id, 999, 9), tableId: 'eq' }))] };
   const scope: FormulaScope = { fields: orders.fields, tables: new Map([[orders.id, orders], [other.id, other]]), selfId: null };
   expect(ok(plusOnes(999), scope).resultType).toBe('number');
+});
+
+test('a problem after characters outside the basic plane is placed by characters, not by UTF-16 units', () => {
+  expect(problem('"🚜🚜" & [Hrs]')).toBe('There is no field named "Hrs" (at character 8)');
+  expect(problem('if([Paid], "🚜", 1)')).toBe('Both values in if must be the same kind; one is text and the other is a number (at character 17)');
 });

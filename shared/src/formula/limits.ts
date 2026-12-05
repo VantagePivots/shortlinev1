@@ -20,9 +20,21 @@ export function echoText(text: string): string {
   return chars.length > MAX_ECHO ? `${chars.slice(0, MAX_ECHO).join('')}…` : text;
 }
 
-/** The problem as shown to a person, with the position counted from 1. */
-export function formulaErrorText(e: FormulaError): string {
-  return e.at === null ? e.message : `${e.message} (at character ${e.at + 1})`;
+/**
+ * The problem in `text` as shown to a person, with its place counted in characters from 1: a character outside the
+ * basic plane (an emoji) counts once, though it takes two UTF-16 units of the offset. An offset inside such a
+ * character is placed at it.
+ */
+export function formulaErrorText(e: FormulaError, text: string): string {
+  if (e.at === null) return e.message;
+  let characters = 0;
+  let i = 0;
+  while (i < e.at && i < text.length) {
+    i += text.codePointAt(i)! > 0xffff ? 2 : 1;
+    characters++;
+  }
+  const place = i > e.at ? characters : characters + 1 + (e.at - i);
+  return `${e.message} (at character ${place})`;
 }
 
 /** The name of each kind of result, as people read it. */

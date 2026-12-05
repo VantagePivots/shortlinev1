@@ -108,3 +108,8 @@ test('the functions are listed, one line each', () => {
     'round(number, places) Rounds to that many decimal places, or to a whole number when places is left out');
   expect(screen.getAllByRole('listitem', { hidden: true })).toHaveLength(20);   // inside a closed <details>, so hidden: true
 });
+
+test('a problem after an emoji is placed by characters as a person counts them', () => {
+  render(<FormulaEditor table={orders} tables={[orders, machines]} fieldId={null} value={'"🚜🚜" & [Hrs]'} onChange={() => undefined} />);
+  expect(screen.getByLabelText('Formula')).toHaveAccessibleDescription('There is no field named "Hrs" (at character 8)');
+});

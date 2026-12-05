@@ -130,3 +130,11 @@ test('half of a surrogate pair in a formula answers 422 under expression on add 
   expect(fields.map((f) => f.name)).toEqual(['Hours', 'Rate', 'Total']);
   expect(formulaOf(fields, total)).toMatchObject({ expression: '[Hours]' });
 });
+
+test('a problem after an emoji is placed by characters as a person counts them', async () => {
+  const s = await setup();
+  const res = await s.call('POST', `/api/tables/${s.wo}/fields`, { name: 'Label', type: 'formula', config: { expression: '"🚜🚜" & [Hrs]' } });
+  expect([res.statusCode, res.json().error.fields]).toEqual([422, { expression: 'There is no field named "Hrs" (at character 8)' }]);
+  const long = await s.call('POST', `/api/tables/${s.wo}/fields`, { name: 'Long', type: 'formula', config: { expression: `"${'🚜'.repeat(500)}"` } });
+  expect([long.statusCode, long.json().error.fields]).toEqual([422, { expression: 'Keep the formula under 1,000 characters (at character 501)' }]);
+});

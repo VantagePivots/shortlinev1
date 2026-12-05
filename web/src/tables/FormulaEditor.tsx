@@ -32,7 +32,7 @@ export function FormulaEditor({ table, tables, fieldId, value, onChange, serverE
   const blank = isBlankFormula(value);
   let line = '';
   if (serverError) line = serverError;
-  else if (!blank) line = check.ok ? `Result: ${FORMULA_RESULT_NAMES[check.resultType]}` : formulaErrorText(check.error);
+  else if (!blank) line = check.ok ? `Result: ${FORMULA_RESULT_NAMES[check.resultType]}` : formulaErrorText(check.error, value);
   const problem = Boolean(serverError) || (!blank && !check.ok);
 
   // Put the cursor after an inserted name once the new text is in the box.

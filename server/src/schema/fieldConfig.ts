@@ -113,7 +113,7 @@ export function formulaTextOf(raw: unknown): string {
   const text = isObject(raw) ? raw.expression : undefined;
   if (typeof text !== 'string') throw invalid('expression', 'Write a formula');
   if (text.length > FORMULA_LIMITS.maxLength) {
-    throw invalid('expression', formulaErrorText({ message: 'Keep the formula under 1,000 characters', at: FORMULA_LIMITS.maxLength }));
+    throw invalid('expression', formulaErrorText({ message: 'Keep the formula under 1,000 characters', at: FORMULA_LIMITS.maxLength }, text));
   }
   return text;
 }
@@ -129,7 +129,7 @@ async function checkFormulaConfig(q: Queryable, appId: string, tableId: string, 
   const own = tables.get(tableId.toLowerCase());
   if (!own) throw notFound();
   const checked = checkFormula(text, { fields: own.fields, tables, selfId: null });
-  if (!checked.ok) throw invalid('expression', formulaErrorText(checked.error));
+  if (!checked.ok) throw invalid('expression', formulaErrorText(checked.error, text));
   return { kind: 'formula', ast: checked.ast, resultType: checked.resultType };
 }
 

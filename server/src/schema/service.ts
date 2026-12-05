@@ -400,7 +400,7 @@ async function changeFormula(pool: Pool, ctx: AccessContext, fieldId: string, pa
     const own = tables.get(tableId);
     if (!own) throw notFound();
     const checked = checkFormula(text, { fields: own.fields, tables, selfId: current.id });
-    if (!checked.ok) throw invalid({ expression: formulaErrorText(checked.error) });
+    if (!checked.ok) throw invalid({ expression: formulaErrorText(checked.error, text) });
     const config = { kind: 'formula', ast: checked.ast, resultType: checked.resultType };
     const before = ids.map((id) => tables.get(id)).filter((t): t is TableDef => t !== undefined);
     const after = before.map((t) => t.id !== tableId ? t : withFormulaText({

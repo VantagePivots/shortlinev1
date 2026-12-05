@@ -18,13 +18,13 @@ function lisp(e: Expr): string {
 }
 function tree(text: string): string {
   const r = parseFormula(text);
-  if (!r.ok) throw new Error(formulaErrorText(r.error));
+  if (!r.ok) throw new Error(formulaErrorText(r.error, text));
   return lisp(r.expr);
 }
 function problem(text: string): string {
   const r = parseFormula(text);
   if (r.ok) throw new Error(`parsed: ${text}`);
-  return formulaErrorText(r.error);
+  return formulaErrorText(r.error, text);
 }
 /** The parsed tree with each field name standing in for its id, so it can be printed. */
 function node(e: Expr): FormulaNode {
@@ -194,7 +194,7 @@ test('the longest numbers are read and kept exactly as written', () => {
 
 test('offsets of each part of the tree', () => {
   const r = parseFormula(' [a]]b] * -"x""y" & abs( 12.5 ) or not true');
-  if (!r.ok) throw new Error(formulaErrorText(r.error));
+  if (!r.ok) throw new Error(r.error.message);
   expect(r.expr).toEqual({
     k: 'op', op: 'or', at: 1, opAt: 32,
     a: { k: 'op', op: '&', at: 1, opAt: 18,
@@ -255,7 +255,7 @@ test('printing then reading gives the same tree for many generated formulas', ()
     const ast = gen(0);
     const text = printFormula(ast, (id) => id);
     const r = parseFormula(text);
-    if (!r.ok) throw new Error(`${text}: ${formulaErrorText(r.error)}`);
+    if (!r.ok) throw new Error(`${text}: ${formulaErrorText(r.error, text)}`);
     expect(node(r.expr)).toEqual(ast);
   }
 });
@@ -377,4 +377,17 @@ test('half of a surrogate pair anywhere in a formula is a character that can\'t 
   expect(problem('abc\ud800')).toBe(`${cant} (at character 4)`);
   // A whole pair is one character, in text and in names.
   expect(tree('"🚜" & [🚜]')).toBe('(& "🚜" [🚜])');
+});
+
+test('positions count characters as a person does: a character outside the basic plane is one', () => {
+  expect(problem('"🚜🚜" & [Hrs] #')).toBe('"#" can\'t be used in a formula (at character 14)');
+  expect(problem('"🚜🚜" & #')).toBe('"#" can\'t be used in a formula (at character 8)');
+  expect(problem('[🚜] + 😀')).toBe('"😀" can\'t be used in a formula (at character 7)');
+  expect(problem('"🚜')).toBe('Close the text with " (at character 1)');
+  // The length limit counts UTF-16 units; its place falls inside the 500th tractor, the 501st character.
+  expect(problem(`"${'🚜'.repeat(500)}"`)).toBe('Keep the formula under 1,000 characters (at character 501)');
+  // Offsets inside the tree stay in UTF-16 units, as the text box counts them.
+  const r = parseFormula('"🚜" & 1');
+  expect(r.ok && r.expr.k === 'op' ? r.expr.opAt : null).toBe(5);
+  expect(formulaErrorText({ message: 'Whole', at: null }, '🚜')).toBe('Whole');
 });
