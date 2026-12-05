@@ -20,12 +20,15 @@ interface Props {
   /**
    * Set (as a new object each time) when the last save of this cell failed for a reason other than a field message.
    * With `retry`, the cell may send the same value again; after a conflict it may not, the grid must reload first.
+   * With `saving`, a newer save of this cell is still out: Try saving again waits for it, and the cell says so.
    */
-  failure?: { retry: boolean } | undefined;
+  failure?: { retry: boolean; saving?: boolean } | undefined;
   /** Set after a conflict: the cell takes no input until the grid reloads. */
   locked?: boolean;
   /** Sends the cell's unsaved value again; offered while `failure.retry` is set. */
   onRetry?: () => void;
+  /** Escape in a grid cell: drop the cell's unsaved value, its message and its Not saved mark. */
+  onDiscard?: () => void;
 }
 
 const toDraft = (value: CellValue): string => (value === null || typeof value === 'boolean' || isLinkValue(value) ? '' : String(value));
@@ -43,7 +46,7 @@ function parse(field: FieldDef, draft: string): CellValue {
 
 const sameLink = (a: LinkValue | null, b: CellValue) => (a === null ? b === null : isLinkValue(b) && b.id === a.id);
 
-export function CellEditor({ field, value, error, onCommit, label, id, live = false, failure, locked = false, onRetry }: Props) {
+export function CellEditor({ field, value, error, onCommit, label, id, live = false, failure, locked = false, onRetry, onDiscard }: Props) {
   const generated = useId();
   const inputId = id ?? generated;
   const errorId = `${generated}-error`;
@@ -72,7 +75,7 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
 
   // A failed save forgets what was sent, so tapping away from the cell and back tries again.
   useEffect(() => {
-    if (failure?.retry) sent.current = null;
+    if (failure?.retry && !failure.saving) sent.current = null;
   }, [failure]);
 
   const common = {
@@ -82,7 +85,12 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
     'aria-describedby': error ? errorId : undefined,
   };
   const message = error ? <p id={errorId} className="field-error cell-error">{error}</p> : null;
-  const retryButton = failure?.retry && onRetry && !locked ? <button type="button" className="cell-retry" onClick={onRetry}>Try saving again</button> : null;
+  const retryButton = failure && (failure.retry || failure.saving) && onRetry && !locked ? (
+    <>
+      <button type="button" className="cell-retry" disabled={failure.saving} onClick={onRetry}>Try saving again</button>
+      {failure.saving ? <span className="hint">Saving...</span> : null}
+    </>
+  ) : null;
 
   if (field.type === 'link') {
     const linked = isLinkValue(value) ? value : null;
@@ -136,9 +144,11 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
       e.preventDefault();
       commit(true);
     } else if (e.key === 'Escape' && !live) {
+      // The box goes back to the cell's value; the grid then drops that value too, unless a save of it is still out.
       dirty.current = false;
       setDraft(toDraft(value));
       sent.current = null;
+      onDiscard?.();
     }
   }
 

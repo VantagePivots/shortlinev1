@@ -11,8 +11,11 @@ interface Props {
   /** Accessible name of the whole picker. */
   label: string;
   error?: string | undefined;
-  /** Set (as a new object each time) when the last save of this value failed; with `retry` the same value may be sent again. */
-  failure?: { retry: boolean } | undefined;
+  /**
+   * Set (as a new object each time) when the last save of this value failed; with `retry` the same value may be sent again.
+   * With `saving`, a newer save is still out: Try saving again waits for it, and the picker says so.
+   */
+  failure?: { retry: boolean; saving?: boolean } | undefined;
   onCommit(value: LinkValue | null): void;
 }
 
@@ -210,7 +213,12 @@ export function LinkPicker({ field, value, label, error, failure, onCommit }: Pr
 
   const found = results && 'items' in results ? results : null;
   const shown = found ? namesWithNumbers(found.items) : null;
-  const retry = failure?.retry ? <button type="button" onClick={() => onCommit(value)}>Try saving again</button> : null;
+  const retry = failure && (failure.retry || failure.saving) ? (
+    <>
+      <button type="button" disabled={failure.saving} onClick={() => onCommit(value)}>Try saving again</button>
+      {failure.saving ? <span className="hint">Saving...</span> : null}
+    </>
+  ) : null;
 
   return (
     <div className="cell link-cell">

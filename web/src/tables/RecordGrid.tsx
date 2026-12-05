@@ -74,8 +74,13 @@ export function RecordGrid({ table }: { table: TableDef }) {
   const lockedRef = useRef(locked);
   // Bumped on a full Reload so every cell starts again from what the server holds.
   const [generation, setGeneration] = useState(0);
+  const generationRef = useRef(generation);
   // Bumped for the cells a scoped Reload replaced, so just those start again from what the server holds.
   const [resets, setResets] = useState<Record<string, number>>({});
+  const resetsRef = useRef(resets);
+  // How many saves of each cell are out (sent or waiting their turn, not yet answered) since the cell last started again.
+  const [out, setOut] = useState<Record<string, number>>({});
+  const outRef = useRef(out);
   // Set when a refresh no longer held a record that had typed values, which were then dropped with it.
   const [goneNotice, setGoneNotice] = useState(false);
   // Edits to one record go one after another, each with the version the one before returned.
@@ -87,8 +92,9 @@ export function RecordGrid({ table }: { table: TableDef }) {
   failedRef.current = failed;
   const unsavedRef = useRef(unsaved);
   unsavedRef.current = unsaved;
-  // What each cell is told about its failure, one object per failure so the cell sees a repeat as new.
-  const shownFailures = useRef(new WeakMap<Failure, { retry: boolean }>());
+  // What each cell is told about its failure, one object per failure (and per whether a save is out) so the cell sees a
+  // repeat as new.
+  const shownFailures = useRef(new WeakMap<Failure, Map<boolean, { retry: boolean; saving: boolean }>>());
 
   function sortBy(field: FieldDef) {
     setSort(activeSort.fieldId === field.id ? { fieldId: field.id, dir: activeSort.dir === 'asc' ? 'desc' : 'asc' } : { fieldId: field.id, dir: 'asc' });
@@ -110,6 +116,23 @@ export function RecordGrid({ table }: { table: TableDef }) {
     });
   }
 
+  /**
+   * Which start of the cell a save belongs to: it changes when the cell is replaced by a Reload. An answer to a save from an
+   * earlier start changes nothing in the cell.
+   */
+  function startOf(key: string) {
+    return `${generationRef.current}:${resetsRef.current[key] ?? 0}`;
+  }
+
+  function countOut(key: string, change: 1 | -1) {
+    const next = { ...outRef.current, [key]: (outRef.current[key] ?? 0) + change };
+    if (next[key] === 0) delete next[key];
+    outRef.current = next;
+    setOut(next);
+  }
+
+  const isOut = (key: string) => (outRef.current[key] ?? 0) > 0;
+
   function lock(recordId: string) {
     lockedRef.current = new Set(lockedRef.current).add(recordId);
     setLocked(lockedRef.current);
@@ -127,13 +150,25 @@ export function RecordGrid({ table }: { table: TableDef }) {
     // After a conflict nothing is sent for this record until Reload. A cell being typed in when the record locked hands
     // over its text here, so it stays on screen and marked with the record's other unsaved values.
     if (lockedRef.current.has(record.id)) return;
+    const start = startOf(key);
+    const current = () => startOf(key) === start;
+    countOut(key, 1);
     const run = async () => {
+      // A Reload that replaced the cell while this save waited its turn replaced its value too; it is not sent.
+      if (!current()) return;
       // A conflict met by an earlier save of this record stops this one; its value stays on screen, marked, until Reload.
-      if (lockedRef.current.has(record.id)) return;
+      if (lockedRef.current.has(record.id)) {
+        countOut(key, -1);
+        return;
+      }
       const version = Math.max(versions.current.get(record.id) ?? 0, record.version);
       try {
         const saved = await list.update(record.id, version, { [field.id]: toWire(value) });
-        versions.current.set(record.id, saved.version);
+        // The server saved it, so its version counts for the record's next save even when the cell was replaced since.
+        versions.current.set(record.id, Math.max(versions.current.get(record.id) ?? 0, saved.version));
+        if (!current()) return;
+        countOut(key, -1);
+        setGoneNotice(false);
         // Only the save for the cell's latest commit confirms it.
         setUnsaved((all) => {
           if (all[key]?.seq !== seq) return all;
@@ -143,8 +178,11 @@ export function RecordGrid({ table }: { table: TableDef }) {
         setCellError(record.id, field.id, undefined);
         setCellFailure(record.id, field.id, undefined);
       } catch (err) {
-        const current = failedRef.current[key];
-        const failure = saveFailure(err, [field.id], again && current ? current : null);
+        // The cell was replaced by a Reload after this save was sent: what it typed is gone, and so is its answer.
+        if (!current()) return;
+        countOut(key, -1);
+        const previous = failedRef.current[key];
+        const failure = saveFailure(err, [field.id], again && previous ? previous : null);
         if (failure.kind === 'fields') {
           setCellError(record.id, field.id, failure.fields[field.id]);
           setCellFailure(record.id, field.id, undefined);
@@ -164,21 +202,38 @@ export function RecordGrid({ table }: { table: TableDef }) {
 
   /**
    * Sends the cell's unsaved value again, once its latest commit has failed in a way that may be sent again.
-   * Does nothing while that commit is still on its way, so leaving the cell and pressing Try saving again send it once.
+   * Does nothing while a save of the cell is still on its way, so leaving the cell and pressing Try saving again send it once.
    */
   function retry(record: RecordDto, field: FieldDef) {
     const key = cellKey(record.id, field.id);
     const failure = failedRef.current[key];
     const pending = unsavedRef.current[key];
-    if (!failure || !maySendAgain(failure) || lockedRef.current.has(record.id) || !pending || failure.seq !== commits.current.get(key)) return;
+    if (!failure || !maySendAgain(failure) || lockedRef.current.has(record.id) || !pending || failure.seq !== commits.current.get(key) || isOut(key)) return;
     save(record, field, pending.value, true);
   }
 
-  function shownFailure(failure: Failure): { retry: boolean } {
-    let shown = shownFailures.current.get(failure);
+  /**
+   * Escape in a cell: drops its unsaved value, its message and its failure, so it shows the saved value and follows changes
+   * made elsewhere again. In a locked record, or while a save of the cell is out, the value stays: only the box is put back.
+   */
+  function discard(record: RecordDto, field: FieldDef) {
+    const key = cellKey(record.id, field.id);
+    if (lockedRef.current.has(record.id) || isOut(key)) return;
+    setUnsaved((all) => without(all, new Set([key])));
+    setCellError(record.id, field.id, undefined);
+    setCellFailure(record.id, field.id, undefined);
+  }
+
+  function shownFailure(failure: Failure, saving: boolean): { retry: boolean; saving: boolean } {
+    let both = shownFailures.current.get(failure);
+    if (!both) {
+      both = new Map();
+      shownFailures.current.set(failure, both);
+    }
+    let shown = both.get(saving);
     if (!shown) {
-      shown = { retry: maySendAgain(failure) };
-      shownFailures.current.set(failure, shown);
+      shown = { retry: maySendAgain(failure), saving };
+      both.set(saving, shown);
     }
     return shown;
   }
@@ -218,11 +273,13 @@ export function RecordGrid({ table }: { table: TableDef }) {
     for (const id of records) versions.current.delete(id);
     lockedRef.current = new Set([...lockedRef.current].filter((id) => !records.has(id)));
     setLocked(lockedRef.current);
-    setResets((all) => {
-      const next = { ...all };
-      for (const key of keys) next[key] = (next[key] ?? 0) + 1;
-      return next;
-    });
+    // The replaced cells start again: answers to saves sent before now change nothing in them, and none of theirs is out.
+    const nextResets = { ...resetsRef.current };
+    for (const key of keys) nextResets[key] = (nextResets[key] ?? 0) + 1;
+    resetsRef.current = nextResets;
+    setResets(nextResets);
+    outRef.current = without(outRef.current, keys);
+    setOut(outRef.current);
   }
 
   /** Starts the whole grid again from the first page, when nothing could be loaded. */
@@ -234,8 +291,12 @@ export function RecordGrid({ table }: { table: TableDef }) {
     setErrors({});
     setUnsaved({});
     versions.current.clear();
+    // Every cell starts again: answers to saves sent before now change nothing, and none is out.
+    generationRef.current += 1;
+    outRef.current = {};
+    setOut({});
     await list.reload();
-    setGeneration((g) => g + 1);
+    setGeneration(generationRef.current);
   }
 
   const loadFailure = list.error && list.records.length === 0 ? list.error.message : null;
@@ -277,7 +338,12 @@ export function RecordGrid({ table }: { table: TableDef }) {
         </div>
       ) : null}
       {retryLatest ? <div role="alert" className="form-alert grid-alert"><span>{retryLatest.message}</span></div> : null}
-      {goneNotice ? <p role="status" className="hint">A record you were changing is no longer in this list.</p> : null}
+      {goneNotice ? (
+        <div role="status" className="hint grid-alert">
+          <span>A record you were changing is no longer in this list.</span>
+          <button type="button" onClick={() => setGoneNotice(false)}>Dismiss</button>
+        </div>
+      ) : null}
       {loadFailure ? (
         <div role="alert" className="form-alert grid-alert">
           <span>{loadFailure}</span>
@@ -339,11 +405,12 @@ export function RecordGrid({ table }: { table: TableDef }) {
                         field={field}
                         value={value}
                         error={errors[record.id]?.[field.id] ?? (marked ? NOT_SAVED : undefined)}
-                        failure={failure && !isLocked ? shownFailure(failure) : undefined}
+                        failure={failure && !isLocked ? shownFailure(failure, (out[key] ?? 0) > 0) : undefined}
                         locked={isLocked}
                         label={`${field.name} for record ${index + 1}`}
                         onCommit={(v) => save(record, field, v)}
                         onRetry={() => retry(record, field)}
+                        onDiscard={() => discard(record, field)}
                       />
                     </td>
                   );

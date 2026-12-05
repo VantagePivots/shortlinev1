@@ -408,3 +408,17 @@ test('Reload after a version conflict replaces what was typed with the saved rec
   await vi.waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue('Theirs'));
   expect(screen.getByLabelText('Name')).toBeEnabled();
 });
+
+test('on a new record a version conflict offers Reload the form, which keeps what was typed and frees the form', async () => {
+  mockApi({ ...base, 'POST /api/tables/t1/records': { status: 409, body: { error: { code: 'conflict', message: CONFLICT } } } });
+  renderApp(<App />, '/tables/t1/records/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Name'), 'Baler');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const reload = await within(await screen.findByRole('alert')).findByRole('button', { name: 'Reload the form' });
+  expect(screen.getByLabelText('Name')).toBeDisabled();
+  await user.click(reload);
+  await vi.waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  expect(screen.getByLabelText('Name')).toBeEnabled();
+  expect(screen.getByLabelText('Name')).toHaveValue('Baler');
+});

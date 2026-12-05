@@ -105,7 +105,8 @@ function RecordForm({ table, record, initial, afterCreate, onReload, reloadForm 
   }
 
   // The reload the offer names: `replace` starts a new form from the saved record, `keep` refetches and keeps what was typed.
-  const reloadRun = offer.reload ? { replace: onReload, keep: reloadForm }[offer.reload] : undefined;
+  // A new record has no saved record to start from, so every reload there is Reload the form.
+  const reloadRun = offer.reload ? { replace: saved ? onReload : reloadForm, keep: reloadForm }[offer.reload] : undefined;
   const reloadLabel = saved ? 'Reload' : 'Reload the form';
 
   async function runReload() {

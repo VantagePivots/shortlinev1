@@ -1,4 +1,5 @@
 import { act, screen, within } from '@testing-library/react';
+import { useState } from 'react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { Route, Routes, useParams } from 'react-router-dom';
@@ -991,4 +992,289 @@ test('a record that is not in the list a refresh brings back loses its alerts an
   expect(screen.queryByText(/Record 0/)).not.toBeInTheDocument();
   expect(screen.queryByLabelText('Year for record 3')).not.toBeInTheDocument();
   expect(screen.getAllByText('A record you were changing is no longer in this list.')).toHaveLength(1);
+});
+
+test('Escape after a refused value goes back to the saved value, clears the message, and the cell follows outside changes again', async () => {
+  mockApi({ ...listOne, 'PATCH /api/tables/t1/records/r1': { status: 422,
+    body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { [YEAR_ID]: 'Enter a number' } } } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderApp(<RecordGrid table={table} />, '/', client);
+  const { user, input } = await editYear('abc');
+  await screen.findByText('Enter a number');
+  await user.keyboard('{Escape}');
+  expect(input).toHaveValue('2001');
+  expect(screen.queryByText('Enter a number')).not.toBeInTheDocument();
+  expect(input).not.toHaveAttribute('aria-invalid');
+  act(() => {
+    client.setQueryData(['records', 't1', 'id', 'asc'], {
+      pages: [{ items: [record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: 1999 }), record(2)], nextCursor: null }], pageParams: [null] });
+  });
+  await vi.waitFor(() => expect(input).toHaveValue('1999'));
+});
+
+test('Escape after a Not saved value goes back to the saved value and drops the mark', async () => {
+  answerLists((req) => (req.method === 'PATCH' ? (failed500() as never) : undefined));
+  renderApp(<RecordGrid table={table} />);
+  const { user, input } = await editYear('1999');
+  await screen.findByText('Not saved');
+  await user.keyboard('{Escape}');
+  expect(input).toHaveValue('2001');
+  expect(screen.queryByText('Not saved')).not.toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+test('Try saving again is disabled and says Saving... while a newer save of the cell is out', async () => {
+  const gate = { release: () => {} };
+  const bodies = patchesAnswered(async (index, body) => {
+    if (index === 0) return failed500();
+    if (index === 1) await new Promise<void>((resolve) => { gate.release = resolve; });
+    return JSON.stringify({ ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: body.values[YEAR_ID] as number }), version: 2 });
+  });
+  renderApp(<RecordGrid table={table} />);
+  const { user, input } = await editYear('5');
+  await screen.findByText('Not saved');
+  await user.clear(input);
+  await user.type(input, '7{Enter}');
+  await vi.waitFor(() => expect(bodies).toHaveLength(2));
+  expect(screen.getByRole('button', { name: 'Try saving again' })).toBeDisabled();
+  expect(input.closest('td')).toHaveTextContent('Saving...');
+  gate.release();
+  await vi.waitFor(() => expect(screen.queryByText('Not saved')).not.toBeInTheDocument());
+  expect(screen.queryByText('Saving...')).not.toBeInTheDocument();
+  expect(bodies).toHaveLength(2);
+});
+
+test('Escape while a save of the cell is out puts the draft back and keeps the unsaved value and its mark', async () => {
+  const gate = { release: () => {} };
+  const bodies = patchesAnswered(async (index) => {
+    if (index === 1) await new Promise<void>((resolve) => { gate.release = resolve; });
+    return failed500();
+  });
+  renderApp(<RecordGrid table={table} />);
+  const { user, input } = await editYear('5');
+  await screen.findByText('Not saved');
+  await user.clear(input);
+  await user.type(input, '7{Enter}');
+  await vi.waitFor(() => expect(bodies).toHaveLength(2));
+  await user.type(input, '8');
+  await user.keyboard('{Escape}');
+  expect(input).toHaveValue('7');
+  expect(input).toHaveAccessibleDescription('Not saved');
+  gate.release();
+  await vi.waitFor(() => expect(screen.queryByText('Saving...')).not.toBeInTheDocument());
+  expect(input).toHaveValue('7');
+  expect(input).toHaveAccessibleDescription('Not saved');
+  expect(screen.getByRole('button', { name: 'Try saving again' })).toBeEnabled();
+});
+
+test('a link cell says Saving... and disables Try saving again while a newer pick is being saved', async () => {
+  const bodies: unknown[] = [];
+  const gate = { release: () => {} };
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (req.method === 'PATCH') {
+      bodies.push(JSON.parse(await req.text()));
+      if (bodies.length === 1) return { status: 500, body: JSON.stringify({ error: { code: 'internal', message: 'Server trouble' } }) };
+      await new Promise<void>((resolve) => { gate.release = resolve; });
+      return JSON.stringify({ ...workOrder(1, BALER), version: 2 });
+    }
+    if (url.pathname === '/api/tables/t1/records') return JSON.stringify({ items: [machine('7', JD.label), machine('8', BALER.label)], nextCursor: null });
+    return JSON.stringify({ items: [workOrder(1, null)], nextCursor: null });
+  });
+  renderApp(<RecordGrid table={linkTable} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('searchbox', { name: 'Search for Equipment for record 1' }));
+  await user.click(await screen.findByRole('button', { name: 'JD 8245R' }));
+  await screen.findByText('Not saved');
+  await user.click(screen.getByRole('button', { name: 'Change' }));
+  await user.click(await screen.findByRole('button', { name: 'Baler' }));
+  await vi.waitFor(() => expect(bodies).toHaveLength(2));
+  const cell = picker().closest('td')!;
+  expect(within(cell).getByRole('button', { name: 'Try saving again' })).toBeDisabled();
+  expect(cell).toHaveTextContent('Saving...');
+  gate.release();
+  await vi.waitFor(() => expect(screen.queryByText('Not saved')).not.toBeInTheDocument());
+  expect(screen.queryByText('Saving...')).not.toBeInTheDocument();
+  expect(within(picker()).getByRole('link', { name: 'Baler' })).toBeInTheDocument();
+  expect(bodies).toHaveLength(2);
+});
+
+const FORBIDDEN_APP = "You don't have access to this app";
+const stuckYear1 = `${FORBIDDEN_APP} Reload shows the saved value of Year in Tractor 1; what you typed there will be replaced.`;
+
+/**
+ * Year in record 1 is refused twice, then a new value is typed and Reload pressed: the click sends the new value, which is
+ * held until `gate.release`, and answered by `late`. Saves after it are answered by `after` in turn.
+ */
+async function reloadWithSaveOut(late: 'refused' | 'saved', after: ('fail' | 'ok' | 'held')[] = []) {
+  const gate = { release: () => {}, next: () => {} };
+  const bodies = patchesAnswered(async (index, body) => {
+    const saved = () => JSON.stringify({ ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: body.values[YEAR_ID] as number }), version: index });
+    if (index < 2) return json(403, { error: { code: 'forbidden', message: FORBIDDEN_APP } });
+    if (index === 2) {
+      await new Promise<void>((resolve) => { gate.release = resolve; });
+      return late === 'refused' ? json(403, { error: { code: 'forbidden', message: FORBIDDEN_APP } }) : saved();
+    }
+    const then = after[index - 3];
+    if (then === 'held') await new Promise<void>((resolve) => { gate.next = resolve; });
+    return then === 'fail' ? failed500() : saved();
+  });
+  renderApp(<RecordGrid table={table} />);
+  const { user, input } = await editYear('1999');
+  await user.click(await screen.findByRole('button', { name: 'Try saving again' }));
+  await screen.findByText(stuckYear1);
+  await user.clear(input);
+  await user.type(input, '2020');
+  await user.click(within(screen.getByText(stuckYear1).closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Reload' }));
+  await vi.waitFor(() => expect(bodies).toHaveLength(3));
+  expect(bodies[2]?.values).toEqual({ [YEAR_ID]: 2020 });
+  await vi.waitFor(() => expect(screen.queryByText(stuckYear1)).not.toBeInTheDocument());
+  await vi.waitFor(() => expect(screen.getByLabelText('Year for record 1')).toHaveValue('2001'));
+  return { user, gate, bodies };
+}
+
+test('a save sent as Reload was pressed and refused afterwards changes nothing in the cell Reload replaced', async () => {
+  const { gate } = await reloadWithSaveOut('refused');
+  gate.release();
+  await new Promise((r) => setTimeout(r, 50));
+  const year = screen.getByLabelText('Year for record 1');
+  expect(year).toHaveValue('2001');
+  expect(screen.queryByText('Not saved')).not.toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Try saving again' })).not.toBeInTheDocument();
+  expect(year).toBeEnabled();
+});
+
+test('a save sent as Reload was pressed that succeeds afterwards shows what was saved, with no mark', async () => {
+  const { gate } = await reloadWithSaveOut('saved');
+  gate.release();
+  await vi.waitFor(() => expect(screen.getByLabelText('Year for record 1')).toHaveValue('2020'));
+  expect(screen.queryByText('Not saved')).not.toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+test('saves of a replaced cell sent after Reload are counted on their own: a late answer from before neither hides nor clears them', async () => {
+  const { user, gate, bodies } = await reloadWithSaveOut('refused', ['fail', 'held']);
+  const year = screen.getByLabelText('Year for record 1');
+  await user.clear(year);
+  await user.type(year, '2030{Enter}'); // waits behind the save still out from before Reload
+  gate.release();
+  await screen.findByText('Not saved');
+  expect(bodies).toHaveLength(4);
+  expect(year).toHaveValue('2030');
+  await user.clear(year);
+  await user.type(year, '2031{Enter}');
+  await vi.waitFor(() => expect(bodies).toHaveLength(5));
+  expect(screen.getByRole('button', { name: 'Try saving again' })).toBeDisabled();
+  expect(year.closest('td')).toHaveTextContent('Saving...');
+  gate.next();
+  await vi.waitFor(() => expect(screen.queryByText('Not saved')).not.toBeInTheDocument());
+  expect(screen.queryByText('Saving...')).not.toBeInTheDocument();
+  expect(year).toHaveValue('2031');
+});
+
+test('a save of a record Reload did not replace still marks its cell when it fails after the Reload', async () => {
+  const gate = { release: () => {} };
+  answerLists(async (req) => {
+    if (req.method !== 'PATCH') return undefined;
+    if (req.url.endsWith('/r1')) return json(409, { error: { code: 'conflict', message: CONFLICT } }) as never;
+    await new Promise<void>((resolve) => { gate.release = resolve; });
+    return failed500() as never;
+  });
+  renderApp(<RecordGrid table={table} />);
+  const user = userEvent.setup();
+  const second = await screen.findByLabelText('Year for record 2');
+  await user.clear(second);
+  await user.type(second, '1999{Enter}');
+  await vi.waitFor(() => expect(patches()).toHaveLength(1));
+  await editYear('2020');
+  await screen.findByText(lockedAlert('Tractor 1'));
+  await user.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Reload' }));
+  await vi.waitFor(() => expect(screen.getByLabelText('Year for record 1')).toBeEnabled());
+  gate.release();
+  await screen.findByText('Not saved');
+  expect(screen.getByLabelText('Year for record 2')).toHaveValue('1999');
+  expect(screen.getByLabelText('Year for record 2')).toHaveAccessibleDescription('Not saved');
+  expect(screen.getByLabelText('Year for record 1')).toHaveValue('2001');
+});
+
+/** Record 3 drops out of the list that Reload brings back while it holds a typed value; record 2 saves when `ok` is set. */
+function recordGoesAway() {
+  const state = { ok: false };
+  let lists = 0;
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (req.method === 'PATCH') {
+      const body = JSON.parse(await req.text());
+      if (url.pathname.endsWith('/r1')) return { status: 409, body: JSON.stringify({ error: { code: 'conflict', message: CONFLICT } }) };
+      if (url.pathname.endsWith('/r2') && state.ok) return JSON.stringify({ ...record(2, { [NAME_ID]: 'Tractor 2', [YEAR_ID]: body.values[YEAR_ID] }), version: 2 });
+      return { status: 503, body: JSON.stringify({ error: { code: 'busy', message: BUSY } }) };
+    }
+    lists += 1;
+    return JSON.stringify({ items: lists === 1 ? [record(1), record(2), record(3)] : [record(1), record(2)], nextCursor: null });
+  });
+  return state;
+}
+
+const GONE = 'A record you were changing is no longer in this list.';
+
+async function loseRecord3() {
+  const { user } = await editYear('1999');
+  await screen.findByText(lockedAlert('Tractor 1'));
+  const third = screen.getByLabelText('Year for record 3');
+  await user.clear(third);
+  await user.type(third, '3333{Enter}');
+  await screen.findByText(BUSY);
+  await user.click(within(screen.getByText(lockedAlert('Tractor 1')).closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Reload' }));
+  await screen.findByText(GONE);
+  return user;
+}
+
+test('the note that a record is no longer in the list can be dismissed', async () => {
+  recordGoesAway();
+  renderApp(<RecordGrid table={table} />);
+  const user = await loseRecord3();
+  await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+  expect(screen.queryByText(GONE)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
+});
+
+test('the note that a record is no longer in the list goes at the next successful save in the grid', async () => {
+  const state = recordGoesAway();
+  renderApp(<RecordGrid table={table} />);
+  const user = await loseRecord3();
+  state.ok = true;
+  const second = screen.getByLabelText('Year for record 2');
+  await user.clear(second);
+  await user.type(second, '2222{Enter}');
+  await vi.waitFor(() => expect(screen.queryByText(GONE)).not.toBeInTheDocument());
+  expect(second).toHaveValue('2222');
+});
+
+function TableSwitch() {
+  const [tableId, setTableId] = useState('t1');
+  return (
+    <>
+      <button type="button" onClick={() => setTableId('t9')}>Other table</button>
+      <RecordGrid table={{ ...table, id: tableId }} />
+    </>
+  );
+}
+
+test('a saved record kept for one table is never shown in place of a record with the same id in another table', async () => {
+  answerLists((req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (req.method === 'PATCH') return json(200, { ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: 1999 }), version: 2 }) as never;
+    if (url.pathname === '/api/tables/t9/records') return JSON.stringify({ items: [record(1, { [NAME_ID]: 'Other 1', [YEAR_ID]: 1500 })], nextCursor: null }) as never;
+    return undefined;
+  });
+  renderApp(<TableSwitch />);
+  const { user, input } = await editYear('1999');
+  await vi.waitFor(() => expect(patches()).toHaveLength(1));
+  await vi.waitFor(() => expect(input).toHaveValue('1999'));
+  await user.click(screen.getByRole('button', { name: 'Other table' }));
+  await vi.waitFor(() => expect(screen.getByLabelText('Name for record 1')).toHaveValue('Other 1'));
+  expect(screen.getByLabelText('Year for record 1')).toHaveValue('1500');
 });

@@ -72,8 +72,11 @@ function newest(fetched: RecordDto, saved: ReadonlyMap<string, RecordDto>): Reco
 export function useRecords(tableId: string, sort: Sort) {
   const queryClient = useQueryClient();
   const mutations = useRecordMutations(tableId);
-  // What each save made through this list returned, by record id; every read of the list goes through `newest`.
-  const saved = useRef(new Map<string, RecordDto>());
+  // What each save made through this list returned, by record id; every read of the list goes through `newest`. Record ids
+  // are only unique within a table, so what was kept for one table is dropped when the list moves to another.
+  const kept = useRef({ tableId, records: new Map<string, RecordDto>() });
+  if (kept.current.tableId !== tableId) kept.current = { tableId, records: new Map() };
+  const saved = kept.current.records;
   const query = useInfiniteQuery({
     queryKey: [...recordsKey(tableId), sort.fieldId, sort.dir],
     initialPageParam: null as string | null,
@@ -82,7 +85,7 @@ export function useRecords(tableId: string, sort: Sort) {
   });
 
   return {
-    records: query.data?.pages.flatMap((p) => p.items.map((r) => newest(r, saved.current))) ?? [],
+    records: query.data?.pages.flatMap((p) => p.items.map((r) => newest(r, saved))) ?? [],
     isPending: query.isPending,
     isLoadingMore: query.isFetchingNextPage,
     error: query.error,
@@ -101,7 +104,7 @@ export function useRecords(tableId: string, sort: Sort) {
     ...mutations,
     async update(id: string, version: number, values: Values): Promise<RecordDto> {
       const record = await mutations.update(id, version, values);
-      if (record.version > (saved.current.get(id)?.version ?? 0)) saved.current.set(id, record);
+      if (record.version > (saved.get(id)?.version ?? 0)) saved.set(id, record);
       return record;
     },
   };
