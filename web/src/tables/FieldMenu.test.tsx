@@ -189,6 +189,30 @@ test('a refusal naming what depends on the formula shows under the box', async (
   await vi.waitFor(() => expect(box).toHaveAccessibleDescription(message));
 });
 
+test('after a refusal Save stays off until the text changes, so the same text is not sent again', async () => {
+  const message = 'Other fields depend on this formula and would stop working: Machines.Total spent';
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { body: [orders, machines] },
+    'PATCH /api/fields/f_total': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { expression: message } } } } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={total} table={orders} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Total' }));
+  await user.click(screen.getByRole('button', { name: 'Edit formula' }));
+  const box = await screen.findByLabelText('Formula');
+  await user.clear(box);
+  await typeText(user, box, '[Hours] * 2');
+  const save = screen.getByRole('button', { name: 'Save' });
+  await user.click(save);
+  await vi.waitFor(() => expect(box).toHaveAccessibleDescription(message));
+  expect(save).toBeDisabled();
+  await user.click(save);
+  expect(patchBodies()).toHaveLength(1);
+  await typeText(user, box, '1');
+  expect(box).toHaveAccessibleDescription('Result: number');
+  expect(save).toBeEnabled();
+  await user.click(save);
+  await vi.waitFor(() => expect(patchBodies()).toEqual([{ config: { expression: '[Hours] * 2' } }, { config: { expression: '[Hours] * 21' } }]));
+});
+
 test('Edit formula is offered only for formula fields', async () => {
   mockApi({ 'GET /api/me': { body: owner } });
   const user = userEvent.setup();

@@ -41,7 +41,8 @@ function EditFormulaDialog({ field, table, onClose }: { field: FieldDef; table: 
     },
   });
 
-  const ok = tables !== undefined && checkFormulaIn(text, here, tables, field.id).ok;
+  // A refusal of this text stands until the text changes (which clears it), so the same text is not sent again.
+  const ok = tables !== undefined && checkFormulaIn(text, here, tables, field.id).ok && expressionError === undefined;
 
   function submit(e: FormEvent) {
     e.preventDefault();

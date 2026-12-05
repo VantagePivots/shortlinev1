@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import type { FieldDef, FormulaNode, TableDef } from '../src/types.js';
 import {
-  checkFormula, fieldFormulaType, formulaChainLength, formulaErrorText, formulaNodeCount, formulaRefs, isSimpleFormula,
+  checkFormula, fieldFormulaType, formulaChainLength, formulaErrorText, formulaNodeCount, formulaRefs, formulaUsesField, isSimpleFormula,
   readFormulaConfig, TABLE_FORMULAS_TOO_LARGE, typeStoredFormula, type FormulaScope,
 } from '../src/formula/index.js';
 import { FORMULA_FUNCTIONS, lookupTargetProblem, rollupTargetProblem } from '../src/formula/index.js';
@@ -459,4 +459,15 @@ test('settings that fail the stored check count for nothing toward the bound, an
 test('a problem after characters outside the basic plane is placed by characters, not by UTF-16 units', () => {
   expect(problem('"🚜🚜" & [Hrs]')).toBe('There is no field named "Hrs" (at character 8)');
   expect(problem('if([Paid], "🚜", 1)')).toBe('Both values in if must be the same kind; one is text and the other is a number (at character 17)');
+});
+
+test('formulaUsesField follows formulas through other formulas, and nothing else', () => {
+  const twice = ok('[Total] * 2');
+  let t = withFields(orders, formula('wo', 'twice', 'Twice', twice.ast, 'number', '', 20));
+  const again = ok('[Twice] + [Hours]', scopeOf(t));
+  t = withFields(t, formula('wo', 'again', 'Again', again.ast, 'number', '', 21));
+  const byId = (id: string) => t.fields.find((f) => f.id === id)!;
+  expect(['twice', 'again', 'total', 'hours'].map((id) => formulaUsesField(byId(id), 'total', t.fields))).toEqual([true, true, false, false]);
+  expect(formulaUsesField(byId('again'), 'hours', t.fields)).toBe(true);
+  expect(formulaUsesField(byId('twice'), 'again', t.fields)).toBe(false);
 });

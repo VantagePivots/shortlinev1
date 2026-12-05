@@ -1,7 +1,8 @@
 import { useId, useLayoutEffect, useMemo, useRef } from 'react';
 import type { TableDef } from '@shortline/shared';
 import {
-  checkFormula, fieldRef, formulaErrorText, FORMULA_FUNCTIONS, FORMULA_RESULT_NAMES, isBlankFormula, type FormulaCheck,
+  checkFormula, fieldRef, formulaErrorText, FORMULA_FUNCTIONS, FORMULA_RESULT_NAMES, formulaUsesField, isBlankFormula,
+  type FormulaCheck,
 } from '@shortline/shared/formula';
 
 /** Checks a formula's text against the table it is in, by the same rules the server applies. */
@@ -52,7 +53,9 @@ export function FormulaEditor({ table, tables, fieldId, value, onChange, serverE
     onChange(value.slice(0, start) + text + value.slice(end));
   }
 
-  const usable = [...table.fields].sort((a, b) => a.position - b.position).filter((f) => f.type !== 'link' && f.id !== fieldId);
+  // A formula being changed is not offered itself, nor any formula built on it, which it could not use.
+  const usable = [...table.fields].sort((a, b) => a.position - b.position)
+    .filter((f) => f.type !== 'link' && f.id !== fieldId && !(fieldId !== null && formulaUsesField(f, fieldId, table.fields)));
 
   return (
     <div className="formula-editor">

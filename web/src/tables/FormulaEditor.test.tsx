@@ -3,7 +3,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { TableDef } from '@shortline/shared';
 import { FormulaEditor } from './FormulaEditor';
-import { field, machines, orders } from './fixtures';
+import { field, formula, machines, orders } from './fixtures';
 import { typeText } from '../test-utils';
 
 function Harness({ table = orders, fieldId = null, initial = '' }: { table?: TableDef; fieldId?: string | null; initial?: string }) {
@@ -99,6 +99,21 @@ test('a field being changed is not offered to itself, and a name with ] is writt
   expect(within(fields).queryByRole('button', { name: 'Total' })).not.toBeInTheDocument();
   await userEvent.setup().click(within(fields).getByRole('button', { name: 'Size [in]' }));
   expect(screen.getByLabelText('Formula')).toHaveValue('[Size [in]]]');
+});
+
+test('a formula being changed is not offered the fields built on it, directly or through other formulas', () => {
+  // Job uses Machine name and Notes; Twice uses Total; Again uses Twice. Changing Total offers neither Twice nor Again.
+  const twice = formula('f_twice', 't5', 'Twice', { k: 'op', op: '*', a: { k: 'field', id: 'f_total' }, b: { k: 'num', v: '2' } },
+    'number', '[Total] * 2', 20);
+  const again = formula('f_again', 't5', 'Again', { k: 'op', op: '+', a: { k: 'field', id: 'f_twice' }, b: { k: 'num', v: '1' } },
+    'number', '[Twice] + 1', 21);
+  const built = { ...orders, fields: [...orders.fields, twice, again] };
+  const names = () => within(screen.getByRole('group', { name: 'Fields' })).getAllByRole('button').map((b) => b.textContent);
+  const { unmount } = render(<Harness table={built} fieldId="f_total" />);
+  expect(names()).toEqual(['Hours', 'Rate', 'Parts cost', 'Notes', 'Machine name', 'Job']);
+  unmount();
+  render(<Harness table={built} fieldId="f_job" />);
+  expect(names()).toEqual(['Hours', 'Rate', 'Parts cost', 'Notes', 'Total', 'Machine name', 'Twice', 'Again']);
 });
 
 test('the functions are listed, one line each', () => {

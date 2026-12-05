@@ -514,8 +514,11 @@ function findField(name: string, fields: readonly FieldDef[]): FieldDef | undefi
   return fields.find((f) => f.name.trim() === wanted) ?? fields.find((f) => f.name.trim().toLowerCase() === lower);
 }
 
-/** True when this formula uses the field `id`, directly or through other formulas. */
-function usesField(field: FieldDef, id: string, fields: readonly FieldDef[]): boolean {
+/**
+ * True when this field is a formula that uses the field `id`, directly or through other formulas of `fields`: the walk
+ * the loop check makes, so a formula being changed can't be given a field built on it.
+ */
+export function formulaUsesField(field: FieldDef, id: string, fields: readonly FieldDef[]): boolean {
   const refsOf = formulaGraph(fields);
   return reachable(refsOf(field.id) ?? [], refsOf).has(id);
 }
@@ -556,7 +559,7 @@ function useField(name: string, at: number, scope: FormulaScope): string {
   }
   if (kind === null) refuse(`"${field.name}" can't be used in a formula`);
   if (field.type === 'formula') {
-    if (scope.selfId !== null && usesField(field, scope.selfId, scope.fields)) {
+    if (scope.selfId !== null && formulaUsesField(field, scope.selfId, scope.fields)) {
       refuse(`"${field.name}" uses this formula, so this formula can't use it`);
     }
     if (formulaChainLength(field, scope.fields) >= FORMULA_LIMITS.maxChain) {
