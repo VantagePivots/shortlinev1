@@ -1,4 +1,5 @@
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
+import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { Route, Routes, useParams } from 'react-router-dom';
 import type { RecordDto } from '@shortline/shared';
@@ -393,4 +394,81 @@ test('two quick picks in one link cell: a failed second save keeps the second pi
   expect(bodies[2]?.values).toEqual({ f_link: '8' });
   await vi.waitFor(() => expect(screen.queryByText('Not saved')).not.toBeInTheDocument());
   expect(within(screen.getByRole('group', { name: 'Equipment for record 1' })).getByRole('link', { name: 'Baler' })).toBeInTheDocument();
+});
+
+const JD = { id: '7', label: 'JD 8245R' };
+const BALER = { id: '8', label: 'Baler' };
+
+/** A link cell whose saves answer in turn: the first PATCH waits for `release`, then each answer comes from `answers`. */
+function linkCell(start: typeof JD | null, answers: ('ok' | 'fail')[]) {
+  const bodies: { version: number; values: { f_link: string | null } }[] = [];
+  const gate: { release: () => void } = { release: () => {} };
+  const pickedFrom = (id: string | null) => (id === '7' ? JD : id === '8' ? BALER : null);
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (req.method === 'PATCH') {
+      const body = JSON.parse(await req.text());
+      bodies.push(body);
+      const index = bodies.length - 1;
+      if (index === 0) await new Promise<void>((resolve) => { gate.release = resolve; });
+      if (answers[index] === 'fail') return { status: 500, body: JSON.stringify({ error: { code: 'internal', message: 'Server trouble' } }) };
+      return JSON.stringify({ ...workOrder(1, pickedFrom(body.values.f_link)), version: index + 2 });
+    }
+    if (url.pathname === '/api/tables/t1/records') return JSON.stringify({ items: [machine('7', JD.label), machine('8', BALER.label)], nextCursor: null });
+    return JSON.stringify({ items: [workOrder(1, start)], nextCursor: null });
+  });
+  return { bodies, gate };
+}
+
+const picker = () => screen.getByRole('group', { name: 'Equipment for record 1' });
+
+test('saved as B, pick A then B again: a failed second save keeps B, and retry sends B', async () => {
+  const { bodies, gate } = linkCell(BALER, ['ok', 'fail', 'ok']);
+  renderApp(<RecordGrid table={linkTable} />);
+  const user = userEvent.setup();
+  await within(await screen.findByRole('group', { name: 'Equipment for record 1' })).findByRole('link', { name: 'Baler' });
+  await user.click(screen.getByRole('button', { name: 'Change' }));
+  await user.click(await screen.findByRole('button', { name: 'JD 8245R' }));
+  await user.click(screen.getByRole('button', { name: 'Change' }));
+  await user.click(await screen.findByRole('button', { name: 'Baler' }));
+  await vi.waitFor(() => expect(bodies).toHaveLength(1));
+  gate.release();
+  expect(await screen.findByText('Not saved')).toBeInTheDocument();
+  expect(within(picker()).getByRole('link', { name: 'Baler' })).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Try saving again' }));
+  await vi.waitFor(() => expect(bodies).toHaveLength(3));
+  expect(bodies[2]?.values).toEqual({ f_link: '8' });
+  await vi.waitFor(() => expect(screen.queryByText('Not saved')).not.toBeInTheDocument());
+  expect(within(picker()).getByRole('link', { name: 'Baler' })).toBeInTheDocument();
+});
+
+test('empty cell, pick A then Clear: a failed second save keeps it empty, and retry sends null', async () => {
+  const { bodies, gate } = linkCell(null, ['ok', 'fail', 'ok']);
+  renderApp(<RecordGrid table={linkTable} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('searchbox', { name: 'Search for Equipment for record 1' }));
+  await user.click(await screen.findByRole('button', { name: 'JD 8245R' }));
+  await user.click(screen.getByRole('button', { name: 'Clear' }));
+  await vi.waitFor(() => expect(bodies).toHaveLength(1));
+  gate.release();
+  expect(await screen.findByText('Not saved')).toBeInTheDocument();
+  expect(within(picker()).queryByRole('link')).not.toBeInTheDocument();
+  expect(within(picker()).getByRole('searchbox')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Try saving again' }));
+  await vi.waitFor(() => expect(bodies).toHaveLength(3));
+  expect(bodies[2]?.values).toEqual({ f_link: null });
+  await vi.waitFor(() => expect(screen.queryByText('Not saved')).not.toBeInTheDocument());
+  expect(within(picker()).queryByRole('link')).not.toBeInTheDocument();
+});
+
+test('a link changed outside the grid is shown when nothing in the cell is unsaved', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t2/records': { body: { items: [workOrder(1, JD)], nextCursor: null } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderApp(<RecordGrid table={linkTable} />, '/', client);
+  await within(await screen.findByRole('group', { name: 'Equipment for record 1' })).findByRole('link', { name: 'JD 8245R' });
+  act(() => {
+    client.setQueryData(['records', 't2', 'id', 'asc'], { pages: [{ items: [workOrder(1, BALER)], nextCursor: null }], pageParams: [null] });
+  });
+  expect(await within(picker()).findByRole('link', { name: 'Baler' })).toBeInTheDocument();
 });

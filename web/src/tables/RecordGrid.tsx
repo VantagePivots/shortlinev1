@@ -10,6 +10,11 @@ import { displayText, isCalculated, toWire } from './values';
 type CellErrors = Record<string, Record<string, string>>; // record id -> field id -> message
 /** A save that failed for a reason that is not a field message. Each failure is a new object so the cell notices a repeat. */
 interface Failure { message: string; conflict: boolean; retry: boolean }
+/**
+ * The last value committed from a cell that no save has confirmed yet. `seq` rises with every commit from that cell,
+ * so a save that returns for an older commit cannot clear or replace it.
+ */
+interface Unsaved { seq: number; value: CellValue }
 const NOT_SAVED = 'Not saved';
 const cellKey = (recordId: string, fieldId: string) => `${recordId}:${fieldId}`;
 
@@ -46,6 +51,8 @@ export function RecordGrid({ table }: { table: TableDef }) {
   // Edits to one record go one after another, each with the version the one before returned.
   const queues = useRef(new Map<string, Promise<unknown>>());
   const versions = useRef(new Map<string, number>());
+  const [unsaved, setUnsaved] = useState<Record<string, Unsaved>>({});
+  const commits = useRef(new Map<string, number>());
   const failedRef = useRef(failed);
   failedRef.current = failed;
 
@@ -71,12 +78,22 @@ export function RecordGrid({ table }: { table: TableDef }) {
 
   function save(record: RecordDto, field: FieldDef, value: CellValue) {
     // After a conflict nothing is resent from this cell; Reload comes first.
-    if (failedRef.current[cellKey(record.id, field.id)]?.conflict) return;
+    const key = cellKey(record.id, field.id);
+    if (failedRef.current[key]?.conflict) return;
+    const seq = (commits.current.get(key) ?? 0) + 1;
+    commits.current.set(key, seq);
+    setUnsaved((all) => ({ ...all, [key]: { seq, value } }));
     const run = async () => {
       const version = Math.max(versions.current.get(record.id) ?? 0, record.version);
       try {
         const saved = await list.update(record.id, version, { [field.id]: toWire(value) });
         versions.current.set(record.id, saved.version);
+        // Only the save for the cell's latest commit confirms it.
+        setUnsaved((all) => {
+          if (all[key]?.seq !== seq) return all;
+          const { [key]: _done, ...rest } = all;
+          return rest;
+        });
         setCellError(record.id, field.id, undefined);
         setCellFailure(record.id, field.id, undefined);
       } catch (err) {
@@ -111,6 +128,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
   async function reload() {
     setFailed({});
     setErrors({});
+    setUnsaved({});
     versions.current.clear();
     await list.reload();
     setGeneration((g) => g + 1);
@@ -175,12 +193,15 @@ export function RecordGrid({ table }: { table: TableDef }) {
                   }
                   if (phone) return <td key={field.id}>{displayText(value, field)}</td>;
                   if (isCalculated(field)) return <td key={field.id} className={i === 0 ? 'pin calc' : 'calc'}>{displayText(value, field)}</td>;
-                  const failure = failed[cellKey(record.id, field.id)];
+                  const key = cellKey(record.id, field.id);
+                  const failure = failed[key];
+                  // A link cell shows what was last picked in it until a save confirms that pick, not an older saved value coming back.
+                  const pending = field.type === 'link' ? unsaved[key] : undefined;
                   return (
                     <td key={field.id} className={i === 0 ? 'pin' : undefined}>
                       <CellEditor
                         field={field}
-                        value={value}
+                        value={pending ? pending.value : value}
                         error={errors[record.id]?.[field.id] ?? (failure ? NOT_SAVED : undefined)}
                         failure={failure}
                         label={`${field.name} for record ${index + 1}`}
