@@ -17,12 +17,35 @@ export interface Harness {
   close(): Promise<void>;
 }
 
+/**
+ * pg's pool.end() resolves once every client has been told to disconnect, not
+ * when the connections are gone. Dropping the database in that gap lets the
+ * server kill a backend that is still saying goodbye, and the client reports it
+ * as a 57P01 error. Call this right after creating a pool; the function it
+ * returns ends the pool and waits until every connection has closed.
+ */
+function endWhenClosed(pool: Pool): () => Promise<void> {
+  const open = new Set<unknown>();
+  let notify: (() => void) | undefined;
+  pool.on('connect', (client) => open.add(client));
+  pool.on('remove', (client) => {
+    open.delete(client);
+    if (open.size === 0) notify?.();
+  });
+  return async () => {
+    const closed = new Promise<void>((resolve) => { notify = resolve; });
+    await pool.end();
+    if (open.size > 0) await closed;
+  };
+}
+
 async function dropDatabase(adminUrl: string, dbName: string): Promise<void> {
   const admin = createPool(adminUrl);
+  const endAdmin = endWhenClosed(admin);
   try {
     await admin.query(`drop database if exists ${dbName} with (force)`);
   } finally {
-    await admin.end();
+    await endAdmin();
   }
 }
 
@@ -31,18 +54,21 @@ export async function makeHarness(opts: { devMode?: boolean } = {}): Promise<Har
   const dbName = `shortline_test_${randomBytes(6).toString('hex')}`;
 
   const admin = createPool(adminUrl);
+  const endAdmin = endWhenClosed(admin);
   try {
     await admin.query(`create database ${dbName}`);
   } finally {
-    await admin.end();
+    await endAdmin();
   }
 
   let pool: Pool | undefined;
+  let endPool: (() => Promise<void>) | undefined;
   let app: FastifyInstance | undefined;
   try {
     const url = new URL(adminUrl);
     url.pathname = `/${dbName}`;
     pool = createPool(url.toString());
+    endPool = endWhenClosed(pool);
     await runMigrations(pool);
     const mailer = new MemoryMailer();
     const config = loadConfig({
@@ -50,6 +76,7 @@ export async function makeHarness(opts: { devMode?: boolean } = {}): Promise<Har
     });
     app = buildApp({ pool, mailer, config });
     const openPool = pool;
+    const openEndPool = endPool;
     const openApp = app;
     return {
       pool: openPool,
@@ -83,13 +110,13 @@ export async function makeHarness(opts: { devMode?: boolean } = {}): Promise<Har
       },
       async close() {
         await openApp.close();
-        await openPool.end();
+        await openEndPool();
         await dropDatabase(adminUrl, dbName);
       },
     };
   } catch (err) {
     await app?.close().catch(() => undefined);
-    await pool?.end().catch(() => undefined);
+    await endPool?.().catch(() => undefined);
     await dropDatabase(adminUrl, dbName);
     throw err;
   }

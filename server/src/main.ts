@@ -5,8 +5,12 @@ import { runMigrations } from './migrate.js';
 import { ConsoleMailer } from './mail/mailer.js';
 
 const config = loadConfig(process.env);
-const pool = createPool(config.databaseUrl);
+let app: ReturnType<typeof buildApp> | undefined;
+const pool = createPool(config.databaseUrl, (err) => {
+  if (app) app.log.error({ err }, `Database connection error: ${err.message}`);
+  else console.error(`Database connection error: ${err.message}`);
+});
 await runMigrations(pool);
-const app = buildApp({ pool, mailer: new ConsoleMailer(), config }, { logger: true });
+app = buildApp({ pool, mailer: new ConsoleMailer(), config }, { logger: true });
 
 await app.listen({ port: config.port, host: '0.0.0.0' });
