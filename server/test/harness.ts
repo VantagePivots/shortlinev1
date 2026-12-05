@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { createPool, type Pool } from '../src/db.js';
+import { runMigrations } from '../src/migrate.js';
 import { MemoryMailer } from '../src/mail/mailer.js';
 
 const DEFAULT_TEST_DATABASE_URL = 'postgres://shortline:shortline@localhost:5432/shortline';
@@ -40,6 +41,7 @@ export async function makeHarness(): Promise<Harness> {
     const url = new URL(adminUrl);
     url.pathname = `/${dbName}`;
     pool = createPool(url.toString());
+    await runMigrations(pool);
     const mailer = new MemoryMailer();
     const config = loadConfig({ DATABASE_URL: url.toString() });
     app = buildApp({ pool, mailer, config });
