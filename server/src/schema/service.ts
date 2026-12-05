@@ -10,7 +10,7 @@ import { authorize, type AccessContext } from '../access/authorize.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import {
-  fieldColumns, isForeignKeyViolation, isUniqueViolation, isUuid, notFound, toFieldDef, validateName, type FieldRow,
+  fieldColumns, isDeadlock, isForeignKeyViolation, isUniqueViolation, isUuid, notFound, toFieldDef, validateName, type FieldRow,
 } from '../lib/common.js';
 import { columnName, linkIndexName, qualified, quoteIdent } from '../tenant/names.js';
 import { dependentsOfField, dependentsOfTable } from './dependents.js';
@@ -25,9 +25,9 @@ const MAX_OPTIONS = 100;
 const MAX_OPTION_LENGTH = 80;
 
 const invalid = (fields: Record<string, string>) => new AppError('invalid', 'Some fields need attention', fields);
-const isDeadlock = (err: unknown): boolean => (err as { code?: string } | null | undefined)?.code === '40P01';
 const isCalculated = (type: FieldType): boolean => type === 'lookup' || type === 'rollup';
 const calculatedRequired = () => invalid({ required: "A calculated field can't be required" });
+const appChanging = () => new AppError('conflict', 'Someone else is changing this app. Try again.');
 
 /**
  * A transaction for a design change. An insert that finds its app or table deleted by a call that got there first
@@ -39,7 +39,7 @@ export async function designTransaction<T>(pool: Pool, fn: (client: PoolClient) 
     return await withTransaction(pool, fn);
   } catch (err) {
     if (isForeignKeyViolation(err)) throw notFound();
-    if (isDeadlock(err)) throw new AppError('conflict', 'Someone else is changing this app. Try again.');
+    if (isDeadlock(err)) throw appChanging();
     throw err;
   }
 }
@@ -123,13 +123,36 @@ export async function renameTable(pool: Pool, ctx: AccessContext, tableId: strin
   return table;
 }
 
+/** The other tables this table's link fields point at, in id order. */
+async function linkTargetsOf(client: PoolClient, tableId: string): Promise<string[]> {
+  const { rows } = await client.query<{ target: string }>(
+    `select distinct config->>'targetTableId' as target from core.fields
+     where table_id = $1 and type = 'link' and config->>'targetTableId' <> $1::uuid::text order by 1`, [tableId],
+  );
+  return rows.map((r) => r.target);
+}
+
+/**
+ * Dropping a table drops its links, which locks each linked (target) record table. So the targets' table rows are
+ * locked with the table's own (id order) and their record tables before the drop, as for any change to a linking
+ * table; a record delete on a target then waits instead of deadlocking.
+ */
 export async function deleteTable(pool: Pool, ctx: AccessContext, tableId: string): Promise<void> {
   await requireDesign(ctx, tableId);
+  if (!isUuid(tableId)) throw notFound();
+  const id = tableId.toLowerCase();
   await designTransaction(pool, async (client) => {
-    await lockTable(client, ctx, tableId);
-    const dependents = await dependentsOfTable(client, tableId);
+    const targets = await linkTargetsOf(client, id);
+    const locked = await lockTables(client, ctx.appId, [id, ...targets]);
+    if (!locked.has(id)) throw notFound();
+    // A link added between the unlocked read and the lock would point at a table not locked here.
+    if ((await linkTargetsOf(client, id)).some((t) => !targets.includes(t))) throw appChanging();
+    const dependents = await dependentsOfTable(client, id);
     if (dependents.length > 0) throw new AppError('conflict', `Other fields depend on this table: ${dependents.join(', ')}`);
-    await dropTableInTransaction(client, ctx.accountId, tableId, { cascade: false });
+    for (const target of targets) {
+      if (locked.has(target)) await client.query(`lock table ${qualified(ctx.accountId, target)} in share row exclusive mode`);
+    }
+    await dropTableInTransaction(client, ctx.accountId, id, { cascade: false });
   });
 }
 

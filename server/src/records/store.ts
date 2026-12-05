@@ -2,7 +2,7 @@ import type { FieldDef, Page, RecordDto, TableDef } from '@shortline/shared';
 import type { AccessContext, Action, Authorize, Decision } from '../access/authorize.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
-import { isForeignKeyViolation, notFound } from '../lib/common.js';
+import { isDeadlock, isForeignKeyViolation, notFound } from '../lib/common.js';
 import { getTables } from '../schema/load.js';
 import { columnName, fieldIdFromConstraint, qualified, quoteIdent } from '../tenant/names.js';
 import { Params } from './params.js';
@@ -25,6 +25,8 @@ const SORT_NUMBER_RE = /^-?\d{1,30}(\.\d{1,6})?$/;
 const MAX_SEARCH = 100;
 
 const badCursor = () => new AppError('invalid', 'That page link is no longer valid');
+/** A deadlock Postgres broke by rolling a record write back: a clash with a design change running at the same time. */
+const appChanging = () => new AppError('conflict', 'Someone else is changing this app. Try again.');
 const isRecordId = (v: unknown): v is string => typeof v === 'string' && ID_RE.test(v) && BigInt(v) <= MAX_BIGINT;
 
 type Row = Record<string, unknown>;
@@ -226,6 +228,7 @@ export class RecordStore {
       if (fieldId !== null && table.fields.some((f) => f.id === fieldId && f.type === 'link')) {
         throw new AppError('invalid', 'Some fields need attention', { [fieldId]: 'That record no longer exists' });
       }
+      if (isDeadlock(err)) throw appChanging();
       throw err;
     }
   }
@@ -298,6 +301,7 @@ export class RecordStore {
     } catch (err) {
       const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
       if (fieldId !== null) throw await this.linkedFrom(ctx, fieldId, rid);
+      if (isDeadlock(err)) throw appChanging();
       throw err;
     }
     if (!deleted) throw notFound();
@@ -311,21 +315,20 @@ export class RecordStore {
    */
   private async linkedFrom(ctx: AccessContext, fieldId: string, rid: string): Promise<AppError> {
     return withTransaction(this.pool, async (c) => {
-      const changing = () => new AppError('conflict', 'Someone else is changing this app. Try again.');
       const child = (await c.query<{ id: string; name: string }>(
         `select id, name from core.tables
          where id = (select table_id from core.fields where id = $1 and type = 'link') and app_id = $2 for key share`,
         [fieldId, ctx.appId],
       )).rows[0];
-      if (!child) return changing();
+      if (!child) return appChanging();
       const link = await c.query('select 1 from core.fields where id = $1 and table_id = $2 for key share', [fieldId, child.id]);
-      if (!link.rowCount) return changing();
+      if (!link.rowCount) return appChanging();
       const { rows } = await c.query<{ n: string }>(
         `select count(*)::text as n from ${qualified(ctx.accountId, child.id)} where ${quoteIdent(columnName(fieldId))} = $1::bigint`,
         [rid],
       );
       const n = rows[0]!.n;
-      if (n === '0') return changing();
+      if (n === '0') return appChanging();
       return new AppError('conflict', `This record is linked from ${n} ${n === '1' ? 'record' : 'records'} in ${child.name}. Remove those links first.`);
     });
   }

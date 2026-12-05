@@ -36,6 +36,7 @@ export const notFound = (): AppError => new AppError('not_found', 'Not found');
 const pgCode = (err: unknown): string | undefined => (err as { code?: string } | null | undefined)?.code;
 export const isUniqueViolation = (err: unknown): boolean => pgCode(err) === '23505';
 export const isForeignKeyViolation = (err: unknown): boolean => pgCode(err) === '23503';
+export const isDeadlock = (err: unknown): boolean => pgCode(err) === '40P01';
 
 /** A row of core.fields as Postgres returns it. */
 export interface FieldRow {
