@@ -106,25 +106,24 @@ export function validateRecordInput(
     const id = field.id;
     if (id in problems) continue;
     if (isCalculated(field)) continue;
-    if (!present(id)) {
-      if (mode !== 'create') continue;
-      if (field.type === 'checkbox') values[id] = false;
-      else if (field.required) problems[id] = 'This field is required';
-      continue;
-    }
-    const raw = input[id];
-    if (field.type === 'checkbox' && raw === null) {
+    if (!present(id) && mode !== 'create') continue;
+    const raw = present(id) ? input[id] : undefined;
+    // A checkbox left out on create, or sent as null, is unticked.
+    if (field.type === 'checkbox' && (raw === undefined || raw === null)) {
       values[id] = false;
       continue;
     }
+    if (field.required && isMissingInput(field, raw)) {
+      problems[id] = 'This field is required';
+      continue;
+    }
+    if (raw === undefined) continue;
     if (raw === null) {
-      if (field.required) problems[id] = 'This field is required';
-      else values[id] = null;
+      values[id] = null;
       continue;
     }
     const checked = checkValue(field, raw);
     if ('error' in checked) problems[id] = checked.error;
-    else if (field.required && isMissing(checked.value)) problems[id] = 'This field is required';
     else values[id] = checked.value;
   }
 

@@ -157,6 +157,24 @@ test('sign-up keeps a time zone Postgres knows and stores UTC for anything else'
   }
 });
 
+test('sign-up stores UTC for a name Postgres lists but the runtime reads differently or not at all', async () => {
+  const h = await makeHarness();
+  const listed = async (name: string) => (await h.pool.query('select 1 from pg_timezone_names where name = $1', [name])).rowCount;
+  expect([await listed('posixrules'), await listed('CET')]).toEqual([1, 1]);
+  const { knownTimeZone } = await import('../src/accounts/timeZone.js');
+  for (const name of ['posixrules', 'CET', 'EET', 'WET', 'MET']) expect(await knownTimeZone(h.pool, name), name).toBe('UTC');
+  expect(await knownTimeZone(h.pool, 'Europe/Paris')).toBe('Europe/Paris');
+  for (const [i, timeZone] of ['posixrules', 'CET'].entries()) {
+    const email = `tz-legacy-${i}@example.com`;
+    const res = await h.app.inject({ method: 'POST', url: '/api/auth/signup',
+      payload: { email, password: 'correct horse 1', accountName: 'Farm', timeZone } });
+    expect(res.statusCode).toBe(201);
+    const { rows } = await h.pool.query(
+      'select a.time_zone from core.accounts a join core.users u on u.account_id = a.id where u.email = $1', [email]);
+    expect(rows[0].time_zone, timeZone).toBe('UTC');
+  }
+});
+
 test('an account stored without a time zone reads back UTC', async () => {
   const h = await makeHarness();
   const { randomUUID } = await import('node:crypto');

@@ -33,7 +33,7 @@ const NO_LOG: StoreLog = { warn: () => undefined };
  * limit or a deadlock is `busy`, a table gone is `not_found`) and logging it. In a write, a value the database cannot
  * read (class 22) is the body's fault: it answers the list's field message and is logged too.
  */
-async function plainly<T>(log: StoreLog, mode: 'read' | 'write', run: () => Promise<T>): Promise<T> {
+export async function plainly<T>(log: StoreLog, mode: 'read' | 'write', run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (err) {

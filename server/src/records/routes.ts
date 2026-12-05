@@ -8,9 +8,17 @@ import { RecordStore, type ListOptions } from './store.js';
 const invalidBody = () => new AppError('invalid', 'Some fields need attention');
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
-function valuesOf(body: unknown): Record<string, unknown> {
+/** A record body's `values`; a body without an object there is refused as a whole. */
+export function valuesOf(body: unknown): Record<string, unknown> {
   if (!isObject(body) || !isObject(body.values)) throw invalidBody();
   return body.values;
+}
+
+/** A change body's `version`; one that is not a number is refused as a whole. The store checks the number itself. */
+export function versionOf(body: unknown): number {
+  const version = isObject(body) ? body.version : undefined;
+  if (typeof version !== 'number') throw invalidBody();
+  return version;
 }
 
 function listOptions(query: Record<string, unknown>): ListOptions {
@@ -59,9 +67,7 @@ export function registerRecordRoutes(app: FastifyInstance, deps: { pool: Pool })
   app.patch<{ Params: { tableId: string; id: string } }>('/api/tables/:tableId/records/:id', guard, async (req) => {
     const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
     const values = valuesOf(req.body);
-    const version = (req.body as { version?: unknown }).version;
-    if (typeof version !== 'number') throw invalidBody();
-    return store.update(ctx, table, req.params.id, version, values);
+    return store.update(ctx, table, req.params.id, versionOf(req.body), values);
   });
 
   app.delete<{ Params: { tableId: string; id: string } }>('/api/tables/:tableId/records/:id', guard, async (req, reply) => {

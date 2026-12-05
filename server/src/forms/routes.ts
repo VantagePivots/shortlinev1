@@ -5,7 +5,9 @@ import { authorize } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext } from '../access/context.js';
 import type { Pool } from '../db.js';
 import { notFound } from '../lib/common.js';
+import { valuesOf, versionOf } from '../records/routes.js';
 import { RecordStore } from '../records/store.js';
+import { createThroughForm, updateThroughForm } from './records.js';
 import { createForm, deleteForm, listAppForms, listForms, readForm, tableIdOfForm, updateForm } from './service.js';
 
 // A body that is not an object is treated as an empty one; the service answers what is missing.
@@ -57,5 +59,18 @@ export function registerFormRoutes(app: FastifyInstance, deps: { pool: Pool }): 
     const ctx = await formContext(req.me, req.params.formId);
     await deleteForm(pool, ctx, req.params.formId, app.log);
     return reply.status(204).send();
+  });
+
+  // Records through a custom form. The default form has none of these: it saves through the record routes.
+  app.post<{ Params: { formId: string } }>('/api/forms/:formId/records', guard, async (req, reply) => {
+    const ctx = await formContext(req.me, req.params.formId);
+    const created = await createThroughForm(pool, store, ctx, req.params.formId, valuesOf(req.body));
+    return reply.status(201).send(created);
+  });
+
+  app.patch<{ Params: { formId: string; recordId: string } }>('/api/forms/:formId/records/:recordId', guard, async (req) => {
+    const ctx = await formContext(req.me, req.params.formId);
+    const values = valuesOf(req.body);
+    return updateThroughForm(pool, store, ctx, req.params.formId, req.params.recordId, versionOf(req.body), values);
   });
 }
