@@ -12,6 +12,7 @@ export interface Harness {
   pool: Pool;
   app: FastifyInstance;
   mailer: MemoryMailer;
+  signUpVerified(email?: string, accountName?: string): Promise<{ userId: string; accountId: string; cookie: string }>;
   close(): Promise<void>;
 }
 
@@ -51,6 +52,21 @@ export async function makeHarness(): Promise<Harness> {
       pool: openPool,
       app: openApp,
       mailer,
+      async signUpVerified(email = `owner-${randomBytes(4).toString('hex')}@example.com`, accountName = 'Test Farm') {
+        const password = 'correct horse 1';
+        const signup = await openApp.inject({ method: 'POST', url: '/api/auth/signup', payload: { email, password, accountName } });
+        if (signup.statusCode !== 201) throw new Error(`signup failed: ${signup.body}`);
+        const mail = [...mailer.sent].reverse().find((m) => m.to === email);
+        const token = new URL(mail!.text.match(/https?:\S+/)![0]).searchParams.get('token');
+        const verify = await openApp.inject({ method: 'POST', url: '/api/auth/verify', payload: { token } });
+        if (verify.statusCode !== 204) throw new Error(`verify failed: ${verify.body}`);
+        const login = await openApp.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password } });
+        if (login.statusCode !== 200) throw new Error(`login failed: ${login.body}`);
+        const cookie = String(login.headers['set-cookie']).split(';')[0]!;
+        const me = await openApp.inject({ method: 'GET', url: '/api/me', headers: { cookie } });
+        const { userId, accountId } = me.json();
+        return { userId, accountId, cookie };
+      },
       async close() {
         await openApp.close();
         await openPool.end();

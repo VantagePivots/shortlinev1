@@ -1,8 +1,10 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import cookie from '@fastify/cookie';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import type { ApiError } from '@shortline/shared';
 import type { Config } from './config.js';
 import type { Pool } from './db.js';
 import { AppError } from './errors.js';
+import { registerAuthRoutes, requireUser } from './auth/routes.js';
 import type { Mailer } from './mail/mailer.js';
 
 export interface AppDeps {
@@ -11,8 +13,18 @@ export interface AppDeps {
   config: Config;
 }
 
+declare module 'fastify' {
+  interface FastifyInstance {
+    requireUser: (req: FastifyRequest, reply: FastifyReply) => Promise<void>;
+  }
+}
+
 export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({ logger: false });
+
+  app.register(cookie);
+  app.decorateRequest('me');
+  app.decorate('requireUser', (req: FastifyRequest, reply: FastifyReply) => requireUser(req, reply, deps.pool));
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof AppError) {
@@ -30,6 +42,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     await deps.pool.query('select 1');
     return { ok: true };
   });
+
+  app.register(async (instance) => registerAuthRoutes(instance, deps));
 
   return app;
 }
