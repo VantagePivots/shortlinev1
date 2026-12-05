@@ -82,12 +82,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // A new session may belong to someone else; nothing cached for the last person may show.
     queryClient.clear();
     setMe(await loadMe());
+    setLoadError(null);
+    setNotice(null);
   }, [queryClient]);
 
   const signIn = useCallback(async (email: string, password: string) => {
     await api('POST', '/api/auth/login', { email, password });
     queryClient.clear();
     setMe(await loadMe());
+    setLoadError(null);
     setNotice(null);
   }, [queryClient]);
 
@@ -100,6 +103,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     queryClient.clear();
     setMe(null);
+    setNotice(null);
   }, [queryClient]);
 
   const value = useMemo(() => ({ me, loading, loadError, notice, retry, signIn, signOut, refresh }), [me, loading, loadError, notice, retry, signIn, signOut, refresh]);
