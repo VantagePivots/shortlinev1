@@ -121,3 +121,51 @@ test(`adding a link field racing record writes ${ROUNDS} times never fails with 
     }
   }
 });
+
+/** Every rejection is an AppError with one of these codes; a Postgres error fails the test. */
+function expectOnly(results: PromiseSettledResult<unknown>[], codes: string[]): void {
+  for (const r of results) {
+    if (r.status === 'rejected') {
+      expect(r.reason, String((r.reason as { code?: string }).code)).toBeInstanceOf(AppError);
+      expect(codes).toContain((r.reason as AppError).code);
+    }
+  }
+}
+
+test(`adding a link racing deleting its target table ${ROUNDS} times ends clean`, async () => {
+  const h = await makeHarness();
+  const o = await owner(h);
+  const ctx = await newApp(h, o.cookie, o.me, 'Shop');
+  for (let i = 0; i < ROUNDS; i++) {
+    const a = await createTable(h.pool, ctx, `Jobs ${i}`);
+    const b = await createTable(h.pool, ctx, `Machines ${i}`);
+    const results = await Promise.allSettled([
+      addField(h.pool, ctx, a.id, { name: 'Machine', type: 'link', config: { targetTableId: b.id } }),
+      deleteTable(h.pool, ctx, b.id),
+    ]);
+    expectOnly(results, ['conflict', 'invalid']);
+    // One of the two always wins: either the link was added and the table stayed, or the table went and the link was refused.
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const linkAdded = (await getTable(h.pool, a.id))!.fields.length === 1;
+    const targetKept = (await getTable(h.pool, b.id)) !== null;
+    expect(targetKept).toBe(linkAdded);
+  }
+  expect(await orphanTables(h, o.accountId)).toEqual([]);
+});
+
+test(`deleting a link field racing deleting its target table ${ROUNDS} times ends clean`, async () => {
+  const h = await makeHarness();
+  const o = await owner(h);
+  const ctx = await newApp(h, o.cookie, o.me, 'Shop');
+  for (let i = 0; i < ROUNDS; i++) {
+    const a = await createTable(h.pool, ctx, `Jobs ${i}`);
+    const b = await createTable(h.pool, ctx, `Machines ${i}`);
+    const link = await addField(h.pool, ctx, a.id, { name: 'Machine', type: 'link', config: { targetTableId: b.id } });
+    const results = await Promise.allSettled([deleteField(h.pool, ctx, link.id), deleteTable(h.pool, ctx, b.id)]);
+    expectOnly(results, ['conflict']);
+    expect(results[0]!.status).toBe('fulfilled');
+    expect((await getTable(h.pool, a.id))!.fields).toHaveLength(0);
+    expect((await getTable(h.pool, b.id)) !== null).toBe(results[1]!.status === 'rejected');
+  }
+  expect(await orphanTables(h, o.accountId)).toEqual([]);
+});

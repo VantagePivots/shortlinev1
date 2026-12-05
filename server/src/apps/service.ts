@@ -41,14 +41,17 @@ export async function renameApp(pool: Pool, appId: string, name: string): Promis
   return { id: appId, name };
 }
 
-/** Locks the app row, then every table row (the lock order in schema/service.ts), before dropping anything. */
+/**
+ * Locks the app row, then every table row (the lock order in schema/service.ts), before dropping anything. Tables of
+ * the app may link to each other in any direction, so each drop also drops the links that point at it.
+ */
 export async function deleteApp(pool: Pool, appId: string): Promise<void> {
   await designTransaction(pool, async (client) => {
     const app = await client.query<{ account_id: string }>('select account_id from core.apps where id = $1 for update', [appId]);
     const accountId = app.rows[0]?.account_id;
     if (!accountId) throw notFound();
     const tables = await client.query<{ id: string }>('select id from core.tables where app_id = $1 order by id for update', [appId]);
-    for (const t of tables.rows) await dropTableInTransaction(client, accountId, t.id);
+    for (const t of tables.rows) await dropTableInTransaction(client, accountId, t.id, { cascade: true });
     await client.query('delete from core.apps where id = $1', [appId]);
   });
 }

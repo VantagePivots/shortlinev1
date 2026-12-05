@@ -13,6 +13,7 @@ import {
   fieldColumns, isForeignKeyViolation, isUniqueViolation, isUuid, notFound, toFieldDef, validateName, type FieldRow,
 } from '../lib/common.js';
 import { columnName, linkIndexName, qualified, quoteIdent } from '../tenant/names.js';
+import { dependentsOfField, dependentsOfTable } from './dependents.js';
 import { checkFieldConfig, tablesToLock } from './fieldConfig.js';
 import { PG_TYPE, isFieldType, isPlainType, linkColumnSql } from './fieldTypes.js';
 import { getTable } from './load.js';
@@ -71,9 +72,15 @@ export async function lockTables(client: PoolClient, appId: string, tableIds: st
   return found;
 }
 
-/** Drops the record table and its definition. Shared by deleteTable and deleteApp so both stay in one transaction. */
-export async function dropTableInTransaction(client: PoolClient, accountId: string, tableId: string): Promise<void> {
-  await client.query(`drop table if exists ${qualified(accountId, tableId)}`);
+/**
+ * Drops the record table and its definition. Shared by deleteTable and deleteApp so both stay in one transaction.
+ * `cascade` also drops other tables' link constraints that point at this one; only deleteApp, which drops every table
+ * of the app, asks for it.
+ */
+export async function dropTableInTransaction(
+  client: PoolClient, accountId: string, tableId: string, opts: { cascade: boolean },
+): Promise<void> {
+  await client.query(`drop table if exists ${qualified(accountId, tableId)}${opts.cascade ? ' cascade' : ''}`);
   await client.query('delete from core.tables where id = $1', [tableId]);
 }
 
@@ -120,7 +127,9 @@ export async function deleteTable(pool: Pool, ctx: AccessContext, tableId: strin
   await requireDesign(ctx, tableId);
   await designTransaction(pool, async (client) => {
     await lockTable(client, ctx, tableId);
-    await dropTableInTransaction(client, ctx.accountId, tableId);
+    const dependents = await dependentsOfTable(client, tableId);
+    if (dependents.length > 0) throw new AppError('conflict', `Other fields depend on this table: ${dependents.join(', ')}`);
+    await dropTableInTransaction(client, ctx.accountId, tableId, { cascade: false });
   });
 }
 
@@ -223,15 +232,20 @@ export async function addField(
 }
 
 /**
- * Locks the field's table row, then the field row (the documented lock order), and refuses a field outside the
- * context's app or one that left its table between the read and the lock.
+ * Locks the field's table row and, for a link, its target table's row (in id order), then the field row (the
+ * documented lock order), and refuses a field outside the context's app or one that left its table between the read
+ * and the lock. A field's type and settings never change, so the target read before locking is still its target.
  */
 async function lockField(client: PoolClient, ctx: AccessContext, fieldId: string): Promise<FieldRow> {
   if (!isUuid(fieldId)) throw notFound();
-  const owner = await client.query<{ table_id: string }>('select table_id from core.fields where id = $1', [fieldId]);
+  const owner = await client.query<Pick<FieldRow, 'table_id' | 'config'>>(
+    'select table_id, config from core.fields where id = $1', [fieldId],
+  );
   const tableId = owner.rows[0]?.table_id;
   if (!tableId) throw notFound();
-  await lockTable(client, ctx, tableId);
+  const config = owner.rows[0]!.config;
+  const locked = await lockTables(client, ctx.appId, config?.kind === 'link' ? [tableId, config.targetTableId] : [tableId]);
+  if (!locked.has(tableId)) throw notFound();
   const { rows } = await client.query<FieldRow>(
     `select ${fieldColumns()}
      from core.fields where id = $1 and table_id = $2 for update`, [fieldId, tableId],
@@ -283,7 +297,16 @@ export async function deleteField(pool: Pool, ctx: AccessContext, fieldId: strin
   await requireDesign(ctx, null);
   await designTransaction(pool, async (client) => {
     const current = await lockField(client, ctx, fieldId);
-    await client.query(`alter table ${qualified(ctx.accountId, current.table_id)} drop column ${quoteIdent(columnName(fieldId))}`);
-    await client.query('delete from core.fields where id = $1', [fieldId]);
+    const dependents = await dependentsOfField(client, current.id);
+    if (dependents.length > 0) throw new AppError('conflict', `Other fields depend on this field: ${dependents.join(', ')}`);
+    if (!isCalculated(current.type)) {
+      // Dropping a link column drops its constraint and index with it; the target table is locked first, as for a link add.
+      const config = current.config;
+      if (config?.kind === 'link' && config.targetTableId !== current.table_id) {
+        await client.query(`lock table ${qualified(ctx.accountId, config.targetTableId)} in share row exclusive mode`);
+      }
+      await client.query(`alter table ${qualified(ctx.accountId, current.table_id)} drop column ${quoteIdent(columnName(current.id))}`);
+    }
+    await client.query('delete from core.fields where id = $1', [current.id]);
   });
 }

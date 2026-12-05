@@ -292,7 +292,41 @@ export class RecordStore {
     const p = new Params();
     const where = [`id = ${p.add(rid)}::bigint`];
     if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
-    const res = await this.pool.query(`delete from ${qualified(ctx.accountId, table.id)} where ${where.join(' and ')}`, p.values);
-    if (!res.rowCount) throw notFound();
+    let deleted: number | null;
+    try {
+      deleted = (await this.pool.query(`delete from ${qualified(ctx.accountId, table.id)} where ${where.join(' and ')}`, p.values)).rowCount;
+    } catch (err) {
+      const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
+      if (fieldId !== null) throw await this.linkedFrom(ctx, fieldId, rid);
+      throw err;
+    }
+    if (!deleted) throw notFound();
+  }
+
+  /**
+   * Why a delete was refused: how many records of the linking table still point at this one through the link field.
+   * The linking table's row and then the field's row are held `for key share` (the design lock order: table, then
+   * field) so neither can be dropped while the count runs. If the link or the linking records went away first, the
+   * clash is reported as one.
+   */
+  private async linkedFrom(ctx: AccessContext, fieldId: string, rid: string): Promise<AppError> {
+    return withTransaction(this.pool, async (c) => {
+      const changing = () => new AppError('conflict', 'Someone else is changing this app. Try again.');
+      const child = (await c.query<{ id: string; name: string }>(
+        `select id, name from core.tables
+         where id = (select table_id from core.fields where id = $1 and type = 'link') and app_id = $2 for key share`,
+        [fieldId, ctx.appId],
+      )).rows[0];
+      if (!child) return changing();
+      const link = await c.query('select 1 from core.fields where id = $1 and table_id = $2 for key share', [fieldId, child.id]);
+      if (!link.rowCount) return changing();
+      const { rows } = await c.query<{ n: string }>(
+        `select count(*)::text as n from ${qualified(ctx.accountId, child.id)} where ${quoteIdent(columnName(fieldId))} = $1::bigint`,
+        [rid],
+      );
+      const n = rows[0]!.n;
+      if (n === '0') return changing();
+      return new AppError('conflict', `This record is linked from ${n} ${n === '1' ? 'record' : 'records'} in ${child.name}. Remove those links first.`);
+    });
   }
 }
