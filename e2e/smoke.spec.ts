@@ -204,7 +204,6 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
   await page.getByRole('link', { name: 'Equipment', exact: true }).click();
   const rollup = { 'Table that links here': 'Work Orders', 'Link field': 'Equipment' };
   await addField(page, info, { name: 'Work orders', kind: 'Rollup', selects: { ...rollup, Function: 'Count' } });
-  await addField(page, info, { name: 'Total cost', kind: 'Rollup', selects: { ...rollup, Function: 'Sum', 'Field to total': 'Cost' } });
 
   // Two machines, so the picker has more than one thing to offer.
   await page.getByRole('button', { name: 'New record' }).click();
@@ -236,6 +235,12 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
     await expect(workOrders.getByRole('link', { name: title })).toBeVisible();
   }
   await expect(page.getByLabel('Work orders', { exact: true })).toHaveText('2');
+
+  // A rollup added once the work orders exist shows its value straight away, in the grid and on the machine's page.
+  await page.getByRole('link', { name: 'Back to Equipment' }).click();
+  await addField(page, info, { name: 'Total cost', kind: 'Rollup', selects: { ...rollup, Function: 'Sum', 'Field to total': 'Cost' } });
+  await expect(page.getByRole('row').nth(1).getByRole('cell', { name: '1550.5', exact: true })).toBeVisible();
+  await openRecord(page, info, 1);
   await expect(page.getByLabel('Total cost', { exact: true })).toHaveText('1550.5');
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'equipment-record');

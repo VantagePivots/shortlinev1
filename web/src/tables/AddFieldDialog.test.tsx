@@ -1,8 +1,9 @@
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AddFieldDialog } from './AddFieldDialog';
+import { RecordGrid } from './RecordGrid';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { equipment, workOrders } from './fixtures';
+import { equipment, workOrder, workOrders } from './fixtures';
 
 const saved = { id: 'f9', tableId: 't1', name: 'Colour', type: 'choice', required: false, position: 2, options: ['Red', 'Green'] };
 
@@ -189,4 +190,22 @@ test('a refused link shows the server message and keeps the dialog open', async 
   await user.click(screen.getByRole('button', { name: 'Save' }));
   expect(await screen.findByText('That table is not in this app')).toBeInTheDocument();
   expect(onClose).not.toHaveBeenCalled();
+});
+
+test('adding a lookup to a table that has records asks for its records again', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { body: [equipment, workOrders] },
+    'GET /api/tables/t2/records': { body: { items: [workOrder(1, { id: '7', label: 'JD 8245R' })], nextCursor: null } },
+    'POST /api/tables/t2/fields': { status: 201, body: {} } });
+  const recordLists = () => fetchMock.mock.calls.filter((c) => String(c[0]).startsWith('/api/tables/t2/records')).length;
+  renderApp(<><RecordGrid table={workOrders} /><AddFieldDialog tableId="t2" appId="app1" onClose={() => undefined} /></>);
+  const user = userEvent.setup();
+  await screen.findByLabelText('Title for record 1');
+  expect(recordLists()).toBe(1);
+  await user.type(screen.getByLabelText('Field name'), 'Serial');
+  await screen.findByRole('option', { name: 'Lookup' });
+  await user.selectOptions(screen.getByLabelText('Kind'), 'Lookup');
+  await user.selectOptions(screen.getByLabelText('Link field'), 'Equipment');
+  await user.selectOptions(screen.getByLabelText('Field to show'), 'Serial number');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(recordLists()).toBe(2));
 });

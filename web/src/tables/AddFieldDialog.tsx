@@ -5,7 +5,7 @@ import { api, ApiFailure, formErrors } from '../api/client';
 import { FormAlert, TextField } from '../ui';
 import { ChoicesField, linesOf } from './ChoicesField';
 import { Modal } from './Dialogs';
-import { fetchAppTables, tableKey, tablesKey } from './useRecords';
+import { fetchAppTables, recordsKey, tableKey, tablesKey } from './useRecords';
 
 const KINDS: { type: FieldType; label: string }[] = [
   { type: 'text', label: 'Text' },
@@ -127,6 +127,8 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: tableKey(tableId) }),
         queryClient.invalidateQueries({ queryKey: tablesKey(appId) }),
+        // Records already shown have no value for the new field; a lookup or rollup has one to show at once.
+        queryClient.invalidateQueries({ queryKey: recordsKey(tableId) }),
       ]);
       onAdded?.(field);
       onClose();
