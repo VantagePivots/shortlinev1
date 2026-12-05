@@ -129,7 +129,8 @@ export function RecordPage() {
     queryKey: recordKey(tableId, id ?? ''),
     queryFn: () => api<RecordDto>('GET', `/api/tables/${tableId}/records/${id}`),
     enabled: id !== undefined,
-    // The form keeps its own copy while it is open; only Reload fetches again.
+    // Every open fetches the record again; once open, the form keeps its own copy and only Reload fetches again.
+    refetchOnMount: 'always',
     staleTime: Infinity,
   });
 
@@ -156,9 +157,9 @@ export function RecordPage() {
     <Page title={id === undefined ? 'New record' : 'Record'}>
       {back}
       {id === undefined ? <RecordForm table={def} record={null} /> : null}
-      {id !== undefined && record.isPending ? <p role="status">Loading record...</p> : null}
+      {id !== undefined && (record.isPending || (record.data && !record.isFetchedAfterMount)) ? <p role="status">Loading record...</p> : null}
       {id !== undefined && record.isError ? <p role="alert" className="form-alert">{record.error.message}</p> : null}
-      {id !== undefined && record.data ? <RecordForm key={generation} table={def} record={record.data} onReload={reload} /> : null}
+      {id !== undefined && record.data && record.isFetchedAfterMount ? <RecordForm key={generation} table={def} record={record.data} onReload={reload} /> : null}
     </Page>
   );
 }

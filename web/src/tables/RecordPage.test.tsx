@@ -1,8 +1,10 @@
 import { screen, within } from '@testing-library/react';
+import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { NAME_ID, record, table, YEAR_ID } from './fixtures';
+import { recordKey } from './useRecords';
 
 const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
 
@@ -97,4 +99,20 @@ test('saving an existing record goes back to the table', async () => {
   await screen.findByRole('heading', { name: /Tractors/ });
   expect(calls('PATCH')).toHaveLength(1);
   expect(JSON.parse(String(calls('PATCH')[0]?.[1]?.body))).toEqual({ version: 1, values: { [NAME_ID]: 'Tractor 1 edited' } });
+});
+
+test('opening a record fetches it again instead of showing a cached copy', async () => {
+  mockApi({ ...base, 'GET /api/tables/t1/records/r1': { body: { ...record(1, { [NAME_ID]: 'Fresh', [YEAR_ID]: 2001 }), version: 2 } },
+    'PATCH /api/tables/t1/records/r1': { body: { ...record(1), version: 3 } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(recordKey('t1', 'r1'), record(1, { [NAME_ID]: 'Cached', [YEAR_ID]: 2001 }));
+  renderApp(<App />, '/tables/t1/records/r1', client);
+  expect(screen.queryByDisplayValue('Cached')).not.toBeInTheDocument();
+  expect(await screen.findByDisplayValue('Fresh')).toBeInTheDocument();
+  expect(screen.queryByDisplayValue('Cached')).not.toBeInTheDocument();
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Name'), '!');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(calls('PATCH')).toHaveLength(1));
+  expect(JSON.parse(String(calls('PATCH')[0]?.[1]?.body)).version).toBe(2);
 });
