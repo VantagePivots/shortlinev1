@@ -29,28 +29,61 @@ export interface FormulaInputs {
 export const STEP_HEIGHT = 40;
 
 /**
- * How much of one read the formulas may take: the values they bind and the characters of SQL they make, counted over
- * every formula the read plan works out, other tables' formulas reached through links, lookups and rollups included
- * (each time it is worked out). Each formula is bounded on its own and a table's formulas together, but a formula is
- * worked out again for every lookup, rollup and link label that reads it, and the record store's statements must stay
- * a size Postgres reads quickly and in modest memory.
+ * What formulas put into one statement: the characters of their SQL, the bound values that SQL refers to, and the
+ * characters of text in those values. Each copy of a formula's SQL the statement carries counts again.
  */
-export interface FormulaBudget { boundValues: number; sqlLength: number }
+export interface FormulaCost { sqlLength: number; boundValues: number; valueSize: number }
 
 /**
- * Measured on a table of 2,000 records whose formulas make about 390,000 characters of SQL: a page in record order in
- * about 0.2 s and a sorted page in about 1.7 s, the Postgres backend peaking under 150 MB. Twice that SQL roughly
- * doubles both and nears 300 MB.
+ * How much formula SQL and data one read may send: every formula the read plan works out, other tables' formulas
+ * reached through links, lookups and rollups included, counted once for every copy the statement carries. A formula is
+ * bounded on its own and a table's formulas together, but a formula is copied into the statement for every lookup,
+ * rollup and link label that reads it, and again where a lookup or rollup is used by a formula or is the sort key; the
+ * record store's statements must stay a size Postgres reads quickly and in modest memory.
  */
-export const FORMULA_BUDGET: FormulaBudget = { boundValues: 10_000, sqlLength: 400_000 };
+export type FormulaBudget = FormulaCost;
 
 /**
- * What one read plan has spent of its formula budget. A formula that would take the plan past either bound is not
+ * Measured with JIT off on 2,000 records, with statements carrying 330,000 to 400,000 characters of formula SQL (long
+ * date formulas of the table's own, looked up, used through lookups and naming linked records): a page in record order
+ * in 0.15 to 0.3 s, a sorted page in 0.2 to 1.4 s, the Postgres backend peaking under 180 MB. 1,000,000 characters of
+ * bound text took 0.6 s sorted and under 90 MB.
+ */
+export const FORMULA_BUDGET: FormulaBudget = { boundValues: 10_000, sqlLength: 400_000, valueSize: 1_000_000 };
+
+export const NO_COST: FormulaCost = { sqlLength: 0, boundValues: 0, valueSize: 0 };
+
+export const addCost = (a: FormulaCost, b: FormulaCost): FormulaCost =>
+  ({ sqlLength: a.sqlLength + b.sqlLength, boundValues: a.boundValues + b.boundValues, valueSize: a.valueSize + b.valueSize });
+
+const largerCost = (a: FormulaCost, b: FormulaCost): FormulaCost => ({
+  sqlLength: Math.max(a.sqlLength, b.sqlLength), boundValues: Math.max(a.boundValues, b.boundValues),
+  valueSize: Math.max(a.valueSize, b.valueSize),
+});
+
+/**
+ * What one copy of this formula SQL carries: its length, and each bound value it refers to with the characters of that
+ * value. Formula SQL holds `$` only in the positions of bound values.
+ */
+export function formulaCost(sql: string, p: Params): FormulaCost {
+  let boundValues = 0;
+  let valueSize = 0;
+  for (const m of sql.matchAll(/\$(\d+)/g)) {
+    const v = p.values[Number(m[1]) - 1];
+    boundValues++;
+    valueSize += typeof v === 'string' ? v.length : String(v).length;
+  }
+  return { sqlLength: sql.length, boundValues, valueSize };
+}
+
+/**
+ * What one read plan has spent of its formula budget. A formula that would take the plan past any bound is not
  * admitted, and from then on no formula is: the formulas the plan reaches first stay readable and the rest do not.
+ * A statement has at most one sort key, so of the copies a sort key may carry only the largest counts.
  */
 export class FormulaSpend {
-  private values = 0;
-  private length = 0;
+  private counted: FormulaCost = NO_COST;
+  private sortKey: FormulaCost = NO_COST;
   private over = false;
 
   constructor(private readonly budget: FormulaBudget) {}
@@ -60,15 +93,27 @@ export class FormulaSpend {
     return this.over;
   }
 
-  /** Counts a formula's SQL and bound values against the budget; false (and exhausted from then on) when they do not fit. */
-  admit(sqlLength: number, boundValues: number): boolean {
+  /** The most formula SQL and data a statement of this plan carries: every copy counted, and the largest sort key. */
+  get total(): FormulaCost {
+    return addCost(this.counted, this.sortKey);
+  }
+
+  /**
+   * Counts `cost` against the budget, and `sortCopy` as the copy the statement carries when it is sorted by the field
+   * being worked out; false (and exhausted from then on) when they do not fit.
+   */
+  admit(cost: FormulaCost, sortCopy: FormulaCost = NO_COST): boolean {
     if (this.over) return false;
-    if (this.values + boundValues > this.budget.boundValues || this.length + sqlLength > this.budget.sqlLength) {
+    const counted = addCost(this.counted, cost);
+    const sortKey = largerCost(this.sortKey, sortCopy);
+    const total = addCost(counted, sortKey);
+    const b = this.budget;
+    if (total.boundValues > b.boundValues || total.sqlLength > b.sqlLength || total.valueSize > b.valueSize) {
       this.over = true;
       return false;
     }
-    this.values += boundValues;
-    this.length += sqlLength;
+    this.counted = counted;
+    this.sortKey = sortKey;
     return true;
   }
 }

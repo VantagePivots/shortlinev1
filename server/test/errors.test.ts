@@ -1,4 +1,5 @@
 import { trackHarnesses } from './harness.js';
+import { isQueryCanceled } from '../src/lib/common.js';
 
 const makeHarness = trackHarnesses();
 
@@ -65,4 +66,20 @@ test('a server-side error carrying a 5xx statusCode still answers a plain 500', 
   const res = await h.app.inject({ method: 'GET', url: '/api/explode' });
   expect(res.statusCode).toBe(500);
   expect(res.body).not.toContain('secret detail');
+});
+
+test('a statement cancelled by the timeout outside the record store and design changes is still a 500, reaching the error handler unchanged', async () => {
+  const h = await makeHarness({ statementTimeoutMs: 1000 });
+  const logged: unknown[] = [];
+  h.app.addHook('onError', async (_req, _reply, err) => { logged.push(err); });
+  h.app.get('/api/slow', async () => { await h.pool.query('select pg_sleep(3)'); return { ok: true }; });
+  const res = await h.app.inject({ method: 'GET', url: '/api/slow' });
+  expect(res.statusCode).toBe(500);
+  expect(res.json()).toEqual({ error: { code: 'invalid', message: 'Something went wrong' } });
+  expect(logged).toHaveLength(1);
+  expect(isQueryCanceled(logged[0])).toBe(true);
+  expect(isQueryCanceled({ code: '57014' })).toBe(true);
+  expect(isQueryCanceled({ code: '40P01' })).toBe(false);
+  // The pool's connection is usable again.
+  expect((await h.app.inject({ method: 'GET', url: '/api/health' })).statusCode).toBe(200);
 });

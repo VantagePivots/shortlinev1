@@ -39,6 +39,8 @@ export const pgCode = (err: unknown): string | undefined => (err as { code?: str
 export const isUniqueViolation = (err: unknown): boolean => pgCode(err) === '23505';
 export const isForeignKeyViolation = (err: unknown): boolean => pgCode(err) === '23503';
 export const isDeadlock = (err: unknown): boolean => pgCode(err) === '40P01';
+/** A statement Postgres cancelled, as it does one that runs past the statement timeout. */
+export const isQueryCanceled = (err: unknown): boolean => pgCode(err) === '57014';
 
 /** A row of core.fields as Postgres returns it. */
 export interface FieldRow {

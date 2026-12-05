@@ -1,10 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import type { FieldDef, FormulaConfig, FormulaType, RecordDto, TableDef } from '@shortline/shared';
+import type { FieldDef, FormulaConfig, FormulaNode, FormulaType, RecordDto, TableDef } from '@shortline/shared';
 import { checkFormula } from '@shortline/shared/formula';
-import { authorize } from '../src/access/authorize.js';
+import { authorize, type Decision } from '../src/access/authorize.js';
+import { FORMULA_BUDGET, type FormulaBudget } from '../src/records/formulaSql.js';
+import { Params } from '../src/records/params.js';
+import { buildReadPlan, relatedTableIds } from '../src/records/readPlan.js';
 import { RecordStore } from '../src/records/store.js';
+import { getTables } from '../src/schema/load.js';
 import { addField, createTable, deleteField, getTable, setLabelField, updateField } from '../src/schema/service.js';
-import { columnName, qualified, quoteIdent } from '../src/tenant/names.js';
+import { columnName, formulaAlias, qualified, quoteIdent } from '../src/tenant/names.js';
 import { buildCalc } from './calc.js';
 import { buildMixed, genFitting, rng, TYPES, usable, type Mixed } from './formulaGen.js';
 import { trackHarnesses } from './harness.js';
@@ -303,6 +307,20 @@ async function plant(pl: Planted, text: string, count: number, prefix = 'P'): Pr
   return pl.table;
 }
 
+/** Puts formulas with this stored tree straight into the table's design, past every check a typed formula meets. */
+async function plantTree(pl: Planted, ast: FormulaNode, resultType: FormulaType, count: number, prefix = 'T'): Promise<TableDef> {
+  const { c, table } = pl;
+  const base = Math.max(...table.fields.map((f) => f.position)) + 1;
+  for (let i = 0; i < count; i++) {
+    await c.h.pool.query(
+      `insert into core.fields (id, table_id, name, type, required, position, options, config)
+       values ($1, $2, $3, 'formula', false, $4, null, $5::jsonb)`,
+      [randomUUID(), table.id, `${prefix}${i}`, base + i, JSON.stringify({ kind: 'formula', ast, resultType })]);
+  }
+  pl.table = (await getTable(c.h.pool, table.id))!;
+  return pl.table;
+}
+
 const formulaIds = (t: TableDef) => [...t.fields].sort((a, b) => a.position - b.position).filter((f) => f.type === 'formula').map((f) => f.id);
 
 /** The formulas a record carries are the first ones in position order, at least one of them and not all. */
@@ -357,23 +375,19 @@ test('a formula that would take its table past 5,000 parts is refused on add and
 });
 
 test('a table planted with 199 formulas of text literals reads, sorts, creates and gets, with the formulas past the guard left out', async () => {
-  const started = performance.now();
   const pl = await plantedTable();
   await plant(pl, Array(333).fill('""').join('&'), 199);
   const shown = await readsPastTheGuard(pl);
   // Each binds 333 values, so at most 30 could fit in 10,000; the SQL they make runs out first.
   expect(shown).toBeLessThanOrEqual(30);
-  expect(performance.now() - started).toBeLessThan(15_000);
 }, 60_000);
 
 test('a table planted with 60 formulas of 1,000 characters of arithmetic reads, sorts, creates and gets, with the formulas past the guard left out', async () => {
-  const started = performance.now();
   const pl = await plantedTable();
   await plant(pl, `[N]${'+1'.repeat(498)}`, 60);
   const shown = await readsPastTheGuard(pl);
   expect(shown).toBeGreaterThanOrEqual(5);
   expect(shown).toBeLessThan(20);
-  expect(performance.now() - started).toBeLessThan(15_000);
 }, 60_000);
 
 test('lookups, a rollup and record names over a planted oversized table read without error, those past the guard left out', async () => {
@@ -434,7 +448,7 @@ test('the guard leaves formulas out in position order once the budget is spent, 
   const table = (await getTable(c.h.pool, pl.table.id))!;
   const kidsTable = (await getTable(c.h.pool, kids.id))!;
   const readWith = async (t: TableDef, budget: { boundValues: number; sqlLength: number }) => {
-    const store = new RecordStore(c.h.pool, authorize, { formulas: budget, boundValues: 65_535 });
+    const store = new RecordStore(c.h.pool, authorize, { formulas: { ...budget, valueSize: 1e9 }, boundValues: 65_535 });
     const listed = await store.list(c.ctx, t, { sort: t.fields.find((f) => f.type !== 'formula' && f.type !== 'lookup')!.id });
     const one = await store.get(c.ctx, t, listed.items[0]!.id);
     expect(Object.keys(one.values)).toEqual(Object.keys(listed.items[0]!.values));
@@ -467,7 +481,7 @@ test('a statement that would bind more values than allowed is never sent: the re
   const f = (await addField(c.h.pool, c.ctx, pl.table.id, { name: 'Many', type: 'formula',
     config: { expression: Array(12).fill('"x"').join(' & ') } })).id;
   const table = (await getTable(c.h.pool, pl.table.id))!;
-  const tight = new RecordStore(c.h.pool, authorize, { formulas: { boundValues: 1e9, sqlLength: 1e9 }, boundValues: 10 });
+  const tight = new RecordStore(c.h.pool, authorize, { formulas: { boundValues: 1e9, sqlLength: 1e9, valueSize: 1e9 }, boundValues: 10 });
   const changing = { code: 'conflict', message: 'Someone else is changing this app. Try again.' };
   const before = (await c.store.list(c.ctx, table, {})).items;
   expect(before[0]!.values[f]).toBe('x'.repeat(12));
@@ -516,4 +530,239 @@ test('a planted sum or average over a date field or a date formula is left out, 
   for (const id of planted) {
     await expect(c.store.list(c.ctx, totalsTable, { sort: id })).rejects.toMatchObject({ message: "Can't sort by that field" });
   }
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// What the guard counts: every copy of a formula the statement carries
+
+/**
+ * The SQL of every formula subquery in a statement whose alias is one of these formulas' (or one of their steps'), one
+ * entry per copy. A subquery is `cross join lateral (select <sql> as v offset 0) as "x_…"`.
+ */
+function formulaCopies(statement: string, formulaIds: readonly string[]): string[] {
+  const aliases = formulaIds.map((id) => formulaAlias(id));
+  const open = 'cross join lateral (';
+  const copies: string[] = [];
+  for (let at = statement.indexOf(open); at !== -1; at = statement.indexOf(open, at + 1)) {
+    let depth = 0;
+    let end = at + open.length - 1;
+    for (; end < statement.length; end++) {
+      if (statement[end] === '(') depth++;
+      else if (statement[end] === ')' && --depth === 0) break;
+    }
+    const inner = statement.slice(at + open.length, end);
+    const alias = /^ as "([^"]+)"/.exec(statement.slice(end + 1))![1]!;
+    if (!aliases.some((a) => alias === a || alias.startsWith(`${a}_`))) continue;
+    expect(inner.startsWith('select ') && inner.endsWith(' as v offset 0')).toBe(true);
+    copies.push(inner.slice('select '.length, -' as v offset 0'.length));
+  }
+  return copies;
+}
+
+/** What the copies carry, measured as the guard measures: characters of SQL, bound values referred to, their text. */
+function measured(copies: string[], values: unknown[]): { sqlLength: number; boundValues: number; valueSize: number } {
+  const refs = copies.flatMap((sql) => [...sql.matchAll(/\$(\d+)/g)].map((m) => values[Number(m[1]) - 1]));
+  return {
+    sqlLength: copies.reduce((n, sql) => n + sql.length, 0),
+    boundValues: refs.length,
+    valueSize: refs.reduce<number>((n, v) => n + String(v).length, 0),
+  };
+}
+
+const OPEN: Decision = { allowed: true, hiddenFieldIds: new Set(), readOnlyFieldIds: new Set(), recordFilter: null };
+
+/** The read plan the store builds for an owner, built here so what its guard counted can be read. */
+async function ownerPlan(c: Planted['c'], table: TableDef, budget?: FormulaBudget) {
+  const related = new Map([...(await getTables(c.h.pool, relatedTableIds(table)))].map(([id, t]) => [id, { table: t, decision: OPEN }]));
+  return buildReadPlan(c.ctx.accountId, table, OPEN, related, new Params(), { timeZone: 'UTC', ...(budget ? { budget } : {}) });
+}
+
+/** The statements the record store sends while `run` runs, with their bound values. */
+async function statementsOf(c: Planted['c'], run: () => Promise<unknown>): Promise<{ sql: string; values: unknown[] }[]> {
+  const spy = vi.spyOn(c.h.pool, 'query');
+  try {
+    await run();
+    return spy.mock.calls
+      .filter(([sql]) => typeof sql === 'string' && sql.includes('_label'))
+      .map(([sql, values]) => ({ sql: sql as unknown as string, values: (values ?? []) as unknown[] }));
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+test('the guard counts every copy of a formula the statement carries: link label, lookup, the copy a formula uses, and the sort key', async () => {
+  const pl = await plantedTable('Parts');
+  const { c } = pl;
+  const add = async (tableId: string, input: object) => (await addField(c.h.pool, c.ctx, tableId, input as Parameters<typeof addField>[3])).id;
+  // On Parts, F names the records; Orders links to Parts, looks F up as K, and G uses K.
+  const f = await add(pl.table.id, { name: 'F', type: 'formula', config: { expression: '[Txt] & "-" & "x"' } });
+  await setLabelField(c.h.pool, c.ctx, pl.table.id, f);
+  const orders = await createTable(c.h.pool, c.ctx, 'Orders');
+  await add(orders.id, { name: 'Title', type: 'text' });
+  const link = await add(orders.id, { name: 'Part', type: 'link', config: { targetTableId: pl.table.id } });
+  const k = await add(orders.id, { name: 'K', type: 'lookup', config: { linkFieldId: link, targetFieldId: f } });
+  const g = await add(orders.id, { name: 'G', type: 'formula', config: { expression: '[K] & "!"' } });
+  const ordersTable = (await getTable(c.h.pool, orders.id))!;
+  const part = (await c.store.list(c.ctx, pl.table, {})).items[0]!;
+  await c.store.create(c.ctx, ordersTable, { [link]: part.id });
+
+  const plan = await ownerPlan(c, ordersTable);
+  for (const sort of [k, link]) {
+    const [statement] = await statementsOf(c, () => c.store.list(c.ctx, ordersTable, { sort }));
+    const fCopies = formulaCopies(statement!.sql, [f]);
+    // In the select list as the link's label and as K, in G's input, and as the sort key.
+    expect(fCopies).toHaveLength(4);
+    // Each copy is the same SQL; the link label's copy binds its own values.
+    expect(new Set(fCopies.map((sql) => sql.replace(/\$\d+/g, '$'))).size).toBe(1);
+    expect(formulaCopies(statement!.sql, [g])).toHaveLength(1);
+    expect(plan.formulaCost).toEqual(measured(formulaCopies(statement!.sql, [f, g]), statement!.values));
+    expect(plan.formulaCost).toMatchObject({ boundValues: 4 * 2 + 1, valueSize: 4 * 2 + 1 });
+  }
+  // In record order there is no sort key: the guard counted one copy more than is sent, never less.
+  const [unsorted] = await statementsOf(c, () => c.store.list(c.ctx, ordersTable, {}));
+  const sent = measured(formulaCopies(unsorted!.sql, [f, g]), unsorted!.values);
+  const one = measured(formulaCopies(unsorted!.sql, [f]).slice(0, 1), unsorted!.values);
+  expect(formulaCopies(unsorted!.sql, [f])).toHaveLength(3);
+  expect(plan.formulaCost).toEqual({
+    sqlLength: sent.sqlLength + one.sqlLength, boundValues: sent.boundValues + one.boundValues, valueSize: sent.valueSize + one.valueSize,
+  });
+});
+
+test('lookups that sat under the old budget only because their copies went uncounted now have the later ones left out', async () => {
+  const pl = await plantedTable('Big');
+  const { c } = pl;
+  const add = async (tableId: string, input: object) => (await addField(c.h.pool, c.ctx, tableId, input as Parameters<typeof addField>[3])).id;
+  const big = await plant(pl, `[N]${'+1'.repeat(498)}`, 9);
+  const kids = await createTable(c.h.pool, c.ctx, 'Kids');
+  const name = await add(kids.id, { name: 'Name', type: 'text' });
+  const toBig = await add(kids.id, { name: 'Big', type: 'link', config: { targetTableId: big.id } });
+  const lookups: string[] = [];
+  for (const [i, id] of formulaIds(big).entries()) {
+    lookups.push(await add(kids.id, { name: `L${i}`, type: 'lookup', config: { linkFieldId: toBig, targetFieldId: id } }));
+  }
+  const uses = await add(kids.id, { name: 'Uses', type: 'formula', config: { expression: '[L0] + 1' } });
+  const kidsTable = (await getTable(c.h.pool, kids.id))!;
+  const row = (await c.store.list(c.ctx, big, {})).items[0]!;
+  const kid = await c.store.create(c.ctx, kidsTable, { [name]: 'Kid', [toBig]: row.id });
+
+  // Each looked-up formula makes the same SQL (with its steps); nine of them, counted once each, fit in 400,000 characters.
+  const [statement] = await statementsOf(c, () => c.store.list(c.ctx, kidsTable, {}));
+  const each = measured(formulaCopies(statement!.sql, [formulaIds(big)[0]!]), statement!.values).sqlLength;
+  expect(9 * each).toBeLessThan(FORMULA_BUDGET.sqlLength);
+  expect(10 * each).toBeGreaterThan(FORMULA_BUDGET.sqlLength);
+
+  // Counted as sent, nine lookups and the sort key are ten copies: the ninth lookup is left out, and so is everything after it.
+  const got = await c.store.get(c.ctx, kidsTable, kid.id);
+  expect(lookups.map((id) => Object.hasOwn(got.values, id))).toEqual([true, true, true, true, true, true, true, true, false]);
+  expect(Object.hasOwn(got.values, uses)).toBe(false);
+  expect(got.values[lookups[0]!]).toBe(1 + 498);
+  expect((await c.store.list(c.ctx, kidsTable, { sort: lookups[7]! })).items).toHaveLength(1);
+  await expect(c.store.list(c.ctx, kidsTable, { sort: lookups[8]! })).rejects.toMatchObject({ message: "Can't sort by that field" });
+  expect((await ownerPlan(c, kidsTable)).formulaCost.sqlLength).toBe(9 * each);
+});
+
+test('the bound values of a read\'s formulas total at most 1,000,000 characters; the formulas past that are left out', async () => {
+  const pl = await plantedTable();
+  // 400 texts of 1,000 characters each: 400,000 characters of bound values per formula, and little SQL.
+  const literal: FormulaNode = { k: 'str', v: 'é'.repeat(1000) };
+  let ast: FormulaNode = literal;
+  for (let i = 1; i < 400; i++) ast = { k: 'op', op: '&', a: ast, b: literal };
+  await plantTree(pl, ast, 'text', 4);
+  const shown = await readsPastTheGuard(pl);
+  expect(shown).toBe(2);
+  const plan = await ownerPlan(pl.c, pl.table);
+  expect(plan.formulaCost).toMatchObject({ boundValues: 800, valueSize: 800_000 });
+  expect(plan.formulaCost.sqlLength).toBeLessThan(FORMULA_BUDGET.sqlLength);
+  const values = (await pl.c.store.list(pl.c.ctx, pl.table, {})).items[0]!.values;
+  expect([...(values[formulaIds(pl.table)[0]!] as string)]).toHaveLength(10000);
+}, 60_000);
+
+// ---------------------------------------------------------------------------------------------------------------
+// The statement timeout
+
+const TOO_SLOW = { code: 'conflict', message: 'That took too long. If this table has long formulas, shorten or remove one, then try again.' };
+
+const LONG_T = 'ß€'.repeat(5000);
+const LONG_U = `${'ß€'.repeat(4999)}ßa`;
+
+/**
+ * A table whose formulas take seconds for one record: a text cell of 10,000 characters and another that differs only
+ * at its end, compared 90 times in each of 13 formulas (4,667 parts, within the table's 5,000). Comparing text in the
+ * database's collation reads the whole of both cells each time.
+ */
+async function slowTable(c: Planted['c']): Promise<{ table: TableDef; t: string; u: string; formulas: string[] }> {
+  const add = async (tableId: string, input: object) => (await addField(c.h.pool, c.ctx, tableId, input as Parameters<typeof addField>[3])).id;
+  const slow = await createTable(c.h.pool, c.ctx, 'Slow');
+  const t = await add(slow.id, { name: 'T', type: 'text' });
+  const u = await add(slow.id, { name: 'U', type: 'text' });
+  const text = Array(90).fill('[U]<[T]').join(' or ');
+  expect(text.length).toBeLessThanOrEqual(1000);
+  const formulas: string[] = [];
+  for (let i = 0; i < 13; i++) formulas.push(await add(slow.id, { name: `S${i}`, type: 'formula', config: { expression: text } }));
+  const table = (await getTable(c.h.pool, slow.id))!;
+  // Written straight into the table: the store's read-back of a new record would itself run past the timeout.
+  for (let i = 0; i < 2; i++) {
+    await c.h.pool.query(
+      `insert into ${qualified(c.ctx.accountId, slow.id)} (created_by, updated_by, ${quoteIdent(columnName(t))}, ${quoteIdent(columnName(u))})
+       values ($1, $1, $2, $3)`,
+      [c.ctx.userId, LONG_T, LONG_U]);
+  }
+  return { table, t, u, formulas };
+}
+
+const countOf = async (c: Planted['c'], table: TableDef): Promise<number> =>
+  Number((await c.h.pool.query(`select count(*) as n from ${qualified(c.ctx.accountId, table.id)}`)).rows[0].n);
+
+test('a read that runs past the statement timeout answers that it took too long, and the connection reads again afterwards', async () => {
+  const c = await buildCalc(() => makeHarness({ statementTimeoutMs: 1000 }));
+  const slow = await slowTable(c);
+  const plain = await createTable(c.h.pool, c.ctx, 'Plain');
+  const name = await addField(c.h.pool, c.ctx, plain.id, { name: 'Name', type: 'text' });
+  const plainTable = (await getTable(c.h.pool, plain.id))!;
+  await c.store.create(c.ctx, plainTable, { [name.id]: 'Still here' });
+  const [first] = (await c.h.pool.query(`select id::text from ${qualified(c.ctx.accountId, slow.table.id)} order by id limit 1`)).rows;
+
+  await expect(c.store.list(c.ctx, slow.table, {})).rejects.toMatchObject(TOO_SLOW);
+  await expect(c.store.get(c.ctx, slow.table, first.id)).rejects.toMatchObject(TOO_SLOW);
+  await expect(c.store.list(c.ctx, slow.table, { sort: slow.t })).rejects.toMatchObject(TOO_SLOW);
+  await expect(c.store.list(c.ctx, slow.table, { sort: slow.formulas[0]! })).rejects.toMatchObject(TOO_SLOW);
+
+  // Every connection of the pool is used again: more reads at once than the pool has connections.
+  const reads = await Promise.all(Array.from({ length: 12 }, () => c.store.list(c.ctx, plainTable, {})));
+  for (const page of reads) expect(page.items.map((r) => r.values[name.id])).toEqual(['Still here']);
+}, 60_000);
+
+test('a write whose read-back runs past the statement timeout stores nothing', async () => {
+  const c = await buildCalc(() => makeHarness({ statementTimeoutMs: 1000 }));
+  const slow = await slowTable(c);
+  const before = await countOf(c, slow.table);
+  await expect(c.store.create(c.ctx, slow.table, { [slow.t]: LONG_T, [slow.u]: LONG_U })).rejects.toMatchObject(TOO_SLOW);
+  expect(await countOf(c, slow.table)).toBe(before);
+
+  const { rows } = await c.h.pool.query(
+    `select id::text, version, ${quoteIdent(columnName(slow.t))} as t from ${qualified(c.ctx.accountId, slow.table.id)} order by id limit 1`);
+  await expect(c.store.update(c.ctx, slow.table, rows[0].id, rows[0].version, { [slow.t]: LONG_T, [slow.u]: LONG_U })).rejects.toMatchObject(TOO_SLOW);
+  const after = await c.h.pool.query(
+    `select version, ${quoteIdent(columnName(slow.t))} as t from ${qualified(c.ctx.accountId, slow.table.id)} where id = $1`, [rows[0].id]);
+  expect(after.rows[0]).toEqual({ version: rows[0].version, t: rows[0].t });
+}, 60_000);
+
+test('a design change that waits past the statement timeout for another change\'s locks answers that the app is changing', async () => {
+  const c = await buildCalc(() => makeHarness({ statementTimeoutMs: 1000 }));
+  const table = await createTable(c.h.pool, c.ctx, 'Locked');
+  const holder = await c.h.pool.connect();
+  try {
+    await holder.query('begin');
+    await holder.query('select 1 from core.tables where id = $1 for update', [table.id]);
+    const started = performance.now();
+    await expect(addField(c.h.pool, c.ctx, table.id, { name: 'Waits', type: 'text' }))
+      .rejects.toMatchObject({ code: 'conflict', message: 'Someone else is changing this app. Try again.' });
+    expect(performance.now() - started).toBeGreaterThanOrEqual(900);
+  } finally {
+    await holder.query('rollback');
+    holder.release();
+  }
+  // Once the other change is done, the same change goes through.
+  await addField(c.h.pool, c.ctx, table.id, { name: 'Waits', type: 'text' });
+  expect((await getTable(c.h.pool, table.id))!.fields.map((f) => f.name)).toEqual(['Waits']);
 });

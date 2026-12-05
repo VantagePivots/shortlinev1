@@ -45,8 +45,12 @@ const CONTROL = /\p{Cc}/u;
 const WORD_START = /[\p{L}_]/u;
 const WORD_REST = /[\p{L}\p{M}\p{N}_]/u;
 const DIGIT = /[0-9]/;
-/** Straight and curly double quotes: any of them opens text and any of them closes it. */
-const TEXT_QUOTES: ReadonlySet<string> = new Set(['"', '\u201c', '\u201d', '\u201e', '\u201f']);
+/**
+ * Curly double quotes that open text. Text opened by one closes at the next curly double quote of any kind, and a
+ * straight quote inside it is an ordinary character; text opened by a straight quote closes only at a straight quote.
+ */
+const CURLY_OPEN: ReadonlySet<string> = new Set(['\u201c', '\u201e', '\u201f']);
+const CURLY_CLOSE: ReadonlySet<string> = new Set(['\u201c', '\u201d', '\u201e', '\u201f']);
 /** Straight and curly single quotes, which people use for text by mistake. */
 const SINGLE_QUOTES: ReadonlySet<string> = new Set(["'", '\u2018', '\u2019', '\u201a', '\u201b']);
 /** Two-character operators, and what each is read as: <> is the spreadsheet way of writing !=. */
@@ -117,7 +121,7 @@ class Lexer {
 
     if (isControl(c)) refuse("The formula contains a character that can't be used", at);
     if (SINGLE_QUOTES.has(c)) refuse('Put text in double quotes, like "this"', at);
-    if (TEXT_QUOTES.has(c)) return this.readText(at);
+    if (c === '"' || CURLY_OPEN.has(c)) return this.readText(at);
     if (c === '[') return this.readField(at);
     if (DIGIT.test(c) || (c === '.' && DIGIT.test(text[at + 1] ?? ''))) return this.readNumber(at);
     if (WORD_START.test(c)) return this.readWord(at);
@@ -134,19 +138,24 @@ class Lexer {
     refuse(`"${echoText(c)}" can't be used in a formula`, at);
   }
 
+  /**
+   * Text, closed by the kind of quote that opened it: a straight quote by a straight quote (two together inside it are
+   * one), a curly quote by any curly quote. A quote of the other kind inside it is an ordinary character.
+   */
   private readText(at: number): Token {
     const text = this.text;
+    const straight = text[at] === '"';
     let v = '';
     let i = at + 1;
     for (;;) {
       if (i >= text.length) refuse('Close the text with "', at);
       const c = text[i]!;
-      if (c === '"' && text[i + 1] === '"') {
+      if (straight && c === '"' && text[i + 1] === '"') {
         v += '"';
         i += 2;
         continue;
       }
-      if (TEXT_QUOTES.has(c)) {
+      if (straight ? c === '"' : CURLY_CLOSE.has(c)) {
         this.pos = i + 1;
         return { t: 'str', v, at, end: this.pos };
       }

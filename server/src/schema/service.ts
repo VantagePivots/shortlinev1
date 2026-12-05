@@ -12,7 +12,8 @@ import { authorize, type AccessContext } from '../access/authorize.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import {
-  appChanging, fieldColumns, isDeadlock, isForeignKeyViolation, isUniqueViolation, isUuid, notFound, toFieldDef, validateName, type FieldRow,
+  appChanging, fieldColumns, isDeadlock, isForeignKeyViolation, isQueryCanceled, isUniqueViolation, isUuid, notFound, toFieldDef,
+  validateName, type FieldRow,
 } from '../lib/common.js';
 import { columnName, linkIndexName, qualified, quoteIdent } from '../tenant/names.js';
 import { dependentsOfField, dependentsOfTable } from './dependents.js';
@@ -33,14 +34,15 @@ const calculatedRequired = () => invalid({ required: "A calculated field can't b
 /**
  * A transaction for a design change. An insert that finds its app or table deleted by a call that got there first
  * fails its foreign key; that is the same as the app or table not being there. A deadlock Postgres broke by rolling
- * this call back is a clash with another change, answered as one.
+ * this call back is a clash with another change, answered as one, and so is a statement cancelled for running past the
+ * statement timeout: in a design change that is a wait for another change's locks.
  */
 export async function designTransaction<T>(pool: Pool, fn: (client: PoolClient) => Promise<T>): Promise<T> {
   try {
     return await withTransaction(pool, fn);
   } catch (err) {
     if (isForeignKeyViolation(err)) throw notFound();
-    if (isDeadlock(err)) throw appChanging();
+    if (isDeadlock(err) || isQueryCanceled(err)) throw appChanging();
     throw err;
   }
 }

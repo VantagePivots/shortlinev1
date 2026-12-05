@@ -55,6 +55,9 @@ Items deliberately left for later stages.
 - An advisory lock around migrations.
 - CI running the tests and type checks.
 - Later pages of a list sorted by a link label, lookup or rollup run the sort subquery for every row: at 50,000 work orders and 5,000 machines page 2 took 0.6 to 0.7 s, against about 100 ms for page 1. Revisit with reports (stage 4).
+- A read that would run longer than the statement timeout (`STATEMENT_TIMEOUT_MS`, 15 s by default) is cut off and answers "That took too long. If this table has long formulas, shorten or remove one, then try again." Formulas that do a lot of work per record (comparing or joining long text many times) can make a table's own reads end that way; the budgets bound a statement's size, not its work per record, so the timeout is what bounds it. Every account still shares the server's ten pooled connections, so a few such reads at once hold them all for up to the timeout.
+- The read guard drops formulas at a different point on each table, since each read has its own budget: a formula left out on its own table can still show through another table's lookup, and a record-name formula left out there (records read `Record <id>`) still names those records in other tables' links.
+- The read-back after a write is planned under the write's decision (`add` or `change`), and lists under `view`. Once hidden fields differ per action (stage 5), the guard could cut at a different point for the read-back than for a list.
 
 ## Stage 4 (reports)
 
@@ -78,4 +81,4 @@ Items deliberately left for later stages.
 - Formula dates are years 1 to 9999.
 - Renaming fields can make a formula's shown text longer than 1,000 characters, after which saving it again needs it shortened.
 - A table's formulas may have 5,000 parts together (values, operators and functions). A table already over that, which only a damaged design can be, keeps working, and its formulas can be made smaller or deleted.
-- One read works out at most about 400,000 characters of formula SQL and 10,000 bound values, counting other tables' formulas reached through links, lookups and rollups each time they are read. Formulas past that are left out of that read, in position order, as a damaged formula is.
+- One read statement carries at most 400,000 characters of formula SQL, 10,000 bound values and 1,000,000 characters of text in them, counting every copy it carries: another table's formula is copied for each link label, lookup and rollup that reads it, a lookup or rollup again when a formula uses it, and the sort key once more. Formulas past that are left out of that read, as a damaged formula is: first the lookups, rollups and link labels in field position order with the formulas they read, then the table's own formulas in position order.

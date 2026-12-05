@@ -1,4 +1,5 @@
 import { createPool, encodingProblem } from '../src/db.js';
+import { loadConfig } from '../src/config.js';
 
 const URL = process.env.TEST_DATABASE_URL ?? 'postgres://shortline:shortline@localhost:5432/shortline';
 
@@ -50,5 +51,47 @@ test('the database must be UTF8: anything else is named in one line saying what 
     expect(await encodingProblem(pool)).toBeNull();
   } finally {
     await pool.end();
+  }
+});
+
+test('a pool with a statement timeout runs every connection with it and with JIT off; a pool without one has none', async () => {
+  const timed = createPool(URL, () => undefined, { statementTimeoutMs: 1000 });
+  const plain = createPool(URL, () => undefined);
+  try {
+    // Several connections at once, so the settings are seen on more than the first one the pool opens.
+    const clients = await Promise.all([0, 1, 2, 3].map(() => timed.connect()));
+    try {
+      const pids = new Set<number>();
+      for (const c of clients) {
+        const { rows } = await c.query<{ t: string; j: string; pid: number }>(
+          "select current_setting('statement_timeout') as t, current_setting('jit') as j, pg_backend_pid() as pid");
+        expect(rows[0]).toMatchObject({ t: '1s', j: 'off' });
+        pids.add(rows[0]!.pid);
+      }
+      expect(pids.size).toBe(4);
+    } finally {
+      for (const c of clients) c.release();
+    }
+    expect((await timed.query('show statement_timeout')).rows[0]).toEqual({ statement_timeout: '1s' });
+    expect((await timed.query('show jit')).rows[0]).toEqual({ jit: 'off' });
+    await expect(timed.query('select pg_sleep(3)')).rejects.toMatchObject({ code: '57014' });
+    // The connection that was cut off is usable afterwards.
+    expect((await timed.query('select 1 as one')).rows[0]).toEqual({ one: 1 });
+    expect((await plain.query('show statement_timeout')).rows[0]).toEqual({ statement_timeout: '0' });
+  } finally {
+    await timed.end();
+    await plain.end();
+  }
+});
+
+test('STATEMENT_TIMEOUT_MS is a whole number of milliseconds from 1000 to 120000, 15000 when not set', () => {
+  const base = { DATABASE_URL: URL, SHORTLINE_DEV: '1' };
+  expect(loadConfig(base).statementTimeoutMs).toBe(15000);
+  expect(loadConfig({ ...base, STATEMENT_TIMEOUT_MS: '5000' }).statementTimeoutMs).toBe(5000);
+  expect(loadConfig({ ...base, STATEMENT_TIMEOUT_MS: '1000' }).statementTimeoutMs).toBe(1000);
+  expect(loadConfig({ ...base, STATEMENT_TIMEOUT_MS: '120000' }).statementTimeoutMs).toBe(120000);
+  for (const bad of ['0', 'abc', '999', '120001', '1.5', '-5000', ' 5000', '5e3']) {
+    expect(() => loadConfig({ ...base, STATEMENT_TIMEOUT_MS: bad }), bad)
+      .toThrowError('STATEMENT_TIMEOUT_MS must be a whole number of milliseconds from 1000 to 120000');
   }
 });

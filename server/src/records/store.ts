@@ -3,7 +3,7 @@ import type { AccessContext, Action, Authorize, Decision } from '../access/autho
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
-import { appChanging, isForeignKeyViolation, notFound, pgCode } from '../lib/common.js';
+import { appChanging, isForeignKeyViolation, isQueryCanceled, notFound, pgCode } from '../lib/common.js';
 import { getTables } from '../schema/load.js';
 import { columnName, fieldIdFromConstraint, qualified, quoteIdent } from '../tenant/names.js';
 import { FORMULA_BUDGET, type FormulaBudget } from './formulaSql.js';
@@ -35,12 +35,18 @@ export const MAX_BOUND_VALUES = 65_535;
 export interface StoreLimits { formulas: FormulaBudget; boundValues: number }
 const LIMITS: StoreLimits = { formulas: FORMULA_BUDGET, boundValues: MAX_BOUND_VALUES };
 
+/** What a read or write that ran past the statement timeout answers; the formulas are what can make a read that slow. */
+const tooSlow = (): AppError =>
+  new AppError('conflict', 'That took too long. If this table has long formulas, shorten or remove one, then try again.');
+
 /**
- * What a record read or write answers when a design change made at the same time pulled the ground from under it:
- * the record table is gone (42P01) means the table is not found; a column gone (42703), or a deadlock Postgres broke by
- * rolling this statement back (40P01), is a clash with that change. Any other error is returned as it is.
+ * What a record read or write answers for a database error. When a design change made at the same time pulled the
+ * ground from under it: the record table is gone (42P01) means the table is not found; a column gone (42703), or a
+ * deadlock Postgres broke by rolling this statement back (40P01), is a clash with that change. A statement cancelled for
+ * running past the statement timeout (57014) says it took too long. Any other error is returned as it is.
  */
-function designRace(err: unknown): unknown {
+function storeError(err: unknown): unknown {
+  if (isQueryCanceled(err)) return tooSlow();
   switch (pgCode(err)) {
     case '42P01': return notFound();
     case '42703':
@@ -49,12 +55,12 @@ function designRace(err: unknown): unknown {
   }
 }
 
-/** Runs a query, answering a clash with a design change as `designRace` says. */
+/** Runs a query, answering its error as `storeError` says. */
 async function guarded<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (err) {
-    throw designRace(err);
+    throw storeError(err);
   }
 }
 const isRecordId = (v: unknown): v is string => typeof v === 'string' && ID_RE.test(v) && BigInt(v) <= MAX_BIGINT;
@@ -220,7 +226,7 @@ export class RecordStore {
     } catch (err) {
       // A forged cursor value Postgres cannot read (class 22) is the caller's bad link, not a server fault.
       if (cursor && /^22/.test(pgCode(err) ?? '')) throw badCursor();
-      throw designRace(err);
+      throw storeError(err);
     }
 
     const pageRows = rows.slice(0, pageSize);
@@ -276,7 +282,7 @@ export class RecordStore {
       if (fieldId !== null && table.fields.some((f) => f.id === fieldId && f.type === 'link')) {
         throw new AppError('invalid', 'Some fields need attention', { [fieldId]: 'That record no longer exists' });
       }
-      throw designRace(err);
+      throw storeError(err);
     }
   }
 
@@ -348,7 +354,7 @@ export class RecordStore {
     } catch (err) {
       const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
       if (fieldId !== null) throw await this.linkedFrom(ctx, fieldId, rid);
-      throw designRace(err);
+      throw storeError(err);
     }
     if (!deleted) throw notFound();
   }

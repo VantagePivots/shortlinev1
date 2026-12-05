@@ -306,15 +306,37 @@ test('[Status] = Open says to bracket field names and quote text, at the word', 
   expect(tree('[a] = true and not false or true')).toBe('(or (and (= [a] true) (not false)) true)');
 });
 
-test('curly double quotes open and close text as a straight quote does, in any pairing', () => {
-  for (const [open, close] of [['\u201c', '\u201d'], ['\u201e', '\u201c'], ['\u201f', '\u201d'], ['"', '\u201d'], ['\u201c', '"'], ['\u201d', '\u201d']]) {
+test('a curly double quote opens text, and any curly double quote closes it', () => {
+  for (const [open, close] of [['\u201c', '\u201d'], ['\u201e', '\u201c'], ['\u201f', '\u201d'], ['\u201c', '\u201c'], ['\u201e', '\u201f']]) {
     expect(tree(`${open}Open${close}`)).toBe('"Open"');
   }
   expect(tree('[Status] = \u201cOpen\u201d')).toBe('(= [Status] "Open")');
-  // A doubled straight quote is still the escape inside curly-quoted text; a curly quote ends it.
-  expect(tree('\u201csay ""hi""\u201d')).toBe('"say \\"hi\\""');
-  expect(tree('"a\u201d & "b"')).toBe('(& "a" "b")');
   expect(problem('\u201cabc')).toBe('Close the text with " (at character 1)');
+});
+
+test('text closes only at the kind of quote that opened it', () => {
+  const same = (text: string, value: string) => {
+    expect(tree(text)).toBe(JSON.stringify(value));
+    expect(tree(reprint(text))).toBe(tree(text));
+  };
+  // Opened straight: a curly quote inside is an ordinary character, and two straight quotes are one.
+  same('"6\u201d pipe"', '6\u201d pipe');
+  same('"a \u201cb\u201d c"', 'a \u201cb\u201d c');
+  same('"say ""hi"" \u201dthere\u201c"', 'say "hi" \u201dthere\u201c');
+  expect(tree('[Notes] = "6\u201d pipe"')).toBe('(= [Notes] "6\u201d pipe")');
+  // Opened curly: a straight quote inside is an ordinary character, doubled or not.
+  same('\u201cOpen\u201d', 'Open');
+  same('\u201csay "hi"\u201d', 'say "hi"');
+  same('\u201ca ""b""\u201d', 'a ""b""');
+  expect(reprint('\u201csay "hi"\u201d')).toBe('"say ""hi"""');
+  expect(reprint('"6\u201d pipe"')).toBe('"6\u201d pipe"');
+  expect(tree('"a" & \u201cb\u201d & "c"')).toBe('(& (& "a" "b") "c")');
+});
+
+test('text opened by a straight quote and never closed by one is unclosed, at the opening quote', () => {
+  expect(problem('"abc\u201d')).toBe('Close the text with " (at character 1)');
+  expect(problem('[a] & "abc\u201d & [b]')).toBe('Close the text with " (at character 7)');
+  expect(problem('\u201cabc"')).toBe('Close the text with " (at character 1)');
 });
 
 test('curly and straight single quotes used as text quotes say to use double quotes, at the quote', () => {

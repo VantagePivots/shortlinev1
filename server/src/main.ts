@@ -7,18 +7,24 @@ import { ConsoleMailer } from './mail/mailer.js';
 const config = loadConfig(process.env);
 let app: ReturnType<typeof buildApp> | undefined;
 // Only the message and code are logged: the whole error object can carry connection details.
-const pool = createPool(config.databaseUrl, (err) => {
+const onError = (err: Error) => {
   const code = (err as { code?: unknown }).code;
   if (app) app.log.error({ code }, `Database connection error: ${err.message}`);
   else console.error(`Database connection error: ${err.message}${typeof code === 'string' ? ` (${code})` : ''}`);
-});
-const encoding = await encodingProblem(pool);
+};
+
+// Start-up checks and migrations run on a pool of their own with no statement timeout: a migration may take longer.
+const startup = createPool(config.databaseUrl, onError);
+const encoding = await encodingProblem(startup);
 if (encoding) {
   console.error(encoding);
-  await pool.end();
+  await startup.end();
   process.exit(1);
 }
-await runMigrations(pool);
+await runMigrations(startup);
+await startup.end();
+
+const pool = createPool(config.databaseUrl, onError, { statementTimeoutMs: config.statementTimeoutMs });
 app = buildApp({ pool, mailer: new ConsoleMailer(), config }, { logger: true });
 
 await app.listen({ port: config.port, host: '0.0.0.0' });

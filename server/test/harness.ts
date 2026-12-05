@@ -49,7 +49,13 @@ async function dropDatabase(adminUrl: string, dbName: string): Promise<void> {
   }
 }
 
-export async function makeHarness(opts: { devMode?: boolean } = {}): Promise<Harness> {
+/**
+ * What a harness is made with: dev mode is on unless `devMode` is false; the app's pool has no statement timeout unless
+ * `statementTimeoutMs` gives one (migrations never run under it).
+ */
+export interface HarnessOptions { devMode?: boolean; statementTimeoutMs?: number }
+
+export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
   const adminUrl = process.env.TEST_DATABASE_URL ?? DEFAULT_TEST_DATABASE_URL;
   const dbName = `shortline_test_${randomBytes(6).toString('hex')}`;
 
@@ -67,12 +73,20 @@ export async function makeHarness(opts: { devMode?: boolean } = {}): Promise<Har
   try {
     const url = new URL(adminUrl);
     url.pathname = `/${dbName}`;
-    pool = createPool(url.toString());
+    const migrations = createPool(url.toString());
+    const endMigrations = endWhenClosed(migrations);
+    try {
+      await runMigrations(migrations);
+    } finally {
+      await endMigrations();
+    }
+    pool = createPool(url.toString(), undefined,
+      opts.statementTimeoutMs === undefined ? {} : { statementTimeoutMs: opts.statementTimeoutMs });
     endPool = endWhenClosed(pool);
-    await runMigrations(pool);
     const mailer = new MemoryMailer();
     const config = loadConfig({
       DATABASE_URL: url.toString(), PUBLIC_URL: 'http://localhost:5173', SHORTLINE_DEV: opts.devMode === false ? '' : '1',
+      ...(opts.statementTimeoutMs === undefined ? {} : { STATEMENT_TIMEOUT_MS: String(opts.statementTimeoutMs) }),
     });
     app = buildApp({ pool, mailer, config });
     const openPool = pool;
@@ -127,7 +141,7 @@ export async function makeHarness(opts: { devMode?: boolean } = {}): Promise<Har
  * returned function, so a failing assertion cannot leave a database behind.
  * Call once at the top of a test file.
  */
-export function trackHarnesses(): (opts?: { devMode?: boolean }) => Promise<Harness> {
+export function trackHarnesses(): (opts?: HarnessOptions) => Promise<Harness> {
   const open: Harness[] = [];
   afterEach(async () => {
     const toClose = open.splice(0);

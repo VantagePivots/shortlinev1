@@ -34,8 +34,11 @@ Settings come from the environment, or from a `.env` file in the repository root
 | `PORT` | `3000` |
 | `PUBLIC_URL` | `http://localhost:5173` with `SHORTLINE_DEV=1`; required otherwise |
 | `SHORTLINE_DEV` | `1` in the dev scripts; unset everywhere else |
+| `STATEMENT_TIMEOUT_MS` | `15000` |
 
 `PUBLIC_URL` is where people reach the web app, and emailed links start with it. Without `SHORTLINE_DEV=1` the API refuses to start unless `PUBLIC_URL` is set.
+
+`STATEMENT_TIMEOUT_MS` is the longest one database statement of the API may run, in milliseconds, a whole number from 1000 to 120000. A record read or write that runs longer is stopped and answers "That took too long. If this table has long formulas, shorten or remove one, then try again."; a design change that waits longer for another change's locks answers "Someone else is changing this app. Try again." The migrations the API runs when it starts are not held to it. The API also turns Postgres's JIT compiler off for its own connections, which on the long expressions formulas make cuts the time and memory of a sorted read by half or more; nothing needs changing in the database for either setting.
 
 ## Test
 

@@ -8,8 +8,8 @@ import type { Decision } from '../access/authorize.js';
 import { isPlainType } from '../schema/fieldTypes.js';
 import { columnName, formulaAlias, formulaStepAlias, labelAlias, qualified, quoteIdent } from '../tenant/names.js';
 import {
-  boundDate, boundNumber, compileFormula, FORMULA_BUDGET, formulaOutput, formulaText, FormulaSpend, todaySql,
-  type FormulaBudget, type FormulaInputs, type FormulaValue,
+  addCost, boundDate, boundNumber, compileFormula, FORMULA_BUDGET, formulaCost, formulaOutput, formulaText, FormulaSpend,
+  NO_COST, todaySql, type FormulaBudget, type FormulaCost, type FormulaInputs, type FormulaValue,
 } from './formulaSql.js';
 import { Params } from './params.js';
 
@@ -30,6 +30,7 @@ export interface ReadPlan {
   sort(fieldId: string): SortKey | null;                    // null for a field the caller cannot read
   readAs: ReadonlyMap<string, ReadAs>;                      // keyed by field id, one entry per readable field
   from: string;                                             // the formula subqueries that follow '<T> as r'; '' when there are none
+  formulaCost: FormulaCost;                                 // the most formula SQL and data one statement of this plan carries
 }
 
 export interface SortKey { sql: string; cast: SortCast }
@@ -113,9 +114,10 @@ const readableIn = (r: RelatedTable, fieldId: string | null): FieldDef | null =>
 
 /**
  * What a field gives a formula. `subquery` marks a lookup or rollup: a formula reads it from a subquery of its own in
- * `from`, so it is worked out once per record however often it is used.
+ * `from`, so it is worked out once per record however often it is used. `cost` is what the formulas inside that
+ * subquery carry, counted again when a formula copies the subquery into `from`.
  */
-type FormulaInput = FormulaValue & { subquery?: true };
+type FormulaInput = FormulaValue & { subquery?: true; cost?: FormulaCost };
 
 /** What the plain fields of a table the reader may see give a formula over `alias`; a date outside years 1 to 9999 reads as blank. */
 function plainInputs(alias: string, table: TableDef, decision: Decision): Map<string, FormulaInput> {
@@ -133,16 +135,39 @@ interface FormulaScope {
   readonly from: string[];                     // the subqueries the formulas worked out so far need, in order
 }
 
+/** Where a scope's formulas are counted: each formula's cost is offered once it is compiled, and refused ones are unreadable. */
+interface FormulaCounter {
+  readonly exhausted: boolean;
+  admit(cost: FormulaCost): boolean;
+}
+
+/**
+ * Adds up the formulas of a related table worked out for one field, so the field can be counted as a whole once it is
+ * known how often the statement copies it. Admits everything while the plan's budget is not spent.
+ */
+class FieldTally implements FormulaCounter {
+  cost: FormulaCost = NO_COST;
+  constructor(private readonly spend: FormulaSpend) {}
+  get exhausted(): boolean {
+    return this.spend.exhausted;
+  }
+  admit(cost: FormulaCost): boolean {
+    this.cost = addCost(this.cost, cost);
+    return true;
+  }
+}
+
 /**
  * The formulas of one table worked out over one alias under one decision. Each formula is compiled at most once; a
  * formula met again while it is being compiled is in a loop. Each compiled formula is worked out in its own
- * `cross join lateral (… offset 0)` subquery, after the lookups and rollups it uses and its own steps. With `spend`,
- * each formula's SQL (its steps included) and the values it binds are counted against the plan's budget, and one that
- * does not fit is unreadable, as is every formula after it; null counts nothing.
+ * `cross join lateral (… offset 0)` subquery, after the lookups and rollups it uses and its own steps. With a counter,
+ * each formula's cost is offered to it: the formula's SQL (its steps included) with the values that SQL refers to, and
+ * the formulas inside each lookup or rollup subquery it is the first to copy into `from`. One the counter refuses is
+ * unreadable, as is every formula after it; null counts nothing.
  */
 function formulaScope(
   table: TableDef, decision: Decision, inputs: ReadonlyMap<string, FormulaInput>, p: Params, env: ReadEnv,
-  spend: FormulaSpend | null,
+  counter: FormulaCounter | null,
 ): FormulaScope {
   const visible = (f: FieldDef | undefined): f is FieldDef => f !== undefined && !decision.hiddenFieldIds.has(f.id);
   const from: string[] = [];
@@ -181,11 +206,14 @@ function formulaScope(
       return `${quoteIdent(formulaStepAlias(own.fieldId, own.sql.length))}.v`;
     },
   };
+  /** The lookups and rollups this formula uses that no formula before it has put into `from`, in the order it uses them. */
+  const liftedBy = (f: FieldDef): string[] =>
+    formulaRefs(readFormulaConfig(f.config)!.ast).filter((id) => inputs.get(id)?.subquery === true && !lifted.has(id));
   const formula = (f: FieldDef): FormulaValue | null => {
     const known = formulas.get(f.id);
     if (known === 'compiling') return null;
     if (known !== undefined) return known;
-    if (spend?.exhausted) {
+    if (counter?.exhausted) {
       formulas.set(f.id, null);
       return null;
     }
@@ -194,9 +222,10 @@ function formulaScope(
     const own = { fieldId: f.id, sql: [] as string[] };
     steps = own;
     const admit = (sql: string, mark: number): boolean => {
-      if (!spend) return true;
-      const length = own.sql.reduce((n, step) => n + step.length, sql.length);
-      if (spend.admit(length, p.values.length - mark)) return true;
+      if (!counter) return true;
+      let cost = own.sql.reduce((sum, step) => addCost(sum, formulaCost(step, p)), formulaCost(sql, p));
+      for (const id of liftedBy(f)) cost = addCost(cost, inputs.get(id)!.cost ?? NO_COST);
+      if (counter.admit(cost)) return true;
       // The values this formula bound are taken back; today's is among them when this formula bound it first.
       if (today !== null && todayAt >= mark) today = null;
       return false;
@@ -210,12 +239,9 @@ function formulaScope(
     let value: FormulaValue | null = null;
     if (compiled) {
       // The lookups and rollups it uses are read once per record, ahead of it, then its steps in the order made.
-      for (const id of formulaRefs(readFormulaConfig(f.config)!.ast)) {
-        const input = inputs.get(id);
-        if (input?.subquery && !lifted.has(id)) {
-          lifted.add(id);
-          lateral(formulaAlias(id), input.sql);
-        }
+      for (const id of liftedBy(f)) {
+        lifted.add(id);
+        lateral(formulaAlias(id), inputs.get(id)!.sql);
       }
       own.sql.forEach((sql, i) => lateral(formulaStepAlias(f.id, i + 1), sql));
       value = { sql: lateral(formulaAlias(f.id), compiled.sql), type: compiled.type };
@@ -253,11 +279,14 @@ function keepingParamsOnlyIfUsed<T>(p: Params, attempt: () => T | null): T | nul
  * only for the formulas that subquery needs: a formula record name, a looked-up formula, a totalled formula.
  *
  * The formulas one plan works out, those of related tables included, share one budget (`env.budget`, FORMULA_BUDGET
- * when not given) of bound values and SQL. Formulas are worked out in a fixed order: the lookups, rollups and link
- * labels of the table's fields in position order (with the formulas each reads), then the table's own formulas in
- * position order, each after the formulas it uses. The first formula that does not fit is unreadable, as is every
- * formula after it and everything that needs one of them, exactly as for a damaged formula. A plan within the budget
- * is the same as it would be with no budget at all.
+ * when not given) of SQL, bound values and their text, counted for every copy the statement carries (`formulaCost`).
+ * A lookup, rollup or link label is counted as a whole with the formulas it reads: once for the select list, and once
+ * more as the possible sort key (only the largest such copy counts, as a statement has one sort key). A lookup or
+ * rollup a formula uses is counted again with the first formula that copies it into `from`. Formulas are worked out in
+ * a fixed order: the lookups, rollups and link labels of the table's fields in position order (with the formulas each
+ * reads), then the table's own formulas in position order, each after the formulas it uses. The first that does not
+ * fit is unreadable, as is every formula after it and everything that needs one of them, exactly as for a damaged
+ * formula. A plan within the budget is the same as it would be with no budget at all.
  */
 export function buildReadPlan(
   accountId: string, table: TableDef, decision: Decision, related: Related, p: Params, env: ReadEnv,
@@ -265,11 +294,17 @@ export function buildReadPlan(
   const spend = new FormulaSpend(env.budget ?? FORMULA_BUDGET);
   const filter = (d: Decision): string => (d.recordFilter ? ` and ${p.fragment(d.recordFilter)}` : '');
   const visible = (f: FieldDef | undefined): f is FieldDef => f !== undefined && !decision.hiddenFieldIds.has(f.id);
-  /** A formula of a related table worked out over `alias`, with the subqueries it needs; null when it is unreadable there. */
+  /**
+   * A formula of a related table worked out over `alias`, with the subqueries it needs and what they cost; null when it
+   * is unreadable there or does not fit. The field that reads it carries that subquery in the select list, and again
+   * when it is the sort key.
+   */
   const relatedFormula = (r: RelatedTable, alias: string, f: FieldDef) => keepingParamsOnlyIfUsed(p, () => {
-    const scope = formulaScope(r.table, r.decision, plainInputs(alias, r.table, r.decision), p, env, spend);
+    const tally = new FieldTally(spend);
+    const scope = formulaScope(r.table, r.decision, plainInputs(alias, r.table, r.decision), p, env, tally);
     const value = scope.formula(f);
-    return value ? { value, from: scope.from.join('') } : null;
+    if (!value || !spend.admit(tally.cost, tally.cost)) return null;
+    return { value, from: scope.from.join(''), cost: tally.cost };
   });
 
   /** How a field other than a formula is read, and what it gives a formula; null when this caller cannot read it. */
@@ -309,6 +344,7 @@ export function buildReadPlan(
       let value: string;
       let kind: FormulaType;
       let inner = '';
+      let cost = NO_COST;
       if (isPlainType(shown.type)) {
         value = `t.${col(shown.id)}`;
         kind = plainFieldKind(shown.type)!;
@@ -319,6 +355,7 @@ export function buildReadPlan(
         value = formulaOutput(made.value);
         kind = made.value.type;
         inner = made.from;
+        cost = made.cost;
       } else {
         return null;
       }
@@ -329,7 +366,7 @@ export function buildReadPlan(
         select: [`(select ${kind === 'date' ? `${value}::text` : value}${from} as ${c}`],
         readAs: kind === 'number' ? 'number' : 'as-is',
         sort: { sql: looked, cast: FORMULA_CAST[kind] },
-        input: { sql: input, type: kind, subquery: true },
+        input: { sql: input, type: kind, subquery: true, cost },
       };
     }
     if (f.type === 'rollup' && config?.kind === 'rollup') {
@@ -339,6 +376,7 @@ export function buildReadPlan(
       let agg: string;
       let isDate = false;
       let inner = '';
+      let cost = NO_COST;
       if (config.fn === 'count') {
         agg = 'count(*)::numeric';
       } else {
@@ -353,6 +391,7 @@ export function buildReadPlan(
           tc = formulaOutput(made.value);
           isDate = made.value.type === 'date';
           inner = made.from;
+          cost = made.cost;
         } else {
           tc = `c.${col(t.id)}`;
           isDate = t.type === 'date';
@@ -367,7 +406,7 @@ export function buildReadPlan(
         select: [`(select ${isDate ? `${agg}::text` : agg}${from} as ${c}`],
         readAs: isDate ? 'as-is' : 'number',
         sort: { sql: value, cast: isDate ? 'date' : 'numeric' },
-        input: { sql: isDate ? boundDate(value) : boundNumber(value), type: isDate ? 'date' : 'number', subquery: true },
+        input: { sql: isDate ? boundDate(value) : boundNumber(value), type: isDate ? 'date' : 'number', subquery: true, cost },
       };
     }
     return null;
@@ -421,6 +460,7 @@ export function buildReadPlan(
     readAs,
     sort: (fieldId: string) => sorts.get(fieldId) ?? null,
     from: scope.from.join(''),
+    formulaCost: spend.total,
   };
 }
 
