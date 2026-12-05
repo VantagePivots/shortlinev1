@@ -164,7 +164,7 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
             {kinds.map((k) => <option key={k.type} value={k.type}>{k.label}</option>)}
           </select>
         </div>
-        {tablesQuery.isError ? <p className="hint">Other tables couldn't be loaded, so links, lookups and rollups aren't offered.</p> : null}
+        {tablesQuery.isError && !tables ? <p className="hint">Other tables couldn't be loaded, so links, lookups and rollups aren't offered.</p> : null}
         {type === 'link' ? (
           <PickField label="Table to link to" value={p0} onChange={pick(0)} choices={(tables ?? []).map((t) => ({ value: t.id, label: t.name }))} />
         ) : null}

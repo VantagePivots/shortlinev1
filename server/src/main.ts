@@ -6,9 +6,11 @@ import { ConsoleMailer } from './mail/mailer.js';
 
 const config = loadConfig(process.env);
 let app: ReturnType<typeof buildApp> | undefined;
+// Only the message and code are logged: the whole error object can carry connection details.
 const pool = createPool(config.databaseUrl, (err) => {
-  if (app) app.log.error({ err }, `Database connection error: ${err.message}`);
-  else console.error(`Database connection error: ${err.message}`);
+  const code = (err as { code?: unknown }).code;
+  if (app) app.log.error({ code }, `Database connection error: ${err.message}`);
+  else console.error(`Database connection error: ${err.message}${typeof code === 'string' ? ` (${code})` : ''}`);
 });
 await runMigrations(pool);
 app = buildApp({ pool, mailer: new ConsoleMailer(), config }, { logger: true });

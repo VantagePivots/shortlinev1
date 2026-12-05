@@ -1,4 +1,5 @@
 import { screen, within } from '@testing-library/react';
+import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { AddFieldDialog } from './AddFieldDialog';
 import { RecordGrid } from './RecordGrid';
@@ -208,4 +209,15 @@ test('adding a lookup to a table that has records asks for its records again', a
   await user.selectOptions(screen.getByLabelText('Field to show'), 'Serial number');
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await vi.waitFor(() => expect(recordLists()).toBe(2));
+});
+
+test('the tables hint stays away when a refresh of tables already loaded fails', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { status: 500, body: { error: { code: 'internal', message: 'Boom' } } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(['tables', 'app1'], [equipment, workOrders]);
+  renderApp(<AddFieldDialog tableId="t2" appId="app1" onClose={() => undefined} />, '/', client);
+  await vi.waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]) === '/api/apps/app1/tables')).toBe(true));
+  await vi.waitFor(() => expect(client.getQueryState(['tables', 'app1'])?.status).toBe('error'));
+  expect(screen.queryByText("Other tables couldn't be loaded, so links, lookups and rollups aren't offered.")).not.toBeInTheDocument();
+  expect(options('Kind')).toContain('Lookup');
 });
