@@ -2,6 +2,10 @@
 
 Shortline is a hosted app builder for farms and small businesses that want to track their own work in tables, fields and records instead of paying for a big database product. It is built to be used from a phone as easily as from a desktop.
 
+## What it does
+
+People sign up, create apps, and build tables out of fields (text, number, date, checkbox and choice list), then add and edit records in a grid or on a record page. Three more kinds of field connect tables. A link field points each record at a record in another table, picked by searching the target's records. A lookup field shows a field of the linked record, such as a work order showing its machine's serial number. A rollup field counts, totals, averages or finds the smallest or largest of a number or date field across the records in another table that link here, such as a machine's number of work orders and their total cost. A record page lists the records that link to it and can add a new one with the link already filled in. A record that other records link to cannot be deleted until those links are removed, and a table that other tables' fields depend on cannot be deleted either.
+
 The API is Fastify on Postgres, the web app is React with Vite, and everything is TypeScript.
 
 ## Prerequisites
@@ -42,13 +46,11 @@ runs the server and web test suites. The server tests need Postgres running. The
 
     npm run e2e
 
-runs the Playwright smoke test in a desktop browser and in a 360 x 740 phone-sized one. It drops and recreates a database named `shortline_e2e` on the same server as `TEST_DATABASE_URL`, then starts the API on port 3000 and the web app on port 5173, so stop `npm run dev` first. Full-page screenshots are written to `e2e/screenshots/`.
+runs the Playwright tests in three projects: `desktop` (1280 x 800 Chromium), `phone` (360 x 740 Chromium) and `phone-webkit` (the same size in WebKit). One test builds an Equipment table and edits a record; the other builds Equipment and Work Orders with link, lookup and rollup fields and checks the linked list and the link picker. It drops and recreates a database named `shortline_e2e` on the same server as `TEST_DATABASE_URL`, then starts the API on port 3000 and the web app on port 5173, so stop `npm run dev` first. Full-page screenshots are written to `e2e/screenshots/`.
 
 The first time, install the browsers Playwright uses:
 
     npx playwright install chromium webkit
-
-The phone-sized run happens twice, once in Chromium and once in WebKit (Safari's engine).
 
 To use an installed Google Chrome instead of the bundled Chromium, set `E2E_BROWSER_CHANNEL`:
 
@@ -59,6 +61,6 @@ To use an installed Google Chrome instead of the bundled Chromium, set `E2E_BROW
 - `shared/` types and rules used by both sides
 - `server/` the API
 - `web/` the web app
-- `e2e/` the browser smoke test
+- `e2e/` the browser tests
 - `docs/specs/` the design
 - `docs/plans/` the implementation plans

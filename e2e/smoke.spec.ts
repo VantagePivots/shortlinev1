@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
 
 const isPhone = (info: TestInfo) => info.project.name.startsWith('phone');
 
@@ -16,12 +16,14 @@ async function shot(page: Page, info: TestInfo, step: string) {
   await page.screenshot({ path: `screenshots/${info.project.name}-${step}.png`, fullPage: true });
 }
 
-async function addField(page: Page, info: TestInfo, field: { name: string; kind: string; required?: boolean; choices?: string[] }) {
+async function addField(page: Page, info: TestInfo, field: { name: string; kind: string; required?: boolean; choices?: string[]; selects?: Record<string, string> }) {
   await page.getByRole('button', { name: 'Add field' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add field' });
   await expect(dialog).toBeVisible();
   await dialog.getByLabel('Field name').fill(field.name);
   await dialog.getByLabel('Kind').selectOption({ label: field.kind });
+  // The selects appear one after another, each once the one before it has a choice.
+  for (const [label, option] of Object.entries(field.selects ?? {})) await dialog.getByLabel(label, { exact: true }).selectOption({ label: option });
   if (field.choices) await dialog.getByLabel('Choices (one per line)').fill(field.choices.join('\n'));
   if (field.required) await dialog.getByLabel('Required').check();
   await expectNoSidewaysScroll(page, info);
@@ -29,7 +31,7 @@ async function addField(page: Page, info: TestInfo, field: { name: string; kind:
   await expect(dialog).toBeHidden();
 }
 
-test('sign up, build the Equipment table, add and edit a record', async ({ page, request }, info) => {
+async function signUpAndOpenShop(page: Page, request: APIRequestContext, info: TestInfo) {
   const email = `owner+${info.project.name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`;
   const password = 'correct horse 1';
 
@@ -68,16 +70,32 @@ test('sign up, build the Equipment table, add and edit a record', async ({ page,
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'app-list');
   await page.getByRole('link', { name: 'Shop' }).click();
+}
+
+/** Creates a table from the app page and opens it. */
+async function newTable(page: Page, info: TestInfo, name: string) {
+  await page.getByRole('button', { name: 'New table' }).click();
+  await page.getByLabel('Table name').fill(name);
+  await page.getByRole('button', { name: 'Create' }).click();
+  await page.getByRole('link', { name, exact: true }).click();
+  await expect(page.getByRole('button', { name: `Rename table ${name}` })).toBeVisible();
+  await expectNoSidewaysScroll(page, info);
+}
+
+/** Opens the nth record (from 1) of the table on screen: a phone has the pinned link, a desktop the Open link of the row. */
+async function openRecord(page: Page, info: TestInfo, n: number) {
+  if (isPhone(info)) await page.getByRole('link', { name: `Open record ${n}` }).click();
+  else await page.getByRole('link', { name: 'Open', exact: true }).nth(n - 1).click();
+  await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
+}
+
+test('sign up, build the Equipment table, add and edit a record', async ({ page, request }, info) => {
+  await signUpAndOpenShop(page, request, info);
 
   // New table "Equipment".
   await expect(page.getByRole('button', { name: 'Rename app Shop' })).toBeVisible();
   await expectNoSidewaysScroll(page, info);
-  await page.getByRole('button', { name: 'New table' }).click();
-  await page.getByLabel('Table name').fill('Equipment');
-  await page.getByRole('button', { name: 'Create' }).click();
-  await page.getByRole('link', { name: 'Equipment' }).click();
-  await expect(page.getByRole('button', { name: 'Rename table Equipment' })).toBeVisible();
-  await expectNoSidewaysScroll(page, info);
+  await newTable(page, info, 'Equipment');
 
   // The five kinds of field.
   await addField(page, info, { name: 'Name', kind: 'Text', required: true });
@@ -158,4 +176,135 @@ test('sign up, build the Equipment table, add and edit a record', async ({ page,
     await page.reload();
     await expect(page.getByLabel('Year for record 1')).toHaveValue('2021');
   }
+});
+
+/** The open result list must lie inside the visible width. */
+async function expectListInsideViewport(page: Page) {
+  const list = page.locator('.link-results');
+  await expect(list.getByRole('button').first()).toBeVisible();
+  const box = await list.boundingBox();
+  const viewport = page.viewportSize();
+  expect(box, 'result list has a box').not.toBeNull();
+  expect(box!.x, 'result list starts inside the screen').toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width, 'result list ends inside the screen').toBeLessThanOrEqual(viewport!.width);
+}
+
+test('equipment and work orders: link, lookup, rollups and the linked list', async ({ page, request }, info) => {
+  await signUpAndOpenShop(page, request, info);
+  await newTable(page, info, 'Equipment');
+  await addField(page, info, { name: 'Name', kind: 'Text', required: true });
+  await addField(page, info, { name: 'Serial number', kind: 'Text' });
+  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await newTable(page, info, 'Work Orders');
+  await addField(page, info, { name: 'Title', kind: 'Text', required: true });
+  await addField(page, info, { name: 'Cost', kind: 'Number' });
+  await addField(page, info, { name: 'Equipment', kind: 'Link to another table', selects: { 'Table to link to': 'Equipment' } });
+  await addField(page, info, { name: 'Serial number', kind: 'Lookup', selects: { 'Link field': 'Equipment', 'Field to show': 'Serial number' } });
+  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await page.getByRole('link', { name: 'Equipment', exact: true }).click();
+  const rollup = { 'Table that links here': 'Work Orders', 'Link field': 'Equipment' };
+  await addField(page, info, { name: 'Work orders', kind: 'Rollup', selects: { ...rollup, Function: 'Count' } });
+  await addField(page, info, { name: 'Total cost', kind: 'Rollup', selects: { ...rollup, Function: 'Sum', 'Field to total': 'Cost' } });
+
+  // Two machines, so the picker has more than one thing to offer.
+  await page.getByRole('button', { name: 'New record' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('JD 8245R');
+  await page.getByLabel('Serial number', { exact: true }).fill('1RW8245RCLD012345');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+  await page.getByRole('button', { name: 'New record' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Kubota M7');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+
+  // One machine, opened on its own page.
+  await openRecord(page, info, 1);
+  const workOrders = page.getByRole('region', { name: 'Work Orders' });
+  await expect(workOrders).toContainText('No linked records yet.');
+  await expect(page.getByLabel('Work orders', { exact: true })).toHaveText('0');
+  await expectNoSidewaysScroll(page, info);
+
+  // Two work orders added from the machine's page.
+  const orders: [string, string][] = [['Hydraulic leak', '1250.50'], ['Replace filter', '300']];
+  for (const [title, cost] of orders) {
+    await workOrders.getByRole('button', { name: 'Add Work Orders record' }).click();
+    await expect(page.getByRole('group', { name: 'Equipment' }).getByRole('link', { name: 'JD 8245R' })).toBeVisible();
+    await page.getByLabel('Title', { exact: true }).fill(title);
+    await page.getByLabel('Cost', { exact: true }).fill(cost);
+    await expectNoSidewaysScroll(page, info);
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(workOrders.getByRole('link', { name: title })).toBeVisible();
+  }
+  await expect(page.getByLabel('Work orders', { exact: true })).toHaveText('2');
+  await expect(page.getByLabel('Total cost', { exact: true })).toHaveText('1550.5');
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'equipment-record');
+
+  // The work order shows the machine's serial number through the link.
+  await workOrders.getByRole('link', { name: 'Hydraulic leak' }).click();
+  await expect(page.getByLabel('Serial number', { exact: true })).toHaveText('1RW8245RCLD012345');
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'work-order');
+
+  // A machine with work orders can't be deleted.
+  await page.getByRole('group', { name: 'Equipment' }).getByRole('link', { name: 'JD 8245R' }).click();
+  await expect(page.getByLabel('Work orders', { exact: true })).toHaveText('2');
+  await page.getByRole('button', { name: 'Delete' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
+  await expect(page.getByRole('alertdialog')).toContainText('This record is linked from 2 records in Work Orders. Remove those links first.');
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+
+  // A third work order picks the machine by searching.
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Shop' }).click();
+  await page.getByRole('link', { name: 'Work Orders', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
+  await page.getByRole('button', { name: 'New record' }).click();
+  await page.getByLabel('Title', { exact: true }).fill('Grease');
+
+  // The open picker on the record page: both machines listed, inside the screen.
+  const search = page.getByLabel('Search for Equipment');
+  await search.click();
+  await expect(page.locator('.link-results').getByRole('button', { name: 'Kubota M7' })).toBeVisible();
+  await expectListInsideViewport(page);
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'picker-record-page');
+  await search.fill('jd');
+  await expect(page.locator('.link-results').getByRole('button')).toHaveCount(1);
+  await expectListInsideViewport(page);
+  await page.locator('.link-results').getByRole('button', { name: 'JD 8245R' }).click();
+  await expect(page.getByRole('group', { name: 'Equipment' }).getByRole('link', { name: 'JD 8245R' })).toBeVisible();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+  await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
+
+  if (isPhone(info)) {
+    // The grid is read-only on a phone: the link shows as text in the row.
+    await expect(page.getByRole('link', { name: 'Open record 3' })).toHaveText('Grease');
+    await expect(page.getByRole('row').nth(3).getByRole('cell', { name: 'JD 8245R', exact: true })).toBeVisible();
+  } else {
+    await expect(page.getByRole('group', { name: 'Equipment for record 3' }).getByRole('link', { name: 'JD 8245R' })).toBeVisible();
+
+    // (c) Closed link pickers must not make a row taller than a text cell would.
+    const row = page.getByRole('row').nth(3);
+    const linkCell = row.locator('.link-cell');
+    const textCell = row.getByLabel('Title for record 3').locator('xpath=ancestor::div[contains(@class,"cell")][1]');
+    const [linkBox, textBox] = [await linkCell.boundingBox(), await textCell.boundingBox()];
+    expect(linkBox!.height).toBeLessThanOrEqual(textBox!.height + 2);
+    const heights = [];
+    for (const n of [1, 2, 3]) heights.push((await page.getByRole('row').nth(n).boundingBox())!.height);
+    expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(2);
+    await shot(page, info, 'grid-link-closed');
+
+    // (b) The open picker in a grid cell.
+    await page.getByRole('group', { name: 'Equipment for record 3' }).getByRole('button', { name: 'Change' }).click();
+    await expect(page.getByLabel('Search for Equipment for record 3')).toBeFocused();
+    await expect(page.locator('.link-results').getByRole('button', { name: 'Kubota M7' })).toBeVisible();
+    await expectListInsideViewport(page);
+    await shot(page, info, 'picker-grid-cell');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.link-results')).toBeHidden();
+  }
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'work-orders-table');
 });
