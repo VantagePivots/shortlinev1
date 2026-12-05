@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useMemo, useRef } from 'react';
 import type { TableDef } from '@shortline/shared';
 import {
-  checkFormula, fieldRef, formulaErrorText, FORMULA_FUNCTIONS, FORMULA_RESULT_NAMES, type FormulaCheck,
+  checkFormula, fieldRef, formulaErrorText, FORMULA_FUNCTIONS, FORMULA_RESULT_NAMES, isBlankFormula, type FormulaCheck,
 } from '@shortline/shared/formula';
 
 /** Checks a formula's text against the table it is in, by the same rules the server applies. */
@@ -28,10 +28,12 @@ export function FormulaEditor({ table, tables, fieldId, value, onChange, serverE
   const cursor = useRef<number | null>(null);
   const check = useMemo(() => checkFormulaIn(value, table, tables, fieldId), [value, table, tables, fieldId]);
 
+  // Nothing typed yet is not a problem to show; what counts as nothing is the formula reader's own rule.
+  const blank = isBlankFormula(value);
   let line = '';
   if (serverError) line = serverError;
-  else if (value.trim() !== '') line = check.ok ? `Result: ${FORMULA_RESULT_NAMES[check.resultType]}` : formulaErrorText(check.error);
-  const problem = Boolean(serverError) || (value.trim() !== '' && !check.ok);
+  else if (!blank) line = check.ok ? `Result: ${FORMULA_RESULT_NAMES[check.resultType]}` : formulaErrorText(check.error);
+  const problem = Boolean(serverError) || (!blank && !check.ok);
 
   // Put the cursor after an inserted name once the new text is in the box.
   useLayoutEffect(() => {

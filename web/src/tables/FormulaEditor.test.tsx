@@ -29,6 +29,30 @@ test('the line under the box shows the result kind or the problem as the person 
   expect(box).toHaveAccessibleDescription('Result: yes/no');
 });
 
+test('a leading =, a number from its point and spaces of any kind are read as a person means them', async () => {
+  render(<Harness />);
+  const user = userEvent.setup();
+  const box = screen.getByLabelText('Formula');
+  await typeText(user, box, '=[Hours] * .5');
+  expect(box).toHaveAccessibleDescription('Result: number');
+  expect(box).not.toHaveAttribute('aria-invalid');
+  await user.clear(box);
+  await typeText(user, box, '[Notes] <> \u201cx\u201d');
+  expect(box).toHaveAccessibleDescription('Result: yes/no');
+});
+
+test('the box counts as empty exactly when the server would say nothing was typed', () => {
+  const { rerender } = render(<FormulaEditor table={orders} tables={[orders, machines]} fieldId={null} value={'\u00a0\u2003\ufeff'}
+    onChange={() => undefined} />);
+  const box = screen.getByLabelText('Formula');
+  expect(box).toHaveAccessibleDescription('');
+  expect(box).not.toHaveAttribute('aria-invalid');
+  // A line separator is not a space between parts, though trimming text would drop it.
+  rerender(<FormulaEditor table={orders} tables={[orders, machines]} fieldId={null} value={'\u2028'} onChange={() => undefined} />);
+  expect(box).toHaveAccessibleDescription('"\u2028" can\'t be used in a formula (at character 1)');
+  expect(box).toHaveAttribute('aria-invalid', 'true');
+});
+
 test('the line is polite, empty for an empty box, and gives way to a server message', () => {
   const { rerender } = render(<FormulaEditor table={orders} tables={[orders, machines]} fieldId={null} value="" onChange={() => undefined} />);
   const box = screen.getByLabelText('Formula');

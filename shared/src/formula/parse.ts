@@ -38,18 +38,29 @@ function refuse(message: string, at: number): never {
 }
 
 const KEYWORDS: ReadonlySet<string> = new Set<Keyword>(['true', 'false', 'and', 'or', 'not']);
-const SPACE = /[ \t\r\n]/;
-const ONLY_SPACE = /^[ \t\r\n]*$/;
+/** Spaces between parts: tabs, line breaks, every Unicode space separator (the non-breaking space among them) and the byte-order mark. */
+const SPACE = /[\t\r\n\p{Zs}\ufeff]/u;
+const ONLY_SPACE = /^[\t\r\n\p{Zs}\ufeff]*$/u;
 const CONTROL = /\p{Cc}/u;
 const WORD_START = /[\p{L}_]/u;
 const WORD_REST = /[\p{L}\p{M}\p{N}_]/u;
 const DIGIT = /[0-9]/;
-const TWO_CHAR: ReadonlySet<string> = new Set(['!=', '<=', '>=']);
+/** Straight and curly double quotes: any of them opens text and any of them closes it. */
+const TEXT_QUOTES: ReadonlySet<string> = new Set(['"', '\u201c', '\u201d', '\u201e', '\u201f']);
+/** Straight and curly single quotes, which people use for text by mistake. */
+const SINGLE_QUOTES: ReadonlySet<string> = new Set(["'", '\u2018', '\u2019', '\u201a', '\u201b']);
+/** Two-character operators, and what each is read as: <> is the spreadsheet way of writing !=. */
+const TWO_CHAR: ReadonlyMap<string, Punct> = new Map<string, Punct>([['!=', '!='], ['<=', '<='], ['>=', '>='], ['<>', '!=']]);
 const ONE_CHAR: ReadonlySet<string> = new Set(['(', ')', ',', '=', '<', '>', '&', '+', '-', '*', '/']);
 const COMPARE: ReadonlySet<string> = new Set(['=', '!=', '<', '<=', '>', '>=']);
 
 function isControl(c: string): boolean {
   return c !== '\t' && c !== '\r' && c !== '\n' && CONTROL.test(c);
+}
+
+/** True when the text has nothing in it but spaces of any kind, so there is no formula yet. */
+export function isBlankFormula(text: string): boolean {
+  return ONLY_SPACE.test(text);
 }
 
 /** Reads tokens one at a time, only as far as the parser has asked. */
@@ -83,16 +94,16 @@ class Lexer {
     const c = String.fromCodePoint(text.codePointAt(at)!);
 
     if (isControl(c)) refuse("The formula contains a character that can't be used", at);
-    if (c === "'") refuse('Put text in double quotes, like "this"', at);
-    if (c === '"') return this.readText(at);
+    if (SINGLE_QUOTES.has(c)) refuse('Put text in double quotes, like "this"', at);
+    if (TEXT_QUOTES.has(c)) return this.readText(at);
     if (c === '[') return this.readField(at);
-    if (DIGIT.test(c)) return this.readNumber(at);
+    if (DIGIT.test(c) || (c === '.' && DIGIT.test(text[at + 1] ?? ''))) return this.readNumber(at);
     if (WORD_START.test(c)) return this.readWord(at);
 
-    const two = text.slice(at, at + 2);
-    if (TWO_CHAR.has(two)) {
+    const two = TWO_CHAR.get(text.slice(at, at + 2));
+    if (two) {
       this.pos = at + 2;
-      return { t: 'punct', p: two as Punct, at, end: this.pos };
+      return { t: 'punct', p: two, at, end: this.pos };
     }
     if (ONE_CHAR.has(c)) {
       this.pos = at + 1;
@@ -108,12 +119,12 @@ class Lexer {
     for (;;) {
       if (i >= text.length) refuse('Close the text with "', at);
       const c = text[i]!;
-      if (c === '"') {
-        if (text[i + 1] === '"') {
-          v += '"';
-          i += 2;
-          continue;
-        }
+      if (c === '"' && text[i + 1] === '"') {
+        v += '"';
+        i += 2;
+        continue;
+      }
+      if (TEXT_QUOTES.has(c)) {
         this.pos = i + 1;
         return { t: 'str', v, at, end: this.pos };
       }
@@ -148,13 +159,14 @@ class Lexer {
     return { t: 'ref', name, at, end: this.pos };
   }
 
+  /** A number as written, or one written from its point (.5), which is kept as 0.5. */
   private readNumber(at: number): Token {
-    const m = /^(\d+)(?:\.(\d+))?/.exec(this.text.slice(at))!;
+    const m = /^(\d*)(?:\.(\d+))?/.exec(this.text.slice(at))!;
     if (m[1]!.length > 15 || (m[2]?.length ?? 0) > 6) {
       refuse('Numbers in a formula can have up to 15 digits before the point and 6 after', at);
     }
     this.pos = at + m[0].length;
-    return { t: 'num', v: m[0], at, end: this.pos };
+    return { t: 'num', v: m[1] === '' ? `0${m[0]}` : m[0], at, end: this.pos };
   }
 
   private readWord(at: number): Token {
@@ -177,15 +189,14 @@ class Lexer {
       if (!called) refuse(`Write ${lower} with ( ) after it`, at);
       return { t: 'fn', fn: lower, at, end: i };
     }
-    const shown = echoText(word);
-    if (called) refuse(`There is no function named "${shown}"`, at);
-    refuse(`"${shown}" isn't something a formula knows. Put field names in square brackets, like [${shown}]`, at);
+    if (called) refuse(`There is no function named "${echoText(word)}"`, at);
+    refuse('Put field names in square brackets, like [Hours], and text in double quotes, like "Open"', at);
   }
 }
 
 /** Reads a formula's text into a tree, or says what is wrong and where. */
 export function parseFormula(text: string): ParseResult {
-  if (ONLY_SPACE.test(text)) return { ok: false, error: { message: 'Write a formula', at: 0 } };
+  if (isBlankFormula(text)) return { ok: false, error: { message: 'Write a formula', at: 0 } };
   if (text.length > FORMULA_LIMITS.maxLength) {
     return { ok: false, error: { message: 'Keep the formula under 1,000 characters', at: FORMULA_LIMITS.maxLength } };
   }
@@ -205,7 +216,10 @@ class Parser {
     this.lex = new Lexer(text);
   }
 
+  /** The whole formula. One = at the very start, as spreadsheets write formulas, is left out. */
   formula(): Expr {
+    const first = this.lex.peek();
+    if (first.t === 'punct' && first.p === '=') this.lex.next();
     const expr = this.or();
     const tok = this.lex.peek();
     if (tok.t !== 'end') this.misplaced(tok);

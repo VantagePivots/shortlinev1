@@ -1,6 +1,8 @@
 import { expect, test } from 'vitest';
 import type { FormulaNode } from '../src/types.js';
-import { FORMULA_FUNCTIONS, echoText, fieldRef, formulaErrorText, parseFormula, printFormula, type Expr } from '../src/formula/index.js';
+import {
+  FORMULA_FUNCTIONS, echoText, fieldRef, formulaErrorText, isBlankFormula, parseFormula, printFormula, type Expr,
+} from '../src/formula/index.js';
 
 /** The parsed tree, fully bracketed so precedence shows: (+ 1 (* 2 3)). */
 function lisp(e: Expr): string {
@@ -81,7 +83,7 @@ test.each([
   ['1 ! 2', '"!" can\'t be used in a formula (at character 3)'],
   ['1.', '"." can\'t be used in a formula (at character 2)'],
   ['1 + \u0001', 'The formula contains a character that can\'t be used (at character 5)'],
-  ['Hours * 2', '"Hours" isn\'t something a formula knows. Put field names in square brackets, like [Hours] (at character 1)'],
+  ['Hours * 2', 'Put field names in square brackets, like [Hours], and text in double quotes, like "Open" (at character 1)'],
   ['sum(1, 2)', 'There is no function named "sum" (at character 1)'],
   ['today', 'Write today with ( ) after it (at character 1)'],
   ['1234567890123456', 'Numbers in a formula can have up to 15 digits before the point and 6 after (at character 1)'],
@@ -162,7 +164,7 @@ test.each([
   ['[a]]] [b]', '"[b]" doesn\'t belong here (at character 7)'],
   ['"a""b" "c"', '""c"" doesn\'t belong here (at character 8)'],
   ['1 <= >= 2', '">=" doesn\'t belong here (at character 6)'],
-  ['123456 + Hours', '"Hours" isn\'t something a formula knows. Put field names in square brackets, like [Hours] (at character 10)'],
+  ['123456 + Hours', 'Put field names in square brackets, like [Hours], and text in double quotes, like "Open" (at character 10)'],
   ['1 + 2 #', '"#" can\'t be used in a formula (at character 7)'],
   ['1 + 2 +', 'The formula ends too soon (at character 8)'],
   ['1 + 2 +   ', 'The formula ends too soon (at character 11)'],
@@ -174,7 +176,7 @@ test.each([
   ['abs(1 2)', '"2" doesn\'t belong here (at character 7)'],
   ['1 + "x\u0001"', 'The formula contains a character that can\'t be used (at character 7)'],
   ['[a\u007f]', 'The formula contains a character that can\'t be used (at character 3)'],
-  ['1 + 2 Ünï', '"Ünï" isn\'t something a formula knows. Put field names in square brackets, like [Ünï] (at character 7)'],
+  ['1 + 2 Ünï', 'Put field names in square brackets, like [Hours], and text in double quotes, like "Open" (at character 7)'],
   ['1 + 😀', '"😀" can\'t be used in a formula (at character 5)'],
   ['TODAY', 'Write today with ( ) after it (at character 1)'],
   ['Sum (1)', 'There is no function named "Sum" (at character 1)'],
@@ -258,28 +260,108 @@ test('printing then reading gives the same tree for many generated formulas', ()
   }
 });
 
-test('only spaces, tabs and line breaks count as nothing typed; other spaces are characters that can\'t be used', () => {
-  expect(problem(' \t\r\n ')).toBe('Write a formula (at character 1)');
-  expect(problem(' ')).toBe('" " can\'t be used in a formula (at character 1)');
-  expect(problem('   ')).toBe('" " can\'t be used in a formula (at character 3)');
-  expect(problem('1 + 2')).toBe('" " can\'t be used in a formula (at character 4)');
-  expect(problem('﻿')).toBe('"﻿" can\'t be used in a formula (at character 1)');
-  expect(problem(' ')).toBe('" " can\'t be used in a formula (at character 1)');
+test('any space, the byte-order mark, tabs and line breaks are spaces between parts; only those is nothing typed', () => {
+  for (const blank of [' \t\r\n ', '\u00a0', '\u00a0 \u2003\u3000', '\ufeff', '\u202f\u205f\u2009']) {
+    expect(problem(blank)).toBe('Write a formula (at character 1)');
+    expect(isBlankFormula(blank)).toBe(true);
+  }
+  expect(isBlankFormula('\u00a01')).toBe(false);
+  expect(tree('1\u00a0+\u20032')).toBe('(+ 1 2)');
+  expect(tree('\ufeff[Hours]\u00a0*\u00a02')).toBe('(* [Hours] 2)');
+  expect(tree('abs\u00a0(1)')).toBe('(abs 1)');
 });
-
 test('a message repeats at most 40 characters of what was typed', () => {
   const word = `a${'b'.repeat(200)}`;
   const cut = `a${'b'.repeat(39)}…`;
-  expect(problem(word)).toBe(`"${cut}" isn't something a formula knows. Put field names in square brackets, like [${cut}] (at character 1)`);
   expect(problem(`${word}(1)`)).toBe(`There is no function named "${cut}" (at character 1)`);
   expect(problem(`1 "${'x'.repeat(100)}"`)).toBe(`""${'x'.repeat(39)}…" doesn't belong here (at character 3)`);
   expect(problem(`1 [${'y'.repeat(100)}]`)).toBe(`"[${'y'.repeat(39)}…" doesn't belong here (at character 3)`);
-  expect(problem(`${'é'.repeat(40)} + 1`))
-    .toBe(`"${'é'.repeat(40)}" isn't something a formula knows. Put field names in square brackets, like [${'é'.repeat(40)}] (at character 1)`);
 });
 
 test('text is shortened by whole characters, never inside one', () => {
   expect(echoText('😀'.repeat(41))).toBe(`${'😀'.repeat(40)}…`);
   expect(echoText('😀'.repeat(40))).toBe('😀'.repeat(40));
   expect(echoText('')).toBe('');
+});
+
+const BARE_WORD = 'Put field names in square brackets, like [Hours], and text in double quotes, like "Open"';
+
+/** Each first mistake from the review: what was typed, and what it now reads as. */
+test.each([
+  ['\u201cabc\u201d', '"abc"'],
+  ['[Hours]\u00a0* 2', '(* [Hours] 2)'],
+  ['=[Hours]*[Rate]', '(* [Hours] [Rate])'],
+  ['[Hours] * .5', '(* [Hours] 0.5)'],
+  ['[Hours] <> 2', '(!= [Hours] 2)'],
+])('%j reads as %s', (text, expected) => {
+  expect(tree(text)).toBe(expected);
+});
+
+test('[Status] = Open says to bracket field names and quote text, at the word', () => {
+  expect(problem('[Status] = Open')).toBe(`${BARE_WORD} (at character 12)`);
+  expect(problem('Open')).toBe(`${BARE_WORD} (at character 1)`);
+  // A function name, a keyword, or a word followed by ( is not a bare word.
+  expect(problem('Open(1)')).toBe('There is no function named "Open" (at character 1)');
+  expect(problem('today')).toBe('Write today with ( ) after it (at character 1)');
+  expect(tree('[a] = true and not false or true')).toBe('(or (and (= [a] true) (not false)) true)');
+});
+
+test('curly double quotes open and close text as a straight quote does, in any pairing', () => {
+  for (const [open, close] of [['\u201c', '\u201d'], ['\u201e', '\u201c'], ['\u201f', '\u201d'], ['"', '\u201d'], ['\u201c', '"'], ['\u201d', '\u201d']]) {
+    expect(tree(`${open}Open${close}`)).toBe('"Open"');
+  }
+  expect(tree('[Status] = \u201cOpen\u201d')).toBe('(= [Status] "Open")');
+  // A doubled straight quote is still the escape inside curly-quoted text; a curly quote ends it.
+  expect(tree('\u201csay ""hi""\u201d')).toBe('"say \\"hi\\""');
+  expect(tree('"a\u201d & "b"')).toBe('(& "a" "b")');
+  expect(problem('\u201cabc')).toBe('Close the text with " (at character 1)');
+});
+
+test('curly and straight single quotes used as text quotes say to use double quotes, at the quote', () => {
+  for (const q of ["'", '\u2018', '\u2019', '\u201a', '\u201b']) {
+    expect(problem(`1 & ${q}abc${q}`)).toBe('Put text in double quotes, like "this" (at character 5)');
+  }
+  // Inside text they are just characters.
+  expect(tree('"it\u2019s" & "\u2018a\u2019"')).toBe('(& "it\u2019s" "\u2018a\u2019")');
+});
+
+test('one = at the very start is left out; a second is not, and positions still count from the start of what was typed', () => {
+  expect(tree('=1')).toBe('1');
+  expect(tree('  = [a] + 1')).toBe('(+ [a] 1)');
+  expect(problem('==1')).toBe('"=" doesn\'t belong here (at character 2)');
+  expect(problem('=[Hours] * ')).toBe('The formula ends too soon (at character 12)');
+  expect(problem('= 1 # 2')).toBe('"#" can\'t be used in a formula (at character 5)');
+  expect(problem('=')).toBe('The formula ends too soon (at character 2)');
+  expect(tree('1 = 1')).toBe('(= 1 1)');
+});
+
+test('<> is read as !=, and both print as !=', () => {
+  expect(tree('[a] <> 1')).toBe(tree('[a] != 1'));
+  expect(reprint('[a]<>1')).toBe('[a] != 1');
+  expect(problem('1 <> <> 2')).toBe('"<>" doesn\'t belong here (at character 6)');
+  expect(tree('1 < -2')).toBe('(< 1 (neg 2))');
+});
+
+test('a number may start with a point and is kept with a 0 in front', () => {
+  expect(tree('.5')).toBe('0.5');
+  expect(tree('-.25 + .123456')).toBe('(+ (neg 0.25) 0.123456)');
+  expect(reprint('.5 * [a]')).toBe('0.5 * [a]');
+  expect(problem('.1234567')).toBe('Numbers in a formula can have up to 15 digits before the point and 6 after (at character 1)');
+  expect(problem('1 + .')).toBe('"." can\'t be used in a formula (at character 5)');
+  expect(problem('1.')).toBe('"." can\'t be used in a formula (at character 2)');
+});
+
+test('positions stay right after spaces of any kind and a left-out =', () => {
+  expect(problem('\u00a0\u2003\u3000[Hours] #')).toBe('"#" can\'t be used in a formula (at character 12)');
+  expect(problem('\ufeff=\u00a0Open')).toBe(`${BARE_WORD} (at character 4)`);
+  expect(problem('=\u2003\u201cabc')).toBe('Close the text with " (at character 3)');
+});
+
+test('every new form reads, prints in the usual way, and reads back to the same tree', () => {
+  for (const text of ['\u201cabc\u201d', '[Hours]\u00a0* 2', '=[Hours]*[Rate]', '[Hours] * .5', '[Hours] <> 2', '\u201ea ""b""\u201f',
+    '\ufeff= .5 <> [x]\u3000and\u00a0\u201cy\u201d = "z"']) {
+    const printed = reprint(text);
+    expect(printed).not.toMatch(/[\u201c-\u201f\u00a0\u2003\u3000\ufeff]|<>|^=/);
+    expect(tree(printed)).toBe(tree(text));
+  }
 });
