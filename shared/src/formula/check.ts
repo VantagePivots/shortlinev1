@@ -275,12 +275,14 @@ function typeTree(
 
 /**
  * Applies the kind rules to a stored tree with field ids, taking each field's kind from `typeOf`. Null when the tree
- * fails the stored shape check or any rule, or uses a field with no kind to give; otherwise every node's kind.
+ * fails the stored shape check or any rule, or uses a field with no kind to give; otherwise the checked copy of the
+ * tree, which has only the parts each node may have, and every node's kind in that copy.
  */
 export function typeStoredFormula(
-  ast: FormulaNode, typeOf: (fieldId: string) => FormulaType | 'link' | null,
+  raw: FormulaNode, typeOf: (fieldId: string) => FormulaType | 'link' | null,
 ): TypedFormula | null {
-  if (!copyNode(ast, { n: 0 }, 0)) return null;
+  const ast = copyNode(raw, { n: 0 }, 0);
+  if (!ast) return null;
   const kindOf = (id: string): FormulaType | null => {
     const t = typeOf(id);
     return t === 'link' ? null : t;

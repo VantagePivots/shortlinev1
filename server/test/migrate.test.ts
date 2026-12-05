@@ -42,3 +42,10 @@ test('005 gives every account a time zone, UTC unless one is chosen', async () =
     where table_schema = 'core' and table_name = 'accounts' and column_name = 'time_zone'`);
   expect(col.rows).toEqual([{ is_nullable: 'NO', column_default: "'UTC'::text" }]);
 });
+
+test('006 adds date and today functions that never raise', async () => {
+  const h = await makeHarness();
+  const { rows } = await h.pool.query(`select core.formula_date(2026, 2, 31)::text as a, core.formula_date(2024, 2, 29)::text as b,
+    core.formula_date(1e300, 1, 1)::text as c, core.formula_today('Nope/Zone') = (now() at time zone 'UTC')::date as d`);
+  expect(rows).toEqual([{ a: null, b: '2024-02-29', c: null, d: true }]);
+});

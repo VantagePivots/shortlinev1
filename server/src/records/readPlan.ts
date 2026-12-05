@@ -1,10 +1,13 @@
-// How a table's records are read: the select list, the record label, and the link labels, lookups and rollups that
-// read from other tables. Each related table is read under the caller's own `view` decision on it, so a hidden field
-// or a record outside its filter never shows through a link.
-import type { CellValue, FieldDef, LinkConfig, PlainFieldType, RecordDto, TableDef } from '@shortline/shared';
+// How a table's records are read: the select list, the record label, the link labels, lookups and rollups that
+// read from other tables, and the formulas worked out over each record. Each related table is read under the caller's
+// own `view` decision on it, so a hidden field or a record outside its filter never shows through a link, and a
+// formula is read only when every field it uses, directly or through other fields, can be read.
+import type { CellValue, FieldDef, FormulaType, LinkConfig, PlainFieldType, RecordDto, TableDef } from '@shortline/shared';
+import { formulaRefs, readFormulaConfig } from '@shortline/shared/formula';
 import type { Decision } from '../access/authorize.js';
 import { isPlainType } from '../schema/fieldTypes.js';
-import { columnName, labelAlias, qualified, quoteIdent } from '../tenant/names.js';
+import { columnName, formulaAlias, formulaStepAlias, labelAlias, qualified, quoteIdent } from '../tenant/names.js';
+import { boundNumber, compileFormula, formulaOutput, todaySql, type FormulaInputs, type FormulaValue } from './formulaSql.js';
 import type { Params } from './params.js';
 
 export type SortCast = 'text' | 'numeric' | 'date' | 'boolean';
@@ -12,7 +15,10 @@ export interface RelatedTable { table: TableDef; decision: Decision }   // the c
 export type Related = ReadonlyMap<string, RelatedTable>;                // keyed by table id
 
 /** What a field's raw value turns into: a number, a link, or the text or boolean Postgres returns (dates as 'YYYY-MM-DD'). */
-type ReadAs = 'number' | 'link' | 'as-is';
+export type ReadAs = 'number' | 'link' | 'as-is';
+
+/** What the records are read for: the account's time zone, for today(). */
+export interface ReadEnv { timeZone: string }
 
 export interface ReadPlan {
   fields: FieldDef[];                                       // fields this caller may read, position order
@@ -20,12 +26,20 @@ export interface ReadPlan {
   label: string;                                            // this table's label expression over alias r
   sort(fieldId: string): SortKey | null;                    // null for a field the caller cannot read
   readAs: ReadonlyMap<string, ReadAs>;                      // keyed by field id, one entry per readable field
+  from: string;                                             // the formula subqueries that follow '<T> as r'; '' when there are none
 }
 
 export interface SortKey { sql: string; cast: SortCast }
 
 const SORT_CAST: Record<PlainFieldType, SortCast> = {
   text: 'text', number: 'numeric', date: 'date', checkbox: 'boolean', choice: 'text',
+};
+
+const FORMULA_CAST: Record<FormulaType, SortCast> = { number: 'numeric', text: 'text', date: 'date', checkbox: 'boolean' };
+
+/** The kind of value a plain field gives a formula. */
+const PLAIN_KIND: Record<PlainFieldType, FormulaType> = {
+  text: 'text', number: 'number', date: 'date', checkbox: 'checkbox', choice: 'text',
 };
 
 const col = (fieldId: string): string => quoteIdent(columnName(fieldId));
@@ -81,13 +95,30 @@ const readableIn = (r: RelatedTable, fieldId: string | null): FieldDef | null =>
   return f && !r.decision.hiddenFieldIds.has(f.id) ? f : null;
 };
 
-export function buildReadPlan(accountId: string, table: TableDef, decision: Decision, related: Related, p: Params): ReadPlan {
+/**
+ * The plan for reading a table's records as this caller. A formula is compiled from its stored tree over the inputs
+ * the plan itself reads, so it sees exactly what the caller may see; it is unreadable (left out of `fields`, `select`
+ * and sorting) when its settings fail their check, it uses a field that is gone, hidden or unreadable, it is part of a
+ * loop, or the kind it works out to is not the one stored. Each readable formula is worked out once per record in its
+ * own `cross join lateral (… offset 0)` subquery, which `from` holds in an order where a formula follows every formula
+ * it uses; a lookup or rollup a formula uses is read once per record the same way, and a formula too long for one SQL
+ * expression is worked out in steps of its own just before it. A formula that is not readable (one in a loop, one that
+ * uses a field that no longer exists, …) adds nothing to `from`, and a table with no readable formula has `from` ''.
+ */
+export function buildReadPlan(
+  accountId: string, table: TableDef, decision: Decision, related: Related, p: Params, env: ReadEnv,
+): ReadPlan {
   const filter = (d: Decision): string => (d.recordFilter ? ` and ${p.fragment(d.recordFilter)}` : '');
   const visible = (f: FieldDef | undefined): f is FieldDef => f !== undefined && !decision.hiddenFieldIds.has(f.id);
 
-  const fields: FieldDef[] = [];
   const readAs = new Map<string, ReadAs>();
   const sorts = new Map<string, SortKey>();
+  const selects = new Map<string, string[]>();
+  /**
+   * What each readable field other than a link and a formula gives a formula. `subquery` marks a lookup or rollup: a
+   * formula reads it from a subquery of its own in `from`, so it is worked out once per record however often it is used.
+   */
+  const inputs = new Map<string, FormulaValue & { subquery?: true }>();
   const select = ['r.id::text as id', 'r.version', 'r.created_at', 'r.updated_at', `${labelExpr('r', table, decision)} as _label`];
 
   for (const f of table.fields) {
@@ -96,9 +127,10 @@ export function buildReadPlan(accountId: string, table: TableDef, decision: Deci
     const config = f.config;
 
     if (isPlainType(f.type)) {
-      select.push(f.type === 'date' ? `r.${c}::text as ${c}` : `r.${c}`);
+      selects.set(f.id, [f.type === 'date' ? `r.${c}::text as ${c}` : `r.${c}`]);
       readAs.set(f.id, f.type === 'number' ? 'number' : 'as-is');
       sorts.set(f.id, { sql: `r.${c}`, cast: SORT_CAST[f.type] });
+      inputs.set(f.id, { sql: `r.${c}`, type: PLAIN_KIND[f.type] });
     } else if (f.type === 'link' && config?.kind === 'link') {
       const target = viewable(related, config.targetTableId);
       const label = target
@@ -106,7 +138,7 @@ export function buildReadPlan(accountId: string, table: TableDef, decision: Deci
           + ` where t.id = r.${c}${filter(target.decision)}), 'Record ' || r.${c}::text)`
         : `'Record ' || r.${c}::text`;
       const shownLabel = `case when r.${c} is null then null else ${label} end`;
-      select.push(`r.${c}::text as ${c}`, `${shownLabel} as ${quoteIdent(labelAlias(f.id))}`);
+      selects.set(f.id, [`r.${c}::text as ${c}`, `${shownLabel} as ${quoteIdent(labelAlias(f.id))}`]);
       readAs.set(f.id, 'link');
       sorts.set(f.id, { sql: shownLabel, cast: 'text' });
     } else if (f.type === 'lookup' && config?.kind === 'lookup') {
@@ -117,9 +149,10 @@ export function buildReadPlan(accountId: string, table: TableDef, decision: Deci
       if (!target || !shown || !isPlainType(shown.type)) continue;
       const from = ` from ${qualified(accountId, target.table.id)} as t where t.id = r.${col(link.id)}${filter(target.decision)})`;
       const value = `t.${col(shown.id)}`;
-      select.push(`(select ${shown.type === 'date' ? `${value}::text` : value}${from} as ${c}`);
+      selects.set(f.id, [`(select ${shown.type === 'date' ? `${value}::text` : value}${from} as ${c}`]);
       readAs.set(f.id, shown.type === 'number' ? 'number' : 'as-is');
       sorts.set(f.id, { sql: `(select ${value}${from}`, cast: SORT_CAST[shown.type] });
+      inputs.set(f.id, { sql: `(select ${value}${from}`, type: PLAIN_KIND[shown.type], subquery: true });
     } else if (f.type === 'rollup' && config?.kind === 'rollup') {
       const child = viewable(related, config.childTableId);
       const link = child ? readableIn(child, config.linkFieldId) : null;
@@ -140,12 +173,91 @@ export function buildReadPlan(accountId: string, table: TableDef, decision: Deci
         } else continue;
       }
       const from = ` from ${qualified(accountId, child.table.id)} as c where c.${col(link.id)} = r.id${filter(child.decision)})`;
-      select.push(`(select ${isDate ? `${agg}::text` : agg}${from} as ${c}`);
+      selects.set(f.id, [`(select ${isDate ? `${agg}::text` : agg}${from} as ${c}`]);
       readAs.set(f.id, isDate ? 'as-is' : 'number');
       sorts.set(f.id, { sql: `(select ${agg}${from}`, cast: isDate ? 'date' : 'numeric' });
-    } else {
-      continue;
+      const value = `(select ${agg}${from}`;
+      inputs.set(f.id, isDate ? { sql: value, type: 'date', subquery: true } : { sql: boundNumber(value), type: 'number', subquery: true });
     }
+  }
+
+  // Formulas, each compiled at most once; a formula met again while it is being compiled is in a loop.
+  const from: string[] = [];
+  const lifted = new Set<string>();
+  const formulas = new Map<string, FormulaValue | null | 'compiling'>();
+  const byId = new Map(table.fields.map((f) => [f.id, f]));
+  let today: string | null = null;
+  /** The steps of the formula being compiled: subqueries that go into `from` just before it, if it compiles. */
+  let steps: { fieldId: string; sql: string[] } | null = null;
+  const lateral = (alias: string, sql: string): string => {
+    from.push(` cross join lateral (select ${sql} as v offset 0) as ${quoteIdent(alias)}`);
+    return `${quoteIdent(alias)}.v`;
+  };
+  const formulaInputs: FormulaInputs = {
+    field(fieldId) {
+      const f = byId.get(fieldId);
+      if (!visible(f)) return null;
+      if (f.type !== 'formula') {
+        const input = inputs.get(f.id);
+        return input ? { sql: input.subquery ? `${quoteIdent(formulaAlias(f.id))}.v` : input.sql, type: input.type } : null;
+      }
+      return formula(f);
+    },
+    get today() {
+      today ??= todaySql(p, env.timeZone);
+      return today;
+    },
+    step(sql) {
+      const own = steps!;
+      own.sql.push(sql);
+      return `${quoteIdent(formulaStepAlias(own.fieldId, own.sql.length))}.v`;
+    },
+  };
+  const formula = (f: FieldDef): FormulaValue | null => {
+    const known = formulas.get(f.id);
+    if (known === 'compiling') return null;
+    if (known !== undefined) return known;
+    formulas.set(f.id, 'compiling');
+    const outer = steps;
+    const own = { fieldId: f.id, sql: [] as string[] };
+    steps = own;
+    let compiled: FormulaValue | null;
+    try {
+      compiled = compileFormula(f.config, formulaInputs, p);
+    } finally {
+      steps = outer;
+    }
+    let value: FormulaValue | null = null;
+    if (compiled) {
+      // The lookups and rollups it uses are read once per record, ahead of it, then its steps in the order made.
+      for (const id of formulaRefs(readFormulaConfig(f.config)!.ast)) {
+        const input = inputs.get(id);
+        if (input?.subquery && !lifted.has(id)) {
+          lifted.add(id);
+          lateral(formulaAlias(id), input.sql);
+        }
+      }
+      own.sql.forEach((sql, i) => lateral(formulaStepAlias(f.id, i + 1), sql));
+      value = { sql: lateral(formulaAlias(f.id), compiled.sql), type: compiled.type };
+    }
+    formulas.set(f.id, value);
+    return value;
+  };
+
+  const fields: FieldDef[] = [];
+  for (const f of table.fields) {
+    if (!visible(f)) continue;
+    if (f.type === 'formula') {
+      const value = formula(f);
+      if (!value) continue;
+      const out = formulaOutput(value);
+      selects.set(f.id, [`${value.type === 'date' ? `${out}::text` : out} as ${col(f.id)}`]);
+      readAs.set(f.id, value.type === 'number' ? 'number' : 'as-is');
+      sorts.set(f.id, { sql: out, cast: FORMULA_CAST[value.type] });
+    }
+    const items = selects.get(f.id);
+    if (!items) continue;
+    select.push(...items);
     fields.push(f);
   }
 
@@ -155,6 +267,7 @@ export function buildReadPlan(accountId: string, table: TableDef, decision: Deci
     label: labelExpr('r', table, decision),
     readAs,
     sort: (fieldId: string) => sorts.get(fieldId) ?? null,
+    from: from.join(''),
   };
 }
 

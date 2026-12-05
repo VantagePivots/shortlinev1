@@ -366,6 +366,15 @@ test('a stored tree is typed only when its shape passes, and every node gets a k
   expect(typeStoredFormula(ok('[Hours] * 2').ast, asText)).toBeNull();
 });
 
+test('a stored tree is typed from a checked copy: extra properties on the input never reach the result', () => {
+  const raw = { k: 'op', op: '*', a: { k: 'field', id: 'hours', sql: 'x' }, b: { k: 'num', v: '2', extra: 1 }, evil: true };
+  const typed = typeStoredFormula(raw as unknown as FormulaNode, typeOf(orders))!;
+  expect(typed.ast).toEqual({ k: 'op', op: '*', a: { k: 'field', id: 'hours' }, b: { k: 'num', v: '2' } });
+  expect(typed.ast).not.toBe(raw);
+  expect(typed.types.get(typed.ast)).toBe('number');
+  expect(typed.types.has(raw as unknown as FormulaNode)).toBe(false);
+});
+
 /** Every problem a formula can be refused with, each path driven once. */
 function everyProblem(): string[] {
   const lost = { ...orders.fields[8]!, id: 'lost', name: 'Lost', config: { kind: 'lookup' as const, linkFieldId: 'machine', targetFieldId: 'gone' } };

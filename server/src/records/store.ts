@@ -1,5 +1,6 @@
 import type { FieldDef, Page, RecordDto, TableDef } from '@shortline/shared';
 import type { AccessContext, Action, Authorize, Decision } from '../access/authorize.js';
+import { accountTimeZone } from '../accounts/timeZone.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { appChanging, isForeignKeyViolation, notFound, pgCode } from '../lib/common.js';
@@ -125,8 +126,13 @@ export class RecordStore {
     return out;
   }
 
+  /** The read plan; the account's time zone is read only when the table or a table it reads from has a formula. */
   private async plan(ctx: AccessContext, table: TableDef, decision: Decision, p: Params): Promise<ReadPlan> {
-    return buildReadPlan(ctx.accountId, table, decision, await this.related(ctx, table), p);
+    const related = await this.related(ctx, table);
+    const hasFormula = (t: TableDef) => t.fields.some((f) => f.type === 'formula');
+    const formulas = hasFormula(table) || [...related.values()].some((r) => hasFormula(r.table));
+    const timeZone = formulas ? await accountTimeZone(this.pool, ctx.accountId) : 'UTC';
+    return buildReadPlan(ctx.accountId, table, decision, related, p, { timeZone });
   }
 
   async list(ctx: AccessContext, table: TableDef, opts: ListOptions): Promise<Page<RecordDto>> {
@@ -186,7 +192,7 @@ export class RecordStore {
     const limitParam = p.add(pageSize + 1);
     const sql = `select q.*${sort?.cast === 'date' ? ', q._sort::text as _sortv' : ''}
       from (select r.id as _rid, ${plan.select}${sort ? `, ${sort.sql} as _sort` : ''}
-        from ${qualified(ctx.accountId, table.id)} as r ${where.length ? `where ${where.join(' and ')}` : ''}) as q
+        from ${qualified(ctx.accountId, table.id)} as r${plan.from} ${where.length ? `where ${where.join(' and ')}` : ''}) as q
       ${keyset.length ? `where ${keyset.join(' and ')}` : ''}
       order by ${order} limit ${limitParam}`;
 
@@ -220,7 +226,7 @@ export class RecordStore {
     const where = [`r.id = ${p.add(rid)}::bigint`];
     if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
     const { rows } = await guarded(() => this.pool.query<Row>(
-      `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r where ${where.join(' and ')}`, p.values));
+      `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r${plan.from} where ${where.join(' and ')}`, p.values));
     if (!rows[0]) throw notFound();
     return rowToDto(plan, rows[0]);
   }
@@ -241,7 +247,8 @@ export class RecordStore {
         const written = await write(c);
         if (!written) return undefined;
         const { rows } = await c.query<Row>(
-          `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r where r.id = ${p.add(written.id)}::bigint`, p.values);
+          `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r${plan.from} where r.id = ${p.add(written.id)}::bigint`,
+          p.values);
         return rowToDto(plan, rows[0]!);
       });
     } catch (err) {

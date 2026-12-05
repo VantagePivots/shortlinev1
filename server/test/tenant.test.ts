@@ -2,6 +2,7 @@ import { trackHarnesses } from './harness.js';
 import { withTransaction } from '../src/db.js';
 import {
   schemaName, tableName, columnName, quoteIdent, qualified, linkConstraintName, linkIndexName, labelAlias, fieldIdFromConstraint,
+  formulaAlias, formulaStepAlias,
 } from '../src/tenant/names.js';
 import { createTenantSchema } from '../src/tenant/schema.js';
 
@@ -15,6 +16,18 @@ test('names are built from ids only', () => {
   expect(() => tableName('x"; drop schema core; --')).toThrow('not a uuid');
   expect(() => quoteIdent('Robert"); drop')).toThrow();
   expect(quoteIdent('t_abc')).toBe('"t_abc"');
+});
+
+test('formula subquery aliases come from the field id', () => {
+  expect(formulaAlias(id)).toBe('x_0b9d2c3e4f5a4b6c8d7e9f0a1b2c3d4e');
+  expect(() => formulaAlias('x"; drop')).toThrow('not a uuid');
+});
+
+test('the steps of a long formula are named from the field id and a whole step number', () => {
+  expect(formulaStepAlias(id, 3)).toBe('x_0b9d2c3e4f5a4b6c8d7e9f0a1b2c3d4e_3');
+  expect(quoteIdent(formulaStepAlias(id, 9999))).toBe('"x_0b9d2c3e4f5a4b6c8d7e9f0a1b2c3d4e_9999"');
+  for (const bad of [-1, 1.5, Number.NaN, Infinity]) expect(() => formulaStepAlias(id, bad)).toThrow('not a step number');
+  expect(() => formulaStepAlias('x"; drop', 1)).toThrow('not a uuid');
 });
 
 test('upper-case ids are lower-cased and non-canonical forms are rejected', () => {

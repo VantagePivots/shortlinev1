@@ -17,6 +17,13 @@ export const columnName = (fieldId: string): string => `f_${hex(fieldId)}`;
 export const linkConstraintName = (fieldId: string): string => `k_${hex(fieldId)}`;
 export const linkIndexName = (fieldId: string): string => `i_${hex(fieldId)}`;
 export const labelAlias = (fieldId: string): string => `l_${hex(fieldId)}`;
+export const formulaAlias = (fieldId: string): string => `x_${hex(fieldId)}`;
+
+/** The alias of one step of a long formula, worked out in its own subquery: x_<hex>_<step>. */
+export function formulaStepAlias(fieldId: string, step: number): string {
+  if (!Number.isSafeInteger(step) || step < 0) throw new Error('not a step number');
+  return `x_${hex(fieldId)}_${step}`;
+}
 
 const CONSTRAINT_RE = /^k_([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/;
 

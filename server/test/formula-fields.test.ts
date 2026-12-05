@@ -99,15 +99,14 @@ test('a formula is never written', async () => {
   }
 });
 
-test('records of a table with a formula still read, without the formula in values', async () => {
+test('records of a table with a formula read with the formula worked out', async () => {
   const s = await buildShop(makeHarness);
   const f = await formula(s, s.workOrders.id, 'Double cost', '[Cost] * 2');
   await s.reload();
   const made = await s.store.create(s.ctx, s.workOrders, { [s.f.title]: 'Fix', [s.f.cost]: 4 });
-  expect(made.values).not.toHaveProperty(f.id);
+  expect(made.values).toMatchObject({ [f.id]: 8 });
   const page = await s.store.list(s.ctx, s.workOrders, {});
-  expect(page.items[0]!.values).toMatchObject({ [s.f.cost]: 4 });
-  expect(page.items[0]!.values).not.toHaveProperty(f.id);
+  expect(page.items[0]!.values).toMatchObject({ [s.f.cost]: 4, [f.id]: 8 });
 });
 
 test('damaged formula settings load as no settings instead of failing', async () => {
