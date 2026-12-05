@@ -5,7 +5,7 @@ import { FormAlert, Page, TextField } from '../ui';
 import { useAuth } from './AuthProvider';
 
 export function SignInPage() {
-  const { signIn } = useAuth();
+  const { signIn, notice } = useAuth();
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -27,6 +27,7 @@ export function SignInPage() {
 
   return (
     <Page title="Sign in">
+      {notice ? <p role="status">{notice}</p> : null}
       <form onSubmit={submit} noValidate>
         <TextField label="Email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} error={errors.fields.email} />
         <TextField label="Password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={errors.fields.password} />

@@ -48,8 +48,16 @@ function Layout() {
 
 /** Sends anyone not signed in to the sign-in screen. The server still decides what a signed-in person may see. */
 function RequireSignIn({ children }: { children: ReactNode }) {
-  const { me, loading } = useAuth();
+  const { me, loading, loadError, retry } = useAuth();
   if (loading) return <p role="status" className="page">Loading...</p>;
+  if (loadError) {
+    return (
+      <section className="page">
+        <p role="alert" className="form-alert">{loadError}</p>
+        <button type="button" onClick={retry}>Try again</button>
+      </section>
+    );
+  }
   if (!me) return <Navigate to="/signin" replace />;
   return children;
 }

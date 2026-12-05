@@ -1,11 +1,16 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { Me } from '@shortline/shared';
-import { api, ApiFailure } from '../api/client';
+import { api, ApiFailure, onUnauthenticated } from '../api/client';
 
 interface Auth {
   me: Me | null;
   loading: boolean;
+  /** Why who-is-signed-in could not be read (not the same as nobody being signed in). */
+  loadError: string | null;
+  /** Shown on the sign-in page after a session ended while the app was open. */
+  notice: string | null;
+  retry(): void;
   signIn(email: string, password: string): Promise<void>;
   signOut(): Promise<void>;
   /** Re-reads who is signed in; used after a call that starts a session (accepting an invite). */
@@ -14,12 +19,15 @@ interface Auth {
 
 const AuthContext = createContext<Auth | null>(null);
 
+const SESSION_ENDED = 'Your session ended. Sign in to continue.';
+const UNEXPECTED = 'Something went wrong. Try again.';
+
+/** Null means nobody is signed in (a 401); any other failure throws. */
 async function loadMe(): Promise<Me | null> {
   try {
     return await api<Me>('GET', '/api/me');
   } catch (err) {
-    // 401 simply means nobody is signed in. A lost connection leaves the sign-in screen, which says so on submit.
-    if (err instanceof ApiFailure) return null;
+    if (err instanceof ApiFailure && err.status === 401) return null;
     throw err;
   }
 }
@@ -27,18 +35,47 @@ async function loadMe(): Promise<Me | null> {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const queryClient = useQueryClient();
+  const meRef = useRef<Me | null>(null);
+  meRef.current = me;
 
   useEffect(() => {
     let current = true;
-    void loadMe().then((found) => {
-      if (!current) return;
-      setMe(found);
-      setLoading(false);
-    });
+    loadMe().then(
+      (found) => {
+        if (!current) return;
+        setMe(found);
+        setLoading(false);
+      },
+      (err: unknown) => {
+        if (!current) return;
+        setLoadError(err instanceof ApiFailure ? err.message : UNEXPECTED);
+        setLoading(false);
+      },
+    );
     return () => {
       current = false;
     };
+  }, [attempt]);
+
+  useEffect(
+    () =>
+      onUnauthenticated(() => {
+        if (!meRef.current) return;
+        queryClient.clear();
+        setMe(null);
+        setNotice(SESSION_ENDED);
+      }),
+    [queryClient],
+  );
+
+  const retry = useCallback(() => {
+    setLoadError(null);
+    setLoading(true);
+    setAttempt((n) => n + 1);
   }, []);
 
   const refresh = useCallback(async () => {
@@ -51,6 +88,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await api('POST', '/api/auth/login', { email, password });
     queryClient.clear();
     setMe(await loadMe());
+    setNotice(null);
   }, [queryClient]);
 
   const signOut = useCallback(async () => {
@@ -64,7 +102,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setMe(null);
   }, [queryClient]);
 
-  const value = useMemo(() => ({ me, loading, signIn, signOut, refresh }), [me, loading, signIn, signOut, refresh]);
+  const value = useMemo(() => ({ me, loading, loadError, notice, retry, signIn, signOut, refresh }), [me, loading, loadError, notice, retry, signIn, signOut, refresh]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
