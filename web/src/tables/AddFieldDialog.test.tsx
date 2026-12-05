@@ -264,3 +264,27 @@ test('a server message about the formula shows under the box until the text chan
   await user.type(box, ' ');
   expect(box).toHaveAccessibleDescription('Result: number');
 });
+
+test('lookup and rollup pickers offer simple formulas of the right kind', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { body: [orders, machines] } });
+  openOrders();
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Field name'), 'Due');
+  await user.selectOptions(await screen.findByLabelText('Kind'), 'Lookup');
+  await user.selectOptions(screen.getByLabelText('Link field'), 'Machine');
+  expect(options('Field to show')).toEqual(['', 'Name', 'Last service', 'Service due', 'Overdue']);
+});
+
+test('a rollup totals simple number formulas but not formulas that use a lookup', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { body: [orders, machines] } });
+  renderApp(<AddFieldDialog tableId="t6" appId="app1" onClose={() => undefined} />);
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Field name'), 'Spent');
+  await user.selectOptions(await screen.findByLabelText('Kind'), 'Rollup');
+  await user.selectOptions(screen.getByLabelText('Table that links here'), 'Work Orders');
+  await user.selectOptions(screen.getByLabelText('Link field'), 'Machine');
+  await user.selectOptions(screen.getByLabelText('Function'), 'Sum');
+  expect(options('Field to total')).toEqual(['', 'Hours', 'Rate', 'Parts cost', 'Total']);
+  await user.selectOptions(screen.getByLabelText('Function'), 'Largest');
+  expect(options('Field to total')).toEqual(['', 'Hours', 'Rate', 'Parts cost', 'Total']);
+});

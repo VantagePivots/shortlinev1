@@ -1,6 +1,7 @@
 import { useId, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { FieldConfig, FieldDef, FieldType, RollupFn, TableDef } from '@shortline/shared';
+import { lookupTargetProblem, rollupTargetProblem } from '@shortline/shared/formula';
 import { api, ApiFailure, formErrors } from '../api/client';
 import { FormAlert, TextField } from '../ui';
 import { ChoicesField, linesOf } from './ChoicesField';
@@ -29,18 +30,17 @@ const FUNCTIONS: { fn: RollupFn; label: string }[] = [
   { fn: 'max', label: 'Largest' },
 ];
 
-const PLAIN: FieldType[] = ['text', 'number', 'date', 'checkbox', 'choice'];
-const isPlain = (f: FieldDef) => PLAIN.includes(f.type);
+/** The fields of a table that a lookup may show: plain fields and simple formulas, by the shared rule. */
+const lookupable = (table: TableDef | undefined) => (table?.fields ?? []).filter((f) => lookupTargetProblem(f, table!.fields) === null);
 const linksTo = (f: FieldDef, tableId?: string) =>
   f.config?.kind === 'link' && (tableId === undefined || f.config.targetTableId === tableId);
 const targetOf = (f: FieldDef | undefined) => (f?.config?.kind === 'link' ? f.config.targetTableId : undefined);
 
-/** The field types a rollup function can total: sum and average need numbers; smallest and largest also take dates. */
-function totalTypes(fn: RollupFn): FieldType[] {
-  return fn === 'sum' || fn === 'avg' ? ['number'] : fn === 'count' ? [] : ['number', 'date'];
-}
+/** The fields of a child table a rollup function may total (sum and average: numbers; smallest and largest: numbers or dates), by the shared rule. */
+const totalable = (child: TableDef | undefined, fn: RollupFn | undefined) =>
+  fn && fn !== 'count' ? (child?.fields ?? []).filter((f) => rollupTargetProblem(fn, f, child!.fields) === null) : [];
 const functionsFor = (child: TableDef | undefined) =>
-  FUNCTIONS.filter(({ fn }) => fn === 'count' || (child?.fields ?? []).some((f) => totalTypes(fn).includes(f.type)));
+  FUNCTIONS.filter(({ fn }) => fn === 'count' || totalable(child, fn).length > 0);
 
 /** A labelled select that starts on a blank option. */
 function PickField({ label, value, onChange, choices }: {
@@ -83,7 +83,7 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
 
   const thisTable = tables?.find((t) => t.id === tableId);
   const byId = (id: string | undefined) => tables?.find((t) => t.id === id);
-  const myLinks = (thisTable?.fields ?? []).filter((f) => linksTo(f) && (byId(targetOf(f))?.fields ?? []).some(isPlain));
+  const myLinks = (thisTable?.fields ?? []).filter((f) => linksTo(f) && lookupable(byId(targetOf(f))).length > 0);
   const childTables = (tables ?? []).filter((t) => t.fields.some((f) => linksTo(f, tableId)));
   const kinds = [
     ...KINDS,
@@ -99,7 +99,7 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
   const rollupChild = childTables.find((t) => t.id === p0);
   const rollupLinks = (rollupChild?.fields ?? []).filter((f) => linksTo(f, tableId));
   const rollupFns = functionsFor(rollupChild);
-  const totals = (rollupChild?.fields ?? []).filter((f) => fn && totalTypes(fn).includes(f.type));
+  const totals = totalable(rollupChild, fn);
 
   /** Sets one select and blanks every select after it. */
   const pick = (index: number) => (value: string) => setPicks((old) => [...old.slice(0, index), value]);
@@ -180,7 +180,7 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
             <PickField label="Link field" value={p0} onChange={pick(0)} choices={myLinks.map((f) => ({ value: f.id, label: f.name }))} />
             {lookupLink ? (
               <PickField label="Field to show" value={p1} onChange={pick(1)}
-                choices={(byId(targetOf(lookupLink))?.fields ?? []).filter(isPlain).map((f) => ({ value: f.id, label: f.name }))} />
+                choices={lookupable(byId(targetOf(lookupLink))).map((f) => ({ value: f.id, label: f.name }))} />
             ) : null}
           </>
         ) : null}

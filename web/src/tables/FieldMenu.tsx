@@ -7,7 +7,7 @@ import { ChoicesField, linesOf } from './ChoicesField';
 import { ConfirmDialog, deleteQuestion, Modal } from './Dialogs';
 import { checkFormulaIn, FormulaEditor } from './FormulaEditor';
 import { fetchAppTables, recordsKey, tableKey, tablesKey } from './useRecords';
-import { isPlain, recordNameField } from './values';
+import { isSimpleValue, recordNameField } from './values';
 
 type View = 'closed' | 'options' | 'rename' | 'choices' | 'formula' | 'delete';
 
@@ -84,7 +84,7 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
   const queryClient = useQueryClient();
   const appId = table.appId;
   const namesRecords = recordNameField(table)?.id === field.id;
-  const canNameRecords = isPlain(field);
+  const canNameRecords = isSimpleValue(field, table);
   const [view, setView] = useState<View>('closed');
   const [name, setName] = useState(field.name);
   const [nameError, setNameError] = useState<string | undefined>();

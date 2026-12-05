@@ -189,7 +189,10 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .formula-fields { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
 .formula-fields button { min-height: var(--tap); max-width: 100%; overflow-wrap: anywhere; text-align: left; }
 .formula-functions { margin-bottom: 16px; }
-.formula-functions summary { display: flex; align-items: center; min-height: var(--tap); font-weight: 600; cursor: pointer; }
+.formula-functions summary { display: flex; align-items: center; gap: 8px; min-height: var(--tap); font-weight: 600; cursor: pointer; list-style: none; }
+.formula-functions summary::-webkit-details-marker { display: none; }
+.formula-functions summary::before { content: '\25B8'; flex: none; }
+.formula-functions[open] summary::before { content: '\25BE'; }
 .formula-functions ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
 .formula-functions li { overflow-wrap: anywhere; }
 .formula-functions code { font-weight: 700; overflow-wrap: anywhere; }

@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { useNavigate } from 'react-router-dom';
 import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { linkTable, machine, NAME_ID, record, table, workOrder, YEAR_ID } from './fixtures';
+import { linkTable, machine, machines, NAME_ID, order, orders, record, table, workOrder, YEAR_ID } from './fixtures';
 import { recordKey } from './useRecords';
 
 const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
@@ -221,4 +221,35 @@ describe('a new record started from a parent', () => {
     expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { f_link: 'r1' } });
     expect(await screen.findByLabelText('Name')).toHaveValue('Tractor 1');
   });
+});
+
+test('the record form shows formulas as text and never sends them', async () => {
+  const saved = order(1, { f_name6: 'JD 8245R', f_last: '2020-01-01', f_due: '2020-06-29', f_overdue: true });
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t6': { body: machines }, 'GET /api/tables/t6/records/o1': { body: saved },
+    'GET /api/tables/t6/records': { body: { items: [], nextCursor: null } }, 'GET /api/apps/app1/tables': { body: [orders, machines] },
+    'GET /api/tables/t5/records': { body: { items: [], nextCursor: null } },
+    'PATCH /api/tables/t6/records/o1': { body: { ...saved, version: 2 } } });
+  renderApp(<App />, '/tables/t6/records/o1');
+  const user = userEvent.setup();
+  const name = await screen.findByLabelText('Name');
+  const due = screen.getByLabelText('Service due');
+  expect([due.tagName, due.textContent]).toEqual(['OUTPUT', '2020-06-29']);
+  expect(screen.getByLabelText('Overdue')).toHaveTextContent('Yes');
+  await user.type(name, ' 2');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(calls('PATCH')).toHaveLength(1));
+  expect(JSON.parse(String(calls('PATCH')[0]?.[1]?.body))).toEqual({ version: 1, values: { f_name6: 'JD 8245R 2' } });
+});
+
+test('a new record with a formula sends no formula value', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t6': { body: machines }, 'GET /api/apps/app1/tables': { body: [orders, machines] },
+    'GET /api/tables/t6/records': { body: { items: [], nextCursor: null } },
+    'POST /api/tables/t6/records': { status: 201, body: order(2, { f_name6: 'Kubota' }) } });
+  renderApp(<App />, '/tables/t6/records/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Name'), 'Kubota');
+  expect(screen.getByLabelText('Service due').tagName).toBe('OUTPUT');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(calls('POST')).toHaveLength(1));
+  expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { f_name6: 'Kubota' } });
 });

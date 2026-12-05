@@ -204,3 +204,29 @@ test('a formula field has no Required button', async () => {
   await user.click(await screen.findByRole('button', { name: 'Field options for Total' }));
   expect(screen.queryByRole('button', { name: 'Required' })).not.toBeInTheDocument();
 });
+
+test('a simple formula can name records; one that uses a lookup cannot; neither is offered Required', async () => {
+  mockApi({ 'GET /api/me': { body: owner } });
+  const user = userEvent.setup();
+  const { unmount } = renderApp(<FieldMenu field={orders.fields.find((f) => f.id === 'f_total')!} table={orders} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Total' }));
+  expect(screen.getByRole('button', { name: 'Use as record name' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Required' })).not.toBeInTheDocument();
+  unmount();
+  renderApp(<FieldMenu field={orders.fields.find((f) => f.id === 'f_job')!} table={orders} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Job' }));
+  expect(screen.queryByRole('button', { name: 'Use as record name' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Edit formula' })).toBeInTheDocument();
+});
+
+test('choosing a formula as the record name sends it and refreshes the record lists', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'PATCH /api/tables/t5': { body: { ...orders, labelFieldId: 'f_total' } } });
+  const user = userEvent.setup();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const invalidate = vi.spyOn(client, 'invalidateQueries');
+  renderApp(<FieldMenu field={orders.fields.find((f) => f.id === 'f_total')!} table={orders} />, '/', client);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Total' }));
+  await user.click(screen.getByRole('button', { name: 'Use as record name' }));
+  await vi.waitFor(() => expect(patchBodies()).toEqual([{ labelFieldId: 'f_total' }]));
+  await vi.waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['records'] }));
+});

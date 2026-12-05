@@ -1,15 +1,30 @@
-import type { CellValue, FieldDef, LinkValue, TableDef } from '@shortline/shared';
+import type { CellValue, FieldDef, FieldType, FormulaType, LinkValue, TableDef } from '@shortline/shared';
+import { isSimpleFormula, readFormulaConfig } from '@shortline/shared/formula';
 
-/** Lookup and rollup values come from other records; they are shown but never written. */
-export const isCalculated = (field: FieldDef): boolean => field.type === 'lookup' || field.type === 'rollup';
+/** Lookup, rollup and formula values are worked out by the server; they are shown but never written. */
+export const isCalculated = (field: FieldDef): boolean => field.type === 'lookup' || field.type === 'rollup' || field.type === 'formula';
 
 /** Text, number, date, checkbox and choice fields: the kinds whose value is stored in the record itself. */
 export const isPlain = (field: FieldDef): boolean => field.type !== 'link' && !isCalculated(field);
 
-/** The field a table's records are named by, by the server's rule: the chosen field while it is a plain field of the table, else the first plain field by position. */
+/**
+ * A plain field, or a formula that uses only plain fields (directly or through other such formulas): what a lookup can
+ * show, a rollup can total and records can be named by. The rule for a formula is the shared one.
+ */
+export function isSimpleValue(field: FieldDef, table: TableDef): boolean {
+  return field.type === 'formula' ? isSimpleFormula(field, table.fields) : isPlain(field);
+}
+
+/** What kind of value a field holds: a formula's result kind (checkbox for yes/no), else the field's own type. */
+export function valueKind(field: FieldDef): FieldType | FormulaType {
+  if (field.type !== 'formula') return field.type;
+  return readFormulaConfig(field.config)?.resultType ?? 'formula';
+}
+
+/** The field a table's records are named by, by the server's rule: the chosen field while it is a plain field or a simple formula, else the first plain field by position. */
 export function recordNameField(table: TableDef): FieldDef | null {
   const chosen = table.labelFieldId === null ? undefined : table.fields.find((f) => f.id === table.labelFieldId);
-  if (chosen && isPlain(chosen)) return chosen;
+  if (chosen && isSimpleValue(chosen, table)) return chosen;
   return [...table.fields].sort((a, b) => a.position - b.position).find(isPlain) ?? null;
 }
 

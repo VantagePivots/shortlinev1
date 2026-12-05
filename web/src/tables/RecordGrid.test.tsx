@@ -5,7 +5,7 @@ import { Route, Routes, useParams } from 'react-router-dom';
 import type { RecordDto, TableDef } from '@shortline/shared';
 import { RecordGrid } from './RecordGrid';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { linkTable, machine, NAME_ID, record, table, workOrder, YEAR_ID } from './fixtures';
+import { linkTable, machine, machines, NAME_ID, order, record, table, workOrder, YEAR_ID } from './fixtures';
 
 const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
 
@@ -259,6 +259,13 @@ describe('on a phone', () => {
   });
   afterEach(() => {
     window.matchMedia = original;
+  });
+
+  test('the pinned cell shows a formula record name', async () => {
+    mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t6/records': { body: { items: [
+      order(1, { f_name6: 'JD 8245R', f_last: '2020-01-01', f_due: '2020-06-29', f_overdue: true })], nextCursor: null } } });
+    renderApp(<RecordGrid table={{ ...machines, labelFieldId: 'f_due' }} />);
+    expect(await screen.findByRole('link', { name: 'Open record 1' })).toHaveTextContent(/^2020-06-29$/);
   });
 
   test('cells are plain text and each row is one link to its record', async () => {
@@ -644,4 +651,24 @@ test('after a version conflict a link cell cannot be changed or cleared until Re
   expect(within(picker()).getByRole('button', { name: 'Clear' })).toBeDisabled();
   expect(screen.queryByRole('button', { name: 'Try saving again' })).not.toBeInTheDocument();
   expect(bodies).toHaveLength(1);
+});
+
+test('formula cells are read-only text: numbers, Yes/No, and nothing for blank', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t6/records': { body: { items: [
+    order(1, { f_name6: 'JD 8245R', f_last: '2020-01-01', f_due: '2020-06-29', f_overdue: true }),
+    order(2, { f_name6: 'Kubota M7', f_last: null, f_due: null, f_overdue: null }),
+  ], nextCursor: null } } });
+  renderApp(<RecordGrid table={machines} />);
+  expect(await screen.findByRole('cell', { name: '2020-06-29' })).toBeInTheDocument();
+  expect(screen.getByRole('cell', { name: 'Yes' })).toBeInTheDocument();
+  expect(screen.queryByLabelText('Service due for record 1')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Overdue for record 2')).not.toBeInTheDocument();
+  expect(screen.queryByText('No')).not.toBeInTheDocument();
+});
+
+test('a value missing from the record reads as blank, not No, for a yes/no formula', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t6/records': { body: { items: [order(1, { f_name6: 'JD 8245R' })], nextCursor: null } } });
+  renderApp(<RecordGrid table={machines} />);
+  await screen.findByLabelText('Name for record 1');
+  expect(screen.queryByText('No')).not.toBeInTheDocument();
 });
