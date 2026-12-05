@@ -110,3 +110,22 @@ test('the forms of an app come by table name, then position, whatever order they
   expect(got.map((f) => f.id)).toEqual([barnsSecond, barnsFirst, unitsSecond, unitsFirst, loadsSecond, loadsFirst]);
   expect(got.map((f) => f.tableId)).toEqual([barns, barns, s.units, s.units, s.loads, s.loads]);
 });
+
+test('the form list of an app holds only that app\'s forms', async () => {
+  const s = await setup();
+  const mine = async (call: typeof s.call, appName: string) => {
+    const app = (await call('POST', '/api/apps', { name: appName })).json().id as string;
+    const table = (await call('POST', `/api/apps/${app}/tables`, { name: 'Things' })).json().id as string;
+    const field = (await call('POST', `/api/tables/${table}/fields`, { name: 'Label', type: 'text' })).json().id as string;
+    const form = (await call('POST', `/api/tables/${table}/forms`, { name: `${appName} form`, fields: [entry(field)] })).json().id as string;
+    return { app, summary: { id: form, tableId: table, name: `${appName} form`, tableName: 'Things' } };
+  };
+  const second = await mine(s.call, 'Second app');
+  const otherCall = s.as((await s.h.signUpVerified()).cookie);
+  const other = await mine(otherCall, 'Other account');
+  await s.call('POST', `/api/tables/${s.loads}/forms`, s.body);
+  const own = (await s.call('GET', `/api/apps/${s.app}/forms`)).json() as AppFormSummary[];
+  expect(own.map((f) => f.name)).toEqual(['Load entry']);
+  expect((await s.call('GET', `/api/apps/${second.app}/forms`)).json()).toEqual([second.summary]);
+  expect((await otherCall('GET', `/api/apps/${other.app}/forms`)).json()).toEqual([other.summary]);
+});
