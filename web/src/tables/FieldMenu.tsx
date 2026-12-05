@@ -92,7 +92,7 @@ export function FieldMenu({ field }: { field: FieldDef }) {
           <div className="menu-list">
             <button type="button" onClick={() => setView('rename')}>Rename</button>
             {field.type === 'choice' ? <button type="button" onClick={editChoices}>Edit choices</button> : null}
-            {field.type !== 'checkbox' ? (
+            {field.type !== 'checkbox' && field.type !== 'lookup' && field.type !== 'rollup' ? (
               <button type="button" aria-pressed={field.required} disabled={patch.isPending} onClick={() => patch.mutate({ required: !field.required })}>
                 Required
               </button>

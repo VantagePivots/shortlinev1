@@ -2,6 +2,7 @@ import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { FieldDef } from '@shortline/shared';
 import { FieldMenu } from './FieldMenu';
+import { field } from './fixtures';
 import { mockApi, owner, renderApp } from '../test-utils';
 
 const kind: FieldDef = { id: 'f_kind', tableId: 't1', name: 'Kind', type: 'choice', required: false, position: 0, options: ['Red', 'Gold'], config: null };
@@ -47,4 +48,19 @@ test('fields that are not choice lists have no Edit choices', async () => {
   await user.click(await screen.findByRole('button', { name: 'Field options for Name' }));
   expect(screen.getByRole('button', { name: 'Rename' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Edit choices' })).not.toBeInTheDocument();
+});
+
+test('Required is offered for a link but not for a lookup or a rollup', async () => {
+  const link = field('f_link', 't2', 'Equipment', 'link', { kind: 'link', targetTableId: 't1' });
+  const lookup = field('f_look', 't2', 'Serial', 'lookup', { kind: 'lookup', linkFieldId: 'f_link', targetFieldId: 'f_serial' });
+  const rollup = field('f_roll', 't1', 'Orders', 'rollup', { kind: 'rollup', childTableId: 't2', linkFieldId: 'f_link', fn: 'count', targetFieldId: null });
+  mockApi({ 'GET /api/me': { body: owner } });
+  const user = userEvent.setup();
+  for (const [f, offered] of [[link, true], [lookup, false], [rollup, false]] as const) {
+    const { unmount } = renderApp(<FieldMenu field={f} />);
+    await user.click(await screen.findByRole('button', { name: `Field options for ${f.name}` }));
+    expect(screen.getByRole('button', { name: 'Rename' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Required' }) !== null).toBe(offered);
+    unmount();
+  }
 });

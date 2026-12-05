@@ -9,11 +9,16 @@ type Values = Record<string, CellValue>;
 type RecordPages = InfiniteData<Page<RecordDto>, string | null>;
 
 export const tableKey = (tableId: string) => ['table', tableId] as const;
+export const tablesKey = (appId: string) => ['tables', appId] as const;
 export const recordsKey = (tableId: string) => ['records', tableId] as const;
 export const recordKey = (tableId: string, id: string) => ['record', tableId, id] as const;
 
 export async function fetchTable(tableId: string): Promise<TableDef> {
   return api<TableDef>('GET', `/api/tables/${tableId}`);
+}
+
+export async function fetchAppTables(appId: string): Promise<TableDef[]> {
+  return api<TableDef[]>('GET', `/api/apps/${appId}/tables`);
 }
 
 function listPath(tableId: string, sort: Sort, cursor: string | null): string {

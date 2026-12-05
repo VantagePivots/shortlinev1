@@ -1,12 +1,13 @@
-import { screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AddFieldDialog } from './AddFieldDialog';
 import { mockApi, owner, renderApp } from '../test-utils';
+import { equipment, workOrders } from './fixtures';
 
 const saved = { id: 'f9', tableId: 't1', name: 'Colour', type: 'choice', required: false, position: 2, options: ['Red', 'Green'] };
 
 function open(onClose = vi.fn()) {
-  renderApp(<AddFieldDialog tableId="t1" onClose={onClose} />);
+  renderApp(<AddFieldDialog tableId="t1" appId="app1" onClose={onClose} />);
   return onClose;
 }
 
@@ -78,4 +79,114 @@ test('Cancel closes without saving', async () => {
   await userEvent.setup().click(screen.getByRole('button', { name: 'Cancel' }));
   expect(onClose).toHaveBeenCalled();
   expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'POST')).toBe(false);
+});
+
+const options = (label: string) => within(screen.getByLabelText(label)).getAllByRole('option').map((o) => o.textContent);
+const body = () => JSON.parse(String(fetchMock.mock.calls.find((c) => c[1]?.method === 'POST')?.[1]?.body));
+
+function openOn(tableId: string, tables: unknown = [equipment, workOrders]) {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { body: tables },
+    [`POST /api/tables/${tableId}/fields`]: { status: 201, body: {} } });
+  renderApp(<AddFieldDialog tableId={tableId} appId="app1" onClose={() => undefined} />);
+}
+
+test('a link lists every table in this app, offers Required, and sends the table id', async () => {
+  openOn('t2');
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Field name'), 'Backup machine');
+  await screen.findByRole('option', { name: 'Link to another table' });
+  await user.selectOptions(screen.getByLabelText('Kind'), 'Link to another table');
+  expect(await screen.findByLabelText('Table to link to')).toBeInTheDocument();
+  expect(options('Table to link to')).toEqual(['', 'Equipment', 'Work Orders']);
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await user.selectOptions(screen.getByLabelText('Table to link to'), 'Equipment');
+  await user.click(screen.getByLabelText('Required'));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(body()).toEqual({ name: 'Backup machine', type: 'link', required: true, config: { kind: 'link', targetTableId: 't1' } }));
+});
+
+test("a lookup picks one of this table's links and a plain field of its target; Rollup is not offered", async () => {
+  openOn('t2');
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Field name'), 'Serial');
+  await screen.findByRole('option', { name: 'Lookup' });
+  expect(options('Kind')).not.toContain('Rollup');
+  await user.selectOptions(screen.getByLabelText('Kind'), 'Lookup');
+  expect(options('Link field')).toEqual(['', 'Equipment']);
+  await user.selectOptions(screen.getByLabelText('Link field'), 'Equipment');
+  expect(options('Field to show')).toEqual(['', 'Name', 'Serial number', 'Year']);
+  expect(screen.queryByLabelText('Required')).not.toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText('Field to show'), 'Serial number');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(body()).toEqual({ name: 'Serial', type: 'lookup', config: { kind: 'lookup', linkFieldId: 'f_link', targetFieldId: 'f_serial' } }));
+});
+
+test('a rollup picks the linking table, its link, a function and the field to total', async () => {
+  openOn('t1');
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Field name'), 'Work orders');
+  await screen.findByRole('option', { name: 'Rollup' });
+  expect(options('Kind')).not.toContain('Lookup');
+  await user.selectOptions(screen.getByLabelText('Kind'), 'Rollup');
+  expect(options('Table that links here')).toEqual(['', 'Work Orders']);
+  await user.selectOptions(screen.getByLabelText('Table that links here'), 'Work Orders');
+  expect(options('Link field')).toEqual(['', 'Equipment']);
+  await user.selectOptions(screen.getByLabelText('Link field'), 'Equipment');
+  expect(options('Function')).toEqual(['', 'Count', 'Sum', 'Average', 'Smallest', 'Largest']);
+  await user.selectOptions(screen.getByLabelText('Function'), 'Sum');
+  expect(options('Field to total')).toEqual(['', 'Cost']);
+  await user.selectOptions(screen.getByLabelText('Function'), 'Largest');
+  expect(options('Field to total')).toEqual(['', 'Cost', 'Opened']);
+  await user.selectOptions(screen.getByLabelText('Function'), 'Count');
+  expect(screen.queryByLabelText('Field to total')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(body()).toEqual({ name: 'Work orders', type: 'rollup',
+    config: { kind: 'rollup', childTableId: 't2', linkFieldId: 'f_link', fn: 'count', targetFieldId: null } }));
+});
+
+test('changing an earlier select clears the later ones and Save waits for them again', async () => {
+  openOn('t1');
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Field name'), 'Total cost');
+  await screen.findByRole('option', { name: 'Rollup' });
+  await user.selectOptions(screen.getByLabelText('Kind'), 'Rollup');
+  await user.selectOptions(screen.getByLabelText('Table that links here'), 'Work Orders');
+  await user.selectOptions(screen.getByLabelText('Link field'), 'Equipment');
+  await user.selectOptions(screen.getByLabelText('Function'), 'Sum');
+  await user.selectOptions(screen.getByLabelText('Field to total'), 'Cost');
+  const save = screen.getByRole('button', { name: 'Save' });
+  expect(save).toBeEnabled();
+  await user.selectOptions(screen.getByLabelText('Function'), 'Average');
+  expect(screen.getByLabelText('Field to total')).toHaveValue('');
+  expect(save).toBeDisabled();
+  await user.selectOptions(screen.getByLabelText('Field to total'), 'Cost');
+  expect(save).toBeEnabled();
+  await user.selectOptions(screen.getByLabelText('Table that links here'), '');
+  expect(screen.queryByLabelText('Link field')).not.toBeInTheDocument();
+  expect(save).toBeDisabled();
+});
+
+test('the new kinds are not offered while the tables load or when they fail to load', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { status: 500, body: { error: { code: 'internal', message: 'Boom' } } } });
+  renderApp(<AddFieldDialog tableId="t1" appId="app1" onClose={() => undefined} />);
+  expect(options('Kind')).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list']);
+  await screen.findByText("Other tables couldn't be loaded, so links, lookups and rollups aren't offered.");
+  expect(options('Kind')).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list']);
+});
+
+test('a refused link shows the server message and keeps the dialog open', async () => {
+  mockApi({
+    'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { body: [equipment, workOrders] },
+    'POST /api/tables/t2/fields': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { targetTableId: 'That table is not in this app' } } } },
+  });
+  const onClose = vi.fn();
+  renderApp(<AddFieldDialog tableId="t2" appId="app1" onClose={onClose} />);
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Field name'), 'Backup');
+  await screen.findByRole('option', { name: 'Link to another table' });
+  await user.selectOptions(screen.getByLabelText('Kind'), 'Link to another table');
+  await user.selectOptions(screen.getByLabelText('Table to link to'), 'Equipment');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText('That table is not in this app')).toBeInTheDocument();
+  expect(onClose).not.toHaveBeenCalled();
 });

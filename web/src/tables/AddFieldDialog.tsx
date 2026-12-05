@@ -1,11 +1,11 @@
-import { useState, type FormEvent } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { FieldDef, FieldType } from '@shortline/shared';
+import { useId, useState, type FormEvent } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { FieldConfig, FieldDef, FieldType, RollupFn, TableDef } from '@shortline/shared';
 import { api, ApiFailure, formErrors } from '../api/client';
 import { FormAlert, TextField } from '../ui';
 import { ChoicesField, linesOf } from './ChoicesField';
 import { Modal } from './Dialogs';
-import { tableKey } from './useRecords';
+import { fetchAppTables, tableKey, tablesKey } from './useRecords';
 
 const KINDS: { type: FieldType; label: string }[] = [
   { type: 'text', label: 'Text' },
@@ -15,34 +15,119 @@ const KINDS: { type: FieldType; label: string }[] = [
   { type: 'choice', label: 'Choice list' },
 ];
 
+const LINK_KINDS: { type: FieldType; label: string }[] = [{ type: 'link', label: 'Link to another table' }];
+const LOOKUP_KIND = { type: 'lookup', label: 'Lookup' } as const;
+const ROLLUP_KIND = { type: 'rollup', label: 'Rollup' } as const;
+
+const FUNCTIONS: { fn: RollupFn; label: string }[] = [
+  { fn: 'count', label: 'Count' },
+  { fn: 'sum', label: 'Sum' },
+  { fn: 'avg', label: 'Average' },
+  { fn: 'min', label: 'Smallest' },
+  { fn: 'max', label: 'Largest' },
+];
+
+const PLAIN: FieldType[] = ['text', 'number', 'date', 'checkbox', 'choice'];
+const isPlain = (f: FieldDef) => PLAIN.includes(f.type);
+const linksTo = (f: FieldDef, tableId?: string) =>
+  f.config?.kind === 'link' && (tableId === undefined || f.config.targetTableId === tableId);
+const targetOf = (f: FieldDef | undefined) => (f?.config?.kind === 'link' ? f.config.targetTableId : undefined);
+
+/** The field types a rollup function can total: sum and average need numbers; smallest and largest also take dates. */
+function totalTypes(fn: RollupFn): FieldType[] {
+  return fn === 'sum' || fn === 'avg' ? ['number'] : fn === 'count' ? [] : ['number', 'date'];
+}
+const functionsFor = (child: TableDef | undefined) =>
+  FUNCTIONS.filter(({ fn }) => fn === 'count' || (child?.fields ?? []).some((f) => totalTypes(fn).includes(f.type)));
+
+/** A labelled select that starts on a blank option. */
+function PickField({ label, value, onChange, choices }: {
+  label: string; value: string; onChange(value: string): void; choices: { value: string; label: string }[];
+}) {
+  const id = useId();
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <select id={id} value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="" />
+        {choices.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+      </select>
+    </div>
+  );
+}
 
 interface Props {
   tableId: string;
+  appId: string;
   onClose(): void;
   onAdded?(field: FieldDef): void;
 }
 
-export function AddFieldDialog({ tableId, onClose, onAdded }: Props) {
+export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
   const queryClient = useQueryClient();
+  const tablesQuery = useQuery({ queryKey: tablesKey(appId), queryFn: () => fetchAppTables(appId) });
+  const tables = tablesQuery.data;
   const [name, setName] = useState('');
   const [type, setType] = useState<FieldType>('text');
   const [choices, setChoices] = useState('');
   const [required, setRequired] = useState(false);
+  // The picks of a link, lookup or rollup, in the order the selects appear; changing one clears the rest.
+  const [picks, setPicks] = useState<string[]>([]);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [general, setGeneral] = useState<string | null>(null);
 
   const options = linesOf(choices);
-  const ready = name.trim() !== '' && (type !== 'choice' || options.length > 0);
+
+  const thisTable = tables?.find((t) => t.id === tableId);
+  const byId = (id: string | undefined) => tables?.find((t) => t.id === id);
+  const myLinks = (thisTable?.fields ?? []).filter((f) => linksTo(f) && (byId(targetOf(f))?.fields ?? []).some(isPlain));
+  const childTables = (tables ?? []).filter((t) => t.fields.some((f) => linksTo(f, tableId)));
+  const kinds = [
+    ...KINDS,
+    ...(tables ? LINK_KINDS : []),
+    ...(myLinks.length > 0 ? [LOOKUP_KIND] : []),
+    ...(childTables.length > 0 ? [ROLLUP_KIND] : []),
+  ];
+
+  const [p0 = '', p1 = '', p2 = '', p3 = ''] = picks;
+  const fn = (p2 || undefined) as RollupFn | undefined;
+  const lookupLink = myLinks.find((f) => f.id === p0);
+  const rollupChild = childTables.find((t) => t.id === p0);
+  const rollupLinks = (rollupChild?.fields ?? []).filter((f) => linksTo(f, tableId));
+  const rollupFns = functionsFor(rollupChild);
+  const totals = (rollupChild?.fields ?? []).filter((f) => fn && totalTypes(fn).includes(f.type));
+
+  /** Sets one select and blanks every select after it. */
+  const pick = (index: number) => (value: string) => setPicks((old) => [...old.slice(0, index), value]);
+  const pickKind = (next: FieldType) => {
+    setType(next);
+    setPicks([]);
+  };
+
+  const hasRequired = type !== 'checkbox' && type !== 'lookup' && type !== 'rollup';
+  let config: FieldConfig | undefined;
+  if (type === 'link' && p0) config = { kind: 'link', targetTableId: p0 };
+  if (type === 'lookup' && p0 && p1) config = { kind: 'lookup', linkFieldId: p0, targetFieldId: p1 };
+  if (type === 'rollup' && p0 && p1 && fn) {
+    if (fn === 'count') config = { kind: 'rollup', childTableId: p0, linkFieldId: p1, fn, targetFieldId: null };
+    else if (p3) config = { kind: 'rollup', childTableId: p0, linkFieldId: p1, fn, targetFieldId: p3 };
+  }
+  const needsConfig = type === 'link' || type === 'lookup' || type === 'rollup';
+  const ready = name.trim() !== '' && (type !== 'choice' || options.length > 0) && (!needsConfig || config !== undefined);
 
   const save = useMutation({
     mutationFn: () => api<FieldDef>('POST', `/api/tables/${tableId}/fields`, {
       name,
       type,
-      ...(type === 'checkbox' ? {} : { required }),
+      ...(hasRequired ? { required } : {}),
       ...(type === 'choice' ? { options } : {}),
+      ...(config ? { config } : {}),
     }),
     onSuccess: async (field) => {
-      await queryClient.invalidateQueries({ queryKey: tableKey(tableId) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tableKey(tableId) }),
+        queryClient.invalidateQueries({ queryKey: tablesKey(appId) }),
+      ]);
       onAdded?.(field);
       onClose();
     },
@@ -73,12 +158,37 @@ export function AddFieldDialog({ tableId, onClose, onAdded }: Props) {
         <TextField label="Field name" value={name} onChange={(e) => setName(e.target.value)} error={errors.name} autoFocus />
         <div className="field">
           <label htmlFor="add-field-kind">Kind</label>
-          <select id="add-field-kind" value={type} onChange={(e) => setType(e.target.value as FieldType)}>
-            {KINDS.map((k) => <option key={k.type} value={k.type}>{k.label}</option>)}
+          <select id="add-field-kind" value={type} onChange={(e) => pickKind(e.target.value as FieldType)}>
+            {kinds.map((k) => <option key={k.type} value={k.type}>{k.label}</option>)}
           </select>
         </div>
+        {tablesQuery.isError ? <p className="hint">Other tables couldn't be loaded, so links, lookups and rollups aren't offered.</p> : null}
+        {type === 'link' ? (
+          <PickField label="Table to link to" value={p0} onChange={pick(0)} choices={(tables ?? []).map((t) => ({ value: t.id, label: t.name }))} />
+        ) : null}
+        {type === 'lookup' ? (
+          <>
+            <PickField label="Link field" value={p0} onChange={pick(0)} choices={myLinks.map((f) => ({ value: f.id, label: f.name }))} />
+            {lookupLink ? (
+              <PickField label="Field to show" value={p1} onChange={pick(1)}
+                choices={(byId(targetOf(lookupLink))?.fields ?? []).filter(isPlain).map((f) => ({ value: f.id, label: f.name }))} />
+            ) : null}
+          </>
+        ) : null}
+        {type === 'rollup' ? (
+          <>
+            <PickField label="Table that links here" value={p0} onChange={pick(0)} choices={childTables.map((t) => ({ value: t.id, label: t.name }))} />
+            {rollupChild ? <PickField label="Link field" value={p1} onChange={pick(1)} choices={rollupLinks.map((f) => ({ value: f.id, label: f.name }))} /> : null}
+            {rollupChild && p1 ? (
+              <PickField label="Function" value={p2} onChange={pick(2)} choices={rollupFns.map((f) => ({ value: f.fn, label: f.label }))} />
+            ) : null}
+            {rollupChild && p1 && fn && fn !== 'count' ? (
+              <PickField label="Field to total" value={p3} onChange={pick(3)} choices={totals.map((f) => ({ value: f.id, label: f.name }))} />
+            ) : null}
+          </>
+        ) : null}
         {type === 'choice' ? <ChoicesField value={choices} onChange={setChoices} error={errors.options} /> : null}
-        {type !== 'checkbox' ? (
+        {hasRequired ? (
           <label className="check">
             <input type="checkbox" checked={required} onChange={(e) => setRequired(e.target.checked)} />
             Required

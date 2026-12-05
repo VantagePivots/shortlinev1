@@ -7,9 +7,9 @@ import { FormAlert, Page, TextField } from '../ui';
 import { AddFieldDialog } from './AddFieldDialog';
 import { ConfirmDialog, deleteQuestion } from './Dialogs';
 import { RecordGrid } from './RecordGrid';
-import { fetchTable, tableKey } from './useRecords';
+import { fetchTable, tableKey, tablesKey } from './useRecords';
 
-export const tablesKey = (appId: string) => ['tables', appId] as const;
+export { tablesKey };
 
 export function NotFound({ what, backTo, backLabel }: { what: string; backTo: string; backLabel: string }) {
   return (
@@ -118,7 +118,7 @@ export function TablePage() {
         <button type="button" className="danger" onClick={() => { setDeleteError(null); setDeleting(true); }}>Delete table</button>
       </div>
 
-      {addingField ? <AddFieldDialog tableId={def.id} onClose={() => setAddingField(false)} /> : null}
+      {addingField ? <AddFieldDialog tableId={def.id} appId={def.appId} onClose={() => setAddingField(false)} /> : null}
       {deleting ? (
         <ConfirmDialog question={deleteQuestion(def.name)} busy={remove.isPending} error={deleteError} onConfirm={() => remove.mutate()} onCancel={() => setDeleting(false)} />
       ) : null}
