@@ -142,6 +142,7 @@ Items deliberately left for later stages.
 - The app home page that shows chosen reports side by side.
 - Export of any report to CSV and `.xlsx`, every record of it. The store's report read pages by offset, so an export reads page after page, or a read without the page limit is added. Attachments are exported as file names, and a value starting with `=`, `+`, `-` or `@` is guarded against spreadsheet formula injection.
 - Print.
+- Text conditions and text groups today: both ignore white space around a record's text (the `SPACE` class in `server/src/records/filterSql.ts`), so `is Corn` finds the records of the group `Corn` whatever spaces they were typed with. `is` ignores case and a group keeps it, so `Corn` and `corn` are two groups while `is Corn` finds both, and a filtered total can differ from a group's total by spelling. The first task of this stage is to fold case in text group keys and name each group by one of its spellings, before charts draw two bars for one crop.
 
 ## Stage 7 (import)
 

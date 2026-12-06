@@ -43,10 +43,12 @@ function positive(kind: ValueKind, op: FilterOp, value: Condition['value'], v: s
   if (op === 'empty') return kind === 'text' || kind === 'choice' ? `(${v} is null or ${v} !~ '${NOT_SPACE}')` : `${v} is null`;
   switch (kind) {
     case 'text': {
+      // A condition's text is trimmed when it is saved; the record's is read without white space at either end (`is`)
+      // or at its start (`startsWith`), as a text group's key is, so `is X` finds exactly the records of group X.
       const text = value as string;
-      if (op === 'is') return `lower(${v}) = lower(${p.add(text)}::text)`;
+      if (op === 'is') return `lower(regexp_replace(${v}, '^${SPACE}+|${SPACE}+$', '', 'g')) = lower(${p.add(text)}::text)`;
       if (op === 'contains') return `${v} ilike ${p.add(`%${likeEscape(text)}%`)}::text escape '\\'`;
-      if (op === 'startsWith') return `${v} ilike ${p.add(`${likeEscape(text)}%`)}::text escape '\\'`;
+      if (op === 'startsWith') return `regexp_replace(${v}, '^${SPACE}+', '') ilike ${p.add(`${likeEscape(text)}%`)}::text escape '\\'`;
       break;
     }
     case 'number': {

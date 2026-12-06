@@ -1,7 +1,7 @@
 import type { Condition, Filter } from '@shortline/shared';
 import { addField } from '../src/schema/service.js';
 import { trackHarnesses } from './harness.js';
-import { buildWorkshop, list, type Workshop } from './reporting.js';
+import { buildWorkshop, list, summary, type Workshop } from './reporting.js';
 
 const makeHarness = trackHarnesses();
 
@@ -35,6 +35,29 @@ test('text compares ignoring case; contains and starts with take %, _, a backsla
   expect(await titles(w, [c(t, 'startsWith', 'c BELT')])).toEqual(['C belt\\guard "x"']);
   expect(await titles(w, [c(t, 'notContains', 'e')])).toEqual(['A leak', 'B filter 50% off_', 'C belt\\guard "x"', 'D tyres', 'E   ']
     .filter((x) => !x.toLowerCase().includes('e')));
+});
+
+test('is and is not ignore white space around a record\'s text, as its group does, so is matches exactly the records of that group', async () => {
+  const w = await buildWorkshop(makeHarness);
+  const t = w.f.title;
+  const values: [string, string][] = [['Corn', '1000'], ['Corn ', '2000'], [' Corn', '4000'], ['\u00a0Corn\t', '8000'], ['Wheat', '16000']];
+  for (const [title, cost] of values) await w.order({ title, cost });
+  const sorted = async (conditions: Condition[]) => (await titles(w, conditions)).sort();
+  const groupsOf = async (conditions: Condition[]) => (await w.store.summarise(w.ctx, w.workOrders, summary({
+    filter: { match: 'all', conditions }, groups: [{ fieldId: t, bucket: null, dir: 'asc' }], values: [{ fieldId: w.f.cost, fn: 'sum' }] })))
+    .groups.map((g) => [g.label, g.count, g.values[0]]);
+  // Every record that reads Corn is in one group, and `is Corn` finds exactly those records, with the same count and total.
+  expect(await groupsOf([])).toEqual([['Corn', 4, '15000'], ['Wheat', 1, '16000']]);
+  expect(await sorted([c(t, 'is', 'Corn')])).toEqual(['Corn', 'Corn ', ' Corn', '\u00a0Corn\t'].sort());
+  expect(await groupsOf([c(t, 'is', 'corn')])).toEqual([['Corn', 4, '15000']]);
+  expect(await sorted([c(t, 'isNot', 'Corn')])).toEqual(['Wheat']);
+  expect(await groupsOf([c(t, 'isNot', 'Corn')])).toEqual([['Wheat', 1, '16000']]);
+  // Starts with also reads the text from its first character that is not white space; contains is unchanged by it.
+  expect(await sorted([c(t, 'startsWith', 'co')])).toEqual(['Corn', 'Corn ', ' Corn', '\u00a0Corn\t'].sort());
+  expect(await sorted([c(t, 'contains', 'orn')])).toEqual(['Corn', 'Corn ', ' Corn', '\u00a0Corn\t'].sort());
+  expect(await sorted([c(t, 'notContains', 'orn')])).toEqual(['Wheat']);
+  // White space inside the text still counts.
+  expect(await sorted([c(t, 'is', 'Co rn')])).toEqual([]);
 });
 
 test('empty is no value or only spaces, and every negated operator also matches records with no value', async () => {
