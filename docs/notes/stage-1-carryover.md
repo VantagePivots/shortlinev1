@@ -7,6 +7,8 @@ Items deliberately left for later stages.
 - The account's time zone (set from the browser at sign-up, UTC when unknown) has no screen to see or change it.
 - An S3-compatible `FileStore` driver, once the host is chosen (callers hold keys and streams only). A network driver must bound how long a read's first byte may take (the disk driver always answers; today a stalled first read is ended only by the reader leaving).
 - Per-plan storage tiers and a storage-used display (`ACCOUNT_FILE_QUOTA_BYTES` is one number for every account).
+- Files are served with `Cross-Origin-Resource-Policy: same-origin`, which assumes the web app and the API share one origin. A proxy in front of the API must pass request bodies of 25 MB plus the thumbnail, must not buffer request bodies (or the early refusals and the upload progress mean nothing), and must allow a request to last 30 minutes.
+- Each thumbnail read costs 7 statements, a 304 answer as well (measured), so a grid page of 50 records with a picture each can cost about 700.
 - The limit of three uploads at once per person is counted in one server process's memory, and each process runs its own sweeper (harmless: removals can be repeated), so both need a look before there is more than one process. Opening the disk store also clears its temporary folder, so two server processes sharing one `FILES_DIR` would cut off each other's unfinished uploads.
 
 ## Formulas, later
@@ -33,6 +35,9 @@ Items deliberately left for later stages.
 - A file removed from the list before it was ever saved stays on the server, counted toward the quota, until the sweep takes it up to 24 hours later. A route to give a pending file up at once would close that.
 - A photo small enough to be sent as it is (2400 px or less and 2 MB or less) keeps its embedded location, since only redrawing drops it.
 - A HEIC photo on a browser that cannot decode it is sent as it is and shows the `Photo` mark in place of a thumbnail.
+- A file uploaded and left unsaved for 24 hours is gone when Save is pressed ("That file is no longer available. Add it again."), and nothing on the page says beforehand that it will go.
+- A file whose name has no extension is refused by the browser's own check, although the server would take it by its bytes (to check on a real Android phone, where a picked file may come without one).
+- A thumbnail is whatever the uploader's browser sent, only checked to be a JPEG of at most 100 KB.
 - Keeping added files across a conflict Reload. Reload after "This record was changed by someone else" shows the saved record, so files uploaded and not yet saved leave the list (the message says so), although they stay pending for this person until the sweep. Putting them back after the reload, on the record page and on the page that changes a record through a form, would keep them.
 - The record page does not mark a required field before Save (true of every field kind there).
 - Every delete question (field, table, record) puts focus on the dialog box, not on `Cancel`, in a real browser; a test in jsdom puts it on `Cancel`. Enter on the box deletes nothing.
@@ -82,7 +87,7 @@ Items deliberately left for later stages.
 - Password reset and change.
 - Purge old `login_failures` rows.
 - Throttle sign-up and invitations.
-- Graceful shutdown.
+- An upload still running 25 seconds after the server is told to stop is cut off (its claim leads the sweep to whatever bytes it stored).
 - An advisory lock around migrations.
 - CI running the tests and type checks.
 - A session lasts a fixed 30 days from sign-in and is never renewed. When it ends while a page is open, the sign-in dialog keeps what was typed and the save can be sent again, but renewing an active session (so a person in the middle of a day's entries is never asked) is still to do.
@@ -96,6 +101,7 @@ Items deliberately left for later stages.
 - The read-back after a write is planned under the write's decision (`add` or `change`), and lists under `view`. Once hidden fields differ per action (stage 5), the guard could cut at a different point for the read-back than for a list.
 - Virus scanning of uploads. Today a file is served only to people who may see its record (and, before it is attached, to the person who uploaded it); kinds are decided from the bytes, so no web page, script or SVG can be attached; and everything but a PDF is served sandboxed (`sandbox; default-src 'none'; style-src 'unsafe-inline'`: inline styles only, so a photo opened in a tab of its own keeps the browser's own layout). A PDF opens in the browser's own viewer without `sandbox` (it carries `default-src 'none'` and `nosniff`), so what a PDF can do rests on that viewer.
 - Check on a real iPhone and a real Android phone that `Take photo` opens the camera, that a HEIC photo from the library uploads and shows, and that progress moves on a weak signal.
+- Check on a real iPhone whether the library hands over the HEIC original or a JPEG when `image/heic` is in the file picker's `accept` (as it is today), and decide whether a HEIC the browser cannot decode (Chrome, Edge and Firefox cannot show one when it is opened) should be offered by the picker at all.
 - Check in real Chrome, Safari and Firefox that a PDF opens in its tab. A PDF is served inline with `Content-Security-Policy: default-src 'none'` and without `sandbox`, because a browser's own viewer does not draw a sandboxed document; if a browser's viewer refuses it even so, serve PDFs as downloads.
 - Nothing tells an operator when the files directory's disk is full (uploads then answer "Files can't be stored right now. Try again later.").
 
@@ -126,9 +132,10 @@ Items deliberately left for later stages.
 - Form names are unique ignoring case by the database's case folding, as table and field names are.
 - Through a custom form, a record change that the form refuses is answered with the form's field messages before the store's not-found, conflict or access answers.
 - Some older buttons (Add field, New record, the field menu, Delete table, New table, Delete app) are 44 px tall where the form pages use 48 px.
-- After a reload that keeps what was typed (offered after a refusal seen twice or a form that changed under the page), a typed value that someone else also changed in the meantime overwrites theirs on the next Save, without a conflict being shown: the reload takes the fresh record's version.
+- After a reload that keeps what was typed (offered after a refusal seen twice or a form that changed under the page), a typed value that someone else also changed in the meantime overwrites theirs on the next Save, without a conflict being shown: the reload takes the fresh record's version. The same holds for an attachment field's list of files: a file they added meanwhile is removed by the next Save, and one they removed makes the Save fail with "That file is no longer available. Add it again."
 - An upload the server refuses part way (over 25 MB, or not what its name says) is cut off, and a browser may then report a lost connection in place of the server's message. The browser's own checks of size and extension come first, so only a file that hides what it is meets this: one whose bytes are not the kind its name gives, or a `.txt` or `.csv` that holds a NUL byte without starting with a UTF-16 byte-order mark (a NUL past the first bytes is found only as the file is written).
-- A file that was removed can still be opened for up to an hour by someone whose browser already holds it.
+- A file that was removed can still be opened for up to an hour by someone whose browser already holds it. That hour in the browser's cache also outlasts signing out, so on a shared computer the next person can open a file the last one viewed if they have its address (this matters once roles differ, from stage 5).
 - A file name is cleaned of folders, control characters and direction marks and cut to 200 characters, so two files can end up with the same name shown.
 - A record delete decides whether to remove files from the table definition it was given, so a file attached through an attachment field added in the same instant as its record's delete keeps its row (never read again; removed with its field or table).
+- A database error while a table route looks up its table (`resolveTableContext` in server/src/access/context.ts) answers 500 "Something went wrong" rather than `busy`. This is true of every table route since stage 1, and now of the upload, file read and file count routes too; the fix is in one place but changes what every route calls.
 - Three rare deadlocks answer `busy` and are simply tried again: a record save that changes files while its attachment field or table is being deleted; the sweep expiring pending files while a field or table delete removes the same files; and two saves listing the same two pending files in opposite orders.
