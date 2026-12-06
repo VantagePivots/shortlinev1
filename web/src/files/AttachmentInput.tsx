@@ -56,14 +56,16 @@ export function AttachmentInput({ field, label, value, uploads, error, described
   const groupRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const addFiles = useRef<HTMLButtonElement>(null);
-  const [said, setSaid] = useState('');
+  // What was last said, numbered so that words repeating the last ones are drawn anew and announced again.
+  const [said, setSaid] = useState({ text: '', n: 0 });
+  const say = (text: string) => setSaid((last) => ({ text, n: last.n + 1 }));
 
   // The control of the group that has focus, and its line; null once focus has gone elsewhere.
   const focused = useRef<{ el: Element; line: string | null } | null>(null);
-  // The lines and the field's uploads as last drawn, and the uploads a press dropped (so they are not taken as finished).
+  // The lines and the field's uploads as last drawn, and the uploaded files already said to be uploaded.
   const lines = [...value.map((f) => `file:${f.id}`), ...mine.map((i) => `upload:${i.key}`)];
-  const drawn = useRef<{ lines: string[]; fileIds: Set<string>; uploads: Map<string, UploadItem> } | null>(null);
-  const dropped = useRef(new Set<string>());
+  const drawn = useRef<{ lines: string[]; uploads: Map<string, UploadItem> } | null>(null);
+  const toldUploaded = useRef(new Set<string>());
 
   function focusIn(e: FocusEvent<HTMLDivElement>) {
     focused.current = { el: e.target, line: e.target.closest('li[data-line]')?.getAttribute('data-line') ?? null };
@@ -79,7 +81,7 @@ export function AttachmentInput({ field, label, value, uploads, error, described
 
   useLayoutEffect(() => {
     const before = drawn.current;
-    const now = { lines, fileIds: new Set(value.map((f) => f.id)), uploads: new Map(mine.map((i) => [i.key, i])) };
+    const now = { lines, uploads: new Map(mine.map((i) => [i.key, i])) };
     drawn.current = now;
     if (!before) return;
 
@@ -93,26 +95,25 @@ export function AttachmentInput({ field, label, value, uploads, error, described
       (li?.querySelector('button') ?? addFiles.current)?.focus();
     }
 
-    // What changed of this field's uploads since the last drawing: one that finished put a new file in the list.
+    // What changed of this field's uploads since the last drawing: a file they handed on is in the list, once.
     const news: string[] = [];
-    let ended = false;
-    for (const key of before.uploads.keys()) {
-      if (now.uploads.has(key)) continue;
-      if (!dropped.current.delete(key)) ended = true;
+    const handedOn = new Set(uploads.delivered(field.id));
+    for (const file of value) {
+      if (!handedOn.has(file.id) || toldUploaded.current.has(file.id)) continue;
+      toldUploaded.current.add(file.id);
+      news.push(`${file.name} uploaded`);
     }
-    if (ended) for (const file of value) if (!before.fileIds.has(file.id)) news.push(`${file.name} uploaded`);
     for (const item of mine) {
       const was = before.uploads.get(item.key);
       if (item.state === 'failed' && (was?.state !== 'failed' || was.message !== item.message)) news.push(failedLine(item));
     }
-    if (news.length > 0) setSaid(joined(news));
+    if (news.length > 0) say(joined(news));
   });
 
   /** A press that drops a file or an upload from the list, said aloud. */
-  const dropping = (name: string, act: () => void, key?: string) => () => {
+  const dropping = (name: string, act: () => void) => () => {
     if (readOnly) return;
-    if (key) dropped.current.add(key);
-    setSaid(`${name} removed`);
+    say(`${name} removed`);
     act();
   };
   /** A button's press, which does nothing while read-only. */
@@ -147,9 +148,9 @@ export function AttachmentInput({ field, label, value, uploads, error, described
             {mine.map((item) => {
               const failed = item.state === 'failed';
               // One first button per line, kept while its word changes (Cancel, Try again, Remove), so focus stays on it.
-              const [word, act] = !failed ? ['Cancel', dropping(item.name, () => uploads.cancel(item.key), item.key)] as const
+              const [word, act] = !failed ? ['Cancel', dropping(item.name, () => uploads.cancel(item.key))] as const
                 : item.canRetry ? ['Try again', press(() => uploads.retry(item.key, room))] as const
-                  : ['Remove', dropping(item.name, () => uploads.remove(item.key), item.key)] as const;
+                  : ['Remove', dropping(item.name, () => uploads.remove(item.key))] as const;
               return (
                 <li key={item.key} data-line={`upload:${item.key}`} className="file-line upload-line">
                   <span className="file-name">{item.name}</span>
@@ -164,7 +165,7 @@ export function AttachmentInput({ field, label, value, uploads, error, described
                   <button type="button" aria-label={`${word} ${item.name}`} aria-disabled={unavailable} onClick={act}>{word}</button>
                   {failed && item.canRetry ? (
                     <button type="button" aria-label={`Remove ${item.name}`} aria-disabled={unavailable}
-                      onClick={dropping(item.name, () => uploads.remove(item.key), item.key)}>Remove</button>
+                      onClick={dropping(item.name, () => uploads.remove(item.key))}>Remove</button>
                   ) : null}
                 </li>
               );
@@ -183,7 +184,7 @@ export function AttachmentInput({ field, label, value, uploads, error, described
         </div>
       </div>
       {/* Says what happened to a file of this field; empty until something does. */}
-      <p role="status" className="sr-only">{said}</p>
+      <p role="status" className="sr-only">{said.text ? <span key={said.n}>{said.text}</span> : null}</p>
       {error ? <p id={errorId} className="field-error cell-error">{error}</p> : null}
     </div>
   );

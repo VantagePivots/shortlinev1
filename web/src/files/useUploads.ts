@@ -54,6 +54,8 @@ export interface Uploads {
   remove(key: string): void;
   /** Drops every upload, stopping those in flight. */
   clear(): void;
+  /** The ids of the files handed on to the page for this field, since the page opened or since `clear`. */
+  delivered(fieldId: string): readonly string[];
 }
 
 /** One upload as the hook keeps it: what is shown, the file picked, what is sent once prepared, and its request while out. */
@@ -217,6 +219,9 @@ export function useUploads(
         for (const entry of stopped) entry.attempt?.abort();
         publish();
       },
+      delivered(fieldId) {
+        return (delivered.get(fieldId) ?? []).map((d) => d.id);
+      },
       enter() {
         alive = true;
       },
@@ -237,6 +242,6 @@ export function useUploads(
     return () => actions.current?.leave();
   }, []);
 
-  const { add, cancel, retry, remove, clear } = actions.current;
-  return { items, running: items.some((i) => i.state !== 'failed'), add, cancel, retry, remove, clear };
+  const { add, cancel, retry, remove, clear, delivered } = actions.current;
+  return { items, running: items.some((i) => i.state !== 'failed'), add, cancel, retry, remove, clear, delivered };
 }

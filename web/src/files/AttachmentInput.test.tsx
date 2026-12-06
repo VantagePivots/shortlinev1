@@ -521,3 +521,67 @@ test('withUploadedFile puts a file in front of the first later pick still listed
   expect(ids(withUploadedFile('f', a, [])({ f: [kept, b] }))).toEqual(['file9', 'file2', 'file1']);
   expect(ids(withUploadedFile('f', a, [])({}))).toEqual(['file1']);
 });
+
+/** Counts the changes made to the input's announcement line, which stays the same node throughout. */
+function watchAnnounced() {
+  const line = announced();
+  let changes = 0;
+  const observer = new MutationObserver((records) => { changes += records.length; });
+  observer.observe(line, { childList: true, characterData: true, subtree: true });
+  return { line, changes: async () => { await Promise.resolve(); return changes; }, stop: () => observer.disconnect() };
+}
+
+test('an announcement whose words repeat the last one is made again: uploads, failures and removals of files of one name', async () => {
+  render(<Field />);
+  const user = userEvent.setup();
+  const watch = watchAnnounced();
+  try {
+    await pick(user, picked('image.jpg'));
+    await vi.waitFor(() => expect(sends).toHaveLength(1));
+    sends[0]!.finish(fileValue(1, { name: 'image.jpg' }));
+    await vi.waitFor(() => expect(announced().textContent).toBe('image.jpg uploaded'));
+    const first = await watch.changes();
+    await pick(user, picked('image.jpg'));
+    await vi.waitFor(() => expect(sends).toHaveLength(2));
+    sends[1]!.finish(fileValue(2, { name: 'image.jpg' }));
+    await vi.waitFor(() => expect(listed()).toEqual(['Open image.jpg', 'Open image.jpg']));
+    expect(announced().textContent).toBe('image.jpg uploaded');
+    const second = await watch.changes();
+    expect(second).toBeGreaterThan(first);
+    for (const n of [3, 4]) {
+      await pick(user, picked('image.jpg'));
+      await vi.waitFor(() => expect(sends).toHaveLength(n));
+      const before = await watch.changes();
+      sends[n - 1]!.fail(new ApiFailure('busy', BUSY, undefined, 503));
+      await vi.waitFor(async () => expect(await watch.changes()).toBeGreaterThan(before));
+      expect(announced().textContent).toBe(`image.jpg not uploaded. ${BUSY}`);
+    }
+    for (let i = 0; i < 2; i++) {
+      const before = await watch.changes();
+      await user.click(within(group()).getAllByRole('button', { name: 'Remove image.jpg' })[0]!);
+      expect(announced().textContent).toBe('image.jpg removed');
+      expect(await watch.changes()).toBeGreaterThan(before);
+    }
+    expect(announced()).toBe(watch.line);
+  } finally {
+    watch.stop();
+  }
+});
+
+test('only the files this input uploaded are announced as uploaded, not others the page puts in the field in the same draw', async () => {
+  const other = fileValue(8, { name: 'theirs.jpg' });
+  function Reloaded() {
+    const [value, setValue] = useState<AttachmentValue[]>([]);
+    // The page puts in a file someone else added, in the same update that adds the finished upload.
+    const uploads = useUploads('t1', (fieldId, file, laterIds) => setValue((list) =>
+      [other, ...(withUploadedFile(fieldId, file, laterIds)({ [fieldId]: list })[fieldId] as AttachmentValue[])]));
+    return <AttachmentInput field={photos} label="Photos" value={value} uploads={uploads} error={undefined} onChange={setValue} />;
+  }
+  render(<Reloaded />);
+  const user = userEvent.setup();
+  await pick(user, picked('mine.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  sends[0]!.finish(fileValue(1, { name: 'mine.jpg' }));
+  await vi.waitFor(() => expect(listed()).toEqual(['Open theirs.jpg', 'Open mine.jpg']));
+  expect(announced().textContent).toBe('mine.jpg uploaded');
+});
