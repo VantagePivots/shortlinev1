@@ -573,6 +573,64 @@ describe('a press answered with a failure leaves focus on the heading, with the 
   });
 });
 
+test('coming back to a report whose run fails says so over the result kept, and Try again that works takes the failure away', async () => {
+  const gate = gatedRun('1');
+  renderAt('/reports/rp1');
+  const user = userEvent.setup();
+  await vi.waitFor(() => expect(runsAsked()).toHaveLength(1));
+  gate.release();
+  expect(await screen.findByRole('link', { name: 'Open Belt' })).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  where.to('/tables/t20');
+  await vi.waitFor(() => expect(screen.queryByRole('heading', { level: 1, name: 'Open work orders by machine' })).not.toBeInTheDocument());
+  gate.answer = { status: 503, body: { error: { code: 'busy', message: 'This report took too long to run. Narrow its filter and try again.' } } };
+  where.go(-1);
+  await vi.waitFor(() => expect(runsAsked()).toHaveLength(2));
+  gate.release();
+  // The result read before stays drawn, said to be out of date; the range line is cleared while the failure stands.
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(
+    "This report couldn't be read again, so what is shown may be out of date. This report took too long to run. Narrow its filter and try again.");
+  expect(screen.getByRole('link', { name: 'Open Belt' })).toBeInTheDocument();
+  expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  gate.answer = null;
+  const again = screen.getByRole('button', { name: 'Try again' });
+  await user.click(again);
+  await vi.waitFor(() => expect(runsAsked()).toHaveLength(3));
+  // While it runs the button is held with focus on it, and a second press sends nothing.
+  expect(again).toHaveFocus();
+  expect(again).toHaveAttribute('aria-disabled', 'true');
+  await user.keyboard('{Enter}');
+  expect(runsAsked()).toHaveLength(3);
+  gate.release();
+  await vi.waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent('1–100 of 104');
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+});
+
+test('a report kept on screen that now needs changing lists its places, says it may be out of date, and offers no Try again', async () => {
+  const gate = gatedRun('1');
+  renderAt('/reports/rp1');
+  await vi.waitFor(() => expect(runsAsked()).toHaveLength(1));
+  gate.release();
+  expect(await screen.findByRole('link', { name: 'Open Belt' })).toBeInTheDocument();
+  where.to('/tables/t20');
+  await vi.waitFor(() => expect(screen.queryByRole('heading', { level: 1, name: 'Open work orders by machine' })).not.toBeInTheDocument());
+  gate.answer = { status: 422, body: { error: { code: 'invalid', message: 'This report needs changing before it can run.',
+    fields: { 'sort.0': "Records can't be sorted by this field" } } } };
+  where.go(-1);
+  await vi.waitFor(() => expect(runsAsked()).toHaveLength(2));
+  gate.release();
+  const alert = await screen.findByRole('alert');
+  expect(within(alert).getAllByRole('paragraph').map((p) => p.textContent)).toEqual([
+    "This report couldn't be read again, so what is shown may be out of date. This report needs changing before it can run."]);
+  expect(within(alert).getAllByRole('listitem').map((li) => li.textContent)).toEqual(["Sort 1: Records can't be sorted by this field"]);
+  expect(screen.getByRole('link', { name: 'Open Belt' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+  expect(screen.getByRole('status')).toBeEmptyDOMElement();
+});
+
 test('coming back to a report shows its records as they are now', async () => {
   mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage1 } });
   renderAt('/reports/rp1');

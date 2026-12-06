@@ -10,6 +10,8 @@ import { fetchReport, reportKey, reportRunKey, runReport } from './api';
 import { ReportResultView, pageText, rangeText } from './ReportResult';
 
 const LOADING = 'Loading report...';
+/** Said before the failure when a result read earlier is still drawn beneath it. */
+const STALE = "This report couldn't be read again, so what is shown may be out of date.";
 const codeOf = (err: unknown) => (err instanceof ApiFailure ? err.code : null);
 
 /** `?page=` as the server takes it: 1 to 9 digits with a value of 1 or more. Anything else is the first page. */
@@ -51,13 +53,15 @@ function ReportScreen({ reportId }: { reportId: string }) {
   const fetching = run.isFetching;
   const settled = run.data !== undefined && !run.isPlaceholderData;
   const runCode = codeOf(run.error);
-  const failedNow = run.isError && run.data === undefined && runCode !== 'unauthenticated';
+  // The last run failed, whether or not an earlier result is still held to draw beneath the failure.
+  const failedNow = run.isError && runCode !== 'unauthenticated';
 
   useLayoutEffect(() => {
     if (settled) lastShown.current = run.data;
     // Cleared once the run Try again asked for is answered.
     if (retrying && !fetching && (settled || run.isError)) setRetrying(null);
-    if (!(settled || failedNow) || !focusHeading.current || !heading.current) return;
+    // A result held from before counts as settled while the run asked for is still out, so wait for that run.
+    if (fetching || !(settled || failedNow) || !focusHeading.current || !heading.current) return;
     focusHeading.current = false;
     heading.current.focus();
   });
@@ -111,8 +115,10 @@ function ReportScreen({ reportId }: { reportId: string }) {
   const rerunning = retrying !== null && fetching;
   const failure = failedNow ? { error: run.error, at: run.errorUpdatedAt } : rerunning ? retrying : null;
   const failed = failure !== null;
-  const result = failed ? null : run.data ?? (runCode === 'unauthenticated' ? lastShown.current : null);
+  // A result held from an earlier run stays drawn under a failure, said to be out of date.
+  const result = run.data ?? (runCode === 'unauthenticated' ? lastShown.current : null);
   const places = failure ? placesOf(failure.error) : null;
+  const failureText = failure ? (result ? `${STALE} ${failure.error.message}` : failure.error.message) : '';
   const status = rerunning ? LOADING : failed ? '' : !result ? LOADING : result.kind === 'list' ? rangeText(result) : result.truncated ? REPORT_MESSAGES.truncated : '';
 
   return (
@@ -126,13 +132,13 @@ function ReportScreen({ reportId }: { reportId: string }) {
       <p role="status" className="report-range">{status}</p>
       {failure && places ? (
         <div key={failure.at} role="alert" className="form-alert report-problems">
-          <p>{failure.error.message}</p>
+          <p>{failureText}</p>
           <ul>{places.map(([place, message]) => <li key={place}>{`${problemPlace(place)}: ${message}`}</li>)}</ul>
         </div>
       ) : null}
       {failure && !places ? (
         <>
-          <p key={failure.at} role="alert" className="form-alert">{failure.error.message}</p>
+          <p key={failure.at} role="alert" className="form-alert">{failureText}</p>
           <button type="button" aria-disabled={rerunning || undefined} onClick={tryAgain}>Try again</button>
         </>
       ) : null}
