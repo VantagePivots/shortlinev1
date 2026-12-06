@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -173,5 +173,38 @@ test('a source that fails before its first byte leaves nothing behind', async ()
   const { dir, store } = await open();
   const source = new Readable({ read() { this.destroy(new Error('gone before it began')); } });
   await expect(store.put(KEY, source, 10_000)).rejects.toThrowError('gone before it began');
+  expect(await filesIn(dir)).toEqual([]);
+});
+
+test('files and the folders the store makes are private to the server, whatever the umask; a folder that was there keeps its mode', async () => {
+  const { dir } = await open();
+  const before = process.umask(0);
+  try {
+    const root = join(dir, 'new-root');
+    const store = await DiskFileStore.open(root);
+    await store.put(KEY, from(jpeg()), 10_000);
+    const mode = async (path: string) => (await stat(path)).mode & 0o777;
+    expect(await mode(join(root, KEY))).toBe(0o600);
+    expect(await mode(join(root, KEY.split('/')[0]!))).toBe(0o700);
+    expect(await mode(join(root, 'tmp'))).toBe(0o700);
+    expect(await mode(root)).toBe(0o700);
+
+    const existing = join(dir, 'kept-open');
+    await mkdir(existing);
+    await chmod(existing, 0o755);
+    await DiskFileStore.open(existing);
+    expect(await mode(existing)).toBe(0o755);
+    expect(await mode(join(existing, 'tmp'))).toBe(0o700);
+  } finally {
+    process.umask(before);
+  }
+});
+
+test('a source that gives text instead of bytes is refused, read no further, and leaves nothing', async () => {
+  const { dir, store } = await open();
+  const source = Readable.from(['a line of text', 'and another']);
+  await expect(store.put(KEY, source, 10_000)).rejects.toThrowError('a file must be read as bytes, not text');
+  expect(source.destroyed).toBe(true);
+  expect(await store.exists(KEY)).toBe(false);
   expect(await filesIn(dir)).toEqual([]);
 });

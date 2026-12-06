@@ -44,9 +44,14 @@ const errCode = (err: unknown): unknown => (err as { code?: unknown } | null)?.c
 /** Nothing is stored there: the file is gone, or the account's folder was never made. */
 const isAbsent = (err: unknown): boolean => errCode(err) === 'ENOENT' || errCode(err) === 'ENOTDIR';
 
+// Accounts' files are for the server's own user only. A umask can only take bits away from these, never add them.
+const PRIVATE_DIR = 0o700;
+const PRIVATE_FILE = 0o600;
+
 /**
  * Files in a directory: each under `<dir>/<key>`. A write goes to a new name in `<dir>/tmp` and is renamed into place
- * only once it is whole and flushed to disk, so a file under a key is never part-written.
+ * only once it is whole and flushed to disk, so a file under a key is never part-written. Folders and files the store
+ * makes are private to the server's user; a root folder that already existed keeps the mode it has.
  */
 export class DiskFileStore implements FileStore {
   private readonly tmp: string;
@@ -59,10 +64,10 @@ export class DiskFileStore implements FileStore {
   static async open(dir: string): Promise<DiskFileStore> {
     const store = new DiskFileStore(resolve(dir));
     try {
-      await mkdir(store.tmp, { recursive: true });
+      await mkdir(store.tmp, { recursive: true, mode: PRIVATE_DIR });
       for (const name of await readdir(store.tmp)) await rm(join(store.tmp, name), { recursive: true, force: true });
       const probe = join(store.tmp, `probe-${randomUUID()}`);
-      const handle = await open(probe, 'wx');
+      const handle = await open(probe, 'wx', PRIVATE_FILE);
       try {
         await handle.writeFile('probe');
         await handle.sync();
@@ -82,12 +87,15 @@ export class DiskFileStore implements FileStore {
     const hash = createHash('sha256');
     let size = 0;
     try {
-      const handle = await open(temp, 'wx');
+      // Created private, so the file keeps that mode when it is renamed into place.
+      const handle = await open(temp, 'wx', PRIVATE_FILE);
       try {
         // Leaving this loop early, by an error of the source, of the disk or of the cap, destroys the source: it is
         // not read any further.
         for await (const piece of bytes) {
-          const chunk: Buffer = Buffer.isBuffer(piece) ? piece : Buffer.from(piece as Uint8Array);
+          // Text would have to be encoded to be stored, and the bytes would no longer be the ones that were sent.
+          if (!(piece instanceof Uint8Array)) throw new Error('a file must be read as bytes, not text');
+          const chunk = Buffer.isBuffer(piece) ? piece : Buffer.from(piece.buffer, piece.byteOffset, piece.byteLength);
           size += chunk.length;
           if (size > maxBytes) throw new FileTooLarge();
           hash.update(chunk);
@@ -97,7 +105,7 @@ export class DiskFileStore implements FileStore {
       } finally {
         await handle.close();
       }
-      await mkdir(dirname(target), { recursive: true });
+      await mkdir(dirname(target), { recursive: true, mode: PRIVATE_DIR });
       await rename(temp, target);
     } catch (err) {
       bytes.destroy();

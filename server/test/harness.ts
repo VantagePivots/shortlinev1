@@ -74,19 +74,22 @@ export interface HarnessOptions {
 export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
   const adminUrl = process.env.TEST_DATABASE_URL ?? DEFAULT_TEST_DATABASE_URL;
   const dbName = `shortline_test_${randomBytes(6).toString('hex')}`;
-  const filesDir = await mkdtemp(join(tmpdir(), 'shortline-files-'));
-  const removeFiles = () => rm(filesDir, { recursive: true, force: true });
 
   const admin = createPool(adminUrl);
   const endAdmin = endWhenClosed(admin);
+  // Made only once the pool exists, and inside the cleanup, so a harness that cannot start leaves no folder behind.
+  let made: string | undefined;
   try {
+    made = await mkdtemp(join(tmpdir(), 'shortline-files-'));
     await admin.query(`create database ${dbName}`);
   } catch (err) {
-    await removeFiles();
+    if (made) await rm(made, { recursive: true, force: true });
     throw err;
   } finally {
     await endAdmin();
   }
+  const filesDir = made;
+  const removeFiles = () => rm(filesDir, { recursive: true, force: true });
 
   let pool: Pool | undefined;
   let endPool: (() => Promise<void>) | undefined;
