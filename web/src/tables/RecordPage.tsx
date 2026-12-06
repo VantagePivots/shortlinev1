@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } 
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { defaultForm } from '@shortline/shared/forms';
-import type { CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
+import type { AttachmentValue, CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
+import { AttachmentInput } from '../files/AttachmentInput';
+import { useUploads, WAIT_FOR_UPLOADS } from '../files/useUploads';
 import { FormEntry } from '../forms/FormEntry';
 import { changedSince, useLeaveGuard } from '../forms/useLeaveGuard';
 import { Page } from '../ui';
@@ -15,7 +17,7 @@ import { LinkPicker } from './LinkPicker';
 import { SaveAlert } from './SaveAlert';
 import { useSaveFailure } from './saveFailure';
 import { fetchTable, recordKey, recordPath, tableKey, useRecordMutations } from './useRecords';
-import { displayText, isCalculated, isLinkValue, sameValue, toWire } from './values';
+import { displayText, filesOf, isCalculated, isLinkValue, sameValue, toWire } from './values';
 
 const failureText = (err: unknown) => (err instanceof ApiFailure ? err.message : UNEXPECTED);
 
@@ -62,7 +64,15 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
   const label = saved.label;
   const inputs = fields.filter((f) => !isCalculated(f)).map((f) => f.id);
   const offer = failed.offer;
-  const leave = useLeaveGuard(changedSince(inputs, values, saved.values));
+  // A finished upload joins its field's files as they are then, so two finishing together both land.
+  const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue) => {
+    touched.current.add(fieldId);
+    setValues((all) => ({ ...all, [fieldId]: [...filesOf(all[fieldId]), file] }));
+    setErrors(({ [fieldId]: _gone, ...rest }) => rest);
+    failed.edited();
+  });
+  // A file picked counts as a change from the moment it is picked, whether it is uploading, failed or uploaded.
+  const leave = useLeaveGuard(changedSince(inputs, values, saved.values) || uploads.items.length > 0);
 
   // A fresh copy of the record (Reload after a refusal) replaces what was not typed and keeps what was, for fields that can
   // still be edited.
@@ -89,7 +99,8 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
   }
 
   async function save() {
-    if (busy || offer.lock) return;
+    // While a file of the page is uploading nothing is sent (an Enter in a text box included); the status line says why.
+    if (busy || offer.lock || uploads.running) return;
     setBusy(true);
     setErrors({});
     failed.sending();
@@ -153,6 +164,15 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
               </div>
             );
           }
+          if (field.type === 'attachment') {
+            return (
+              <div className="field" key={field.id}>
+                <span className="field-caption">{field.name}</span>
+                <AttachmentInput field={field} label={field.name} value={filesOf(values[field.id])} uploads={uploads} error={errors[field.id]} readOnly={busy}
+                  onChange={(v) => { if (!busy) edit(field.id, v); }} />
+              </div>
+            );
+          }
           if (field.type === 'link') {
             const current = values[field.id];
             return (
@@ -177,10 +197,12 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
         reload={reloadRun ? { label: 'Reload', run: runReload } : null} />
       <fieldset disabled={offer.lock} className="record-lock">
         <div className="actions">
-          <button type="submit" className="primary" disabled={busy}>Save</button>
+          <button type="submit" className="primary" disabled={busy || uploads.running}>Save</button>
           <button type="button" className="danger" disabled={busy} onClick={() => { setDeleteError(null); setDeleting(true); }}>Delete</button>
         </div>
       </fieldset>
+      {/* There from the start, so its text is announced when it appears. */}
+      <p role="status" className="hint uploads-hold">{uploads.running ? WAIT_FOR_UPLOADS : ''}</p>
       {deleting ? (
         <ConfirmDialog
           question={label ? deleteQuestion(label) : "Delete this record? This can't be undone."}

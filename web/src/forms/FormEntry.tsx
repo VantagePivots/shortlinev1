@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CellValue, FormDef, RecordDto, TableDef } from '@shortline/shared';
+import type { AttachmentValue, CellValue, FormDef, RecordDto, TableDef } from '@shortline/shared';
 import { TODAY_DEFAULT, formInputs, todayIn } from '@shortline/shared/forms';
 import { ApiFailure, UNEXPECTED } from '../api/client';
-import { isLinkValue, toWire, type WireValue } from '../tables/values';
+import { useUploads, WAIT_FOR_UPLOADS } from '../files/useUploads';
+import { filesOf, isFilesValue, isLinkValue, toWire, type WireValue } from '../tables/values';
 import { FormFields, focusField } from './FormFields';
 import { SaveAlert } from '../tables/SaveAlert';
 import { FormFrame } from './FormFrame';
@@ -40,24 +41,24 @@ export function startingValues(form: FormDef, table: TableDef, timeZone: string,
   return values;
 }
 
-/** The inputs that hold a value, as the request carries them; an empty input is left out. */
+/** The inputs that hold a value, as the request carries them; an empty input (an attachment field with no file) is left out. */
 function entryToSend(form: FormDef, table: TableDef, values: Record<string, CellValue>): Record<string, WireValue> {
   const sent: Record<string, WireValue> = {};
   for (const { field } of formInputs(form.fields, table)) {
     const value = values[field.id] ?? null;
-    if (value !== null && value !== '') sent[field.id] = toWire(value);
+    if (value !== null && value !== '' && !(isFilesValue(value) && value.length === 0)) sent[field.id] = toWire(value);
   }
   return sent;
 }
 
 /**
  * The entry after one is saved with Save and add another: kept inputs as they were sent, every other from `initial` or its
- * default now.
+ * default now. An attachment field is never kept: its files belong to the record just saved.
  */
 function nextEntry(form: FormDef, table: TableDef, timeZone: string, initial: Record<string, CellValue> | undefined,
   sent: Record<string, CellValue>): Record<string, CellValue> {
   const next = { ...startingValues(form, table, timeZone, new Date()), ...initial };
-  for (const { entry, field } of formInputs(form.fields, table)) if (entry.keep) next[field.id] = sent[field.id] ?? null;
+  for (const { entry, field } of formInputs(form.fields, table)) if (entry.keep && field.type !== 'attachment') next[field.id] = sent[field.id] ?? null;
   return next;
 }
 
@@ -80,7 +81,13 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
   const { offer, busy } = save;
   const inputs = formInputs(form.fields, table);
   const inputIds = inputs.map(({ field }) => field.id);
-  const leave = useLeaveGuard(changedSince(inputIds, values, start));
+  // A finished upload joins its field's files as they are then, so two finishing together both land.
+  const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue) => {
+    setValues((all) => ({ ...all, [fieldId]: [...filesOf(all[fieldId]), file] }));
+    save.edited(fieldId);
+  });
+  // A file picked counts as typed from the moment it is picked, whether it is uploading, failed or uploaded.
+  const leave = useLeaveGuard(changedSince(inputIds, values, start) || uploads.items.length > 0);
 
   // The form and table drawn, and every input this entry has had. When the form is fetched again, an input new to it starts
   // from its default in the same render, so it is never drawn empty first; one that was on it before keeps what it held.
@@ -112,7 +119,8 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
   const statusLine = useRef<HTMLParagraphElement>(null);
 
   async function submit(another: boolean) {
-    if (busy) return;
+    // While a file of the page is uploading nothing is sent (an Enter in a text box included); the status line says why.
+    if (busy || uploads.running) return;
     lastAnother.current = another;
     const shown = values;
     const sent = entryToSend(form, table, shown);
@@ -126,6 +134,8 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
       onSaved(saved.record);
     });
     if (!ok || !another || !saved.record) return;
+    // Nothing left of this entry's uploads (only failed ones can be left) reaches the next.
+    uploads.clear();
     const next = nextEntry(form, table, timeZone, initial, shown);
     setStart(next);
     setValues(next);
@@ -151,14 +161,16 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
     <>
       <FormFrame table={table} form={form} back={back} statusRef={statusLine} status={status} onSubmit={() => void submit(false)}
         alert={<SaveAlert landing={statusLine} offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit(lastAnother.current)} reload={reloadAction} />}
-        actions={
+        actions={<>
           <div className="actions form-actions">
-            <button type="submit" className="primary" disabled={busy}>Save</button>
+            <button type="submit" className="primary" disabled={busy || uploads.running}>Save</button>
             {/* Pressing it leaves focus where it was, so a phone's keyboard stays up for the next entry. */}
-            <button type="button" disabled={busy} onMouseDown={(e) => e.preventDefault()} onClick={() => void submit(true)}>Save and add another</button>
+            <button type="button" disabled={busy || uploads.running} onMouseDown={(e) => e.preventDefault()} onClick={() => void submit(true)}>Save and add another</button>
           </div>
-        }>
-        <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={null} readOnly={busy} />
+          {/* There from the start, so its text is announced when it appears. */}
+          <p role="status" className="hint uploads-hold">{uploads.running ? WAIT_FOR_UPLOADS : ''}</p>
+        </>}>
+        <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={null} readOnly={busy} uploads={uploads} />
       </FormFrame>
       {leave.prompt}
     </>

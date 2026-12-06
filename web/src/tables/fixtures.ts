@@ -1,4 +1,4 @@
-import type { FieldConfig, FieldDef, FieldType, FormulaNode, FormulaType, LinkValue, RecordDto, TableDef } from '@shortline/shared';
+import type { AttachmentValue, FieldConfig, FieldDef, FieldType, FormulaNode, FormulaType, LinkValue, RecordDto, TableDef } from '@shortline/shared';
 
 export const NAME_ID = 'f_name';
 export const YEAR_ID = 'f_year';
@@ -133,3 +133,17 @@ export const visits: TableDef = {
     formula('f_next', 't7', 'Next visit', { k: 'op', op: '+', a: ref('f_when'), b: { k: 'num', v: '30' } }, 'date', '[Visited] + 30', 2),
   ],
 };
+
+/** Jobs: a title and a Photos attachment field. */
+export const jobs: TableDef = {
+  id: 't8',
+  appId: 'app1',
+  name: 'Jobs',
+  labelFieldId: null,
+  fields: [field('f_jtitle', 't8', 'Title', 'text', null, 0), field('f_photos', 't8', 'Photos', 'attachment', null, 1)],
+};
+
+/** A job record `j<n>` holding these files. */
+export function job(n: number, files: AttachmentValue[] = []): RecordDto {
+  return { id: `j${n}`, version: 1, values: { f_jtitle: `Job ${n}`, f_photos: files }, label: `Job ${n}`, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' };
+}

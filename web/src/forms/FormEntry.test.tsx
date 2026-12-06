@@ -1,11 +1,18 @@
-import { fireEvent, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useLocation } from 'react-router-dom';
 import { App } from '../App';
 import { FormEntry } from './FormEntry';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { FORM_CHANGED, RECORD_CHANGED } from '../tables/saveFailure';
-import { NORTH, entry, everything, loadEntry, loads, loadView, pickerLists, saved1 } from './fixtures';
+import { NORTH, entry, everything, loadEntry, loads, loadView, pickerLists, saved1, ticketView } from './fixtures';
+import { ApiFailure, answerFailure } from '../api/client';
+import { fileValue, gateSends, picked, type Send } from '../files/fakeSends';
+
+vi.mock('../files/transport', async (original) => ({ ...(await original<typeof import('../files/transport')>()), sendFile: vi.fn() }));
+
+let sends: Send[];
+beforeEach(() => { sends = gateSends(); });
 
 const BUSY = 'Someone else is changing this app. Try again.';
 const base = { 'GET /api/me': { body: owner }, 'GET /api/apps/app1/forms': { body: [] }, 'GET /api/forms/fm1': { body: loadView }, ...pickerLists };
@@ -746,4 +753,276 @@ describe('a failed save with no message under an input brings its alert, right a
     }
     expect(screen.getByLabelText('Ticket')).toHaveValue('T-7');
   });
+});
+
+const ticketBase = { ...base, 'GET /api/forms/fm3': { body: ticketView } };
+const UPLOADS_BUSY = 'Too many uploads at once. Try again in a moment.';
+const addFiles = (user: ReturnType<typeof userEvent.setup>, label: string, ...files: File[]) => user.upload(screen.getByLabelText(`Add files to ${label}`), files);
+/** Whether closing the tab now would be asked about. */
+function leavingAsks(): boolean {
+  const closing = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(closing);
+  return closing.defaultPrevented;
+}
+/** The names of the files a field holds, in order. */
+const filesIn = (label: string) => within(screen.getByRole('group', { name: label })).queryAllByRole('link').map((a) => a.getAttribute('aria-label'));
+
+test('Save waits for the uploads, and a failed upload does not block it; the files that finished are sent as their ids', async () => {
+  mockApi({ ...ticketBase, 'POST /api/forms/fm3/records': { status: 201, body: saved1 }, 'GET /api/tables/t12/records/l1': { body: saved1 } });
+  renderApp(<App />, '/forms/fm3');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load with ticket' });
+  await fillLoad(user);
+  await addFiles(user, 'Scale ticket', picked('ticket.jpg'), picked('second.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  expect(sends[0]!.path).toBe('/api/tables/t12/fields/f_scale/files');
+  const save = screen.getByRole('button', { name: 'Save' });
+  const another = screen.getByRole('button', { name: 'Save and add another' });
+  expect([save, another].map((b) => (b as HTMLButtonElement).disabled)).toEqual([true, true]);
+  expect(screen.getByText('Wait for the uploads to finish')).toBeInTheDocument();
+  fireEvent.submit(document.querySelector('.form-fill')!);
+  expect(calls('POST')).toHaveLength(0);
+  sends[0]!.finish(fileValue(1, { name: 'ticket.jpg' }));
+  sends[1]!.fail(new ApiFailure('busy', UPLOADS_BUSY, undefined, 503));
+  await vi.waitFor(() => expect(save).toBeEnabled());
+  expect(another).toBeEnabled();
+  expect(screen.queryByText('Wait for the uploads to finish')).not.toBeInTheDocument();
+  expect(screen.getByText(`Not uploaded. ${UPLOADS_BUSY}`)).toBeInTheDocument();
+  await user.click(save);
+  expect(await screen.findByText('Saved')).toBeInTheDocument();
+  expect(bodies('POST')).toEqual([{ values: { f_unit: '1', f_truck: '5', f_ticket: 'T-101', f_gross: 80000, f_tare: 30000, f_scale: ['file1'] } }]);
+});
+
+test('Enter in a text box while a file uploads sends nothing, and the status line, there and empty from the start, says why', async () => {
+  mockApi({ ...ticketBase, 'POST /api/forms/fm3/records': { status: 201, body: saved1 }, 'GET /api/tables/t12/records/l1': { body: saved1 } });
+  renderApp(<App />, '/forms/fm3');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load with ticket' });
+  const hold = document.querySelector('.uploads-hold')!;
+  expect(hold).toHaveAttribute('role', 'status');
+  expect(hold).toBeEmptyDOMElement();
+  await fillLoad(user);
+  await addFiles(user, 'Scale ticket', picked('ticket.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  expect(hold).toHaveTextContent('Wait for the uploads to finish');
+  await user.type(screen.getByLabelText('Ticket'), '{Enter}');
+  expect(calls('POST')).toHaveLength(0);
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  sends[0]!.finish(fileValue(1, { name: 'ticket.jpg' }));
+  await vi.waitFor(() => expect(hold).toBeEmptyDOMElement());
+  await user.type(screen.getByLabelText('Ticket'), '{Enter}');
+  expect(await screen.findByText('Saved')).toBeInTheDocument();
+  expect(bodies('POST')).toHaveLength(1);
+  expect(bodies('POST')[0].values.f_scale).toEqual(['file1']);
+});
+
+test('a form with no attachment field never shows the status line\'s text', async () => {
+  mockApi(base);
+  renderApp(<App />, '/forms/fm1');
+  await screen.findByRole('heading', { name: 'Load entry' });
+  expect(document.querySelector('.uploads-hold')).toBeEmptyDOMElement();
+  expect(screen.queryByText('Wait for the uploads to finish')).not.toBeInTheDocument();
+});
+
+test('two uploads finishing together both land, in the order they finished', async () => {
+  mockApi(ticketBase);
+  renderApp(<App />, '/forms/fm3');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load with ticket' });
+  await addFiles(user, 'Scale ticket', picked('a.jpg'), picked('b.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  act(() => {
+    sends[1]!.finish(fileValue(2, { name: 'b.jpg' }));
+    sends[0]!.finish(fileValue(1, { name: 'a.jpg' }));
+  });
+  await vi.waitFor(() => expect(filesIn('Scale ticket')).toHaveLength(2));
+  expect(filesIn('Scale ticket').sort()).toEqual(['Open a.jpg', 'Open b.jpg']);
+});
+
+test('a file removed while another uploads stays removed when the other finishes', async () => {
+  mockApi(ticketBase);
+  renderApp(<App />, '/forms/fm3');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load with ticket' });
+  await addFiles(user, 'Scale ticket', picked('a.jpg'), picked('b.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  sends[0]!.finish(fileValue(1, { name: 'a.jpg' }));
+  await screen.findByRole('link', { name: 'Open a.jpg' });
+  await user.click(screen.getByRole('button', { name: 'Remove a.jpg' }));
+  expect(filesIn('Scale ticket')).toEqual([]);
+  sends[1]!.finish(fileValue(2, { name: 'b.jpg' }));
+  await screen.findByRole('link', { name: 'Open b.jpg' });
+  expect(filesIn('Scale ticket')).toEqual(['Open b.jpg']);
+});
+
+test('a required attachment field left empty is refused under its input, and the cursor goes to Add files', async () => {
+  mockApi({ ...ticketBase, 'POST /api/forms/fm3/records': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention',
+    fields: { f_scale: 'This field is required' } } } } });
+  renderApp(<App />, '/forms/fm3');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load with ticket' });
+  await fillLoad(user);
+  const ticket = screen.getByRole('group', { name: 'Scale ticket' });
+  expect(within(document.querySelector<HTMLElement>('.form-fill [data-field-id="f_scale"]')!).getByText('Required')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(ticket).toHaveAccessibleDescription('Required This field is required'));
+  expect(within(ticket).getByRole('button', { name: 'Add files' })).toHaveFocus();
+  expect(bodies('POST')[0].values).not.toHaveProperty('f_scale');
+});
+
+test('a refused save with files held puts the cursor on the first file\'s Remove, and adding a file clears the message', async () => {
+  mockApi({ ...ticketBase, 'POST /api/forms/fm3/records': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention',
+    fields: { f_scale: 'That file is no longer available. Add it again.' } } } } });
+  renderApp(<App />, '/forms/fm3');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load with ticket' });
+  await addFiles(user, 'Scale ticket', picked('ticket.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  sends[0]!.finish(fileValue(1, { name: 'ticket.jpg' }));
+  await screen.findByRole('link', { name: 'Open ticket.jpg' });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const ticket = screen.getByRole('group', { name: 'Scale ticket' });
+  await vi.waitFor(() => expect(ticket).toHaveAccessibleDescription('Required That file is no longer available. Add it again.'));
+  expect(within(ticket).getByRole('button', { name: 'Remove ticket.jpg' })).toHaveFocus();
+  await addFiles(user, 'Scale ticket', picked('again.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  sends[1]!.finish(fileValue(2, { name: 'again.jpg' }));
+  await screen.findByRole('link', { name: 'Open again.jpg' });
+  expect(ticket).toHaveAccessibleDescription('Required');
+});
+
+test('a failed save keeps the uploaded files, and Try again sends them again without uploading anything twice', async () => {
+  mockApi({ ...ticketBase, 'POST /api/forms/fm3/records': { status: 503, body: { error: { code: 'busy', message: BUSY } } } });
+  renderApp(<App />, '/forms/fm3');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load with ticket' });
+  await fillLoad(user);
+  await addFiles(user, 'Scale ticket', picked('ticket.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  sends[0]!.finish(fileValue(1, { name: 'ticket.jpg' }));
+  await screen.findByRole('link', { name: 'Open ticket.jpg' });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(`Not saved. ${BUSY}`);
+  expect(screen.getByRole('link', { name: 'Open ticket.jpg' })).toBeInTheDocument();
+  mockApi({ ...ticketBase, 'POST /api/forms/fm3/records': { status: 201, body: saved1 }, 'GET /api/tables/t12/records/l1': { body: saved1 } });
+  await user.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText('Saved')).toBeInTheDocument();
+  expect(bodies('POST')[0].values.f_scale).toEqual(['file1']);
+  expect(bodies('POST')[1]).toEqual(bodies('POST')[0]);
+  expect(sends).toHaveLength(1);
+});
+
+test('a save refused because the form changed keeps the uploaded files through Reload the form', async () => {
+  mockApi({ ...ticketBase, 'POST /api/forms/fm3/records': { status: 409, body: { error: { code: 'conflict', message: 'Changed' } } } });
+  renderApp(<App />, '/forms/fm3');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load with ticket' });
+  await addFiles(user, 'Scale ticket', picked('ticket.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  sends[0]!.finish(fileValue(1, { name: 'ticket.jpg' }));
+  await screen.findByRole('link', { name: 'Open ticket.jpg' });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(FORM_CHANGED);
+  await user.click(screen.getByRole('button', { name: 'Reload the form' }));
+  await vi.waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  expect(filesIn('Scale ticket')).toEqual(['Open ticket.jpg']);
+  expect(leavingAsks()).toBe(true);
+});
+
+test('Save and add another starts the next entry with no files and nothing left of a failed upload', async () => {
+  mockApi({ ...ticketBase, 'POST /api/forms/fm3/records': { status: 201, body: saved1 } });
+  renderApp(<App />, '/forms/fm3');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load with ticket' });
+  await fillLoad(user);
+  await addFiles(user, 'Scale ticket', picked('ticket.jpg'), picked('second.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  sends[0]!.finish(fileValue(1, { name: 'ticket.jpg' }));
+  sends[1]!.fail(new ApiFailure('busy', UPLOADS_BUSY, undefined, 503));
+  await screen.findByText(`Not uploaded. ${UPLOADS_BUSY}`);
+  await user.click(screen.getByRole('button', { name: 'Save and add another' }));
+  expect(await screen.findByText('Saved T-101')).toBeInTheDocument();
+  const ticket = screen.getByRole('group', { name: 'Scale ticket' });
+  expect(within(ticket).queryAllByRole('link')).toEqual([]);
+  expect(within(ticket).queryByText(/Not uploaded/)).not.toBeInTheDocument();
+  expect(bodies('POST')[0].values.f_scale).toEqual(['file1']);
+  expect(within(screen.getByRole('group', { name: 'Farm unit' })).getByRole('link', { name: 'North 40' })).toBeInTheDocument();
+  expect(leavingAsks()).toBe(false);
+});
+
+test('a file added counts as typed for the leave question while it uploads, after it failed, and once it is uploaded', async () => {
+  mockApi(ticketBase);
+  renderApp(<App />, '/forms/fm3');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load with ticket' });
+  expect(leavingAsks()).toBe(false);
+  await addFiles(user, 'Scale ticket', picked('ticket.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  await vi.waitFor(() => expect(leavingAsks()).toBe(true));
+  sends[0]!.fail(new ApiFailure('busy', UPLOADS_BUSY, undefined, 503));
+  await screen.findByText(/Not uploaded/);
+  expect(leavingAsks()).toBe(true);
+  await user.click(screen.getByRole('button', { name: 'Try again ticket.jpg' }));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  sends[1]!.finish(fileValue(1, { name: 'ticket.jpg' }));
+  await screen.findByRole('link', { name: 'Open ticket.jpg' });
+  expect(leavingAsks()).toBe(true);
+  await user.click(screen.getByRole('button', { name: 'Remove ticket.jpg' }));
+  await vi.waitFor(() => expect(leavingAsks()).toBe(false));
+});
+
+test('the attachment input takes no change while a save is out', async () => {
+  const gate = { release: () => {} };
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (url.pathname === '/api/forms/fm3') return JSON.stringify(ticketView);
+    if (req.method === 'POST') {
+      await new Promise<void>((resolve) => { gate.release = resolve; });
+      return { status: 503, body: JSON.stringify({ error: { code: 'busy', message: BUSY } }) };
+    }
+    return { status: 404, body: '{}' };
+  });
+  renderApp(<App />, '/forms/fm3');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load with ticket' });
+  await addFiles(user, 'Scale ticket', picked('ticket.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  sends[0]!.finish(fileValue(1, { name: 'ticket.jpg' }));
+  await screen.findByRole('link', { name: 'Open ticket.jpg' });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled());
+  const remove = screen.getByRole('button', { name: 'Remove ticket.jpg' });
+  expect(remove).toHaveAttribute('aria-disabled', 'true');
+  await user.click(remove);
+  await addFiles(user, 'Scale ticket', picked('late.jpg'));
+  expect(screen.getByRole('link', { name: 'Open ticket.jpg' })).toBeInTheDocument();
+  expect(sends).toHaveLength(1);
+  gate.release();
+  expect(await screen.findByRole('alert')).toHaveTextContent(`Not saved. ${BUSY}`);
+  expect(screen.getByRole('link', { name: 'Open ticket.jpg' })).toBeInTheDocument();
+});
+
+test('a session that ends during an upload opens the sign-in dialog over the page; once signed in the page is as it was and Try again uploads the file', async () => {
+  mockApi({ ...ticketBase, 'POST /api/auth/login': { body: {} } });
+  renderApp(<App />, '/forms/fm3');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load with ticket' });
+  await fillLoad(user);
+  await addFiles(user, 'Scale ticket', picked('first.jpg'), picked('second.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  sends[0]!.finish(fileValue(1, { name: 'first.jpg' }));
+  await screen.findByRole('link', { name: 'Open first.jpg' });
+  act(() => sends[1]!.fail(answerFailure(401, JSON.stringify({ error: { code: 'unauthenticated', message: 'Sign in to continue' } }), sends[1]!.path)));
+  const dialog = await screen.findByRole('dialog', { name: 'Your session ended' });
+  await user.type(within(dialog).getByLabelText('Password'), 'correct horse 1');
+  await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(screen.getByLabelText('Ticket')).toHaveValue('T-101');
+  expect(filesIn('Scale ticket')).toEqual(['Open first.jpg']);
+  await user.click(screen.getByRole('button', { name: 'Try again second.jpg' }));
+  await vi.waitFor(() => expect(sends).toHaveLength(3));
+  sends[2]!.finish(fileValue(2, { name: 'second.jpg' }));
+  await screen.findByRole('link', { name: 'Open second.jpg' });
+  expect(filesIn('Scale ticket')).toEqual(['Open first.jpg', 'Open second.jpg']);
 });

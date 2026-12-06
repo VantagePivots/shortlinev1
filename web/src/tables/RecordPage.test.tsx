@@ -4,7 +4,13 @@ import userEvent from '@testing-library/user-event';
 import { useNavigate } from 'react-router-dom';
 import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { field, formula, linkTable, machine, machines, NAME_ID, order, orders, record, table, workOrder, YEAR_ID } from './fixtures';
+import { field, formula, job, jobs, linkTable, machine, machines, NAME_ID, order, orders, record, table, workOrder, YEAR_ID } from './fixtures';
+import { fileValue, gateSends, picked, type Send } from '../files/fakeSends';
+
+vi.mock('../files/transport', async (original) => ({ ...(await original<typeof import('../files/transport')>()), sendFile: vi.fn() }));
+
+let sends: Send[];
+beforeEach(() => { sends = gateSends(); });
 import { recordKey } from './useRecords';
 import { FORM_CHANGED, RECORD_FIELDS_CHANGED } from './saveFailure';
 import { LEAVE_QUESTION } from '../forms/useLeaveGuard';
@@ -683,4 +689,84 @@ test('after a Reload that keeps what was typed removes a focused alert, focus go
   await vi.waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
   await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Record' })).toHaveFocus());
   expect(screen.getByLabelText('Name')).toHaveValue('Tractor 1 edited');
+});
+
+const jobBase = {
+  'GET /api/me': { body: owner },
+  'GET /api/apps/app1/tables': { body: [jobs] },
+  'GET /api/tables/t8': { body: jobs },
+  'GET /api/tables/t8/records': { body: { items: [job(1, [fileValue(1)])], nextCursor: null } },
+  'GET /api/tables/t8/forms': { body: [{ id: 'default', tableId: 't8', name: 'All fields' }] },
+  'GET /api/tables/t8/records/j1': { body: job(1, [fileValue(1)]) },
+};
+
+test('a record page shows its files; two photos and a PDF are added, and Save sends every id once the uploads are done', async () => {
+  mockApi({ ...jobBase, 'PATCH /api/tables/t8/records/j1': { body: { ...job(1, [fileValue(1), fileValue(2), fileValue(3), fileValue(4)]), version: 2 } } });
+  renderApp(<App />, '/tables/t8/records/j1');
+  const user = userEvent.setup();
+  const photos = await screen.findByRole('group', { name: 'Photos' });
+  expect(within(photos).getByRole('link', { name: 'Open photo1.jpg' })).toHaveAttribute('href', '/api/files/file1');
+  await user.upload(screen.getByLabelText('Add files to Photos'), [picked('left.jpg'), picked('right.jpg'), picked('invoice.pdf', 'application/pdf')]);
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  expect(sends[0]!.path).toBe('/api/tables/t8/fields/f_photos/files');
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  expect(screen.getByText('Wait for the uploads to finish')).toBeInTheDocument();
+  sends[0]!.finish(fileValue(2, { name: 'left.jpg' }));
+  sends[1]!.finish(fileValue(3, { name: 'right.jpg' }));
+  await vi.waitFor(() => expect(sends).toHaveLength(3));
+  sends[2]!.finish(fileValue(4, { name: 'invoice.pdf', contentType: 'application/pdf', hasThumb: false }));
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+  expect(within(photos).getByRole('link', { name: 'Open invoice.pdf' })).toHaveTextContent('PDF');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('heading', { name: /Jobs/ });
+  expect(calls('PATCH').map((c) => JSON.parse(String(c[1]?.body)))).toEqual([{ version: 1, values: { f_photos: ['file1', 'file2', 'file3', 'file4'] } }]);
+});
+
+test('removing a file and saving sends the ids that are left; a file the server no longer has is said under the field and nothing added is lost', async () => {
+  mockApi({ ...jobBase, 'GET /api/tables/t8/records/j1': { body: job(1, [fileValue(1), fileValue(2)]) },
+    'PATCH /api/tables/t8/records/j1': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention',
+      fields: { f_photos: 'That file is no longer available. Add it again.' } } } } });
+  renderApp(<App />, '/tables/t8/records/j1');
+  const user = userEvent.setup();
+  const photos = await screen.findByRole('group', { name: 'Photos' });
+  await user.click(within(photos).getByRole('button', { name: 'Remove photo1.jpg' }));
+  await user.upload(screen.getByLabelText('Add files to Photos'), picked('late.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  sends[0]!.finish(fileValue(3, { name: 'late.jpg' }));
+  await within(photos).findByRole('link', { name: 'Open late.jpg' });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(photos).toHaveAccessibleDescription('That file is no longer available. Add it again.'));
+  expect(calls('PATCH').map((c) => JSON.parse(String(c[1]?.body)))).toEqual([{ version: 1, values: { f_photos: ['file2', 'file3'] } }]);
+  expect(within(photos).getAllByRole('link').map((a) => a.getAttribute('aria-label'))).toEqual(['Open photo2.jpg', 'Open late.jpg']);
+  // Leaving now would lose the file that was added, so it is asked about.
+  const closing = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(closing);
+  expect(closing.defaultPrevented).toBe(true);
+});
+
+test('Enter in the record page\'s text box while a file uploads saves nothing; the status line, there and empty from the start, says why', async () => {
+  mockApi({ ...jobBase, 'PATCH /api/tables/t8/records/j1': { body: { ...job(1, [fileValue(1), fileValue(2)]), version: 2 } } });
+  renderApp(<App />, '/tables/t8/records/j1');
+  const user = userEvent.setup();
+  await screen.findByRole('group', { name: 'Photos' });
+  const hold = document.querySelector('.uploads-hold')!;
+  expect(hold).toHaveAttribute('role', 'status');
+  expect(hold).toBeEmptyDOMElement();
+  await user.upload(screen.getByLabelText('Add files to Photos'), picked('left.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  expect(hold).toHaveTextContent('Wait for the uploads to finish');
+  await user.type(screen.getByLabelText('Title'), '{Enter}');
+  expect(calls('PATCH')).toHaveLength(0);
+  sends[0]!.finish(fileValue(2, { name: 'left.jpg' }));
+  await vi.waitFor(() => expect(hold).toBeEmptyDOMElement());
+  await user.type(screen.getByLabelText('Title'), '{Enter}');
+  await screen.findByRole('heading', { name: /Jobs/ });
+  expect(calls('PATCH').map((c) => JSON.parse(String(c[1]?.body)))).toEqual([{ version: 1, values: { f_photos: ['file1', 'file2'] } }]);
+});
+
+test('a record page whose table has no attachment field never shows the status line\'s text', async () => {
+  mockApi(base);
+  renderApp(<App />, '/tables/t1/records/r1');
+  await screen.findByLabelText('Name');
+  expect(document.querySelector('.uploads-hold')).toBeEmptyDOMElement();
 });

@@ -5,7 +5,13 @@ import { App } from '../App';
 import { RECORD_CHANGED } from '../tables/saveFailure';
 import { recordKey } from '../tables/useRecords';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { load, loadView, pickerLists, saved1 } from './fixtures';
+import { load, loadView, pickerLists, saved1, ticketView } from './fixtures';
+import { fileValue, gateSends, picked, type Send } from '../files/fakeSends';
+
+vi.mock('../files/transport', async (original) => ({ ...(await original<typeof import('../files/transport')>()), sendFile: vi.fn() }));
+
+let sends: Send[];
+beforeEach(() => { sends = gateSends(); });
 
 const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
 const base = { 'GET /api/me': { body: owner }, 'GET /api/apps/app1/forms': { body: [] }, 'GET /api/forms/fm1': { body: loadView }, 'GET /api/tables/t12/records/l1': { body: saved1 }, ...pickerLists };
@@ -243,4 +249,78 @@ test('an ordinary save, with no alert shown, leaves focus where it was', async (
   const status = await screen.findByText('Saved');
   expect(status).not.toHaveFocus();
   expect(screen.getByRole('button', { name: 'Save' })).toHaveFocus();
+});
+
+/** Whether closing the tab now would be asked about. */
+function leavingAsks(): boolean {
+  const closing = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(closing);
+  return closing.defaultPrevented;
+}
+
+test('a record through a form shows its files; removing one and adding one sends the ids that are left and the new one', async () => {
+  const [ticket, back, added] = [fileValue(1, { name: 'ticket.jpg' }), fileValue(2, { name: 'back.jpg' }), fileValue(3, { name: 'new.jpg' })];
+  const after = { ...load(1, { ...saved1.values, f_scale: [back, added] }), version: 2 };
+  mockApi({ ...base, 'GET /api/forms/fm3': { body: ticketView }, 'GET /api/tables/t12/records/l1': { body: load(1, { ...saved1.values, f_scale: [ticket, back] }) },
+    'PATCH /api/forms/fm3/records/l1': { body: after } });
+  renderApp(<App />, '/forms/fm3/records/l1');
+  const user = userEvent.setup();
+  const files = () => within(screen.getByRole('group', { name: 'Scale ticket' })).queryAllByRole('link').map((a) => a.getAttribute('aria-label'));
+  await screen.findByRole('group', { name: 'Scale ticket' });
+  expect(files()).toEqual(['Open ticket.jpg', 'Open back.jpg']);
+  await user.click(screen.getByRole('button', { name: 'Remove ticket.jpg' }));
+  await user.upload(screen.getByLabelText('Add files to Scale ticket'), picked('new.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  expect(screen.getByText('Wait for the uploads to finish')).toBeInTheDocument();
+  sends[0]!.finish(added);
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText('Saved')).toBeInTheDocument();
+  expect(patches()).toEqual([['/api/forms/fm3/records/l1', { version: 1, values: { f_scale: ['file2', 'file3'] } }]]);
+  expect(files()).toEqual(['Open back.jpg', 'Open new.jpg']);
+});
+
+test('once saved, the files saved are the starting point: leaving does not ask, and the next save does not send them again', async () => {
+  const added = fileValue(3, { name: 'new.jpg' });
+  const first = { ...load(1, { ...saved1.values, f_scale: [added] }), version: 2 };
+  const second = { ...load(1, { ...saved1.values, f_scale: [added], f_gross: 81000 }), version: 3 };
+  let answers = 0;
+  mockApi({ ...base, 'GET /api/forms/fm3': { body: ticketView }, 'GET /api/tables/t12/records/l1': { body: load(1, { ...saved1.values, f_scale: [] }) } });
+  const answered = fetchMock.getMockImplementation()!;
+  fetchMock.mockResponse(async (req) => (req.method === 'PATCH' ? JSON.stringify(answers++ === 0 ? first : second) : answered(req)));
+  renderApp(<App />, '/forms/fm3/records/l1');
+  const user = userEvent.setup();
+  await screen.findByRole('group', { name: 'Scale ticket' });
+  // The status line comes after Save, there and empty from the start.
+  const save = screen.getByRole('button', { name: 'Save' });
+  expect(save.nextElementSibling).toHaveAttribute('role', 'status');
+  expect(save.nextElementSibling).toBeEmptyDOMElement();
+  await user.upload(screen.getByLabelText('Add files to Scale ticket'), picked('new.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  expect(save.nextElementSibling).toHaveTextContent('Wait for the uploads to finish');
+  sends[0]!.finish(added);
+  await screen.findByRole('link', { name: 'Open new.jpg' });
+  expect(leavingAsks()).toBe(true);
+  await user.click(save);
+  expect(await screen.findByText('Saved')).toBeInTheDocument();
+  expect(leavingAsks()).toBe(false);
+  const gross = screen.getByLabelText('Gross');
+  await user.clear(gross);
+  await user.type(gross, '81000');
+  await user.click(save);
+  await vi.waitFor(() => expect(patches()).toHaveLength(2));
+  expect(patches().map(([, body]) => body)).toEqual([{ version: 1, values: { f_scale: ['file3'] } }, { version: 2, values: { f_gross: 81000 } }]);
+});
+
+test('removing every file sends an empty list', async () => {
+  const ticket = fileValue(1, { name: 'ticket.jpg' });
+  mockApi({ ...base, 'GET /api/forms/fm3': { body: ticketView }, 'GET /api/tables/t12/records/l1': { body: load(1, { ...saved1.values, f_scale: [ticket] }) },
+    'PATCH /api/forms/fm3/records/l1': { body: { ...load(1, { ...saved1.values, f_scale: [] }), version: 2 } } });
+  renderApp(<App />, '/forms/fm3/records/l1');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Remove ticket.jpg' }));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText('Saved')).toBeInTheDocument();
+  expect(patches()).toEqual([['/api/forms/fm3/records/l1', { version: 1, values: { f_scale: [] } }]]);
 });

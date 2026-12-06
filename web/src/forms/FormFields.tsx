@@ -1,9 +1,11 @@
 import { useId } from 'react';
 import type { CellValue, FieldDef, FormDef, FormField, RecordDto, TableDef } from '@shortline/shared';
 import { formInputs, formShows, isRequiredOn } from '@shortline/shared/forms';
+import { AttachmentInput } from '../files/AttachmentInput';
+import type { Uploads } from '../files/useUploads';
 import { CellEditor } from '../tables/CellEditor';
 import { LinkPicker } from '../tables/LinkPicker';
-import { displayText, isLinkValue } from '../tables/values';
+import { displayText, filesOf, isLinkValue } from '../tables/values';
 
 /** A choice field with at most this many choices is a row of buttons; with more it is a list to pick from. */
 const MAX_CHOICE_BUTTONS = 6;
@@ -23,6 +25,8 @@ export interface FormFieldsProps {
    * loses focus, which closes a phone's keyboard). Text boxes are read-only; buttons, lists and link picks change nothing.
    */
   readOnly?: boolean;
+  /** The page's uploads; a file added on an attachment line is uploaded through them. */
+  uploads: Uploads;
 }
 
 type Line = { entry: FormField; field: FieldDef; input: boolean };
@@ -36,14 +40,14 @@ function linesOf(form: FormDef, table: TableDef, withCalculated: boolean): Line[
 }
 
 /** One line per field, labels above inputs, in one column; each message sits under its input and describes it. */
-export function FormFields({ table, form, values, errors, onChange, saved, disabled = false, readOnly = false }: FormFieldsProps) {
+export function FormFields({ table, form, values, errors, onChange, saved, disabled = false, readOnly = false, uploads }: FormFieldsProps) {
   return (
     <fieldset disabled={disabled} className="record-lock form-lines">
       {linesOf(form, table, saved !== null).map(({ entry, field, input }) => (
         <div className="field" data-field-id={field.id} key={field.id}>
           {input ? (
             <InputLine field={field} required={isRequiredOn(entry, field)} value={values[field.id] ?? null} error={errors[field.id]}
-              readOnly={readOnly} onChange={(v) => { if (!readOnly) onChange(field.id, v); }} />
+              readOnly={readOnly} uploads={uploads} onChange={(v) => { if (!readOnly) onChange(field.id, v); }} />
           ) : (
             <CalculatedLine field={field} value={saved?.values[field.id] ?? null} />
           )}
@@ -79,10 +83,11 @@ interface InputProps {
   value: CellValue;
   error: string | undefined;
   readOnly: boolean;
+  uploads: Uploads;
   onChange(value: CellValue): void;
 }
 
-function InputLine({ field, required, value, error, readOnly, onChange }: InputProps) {
+function InputLine({ field, required, value, error, readOnly, uploads, onChange }: InputProps) {
   const id = useId();
   // A button group has no input to carry aria-required, so it is described by the Required mark.
   const requiredId = `${id}-required`;
@@ -93,6 +98,15 @@ function InputLine({ field, required, value, error, readOnly, onChange }: InputP
       <>
         <Head field={field} required={required} />
         <LinkPicker field={field} value={isLinkValue(value) ? value : null} label={field.name} required={required} readOnly={readOnly} error={error} onCommit={onChange} />
+      </>
+    );
+  }
+  if (field.type === 'attachment') {
+    return (
+      <>
+        {groupHead}
+        <AttachmentInput field={field} label={field.name} value={filesOf(value)} uploads={uploads} error={error} describedBy={describedBy}
+          readOnly={readOnly} onChange={onChange} />
       </>
     );
   }

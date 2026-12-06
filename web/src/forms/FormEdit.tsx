@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CellValue, FormDef, RecordDto, TableDef } from '@shortline/shared';
+import type { AttachmentValue, CellValue, FormDef, RecordDto, TableDef } from '@shortline/shared';
 import { formInputs } from '@shortline/shared/forms';
 import { ApiFailure, UNEXPECTED } from '../api/client';
-import { sameValue, toWire, type WireValue } from '../tables/values';
+import { useUploads, WAIT_FOR_UPLOADS } from '../files/useUploads';
+import { filesOf, sameValue, toWire, type WireValue } from '../tables/values';
 import { FormFields } from './FormFields';
 import { SaveAlert } from '../tables/SaveAlert';
 import { FormFrame } from './FormFrame';
@@ -42,7 +43,15 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload,
   const statusLine = useRef<HTMLParagraphElement>(null);
   const { offer, busy } = save;
   const inputIds = formInputs(form.fields, table).map(({ field }) => field.id);
-  const leave = useLeaveGuard(changedSince(inputIds, values, saved.values));
+  // A finished upload joins its field's files as they are then, so two finishing together both land.
+  const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue) => {
+    touched.current.add(fieldId);
+    setValues((all) => ({ ...all, [fieldId]: [...filesOf(all[fieldId]), file] }));
+    setShowSaved(false);
+    save.edited(fieldId);
+  });
+  // A file picked counts as a change from the moment it is picked, whether it is uploading, failed or uploaded.
+  const leave = useLeaveGuard(changedSince(inputIds, values, saved.values) || uploads.items.length > 0);
 
   function change(fieldId: string, value: CellValue) {
     touched.current.add(fieldId);
@@ -52,7 +61,8 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload,
   }
 
   async function submit() {
-    if (offer.lock) return;
+    // While a file of the page is uploading nothing is sent (an Enter in a text box included); the status line says why.
+    if (offer.lock || uploads.running) return;
     const changed: Record<string, WireValue> = {};
     for (const id of inputIds) {
       const value = values[id] ?? null;
@@ -101,8 +111,13 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload,
     <>
       <FormFrame table={table} form={form} back={back} statusRef={statusLine} status={showSaved ? 'Saved' : ''} arrived={justSaved} onSubmit={() => void submit()}
         alert={<SaveAlert landing={statusLine} offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit()} reload={reloadAction} />}
-        actions={<button type="submit" className="primary" disabled={busy || offer.lock}>Save</button>}>
-        <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={saved} disabled={offer.lock} readOnly={busy} />
+        actions={<>
+          <button type="submit" className="primary" disabled={busy || offer.lock || uploads.running}>Save</button>
+          {/* After Save, which stays right after the alert; there from the start, so its text is announced when it appears. */}
+          <p role="status" className="hint uploads-hold">{uploads.running ? WAIT_FOR_UPLOADS : ''}</p>
+        </>}>
+        <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={saved} disabled={offer.lock} readOnly={busy}
+          uploads={uploads} />
       </FormFrame>
       {leave.prompt}
     </>
