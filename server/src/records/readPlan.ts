@@ -25,16 +25,17 @@ export type ReadAs = 'number' | 'link' | 'as-is' | 'files';
 
 /**
  * What the records are read for: the account's time zone, for today(); the formula budget, FORMULA_BUDGET when not
- * given; and, for a plan that chooses records without naming them, the fields it needs (`only`, see `buildReadPlan`).
+ * given; and, for a plan that chooses records without naming them, the fields it needs (`only`, see `buildReadPlan`)
+ * and the link fields among them whose linked record's name it reads, to sort or group by (`labels`; none when not given).
  */
-export interface ReadEnv { timeZone: string; budget?: FormulaBudget; only?: ReadonlySet<string> }
+export interface ReadEnv { timeZone: string; budget?: FormulaBudget; only?: ReadonlySet<string>; labels?: ReadonlySet<string> }
 
 export interface ReadPlan {
   fields: FieldDef[];                                       // fields this caller may read, position order
   select: string;                                           // select list over alias r
   label: string;                                            // this table's label over alias r; may read the subqueries in `from`, so use it only with them
   sort(fieldId: string): SortKey | null;                    // null for a field the caller cannot read
-  value(fieldId: string): ValueSql | null;                  // a link's record id, else exactly `sort`; null where `sort` is null
+  value(fieldId: string): ValueSql | null;                  // a link's record id, else exactly `sort`; null for a field the caller cannot read or files
   readAs: ReadonlyMap<string, ReadAs>;                      // keyed by field id, one entry per readable field
   from: string;                                             // the formula subqueries that follow '<T> as r'; '' when there are none
   formulaCost: FormulaCost;                                 // the most formula SQL and data one statement of this plan carries
@@ -318,8 +319,10 @@ function keepingParamsOnlyIfUsed<T>(p: Params, attempt: () => T | null): T | nul
  *
  * With `env.only`, the plan chooses records and names none of them: it reads only the fields `neededFields` gives,
  * compiles only the formulas among them (so `from` holds only their subqueries), and has no record label (`label` is
- * '' and the select list has no `_label`). It spends the budget in the same order over fewer formulas, so it reads
- * every field of `only` that the plan without it reads. Without `only` nothing here changes.
+ * '' and the select list has no `_label`). A link field of `only` reads its linked record's name only when it is in
+ * `env.labels`; any other has just its record id (in `select` and `value`) and no `sort`, so nothing is bound for a
+ * name no statement reads. It spends the budget in the same order over fewer formulas, so it reads every field of
+ * `only` that the plan without it reads. Without `only` nothing here changes.
  */
 export function buildReadPlan(
   accountId: string, table: TableDef, decision: Decision, related: Related, p: Params, env: ReadEnv,
@@ -358,6 +361,8 @@ export function buildReadPlan(
       };
     }
     if (f.type === 'link' && config?.kind === 'link') {
+      // A plan that chooses records reads a link's name only when asked to: its name may bind values.
+      if (needed !== null && !env.labels?.has(f.id)) return { select: [`r.${c}::text as ${c}`], readAs: 'link', sort: null };
       const target = viewable(related, config.targetTableId);
       let label = `'Record ' || r.${c}::text`;
       if (target) {
@@ -504,7 +509,7 @@ export function buildReadPlan(
     label,
     readAs,
     sort: (fieldId: string) => sorts.get(fieldId) ?? null,
-    value: (fieldId: string) => (sorts.has(fieldId) ? linkIds.get(fieldId) ?? sorts.get(fieldId)! : null),
+    value: (fieldId: string) => linkIds.get(fieldId) ?? sorts.get(fieldId) ?? null,
     from: scope.from.join(''),
     formulaCost: spend.total,
   };

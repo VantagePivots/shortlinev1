@@ -222,10 +222,13 @@ export class RecordStore {
    */
   private async plan(
     ctx: AccessContext, table: TableDef, decision: Decision, p: Params,
-    given?: { related: Related; timeZone: string; only?: ReadonlySet<string> },
+    given?: { related: Related; timeZone: string; only?: ReadonlySet<string>; labels?: ReadonlySet<string> },
   ): Promise<ReadPlan> {
     if (given) {
-      const env = { timeZone: given.timeZone, budget: this.limits.formulas, ...(given.only ? { only: given.only } : {}) };
+      const env = {
+        timeZone: given.timeZone, budget: this.limits.formulas,
+        ...(given.only ? { only: given.only } : {}), ...(given.labels ? { labels: given.labels } : {}),
+      };
       return buildReadPlan(ctx.accountId, table, decision, given.related, p, env);
     }
     const related = await this.related(ctx, table);
@@ -539,7 +542,9 @@ export class RecordStore {
     const fullParams = new Params();
     const full = await this.plan(ctx, table, decision, fullParams, { related, timeZone });
     const chooseParams = new Params();
-    const choose = await this.plan(ctx, table, decision, chooseParams, { related, timeZone, only: reportFieldUses(report).uses });
+    // A link is sorted (and grouped) by its linked record's name, so only those read it.
+    const labels = new Set(report.kind === 'list' ? report.sort.map((s) => s.fieldId) : []);
+    const choose = await this.plan(ctx, table, decision, chooseParams, { related, timeZone, only: reportFieldUses(report).uses, labels });
 
     // A field is read for a report when the full plan reads it and the choosing plan has its value (files have none).
     const reads = new Set(full.fields.filter((f) => full.readAs.get(f.id) === 'files' || choose.value(f.id) !== null).map((f) => f.id));
@@ -566,7 +571,10 @@ export class RecordStore {
    */
   private async readInOrder(ctx: AccessContext, table: TableDef, start: ReportStart, ids: readonly string[]): Promise<RecordDto[]> {
     if (ids.length === 0) return [];
-    const { full, fullParams: p, decision } = start;
+    const { full, decision } = start;
+    // A statement of its own each call: the full plan's values, then this read's.
+    const p = new Params();
+    p.values.push(...start.fullParams.values);
     const where = [`r.id = any(${p.add(ids)}::bigint[])`];
     if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
     const { rows } = await this.pool.query<Row>(
@@ -610,12 +618,19 @@ export class RecordStore {
         accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId,
       });
       const chosen = `from (${inner}) as q${cond ? ` where ${cond}` : ''}`;
-      // The count of the same records binds what `chosen` does; the page binds its size and offset after those.
+      // The count of the same records binds exactly what `chosen` does; the page binds its size and offset as well.
       const counting = [...p.values];
+      const limit = p.add(size);
+      const offsetAt = p.values.length;
+      const offset = p.add(0);
       const sql = `select q._rid::text as _rid, count(*) over ()::text as _count${totals.map((t) => `, ${t}`).join('')} ${chosen}
-         order by ${[...order, 'q._rid asc'].join(', ')} limit ${p.add(size)} offset ${p.add(0)}`;
+         order by ${[...order, 'q._rid asc'].join(', ')} limit ${limit} offset ${offset}`;
       const values = this.bound(p);
-      const choosePage = async (n: number) => (await this.pool.query<Row>(sql, [...values.slice(0, -1), (n - 1) * size])).rows;
+      const choosePage = async (n: number) => {
+        const bound = [...values];
+        bound[offsetAt] = (n - 1) * size;
+        return (await this.pool.query<Row>(sql, bound)).rows;
+      };
 
       let at = page;
       let rows = await choosePage(at);

@@ -1,10 +1,10 @@
-import type { ListResult } from '@shortline/shared';
+import type { Condition, LinkRef, ListResult, RecordDto, SortLevel } from '@shortline/shared';
 import { RecordStore } from '../src/records/store.js';
-import { addField, createTable, getTable, updateField } from '../src/schema/service.js';
+import { addField, createTable, getTable, setLabelField, updateField } from '../src/schema/service.js';
 import { columnName, formulaAlias, qualified, quoteIdent } from '../src/tenant/names.js';
 import { trackHarnesses } from './harness.js';
 import { byTable, hide } from './shop.js';
-import { buildWorkshop, list, plant } from './reporting.js';
+import { buildWorkshop, list, NOW, plant, type Workshop } from './reporting.js';
 
 const makeHarness = trackHarnesses();
 const NEEDS_FIXING = 'This report needs changing before it can run.';
@@ -183,4 +183,72 @@ test('a report cut off by the statement timeout answers busy in its own words an
     spy.mockRestore();
   }
   expect(warned).toEqual([{ details: { pgCode: '57014', pgMessage: 'canceling statement due to statement timeout' }, message: 'reports answered busy' }]);
+});
+
+describe('a condition on a link, whatever names the linked table and whatever the reader may see of it', () => {
+  /** The work orders of the filter tests: A and B on the JD, C on the Kubota, D on nothing, E on the Case. */
+  async function orders(w: Workshop) {
+    await w.order({ title: 'A', machine: w.m.jd.id });
+    await w.order({ title: 'B', machine: w.m.jd.id });
+    await w.order({ title: 'C', machine: w.m.kubota.id });
+    await w.order({ title: 'D' });
+    await w.order({ title: 'E', machine: w.m.case.id });
+  }
+  const run = async (w: Workshop, store: RecordStore, conditions: Condition[], page = 1, sort: SortLevel[] = [{ fieldId: w.f.title, dir: 'asc' }]) => {
+    const r = await store.reportPage(w.ctx, w.workOrders, list({ filter: { match: 'all', conditions }, columns: [w.f.title], sort }), page);
+    return [titlesOf(r, w.f.title), r.page];
+  };
+  const jd = (w: Workshop): LinkRef => ({ id: w.m.jd.id, label: null });
+
+  test('the linked table named by a formula holding text', async () => {
+    const w = await buildWorkshop(makeHarness);
+    const named = (await addField(w.h.pool, w.ctx, w.equipment.id, { name: 'Called', type: 'formula', config: { expression: '[Name] & " (" & [Make] & ")"' } })).id;
+    await setLabelField(w.h.pool, w.ctx, w.equipment.id, named);
+    await w.reload();
+    await orders(w);
+    const m = w.f.machine;
+    expect(await run(w, w.store, [{ fieldId: m, op: 'is', value: jd(w) }])).toEqual([['A', 'B'], 1]);
+    expect(await run(w, w.store, [{ fieldId: m, op: 'isNot', value: jd(w) }])).toEqual([['C', 'D', 'E'], 1]);
+    expect(await run(w, w.store, [{ fieldId: m, op: 'empty', value: null }])).toEqual([['D'], 1]);
+    expect(await run(w, w.store, [{ fieldId: m, op: 'notEmpty', value: null }])).toEqual([['A', 'B', 'C', 'E'], 1]);
+    // A page past the last counts the same records, then answers the last.
+    expect(await run(w, w.store, [{ fieldId: m, op: 'is', value: jd(w) }], 5)).toEqual([['A', 'B'], 1]);
+    expect(await run(w, w.store, [{ fieldId: m, op: 'empty', value: null }], 5)).toEqual([['D'], 1]);
+    // The same link filtered and sorted by: sorted by the linked record's name.
+    expect(await run(w, w.store, [{ fieldId: m, op: 'notEmpty', value: null }], 1, [{ fieldId: m, dir: 'asc' }, { fieldId: w.f.title, dir: 'desc' }]))
+      .toEqual([['E', 'B', 'A', 'C'], 1]);
+    expect(await run(w, w.store, [{ fieldId: w.f.machineMake, op: 'is', value: 'deere' }, { fieldId: m, op: 'notEmpty', value: null }], 3))
+      .toEqual([['A', 'B'], 1]);
+  });
+
+  test('the linked table under a record filter of the reader\'s view decision', async () => {
+    const w = await buildWorkshop(makeHarness);
+    await orders(w);
+    const store = new RecordStore(w.h.pool, byTable({ [w.equipment.id]: { recordFilter: { sql: `${quoteIdent(columnName(w.f.make))} <> ?`, params: ['Case'] } } }), { now: () => NOW });
+    const m = w.f.machine;
+    expect(await run(w, store, [{ fieldId: m, op: 'is', value: jd(w) }])).toEqual([['A', 'B'], 1]);
+    expect(await run(w, store, [{ fieldId: m, op: 'isNot', value: jd(w) }])).toEqual([['C', 'D', 'E'], 1]);
+    expect(await run(w, store, [{ fieldId: m, op: 'empty', value: null }])).toEqual([['D'], 1]);
+    expect(await run(w, store, [{ fieldId: m, op: 'notEmpty', value: null }], 4)).toEqual([['A', 'B', 'C', 'E'], 1]);
+    // The Case is not one this reader may see, so it is named by its number, which sorts after the others' names.
+    expect(await run(w, store, [{ fieldId: m, op: 'notEmpty', value: null }], 1, [{ fieldId: m, dir: 'asc' }, { fieldId: w.f.title, dir: 'asc' }]))
+      .toEqual([['A', 'B', 'C', 'E'], 1]);
+    expect(await run(w, store, [{ fieldId: w.f.machineMake, op: 'empty', value: null }, { fieldId: m, op: 'isNot', value: jd(w) }], 2))
+      .toEqual([['D', 'E'], 1]);
+  });
+});
+
+test('reading a page\'s records twice from one start binds only what each read uses', async () => {
+  const w = await buildWorkshop(makeHarness);
+  const a = await w.order({ title: 'a' });
+  const b = await w.order({ title: 'b' });
+  const store = new RecordStore(w.h.pool, byTable({ [w.workOrders.id]: { recordFilter: { sql: `${quoteIdent(columnName(w.f.title))} <> ?`, params: ['z'] } } }));
+  const inner = store as unknown as {
+    reportStart(ctx: unknown, table: unknown, body: unknown): Promise<unknown>;
+    readInOrder(ctx: unknown, table: unknown, start: unknown, ids: string[]): Promise<RecordDto[]>;
+  };
+  const start = await inner.reportStart(w.ctx, w.workOrders, list({ columns: [w.f.title] }));
+  for (const ids of [[b.id, a.id], [a.id, b.id]]) {
+    expect((await inner.readInOrder(w.ctx, w.workOrders, start, ids)).map((r) => r.id)).toEqual(ids);
+  }
 });

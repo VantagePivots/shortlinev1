@@ -5,6 +5,7 @@ import { authorize, type AccessContext, type Authorize } from '../src/access/aut
 import { resolveAppContext } from '../src/access/context.js';
 import { RecordStore } from '../src/records/store.js';
 import { addField, createTable, getTable } from '../src/schema/service.js';
+import type { Pool } from '../src/db.js';
 import type { Harness } from './harness.js';
 
 export interface Workshop {
@@ -21,8 +22,46 @@ export interface Workshop {
 /** The store's clock for these tests: 2026-12-08 at 20:30 UTC, which is 12:30 on 2026-12-08 in Los Angeles and 2026-12-09 in Auckland. */
 export const NOW = new Date('2026-12-08T20:30:00Z');
 
+/**
+ * Every statement a report test sends through a workshop's pool is checked: each bound value is one the statement's
+ * text refers to (`$1` to `$n`, every one of them, and no higher), since Postgres refuses a statement with a value it
+ * cannot place. A statement that fails the check fails its test with the statement's text, even when the code under
+ * test catches the error. `buildWorkshop` switches it on for its harness's pool; a test file that builds its store
+ * another way calls `checkBoundValues(pool)` itself. What it wraps is put back after each test.
+ */
+const checked = new Map<Pool, Pool['query']>();
+const unplaced: string[] = [];
+
+export function checkBoundValues(pool: Pool): void {
+  if (checked.has(pool)) return;
+  const original = pool.query;
+  checked.set(pool, original);
+  pool.query = function (this: Pool, ...args: unknown[]) {
+    const [text, values] = args;
+    if (typeof text === 'string') {
+      const n = Array.isArray(values) ? values.length : 0;
+      const used = new Set([...text.matchAll(/\$(\d+)/g)].map((m) => Number(m[1])));
+      const fits = used.size === n && [...used].every((i) => i >= 1 && i <= n);
+      if (!fits) {
+        const problem = `a statement binds ${n} values but refers to $${[...used].sort((x, y) => x - y).join(', $')}:\n${text}`;
+        unplaced.push(problem);
+        throw new Error(problem);
+      }
+    }
+    return (original as (...a: unknown[]) => unknown).apply(this, args);
+  } as Pool['query'];
+}
+
+afterEach(() => {
+  for (const [pool, original] of checked) pool.query = original;
+  checked.clear();
+  const found = unplaced.splice(0);
+  if (found.length > 0) throw new Error(`Statements with bound values they do not use:\n${found.join('\n\n')}`);
+});
+
 export async function buildWorkshop(make: () => Promise<Harness>, opts: { authorize?: Authorize; now?: () => Date } = {}): Promise<Workshop> {
   const h = await make();
+  checkBoundValues(h.pool);
   const owner = await h.signUpVerified();
   const me: Me = { userId: owner.userId, email: 'x@example.com', accountId: owner.accountId, accountName: 'Test Farm', isOwner: true };
   const made = await h.app.inject({ method: 'POST', url: '/api/apps', headers: { cookie: owner.cookie }, payload: { name: 'Shop' } });
