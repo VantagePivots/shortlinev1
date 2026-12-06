@@ -5,13 +5,13 @@ import { FormAlert, TextField } from '../ui';
 /**
  * Email, password and `Sign in`, with the server's messages under each input and above the button. The sign-in page and
  * the dialog over a page whose session ended both use it. `onSignIn` makes the request and whatever follows; while it is
- * out, and after it went through, the button is off.
+ * out, and after it went through, the button is off, unless it answers `'again'` (the page it was to leave is still here).
  */
 export function SignInForm({ initialEmail = '', focusPassword = false, onSignIn }: {
   initialEmail?: string;
   /** Puts the cursor in the password box at once (the email is already filled in). */
   focusPassword?: boolean;
-  onSignIn(email: string, password: string): Promise<void>;
+  onSignIn(email: string, password: string): Promise<void | 'again'>;
 }) {
   const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState('');
@@ -23,7 +23,7 @@ export function SignInForm({ initialEmail = '', focusPassword = false, onSignIn 
     setBusy(true);
     setErrors({ fields: {}, general: null });
     try {
-      await onSignIn(email, password);
+      if ((await onSignIn(email, password)) === 'again') setBusy(false);
     } catch (err) {
       setErrors(formErrors(err, ['email', 'password']));
       setBusy(false);

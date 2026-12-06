@@ -213,3 +213,34 @@ test('a version conflict\'s alert, with Reload, sits right above Save and has fo
   expect(alert.nextElementSibling).toBe(screen.getByRole('button', { name: 'Save' }));
   expect(within(alert).getByRole('button', { name: 'Reload' })).toBeEnabled();
 });
+
+test('when Try again goes through, focus moves from the removed alert to the status line that says Saved', async () => {
+  mockApi({ ...base, 'PATCH /api/forms/fm1/records/l1': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
+  renderApp(<App />, '/forms/fm1/records/l1');
+  const user = userEvent.setup();
+  const gross = await screen.findByLabelText('Gross');
+  await user.clear(gross);
+  await user.type(gross, '81000');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  await vi.waitFor(() => expect(alert).toHaveFocus());
+  mockApi({ ...base, 'PATCH /api/forms/fm1/records/l1': { body: { ...load(1, { ...saved1.values, f_gross: 81000 }), version: 2 } } });
+  await user.click(within(alert).getByRole('button', { name: 'Try again' }));
+  const status = await screen.findByText('Saved');
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(status).toHaveAttribute('role', 'status');
+  await vi.waitFor(() => expect(status).toHaveFocus());
+});
+
+test('an ordinary save, with no alert shown, leaves focus where it was', async () => {
+  mockApi({ ...base, 'PATCH /api/forms/fm1/records/l1': { body: { ...load(1, { ...saved1.values, f_gross: 81000 }), version: 2 } } });
+  renderApp(<App />, '/forms/fm1/records/l1');
+  const user = userEvent.setup();
+  const gross = await screen.findByLabelText('Gross');
+  await user.clear(gross);
+  await user.type(gross, '81000');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const status = await screen.findByText('Saved');
+  expect(status).not.toHaveFocus();
+  expect(screen.getByRole('button', { name: 'Save' })).toHaveFocus();
+});

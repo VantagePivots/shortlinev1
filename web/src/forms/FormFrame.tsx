@@ -27,7 +27,7 @@ export function FormFrame({ table, form, back, status, alert, actions, arrived =
       <Link className="back" to={back.to}>{back.label}</Link>
       <p className="form-table">{table.name}</p>
       <h1 ref={heading} tabIndex={-1}>{form.name}</h1>
-      <p role="status" className="saved">{status}</p>
+      <p role="status" className="saved" tabIndex={-1}>{status}</p>
       <form className="form-fill" noValidate onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
         {children}
         {alert}

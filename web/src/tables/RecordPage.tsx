@@ -32,7 +32,7 @@ interface FormProps {
 }
 
 /** The record page saves through the table's design, which can change under it, for a saved record. */
-const RECORD_FORM = { form: true, record: true } as const;
+const RECORD_FORM = { form: true, record: true, everyField: true } as const;
 
 /**
  * A saved record: every field of the table, Save and Delete. Leaving with changes not yet saved asks first; while a save

@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useQueryClient } from '@tanstack/react-query';
 import type { Me } from '@shortline/shared';
 import { api, ApiFailure, onUnauthenticated, UNEXPECTED } from '../api/client';
+import { allowEveryLeave } from '../forms/useLeaveGuard';
 import { SessionDialog } from './SessionDialog';
 
 interface Auth {
@@ -20,7 +21,7 @@ interface Auth {
    * Signs in again after the session ended. The same person carries on where they were, and what failed is fetched
    * again; someone else gets the app afresh at `/`, so nothing of the last person's stays on screen.
    */
-  resume(email: string, password: string): Promise<void>;
+  resume(email: string, password: string): Promise<void | 'again'>;
   /** Leaves an ended session without signing in again: nobody is signed in, and the sign-in page shows. */
   forget(): void;
   signOut(): Promise<void>;
@@ -117,9 +118,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await logIn(email, password);
     const found = await loadMe();
     if (!samePerson(found, meRef.current)) {
-      // The dialog stays until the page is gone.
+      // What is typed on the page belonged to the last person and goes with it, so no leave question or browser prompt
+      // stands in the way. The dialog stays until the page is gone; if the reload does not happen, it can be used again.
+      allowEveryLeave();
       appReload.to('/');
-      return;
+      return 'again';
     }
     setMe(found);
     setSessionEnded(false);
@@ -145,6 +148,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSessionEnded(false);
   }, [queryClient]);
 
+  // `Sign out` in the dialog: the same sign-out as the header's. If the server cannot be told, nobody is signed in here
+  // all the same.
+  const leaveEnded = useCallback(async () => {
+    try {
+      await signOut();
+    } catch {
+      forget();
+    }
+  }, [signOut, forget]);
+
   const value = useMemo(
     () => ({ me, loading, loadError, sessionEnded, retry, signIn, resume, forget, signOut, refresh }),
     [me, loading, loadError, sessionEnded, retry, signIn, resume, forget, signOut, refresh],
@@ -152,7 +165,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   return (
     <AuthContext.Provider value={value}>
       {children}
-      {sessionEnded && me ? <SessionDialog email={me.email} resume={resume} forget={forget} /> : null}
+      {sessionEnded && me ? <SessionDialog email={me.email} resume={resume} signOut={leaveEnded} /> : null}
     </AuthContext.Provider>
   );
 }

@@ -60,7 +60,7 @@ test('taking a field the table requires off the form says so and keeps Save off'
   await user.type(await screen.findByLabelText('Form name'), 'No truck');
   await user.selectOptions(within(line('Truck')).getByLabelText('On the form'), 'Not on the form');
   // A polite status line, so a screen reader hears why Save turned off.
-  expect(screen.getByText('Fields the table requires must be on the form: Truck')).toHaveAttribute('role', 'status');
+  expect(screen.getByText('Fields the table requires must be on the form: Truck.')).toHaveAttribute('role', 'status');
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
 });
 
@@ -428,12 +428,12 @@ test('a form with no field that takes a value says so and keeps Save off', async
   for (const name of ['Note', 'Count', 'Day', 'Done', 'Size', 'Colour', 'Unit', 'Due']) {
     await user.selectOptions(within(line(name)).getByLabelText('On the form'), 'Not on the form');
   }
-  expect(screen.getByText('Put at least one field on the form that takes a value')).toHaveAttribute('role', 'status');
+  expect(screen.getByText('Put at least one field on the form that takes a value.')).toHaveAttribute('role', 'status');
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   // One field filled with its default is enough.
   await user.selectOptions(within(line('Done')).getByLabelText('On the form'), 'Not shown, filled with the default');
   await user.selectOptions(within(line('Done')).getByLabelText('Default'), 'No');
-  expect(screen.queryByText('Put at least one field on the form that takes a value')).not.toBeInTheDocument();
+  expect(screen.queryByText('Put at least one field on the form that takes a value.')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
 });
 
@@ -509,14 +509,17 @@ describe('after a failed save the designer brings the reason to the person', () 
     const save = screen.getByRole('button', { name: 'Save' });
     const reason = () => save.parentElement?.querySelector('[role="status"]')?.textContent;
     expect(save).toBeDisabled();
-    expect(reason()).toBe('Give the form a name');
+    expect(reason()).toBe('Give the form a name.');
     await user.type(screen.getByLabelText('Form name'), 'Loads in');
     expect(reason()).toBe('');
     expect(save).toBeEnabled();
     await user.selectOptions(within(line('Ticket')).getByLabelText('On the form'), 'hidden');
-    expect(reason()).toBe('Fix the fields marked above');
+    expect(reason()).toBe('Fix the fields marked above.');
     expect(save).toBeDisabled();
     await user.clear(screen.getByLabelText('Form name'));
-    expect(reason()).toBe('Give the form a name Fix the fields marked above');
+    expect(reason()).toBe('Give the form a name. Fix the fields marked above.');
+    // A list problem keeps its own text, with a full stop after it, ahead of the other reasons.
+    await user.selectOptions(within(line('Truck')).getByLabelText('On the form'), 'Not on the form');
+    expect(reason()).toBe('Fields the table requires must be on the form: Truck. Give the form a name. Fix the fields marked above.');
   });
 });

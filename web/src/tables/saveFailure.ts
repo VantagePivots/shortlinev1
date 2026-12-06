@@ -13,7 +13,12 @@ export type SaveFailure =
   | { kind: 'formChanged'; fields: Record<string, string> }; // the form changed under the page; fields: messages still under its inputs
 
 /** Where a save was made from: through a form (whose design can change under the page), and for a saved record or a new one. */
-export interface SavePage { form: boolean; record: boolean }
+export interface SavePage {
+  form: boolean;
+  record: boolean;
+  /** The page shows every field of the table (the record page), so a change under it is a change to the table's fields. */
+  everyField?: boolean;
+}
 
 /** The record page: every field of the table, for a record that may or may not be saved yet. */
 const RECORD_PAGE: SavePage = { form: false, record: true };
@@ -93,6 +98,9 @@ export const RECORD_CHANGED = 'This record was changed by someone else. Reload s
 /** What a page filled in through a form says when the form changed under it: the reload keeps what was typed. */
 export const FORM_CHANGED = 'This form has changed since you opened it. Reload it to carry on; what you typed is kept.';
 
+/** What the record page says when the table's fields changed under it: the reload keeps what was typed. */
+export const RECORD_FIELDS_CHANGED = "This table's fields have changed since you opened this record. Reload to carry on; what you typed is kept.";
+
 /** Names in a sentence: `A`, `A and B`, `A, B and C`, or the first three and how many more. */
 export function listNames(names: readonly string[]): string {
   if (names.length <= 1) return names[0] ?? '';
@@ -120,7 +128,7 @@ export interface SaveOffer {
 }
 
 /** The one place a form page turns its last failed save (or null after a success) into what it shows and offers. */
-export function saveOffer(failure: SaveFailure | null): SaveOffer {
+export function saveOffer(failure: SaveFailure | null, page: SavePage = RECORD_PAGE): SaveOffer {
   const none: SaveOffer = { alert: null, fields: {}, tryAgain: false, reload: false, lock: false };
   if (failure === null) return none;
   switch (failure.kind) {
@@ -134,7 +142,7 @@ export function saveOffer(failure: SaveFailure | null): SaveOffer {
     case 'refused':
       return { ...none, alert: failure.message, reload: offersReload(failure) ? 'keep' : false };
     case 'formChanged':
-      return { ...none, alert: FORM_CHANGED, fields: failure.fields, reload: 'keep' };
+      return { ...none, alert: page.everyField && page.record ? RECORD_FIELDS_CHANGED : FORM_CHANGED, fields: failure.fields, reload: 'keep' };
   }
 }
 
@@ -165,7 +173,7 @@ export function useSaveFailure(page: SavePage = RECORD_PAGE): SaveFailureState {
   // Changed by edits without a render, so typing does not redraw the page.
   const last = useRef<SaveFailure | null>(null);
   // One offer per failure, so a page can tell a new failure from the same one drawn again.
-  const offer = useMemo(() => saveOffer(failure), [failure]);
+  const offer = useMemo(() => saveOffer(failure, page), [failure]);
   return {
     failure,
     offer,
@@ -174,7 +182,7 @@ export function useSaveFailure(page: SavePage = RECORD_PAGE): SaveFailureState {
       const next = saveFailure(err, inputs, last.current, page);
       last.current = next;
       setFailure(next);
-      return saveOffer(next);
+      return saveOffer(next, page);
     },
     succeeded() {
       last.current = null;

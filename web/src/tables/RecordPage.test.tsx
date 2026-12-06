@@ -6,7 +6,7 @@ import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { field, formula, linkTable, machine, machines, NAME_ID, order, orders, record, table, workOrder, YEAR_ID } from './fixtures';
 import { recordKey } from './useRecords';
-import { FORM_CHANGED } from './saveFailure';
+import { FORM_CHANGED, RECORD_FIELDS_CHANGED } from './saveFailure';
 import { LEAVE_QUESTION } from '../forms/useLeaveGuard';
 import type { TableDef } from '@shortline/shared';
 
@@ -332,7 +332,7 @@ test('a field message for a field the page shows sits under it; one for a field 
   await user.clear(year);
   await user.type(year, 'abc');
   await user.click(screen.getByRole('button', { name: 'Save' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent(FORM_CHANGED);
+  expect(await screen.findByRole('alert')).toHaveTextContent(RECORD_FIELDS_CHANGED);
   expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument();
   expect(year).toHaveAccessibleDescription('Enter a number');
   expect(year).toBeEnabled();
@@ -634,7 +634,7 @@ describe('the record page asks before leaving, holds during a save, and brings a
     await user.type(screen.getByLabelText('Notes'), 'Gone soon');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent(FORM_CHANGED);
+    expect(alert).toHaveTextContent(RECORD_FIELDS_CHANGED);
     mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': { body: { ...record(1, { [NAME_ID]: 'Tractor 1 edited', [YEAR_ID]: 2001 }), version: 2 } } });
     await user.click(within(alert).getByRole('button', { name: 'Reload' }));
     await vi.waitFor(() => expect(screen.queryByLabelText('Notes')).not.toBeInTheDocument());

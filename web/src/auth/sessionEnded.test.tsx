@@ -21,10 +21,11 @@ type Routes = Record<string, Answer | ((body: unknown) => Answer)>;
  * The server for these tests: `routes` by "METHOD /path", while `session.ended` every call but signing in answers 401,
  * and signing in starts a session again. Every request is kept, with its body.
  */
-const session = { ended: false };
+const session = { ended: false, me: owner as typeof owner };
 const sent: { key: string; body: unknown }[] = [];
 function serve(routes: Routes) {
   session.ended = false;
+  session.me = owner;
   sent.length = 0;
   fetchMock.mockResponse(async (req) => {
     const url = new URL(req.url, 'http://localhost');
@@ -38,7 +39,7 @@ function serve(routes: Routes) {
       return json(200, {});
     }
     if (session.ended && key !== 'GET /api/me') return json(401, { error: { code: 'unauthenticated', message: 'Sign in to continue' } });
-    if (key === 'GET /api/me') return json(session.ended ? 401 : 200, session.ended ? { error: { code: 'unauthenticated', message: 'x' } } : owner);
+    if (key === 'GET /api/me') return json(session.ended ? 401 : 200, session.ended ? { error: { code: 'unauthenticated', message: 'x' } } : session.me);
     const route = routes[key];
     if (!route) return json(404, { error: { code: 'not_found', message: `unmocked ${key}` } });
     const hit = typeof route === 'function' ? route(body) : route;
@@ -223,6 +224,8 @@ test('Sign out in the dialog with typed values asks first: Stay keeps everything
   await user.click(within(screen.getByRole('alertdialog', { name: LEAVE_QUESTION })).getByRole('button', { name: 'Leave' }));
   expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  // The same sign-out as the header's: the server is told, so no session cookie outlives it.
+  expect(bodies('POST /api/auth/logout')).toHaveLength(1);
 });
 
 test('the header\'s Sign out with typed values asks first: Stay keeps everything, Leave signs out', async () => {
@@ -255,4 +258,78 @@ test('the header\'s Sign out in the designer with changes asks the designer\'s q
   await user.click(screen.getByRole('button', { name: 'Sign out' }));
   expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+});
+
+test('the dialog\'s Sign out still goes to the sign-in page when the server cannot be told', async () => {
+  serve({ ...editRoutes, 'POST /api/auth/logout': { status: 500, body: { error: { code: 'internal', message: 'Something went wrong' } } } });
+  renderApp(<App />, '/forms/fm1/records/l1');
+  const user = userEvent.setup();
+  const gross = await screen.findByLabelText('Gross');
+  await user.clear(gross);
+  await user.type(gross, '81000');
+  session.ended = true;
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Your session ended' });
+  // The logout request itself is the one that fails with a server error rather than an ended session.
+  session.ended = false;
+  await user.click(within(dialog).getByRole('link', { name: 'Sign out' }));
+  // Typed values: the leave question comes first, as it does for the header.
+  await user.click(within(screen.getByRole('alertdialog', { name: LEAVE_QUESTION })).getByRole('button', { name: 'Leave' }));
+  expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
+  expect(bodies('POST /api/auth/logout')).toHaveLength(1);
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
+
+describe('a different person signing in through the dialog', () => {
+  const original = Object.getOwnPropertyDescriptor(window, 'location')!;
+  const assign = vi.fn();
+  beforeEach(() => {
+    assign.mockReset();
+    Object.defineProperty(window, 'location', { configurable: true, value: { ...window.location, assign } });
+  });
+  afterEach(() => {
+    Object.defineProperty(window, 'location', original);
+  });
+
+  async function typedAndEnded(user: ReturnType<typeof userEvent.setup>) {
+    serve(editRoutes);
+    renderApp(<App />, '/forms/fm1/records/l1');
+    const gross = await screen.findByLabelText('Gross');
+    await user.clear(gross);
+    await user.type(gross, '81000');
+    session.ended = true;
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    return screen.findByRole('dialog', { name: 'Your session ended' });
+  }
+
+  test('with values typed, the page reloads at / without the browser\'s leave prompt, and the dialog can be used again if it does not', async () => {
+    const user = userEvent.setup();
+    const dialog = await typedAndEnded(user);
+    // Typed values hold the browser's prompt while the page is open...
+    const before = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(before);
+    expect(before.defaultPrevented).toBe(true);
+    // ...but they belonged to the first person, so signing in as someone else switches every guard off first.
+    session.me = { ...owner, userId: 'u2', email: 'sam@example.com' };
+    await user.type(within(dialog).getByLabelText('Password'), 'another password 1');
+    await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/'));
+    const after = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(after);
+    expect(after.defaultPrevented).toBe(false);
+    // The reload did not happen here (assign does nothing), and the dialog is not left unusable.
+    await vi.waitFor(() => expect(within(dialog).getByRole('button', { name: 'Sign in' })).toBeEnabled());
+  });
+
+  test('the same person signing in is not reloaded, and the guard still asks', async () => {
+    const user = userEvent.setup();
+    const dialog = await typedAndEnded(user);
+    await user.type(within(dialog).getByLabelText('Password'), 'correct horse 1');
+    await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(assign).not.toHaveBeenCalled();
+    const stay = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(stay);
+    expect(stay.defaultPrevented).toBe(true);
+  });
 });

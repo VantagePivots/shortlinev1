@@ -12,10 +12,11 @@ const stayOpen = () => undefined;
  * Over a page whose session ended: sign in again and carry on with everything as it was, or `Sign out`, which asks first
  * when something is typed. Everything else on the page is out of reach (inert) while it is open.
  */
-export function SessionDialog({ email, resume, forget }: {
+export function SessionDialog({ email, resume, signOut }: {
   email: string;
-  resume(email: string, password: string): Promise<void>;
-  forget(): void;
+  resume(email: string, password: string): Promise<void | 'again'>;
+  /** Tells the server and leaves; the sign-in page shows whatever the server answers. */
+  signOut(): Promise<void>;
 }) {
   const inside = useRef<HTMLParagraphElement>(null);
 
@@ -35,7 +36,7 @@ export function SessionDialog({ email, resume, forget }: {
       <p className="aside">
         <Link to="/signin" onClick={(e) => {
           e.preventDefault();
-          askBeforeLeaving(forget);
+          askBeforeLeaving(() => void signOut());
         }}>Sign out</Link>
       </p>
     </Modal>

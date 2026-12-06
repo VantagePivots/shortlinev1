@@ -228,7 +228,8 @@ function Designer({ table, form, reload, save }: DesignerProps) {
   const hasInputs = table.fields.some(isFormInputField);
   const ready = name.trim() !== '' && Object.keys(problems).length === 0 && !saving;
   // Why Save is off, said beside it: the list as a whole, a blank name, a line with a problem.
-  const reasons = [problems.fields, name.trim() === '' ? NAME_NEEDED : null, Object.keys(problems).some((k) => k !== 'fields') ? FIX_LINES : null];
+  const reasons = [problems.fields, name.trim() === '' ? NAME_NEEDED : null, Object.keys(problems).some((k) => k !== 'fields') ? FIX_LINES : null]
+    .flatMap((reason) => (reason ? [reason.endsWith('.') ? reason : `${reason}.`] : []));
 
   // After a failed save: to the name box when its message is there, else to the first line with one, else to the alert
   // in the bar beside Save.
@@ -351,7 +352,7 @@ function Designer({ table, form, reload, save }: DesignerProps) {
               </div>
             ) : null}
             {/* Says why Save is off as the reason appears or changes; an empty region says nothing. */}
-            <p role="status" className="field-error list-problem">{reasons.filter(Boolean).join(' ')}</p>
+            <p role="status" className="field-error list-problem">{reasons.join(' ')}</p>
             <button type="submit" className="primary" disabled={!ready}>Save</button>
           </div>
         </form>

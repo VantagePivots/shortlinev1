@@ -2,7 +2,7 @@ import { ApiFailure } from '../api/client';
 import { act, renderHook } from '@testing-library/react';
 import { NOT_ON_FORM } from '@shortline/shared/forms';
 import {
-  FORM_CHANGED, failureMessage, formChangedUnder, listNames, mayGoThroughAgain, maySendAgain, RECORD_CHANGED, saveFailure, saveOffer, useSaveFailure,
+  FORM_CHANGED, RECORD_FIELDS_CHANGED, failureMessage, formChangedUnder, listNames, mayGoThroughAgain, maySendAgain, RECORD_CHANGED, saveFailure, saveOffer, useSaveFailure,
   type SaveFailure, type SaveOffer,
 } from './saveFailure';
 
@@ -157,4 +157,15 @@ test('a page gets one offer per failure, so a new failure can be told from the s
     result.current.failed(new ApiFailure('busy', BUSY, undefined, 503), []);
   });
   expect(result.current.offer).not.toBe(offer);
+});
+
+test('the record page, which shows every field of a saved record, names the table\'s fields and a record, never a form', () => {
+  const failure: SaveFailure = { kind: 'formChanged', fields: {} };
+  expect(RECORD_FIELDS_CHANGED).toBe("This table's fields have changed since you opened this record. Reload to carry on; what you typed is kept.");
+  expect(saveOffer(failure, { form: true, record: true, everyField: true })).toMatchObject({ alert: RECORD_FIELDS_CHANGED, reload: 'keep' });
+  expect(saveOffer(failure, { form: true, record: true })).toMatchObject({ alert: FORM_CHANGED });
+  expect(saveOffer(failure, { form: true, record: false, everyField: true })).toMatchObject({ alert: FORM_CHANGED });
+  const { result } = renderHook(() => useSaveFailure({ form: true, record: true, everyField: true }));
+  act(() => { result.current.failed(new ApiFailure('invalid', 'x', { f_gone: NOT_ON_FORM }, 422), ['f_year']); });
+  expect(result.current.offer.alert).toBe(RECORD_FIELDS_CHANGED);
 });
