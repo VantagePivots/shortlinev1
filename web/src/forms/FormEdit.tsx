@@ -6,6 +6,7 @@ import { UploadsHold } from '../files/UploadsHold';
 import { useUploads, withUploadedFile } from '../files/useUploads';
 import { sameValue, toWire, type WireValue } from '../tables/values';
 import { FormFields } from './FormFields';
+import { holdProps } from '../tables/hold';
 import { SaveAlert } from '../tables/SaveAlert';
 import { FormFrame } from './FormFrame';
 import { useFormSave } from './useFormSave';
@@ -63,7 +64,7 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload,
 
   async function submit() {
     // While a file of the page is uploading nothing is sent (an Enter in a text box included); the status line says why.
-    if (offer.lock || uploads.running) return;
+    if (busy || offer.lock || uploads.running) return;
     const changed: Record<string, WireValue> = {};
     for (const id of inputIds) {
       const value = values[id] ?? null;
@@ -113,7 +114,8 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload,
       <FormFrame table={table} form={form} back={back} statusRef={statusLine} status={showSaved ? 'Saved' : ''} arrived={justSaved} onSubmit={() => void submit()}
         alert={<SaveAlert landing={statusLine} offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit()} reload={reloadAction} />}
         actions={<>
-          <button type="submit" className="primary" disabled={busy || offer.lock || uploads.running}>Save</button>
+          {/* Held while a save is out, so it keeps focus; off only while it can't be pressed for another reason. */}
+          <button type="submit" className="primary" disabled={offer.lock || uploads.running} {...holdProps(busy)}>Save</button>
           {/* After Save, which stays right after the alert. */}
           <UploadsHold uploads={uploads} />
         </>}>

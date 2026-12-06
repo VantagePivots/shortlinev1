@@ -206,6 +206,8 @@ function Designer({ table, form, reload, save }: DesignerProps) {
   const out = useRef(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [reloadError, setReloadError] = useState<string | null>(null);
+  // While Reload the table is out its button is held (it keeps focus) and a press does nothing.
+  const [reloading, setReloading] = useState(false);
   const [moved, setMoved] = useState('');
   // Each failed save, so the page can bring its message to the person once it is drawn.
   const [failures, setFailures] = useState(0);
@@ -230,7 +232,9 @@ function Designer({ table, form, reload, save }: DesignerProps) {
     return field ? [{ line, field }] : [];
   });
   const hasInputs = table.fields.some(isFormInputField);
-  const ready = name.trim() !== '' && Object.keys(problems).length === 0 && !saving;
+  // Save is off for these reasons; while a save is out it is held instead, so it keeps focus.
+  const fits = name.trim() !== '' && Object.keys(problems).length === 0;
+  const ready = fits && !saving;
   // Why Save is off, said beside it: the list as a whole, a blank name, a line with a problem.
   const reasons = [problems.fields, name.trim() === '' ? NAME_NEEDED : null, Object.keys(problems).some((k) => k !== 'fields') ? FIX_LINES : null]
     .flatMap((reason) => (reason ? [reason.endsWith('.') ? reason : `${reason}.`] : []));
@@ -287,7 +291,7 @@ function Designer({ table, form, reload, save }: DesignerProps) {
     if (!ready || out.current) return;
     out.current = true;
     setSaving(true);
-    setFailure(null);
+    // The last failure stays on screen, its buttons held, until this save's answer replaces it.
     setReloadError(null);
     try {
       const saved = await save(design);
@@ -308,12 +312,16 @@ function Designer({ table, form, reload, save }: DesignerProps) {
   }
 
   async function reloadTable() {
+    if (reloading || saving) return;
+    setReloading(true);
     setReloadError(null);
     try {
       await reload();
       setFailure(null);
     } catch (err) {
       setReloadError(err instanceof ApiFailure ? err.message : UNEXPECTED);
+    } finally {
+      setReloading(false);
     }
   }
 
@@ -349,15 +357,16 @@ function Designer({ table, form, reload, save }: DesignerProps) {
           <div ref={bar} className="design-actions">
             {/* In the bar, right above Save, so the bar never covers it. */}
             {alert ? (
-              <div ref={alertBox} role="alert" tabIndex={-1} className="form-alert grid-alert save-alert">
+              // A new element for each failure, so words that repeat the last ones are said again.
+              <div key={failures} ref={alertBox} role="alert" tabIndex={-1} className="form-alert grid-alert save-alert">
                 <span>{alert}</span>
-                {failure?.tryAgain && !reloadError ? <button type="button" disabled={saving} onClick={() => void submit()}>Try again</button> : null}
-                {failure?.reloadTable ? <button type="button" onClick={() => void reloadTable()}>Reload the table</button> : null}
+                {failure?.tryAgain && !reloadError ? <button type="button" {...holdProps(saving)} onClick={() => { if (!saving) void submit(); }}>Try again</button> : null}
+                {failure?.reloadTable ? <button type="button" {...holdProps(reloading)} onClick={() => void reloadTable()}>Reload the table</button> : null}
               </div>
             ) : null}
             {/* Says why Save is off as the reason appears or changes; an empty region says nothing. */}
             <p role="status" className="field-error list-problem">{reasons.join(' ')}</p>
-            <button type="submit" className="primary" disabled={!ready}>Save</button>
+            <button type="submit" className="primary" disabled={!fits} {...holdProps(saving)}>Save</button>
           </div>
         </form>
       )}

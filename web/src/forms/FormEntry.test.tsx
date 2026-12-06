@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { useLocation } from 'react-router-dom';
 import { App } from '../App';
 import { FormEntry } from './FormEntry';
-import { mockApi, owner, renderApp } from '../test-utils';
+import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { FORM_CHANGED, RECORD_CHANGED } from '../tables/saveFailure';
 import { NORTH, entry, everything, loadEntry, loads, loadView, pickerLists, saved1, ticketView } from './fixtures';
 import { ApiFailure, answerFailure } from '../api/client';
@@ -195,10 +195,31 @@ test('Save is disabled while the entry is on its way', async () => {
   await screen.findByRole('heading', { name: 'Load entry' });
   await user.type(screen.getByLabelText('Ticket'), 'T-101');
   await user.click(screen.getByRole('button', { name: 'Save' }));
-  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled());
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'true'));
   gate.release();
   await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
   expect(calls('POST')).toHaveLength(1);
+});
+
+test('Save is held while the entry is out, keeping focus, and a second press sends nothing', async () => {
+  const gate = mockApiHolding({ ...base, 'POST /api/forms/fm1/records': { status: 503, body: { error: { code: 'busy', message: BUSY } } } }, 'POST /api/forms/fm1/records');
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await user.type(screen.getByLabelText('Ticket'), 'T-101');
+  const save = screen.getByRole('button', { name: 'Save' });
+  await user.click(save);
+  await vi.waitFor(() => expect(calls('POST')).toHaveLength(1));
+  await vi.waitFor(() => expect(save).toHaveAttribute('aria-disabled', 'true'));
+  expect(save).toBeEnabled();
+  expect(save).toHaveFocus();
+  expect(screen.getByRole('button', { name: 'Save and add another' })).toHaveAttribute('aria-disabled', 'true');
+  await user.keyboard('{Enter}');
+  await user.click(screen.getByRole('button', { name: 'Save and add another' }));
+  expect(calls('POST')).toHaveLength(1);
+  gate.release();
+  expect(await screen.findByRole('alert')).toHaveTextContent(`Not saved. ${BUSY}`);
+  expect(save).not.toHaveAttribute('aria-disabled');
 });
 
 /** `everything` with Done and Size required. */
@@ -243,7 +264,7 @@ test('while an entry is on its way the input being typed in keeps focus and take
   await screen.findByRole('heading', { name: 'Load entry' });
   const ticket = screen.getByLabelText('Ticket');
   await user.type(ticket, 'T-101{Enter}');
-  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled());
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'true'));
   expect(ticket).toHaveFocus();
   expect(ticket).toHaveAttribute('readonly');
   await user.type(ticket, 'X');
@@ -312,7 +333,7 @@ test('a change that reaches the date input while the entry is on its way is not 
   await screen.findByRole('heading', { name: 'Everything' });
   const due = screen.getByLabelText('Due');
   await user.click(screen.getByRole('button', { name: 'Save' }));
-  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled());
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'true'));
   fireEvent.change(due, { target: { value: '2027-03-04' } });
   expect(due).toHaveValue('2027-01-15');
   gate.release();
@@ -330,7 +351,7 @@ test('while the entry is on its way, buttons, the choice list and the link picke
   const user = userEvent.setup();
   await screen.findByRole('heading', { name: 'Everything' });
   await user.click(screen.getByRole('button', { name: 'Save' }));
-  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled());
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'true'));
   const size = screen.getByRole('group', { name: 'Size' });
   const done = screen.getByRole('group', { name: 'Done' });
   const unit = screen.getByRole('group', { name: 'Unit' });
@@ -411,8 +432,8 @@ test('while Save and add another is out, both buttons are disabled and the input
   const tare = screen.getByLabelText('Tare');
   expect(tare).toHaveFocus();
   await user.click(screen.getByRole('button', { name: 'Save and add another' }));
-  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save and add another' })).toBeDisabled());
-  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save and add another' })).toHaveAttribute('aria-disabled', 'true'));
+  expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'true');
   expect(tare).toHaveFocus();
   expect(tare).toHaveAttribute('readonly');
   gate.release();
@@ -993,7 +1014,7 @@ test('the attachment input takes no change while a save is out', async () => {
   sends[0]!.finish(fileValue(1, { name: 'ticket.jpg' }));
   await screen.findByRole('link', { name: 'Open ticket.jpg' });
   await user.click(screen.getByRole('button', { name: 'Save' }));
-  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled());
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'true'));
   const remove = screen.getByRole('button', { name: 'Remove ticket.jpg' });
   expect(remove).toHaveAttribute('aria-disabled', 'true');
   await user.click(remove);

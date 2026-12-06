@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { holdProps } from './hold';
 import type { SaveOffer } from './saveFailure';
 
 /** A page's reload as offered after a failed save: its button text and what it does. */
@@ -31,6 +32,9 @@ export function SaveAlert({ offer, message, busy, onTryAgain, reload, landing }:
   landing: RefObject<HTMLElement | null>;
 }) {
   const box = useRef<HTMLDivElement | null>(null);
+  // While a reload is out its button is held (it keeps focus) and a press of either button does nothing.
+  const [reloading, setReloading] = useState(false);
+  const held = busy || reloading;
   // Set while the alert is going away holding focus; read once the page has drawn without it.
   const lostFocus = useRef(false);
   const attach = useCallback((el: HTMLDivElement | null) => {
@@ -59,12 +63,22 @@ export function SaveAlert({ offer, message, busy, onTryAgain, reload, landing }:
   }, [text, land]);
   // The page drew the alert's owner afresh (a reload that starts a new form) or left: focus goes only where the page stays.
   useEffect(() => () => queueMicrotask(land), [land]);
+  async function runReload() {
+    if (held || !reload) return;
+    setReloading(true);
+    try {
+      await reload.run();
+    } finally {
+      setReloading(false);
+    }
+  }
+
   if (text === null) return null;
   return (
     <div ref={attach} role="alert" tabIndex={-1} className="form-alert grid-alert save-alert">
       <span>{text}</span>
-      {offer.tryAgain ? <button type="button" className="tap" disabled={busy} onClick={onTryAgain}>Try again</button> : null}
-      {reload ? <button type="button" className="tap" onClick={() => void reload.run()}>{reload.label}</button> : null}
+      {offer.tryAgain ? <button type="button" className="tap" {...holdProps(held)} onClick={() => { if (!held) onTryAgain(); }}>Try again</button> : null}
+      {reload ? <button type="button" className="tap" {...holdProps(held)} onClick={() => void runReload()}>{reload.label}</button> : null}
     </div>
   );
 }

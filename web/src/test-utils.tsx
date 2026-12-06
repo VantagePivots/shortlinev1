@@ -10,16 +10,31 @@ export const owner: Me = { userId: 'u1', email: 'ben@example.com', accountId: 'a
 
 interface Routes { [path: string]: { status?: number; body?: unknown } | undefined }
 
+function answer(routes: Routes, key: string) {
+  const hit = routes[key];
+  if (!hit) return { status: 404, body: JSON.stringify({ error: { code: 'not_found', message: `unmocked ${key}` } }) };
+  const status = hit.status ?? 200;
+  // A 204 has no body, and Response refuses to carry one.
+  return { status, body: status === 204 ? undefined : JSON.stringify(hit.body ?? {}) };
+}
+
 /** Answers fetches by "METHOD /path"; anything unlisted is a 404 so a missed route fails loudly. */
 export function mockApi(routes: Routes): void {
-  fetchMock.mockResponse((req) => {
-    const url = new URL(req.url, 'http://localhost');
-    const hit = routes[`${req.method} ${url.pathname}`];
-    if (!hit) return Promise.resolve({ status: 404, body: JSON.stringify({ error: { code: 'not_found', message: `unmocked ${req.method} ${url.pathname}` } }) });
-    const status = hit.status ?? 200;
-    // A 204 has no body, and Response refuses to carry one.
-    return Promise.resolve({ status, body: status === 204 ? undefined : JSON.stringify(hit.body ?? {}) });
+  fetchMock.mockResponse((req) => Promise.resolve(answer(routes, `${req.method} ${new URL(req.url, 'http://localhost').pathname}`)));
+}
+
+/**
+ * As `mockApi`, but each request to `held` ("METHOD /path") waits for `gate.release()` before it is answered, so a test
+ * can look at the page while that request is out.
+ */
+export function mockApiHolding(routes: Routes, held: string): { release(): void } {
+  const gate = { release: () => {} };
+  fetchMock.mockResponse(async (req) => {
+    const key = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+    if (key === held) await new Promise<void>((resolve) => { gate.release = resolve; });
+    return answer(routes, key);
   });
+  return gate;
 }
 
 /** A page that failed while drawing is thrown on, so the test fails, where the app would show its error page. */

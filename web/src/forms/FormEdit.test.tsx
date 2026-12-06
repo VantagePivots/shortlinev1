@@ -4,7 +4,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { App } from '../App';
 import { RECORD_CHANGED } from '../tables/saveFailure';
 import { recordKey } from '../tables/useRecords';
-import { mockApi, owner, renderApp } from '../test-utils';
+import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { load, loadView, pickerLists, saved1, ticketView } from './fixtures';
 import { ApiFailure } from '../api/client';
 import { fileValue, gateSends, picked, type Send } from '../files/fakeSends';
@@ -240,16 +240,59 @@ test('when Try again goes through, focus moves from the removed alert to the sta
 });
 
 test('an ordinary save, with no alert shown, leaves focus where it was', async () => {
-  mockApi({ ...base, 'PATCH /api/forms/fm1/records/l1': { body: { ...load(1, { ...saved1.values, f_gross: 81000 }), version: 2 } } });
+  const gate = mockApiHolding({ ...base, 'PATCH /api/forms/fm1/records/l1': { body: { ...load(1, { ...saved1.values, f_gross: 81000 }), version: 2 } } },
+    'PATCH /api/forms/fm1/records/l1');
+  renderApp(<App />, '/forms/fm1/records/l1');
+  const user = userEvent.setup();
+  const gross = await screen.findByLabelText('Gross');
+  await user.clear(gross);
+  await user.type(gross, '81000');
+  const save = screen.getByRole('button', { name: 'Save' });
+  await user.click(save);
+  await vi.waitFor(() => expect(patches()).toHaveLength(1));
+  // While the save is out the button is held, not disabled, so it keeps focus; a second press sends nothing.
+  await vi.waitFor(() => expect(save).toHaveAttribute('aria-disabled', 'true'));
+  expect(save).toBeEnabled();
+  expect(save).toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(patches()).toHaveLength(1);
+  gate.release();
+  const status = await screen.findByText('Saved');
+  expect(status).not.toHaveFocus();
+  expect(save).toHaveFocus();
+  expect(save).not.toHaveAttribute('aria-disabled');
+});
+
+test('Try again takes its alert away while its save is out, leaving focus on the status line; Reload is held while it reads, with focus kept on it', async () => {
+  mockApi({ ...base, 'PATCH /api/forms/fm1/records/l1': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
   renderApp(<App />, '/forms/fm1/records/l1');
   const user = userEvent.setup();
   const gross = await screen.findByLabelText('Gross');
   await user.clear(gross);
   await user.type(gross, '81000');
   await user.click(screen.getByRole('button', { name: 'Save' }));
-  const status = await screen.findByText('Saved');
-  expect(status).not.toHaveFocus();
-  expect(screen.getByRole('button', { name: 'Save' })).toHaveFocus();
+  const tryAgain = within(await screen.findByRole('alert')).getByRole('button', { name: 'Try again' });
+  const retried = mockApiHolding({ ...base, 'PATCH /api/forms/fm1/records/l1': { status: 409, body: { error: { code: 'conflict', message: CONFLICT } } } },
+    'PATCH /api/forms/fm1/records/l1');
+  await user.click(tryAgain);
+  await vi.waitFor(() => expect(patches()).toHaveLength(2));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(document.activeElement).toHaveAttribute('role', 'status'));
+  await user.keyboard('{Enter}');
+  expect(patches()).toHaveLength(2);
+  retried.release();
+  await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(RECORD_CHANGED));
+  const reloadButton = within(screen.getByRole('alert')).getByRole('button', { name: 'Reload' });
+  const reading = mockApiHolding(base, 'GET /api/tables/t12/records/l1');
+  const before = gets('/api/tables/t12/records/l1').length;
+  await user.click(reloadButton);
+  await vi.waitFor(() => expect(gets('/api/tables/t12/records/l1')).toHaveLength(before + 1));
+  expect(reloadButton).toHaveAttribute('aria-disabled', 'true');
+  expect(reloadButton).toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(gets('/api/tables/t12/records/l1')).toHaveLength(before + 1);
+  reading.release();
+  await vi.waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
 });
 
 /** Whether closing the tab now would be asked about. */

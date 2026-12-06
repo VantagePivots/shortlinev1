@@ -6,6 +6,7 @@ import { UploadsHold } from '../files/UploadsHold';
 import { useUploads, withUploadedFile } from '../files/useUploads';
 import { isFilesValue, isLinkValue, toWire, type WireValue } from '../tables/values';
 import { FormFields, focusField } from './FormFields';
+import { holdProps } from '../tables/hold';
 import { SaveAlert } from '../tables/SaveAlert';
 import { FormFrame } from './FormFrame';
 import { useFormSave } from './useFormSave';
@@ -164,9 +165,11 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
         alert={<SaveAlert landing={statusLine} offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit(lastAnother.current)} reload={reloadAction} />}
         actions={<>
           <div className="actions form-actions">
-            <button type="submit" className="primary" disabled={busy || uploads.running}>Save</button>
+            {/* Held while an entry is out, so the one pressed keeps focus; off only while uploads are running. */}
+            <button type="submit" className="primary" disabled={uploads.running} {...holdProps(busy)}>Save</button>
             {/* Pressing it leaves focus where it was, so a phone's keyboard stays up for the next entry. */}
-            <button type="button" disabled={busy || uploads.running} onMouseDown={(e) => e.preventDefault()} onClick={() => void submit(true)}>Save and add another</button>
+            <button type="button" disabled={uploads.running} {...holdProps(busy)} onMouseDown={(e) => e.preventDefault()}
+              onClick={() => { if (!busy) void submit(true); }}>Save and add another</button>
           </div>
           <UploadsHold uploads={uploads} />
         </>}>

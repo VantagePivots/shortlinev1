@@ -3,7 +3,7 @@ import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
 import { appFormsKey } from '../forms/api';
-import { mockApi, owner, renderApp } from '../test-utils';
+import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { fileCountsKey } from '../files/api';
 import { job, jobs, record, table, YEAR_ID } from './fixtures';
 import { recordsKey } from './useRecords';
@@ -146,6 +146,28 @@ test('a list that cannot be loaded says so and Try again asks for it again', asy
   mockApi(base);
   await userEvent.setup().click(within(forms).getByRole('button', { name: 'Try again' }));
   expect(await within(forms).findByRole('link', { name: 'Fill in All fields' })).toBeInTheDocument();
+  expect(within(forms).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+});
+
+test('the forms list\'s Try again stays on screen, held with focus on it, while the list is asked for again; once it comes focus goes to the heading', async () => {
+  mockApi({ ...base, 'GET /api/tables/t1/forms': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
+  renderApp(<App />, '/tables/t1');
+  const user = userEvent.setup();
+  const forms = await screen.findByRole('region', { name: 'Forms' });
+  const retry = await within(forms).findByRole('button', { name: 'Try again' });
+  const gate = mockApiHolding(base, 'GET /api/tables/t1/forms');
+  await user.click(retry);
+  await vi.waitFor(() => expect(fetchMock.mock.calls.filter((c) => String(c[0]) === '/api/tables/t1/forms')).toHaveLength(2));
+  expect(retry).toBeInTheDocument();
+  expect(retry).toHaveAttribute('aria-disabled', 'true');
+  expect(retry).toHaveFocus();
+  expect(within(forms).getByRole('alert')).toHaveTextContent('Someone else is changing this app. Try again.');
+  expect(within(forms).getByRole('status')).toHaveTextContent('Loading forms...');
+  await user.keyboard('{Enter}');
+  expect(fetchMock.mock.calls.filter((c) => String(c[0]) === '/api/tables/t1/forms')).toHaveLength(2);
+  gate.release();
+  expect(await within(forms).findByRole('link', { name: 'Fill in All fields' })).toBeInTheDocument();
+  await vi.waitFor(() => expect(within(forms).getByRole('heading', { name: 'Forms' })).toHaveFocus());
   expect(within(forms).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
 });
 

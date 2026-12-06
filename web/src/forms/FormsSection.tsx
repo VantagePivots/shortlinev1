@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { FormSummary, TableDef } from '@shortline/shared';
@@ -17,11 +17,23 @@ export function FormsSection({ table }: { table: TableDef }) {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [refocus, setRefocus] = useState(0);
   const forms = useQuery({ queryKey: formsKey(table.id), queryFn: () => fetchForms(table.id) });
+  // The failure Try again is asking about again: it stays on screen, with its button held, until the list is answered.
+  const [retrying, setRetrying] = useState<{ error: Error; at: number } | null>(null);
+  const fetching = forms.isFetching;
 
   // The deleted form's button is gone, so focus goes to the section's heading once the dialog has closed.
   useEffect(() => {
     if (refocus > 0) heading.current?.focus();
   }, [refocus]);
+
+  // Once the list Try again asked for has come, its button is gone: focus goes to the heading, unless the person has
+  // already moved on. A failure again keeps focus on the button, which is offered again.
+  useLayoutEffect(() => {
+    if (!retrying || fetching) return;
+    setRetrying(null);
+    const active = document.activeElement;
+    if (forms.data && !forms.isError && (active === null || active === document.body)) heading.current?.focus();
+  });
 
   const remove = useMutation({
     mutationFn: async (form: FormSummary) => {
@@ -44,6 +56,17 @@ export function FormsSection({ table }: { table: TableDef }) {
     onError: (err) => setDeleteError(failureMessage(err)),
   });
 
+  /** Asks for the list again; while it is asked for, the button is held (focus stays on it) and a press sends nothing. */
+  function tryAgain() {
+    if (retrying || fetching || !forms.error) return;
+    setRetrying({ error: forms.error, at: forms.errorUpdatedAt });
+    void forms.refetch();
+  }
+
+  const rerunning = retrying !== null && fetching;
+  const failure = rerunning ? retrying : forms.isError ? { error: forms.error, at: forms.errorUpdatedAt } : null;
+  const loading = rerunning || (forms.isPending && failure === null);
+
   function confirm() {
     if (!deleting || remove.isPending) return;
     setDeleteError(null);
@@ -53,11 +76,11 @@ export function FormsSection({ table }: { table: TableDef }) {
   return (
     <section className="forms-section" aria-labelledby={headingId}>
       <h2 id={headingId} ref={heading} tabIndex={-1}>Forms</h2>
-      {forms.isPending ? <p role="status" className="hint">Loading forms...</p> : null}
-      {forms.isError ? (
+      <p role="status" className="hint">{loading ? 'Loading forms...' : ''}</p>
+      {failure ? (
         <>
-          <p role="alert" className="hint">{forms.error.message}</p>
-          <button type="button" onClick={() => void forms.refetch()}>Try again</button>
+          <p key={failure.at} role="alert" className="hint">{failure.error.message}</p>
+          <button type="button" aria-disabled={rerunning || undefined} onClick={tryAgain}>Try again</button>
         </>
       ) : null}
       {forms.data ? (

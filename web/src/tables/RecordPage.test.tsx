@@ -3,7 +3,7 @@ import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { useNavigate } from 'react-router-dom';
 import { App } from '../App';
-import { mockApi, owner, renderApp } from '../test-utils';
+import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { field, formula, job, jobs, linkTable, machine, machines, NAME_ID, order, orders, record, table, workOrder, YEAR_ID } from './fixtures';
 import { ApiFailure } from '../api/client';
 import { fileValue, gateSends, picked, type Send } from '../files/fakeSends';
@@ -284,6 +284,23 @@ test('a busy answer keeps the form editable, says Not saved, and Try again sends
   await screen.findByRole('heading', { name: /Tractors/ });
   expect(calls('PATCH').map((c) => JSON.parse(String(c[1]?.body)))).toEqual([
     { version: 1, values: { [NAME_ID]: 'Tractor 1 edited' } }, { version: 1, values: { [NAME_ID]: 'Tractor 1 edited' } }]);
+});
+
+test('Save is held while the save is out, keeping focus, and a second press sends nothing', async () => {
+  const gate = mockApiHolding({ ...base, 'PATCH /api/tables/t1/records/r1': { body: { ...record(1), version: 2 } } }, 'PATCH /api/tables/t1/records/r1');
+  renderApp(<App />, '/tables/t1/records/r1');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Name'), ' edited');
+  const save = screen.getByRole('button', { name: 'Save' });
+  await user.click(save);
+  await vi.waitFor(() => expect(calls('PATCH')).toHaveLength(1));
+  await vi.waitFor(() => expect(save).toHaveAttribute('aria-disabled', 'true'));
+  expect(save).toBeEnabled();
+  expect(save).toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(calls('PATCH')).toHaveLength(1);
+  gate.release();
+  expect(await screen.findByRole('button', { name: 'Rename table Tractors' })).toBeInTheDocument();
 });
 
 test('a version conflict locks the form until Reload', async () => {
@@ -608,7 +625,7 @@ describe('the record page asks before leaving, holds during a save, and brings a
     const name = await screen.findByLabelText('Name');
     await user.type(name, ' edited');
     await user.click(screen.getByRole('button', { name: 'Save' }));
-    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled());
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'true'));
     expect(name).toHaveAttribute('readonly');
     await user.type(name, 'X');
     expect(name).toHaveValue('Tractor 1 edited');

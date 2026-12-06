@@ -12,6 +12,7 @@ import { changedSince, useLeaveGuard } from '../forms/useLeaveGuard';
 import { Page } from '../ui';
 import { CellEditor } from './CellEditor';
 import { ConfirmDialog, deleteQuestion } from './Dialogs';
+import { holdProps } from './hold';
 import { NotFound } from './TablePage';
 import { LinkedRecords } from './LinkedRecords';
 import { LinkPicker } from './LinkPicker';
@@ -198,7 +199,8 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
         reload={reloadRun ? { label: 'Reload', run: runReload } : null} />
       <fieldset disabled={offer.lock} className="record-lock">
         <div className="actions">
-          <button type="submit" className="primary" disabled={busy || uploads.running}>Save</button>
+          {/* Held while a save is out, so it keeps focus; off only while uploads are running or the record is locked. */}
+          <button type="submit" className="primary" disabled={uploads.running} {...holdProps(busy)}>Save</button>
           <button type="button" className="danger" disabled={busy} onClick={() => { setDeleteError(null); setDeleting(true); }}>Delete</button>
         </div>
       </fieldset>

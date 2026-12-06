@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import type { TableDef } from '@shortline/shared';
 import { App } from '../App';
 import { field } from '../tables/fixtures';
-import { mockApi, owner, renderApp } from '../test-utils';
+import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { NORTH, entry, everything, kinds, loadEntry, loadView, loads, pickerLists, ticketEntry, ticketLoads, ticketView } from './fixtures';
 
 const base = { 'GET /api/me': { body: owner }, 'GET /api/tables/t12': { body: loads }, 'GET /api/tables/t12/forms': { body: [] }, ...pickerLists };
@@ -221,6 +221,50 @@ test('a save that could not get through says Not saved and offers Try again, kee
   await vi.waitFor(() => expect(sent('POST')).toHaveLength(2));
   expect(sent('POST')[1]).toEqual(sent('POST')[0]);
   expect(await screen.findByRole('button', { name: 'Rename table Loads' })).toBeInTheDocument();
+});
+
+test('Save, Try again and Reload the table are held while their request is out, with focus kept on them', async () => {
+  const BUSY = { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } };
+  const CHANGED = { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { fields: 'Choose fields of this table' } } } };
+  let gate = mockApiHolding({ ...base, 'POST /api/tables/t12/forms': BUSY }, 'POST /api/tables/t12/forms');
+  renderApp(<App />, '/tables/t12/forms/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Form name'), 'Held');
+  const save = screen.getByRole('button', { name: 'Save' });
+  await user.click(save);
+  await vi.waitFor(() => expect(sent('POST')).toHaveLength(1));
+  await vi.waitFor(() => expect(save).toHaveAttribute('aria-disabled', 'true'));
+  expect(save).toBeEnabled();
+  expect(save).toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(sent('POST')).toHaveLength(1);
+  // The busy answer is the held one; the next save is held too, and answered that the table changed.
+  const first = gate;
+  gate = mockApiHolding({ ...base, 'POST /api/tables/t12/forms': CHANGED }, 'POST /api/tables/t12/forms');
+  first.release();
+  const tryAgain = within(await screen.findByRole('alert')).getByRole('button', { name: 'Try again' });
+  await user.click(tryAgain);
+  await vi.waitFor(() => expect(sent('POST')).toHaveLength(2));
+  await vi.waitFor(() => expect(tryAgain).toHaveAttribute('aria-disabled', 'true'));
+  expect(tryAgain).toHaveFocus();
+  // The failure it is trying again stays on screen, with its button, until the answer replaces it.
+  expect(screen.getByRole('alert')).toHaveTextContent('Not saved. Someone else is changing this app. Try again.');
+  await user.keyboard('{Enter}');
+  expect(sent('POST')).toHaveLength(2);
+  gate.release();
+  await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Choose fields of this table'));
+  const reload = within(screen.getByRole('alert')).getByRole('button', { name: 'Reload the table' });
+  const tableReads = () => fetchMock.mock.calls.filter((c) => (c[1]?.method ?? 'GET') === 'GET' && String(c[0]) === '/api/tables/t12').length;
+  const before = tableReads();
+  const reading = mockApiHolding(base, 'GET /api/tables/t12');
+  await user.click(reload);
+  await vi.waitFor(() => expect(tableReads()).toBe(before + 1));
+  expect(reload).toHaveAttribute('aria-disabled', 'true');
+  expect(reload).toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(tableReads()).toBe(before + 1);
+  reading.release();
+  await vi.waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
 });
 
 test('when the table changed under the page, Reload the table keeps the choices made for fields still there', async () => {
