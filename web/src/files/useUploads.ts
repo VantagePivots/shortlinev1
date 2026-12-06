@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { AttachmentValue } from '@shortline/shared';
+import type { AttachmentValue, CellValue } from '@shortline/shared';
 import { FILE_KIND_REFUSED, FILE_LIMITS, FILE_TOO_LARGE, mayBeAttached, TOO_MANY_FILES } from '@shortline/shared/files';
 import { failureMessage, mayGoThroughAgain } from '../tables/saveFailure';
+import { filesOf } from '../tables/values';
 import { uploadPath } from './api';
 import { prepareUpload, type Prepared } from './prepare';
 import { sendFile, UploadCancelled } from './transport';
@@ -9,6 +10,13 @@ import { sendFile, UploadCancelled } from './transport';
 /** What a page that saves says while an upload of the page is running. */
 export const WAIT_FOR_UPLOADS = 'Wait for the uploads to finish';
 export const notUploaded = (message: string): string => `Not uploaded. ${message}`;
+
+/**
+ * The update that adds a finished upload to its field's files as they are when it is applied, so two finishing together
+ * both land and a file removed meanwhile stays removed.
+ */
+export const withUploadedFile = (fieldId: string, file: AttachmentValue) =>
+  (values: Record<string, CellValue>): Record<string, CellValue> => ({ ...values, [fieldId]: [...filesOf(values[fieldId]), file] });
 
 export interface UploadItem {
   key: string;

@@ -836,7 +836,7 @@ test('two uploads finishing together both land, in the order they finished', asy
     sends[0]!.finish(fileValue(1, { name: 'a.jpg' }));
   });
   await vi.waitFor(() => expect(filesIn('Scale ticket')).toHaveLength(2));
-  expect(filesIn('Scale ticket').sort()).toEqual(['Open a.jpg', 'Open b.jpg']);
+  expect(filesIn('Scale ticket')).toEqual(['Open b.jpg', 'Open a.jpg']);
 });
 
 test('a file removed while another uploads stays removed when the other finishes', async () => {

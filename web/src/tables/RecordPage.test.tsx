@@ -1,10 +1,11 @@
-import { act, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { useNavigate } from 'react-router-dom';
 import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { field, formula, job, jobs, linkTable, machine, machines, NAME_ID, order, orders, record, table, workOrder, YEAR_ID } from './fixtures';
+import { ApiFailure } from '../api/client';
 import { fileValue, gateSends, picked, type Send } from '../files/fakeSends';
 
 vi.mock('../files/transport', async (original) => ({ ...(await original<typeof import('../files/transport')>()), sendFile: vi.fn() }));
@@ -769,4 +770,59 @@ test('a record page whose table has no attachment field never shows the status l
   renderApp(<App />, '/tables/t1/records/r1');
   await screen.findByLabelText('Name');
   expect(document.querySelector('.uploads-hold')).toBeEmptyDOMElement();
+});
+
+/** Whether closing the tab now would be asked about. */
+function leavingAsks(): boolean {
+  const closing = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(closing);
+  return closing.defaultPrevented;
+}
+const photoNames = () => within(screen.getByRole('group', { name: 'Photos' })).queryAllByRole('link').map((a) => a.getAttribute('aria-label'));
+
+test('two uploads finishing together on the record page both land, in the order they finished', async () => {
+  mockApi(jobBase);
+  renderApp(<App />, '/tables/t8/records/j1');
+  const user = userEvent.setup();
+  await screen.findByRole('group', { name: 'Photos' });
+  await user.upload(screen.getByLabelText('Add files to Photos'), [picked('a.jpg'), picked('b.jpg')]);
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  act(() => {
+    sends[1]!.finish(fileValue(3, { name: 'b.jpg' }));
+    sends[0]!.finish(fileValue(2, { name: 'a.jpg' }));
+  });
+  await vi.waitFor(() => expect(photoNames()).toHaveLength(3));
+  expect(photoNames()).toEqual(['Open photo1.jpg', 'Open b.jpg', 'Open a.jpg']);
+});
+
+test('on the record page, leaving asks while a file uploads and after it failed, with every value as saved', async () => {
+  mockApi(jobBase);
+  renderApp(<App />, '/tables/t8/records/j1');
+  const user = userEvent.setup();
+  await screen.findByRole('group', { name: 'Photos' });
+  expect(leavingAsks()).toBe(false);
+  await user.upload(screen.getByLabelText('Add files to Photos'), picked('left.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  await vi.waitFor(() => expect(leavingAsks()).toBe(true));
+  sends[0]!.fail(new ApiFailure('busy', 'Too many uploads at once. Try again in a moment.', undefined, 503));
+  await screen.findByText(/Not uploaded/);
+  expect(leavingAsks()).toBe(true);
+  await user.click(screen.getByRole('button', { name: 'Remove left.jpg' }));
+  await vi.waitFor(() => expect(leavingAsks()).toBe(false));
+});
+
+test('the record page\'s form submitted while a file uploads sends nothing', async () => {
+  mockApi({ ...jobBase, 'PATCH /api/tables/t8/records/j1': { body: { ...job(1, [fileValue(1), fileValue(2)]), version: 2 } } });
+  renderApp(<App />, '/tables/t8/records/j1');
+  const user = userEvent.setup();
+  await screen.findByRole('group', { name: 'Photos' });
+  await user.upload(screen.getByLabelText('Add files to Photos'), picked('left.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  fireEvent.submit(document.querySelector('.record-form')!);
+  expect(calls('PATCH')).toHaveLength(0);
+  sends[0]!.finish(fileValue(2, { name: 'left.jpg' }));
+  await within(screen.getByRole('group', { name: 'Photos' })).findByRole('link', { name: 'Open left.jpg' });
+  fireEvent.submit(document.querySelector('.record-form')!);
+  await vi.waitFor(() => expect(calls('PATCH')).toHaveLength(1));
+  expect(JSON.parse(String(calls('PATCH')[0]![1]?.body))).toEqual({ version: 1, values: { f_photos: ['file1', 'file2'] } });
 });

@@ -5,7 +5,8 @@ import { defaultForm } from '@shortline/shared/forms';
 import type { AttachmentValue, CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { AttachmentInput } from '../files/AttachmentInput';
-import { useUploads, WAIT_FOR_UPLOADS } from '../files/useUploads';
+import { UploadsHold } from '../files/UploadsHold';
+import { useUploads, withUploadedFile } from '../files/useUploads';
 import { FormEntry } from '../forms/FormEntry';
 import { changedSince, useLeaveGuard } from '../forms/useLeaveGuard';
 import { Page } from '../ui';
@@ -67,7 +68,7 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
   // A finished upload joins its field's files as they are then, so two finishing together both land.
   const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue) => {
     touched.current.add(fieldId);
-    setValues((all) => ({ ...all, [fieldId]: [...filesOf(all[fieldId]), file] }));
+    setValues(withUploadedFile(fieldId, file));
     setErrors(({ [fieldId]: _gone, ...rest }) => rest);
     failed.edited();
   });
@@ -201,8 +202,7 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
           <button type="button" className="danger" disabled={busy} onClick={() => { setDeleteError(null); setDeleting(true); }}>Delete</button>
         </div>
       </fieldset>
-      {/* There from the start, so its text is announced when it appears. */}
-      <p role="status" className="hint uploads-hold">{uploads.running ? WAIT_FOR_UPLOADS : ''}</p>
+      <UploadsHold uploads={uploads} />
       {deleting ? (
         <ConfirmDialog
           question={label ? deleteQuestion(label) : "Delete this record? This can't be undone."}

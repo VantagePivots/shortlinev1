@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import type { AttachmentValue, CellValue, FormDef, RecordDto, TableDef } from '@shortline/shared';
 import { formInputs } from '@shortline/shared/forms';
 import { ApiFailure, UNEXPECTED } from '../api/client';
-import { useUploads, WAIT_FOR_UPLOADS } from '../files/useUploads';
-import { filesOf, sameValue, toWire, type WireValue } from '../tables/values';
+import { UploadsHold } from '../files/UploadsHold';
+import { useUploads, withUploadedFile } from '../files/useUploads';
+import { sameValue, toWire, type WireValue } from '../tables/values';
 import { FormFields } from './FormFields';
 import { SaveAlert } from '../tables/SaveAlert';
 import { FormFrame } from './FormFrame';
@@ -46,7 +47,7 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload,
   // A finished upload joins its field's files as they are then, so two finishing together both land.
   const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue) => {
     touched.current.add(fieldId);
-    setValues((all) => ({ ...all, [fieldId]: [...filesOf(all[fieldId]), file] }));
+    setValues(withUploadedFile(fieldId, file));
     setShowSaved(false);
     save.edited(fieldId);
   });
@@ -113,8 +114,8 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload,
         alert={<SaveAlert landing={statusLine} offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit()} reload={reloadAction} />}
         actions={<>
           <button type="submit" className="primary" disabled={busy || offer.lock || uploads.running}>Save</button>
-          {/* After Save, which stays right after the alert; there from the start, so its text is announced when it appears. */}
-          <p role="status" className="hint uploads-hold">{uploads.running ? WAIT_FOR_UPLOADS : ''}</p>
+          {/* After Save, which stays right after the alert. */}
+          <UploadsHold uploads={uploads} />
         </>}>
         <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={saved} disabled={offer.lock} readOnly={busy}
           uploads={uploads} />

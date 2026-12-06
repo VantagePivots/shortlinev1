@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import type { AttachmentValue, CellValue, FormDef, RecordDto, TableDef } from '@shortline/shared';
 import { TODAY_DEFAULT, formInputs, todayIn } from '@shortline/shared/forms';
 import { ApiFailure, UNEXPECTED } from '../api/client';
-import { useUploads, WAIT_FOR_UPLOADS } from '../files/useUploads';
-import { filesOf, isFilesValue, isLinkValue, toWire, type WireValue } from '../tables/values';
+import { UploadsHold } from '../files/UploadsHold';
+import { useUploads, withUploadedFile } from '../files/useUploads';
+import { isFilesValue, isLinkValue, toWire, type WireValue } from '../tables/values';
 import { FormFields, focusField } from './FormFields';
 import { SaveAlert } from '../tables/SaveAlert';
 import { FormFrame } from './FormFrame';
@@ -83,7 +84,7 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
   const inputIds = inputs.map(({ field }) => field.id);
   // A finished upload joins its field's files as they are then, so two finishing together both land.
   const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue) => {
-    setValues((all) => ({ ...all, [fieldId]: [...filesOf(all[fieldId]), file] }));
+    setValues(withUploadedFile(fieldId, file));
     save.edited(fieldId);
   });
   // A file picked counts as typed from the moment it is picked, whether it is uploading, failed or uploaded.
@@ -167,8 +168,7 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
             {/* Pressing it leaves focus where it was, so a phone's keyboard stays up for the next entry. */}
             <button type="button" disabled={busy || uploads.running} onMouseDown={(e) => e.preventDefault()} onClick={() => void submit(true)}>Save and add another</button>
           </div>
-          {/* There from the start, so its text is announced when it appears. */}
-          <p role="status" className="hint uploads-hold">{uploads.running ? WAIT_FOR_UPLOADS : ''}</p>
+          <UploadsHold uploads={uploads} />
         </>}>
         <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={null} readOnly={busy} uploads={uploads} />
       </FormFrame>
