@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useBlocker, useLocation } from 'react-router-dom';
 import type { CellValue } from '@shortline/shared';
 import { Modal } from '../tables/Dialogs';
@@ -14,11 +14,28 @@ export function changedSince(inputIds: readonly string[], values: Record<string,
   return inputIds.some((id) => !sameValue(emptyAsNull(values[id]), emptyAsNull(start[id])));
 }
 
+/** A page that may have something typed: whether it has, and how to ask it before a leave the router does not see. */
+interface Guard { dirty(): boolean; ask(leave: () => void): void }
+
+/** Every open page's guard. One app shows one page, so at most one has something typed. */
+const guards = new Set<Guard>();
+
+/**
+ * For a leave that is not a move inside the app (signing out): the open page with something typed asks its leave question
+ * first, and `leave` runs only on `Leave`; with nothing typed it runs at once.
+ */
+export function askBeforeLeaving(leave: () => void): void {
+  const guard = [...guards].find((g) => g.dirty());
+  if (guard) guard.ask(leave);
+  else leave();
+}
+
 /**
  * Asks before a form with typed values is left. While `dirty`, closing or reloading the tab gets the browser's own prompt,
  * and a move inside the app (a link, `navigate()`, the back button) is held while the returned `prompt` asks: `Leave` goes
  * on, `Stay` (or Escape) stays where it was. `allowLeave` lets the next move through unasked, for a page that leaves on
- * its own once its save went through. `question` is what the prompt asks (`LEAVE_QUESTION` unless given).
+ * its own once its save went through. `question` is what the prompt asks (`LEAVE_QUESTION` unless given). Signing out
+ * (`askBeforeLeaving`) asks the same question.
  */
 export function useLeaveGuard(dirty: boolean, question: string = LEAVE_QUESTION) {
   // Read when a move starts, which can be before the page draws again (a save that navigates as soon as it is answered).
@@ -34,6 +51,16 @@ export function useLeaveGuard(dirty: boolean, question: string = LEAVE_QUESTION)
   const shouldBlock = useCallback(() => asking.current && !allowed.current, []);
   const blocker = useBlocker(shouldBlock);
 
+  // A leave asked about through `askBeforeLeaving`, waiting for an answer.
+  const [asked, setAsked] = useState<{ leave(): void } | null>(null);
+  useEffect(() => {
+    const guard: Guard = { dirty: shouldBlock, ask: (leave) => setAsked({ leave }) };
+    guards.add(guard);
+    return () => {
+      guards.delete(guard);
+    };
+  }, [shouldBlock]);
+
   useEffect(() => {
     if (!dirty) return;
     function onBeforeUnload(event: BeforeUnloadEvent) {
@@ -47,9 +74,12 @@ export function useLeaveGuard(dirty: boolean, question: string = LEAVE_QUESTION)
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [dirty]);
 
-  const prompt = blocker.state === 'blocked'
-    ? <LeavePrompt question={question} onLeave={() => blocker.proceed()} onStay={() => blocker.reset()} />
-    : null;
+  let prompt = null;
+  if (blocker.state === 'blocked') {
+    prompt = <LeavePrompt key="move" question={question} onLeave={() => blocker.proceed()} onStay={() => blocker.reset()} />;
+  } else if (asked) {
+    prompt = <LeavePrompt key="asked" question={question} onLeave={() => { setAsked(null); asked.leave(); }} onStay={() => setAsked(null)} />;
+  }
 
   return {
     allowLeave() {
@@ -71,8 +101,8 @@ function LeavePrompt({ question, onLeave, onStay }: { question: string; onLeave(
   return (
     <Modal title={question} role="alertdialog" onClose={stay}>
       <div className="actions">
-        <button type="button" className="danger" onClick={answer(onLeave)}>Leave</button>
-        <button type="button" autoFocus onClick={stay}>Stay</button>
+        <button type="button" className="danger tap" onClick={answer(onLeave)}>Leave</button>
+        <button type="button" className="tap" autoFocus onClick={stay}>Stay</button>
       </div>
     </Modal>
   );

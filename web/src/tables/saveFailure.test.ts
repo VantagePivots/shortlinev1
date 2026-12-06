@@ -1,7 +1,10 @@
 import { ApiFailure } from '../api/client';
 import { act, renderHook } from '@testing-library/react';
 import { NOT_ON_FORM } from '@shortline/shared/forms';
-import { FORM_CHANGED, formChangedUnder, listNames, RECORD_CHANGED, saveFailure, saveOffer, useSaveFailure, type SaveFailure, type SaveOffer } from './saveFailure';
+import {
+  FORM_CHANGED, failureMessage, formChangedUnder, listNames, mayGoThroughAgain, maySendAgain, RECORD_CHANGED, saveFailure, saveOffer, useSaveFailure,
+  type SaveFailure, type SaveOffer,
+} from './saveFailure';
 
 const BUSY = 'Someone else is changing this app. Try again.';
 const OFFLINE = "Can't reach Shortline. Check your connection and try again.";
@@ -117,4 +120,41 @@ test('useSaveFailure on a form page sorts by the page', () => {
   const { result } = renderHook(() => useSaveFailure(FORM_PAGE));
   act(() => { result.current.failed(new ApiFailure('invalid', 'x', { f_gone: NOT_ON_FORM }, 422), ['f_year']); });
   expect(result.current.offer).toMatchObject({ alert: FORM_CHANGED, reload: 'keep' });
+});
+
+describe('a session that ended', () => {
+  const ended = new ApiFailure('unauthenticated', 'Sign in to continue', undefined, 401);
+  const SAID = 'Your session ended. Sign in, then try again.';
+
+  test('is its own kind, on every page, offered as Try again with its own words', () => {
+    expect(saveFailure(ended, ['f_year'], null)).toEqual({ kind: 'unauthenticated', message: SAID });
+    expect(saveFailure(ended, ['f_year'], null, { form: true, record: false })).toEqual({ kind: 'unauthenticated', message: SAID });
+    expect(saveOffer(saveFailure(ended, [], null))).toEqual({ alert: `Not saved. ${SAID}`, fields: {}, tryAgain: true, reload: false, lock: false });
+    expect(maySendAgain({ kind: 'unauthenticated', message: SAID })).toBe(true);
+    expect(mayGoThroughAgain(ended)).toBe(true);
+    expect(failureMessage(ended)).toBe(SAID);
+  });
+
+  test('never counts towards the same refusal twice', () => {
+    const forbidden = new ApiFailure('forbidden', FORBIDDEN, undefined, 403);
+    const first = saveFailure(forbidden, [], null);
+    const between = saveFailure(ended, [], first);
+    expect(between.kind).toBe('unauthenticated');
+    expect(saveFailure(forbidden, [], between)).toMatchObject({ kind: 'refused', stuck: false });
+    expect(saveFailure(ended, [], saveFailure(ended, [], null))).toEqual({ kind: 'unauthenticated', message: SAID });
+  });
+});
+
+test('a page gets one offer per failure, so a new failure can be told from the same one drawn again', () => {
+  const { result, rerender } = renderHook(() => useSaveFailure());
+  act(() => {
+    result.current.failed(new ApiFailure('busy', BUSY, undefined, 503), []);
+  });
+  const offer = result.current.offer;
+  rerender();
+  expect(result.current.offer).toBe(offer);
+  act(() => {
+    result.current.failed(new ApiFailure('busy', BUSY, undefined, 503), []);
+  });
+  expect(result.current.offer).not.toBe(offer);
 });

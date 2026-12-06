@@ -1,11 +1,13 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { NOT_ON_FORM, UNKNOWN_FIELD } from '@shortline/shared/forms';
 import { ApiFailure, UNEXPECTED } from '../api/client';
+import { isSessionEnded, SESSION_ENDED_SAVE } from '../auth/session';
 
 /** What a failed save means for whoever made it. */
 export type SaveFailure =
   | { kind: 'fields'; fields: Record<string, string>; others: string[] } // messages for the given inputs; others: the rest
   | { kind: 'retry'; message: string } // trying the same save again may work
+  | { kind: 'unauthenticated'; message: string } // the session ended: the same save may work once signed in again
   | { kind: 'conflict'; message: string } // a version conflict: nothing more is sent until Reload
   | { kind: 'refused'; message: string; stuck: boolean } // trying again is unlikely to help; stuck once seen twice in a row
   | { kind: 'formChanged'; fields: Record<string, string> }; // the form changed under the page; fields: messages still under its inputs
@@ -20,12 +22,18 @@ const RECORD_PAGE: SavePage = { form: false, record: true };
 const leftTheForm = (message: string) => message === NOT_ON_FORM || message === UNKNOWN_FIELD;
 
 /**
- * True when the same request sent again may go through: the server was busy or not reached, or the failure is not one
- * the server explained.
+ * True when the same request sent again may go through: the server was busy or not reached, the session ended (it may
+ * once signed in again), or the failure is not one the server explained.
  */
 export function mayGoThroughAgain(err: unknown): boolean {
   if (!(err instanceof ApiFailure)) return true;
-  return err.code === 'busy' || err.code === 'rate_limited' || err.status === 0 || err.status >= 500;
+  return isSessionEnded(err) || err.code === 'busy' || err.code === 'rate_limited' || err.status === 0 || err.status >= 500;
+}
+
+/** What a failure says: a session that ended, to sign in and try again; any other, the server's message. */
+export function failureMessage(err: unknown): string {
+  if (isSessionEnded(err)) return SESSION_ENDED_SAVE;
+  return err instanceof ApiFailure ? err.message : UNEXPECTED;
 }
 
 /**
@@ -45,7 +53,9 @@ export function formChangedUnder(err: unknown, inputs: readonly string[]): boole
 export function saveFailure(err: unknown, inputs: readonly string[], previous: SaveFailure | null): Exclude<SaveFailure, { kind: 'formChanged' }>;
 export function saveFailure(err: unknown, inputs: readonly string[], previous: SaveFailure | null, page: SavePage): SaveFailure;
 export function saveFailure(err: unknown, inputs: readonly string[], previous: SaveFailure | null, page: SavePage = RECORD_PAGE): SaveFailure {
-  if (!(err instanceof ApiFailure) || mayGoThroughAgain(err)) return { kind: 'retry', message: err instanceof ApiFailure ? err.message : UNEXPECTED };
+  // Never counted towards the same refusal twice: signing in again is all it needs.
+  if (isSessionEnded(err)) return { kind: 'unauthenticated', message: failureMessage(err) };
+  if (!(err instanceof ApiFailure) || mayGoThroughAgain(err)) return { kind: 'retry', message: failureMessage(err) };
   if (page.form && formChangedUnder(err, inputs)) {
     // Messages the person can act on stay under their inputs; one saying a field left the form goes with the reload.
     const fields = Object.fromEntries(Object.entries(err.fields ?? {}).filter(([id, message]) => inputs.includes(id) && !leftTheForm(message)));
@@ -69,7 +79,7 @@ export const notSaved = (message: string): string => `Not saved. ${message}`;
 
 /** True when the same save may be sent again on its own: it may work, or it was refused only once. */
 export function maySendAgain(failure: SaveFailure): boolean {
-  return failure.kind === 'retry' || (failure.kind === 'refused' && !failure.stuck);
+  return failure.kind === 'retry' || failure.kind === 'unauthenticated' || (failure.kind === 'refused' && !failure.stuck);
 }
 
 /** True when the page should offer to fetch afresh: after a version conflict, or a refusal seen twice in a row. */
@@ -92,7 +102,7 @@ export function listNames(names: readonly string[]): string {
 
 /** What a page that saves a whole form offers after its last save. */
 export interface SaveOffer {
-  /** The alert above the form, or null for none. */
+  /** The alert beside the form's buttons, or null for none. */
   alert: string | null;
   /** Messages to show under the form's own inputs. */
   fields: Record<string, string>;
@@ -117,6 +127,7 @@ export function saveOffer(failure: SaveFailure | null): SaveOffer {
     case 'fields':
       return { ...none, alert: failure.others.length > 0 ? failure.others.join(' ') : null, fields: failure.fields };
     case 'retry':
+    case 'unauthenticated':
       return { ...none, alert: notSaved(failure.message), tryAgain: true };
     case 'conflict':
       return { ...none, alert: RECORD_CHANGED, reload: 'replace', lock: true };
@@ -153,9 +164,11 @@ export function useSaveFailure(page: SavePage = RECORD_PAGE): SaveFailureState {
   const [failure, setFailure] = useState<SaveFailure | null>(null);
   // Changed by edits without a render, so typing does not redraw the page.
   const last = useRef<SaveFailure | null>(null);
+  // One offer per failure, so a page can tell a new failure from the same one drawn again.
+  const offer = useMemo(() => saveOffer(failure), [failure]);
   return {
     failure,
-    offer: saveOffer(failure),
+    offer,
     sending: () => setFailure(null),
     failed(err, inputs) {
       const next = saveFailure(err, inputs, last.current, page);

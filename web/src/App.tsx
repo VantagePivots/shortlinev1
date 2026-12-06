@@ -9,6 +9,7 @@ import { VerifyPage } from './auth/VerifyPage';
 import { AppPage } from './apps/AppPage';
 import { FormEditor } from './forms/FormEditor';
 import { FormPage } from './forms/FormPage';
+import { askBeforeLeaving } from './forms/useLeaveGuard';
 import { RecordPage } from './tables/RecordPage';
 import { TablePage } from './tables/TablePage';
 
@@ -30,7 +31,8 @@ function Header() {
       {me ? (
         <div className="who">
           <span className="account">{me.accountName}</span>
-          <button type="button" onClick={() => void leave()}>Sign out</button>
+          {/* A page with something typed asks first, as it does before any other leave. */}
+          <button type="button" onClick={() => askBeforeLeaving(() => void leave())}>Sign out</button>
         </div>
       ) : null}
     </header>
