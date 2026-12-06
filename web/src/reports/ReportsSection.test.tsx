@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import type { ReportSummary } from '@shortline/shared';
@@ -160,6 +160,47 @@ test('a Try again that fails again is a new alert, and Try again is offered agai
   expect(second).toHaveTextContent(busy.error.message);
   expect(retry).toHaveFocus();
   expect(screen.getByRole('status')).toHaveTextContent(/^$/);
+});
+
+describe('Try again over a list read before', () => {
+  /** The section with its list read once, then read again and refused, so the list shown is said to be out of date. */
+  async function staleList() {
+    const held = gate({ 'GET /api/me': { body: owner } }, ['GET /api/tables/t20/reports']);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderApp(<ReportsSection table={workOrders} />, '/', client);
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    held[0]!(200, two);
+    expect(await screen.findAllByRole('listitem')).toHaveLength(2);
+    act(() => { void client.invalidateQueries({ queryKey: ['reports'] }); });
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+    held[1]!(503, busy);
+    expect(await screen.findByRole('alert')).toHaveTextContent("The reports couldn't be read again");
+    return held;
+  }
+
+  test('a retry that fails again keeps focus on Try again, not the heading', async () => {
+    const held = await staleList();
+    const user = userEvent.setup();
+    const retry = screen.getByRole('button', { name: 'Try again' });
+    await user.click(retry);
+    await vi.waitFor(() => expect(held).toHaveLength(3));
+    held[2]!(503, busy);
+    await vi.waitFor(() => expect(retry).not.toHaveAttribute('aria-disabled'));
+    expect(retry).toHaveFocus();
+    expect(screen.getByRole('heading', { name: 'Reports' })).not.toHaveFocus();
+  });
+
+  test('a retry that works while the person has moved on leaves focus where they put it', async () => {
+    const held = await staleList();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(held).toHaveLength(3));
+    const elsewhere = screen.getByRole('link', { name: 'New report' });
+    elsewhere.focus();
+    held[2]!(200, two);
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument());
+    expect(elsewhere).toHaveFocus();
+  });
 });
 
 test('a refused delete leaves focus in the dialog, on Delete, which is held while the delete is out; Escape still closes it', async () => {

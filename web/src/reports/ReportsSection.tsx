@@ -24,6 +24,7 @@ export function ReportsSection({ table }: { table: TableDef }) {
   const [retrying, setRetrying] = useState<{ error: Error; at: number } | null>(null);
   // Set by Try again: once the list it asked for has come, its button is gone and focus goes to the heading.
   const focusOnList = useRef(false);
+  const retryButton = useRef<HTMLButtonElement>(null);
   const fetching = reports.isFetching;
 
   // The deleted report's buttons are gone, so focus goes to the section's heading once the dialog has closed.
@@ -31,10 +32,14 @@ export function ReportsSection({ table }: { table: TableDef }) {
     if (refocus > 0) heading.current?.focus();
   }, [refocus]);
 
+  // Only when the retry worked and focus is still where the press left it (the button, or the page once the button has
+  // gone): a failure again keeps focus on Try again, and a person who has moved on keeps their place.
   useLayoutEffect(() => {
     if (!retrying || fetching) return;
     setRetrying(null);
-    if (reports.data && focusOnList.current) heading.current?.focus();
+    const active = document.activeElement;
+    const stayed = active === null || active === document.body || active === retryButton.current;
+    if (focusOnList.current && reports.data && !reports.isError && stayed) heading.current?.focus();
     focusOnList.current = false;
   });
 
@@ -83,7 +88,7 @@ export function ReportsSection({ table }: { table: TableDef }) {
       {failure ? (
         <>
           <p key={failure.at} role="alert" className="hint">{reports.data ? `${STALE} ${failure.error.message}` : failure.error.message}</p>
-          <button type="button" aria-disabled={rerunning || undefined} onClick={tryAgain}>Try again</button>
+          <button ref={retryButton} type="button" aria-disabled={rerunning || undefined} onClick={tryAgain}>Try again</button>
         </>
       ) : null}
       {reports.data && reports.data.length === 0 ? <p className="hint">No reports yet.</p> : null}
