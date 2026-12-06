@@ -36,22 +36,28 @@ export function stopOnSignals(signals: { on(signal: string, listener: (signal: s
     }, hardStopMs);
     // The hard stop is never itself what keeps the process up.
     hardStop.unref();
-    const finished = (what: string) => () => { waitingFor.delete(what); };
-    try {
-      await Promise.all([
-        parts.sweeper.stop().then(finished('the file sweep')),
-        parts.server.close().then(finished('open requests')),
-      ]);
-      waitingFor.add('the database pool to close');
-      await parts.pool.end();
-    } catch (err) {
-      clearTimeout(hardStop);
-      log.error(`Stopping failed: ${err instanceof Error ? err.message : String(err)}`);
-      exit(1);
-      return;
-    }
+    const failures: string[] = [];
+    /** Waits for one part to stop; a failure is logged in one line and makes the exit code 1. */
+    const settle = async (pending: string, part: string, stopPart: () => Promise<unknown>): Promise<void> => {
+      try {
+        await stopPart();
+      } catch (err) {
+        failures.push(part);
+        log.error(`Stopping ${part} failed: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        waitingFor.delete(pending);
+      }
+    };
+    // Each is waited for whatever the other does, so a failed close never cuts a sweep's batch short; the pool is ended
+    // only once both are done, whether or not they stopped cleanly.
+    await Promise.all([
+      settle('the file sweep', 'the file sweep', () => parts.sweeper.stop()),
+      settle('open requests', 'the server', () => parts.server.close()),
+    ]);
+    waitingFor.add('the database pool to close');
+    await settle('the database pool to close', 'the database pool', () => parts.pool.end());
     clearTimeout(hardStop);
-    exit(0);
+    exit(failures.length === 0 ? 0 : 1);
   };
   for (const signal of SIGNALS) signals.on(signal, (s) => void stop(s));
 }

@@ -101,14 +101,36 @@ test('the hard stop never keeps the process up, and a stop that finishes clears 
   expect(p.done.at(-1)).toBe('exit 0');
 });
 
-test('a stop that fails says so and ends the process', async () => {
+test('a server that fails to close still waits for the sweep, the pool is still ended, and the process ends with 1', async () => {
+  const signals = new EventEmitter();
+  const p = parts();
+  stopOnSignals(signals, {
+    ...p.parts,
+    server: { close: async () => { p.done.push('server closing'); throw new Error('an onClose hook failed'); } },
+    pool: { end: async () => { p.done.push('pool ended'); } },
+  });
+  signals.emit('SIGTERM', 'SIGTERM');
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  // The close has failed; the sweep's batch is still going, and nothing goes on without it.
+  expect(p.done).toEqual(['sweeper stopping', 'server closing']);
+  p.sweep.release();
+  await p.exited.held;
+  expect(p.done).toEqual(['sweeper stopping', 'server closing', 'sweeper stopped', 'pool ended', 'exit 1']);
+  expect(p.logged).toEqual(['SIGTERM received, stopping', 'Stopping the server failed: an onClose hook failed']);
+});
+
+test('a pool that fails to end says so, clears the hard stop and ends the process with 1', async () => {
+  const clears = vi.spyOn(globalThis, 'clearTimeout');
+  const timeouts = vi.spyOn(globalThis, 'setTimeout');
   const signals = new EventEmitter();
   const p = parts();
   stopOnSignals(signals, { ...p.parts, pool: { end: async () => { throw new Error('the pool is already closed'); } } });
   signals.emit('SIGTERM', 'SIGTERM');
+  const timer = timeouts.mock.results.find((r, i) => timeouts.mock.calls[i]![1] === HARD_STOP_MS)!.value as NodeJS.Timeout;
   p.sweep.release();
   p.requests.release();
   await p.exited.held;
   expect(p.done.at(-1)).toBe('exit 1');
-  expect(p.logged.at(-1)).toBe('Stopping failed: the pool is already closed');
+  expect(p.logged.at(-1)).toBe('Stopping the database pool failed: the pool is already closed');
+  expect(clears).toHaveBeenCalledWith(timer);
 });
