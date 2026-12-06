@@ -1,0 +1,251 @@
+import { LONE_SURROGATE } from './files.js';
+import { DATE_LIMITS, PERIODS, dateValueText, isDay, takesDays } from './dates.js';
+import { NUMBER_TEXT } from './formula/limits.js';
+import { fieldFormulaType } from './formula/check.js';
+import type { FormulaScope } from './formula/check.js';
+import type { Condition, ConditionValue, DateValue, FieldDef, Filter, FilterOp, PeriodName, ValueKind } from './types.js';
+
+// The one filter model. Every check here takes `unknown`, because what it reads is a request body or a report stored
+// before the table's fields last changed; none of them throws. Keys that are not part of a filter or a condition are
+// ignored by the checks (an older or newer client may send more) and left out by `cleanFilter`, so what is stored
+// holds only what the report uses.
+
+export const FILTER_LIMITS = { maxConditions: 20, maxText: 200, maxChoices: 50 } as const;
+
+type Scope = Pick<FormulaScope, 'fields' | 'tables'>;
+
+export const FILTER_MESSAGES = {
+  match: 'Choose whether all or any of the conditions must match',
+  notAList: 'Give the conditions as a list',
+  tooMany: `A filter can have up to ${FILTER_LIMITS.maxConditions} conditions`,
+  field: 'Choose a field of this table',
+  cantFilter: "Records can't be filtered by this field",
+  op: 'Choose a condition that fits this field',
+  text: 'Enter the text to look for',
+  textLong: `Keep the text under ${FILTER_LIMITS.maxText} characters`,
+  textChar: "The text contains a character that can't be used",
+  number: 'Enter a number',
+  date: 'Enter a date, or choose a period',
+  days: `Enter a number of days from 1 to ${DATE_LIMITS.maxDays}`,
+  choice: "Choose one of the field's choices",
+  choices: "Choose one or more of the field's choices",
+  tooManyChoices: `Choose up to ${FILTER_LIMITS.maxChoices} choices`,
+  choiceGone: "That choice is no longer one of this field's choices",
+  record: 'Choose a record',
+  recordGone: 'That record no longer exists',
+} as const;
+
+/** What a condition on a field that is no longer in the table, and a link to a record that is gone, read as. */
+export const FIELD_GONE_NAME = 'A field no longer in this table';
+export const RECORD_GONE_NAME = 'a record that no longer exists';
+
+export type CheckMode = 'save' | 'run';
+
+// ---------------------------------------------------------------------------------------------------------------
+// Kinds and operators
+
+/** The kind of value a field is filtered by; null for a field that has none (a lookup whose link or target is gone). */
+export function fieldValueKind(field: FieldDef, scope: Scope): ValueKind | null {
+  switch (field.type) {
+    case 'text': case 'number': case 'date': case 'checkbox': case 'choice': case 'link': case 'attachment':
+      return field.type;
+    case 'lookup': case 'rollup': case 'formula': {
+      const kind = fieldFormulaType(field, scope);
+      return kind === 'text' || kind === 'number' || kind === 'date' || kind === 'checkbox' ? kind : null;
+    }
+    default: return null;
+  }
+}
+
+export const OPERATORS: Readonly<Record<ValueKind, readonly FilterOp[]>> = {
+  text: ['is', 'isNot', 'contains', 'notContains', 'startsWith', 'empty', 'notEmpty'],
+  number: ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'empty', 'notEmpty'],
+  date: ['is', 'before', 'after', 'onOrBefore', 'onOrAfter', 'empty', 'notEmpty'],
+  checkbox: ['checked', 'notChecked'],
+  choice: ['is', 'isNot', 'anyOf', 'empty', 'notEmpty'],
+  link: ['is', 'isNot', 'empty', 'notEmpty'],
+  attachment: ['empty', 'notEmpty'],
+};
+
+export const OP_NAMES: Record<FilterOp, string> = {
+  is: 'is', isNot: 'is not', contains: 'contains', notContains: 'does not contain', startsWith: 'starts with',
+  empty: 'is empty', notEmpty: 'is not empty', eq: '=', ne: '≠', gt: '>', gte: '≥', lt: '<', lte: '≤',
+  before: 'is before', after: 'is after', onOrBefore: 'is on or before', onOrAfter: 'is on or after',
+  checked: 'is checked', notChecked: 'is not checked', anyOf: 'is any of',
+};
+
+const NO_VALUE: ReadonlySet<FilterOp> = new Set<FilterOp>(['empty', 'notEmpty', 'checked', 'notChecked']);
+/** The four operators that are the whole condition and take no value. */
+export const takesNoValue = (op: FilterOp): boolean => NO_VALUE.has(op);
+
+/**
+ * An operator and the one it is the opposite of. Each of these matches exactly the records its opposite leaves out,
+ * records with no value included: `Status is not Done` lists work orders with no status.
+ */
+export const NEGATED: Partial<Record<FilterOp, FilterOp>> = {
+  isNot: 'is', notContains: 'contains', ne: 'eq', notEmpty: 'empty', notChecked: 'checked',
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Reading values
+
+type Obj = Record<string, unknown>;
+const isObject = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** A key the object holds itself: never one inherited, so `__proto__` or `constructor` read as nothing. */
+const own = (o: Obj, key: string): unknown => (Object.hasOwn(o, key) ? o[key] : undefined);
+
+const MAX_RECORD_ID = 9223372036854775807n;
+const RECORD_ID = /^[1-9]\d{0,18}$/;
+const isRecordId = (v: unknown): v is string => typeof v === 'string' && RECORD_ID.test(v) && BigInt(v) <= MAX_RECORD_ID;
+
+/** Text the database can hold: no NUL and no half of a surrogate pair. */
+const HALF_PAIR = new RegExp(LONE_SURROGATE.source);   // without the `g` flag, so `test` keeps no position between calls
+const canStore = (text: string): boolean => !text.includes('\0') && !HALF_PAIR.test(text);
+/** The characters in the text, a whole surrogate pair counting once; stops counting well past the limit. */
+function characters(text: string): number {
+  if (text.length > FILTER_LIMITS.maxText * 2) return text.length;
+  let n = 0;
+  for (const _ of text) n++;
+  return n;
+}
+
+/** What is wrong with a date condition's value, as the message that says so; null when it fits. */
+function dateProblem(raw: unknown): string | null {
+  if (!isObject(raw)) return FILTER_MESSAGES.date;
+  const date = own(raw, 'date');
+  const period = own(raw, 'period');
+  if (date !== undefined) return period === undefined && isDay(date) ? null : FILTER_MESSAGES.date;
+  if (typeof period !== 'string' || !(PERIODS as readonly string[]).includes(period)) return FILTER_MESSAGES.date;
+  const days = own(raw, 'days');
+  if (!takesDays(period as PeriodName)) return days === undefined ? null : FILTER_MESSAGES.date;
+  return typeof days === 'number' && Number.isInteger(days) && days >= 1 && days <= DATE_LIMITS.maxDays ? null : FILTER_MESSAGES.days;
+}
+
+/** A date condition's value as it is kept (nothing but its date, or its period and days), or null when it does not fit. */
+export function readDateValue(raw: unknown): DateValue | null {
+  if (dateProblem(raw) !== null) return null;
+  const o = raw as Obj;
+  if (own(o, 'date') !== undefined) return { date: o.date as string };
+  const period = o.period as PeriodName;
+  return takesDays(period) ? { period, days: o.days as number } : { period };
+}
+
+function textProblem(v: unknown): string | null {
+  if (typeof v !== 'string' || v.trim() === '') return FILTER_MESSAGES.text;
+  if (characters(v) > FILTER_LIMITS.maxText) return FILTER_MESSAGES.textLong;
+  return canStore(v) ? null : FILTER_MESSAGES.textChar;
+}
+
+/** One choice: refused when it is not one of the field's choices on a save; a run takes any text a record could hold. */
+function choiceProblem(v: unknown, field: FieldDef, mode: CheckMode, message: string): string | null {
+  if (typeof v !== 'string' || v === '' || characters(v) > FILTER_LIMITS.maxText || !canStore(v)) return message;
+  return mode === 'save' && !(field.options ?? []).includes(v) ? FILTER_MESSAGES.choiceGone : null;
+}
+
+function choicesProblem(v: unknown, field: FieldDef, mode: CheckMode): string | null {
+  if (!Array.isArray(v) || v.length === 0) return FILTER_MESSAGES.choices;
+  if (v.length > FILTER_LIMITS.maxChoices) return FILTER_MESSAGES.tooManyChoices;
+  if (v.some((x) => typeof x !== 'string' || x === '' || characters(x) > FILTER_LIMITS.maxText || !canStore(x))) return FILTER_MESSAGES.choices;
+  if (new Set(v).size !== v.length) return FILTER_MESSAGES.choices;
+  return mode === 'save' && v.some((x: string) => !(field.options ?? []).includes(x)) ? FILTER_MESSAGES.choiceGone : null;
+}
+
+function valueProblem(kind: ValueKind, op: FilterOp, value: unknown, field: FieldDef, mode: CheckMode): string | null {
+  switch (kind) {
+    case 'text': return textProblem(value);
+    case 'number': return typeof value === 'string' && NUMBER_TEXT.test(value) ? null : FILTER_MESSAGES.number;
+    case 'date': return dateProblem(value);
+    case 'choice': return op === 'anyOf' ? choicesProblem(value, field, mode) : choiceProblem(value, field, mode, FILTER_MESSAGES.choice);
+    case 'link': return isObject(value) && isRecordId(own(value, 'id')) ? null : FILTER_MESSAGES.record;
+    default: return null;   // checkbox and attachment have only operators that take no value
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Checking
+
+/** The message saying what is wrong with a condition, or null when it fits the table. Checks field, kind, operator, then value. */
+export function conditionProblem(raw: unknown, scope: Scope, mode: CheckMode): string | null {
+  if (!isObject(raw)) return FILTER_MESSAGES.field;
+  const fieldId = own(raw, 'fieldId');
+  const field = typeof fieldId === 'string' ? scope.fields.find((f) => f.id === fieldId) : undefined;
+  if (!field) return FILTER_MESSAGES.field;
+  const kind = fieldValueKind(field, scope);
+  if (!kind) return FILTER_MESSAGES.cantFilter;
+  const op = own(raw, 'op');
+  if (typeof op !== 'string' || !(OPERATORS[kind] as readonly string[]).includes(op)) return FILTER_MESSAGES.op;
+  const value = own(raw, 'value');
+  if (takesNoValue(op as FilterOp)) return value === null || value === undefined ? null : FILTER_MESSAGES.op;
+  return valueProblem(kind, op as FilterOp, value, field, mode);
+}
+
+/** The problems of a filter by place: `filter` for the whole, `filter.<n>` for a condition; `{}` when it fits. */
+export function filterProblems(raw: unknown, scope: Scope, mode: CheckMode): Record<string, string> {
+  if (!isObject(raw)) return { filter: FILTER_MESSAGES.match };
+  const match = own(raw, 'match');
+  if (match !== 'all' && match !== 'any') return { filter: FILTER_MESSAGES.match };
+  const conditions = own(raw, 'conditions');
+  if (!Array.isArray(conditions)) return { filter: FILTER_MESSAGES.notAList };
+  if (conditions.length > FILTER_LIMITS.maxConditions) return { filter: FILTER_MESSAGES.tooMany };
+  const problems: Record<string, string> = {};
+  conditions.forEach((c, n) => {
+    const problem = conditionProblem(c, scope, mode);
+    if (problem) problems[`filter.${n}`] = problem;
+  });
+  return problems;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Storing and reading
+
+function cleanValue(op: FilterOp, value: unknown): ConditionValue {
+  if (takesNoValue(op)) return null;
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(String);
+  if (isObject(value)) {
+    if (own(value, 'id') !== undefined) return { id: String(value.id), label: null };
+    return readDateValue(value);
+  }
+  return null;
+}
+
+/** The filter as it is stored: only `match`, and for each condition only its field, operator and value (a link as `{ id, label: null }`). Call once `filterProblems` found nothing. */
+export function cleanFilter(filter: Filter): Filter {
+  return {
+    match: filter.match,
+    conditions: filter.conditions.map((c) => ({ fieldId: c.fieldId, op: c.op, value: cleanValue(c.op, c.value) }) as Condition),
+  };
+}
+
+const isLinkValue = (v: unknown): v is { id: string; label?: string | null } => isObject(v) && typeof own(v, 'id') === 'string';
+
+/** Each record a filter's link conditions name, with the field it is named under. */
+export function filterLinks(filter: Filter): { fieldId: string; id: string }[] {
+  const links: { fieldId: string; id: string }[] = [];
+  for (const c of filter.conditions) if (isLinkValue(c.value)) links.push({ fieldId: c.fieldId, id: c.value.id });
+  return links;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// In words
+
+function valueText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(String).join(', ');
+  if (isLinkValue(value)) return typeof value.label === 'string' ? value.label : RECORD_GONE_NAME;
+  const date = readDateValue(value);
+  return date ? dateValueText(date) : '';
+}
+
+/** One condition as people read it: `Status is not Done`; a field no longer in the table reads as `A field no longer in this table`. */
+export function conditionText(c: Condition, fields: readonly FieldDef[]): string {
+  const name = fields.find((f) => f.id === c?.fieldId)?.name ?? FIELD_GONE_NAME;
+  const op = typeof c?.op === 'string' && Object.hasOwn(OP_NAMES, c.op) ? OP_NAMES[c.op] : '';
+  const value = takesNoValue(c?.op) ? '' : valueText(c?.value);
+  return [name, op, value].filter((part) => part !== '').join(' ');
+}
+
+/** A filter in plain words, its conditions joined by `and` (all) or `or` (any); empty for no conditions. */
+export function filterText(filter: Filter, fields: readonly FieldDef[]): string {
+  return filter.conditions.map((c) => conditionText(c, fields)).join(filter.match === 'any' ? ' or ' : ' and ');
+}
