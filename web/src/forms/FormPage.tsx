@@ -5,7 +5,7 @@ import type { FormView, RecordDto } from '@shortline/shared';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { Page } from '../ui';
 import { NotFound } from '../tables/TablePage';
-import { recordKey, recordsKey } from '../tables/useRecords';
+import { recordKey, recordPath, recordsKey } from '../tables/useRecords';
 import type { WireValue } from '../tables/values';
 import { fetchForm, formKey, formRecordPath, formRecordsPath } from './api';
 import { FormEdit } from './FormEdit';
@@ -50,6 +50,8 @@ function NewEntryPage({ formId }: { formId: string }) {
 
   async function create(values: Record<string, WireValue>): Promise<RecordDto> {
     const record = await api<RecordDto>('POST', formRecordsPath(formId), { values });
+    // The saved record's page opens from this answer, so it can say Saved whatever its own fetch then meets.
+    queryClient.setQueryData(recordKey(view.table.id, record.id), record);
     void queryClient.invalidateQueries({ queryKey: recordsKey(view.table.id) });
     return record;
   }
@@ -79,20 +81,21 @@ function RecordThroughFormPage({ formId, recordId }: { formId: string; recordId:
   const [generation, setGeneration] = useState(0);
   const form = useForm(formId);
   const tableId = form.data?.table.id ?? '';
-  const recordPath = `/api/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`;
   const record = useQuery({
     queryKey: recordKey(tableId, recordId),
-    queryFn: () => api<RecordDto>('GET', recordPath),
+    queryFn: () => api<RecordDto>('GET', recordPath(tableId, recordId)),
     enabled: form.data !== undefined,
     // Every open fetches the record again; once open, the edit keeps its own copy and only Reload starts from a new one.
     refetchOnMount: 'always',
     staleTime: Infinity,
   });
 
-  // Set once this open fetched the record. From then on the edit stays, whatever a later fetch answers: a record that has
-  // since gone answers the next Save, which keeps what was typed. Only a record that could not be loaded is not found.
+  // Set once this open fetched the record, or at once when the save that led here answered with it (its fresh copy is
+  // fetched behind the page). From then on the edit stays, whatever a later fetch answers: a record that has since gone
+  // answers the next Save, which keeps what was typed. Only a record that could not be loaded is not found.
   const opened = useRef(false);
   if (record.isSuccess && record.isFetchedAfterMount) opened.current = true;
+  if (justSaved && record.data) opened.current = true;
 
   const wait = formWait(form);
   if (wait || !form.data) return wait;
