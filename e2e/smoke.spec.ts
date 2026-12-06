@@ -1,4 +1,5 @@
 import { expect, test as base, type APIRequestContext, type Locator, type Page, type TestInfo } from '@playwright/test';
+import { crc32, deflateSync } from 'node:zlib';
 import { letThrough } from './guard.ts';
 
 /** See guard.ts for what a page may log without failing a test. */
@@ -901,4 +902,235 @@ test('a failed save on a phone: the message is on the screen, what was typed sta
   await shot(page, info, 'designer-busy');
   await press(info, designBusy.getByRole('button', { name: 'Try again' }));
   await expect(page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'Fill in Tickets' })).toBeVisible();
+});
+
+/** A PNG of one flat colour, made here so no picture file is kept in the repository. */
+function png(width: number, height: number): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const out = Buffer.alloc(8 + data.length + 4);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body) >>> 0, 8 + data.length);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8);                         // 8 bits a channel, RGB
+  const row = Buffer.alloc(1 + width * 3, 0x66);
+  row[0] = 0;                                             // no filter
+  const pixels = Buffer.concat(Array.from({ length: height }, () => row));
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', header), chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+/** An EXIF block saying the camera was turned a quarter (orientation 6); it goes right after a JPEG's first two bytes. */
+const EXIF_TURNED = [0xff, 0xe1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00, 0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08,
+  0x00, 0x01, 0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+
+/** A 3000 x 2000 JPEG drawn in the page and marked as taken with the phone turned, so upright it is 2000 x 3000. */
+async function turnedPhoto(page: Page): Promise<Buffer> {
+  const bytes = await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 3000;
+    canvas.height = 2000;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#667788';
+    ctx.fillRect(0, 0, 3000, 2000);
+    const blob = await new Promise<Blob>((resolve) => canvas.toBlob((b) => resolve(b!), 'image/jpeg', 0.9));
+    return Array.from(new Uint8Array(await blob.arrayBuffer()));
+  });
+  const jpeg = Buffer.from(bytes);
+  return Buffer.concat([jpeg.subarray(0, 2), Buffer.from(EXIF_TURNED), jpeg.subarray(2)]);
+}
+
+/** The pixel size of a picture the app serves, read by the page's own decoder. */
+function pictureSize(page: Page, src: string): Promise<[number, number]> {
+  return page.evaluate(async (url) => {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return [img.naturalWidth, img.naturalHeight] as [number, number];
+  }, src);
+}
+
+test('attachments: a scale ticket photo on a load form, and photos and a PDF on a work order', async ({ page, request }, info) => {
+  test.setTimeout(90_000);
+  await signUpAndOpenShop(page, request, info);
+
+  // A farm unit and a truck to pick.
+  for (const [table, name] of [['Farm Units', 'North 40'], ['Trucks', 'Truck 1']] as const) {
+    await newTable(page, info, table);
+    await addField(page, info, { name: 'Name', kind: 'Text', required: true });
+    await page.getByRole('button', { name: 'New record' }).click();
+    await page.getByLabel('Name', { exact: true }).fill(name);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+    await page.getByRole('link', { name: 'Back to tables' }).click();
+  }
+
+  // Loads with a Scale ticket attachment field, and a Load entry form that requires it.
+  await newTable(page, info, 'Loads');
+  await addField(page, info, { name: 'Ticket', kind: 'Text' });
+  await addField(page, info, { name: 'Farm unit', kind: 'Link to another table', selects: { 'Table to link to': 'Farm Units' } });
+  await addField(page, info, { name: 'Truck', kind: 'Link to another table', selects: { 'Table to link to': 'Trucks' } });
+  await addField(page, info, { name: 'Gross', kind: 'Number' });
+  await addField(page, info, { name: 'Scale ticket', kind: 'Attachment' });
+  await page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'New form' }).click();
+  await page.getByLabel('Form name').fill('Load entry');
+  const line = (name: string) => page.getByRole('group', { name, exact: true });
+  await expect(line('Scale ticket').getByLabel('On the form').locator('option')).toHaveText(['Shown', 'Not on the form']);
+  await expect(line('Scale ticket').getByLabel('Default')).toHaveCount(0);
+  await line('Scale ticket').getByLabel('Required', { exact: true }).check();
+  await expectNoSidewaysScroll(page, info);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
+
+  // The driver opens the form from the app page and fills in the load.
+  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await press(info, page.getByRole('link', { name: 'Fill in Load entry' }));
+  await expect(page.getByRole('heading', { name: 'Load entry' })).toBeVisible();
+  await page.getByLabel('Search for Farm unit').fill('North');
+  await page.locator('.link-results').getByRole('button', { name: 'North 40' }).click();
+  await page.getByLabel('Search for Truck').fill('Truck 1');
+  await page.locator('.link-results').getByRole('button', { name: 'Truck 1' }).click();
+  await page.getByLabel('Ticket', { exact: true }).fill('T-100');
+  await page.getByLabel('Gross', { exact: true }).fill('80000');
+  const ticket = page.getByRole('group', { name: 'Scale ticket' });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+
+  // Without the ticket the load is not saved, and the field says why.
+  await press(info, save);
+  await expect(ticket).toHaveAccessibleDescription('Required This field is required');
+  await expect(page.getByLabel('Ticket', { exact: true })).toHaveValue('T-100');
+
+  // A web page named as a photo is refused in words, and can only be removed.
+  await page.getByLabel('Add files to Scale ticket').setInputFiles(
+    { name: 'ticket.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('<!doctype html><script>alert(1)</script>') });
+  const refused = ticket.getByRole('listitem').filter({ hasText: 'ticket.jpg' });
+  await expect(refused.getByText("Not uploaded. That kind of file can't be attached")).toBeVisible();
+  await expect(refused.getByRole('button', { name: 'Try again ticket.jpg' })).toHaveCount(0);
+  await press(info, refused.getByRole('button', { name: 'Remove ticket.jpg' }));
+  await expect(refused).toHaveCount(0);
+
+  // Take photo is for touch screens. (WebKit's touch reporting under the test runner is not relied on.)
+  if (info.project.name === 'phone') await expect(ticket.getByRole('button', { name: 'Take photo' })).toBeVisible();
+  if (info.project.name === 'desktop') await expect(ticket.getByRole('button', { name: 'Take photo' })).toHaveCount(0);
+  const camera = info.project.name === 'phone';
+
+  // The photo's first upload is answered busy; it stays in the list and Try again sends it.
+  let failed = false;
+  await page.route('**/api/tables/*/fields/*/files', async (route) => {
+    if (failed) return route.fallback();
+    failed = true;
+    await route.fulfill({ status: 503, contentType: 'application/json',
+      body: JSON.stringify({ error: { code: 'busy', message: 'Too many uploads at once. Try again in a moment.' } }) });
+  });
+  await page.getByLabel(camera ? 'Take a photo for Scale ticket' : 'Add files to Scale ticket')
+    .setInputFiles({ name: 'IMG_0042.jpg', mimeType: 'image/jpeg', buffer: await turnedPhoto(page) });
+  await expect(ticket.getByText('Not uploaded. Too many uploads at once. Try again in a moment.')).toBeVisible();
+  // The real upload is not sent through the interception.
+  await page.unrouteAll();
+  await expect(save).toBeEnabled();
+  await press(info, ticket.getByRole('button', { name: 'Try again IMG_0042.jpg' }));
+  const shown = ticket.getByRole('link', { name: 'Open IMG_0042.jpg' });
+  await expect(shown).toBeVisible();
+
+  // Its thumbnail was made in the browser from the upright photo: 267 x 400, drawn as a 72 px square.
+  const thumb = shown.locator('img');
+  await expect.poll(() => thumb.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(267);
+  expect(await thumb.evaluate((img: HTMLImageElement) => [img.naturalHeight, img.getBoundingClientRect().width, img.getBoundingClientRect().height]))
+    .toEqual([400, 72, 72]);
+  if (isPhone(info)) {
+    for (const control of await ticket.getByRole('button').all()) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+  }
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'attachment-form');
+  await press(info, save);
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+
+  // The next person finds the load in the table and opens it: the photo is there, upright and shrunk to 2400 px.
+  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await page.getByRole('link', { name: 'Loads', exact: true }).click();
+  if (isPhone(info)) await expect(page.getByRole('row').nth(1)).toContainText('1 file');
+  else await expect(page.getByRole('link', { name: 'Scale ticket for record 1: 1 file' })).toBeVisible();
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'attachment-grid');
+  await openRecord(page, info, 1);
+  const onRecord = page.getByRole('group', { name: 'Scale ticket' });
+  const photo = onRecord.getByRole('link', { name: 'Open IMG_0042.jpg' });
+  const photoPath = (await photo.getAttribute('href'))!;
+  expect(photoPath).toMatch(/^\/api\/files\/[0-9a-f-]{36}$/);
+  expect(await pictureSize(page, photoPath)).toEqual([1600, 2400]);
+  const served = await page.request.get(photoPath);
+  expect([served.status(), served.headers()['content-type'], served.headers()['x-content-type-options'], served.headers()['content-security-policy']])
+    .toEqual([200, 'image/jpeg', 'nosniff', "sandbox; default-src 'none'"]);
+  expect(served.headers()['content-disposition']).toContain('inline; filename="IMG_0042.jpg"');
+  // It opens full size in a tab of its own; someone not signed in gets nothing.
+  const [opened] = await Promise.all([page.waitForEvent('popup'), press(info, photo)]);
+  await expect.poll(() => opened.url()).toContain(photoPath);
+  await opened.close();
+  expect((await request.get(photoPath)).status()).toBe(401);
+
+  // Removing it and saving takes it away for good.
+  await press(info, onRecord.getByRole('button', { name: 'Remove IMG_0042.jpg' }));
+  await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+  await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+  // The grid has drawn the load before it is checked for a file count.
+  if (isPhone(info)) {
+    await expect(page.getByRole('link', { name: 'Open record 1' })).toBeVisible();
+    await expect(page.getByRole('row').nth(1)).not.toContainText('1 file');
+  } else {
+    await expect(page.getByLabel('Ticket for record 1')).toHaveValue('T-100');
+    await expect(page.getByRole('link', { name: /^Scale ticket for record 1/ })).toHaveCount(0);
+  }
+  expect((await page.request.get(photoPath)).status()).toBe(404);
+
+  // Work Orders with Photos: two pictures and a PDF, added on the record page.
+  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await newTable(page, info, 'Work Orders');
+  await addField(page, info, { name: 'Title', kind: 'Text' });
+  await addField(page, info, { name: 'Photos', kind: 'Attachment' });
+  await page.getByRole('button', { name: 'New record' }).click();
+  await page.getByLabel('Title', { exact: true }).fill('Hydraulic leak');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+  await openRecord(page, info, 1);
+  const photos = page.getByRole('group', { name: 'Photos' });
+  await page.getByLabel('Add files to Photos').setInputFiles([
+    { name: 'left.png', mimeType: 'image/png', buffer: png(3000, 2000) },
+    { name: 'right.png', mimeType: 'image/png', buffer: png(640, 480) },
+    { name: 'invoice.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n') },
+  ]);
+  // The large picture was redrawn as a JPEG; the small one and the PDF went as they are. They join in the order they finish.
+  for (const name of ['left.jpg', 'right.png', 'invoice.pdf']) await expect(photos.getByRole('link', { name: `Open ${name}` })).toBeVisible();
+  await expect(photos.getByRole('link', { name: 'Open invoice.pdf' })).toContainText('PDF');
+  await expect(page.getByText('Wait for the uploads to finish')).toHaveCount(0);
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'attachment-record');
+  await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+  await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+
+  // Deleting the field would take the three files with it, and says so; it is left alone.
+  await page.getByRole('button', { name: 'Field options for Photos' }).click();
+  await page.getByRole('dialog', { name: 'Field options for Photos' }).getByRole('button', { name: 'Delete field' }).click();
+  const question = page.getByRole('alertdialog');
+  await expect(question).toContainText('Delete "Photos" and 3 attached files? This can\'t be undone.');
+  await question.getByRole('button', { name: 'Cancel' }).click();
+
+  // They are there for the next person, and deleting the record removes them.
+  await openRecord(page, info, 1);
+  await expect(page.getByRole('group', { name: 'Photos' }).getByRole('link')).toHaveCount(3);
+  const leftPath = (await page.getByRole('link', { name: 'Open left.jpg' }).getAttribute('href'))!;
+  const pdfPath = (await page.getByRole('link', { name: 'Open invoice.pdf' }).getAttribute('href'))!;
+  expect(await pictureSize(page, leftPath)).toEqual([2400, 1600]);
+  const pdf = await page.request.get(pdfPath);
+  // A PDF opens in the browser's own viewer, which does not draw a sandboxed document; nothing in it may run or load.
+  expect([pdf.status(), pdf.headers()['content-type'], pdf.headers()['x-content-type-options'], pdf.headers()['content-security-policy']])
+    .toEqual([200, 'application/pdf', 'nosniff', "default-src 'none'"]);
+  expect(pdf.headers()['content-disposition']).toContain('inline; filename="invoice.pdf"');
+  await press(info, page.getByRole('button', { name: 'Delete', exact: true }));
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
+  await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+  expect([(await page.request.get(leftPath)).status(), (await page.request.get(pdfPath)).status()]).toEqual([404, 404]);
 });

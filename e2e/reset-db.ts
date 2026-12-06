@@ -1,6 +1,7 @@
-// Drops and recreates the end-to-end database. Run before the API starts (see playwright.config.ts).
+// Drops and recreates the end-to-end database and empties its files directory. Run before the API starts (see playwright.config.ts).
+import { rm } from 'node:fs/promises';
 import pg from 'pg';
-import { databaseUrls } from './urls.ts';
+import { databaseUrls, filesDir } from './urls.ts';
 
 const { admin, name } = databaseUrls();
 const client = new pg.Client({ connectionString: admin });
@@ -11,3 +12,6 @@ try {
 } finally {
   await client.end();
 }
+
+// The files of earlier runs have no rows left to name them, so nothing would ever sweep them.
+await rm(filesDir(), { recursive: true, force: true });

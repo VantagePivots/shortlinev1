@@ -123,6 +123,7 @@ An attachment field's value is written as the full list of file ids the field sh
 | `UPLOADS_BUSY` | `Too many uploads at once. Try again in a moment.` | a fourth upload at once, 503 `busy` |
 | `STORE_UNAVAILABLE` | `Files can't be stored right now. Try again later.` | the store failed while writing, 503 `busy` |
 | `FILE_UNAVAILABLE` | `That file is no longer available. Add it again.` | record save, field message |
+| `FILE_UNREADABLE` | `That file can't be opened right now. Try again later.` | reading a file whose bytes the store fails to give, 503 `busy` |
 | `TOO_MANY_FILES` | `A field can hold up to 20 files` | record save, field message; the browser's own check |
 | `FILES_NOT_A_LIST` | `Give the files as a list` | record save, field message |
 | `ATTACHMENT_CANT.nameRecords` | `An attachment field can't name records` | table change, field message `labelFieldId` |

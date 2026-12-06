@@ -1,5 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
-import { databaseUrls } from './urls.ts';
+import { databaseUrls, filesDir } from './urls.ts';
 
 const { url: databaseUrl } = databaseUrls();
 // Set E2E_BROWSER_CHANNEL=chrome to use an installed Google Chrome instead of the bundled Chromium.
@@ -23,13 +23,13 @@ export default defineConfig({
   ],
   webServer: [
     {
-      // The database is dropped and recreated first; the API then runs its migrations on start.
+      // The database is dropped and recreated and the files directory emptied first; the API then runs its migrations on start.
       command: 'node reset-db.ts && npm run start -w server',
       cwd: import.meta.dirname,
       url: 'http://localhost:3000/api/health',
       reuseExistingServer: false,
       timeout: 60_000,
-      env: { SHORTLINE_DEV: '1', DATABASE_URL: databaseUrl, PORT: '3000', PUBLIC_URL: 'http://localhost:5173' },
+      env: { SHORTLINE_DEV: '1', DATABASE_URL: databaseUrl, PORT: '3000', PUBLIC_URL: 'http://localhost:5173', FILES_DIR: filesDir() },
     },
     {
       command: 'npm run dev -w web -- --port 5173 --strictPort',

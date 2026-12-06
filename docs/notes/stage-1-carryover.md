@@ -2,14 +2,12 @@
 
 Items deliberately left for later stages.
 
-## Stage 3b (attachments)
-
-- Attachment fields.
-- Attachments on forms.
-
 ## Stage 8 (account settings)
 
 - The account's time zone (set from the browser at sign-up, UTC when unknown) has no screen to see or change it.
+- An S3-compatible `FileStore` driver, once the host is chosen (callers hold keys and streams only). A network driver must reject with an `Error` (the sweeper counts a rejection without one as removed) and must bound how long a read's first byte may take (the disk driver always answers; today a stalled first read is ended only by the reader leaving).
+- Per-plan storage tiers and a storage-used display (`ACCOUNT_FILE_QUOTA_BYTES` is one number for every account).
+- The limit of three uploads at once per person is counted in one server process's memory, and each process runs its own sweeper (harmless: removals can be repeated), so both need a look before there is more than one process. Opening the disk store also clears its temporary folder, so two server processes sharing one `FILES_DIR` would cut off each other's unfinished uploads.
 
 ## Formulas, later
 
@@ -22,6 +20,22 @@ Items deliberately left for later stages.
 - `1 / 3 * 3 = 1` is no although the field shows 1: values are rounded to 6 places for display but compared unrounded.
 - Field names in a formula are matched ignoring capitals but not accents (a decomposed `[Café]` does not find `Café`), and name uniqueness uses the database's own case folding.
 - Renaming a choice does not change formulas that compare against the old text: `[Status] = "Open"` keeps matching only records that still hold the old text.
+
+## Attachments, later
+
+- Range requests and video.
+- An in-page viewer with zoom.
+- Uploading from the grid.
+- An "original size" switch for photos.
+- Drag and drop.
+- Counting files in rollups or formulas.
+- Reordering a field's files. Files are listed in the order their uploads finished, which can differ from the order they were picked, and keep that order.
+- A file removed from the list before it was ever saved stays on the server, counted toward the quota, until the sweep takes it up to 24 hours later. A route to give a pending file up at once would close that.
+- A photo small enough to be sent as it is (2400 px or less and 2 MB or less) keeps its embedded location, since only redrawing drops it.
+- A HEIC photo on a browser that cannot decode it is sent as it is and shows the `Photo` mark in place of a thumbnail.
+- The leave question and the "record was changed" message say "what you typed" about added files too.
+- The record page does not mark a required field before Save (true of every field kind there).
+- From the field menu, a delete question's focus starts on the dialog, not on `Cancel`.
 
 ## Forms, later
 
@@ -56,6 +70,8 @@ Items deliberately left for later stages.
 - The Forms section's Edit, Delete and New form, and the designer, are shown to everyone who can open the table.
 - The record store answers `Unknown field` for a value sent for a field the person cannot see. The new-record page reads that message as "the form has changed" and offers a reload that would not fix it. Once fields can be hidden per role, the table read must leave hidden fields out or the store must answer with a different message.
 - On a form save that is refused, the extra messages come from the record validator run without the person's read-only fields, so their wording can differ from the store's under field-level limits.
+- Uploading needs the `change` decision, so a role that may add records but not change them cannot attach a file to a new entry.
+- `GET /api/tables/:tableId/files/count` and the delete questions count files of records and fields the caller may not see.
 
 ## Before real users
 
@@ -78,13 +94,19 @@ Items deliberately left for later stages.
 - One account sending as many slow reads as the pool has connections (ten) delays every account's requests, the health check included, for up to the time limit, and sending them again keeps it so. A per-account limit on concurrent record reads, and a separate connection for the health check, are needed before launch.
 - The read guard drops formulas at a different point on each table, since each read has its own budget: a formula left out on its own table can still show through another table's lookup, and a record-name formula left out there (records read `Record <id>`) still names those records in other tables' links.
 - The read-back after a write is planned under the write's decision (`add` or `change`), and lists under `view`. Once hidden fields differ per action (stage 5), the guard could cut at a different point for the read-back than for a list.
+- Virus scanning of uploads. Today files are served only to members of the same account, kinds are restricted by their bytes, and nothing served can run in the app's origin.
+- Check on a real iPhone and a real Android phone that `Take photo` opens the camera, that a HEIC photo from the library uploads and shows, and that progress moves on a weak signal.
+- Check in real Chrome, Safari and Firefox that a PDF opens in its tab. A PDF is served inline with `Content-Security-Policy: default-src 'none'` and without `sandbox`, because a browser's own viewer does not draw a sandboxed document; if a browser's viewer refuses it even so, serve PDFs as downloads.
+- Nothing tells an operator when the files directory's disk is full (uploads then answer "Files can't be stored right now. Try again later.").
 
 ## Stage 4 (reports)
 
 - Every formula of a table is computed for every record of the table before the sort and the page limit, whatever the sort key; only a list in record order stops after its page. Measured at 50,000 records sorted by a plain field: 34 ms with no formulas, 210 to 370 ms with 7 short ones, 6 s with 20 of about 150 characters. Compute formulas only for the page's rows: choose the page's record ids with only the subqueries the sort key, search and filters need, then work out the rest for those rows.
+- Attachments in report exports.
 
 ## Stage 7 (import)
 
+- Attachments in import.
 - Imported dates must be held to years 1 to 9999. A date column can hold dates outside them, and a list sorted by a date field holding one fails after its first page.
 
 ## Known limits
@@ -105,3 +127,8 @@ Items deliberately left for later stages.
 - Through a custom form, a record change that the form refuses is answered with the form's field messages before the store's not-found, conflict or access answers.
 - Some older buttons (Add field, New record, the field menu, Delete table, New table, Delete app) are 44 px tall where the form pages use 48 px.
 - After a reload that keeps what was typed (offered after a refusal seen twice or a form that changed under the page), a typed value that someone else also changed in the meantime overwrites theirs on the next Save, without a conflict being shown: the reload takes the fresh record's version.
+- An upload the server refuses part way (over 25 MB, or not what its name says) is cut off, and a browser may then report a lost connection in place of the server's message. The browser's own checks of size and extension come first, so only a file that hides what it is meets this.
+- A file that was removed can still be opened for up to an hour by someone whose browser already holds it.
+- A file name is cleaned of folders, control characters and direction marks and cut to 200 characters, so two files can end up with the same name shown.
+- A record delete decides whether to remove files from the table definition it was given, so a file attached through an attachment field added in the same instant as its record's delete keeps its row (never read again; removed with its field or table).
+- Three rare deadlocks answer `busy` and are simply tried again: a record save that changes files while its attachment field or table is being deleted; the sweep expiring pending files while a field or table delete removes the same files; and two saves listing the same two pending files in opposite orders.
