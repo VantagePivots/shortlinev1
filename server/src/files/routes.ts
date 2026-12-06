@@ -1,26 +1,28 @@
 // The one way bytes come in: a file sent to an attachment field, streamed to the store as it arrives, capped, and kept
 // as what its bytes show it to be. A refused, failed or cut-off upload leaves no row and no blob, so sending it again
-// is always safe.
+// is always safe. And the one way they go out: a file and its thumbnail, streamed to those who may see its record, with
+// headers that keep whatever was uploaded from running in the app's pages.
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import multipart, { type Multipart } from '@fastify/multipart';
 import type { AttachmentValue } from '@shortline/shared';
 import {
   FILE_EMPTY, FILE_KIND_REFUSED, FILE_LIMITS, FILE_TOO_LARGE, NO_FILE_SENT, STORAGE_FULL, STORE_UNAVAILABLE, UPLOADS_BUSY,
-  cleanFileName, nameForKind,
+  type FileKind, cleanFileName, fileKind, fileKindOf, nameForKind,
 } from '@shortline/shared/files';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { authorize } from '../access/authorize.js';
 import { resolveTableContext } from '../access/context.js';
 import type { Config } from '../config.js';
 import type { Pool } from '../db.js';
 import { AppError, TooLargeError } from '../errors.js';
 import { notFound } from '../lib/common.js';
-import { storeError } from '../records/store.js';
+import { RecordStore, storeError } from '../records/store.js';
 import { fileKey, thumbKey } from '../tenant/names.js';
-import { abandonUpload, accountFileBytes, addPendingFile, claimUpload, ClaimGone, type FilesLog } from './meta.js';
+import { abandonUpload, accountFileBytes, addPendingFile, claimUpload, ClaimGone, tableIdOfFile, type FilesLog } from './meta.js';
+import type { FileRow } from './records.js';
 import { SNIFF_BYTES, TextCheck, sniffKind } from './sniff.js';
-import { FileTooLarge, type FileStore, type StoredFile } from './store.js';
+import { FileMissing, FileTooLarge, type FileStore, type StoredFile } from './store.js';
 
 /**
  * How long an upload may wait for the next bytes of its request before the request is ended. Only time spent waiting
@@ -39,6 +41,45 @@ export const UPLOAD_DEADLINE_MS = 30 * 60_000;
 
 /** How far past the cap the parser's own per-file limit is; far more than it ever reads ahead of the store. */
 const PARSER_MARGIN_BYTES = 1024 * 1024;
+
+const NOT_PLAIN = /[^A-Za-z0-9._\- ]/gu;
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+/** Left as they are by encodeURIComponent, but not attr-chars in RFC 5987. */
+const NOT_ATTR_CHAR = /['()*]/g;
+
+/**
+ * How a stored file is handed to the browser: `inline` for the kinds it shows (pictures and PDF), `attachment` (a
+ * download) for every other kind and for a type that is no kind. The name is any text a person chose: the quoted
+ * fallback keeps only letters, digits, `.`, `_`, `-` and spaces (each other character becomes `_`), so no quote,
+ * backslash or line break can reach it; `filename*` carries the whole name as RFC 5987 UTF-8 percent-encoding.
+ */
+export function contentDisposition(kind: FileKind | null, name: string): string {
+  const fallback = name.replace(NOT_PLAIN, '_');
+  const encoded = encodeURIComponent(name.replace(LONE_SURROGATE, '\uFFFD'))
+    .replace(NOT_ATTR_CHAR, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${kind?.inline ? 'inline' : 'attachment'}; filename="${fallback}"; filename*=UTF-8''${encoded}`;
+}
+
+/**
+ * The content security policy a stored file is served under: nothing it holds may load or run anything, and it is
+ * sandboxed, so even a page opened from it has no origin of its own. A PDF is the one kind not sandboxed, because a
+ * browser's PDF viewer draws nothing in a sandboxed document.
+ */
+export function contentSecurityPolicy(kind: FileKind | null): string {
+  return kind?.id === 'pdf' ? "default-src 'none'" : "sandbox; default-src 'none'";
+}
+
+/**
+ * Whether an If-None-Match header names this tag: `*`, or the tag in its list, weak or strong (the comparison
+ * If-None-Match is defined with is the weak one).
+ */
+function namesTag(header: string | undefined, etag: string): boolean {
+  if (!header) return false;
+  return header.split(',').some((entry) => {
+    const tag = entry.trim();
+    return tag === '*' || (tag.startsWith('W/') ? tag.slice(2) : tag) === etag;
+  });
+}
 
 export interface FileRouteDeps {
   pool: Pool;
@@ -96,6 +137,7 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
   const idleMs = deps.uploadIdleMs ?? UPLOAD_IDLE_MS;
   const deadlineMs = deps.uploadDeadlineMs ?? UPLOAD_DEADLINE_MS;
   const log: FilesLog = app.log;
+  const store = new RecordStore(pool, authorize, { log });
   /** Uploads inside the route, by person. */
   const inFlight = new Map<string, number>();
 
@@ -292,5 +334,74 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
           release();
         }
       });
+  });
+
+  /**
+   * The file the request names, when the signed-in person may read it. Another account's id, an id that names nothing
+   * and one that is not a uuid end at the first statement; every refusal is the same `not_found`, except a person with
+   * no access to the file's app, who is answered as the table's own routes answer them.
+   */
+  async function readable(req: FastifyRequest<{ Params: { fileId: string } }>): Promise<{ accountId: string; file: FileRow }> {
+    let tableId: string | null;
+    try {
+      tableId = await tableIdOfFile(pool, req.me.accountId, req.params.fileId);
+    } catch (err) {
+      throw storeError(err, log, 'files');
+    }
+    if (tableId === null) throw notFound();
+    const { ctx, table } = await resolveTableContext(pool, req.me, tableId);
+    return { accountId: ctx.accountId, file: await store.readableFile(ctx, table, req.params.fileId) };
+  }
+
+  /**
+   * Answers with the file or its thumbnail, streamed from the store as the client takes it. A tag the client already
+   * holds is answered 304 without opening anything; a HEAD request opens the bytes only to know they are there. The
+   * headers are set only once the bytes are open, so every refusal looks the same.
+   */
+  async function serve(req: FastifyRequest<{ Params: { fileId: string } }>, reply: FastifyReply, thumb: boolean) {
+    const { accountId, file } = await readable(req);
+    if (thumb && !file.hasThumb) throw notFound();
+    const kind = thumb ? fileKind('jpeg') : fileKindOf(file.contentType);
+    const etag = thumb ? `"${file.sha256}-thumb"` : `"${file.sha256}"`;
+    const headers: Record<string, string> = {
+      'content-type': thumb ? 'image/jpeg' : file.contentType,
+      etag,
+      'content-disposition': thumb ? 'inline' : contentDisposition(kind, file.name),
+      'content-security-policy': contentSecurityPolicy(kind),
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'private, max-age=3600',
+      'cross-origin-resource-policy': 'same-origin',
+    };
+    if (namesTag(req.headers['if-none-match'], etag)) return reply.status(304).headers(headers).send();
+
+    let body: Readable;
+    try {
+      body = await files.get(thumb ? thumbKey(accountId, file.id) : fileKey(accountId, file.id));
+    } catch (err) {
+      if (!(err instanceof FileMissing)) throw err;
+      // A row is recorded only after its bytes are stored, so only a damaged files directory gets here.
+      log.error({ fileId: file.id, reason: 'no blob' }, 'file blob missing');
+      throw notFound();
+    }
+    if (!thumb) headers['content-length'] = String(file.size);
+    reply.headers(headers);
+    if (req.method === 'HEAD') {
+      body.destroy();
+      return reply.send();
+    }
+    // Once the answer has begun, a failed read can only end it; Fastify does, and this says why.
+    body.once('error', (err) => {
+      const code = (err as { code?: unknown }).code;
+      log.error({ fileId: file.id, reason: err.message, ...(typeof code === 'string' ? { code } : {}) }, 'file not read');
+    });
+    return reply.send(body);
+  }
+
+  // HEAD is routed here rather than left to Fastify, which would read the whole file only to throw it away.
+  app.route<{ Params: { fileId: string } }>({
+    method: ['GET', 'HEAD'], url: '/api/files/:fileId', preHandler: app.requireUser, handler: (req, reply) => serve(req, reply, false),
+  });
+  app.route<{ Params: { fileId: string } }>({
+    method: ['GET', 'HEAD'], url: '/api/files/:fileId/thumb', preHandler: app.requireUser, handler: (req, reply) => serve(req, reply, true),
   });
 }

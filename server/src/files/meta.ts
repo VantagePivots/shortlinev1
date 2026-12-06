@@ -51,6 +51,18 @@ export async function fileCounts(q: Queryable, accountId: string, tableId: strin
 }
 
 /**
+ * The table of a file of this account; null for an id that is not a uuid, names nothing, or is another account's. One
+ * statement, bound by the account, so another account's file is never looked at further. Errors are the caller's.
+ */
+export async function tableIdOfFile(pool: Pool, accountId: string, fileId: string): Promise<string | null> {
+  if (!isUuid(fileId)) return null;
+  const { rows } = await pool.query<{ table_id: string }>(
+    'select table_id from core.files where id = $1 and account_id = $2', [fileId, accountId],
+  );
+  return rows[0]?.table_id ?? null;
+}
+
+/**
  * How long before its due time a claim stops being recordable. The sweep only touches a claim once it is due, and a
  * sweep that removed the bytes but failed to commit leaves the claim back as it was, bytes gone; so recording only a
  * claim at least this far from due means no claim the sweep could have touched is ever recorded. Far above the
