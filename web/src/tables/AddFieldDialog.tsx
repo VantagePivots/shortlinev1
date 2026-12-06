@@ -7,7 +7,8 @@ import { FormAlert, TextField } from '../ui';
 import { ChoicesField, linesOf } from './ChoicesField';
 import { Modal } from './Dialogs';
 import { checkFormulaIn, FormulaEditor } from './FormulaEditor';
-import { fetchAppTables, recordsKey, tableKey, tablesKey } from './useRecords';
+import { refreshForms } from '../forms/api';
+import { fetchAppTables, recordsKey, tableKey, tablePath, tablesKey } from './useRecords';
 import { offersRequired } from './values';
 
 const KINDS: { type: FieldType; label: string }[] = [
@@ -123,7 +124,7 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
     && (type !== 'formula' || formulaOk);
 
   const save = useMutation({
-    mutationFn: () => api<FieldDef>('POST', `/api/tables/${tableId}/fields`, {
+    mutationFn: () => api<FieldDef>('POST', `${tablePath(tableId)}/fields`, {
       name,
       type,
       ...(hasRequired ? { required } : {}),
@@ -137,6 +138,7 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
         queryClient.invalidateQueries({ queryKey: tablesKey(appId) }),
         // Records already shown have no value for the new field; a lookup or rollup has one to show at once.
         queryClient.invalidateQueries({ queryKey: recordsKey(tableId) }),
+        refreshForms(queryClient, { id: tableId, appId }),
       ]);
       onAdded?.(field);
       onClose();

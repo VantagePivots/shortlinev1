@@ -147,7 +147,7 @@ test('a list that cannot be loaded says so and Try again asks for it again', asy
   expect(within(forms).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
 });
 
-test('a delete the server refuses shows its message in the dialog, which stays open and takes no second press', async () => {
+test('a delete the server refuses shows its message in the dialog, which stays open and offers Delete again', async () => {
   mockApi({ ...withQuick, 'DELETE /api/forms/fm1': { status: 403, body: { error: { code: 'forbidden', message: 'You may not delete forms here.' } } } });
   renderApp(<App />, '/tables/t1');
   const user = userEvent.setup();
@@ -155,9 +155,11 @@ test('a delete the server refuses shows its message in the dialog, which stays o
   await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
   expect(await within(dialog).findByRole('alert')).toHaveTextContent('You may not delete forms here.');
   expect(screen.getByRole('alertdialog')).toBeInTheDocument();
-  expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeDisabled();
+  expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled();
   expect(calls('DELETE')).toHaveLength(1);
   expect(within(screen.getByRole('region', { name: 'Forms' })).getByRole('link', { name: 'Fill in Quick entry' })).toBeInTheDocument();
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  await vi.waitFor(() => expect(calls('DELETE')).toHaveLength(2));
 });
 
 test('a delete that was busy shows the message and can be sent again', async () => {
@@ -254,4 +256,65 @@ test('the Forms section lists the default form and custom forms with Fill in, Ed
   await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
   await vi.waitFor(() => expect(calls('DELETE')).toHaveLength(1));
   expect(String(calls('DELETE')[0]?.[0])).toBe('/api/forms/fm1');
+});
+
+describe('form caches follow changes to the table\'s design', () => {
+  const FORM_KEYS = ['["app-forms","app1"]', '["forms","t1"]', '["form"]'];
+  /** How many times each form cache was invalidated, in FORM_KEYS order. */
+  function formRefreshes(client: QueryClient) {
+    const spy = vi.spyOn(client, 'invalidateQueries');
+    return () => FORM_KEYS.map((key) => spy.mock.calls.filter(([filters]) => JSON.stringify(filters?.queryKey) === key).length);
+  }
+
+  test('renaming the table refreshes the app\'s and the table\'s forms and every form', async () => {
+    mockApi({ ...base, 'PATCH /api/tables/t1': { body: { ...table, name: 'Machines' } } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const refreshes = formRefreshes(client);
+    renderApp(<App />, '/tables/t1', client);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Rename table Tractors' }));
+    await user.clear(screen.getByLabelText('Table name'));
+    await user.type(screen.getByLabelText('Table name'), 'Machines');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(refreshes()).toEqual([1, 1, 1]));
+  });
+
+  test('adding, changing and deleting a field each refresh them', async () => {
+    const added = { id: 'f9', tableId: 't1', name: 'Colour', type: 'text', required: false, position: 2, options: null, config: null };
+    mockApi({ ...base, 'GET /api/apps/app1/tables': { body: [table] }, 'POST /api/tables/t1/fields': { status: 201, body: added },
+      'PATCH /api/fields/f_year': { body: { ...table.fields[1], required: true } }, 'DELETE /api/fields/f_year': { status: 204 } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const refreshes = formRefreshes(client);
+    renderApp(<App />, '/tables/t1', client);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Add field' }));
+    await user.type(screen.getByLabelText('Field name'), 'Colour');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(refreshes()).toEqual([1, 1, 1]));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Field options for Year' }));
+    await user.click(screen.getByRole('button', { name: 'Required' }));
+    await vi.waitFor(() => expect(refreshes()).toEqual([2, 2, 2]));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Field options for Year' }));
+    await user.click(screen.getByRole('button', { name: 'Delete field' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+    await vi.waitFor(() => expect(refreshes()).toEqual([3, 3, 3]));
+  });
+
+  test('deleting the table takes its form cards off the app page as it opens', async () => {
+    mockApi({ ...base, 'DELETE /api/tables/t1': { status: 204 }, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop' }] },
+      'GET /api/account/members': { body: [] }, 'GET /api/apps/app1/tables': { body: [] }, 'GET /api/apps/app1/forms': { body: [] } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    // Everything the app page shows is already cached, so it draws at once from what the cache holds.
+    client.setQueryData(['apps'], [{ id: 'app1', name: 'Shop' }]);
+    client.setQueryData(appFormsKey('app1'), [{ id: 'fm1', tableId: 't1', name: 'Quick entry', tableName: 'Tractors' }]);
+    renderApp(<App />, '/tables/t1', client);
+    const user = userEvent.setup();
+    await screen.findByRole('button', { name: 'Rename table Tractors' });
+    await user.click(screen.getByRole('button', { name: 'Delete table' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+    await screen.findByRole('button', { name: 'Rename app Shop' });
+    expect(screen.queryByRole('link', { name: 'Fill in Quick entry' })).not.toBeInTheDocument();
+  });
 });

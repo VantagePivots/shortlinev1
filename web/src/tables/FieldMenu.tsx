@@ -6,7 +6,8 @@ import { FormAlert, TextField } from '../ui';
 import { ChoicesField, linesOf } from './ChoicesField';
 import { ConfirmDialog, deleteQuestion, Modal } from './Dialogs';
 import { checkFormulaIn, FormulaEditor } from './FormulaEditor';
-import { fetchAppTables, recordsKey, tableKey, tablesKey } from './useRecords';
+import { refreshForms } from '../forms/api';
+import { fetchAppTables, recordsKey, tableKey, tablePath, tablesKey } from './useRecords';
 import { isSimpleValue, offersRequired, recordNameField } from './values';
 
 type View = 'closed' | 'options' | 'rename' | 'choices' | 'formula' | 'delete';
@@ -31,6 +32,7 @@ function EditFormulaDialog({ field, table, onClose }: { field: FieldDef; table: 
         queryClient.invalidateQueries({ queryKey: tableKey(field.tableId) }),
         queryClient.invalidateQueries({ queryKey: tablesKey(appId) }),
         queryClient.invalidateQueries({ queryKey: ['records'] }),
+        refreshForms(queryClient, table),
       ]);
       onClose();
     },
@@ -106,6 +108,7 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: tableKey(field.tableId) }),
         queryClient.invalidateQueries({ queryKey: tablesKey(appId) }),
+        refreshForms(queryClient, table),
       ]);
       close();
     },
@@ -120,7 +123,7 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
 
   // A record's name shows through links in other tables too, so every record list is refreshed.
   const nameRecords = useMutation({
-    mutationFn: () => api<TableDef>('PATCH', `/api/tables/${table.id}`, { labelFieldId: field.id }),
+    mutationFn: () => api<TableDef>('PATCH', tablePath(table.id), { labelFieldId: field.id }),
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: tableKey(table.id) }),
@@ -139,6 +142,7 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
         queryClient.invalidateQueries({ queryKey: tableKey(field.tableId) }),
         queryClient.invalidateQueries({ queryKey: recordsKey(field.tableId) }),
         queryClient.invalidateQueries({ queryKey: tablesKey(appId) }),
+        refreshForms(queryClient, table),
       ]);
       close();
     },

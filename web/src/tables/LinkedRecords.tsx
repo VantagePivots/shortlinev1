@@ -6,7 +6,6 @@ import { ApiFailure, UNEXPECTED } from '../api/client';
 import { fetchAppTables, tablesKey, useLinkedRecords } from './useRecords';
 import { namesWithNumbers } from './values';
 
-
 interface Source { child: TableDef; field: FieldDef; heading: string }
 
 /** One source per link field, in another table of the app, that points at this table. */

@@ -5,10 +5,11 @@ import type { TableDef } from '@shortline/shared';
 import { api, ApiFailure } from '../api/client';
 import { FormAlert, Page, TextField } from '../ui';
 import { AddFieldDialog } from './AddFieldDialog';
+import { formsOfDeletedTable, refreshForms } from '../forms/api';
 import { FormsSection } from '../forms/FormsSection';
 import { ConfirmDialog, deleteQuestion } from './Dialogs';
 import { RecordGrid } from './RecordGrid';
-import { fetchTable, tableKey, tablesKey } from './useRecords';
+import { fetchTable, tableKey, tablePath, tablesKey } from './useRecords';
 
 export { tablesKey };
 
@@ -28,11 +29,12 @@ function RenameForm({ table, onDone }: { table: TableDef; onDone(): void }) {
   const [general, setGeneral] = useState<string | null>(null);
 
   const rename = useMutation({
-    mutationFn: () => api<TableDef>('PATCH', `/api/tables/${table.id}`, { name }),
+    mutationFn: () => api<TableDef>('PATCH', tablePath(table.id), { name }),
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: tableKey(table.id) }),
         queryClient.invalidateQueries({ queryKey: tablesKey(table.appId) }),
+        refreshForms(queryClient, table),
       ]);
       onDone();
     },
@@ -74,11 +76,11 @@ export function TablePage() {
   const table = useQuery({ queryKey: tableKey(tableId), queryFn: () => fetchTable(tableId) });
 
   const remove = useMutation({
-    mutationFn: () => api<void>('DELETE', `/api/tables/${tableId}`),
+    mutationFn: () => api<void>('DELETE', tablePath(tableId)),
     onSuccess: async () => {
       const appId = table.data?.appId;
       queryClient.removeQueries({ queryKey: tableKey(tableId) });
-      if (appId) await queryClient.invalidateQueries({ queryKey: tablesKey(appId) });
+      if (appId) await Promise.all([queryClient.invalidateQueries({ queryKey: tablesKey(appId) }), formsOfDeletedTable(queryClient, { id: tableId, appId })]);
       navigate(appId ? `/apps/${appId}` : '/', { replace: true });
     },
     onError: (err) => setDeleteError(err instanceof ApiFailure ? err.message : 'Something went wrong. Try again.'),
