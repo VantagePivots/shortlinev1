@@ -1,0 +1,234 @@
+import type { AppReportSummary, ListResult, ReportView, SummaryResult } from '@shortline/shared';
+import { trackHarnesses } from './harness.js';
+
+const makeHarness = trackHarnesses();
+
+/** App Shop with Work Orders (Title, Status, Cost) over HTTP, and two work orders. */
+async function setup() {
+  const h = await makeHarness();
+  const o = await h.signUpVerified();
+  const as = (cookie: string) => (method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', url: string, payload?: object) =>
+    h.app.inject({ method, url, headers: { cookie }, ...(payload ? { payload } : {}) });
+  const call = as(o.cookie);
+  const app = (await call('POST', '/api/apps', { name: 'Shop' })).json().id as string;
+  const orders = (await call('POST', `/api/apps/${app}/tables`, { name: 'Work Orders' })).json().id as string;
+  const title = (await call('POST', `/api/tables/${orders}/fields`, { name: 'Title', type: 'text' })).json().id as string;
+  const status = (await call('POST', `/api/tables/${orders}/fields`, { name: 'Status', type: 'choice', options: ['Open', 'Done'] })).json().id as string;
+  const cost = (await call('POST', `/api/tables/${orders}/fields`, { name: 'Cost', type: 'number' })).json().id as string;
+  for (const [t, s, c] of [['Leak', 'Open', 0.1], ['Filter', 'Done', 0.2]] as const) {
+    await call('POST', `/api/tables/${orders}/records`, { values: { [title]: t, [status]: s, [cost]: c } });
+  }
+  const body = { name: 'Open work orders', kind: 'list', filter: { match: 'all', conditions: [{ fieldId: status, op: 'isNot', value: 'Done' }] },
+    columns: [title, cost], sort: [], groupBy: null, totals: [{ fieldId: cost, fn: 'sum' }] };
+  return { h, as, call, o, app, orders, title, status, cost, body };
+}
+
+test('reports over HTTP: create, list, read with the table and time zone, run, change, reorder and delete', async () => {
+  const s = await setup();
+  const created = await s.call('POST', `/api/tables/${s.orders}/reports`, s.body);
+  expect(created.statusCode).toBe(201);
+  const id = created.json().id as string;
+  expect((await s.call('GET', `/api/tables/${s.orders}/reports`)).json()).toEqual([
+    { id, tableId: s.orders, name: 'Open work orders', kind: 'list', columns: [s.title, s.cost], uses: expect.arrayContaining([s.status, s.cost]) }]);
+  const view = (await s.call('GET', `/api/reports/${id}`)).json() as ReportView;
+  expect([view.report.name, view.report.version, view.table.id, view.timeZone]).toEqual(['Open work orders', 1, s.orders, 'UTC']);
+  const run = (await s.call('GET', `/api/reports/${id}/run`)).json() as ListResult;
+  expect([run.total, run.records.map((r) => r.values[s.title]), run.totals[0]!.value]).toEqual([1, ['Leak'], '0.1']);
+  expect((await s.call('GET', `/api/reports/${id}/run?page=2`)).json().page).toBe(1);
+  const changed = await s.call('PATCH', `/api/reports/${id}`, { ...s.body, name: 'Still open', version: 1 });
+  expect([changed.statusCode, changed.json().version]).toEqual([200, 2]);
+  const stale = await s.call('PATCH', `/api/reports/${id}`, { ...s.body, version: 1 });
+  expect([stale.statusCode, stale.json()]).toEqual([409, { error: { code: 'conflict', message: 'Someone else saved this report while you were changing it.' } }]);
+  const second = (await s.call('POST', `/api/tables/${s.orders}/reports`, { ...s.body, name: 'Second' })).json().id as string;
+  expect((await s.call('PUT', `/api/tables/${s.orders}/reports/order`, { ids: [second, id] })).json().map((r: { id: string }) => r.id)).toEqual([second, id]);
+  expect(((await s.call('GET', `/api/apps/${s.app}/reports`)).json() as AppReportSummary[]).map((r) => [r.name, r.tableName]))
+    .toEqual([['Second', 'Work Orders'], ['Still open', 'Work Orders']]);
+  expect((await s.call('DELETE', `/api/reports/${id}`)).statusCode).toBe(204);
+  expect((await s.call('GET', `/api/reports/${id}`)).statusCode).toBe(404);
+});
+
+test('a summary runs, and a preview runs a body that is not saved and stores nothing', async () => {
+  const s = await setup();
+  const summary = { kind: 'summary', filter: { match: 'all', conditions: [] }, groups: [{ fieldId: s.status, dir: 'asc' }], values: [{ fieldId: s.cost, fn: 'sum' }] };
+  const count = async () => (await s.h.pool.query('select count(*)::int as n from core.reports')).rows[0].n as number;
+  const preview = await s.call('POST', `/api/tables/${s.orders}/reports/preview`, summary);
+  expect(preview.statusCode).toBe(200);
+  expect((preview.json() as SummaryResult).groups.map((g) => [g.label, g.count, g.values[0]])).toEqual([['Open', 1, '0.1'], ['Done', 1, '0.2']]);
+  const listed = await s.call('POST', `/api/tables/${s.orders}/reports/preview`, s.body);
+  expect([listed.statusCode, (listed.json() as ListResult).total]).toEqual([200, 1]);
+  const refused = await s.call('POST', `/api/tables/${s.orders}/reports/preview`, { ...summary, groups: [] });
+  expect([refused.statusCode, refused.json()]).toEqual([422, { error: { code: 'invalid', message: 'Some fields need attention', fields: { groups: 'Group by one or two fields' } } }]);
+  expect(await count()).toBe(0);
+  expect((await s.call('GET', `/api/tables/${s.orders}/reports`)).json()).toEqual([]);
+  for (const page of ['0', 'x', '-1', '1.5']) {
+    const bad = await s.call('POST', `/api/tables/${s.orders}/reports/preview?page=${page}`, s.body);
+    expect([bad.statusCode, bad.json().error.message]).toEqual([422, 'Choose a page number from 1']);
+  }
+  expect(await count()).toBe(0);
+});
+
+test('a report whose field changed answers 422 with each part to fix; one too heavy answers 503 with its own message, logged', async () => {
+  const s = await setup();
+  const id = (await s.call('POST', `/api/tables/${s.orders}/reports`, s.body)).json().id as string;
+  await s.call('PATCH', `/api/fields/${s.status}`, { options: ['Open', 'Closed'] });
+  expect((await s.call('GET', `/api/reports/${id}/run`)).statusCode).toBe(200);
+  const formula = (await s.call('POST', `/api/tables/${s.orders}/fields`, { name: 'Big', type: 'formula', config: { expression: '[Cost] * 2' } })).json().id as string;
+  const second = (await s.call('POST', `/api/tables/${s.orders}/reports`, { ...s.body, name: 'Big ones', filter: { match: 'all', conditions: [{ fieldId: formula, op: 'gt', value: '0' }] } })).json().id as string;
+  await s.call('PATCH', `/api/fields/${formula}`, { config: { expression: '"x"' } });
+  const unfit = await s.call('GET', `/api/reports/${second}/run`);
+  expect([unfit.statusCode, unfit.json()]).toEqual([422, { error: { code: 'invalid', message: 'This report needs changing before it can run.', fields: { 'filter.0': 'Choose a condition that fits this field' } } }]);
+  const warned: unknown[] = [];
+  const warn = vi.spyOn(s.h.app.log, 'warn').mockImplementation(((details: unknown) => { warned.push(details); }) as never);
+  const original = s.h.pool.query.bind(s.h.pool);
+  const query = vi.spyOn(s.h.pool, 'query').mockImplementation(((sql: unknown, values?: unknown) =>
+    typeof sql === 'string' && sql.includes(' offset ')
+      ? Promise.reject(Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }))
+      : original(sql as string, values as unknown[])) as never);
+  try {
+    const slow = await s.call('GET', `/api/reports/${id}/run`);
+    expect([slow.statusCode, slow.json()]).toEqual([503, { error: { code: 'busy', message: 'This report took too long to run. Narrow its filter and try again.' } }]);
+    expect(warned).toEqual([{ pgCode: '57014', pgMessage: 'canceling statement due to statement timeout' }]);
+  } finally {
+    query.mockRestore();
+    warn.mockRestore();
+  }
+});
+
+test('another account gets the same 404 on every report route, and an unknown or malformed id does too', async () => {
+  const s = await setup();
+  const id = (await s.call('POST', `/api/tables/${s.orders}/reports`, s.body)).json().id as string;
+  const stranger = s.as((await s.h.signUpVerified()).cookie);
+  const notFound = { error: { code: 'not_found', message: 'Not found' } };
+  const other = (await s.call('POST', '/api/apps', { name: 'Other' })).json().id as string;
+  const calls = [
+    ['GET', `/api/reports/${id}`], ['GET', `/api/reports/${id}/run`], ['PATCH', `/api/reports/${id}`, { ...s.body, version: 1 }],
+    ['DELETE', `/api/reports/${id}`], ['GET', `/api/tables/${s.orders}/reports`], ['POST', `/api/tables/${s.orders}/reports`, s.body],
+    ['POST', `/api/tables/${s.orders}/reports/preview`, s.body], ['PUT', `/api/tables/${s.orders}/reports/order`, { ids: [id] }],
+    ['GET', `/api/apps/${s.app}/reports`], ['GET', '/api/reports/not-a-uuid'], ['GET', '/api/reports/00000000-0000-4000-8000-000000000000/run'],
+    ['GET', '/api/reports/not-a-uuid/run'], ['PATCH', '/api/reports/not-a-uuid', { ...s.body, version: 1 }], ['DELETE', '/api/reports/not-a-uuid'],
+    ['GET', '/api/tables/not-a-uuid/reports'], ['POST', '/api/tables/00000000-0000-4000-8000-000000000000/reports/preview', s.body],
+  ] as const;
+  for (const [method, url, payload] of calls) {
+    const res = await stranger(method, url, payload);
+    expect([method, url, res.statusCode, res.json()]).toEqual([method, url, 404, notFound]);
+    // Owner side: the unknown and malformed ids answer the very same body.
+    if (!url.includes(id) && !url.includes(s.orders) && !url.includes(s.app)) {
+      const own = await s.call(method, url, payload);
+      expect([method, url, own.statusCode, own.json()]).toEqual([method, url, 404, notFound]);
+    }
+  }
+  // Another app of the same account: its report is not listed here, and this table's order refuses its id.
+  const otherTable = (await s.call('POST', `/api/apps/${other}/tables`, { name: 'Jobs' })).json().id as string;
+  const jobTitle = (await s.call('POST', `/api/tables/${otherTable}/fields`, { name: 'Title', type: 'text' })).json().id as string;
+  const made = await s.call('POST', `/api/tables/${otherTable}/reports`, { name: 'Jobs list', kind: 'list', filter: { match: 'all', conditions: [] }, columns: [jobTitle], sort: [], groupBy: null, totals: [] });
+  expect(made.statusCode).toBe(201);
+  const otherId = made.json().id as string;
+  expect(((await s.call('GET', `/api/apps/${s.app}/reports`)).json() as AppReportSummary[]).map((r) => r.id)).toEqual([id]);
+  const reorder = await s.call('PUT', `/api/tables/${s.orders}/reports/order`, { ids: [id, otherId] });
+  expect([reorder.statusCode, reorder.json().error.code]).toEqual([422, 'invalid']);
+  expect((await s.call('GET', `/api/tables/${s.orders}/reports`)).json().map((r: { id: string }) => r.id)).toEqual([id]);
+  expect((await s.call('GET', `/api/reports/${id}`)).json().report.name).toBe('Open work orders');
+});
+
+test('every report route answers 401 without a session', async () => {
+  const s = await setup();
+  const id = '00000000-0000-4000-8000-000000000000';
+  for (const [method, url] of [
+    ['GET', `/api/tables/${s.orders}/reports`], ['POST', `/api/tables/${s.orders}/reports`], ['POST', `/api/tables/${s.orders}/reports/preview`],
+    ['PUT', `/api/tables/${s.orders}/reports/order`], ['GET', `/api/apps/${s.app}/reports`], ['GET', `/api/reports/${id}`],
+    ['GET', `/api/reports/${id}/run`], ['PATCH', `/api/reports/${id}`], ['DELETE', `/api/reports/${id}`],
+  ] as const) {
+    const res = await s.h.app.inject({ method, url });
+    expect([method, url, res.statusCode]).toEqual([method, url, 401]);
+  }
+});
+
+test('a member who is not an app admin gets 403 on every report route, preview included', async () => {
+  const s = await setup();
+  const id = (await s.call('POST', `/api/tables/${s.orders}/reports`, s.body)).json().id as string;
+  const member = s.as((await s.h.invitedMember(s.o.cookie, 'member@example.com')).cookie);
+  for (const [method, url, payload] of [
+    ['GET', `/api/tables/${s.orders}/reports`], ['POST', `/api/tables/${s.orders}/reports`, s.body],
+    ['POST', `/api/tables/${s.orders}/reports/preview`, s.body], ['PUT', `/api/tables/${s.orders}/reports/order`, { ids: [id] }],
+    ['GET', `/api/apps/${s.app}/reports`], ['GET', `/api/reports/${id}`], ['GET', `/api/reports/${id}/run`],
+    ['PATCH', `/api/reports/${id}`, { ...s.body, version: 1 }], ['DELETE', `/api/reports/${id}`],
+  ] as const) {
+    const res = await member(method, url, payload);
+    expect([method, url, res.statusCode, res.json().error.code]).toEqual([method, url, 403, 'forbidden']);
+  }
+});
+
+test('?page= is 1 when absent; anything but 1 to 9 digits of 1 or more is refused before any query runs', async () => {
+  const s = await setup();
+  const id = (await s.call('POST', `/api/tables/${s.orders}/reports`, s.body)).json().id as string;
+  const refused = { error: { code: 'invalid', message: 'Choose a page number from 1' } };
+  const urls = (page: string) => [['GET', `/api/reports/${id}/run${page}`], ['POST', `/api/tables/${s.orders}/reports/preview${page}`]] as const;
+  const query = vi.spyOn(s.h.pool, 'query');
+  try {
+    for (const page of ['?page=0', '?page=-1', '?page=1.5', '?page=abc', '?page=', '?page=1&page=2', '?page=1234567890', '?page=%201', '?page=1e3']) {
+      for (const [method, url] of urls(page)) {
+        query.mockClear();
+        const res = await s.call(method, url, method === 'POST' ? s.body : undefined);
+        expect([method, url, res.statusCode, res.json()]).toEqual([method, url, 422, refused]);
+        expect([url, query.mock.calls.map((c) => String(c[0])).filter((q) => !q.includes('core.sessions'))]).toEqual([url, []]);
+      }
+    }
+  } finally {
+    query.mockRestore();
+  }
+  for (const page of ['', '?page=1', '?page=000001', '?page=123456789']) {
+    for (const [method, url] of urls(page)) {
+      const res = await s.call(method, url, method === 'POST' ? s.body : undefined);
+      expect([method, url, res.statusCode]).toEqual([method, url, 200]);
+    }
+  }
+});
+
+test('a body that is not an object is an empty one', async () => {
+  const s = await setup();
+  for (const payload of [[], 'text', 5, null] as const) {
+    const res = await s.h.app.inject({ method: 'POST', url: `/api/tables/${s.orders}/reports`, headers: { cookie: s.o.cookie, 'content-type': 'application/json' }, payload: JSON.stringify(payload) });
+    const empty = await s.call('POST', `/api/tables/${s.orders}/reports`, {});
+    expect([res.statusCode, res.json()]).toEqual([empty.statusCode, empty.json()]);
+    expect(res.statusCode).toBe(422);
+  }
+  expect((await s.call('GET', `/api/tables/${s.orders}/reports`)).json()).toEqual([]);
+});
+
+test('a database error while a report is looked up answers busy, never a 500', async () => {
+  const s = await setup();
+  const id = (await s.call('POST', `/api/tables/${s.orders}/reports`, s.body)).json().id as string;
+  const original = s.h.pool.query.bind(s.h.pool);
+  // A deadlock and a cut-off are the errors the store maps; each answers busy from the report's own lookup.
+  for (const code of ['40P01', '57014']) {
+    const query = vi.spyOn(s.h.pool, 'query').mockImplementation(((sql: unknown, values?: unknown) =>
+      typeof sql === 'string' && sql.includes('select table_id from core.reports')
+        ? Promise.reject(Object.assign(new Error('stopped'), { code }))
+        : original(sql as string, values as unknown[])) as never);
+    try {
+      for (const [method, url, payload] of [
+        ['GET', `/api/reports/${id}`], ['GET', `/api/reports/${id}/run`], ['PATCH', `/api/reports/${id}`, { ...s.body, version: 1 }], ['DELETE', `/api/reports/${id}`],
+      ] as const) {
+        const res = await s.call(method, url, payload);
+        expect([code, method, url, res.statusCode, res.json().error.code]).toEqual([code, method, url, 503, 'busy']);
+      }
+    } finally {
+      query.mockRestore();
+    }
+  }
+  expect((await s.call('GET', `/api/reports/${id}`)).statusCode).toBe(200);
+});
+
+test('the body limit is the server default (1 MiB): a 20-condition report with 200-character values and a 50-choice list fits, a larger body is refused', async () => {
+  const s = await setup();
+  const choice = (await s.call('POST', `/api/tables/${s.orders}/fields`, { name: 'Kind', type: 'choice', options: Array.from({ length: 50 }, (_, i) => `Kind ${i}`) })).json().id as string;
+  const conditions = Array.from({ length: 19 }, (_, i) => ({ fieldId: s.title, op: 'contains', value: String.fromCharCode(97 + (i % 26)).repeat(200) }));
+  conditions.push({ fieldId: choice, op: 'anyOf', value: Array.from({ length: 50 }, (_, i) => `Kind ${i}`) } as never);
+  const big = { ...s.body, name: 'Big', filter: { match: 'any', conditions } };
+  expect(Buffer.byteLength(JSON.stringify(big))).toBeLessThan(1024 * 1024 / 20);
+  const ok = await s.call('POST', `/api/tables/${s.orders}/reports`, big);
+  expect(ok.json()).toMatchObject({ filter: { conditions: { length: 20 } } });
+  expect(ok.statusCode).toBe(201);
+  const huge = await s.call('POST', `/api/tables/${s.orders}/reports`, { ...s.body, name: 'x'.repeat(1024 * 1024 + 10) });
+  expect(huge.statusCode).toBe(413);
+});
