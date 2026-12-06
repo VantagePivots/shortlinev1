@@ -1,16 +1,25 @@
-import { expect, test as base, type APIRequestContext, type Locator, type Page, type TestInfo } from '@playwright/test';
+import { expect, test as base, type APIRequestContext, type ConsoleMessage, type Locator, type Page, type TestInfo } from '@playwright/test';
 
 /**
  * Every test fails if the page raised an uncaught error or logged a console error, which a person never sees.
- * A 4xx answer the app handles and shows is logged by the browser as a failed resource load; only that is let through.
+ * A 4xx or 5xx answer from the API, which the app handles and shows, is logged by the browser as a failed resource load;
+ * only that is let through. A script or stylesheet that fails to load still fails the test.
  */
-const handledRefusal = /^Failed to load resource: the server responded with a status of 4\d\d\b/;
+const failedLoad = /^Failed to load resource: the server responded with a status of [45]\d\d\b/;
+function handledApiAnswer(message: ConsoleMessage): boolean {
+  if (!failedLoad.test(message.text())) return false;
+  try {
+    return new URL(message.location().url).pathname.startsWith('/api/');
+  } catch {
+    return false;
+  }
+}
 const test = base.extend({
   page: async ({ page }, use) => {
     const seen: string[] = [];
     page.on('pageerror', (error) => seen.push(`page error: ${error.stack ?? error.message}`));
     page.on('console', (message) => {
-      if (message.type() === 'error' && !handledRefusal.test(message.text())) seen.push(`console error: ${message.text()}`);
+      if (message.type() === 'error' && !handledApiAnswer(message)) seen.push(`console error: ${message.text()} (${message.location().url})`);
     });
     await use(page);
     expect(seen, 'the page raised errors a person would not see').toEqual([]);
@@ -52,9 +61,11 @@ async function addField(page: Page, info: TestInfo, field: { name: string; kind:
   await expect(dialog).toBeHidden();
 }
 
+const PASSWORD = 'correct horse 1';
+
 async function signUpAndOpenShop(page: Page, request: APIRequestContext, info: TestInfo) {
   const email = `owner+${info.project.name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`;
-  const password = 'correct horse 1';
+  const password = PASSWORD;
 
   // Sign up, then follow the emailed link.
   await page.goto('/signup');
@@ -789,4 +800,113 @@ test('forms: a load entry form filled on a phone, with the farm unit and truck k
     await expect(page.getByRole('group', { name: 'Truck' }).getByRole('link', { name: 'Truck 1' })).toBeVisible();
     await page.getByRole('link', { name: 'Back to Loads' }).click();
   }
+
+  // The form is changed: Tare taken off it and the form renamed Quick load.
+  await page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'Edit Load entry' }).click();
+  await expect(page.getByRole('heading', { name: 'Edit Load entry' })).toBeVisible();
+  await line('Tare').getByLabel('On the form').selectOption({ label: 'Not on the form' });
+  await page.getByLabel('Form name').fill('Quick load');
+  await expectNoSidewaysScroll(page, info);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
+  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await expect(page.getByRole('link', { name: 'Fill in Load entry' })).toHaveCount(0);
+  await press(info, page.getByRole('link', { name: 'Fill in Quick load' }));
+  await expect(page.getByRole('heading', { name: 'Quick load' })).toBeVisible();
+  expect(await page.locator('.form-fill [data-field-id] .field-label').allTextContents()).toEqual(['Farm unit', 'Truck', 'Ticket', 'Gross']);
+  await expect(page.getByLabel('Tare', { exact: true })).toHaveCount(0);
+});
+
+/** True when the whole of the element is on the screen. */
+async function onScreen(page: Page, target: Locator): Promise<boolean> {
+  const box = await target.boundingBox();
+  const height = await page.evaluate(() => window.innerHeight);
+  return box !== null && box.y >= 0 && box.y + box.height <= height;
+}
+
+test('a failed save on a phone: the message is on the screen, what was typed stays, and Try again saves it', async ({ page, request }, info) => {
+  test.skip(!isPhone(info), 'phone screens only');
+  await signUpAndOpenShop(page, request, info);
+  await newTable(page, info, 'Scale tickets');
+  const names = ['Ticket', 'Farm', 'Field', 'Crop', 'Driver', 'Truck', 'Notes'];
+  for (const name of names) await addField(page, info, { name, kind: 'Text' });
+
+  /** Fills every field on the new-record page with its own name and a number. */
+  async function fillAll(n: number) {
+    for (const name of names) await page.getByLabel(name, { exact: true }).fill(`${name} ${n}`);
+  }
+  async function expectTyped(n: number) {
+    for (const name of names) await expect(page.getByLabel(name, { exact: true })).toHaveValue(`${name} ${n}`);
+  }
+  /** Answers the next save of a record with `status` and `error`, and lets every later one through. */
+  async function failNextSave(status: number, error: { code: string; message: string }) {
+    let failed = false;
+    await page.route('**/api/tables/*/records', async (route) => {
+      if (route.request().method() !== 'POST' || failed) return route.fallback();
+      failed = true;
+      await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ error }) });
+    });
+  }
+
+  // The server is busy for one save.
+  await failNextSave(503, { code: 'busy', message: 'Someone else is changing this app. Try again.' });
+  await page.getByRole('button', { name: 'New record' }).click();
+  await fillAll(1);
+  await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+  const busy = page.getByRole('alert').filter({ hasText: 'Not saved. Someone else is changing this app. Try again.' });
+  await expect(busy).toBeVisible();
+  await expect(busy).toBeFocused();
+  expect(await onScreen(page, busy)).toBe(true);
+  await expectTyped(1);
+  await shot(page, info, 'save-busy');
+  await press(info, busy.getByRole('button', { name: 'Try again' }));
+  await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+
+  // The session ends during the next save: the page stays under the sign-in dialog, and signing in carries on.
+  await page.unrouteAll();
+  await failNextSave(401, { code: 'unauthenticated', message: 'Sign in to continue' });
+  await page.getByRole('button', { name: 'New record' }).click();
+  await fillAll(2);
+  await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+  const dialog = page.getByRole('dialog', { name: 'Your session ended' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText('Sign in to carry on. What you typed is kept.')).toBeVisible();
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'session-ended');
+  await dialog.getByLabel('Password').fill(PASSWORD);
+  await dialog.getByRole('button', { name: 'Sign in' }).click();
+  await expect(dialog).toBeHidden();
+  const ended = page.getByRole('alert').filter({ hasText: 'Not saved. Your session ended. Sign in, then try again.' });
+  await expect(ended).toBeVisible();
+  expect(await onScreen(page, ended)).toBe(true);
+  await expectTyped(2);
+  await press(info, ended.getByRole('button', { name: 'Try again' }));
+  await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+  await expect(page.getByRole('link', { name: 'Open record 2' })).toBeVisible();
+
+  // In the designer the message sits in the bar with Save, never under it.
+  await page.unrouteAll();
+  let failedForm = false;
+  await page.route('**/api/tables/*/forms', async (route) => {
+    if (route.request().method() !== 'POST' || failedForm) return route.fallback();
+    failedForm = true;
+    await route.fulfill({ status: 503, contentType: 'application/json',
+      body: JSON.stringify({ error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } }) });
+  });
+  await page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'New form' }).click();
+  await page.getByLabel('Form name').fill('Tickets');
+  await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+  const designBusy = page.getByRole('alert').filter({ hasText: 'Not saved. Someone else is changing this app. Try again.' });
+  await expect(designBusy).toBeFocused();
+  expect(await onScreen(page, designBusy)).toBe(true);
+  // Nothing of the bar is drawn over the message: the element at its centre is the message itself.
+  const covered = await designBusy.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return top !== null && !el.contains(top);
+  });
+  expect(covered).toBe(false);
+  await shot(page, info, 'designer-busy');
+  await press(info, designBusy.getByRole('button', { name: 'Try again' }));
+  await expect(page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'Fill in Tickets' })).toBeVisible();
 });
