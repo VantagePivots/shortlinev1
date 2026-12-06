@@ -115,21 +115,16 @@ test('50,000 work orders: the first page, the deepest page and a two-level summa
   const body = list({ filter: { match: 'all', conditions: [{ fieldId: w.f.doubled, op: 'gt', value: '10' }] },
     columns: [w.f.title, w.f.cost, w.f.doubled, w.f.machineMake], sort: [{ fieldId: w.f.due, dir: 'asc' }, { fieldId: w.f.doubled, dir: 'desc' }],
     groupBy: { fieldId: w.f.machine, bucket: null, dir: 'asc' }, totals: [{ fieldId: w.f.cost, fn: 'sum' }, { fieldId: w.f.doubled, fn: 'avg' }] });
-  const timed = async <T>(run: () => Promise<T>) => {
-    const at = performance.now();
-    const value = await run();
-    return { value, ms: performance.now() - at };
-  };
-  // Each read must answer: a statement past the 15 s limit would be refused as `busy` and fail the test here.
-  const first = await timed(() => w.store.reportPage(w.ctx, w.workOrders, body, 1));
-  const deepest = await timed(() => w.store.reportPage(w.ctx, w.workOrders, body, first.value.pages));
-  const summed = await timed(() => w.store.summarise(w.ctx, w.workOrders, summary({ filter: body.filter,
+  // Each read must answer: a statement past the 15 s limit would be refused as `busy` and fail the test here. The times
+  // measured on the development machine are in docs/notes/stage-1-carryover.md.
+  const first = await w.store.reportPage(w.ctx, w.workOrders, body, 1);
+  const deepest = await w.store.reportPage(w.ctx, w.workOrders, body, first.pages);
+  const summed = await w.store.summarise(w.ctx, w.workOrders, summary({ filter: body.filter,
     groups: [{ fieldId: w.f.machine, bucket: null, dir: 'asc' }, { fieldId: w.f.due, bucket: 'month', dir: 'asc' }],
-    values: [{ fieldId: w.f.cost, fn: 'sum' }, { fieldId: w.f.doubled, fn: 'avg' }] })));
-  console.log(`50,000 records: page 1 ${first.ms.toFixed(0)} ms, page ${first.value.pages} ${deepest.ms.toFixed(0)} ms, summary ${summed.ms.toFixed(0)} ms`);
-  expect([deepest.value.page, deepest.value.records.length > 0]).toEqual([first.value.pages, true]);
-  expect(summed.value.groups.map((g) => g.groups!.length)).toEqual([12, 12, 12, 12]);
-  expect(summed.value.total.count).toBe(first.value.total);
+    values: [{ fieldId: w.f.cost, fn: 'sum' }, { fieldId: w.f.doubled, fn: 'avg' }] }));
+  expect([deepest.page, deepest.records.length > 0]).toEqual([first.pages, true]);
+  expect(summed.groups.map((g) => g.groups!.length)).toEqual([12, 12, 12, 12]);
+  expect(summed.total.count).toBe(first.total);
 }, 120_000);
 
 describe('two levels and (empty)', () => {
