@@ -1,4 +1,21 @@
-import { expect, test, type APIRequestContext, type Locator, type Page, type TestInfo } from '@playwright/test';
+import { expect, test as base, type APIRequestContext, type Locator, type Page, type TestInfo } from '@playwright/test';
+
+/**
+ * Every test fails if the page raised an uncaught error or logged a console error, which a person never sees.
+ * A 4xx answer the app handles and shows is logged by the browser as a failed resource load; only that is let through.
+ */
+const handledRefusal = /^Failed to load resource: the server responded with a status of 4\d\d\b/;
+const test = base.extend({
+  page: async ({ page }, use) => {
+    const seen: string[] = [];
+    page.on('pageerror', (error) => seen.push(`page error: ${error.stack ?? error.message}`));
+    page.on('console', (message) => {
+      if (message.type() === 'error' && !handledRefusal.test(message.text())) seen.push(`console error: ${message.text()}`);
+    });
+    await use(page);
+    expect(seen, 'the page raised errors a person would not see').toEqual([]);
+  },
+});
 
 const isPhone = (info: TestInfo) => info.project.name.startsWith('phone');
 
@@ -650,4 +667,126 @@ test('formulas: service due dates, work order totals, and loads named by date an
   await expect(page.getByRole('group', { name: 'Load' }).getByRole('link', { name: '2026-10-01 T-100' })).toBeVisible();
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'formula-load-name');
+});
+
+test('forms: a load entry form filled on a phone, with the farm unit and truck kept for the next entry', async ({ page, request }, info) => {
+  await signUpAndOpenShop(page, request, info);
+  const localDay = () => page.evaluate(() => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()));
+
+  // Farm Units and Trucks, two of each.
+  for (const [table, names] of [['Farm Units', ['North 40', 'South 80']], ['Trucks', ['Truck 1', 'Truck 2']]] as const) {
+    await newTable(page, info, table);
+    await addField(page, info, { name: 'Name', kind: 'Text', required: true });
+    for (const name of names) {
+      await page.getByRole('button', { name: 'New record' }).click();
+      await page.getByLabel('Name', { exact: true }).fill(name);
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+    }
+    await page.getByRole('link', { name: 'Back to tables' }).click();
+  }
+
+  // Loads, named by their ticket.
+  await newTable(page, info, 'Loads');
+  await addField(page, info, { name: 'Ticket', kind: 'Text' });
+  await addField(page, info, { name: 'Date', kind: 'Date' });
+  await addField(page, info, { name: 'Farm unit', kind: 'Link to another table', selects: { 'Table to link to': 'Farm Units' } });
+  await addField(page, info, { name: 'Truck', kind: 'Link to another table', selects: { 'Table to link to': 'Trucks' } });
+  await addField(page, info, { name: 'Gross', kind: 'Number' });
+  await addField(page, info, { name: 'Tare', kind: 'Number' });
+  await addField(page, info, { name: 'Net weight', kind: 'Formula', formula: '[Gross] - [Tare]', result: 'number' });
+  await addField(page, info, { name: 'Notes', kind: 'Text' });
+
+  // The Load entry form: Farm unit, Truck, Ticket, Gross (required), Tare; Date today and not shown; unit and truck kept.
+  await page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'New form' }).click();
+  await page.getByLabel('Form name').fill('Load entry');
+  const line = (name: string) => page.getByRole('group', { name, exact: true });
+  await line('Notes').getByLabel('On the form').selectOption({ label: 'Not on the form' });
+  await line('Date').getByLabel('On the form').selectOption({ label: 'Not shown, filled with the default' });
+  await line('Date').getByLabel('Today').check();
+  await line('Gross').getByLabel('Required', { exact: true }).check();
+  for (const name of ['Farm unit', 'Truck']) {
+    await line(name).getByLabel('Keep for the next entry').check();
+    await line(name).getByRole('button', { name: 'Move up' }).click();
+    await line(name).getByRole('button', { name: 'Move up' }).click();
+  }
+  await line('Net weight').getByLabel('Show').check();
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'form-designer');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'Fill in Load entry' })).toBeVisible();
+
+  // A driver's first tap is the form, from the app page.
+  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'app-forms');
+  await press(info, page.getByRole('link', { name: 'Fill in Load entry' }));
+  await expect(page.getByRole('heading', { name: 'Load entry' })).toBeVisible();
+  const labels = await page.locator('.form-fill [data-field-id] .field-label').allTextContents();
+  expect(labels).toEqual(['Farm unit', 'Truck', 'Ticket', 'Gross', 'Tare']);
+  const gross = page.getByLabel('Gross', { exact: true });
+  const tare = page.getByLabel('Tare', { exact: true });
+  const ticket = page.getByLabel('Ticket', { exact: true });
+  await expect(gross).toHaveAttribute('inputmode', 'decimal');
+  await expect(tare).toHaveAttribute('inputmode', 'decimal');
+  expect(await gross.evaluate((el) => [getComputedStyle(el).fontSize, el.getBoundingClientRect().height >= 48])).toEqual(['16px', true]);
+  await expect(page.getByLabel('Date', { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel('Notes', { exact: true })).toHaveCount(0);
+
+  // First entry: the unit and truck are picked once.
+  const before = await localDay();
+  await page.getByLabel('Search for Farm unit').fill('North');
+  await page.locator('.link-results').getByRole('button', { name: 'North 40' }).click();
+  await page.getByLabel('Search for Truck').fill('Truck 1');
+  await page.locator('.link-results').getByRole('button', { name: 'Truck 1' }).click();
+  await ticket.fill('T-100');
+  await gross.fill('80000');
+  await tare.fill('30000');
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'form-entry');
+  await press(info, page.getByRole('button', { name: 'Save and add another' }));
+  await expect(page.getByText('Saved T-100')).toBeVisible();
+
+  // Second entry: the unit and truck are already chosen and the cursor is in the ticket.
+  await expect(page.getByRole('group', { name: 'Farm unit' }).getByRole('link', { name: 'North 40' })).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Truck' }).getByRole('link', { name: 'Truck 1' })).toBeVisible();
+  await expect(ticket).toHaveValue('');
+  await expect(ticket).toBeFocused();
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'form-kept-values');
+  await ticket.fill('T-101');
+  await gross.fill('61000.5');
+  await tare.fill('20000');
+
+  // Leaving now asks first; Stay keeps the entry.
+  await page.getByRole('link', { name: 'Back to tables' }).click();
+  const ask = page.getByRole('alertdialog', { name: 'Leave this form? What you typed will be lost.' });
+  await expect(ask).toBeVisible();
+  await ask.getByRole('button', { name: 'Stay' }).click();
+  await expect(ticket).toHaveValue('T-101');
+
+  await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Net weight', { exact: true })).toHaveText('41000.5');
+  const after = await localDay();
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'form-saved');
+
+  // Back goes to a fresh entry, then to the app, without asking: nothing was typed in either.
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'Load entry' })).toBeVisible();
+  await expect(ticket).toHaveValue('');
+  await page.goBack();
+  await expect(page.getByRole('button', { name: 'Rename app Shop' })).toBeVisible();
+
+  // Both loads have today's date in the account's zone (the browser's, taken at sign-up), the unit and the truck.
+  await page.getByRole('link', { name: 'Loads', exact: true }).click();
+  for (const n of [1, 2]) {
+    await openRecord(page, info, n);
+    expect([before, after]).toContain(await page.getByLabel('Date', { exact: true }).inputValue());
+    await expect(page.getByRole('group', { name: 'Farm unit' }).getByRole('link', { name: 'North 40' })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Truck' }).getByRole('link', { name: 'Truck 1' })).toBeVisible();
+    await page.getByRole('link', { name: 'Back to Loads' }).click();
+  }
 });

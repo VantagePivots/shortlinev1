@@ -2,15 +2,10 @@
 
 Items deliberately left for later stages.
 
-## Stage 3, grid save path
+## Stage 3b (attachments)
 
-- A save that fails the same way every time (403, 404, or a 422 with no message for that field) can be retried forever, and the alert offers no Reload.
-- A save that races a field deletion answers 409 "Someone else is changing this app" and the grid locks the cell until Reload; the server needs a distinct code for a retryable conflict so the grid can retry it.
-- A save cut off at the statement time limit answers 409 "That took too long. Try again. …", and the grid likewise locks the cell until Reload, although trying again may work.
-- Escape after a refused value returns to the refused value, and that cell ignores outside changes until its next save or Reload.
-- The record store's error mapper writes no log line; give the store a logger and log the Postgres code and message when it maps an error.
-- `Try saving again` does nothing while a newer save of the same cell is out, or after a save that was out when Reload was pressed fails.
-- After a version conflict on one cell, other cells of the same record still accept input that will also conflict.
+- Attachment fields.
+- Attachments on forms.
 
 ## Stage 8 (account settings)
 
@@ -28,6 +23,21 @@ Items deliberately left for later stages.
 - Field names in a formula are matched ignoring capitals but not accents (a decomposed `[Café]` does not find `Café`), and name uniqueness uses the database's own case folding.
 - Renaming a choice does not change formulas that compare against the old text: `[Status] = "Open"` keeps matching only records that still hold the old text.
 
+## Forms, later
+
+- Multi-line text (a field whose values are typically long still gets a one-line box).
+- Conditional fields (show a field only when another has a value).
+- Sections and headings inside a form.
+- Forms open to people without an account.
+- Remembering kept values across sessions (they last as long as the form's page is open).
+- A form across two tables (a load and its line items).
+- Reordering forms (they keep the order they were made in).
+- `Save and add another` on the page that changes a record through a form.
+- In the designer, a collapsed one-line summary per field that opens to edit, and a way to move a field to a chosen position: a 40-field table is about 14,500 px long at 360 px, and moving the last field to the top takes 39 presses.
+- A required checkbox on a table (settable only through the API) shows `Required` on the default form, but an unpressed one saves as unticked.
+- A new field added to a form by a design reload while an entry is open shows without its default until the next entry.
+- A stored form left with no field that takes a value after its last one is deleted from the table still opens as an entry page.
+
 ## Stage 5 (permission rules)
 
 - `GET /api/tables/:tableId` and `GET /api/apps/:appId/tables` return every field definition without consulting hidden fields.
@@ -42,6 +52,10 @@ Items deliberately left for later stages.
 - A hidden record-name field (the chosen one, or the first plain field) turns labels into `Record <id>` instead of moving to the next field.
 - The formula editor checks against every field of the table, hidden ones included, and formula refusals name fields whatever the caller's hidden fields.
 - A write's read-back applies the write decision's hidden fields, not the view decision's, and is not filtered by the record filter.
+- Per-form permissions (who may use which form).
+- The Forms section's Edit, Delete and New form, and the designer, are shown to everyone who can open the table.
+- The record store answers `Unknown field` for a value sent for a field the person cannot see. The new-record page reads that message as "the form has changed" and offers a reload that would not fix it. Once fields can be hidden per role, the table read must leave hidden fields out or the store must answer with a different message.
+- On a form save that is refused, the extra messages come from the record validator run without the person's read-only fields, so their wording can differ from the store's under field-level limits.
 
 ## Before real users
 
@@ -55,6 +69,8 @@ Items deliberately left for later stages.
 - Graceful shutdown.
 - An advisory lock around migrations.
 - CI running the tests and type checks.
+- A form save whose answer is lost after the server made the record (the connection drops), then tried again, makes the record twice. A key sent with each entry would let the server answer the second with the first.
+- Check on a real iPhone and a real Android phone that the keyboard stays up through `Save and add another` and the cursor lands in the first empty field, that a read-only date field does not open its picker while a save is out, and that the designer's sticky Save bar does not cover the field being typed in with the keyboard up.
 - Later pages of a list sorted by a link label, lookup or rollup run the sort subquery for every row: at 50,000 work orders and 5,000 machines page 2 took 0.6 to 0.7 s, against about 100 ms for page 1. Revisit with reports (stage 4).
 - A read that would run longer than the statement time limit (`STATEMENT_TIMEOUT_MS`, 15 s by default) is cut off and answers "That took too long. Try again. If this table has long formulas, shortening or removing one will help." Formulas that do a lot of work per record (joining or comparing long text many times) can make a table's own reads end that way; the budgets bound a statement's size, not its work per record, so the time limit is what bounds it. The person can always recover: loading a table's design computes nothing, so the formula can be changed or deleted.
 - A design change is cut off the same way when it runs longer than the limit, or waits that long behind another change or a long read; it then changes nothing and answers "Someone else is changing this app. Try again."
@@ -75,8 +91,7 @@ Items deliberately left for later stages.
 - Dropped fields still count toward Postgres's 1,600-column limit per table.
 - Numbers beyond about 15 significant digits display rounded.
 - Deleting a record does not check its version.
-- A record read or write racing a design change that drops its table answers 404; one that loses a field it was reading, or is rolled back by a deadlock, answers 409 "Someone else is changing this app. Try again." Neither is retried by the server.
-- The grid treats that 409 like a version conflict and locks the cell until Reload, although the message says to try again.
+- A record read or write racing a design change that drops its table answers 404; one that loses a field it was reading, or is rolled back by a deadlock, answers 503 (busy) "Someone else is changing this app. Try again." Neither is retried by the server.
 - The Add field dialog shows a message about a link, lookup or rollup setting in its general alert, not beside the select it is about.
 - The Add field dialog does not say why Lookup and Rollup are missing before a link field connects the table to another.
 - Inside a formula any number of 1,000,000,000,000,000 or more in size is blank, and steps keep 10 decimal places.
@@ -85,3 +100,6 @@ Items deliberately left for later stages.
 - Renaming fields can make a formula's shown text longer than 1,000 characters, after which saving it again needs it shortened.
 - A table's formulas may have 5,000 parts together (values, operators and functions). A table already over that, which only a damaged design can be, keeps working, and its formulas can be made smaller or deleted.
 - One read statement carries at most 400,000 characters of formula SQL, 10,000 bound values and 1,000,000 characters of text in them, counting every copy it carries: another table's formula is copied for each link label, lookup and rollup that reads it, a lookup or rollup again when a formula uses it, and the sort key once more. Formulas past that are left out of that read, as a damaged formula is: first the lookups, rollups and link labels in field position order with the formulas they read, then the table's own formulas in position order.
+- Form names are unique ignoring case by the database's case folding, as table and field names are.
+- Through a custom form, a record change that the form refuses is answered with the form's field messages before the store's not-found, conflict or access answers.
+- Some older buttons (Add field, New record, the field menu, Delete table, New table, Delete app) are 44 px tall where the form pages use 48 px.

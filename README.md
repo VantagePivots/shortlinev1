@@ -6,6 +6,8 @@ Shortline is a hosted app builder for farms and small businesses that want to tr
 
 People sign up, create apps, and build tables out of fields (text, number, date, checkbox and choice list), then add and edit records in a grid or on a record page. Three more kinds of field connect tables. A link field points each record at a record in another table, picked by searching the target's records. A record is shown in links and in the picker by its name, which comes from the table's first plain field unless the table's designer chooses another field from that field's menu. A lookup field shows a field of the linked record, such as a work order showing its machine's serial number. A rollup field counts, totals, averages or finds the smallest or largest of a number or date field across the records in another table that link here, such as a machine's number of work orders and their total cost. A record page lists the records that link to it and can add a new one with the link already filled in. A formula field works out a value from the other fields of the same record, such as a service due date from the last service date, an overdue flag from that date and today's date, a work order's total from its hours, rate and parts cost, or a load's name from its date and ticket. Formulas are written with field names in square brackets, are checked as they are typed, and show the kind of result (number, text, date or yes/no) or what is wrong and where. A formula's value is read-only and is computed whenever records are read. A formula that uses only its own table's plain fields (text, number, date, checkbox and choice), directly or through other such formulas, can be shown by a lookup, totalled by a rollup and be the field a table's records are named by; a formula built on a lookup or rollup can't be used in those places. Changing a formula is refused if it would stop another field that depends on it from working. `today()` uses the time zone of the account, taken from the browser at sign-up. A record that other records link to cannot be deleted until those links are removed, and a table that other tables' fields depend on cannot be deleted either.
 
+Every table has a default form with all the fields a record can be given, and designers can add custom forms that choose which fields appear and in what order, make more of them required, give them starting values (a date can start as today, in the account's time zone), fill some in without showing them, and keep chosen values such as a farm unit and a truck for the next entry. Forms are laid out for a phone: one column, large inputs and the number keyboard for numbers. `Save and add another` saves and opens the next entry at once. An app's custom forms are listed first on its page.
+
 The API is Fastify on Postgres, the web app is React with Vite, and everything is TypeScript.
 
 ## Prerequisites
@@ -55,7 +57,7 @@ The server tests need Postgres running. They read `TEST_DATABASE_URL` (default `
 
     npm run e2e
 
-runs the Playwright tests in three projects: `desktop` (1280 x 800 Chromium), `phone` (360 x 740 Chromium) and `phone-webkit` (the same size in WebKit). Four tests run in each. The first builds an Equipment table and edits a record. The second builds Equipment and Work Orders with link, lookup and rollup fields and checks the linked list and the link picker. The third chooses the field a Loads table's records are named by and checks the picker before and after. The fourth covers formula fields: a service due date and overdue flag on equipment, a work order total rolled up to its machine, loads named by date and ticket, the formula editor on a phone, and the refusal of a change that would break a dependent field. It drops and recreates a database named `shortline_e2e` on the same server as `TEST_DATABASE_URL`, then starts the API on port 3000 and the web app on port 5173, so stop `npm run dev` first. Full-page screenshots are written to `e2e/screenshots/`.
+runs the Playwright tests in three projects: `desktop` (1280 x 800 Chromium), `phone` (360 x 740 Chromium) and `phone-webkit` (the same size in WebKit). Five tests run in each. The first builds an Equipment table and edits a record. The second builds Equipment and Work Orders with link, lookup and rollup fields and checks the linked list and the link picker. The third chooses the field a Loads table's records are named by and checks the picker before and after. The fourth covers formula fields: a service due date and overdue flag on equipment, a work order total rolled up to its machine, loads named by date and ticket, the formula editor on a phone, and the refusal of a change that would break a dependent field. The fifth designs a load entry form and fills it in: it keeps a farm unit and a truck for the next entry, fills in the date without showing it, and checks that leaving a half-filled form asks first. Every test also fails if the page raises an error or logs one to the browser console, apart from a 4xx answer the app handles and shows. It drops and recreates a database named `shortline_e2e` on the same server as `TEST_DATABASE_URL`, then starts the API on port 3000 and the web app on port 5173, so stop `npm run dev` first. Full-page screenshots are written to `e2e/screenshots/`.
 
 The first time, install the browsers Playwright uses:
 
@@ -67,9 +69,9 @@ To use an installed Google Chrome instead of the bundled Chromium, set `E2E_BROW
 
 ## Where things are
 
-- `shared/` types and rules used by both sides
-- `server/` the API
-- `web/` the web app
+- `shared/` types and rules used by both sides; `shared/src/forms.ts` holds the rules for what a form may contain and which fields it asks for
+- `server/` the API; `server/src/forms/` stores and saves through forms
+- `web/` the web app; `web/src/forms/` has the form designer and the fill-in page
 - `e2e/` the browser tests
 - `docs/specs/` the design
 - `docs/plans/` the implementation plans
