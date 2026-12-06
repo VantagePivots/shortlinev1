@@ -388,3 +388,33 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .report-paging p { margin: 0; }
 .report-paging .actions { flex-wrap: wrap; }
 .report-paging button { min-height: var(--tap); min-width: 7rem; }
+
+/* The report designer. Every list, input and button is a full tap tall, as in the form designer, and looks held while a
+   save is out. Its parts stack one under another; a line's controls stack on a phone and sit side by side from 640 px.
+   The preview's result sits in the report page's own box (.report-scroll), which scrolls sideways by itself. */
+.report-design { min-width: 0; }
+.report-design h1, .report-design .back { overflow-wrap: anywhere; }
+.report-design .back { max-width: 100%; }
+.report-design input:not([type='checkbox']), .report-design select { min-height: var(--tap); max-width: 100%; min-width: 0; font-size: 16px; }
+.report-design button, .report-design .button { min-height: var(--tap); max-width: 100%; font-size: 16px; overflow-wrap: anywhere; }
+.report-design [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
+.report-design input[readonly] { background: var(--ground); }
+.report-design .design-part { margin: 0 0 24px; }
+.report-design .design-part > .hint { margin: 0 0 8px; }
+.report-design .design-part > .design-lines { margin-bottom: 8px; }
+.report-design .report-line legend { float: none; width: auto; padding: 8px 0 4px; }
+.report-design .report-line .line-body, .report-design [data-place='groupBy'] > .line-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px 12px; padding-right: 0; }
+.report-design .line-body > .field { min-width: 0; margin: 0; }
+.report-design .report-line .line-remove { display: flex; justify-content: flex-end; margin-top: 4px; }
+.report-design .report-line .totals-fns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.report-design .totals-fns .check { font-weight: 400; }
+.report-preview > h2 { font-size: 1.25rem; margin: 0 0 8px; }
+.report-preview > button { margin-bottom: 8px; }
+.report-preview .report-range { margin: 0 0 8px; overflow-wrap: anywhere; }
+.report-preview .report-range:empty { margin: 0; }
+.report-preview .report-result { min-width: 0; }
+@media (min-width: 640px) {
+  .report-design .report-line .line-body, .report-design [data-place='groupBy'] > .line-body { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+  .report-design .line-body > .field-error, .report-design .line-body > .line-remove { grid-column: 1 / -1; }
+  .report-design .report-line .totals-fns { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}

@@ -177,7 +177,7 @@ interface DesignerProps {
 }
 
 /** Keeps the page's scroll padding at the sticky bar's height, so focus moved by Tab is never scrolled under it. */
-function useBarPadding() {
+export function useBarPadding() {
   const bar = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = bar.current;
