@@ -226,3 +226,24 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 /* While a form's save is out its controls keep focus but take nothing, and look it. */
 .form-fill [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .form-fill input[readonly] { background: var(--ground); }
+
+/* The form designer: one line per field, each a box whose controls stack */
+.form-design { min-width: 0; }
+.form-design input:not([type='checkbox']), .form-design select { min-height: var(--tap); max-width: 100%; min-width: 0; font-size: 16px; }
+.form-design button { min-height: var(--tap); font-size: 16px; }
+.form-design .cell, .form-design .link-cell { min-width: 0; }
+.design-lines { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 12px; }
+.design-lines > li { min-width: 0; }
+fieldset.design-line { min-width: 0; margin: 0; padding: 0 12px 12px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+.design-line legend { float: left; width: 100%; padding: 12px 0 8px; font-weight: 700; overflow-wrap: anywhere; }
+.design-line legend + * { clear: both; }
+.design-line .field { margin-bottom: 8px; }
+.design-line .hint { margin: 0 0 8px 36px; }
+.design-line > .field-error { margin: 0 0 8px; }
+.move-actions { flex-wrap: wrap; margin-top: 8px; }
+.move-actions button { flex: 1; }
+/* Save stays in reach on a long list; focus moved by Tab is scrolled clear of it. */
+html:has(.design-actions) { scroll-padding-bottom: 96px; }
+.design-actions { position: sticky; bottom: 0; z-index: 2; margin: 0 -16px; padding: 12px 16px; background: var(--ground); border-top: 2px solid var(--line); }
+.design-actions .form-alert, .design-actions .field-error { margin: 0 0 8px; }
+.design-actions button[type='submit'] { width: 100%; }

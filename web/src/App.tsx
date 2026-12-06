@@ -7,6 +7,7 @@ import { SignInPage } from './auth/SignInPage';
 import { SignUpPage } from './auth/SignUpPage';
 import { VerifyPage } from './auth/VerifyPage';
 import { AppPage } from './apps/AppPage';
+import { FormEditor } from './forms/FormEditor';
 import { FormPage } from './forms/FormPage';
 import { RecordPage } from './tables/RecordPage';
 import { TablePage } from './tables/TablePage';
@@ -76,6 +77,8 @@ export function App() {
         <Route path="/tables/:tableId" element={<RequireSignIn><TablePage /></RequireSignIn>} />
         <Route path="/tables/:tableId/records/new" element={<RequireSignIn><RecordPage /></RequireSignIn>} />
         <Route path="/tables/:tableId/records/:id" element={<RequireSignIn><RecordPage /></RequireSignIn>} />
+        <Route path="/tables/:tableId/forms/new" element={<RequireSignIn><FormEditor /></RequireSignIn>} />
+        <Route path="/forms/:formId/edit" element={<RequireSignIn><FormEditor /></RequireSignIn>} />
         <Route path="/forms/:formId" element={<RequireSignIn><FormPage /></RequireSignIn>} />
         <Route path="/forms/:formId/records/:recordId" element={<RequireSignIn><FormPage /></RequireSignIn>} />
         <Route path="*" element={<RequireSignIn><Navigate to="/" replace /></RequireSignIn>} />
