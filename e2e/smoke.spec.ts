@@ -1158,6 +1158,9 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
 /**
  * A fixed-offset zone where it is now about midday. The account takes the browser's zone at sign-up, so every "today" and
  * "this month" of a test run in it is hours from a change of day, whatever the hour or the day of the month it runs on.
+ * Its day is always UTC's day, so these tests do not prove that the server works out today in the account's zone rather
+ * than in UTC: server/test/report-filter.test.ts, report-dates.test.ts and report-groups.test.ts do, in Pacific/Auckland,
+ * Pacific/Kiritimati and Pacific/Pago_Pago.
  */
 function middayZone(): string {
   const offset = 12 - new Date().getUTCHours();
@@ -1168,10 +1171,11 @@ function middayZone(): string {
 test.describe(() => {
   test.use({ timezoneId: middayZone() });
 
-  test('reports: open work orders by machine, overdue work orders, and loads this month by farm unit', async ({ page, request }, info) => {
+  const localDay = (page: Page) => page.evaluate(() => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()));
+
+  test('reports: open work orders by machine and overdue work orders', async ({ page, request }, info) => {
     await signUpAndOpenShop(page, request, info);
-    const localDay = () => page.evaluate(() => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()));
-    const today = await localDay();
+    const today = await localDay(page);
 
     // Equipment with two machines; Work Orders with Title, Equipment, Status, Due, Cost and Done.
     await newTable(page, info, 'Equipment');
@@ -1248,11 +1252,16 @@ test.describe(() => {
       await expect(page.getByRole('table')).toHaveCount(0);
       await expect(jd).toContainText('2 records');
       await expect(jd).toContainText('Sum 1550.5 of Cost');
-      await expect(page.getByRole('region', { name: 'Kubota M7' })).toContainText('Sum 0.1 of Cost');
+      const kubota = page.getByRole('region', { name: 'Kubota M7' });
+      await expect(kubota).toContainText('1 record');
+      await expect(kubota).toContainText('Sum 0.1 of Cost');
+      await expect(page.getByRole('region', { name: 'Total', exact: true })).toContainText('Sum 1550.6 of Cost');
     } else {
-      await expect(page.getByRole('row', { name: /JD 8245R 2 records/ })).toBeVisible();
-      await expect(page.getByRole('row', { name: 'Total for JD 8245R Sum 1550.5' })).toBeVisible();
-      await expect(page.getByRole('row', { name: 'Total Sum 1550.6' })).toBeVisible();
+      await expect(page.getByRole('row', { name: 'JD 8245R 2 records', exact: true })).toBeVisible();
+      await expect(page.getByRole('row', { name: 'Total for JD 8245R Sum 1550.5', exact: true })).toBeVisible();
+      await expect(page.getByRole('row', { name: 'Kubota M7 1 record', exact: true })).toBeVisible();
+      await expect(page.getByRole('row', { name: 'Total for Kubota M7 Sum 0.1', exact: true })).toBeVisible();
+      await expect(page.getByRole('row', { name: 'Total Sum 1550.6', exact: true })).toBeVisible();
     }
     await expectNoSidewaysScroll(page, info);
     await shot(page, info, 'report-list');
@@ -1287,9 +1296,13 @@ test.describe(() => {
     await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
     await expect(page.getByRole('alertdialog')).toContainText('Reports depend on this field: Overdue work orders');
     await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Field options for Equipment' })).toBeVisible();
+  });
 
-    // The farm manager's Loads this month by farm unit, with the days under each unit.
-    await page.getByRole('link', { name: 'Back to tables' }).click();
+  test('reports: loads this month by farm unit, with the days under each unit', async ({ page, request }, info) => {
+    await signUpAndOpenShop(page, request, info);
+    const today = await localDay(page);
     await newTable(page, info, 'Farm Units');
     await addField(page, info, { name: 'Name', kind: 'Text', required: true });
     for (const name of ['North 40', 'South 80']) {
@@ -1338,9 +1351,9 @@ test.describe(() => {
     const rows = page.getByRole('table').getByRole('row');
     await expect(rows).toHaveText([
       /Farm unit, then Date\s*Count\s*Sum of Net\s*Average of Net/,
-      /North 40\s*2\s*99000.3\s*49500.15/, new RegExp(`${today}\\s*2\\s*99000.3\\s*49500.15`),
-      /South 80\s*1\s*30999.5\s*30999.5/, new RegExp(`${today}\\s*1\\s*30999.5\\s*30999.5`),
-      /Total\s*3\s*129999.8\s*43333.2667/]);
+      /North 40\s*2\s*99000\.3\s*49500\.15/, new RegExp(`${today}\\s*2\\s*99000\\.3\\s*49500\\.15`),
+      /South 80\s*1\s*30999\.5\s*30999\.5/, new RegExp(`${today}\\s*1\\s*30999\\.5\\s*30999\\.5`),
+      /Total\s*3\s*129999\.8\s*43333\.2667/]);
     if (isPhone(info)) {
       // The counts and values stay on one line each; a summary wider than the screen scrolls in its own box.
       const box = page.locator('.report-page .report-scroll');
