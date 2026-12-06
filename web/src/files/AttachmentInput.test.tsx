@@ -359,3 +359,16 @@ test('Try again cannot take a field past twenty files: with no room left the upl
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(sends).toHaveLength(4);
 });
+
+test('a failure that may go through again keeps the prepared file, so Try again sends it without preparing again', async () => {
+  vi.mocked(prepareUpload).mockClear();
+  render(<Field />);
+  const user = userEvent.setup();
+  await pick(user, picked('ticket.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  sends[0]!.fail(new ApiFailure('busy', BUSY, undefined, 503));
+  await user.click(await within(group()).findByRole('button', { name: 'Try again ticket.jpg' }));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  expect(sends[1]!.file).toBe(sends[0]!.file);
+  expect(prepareUpload).toHaveBeenCalledTimes(1);
+});

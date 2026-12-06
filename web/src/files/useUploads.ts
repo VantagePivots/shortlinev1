@@ -86,6 +86,8 @@ export function useUploads(tableId: string, onUploaded: (fieldId: string, file: 
     const failed = (entry: Entry, message: string, canRetry: boolean) => {
       entry.attempt = null;
       entry.item = { ...entry.item, state: 'failed', sent: 0, total: 0, message, canRetry };
+      // What can never be sent again lets go of its prepared file (a shrunk photo and its thumbnail) at once.
+      if (!canRetry) entry.prepared = null;
     };
 
     /** Starts waiting uploads, in the order added, while there is a free slot. */
