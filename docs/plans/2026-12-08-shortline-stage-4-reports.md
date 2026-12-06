@@ -190,12 +190,12 @@ A report is written as `ReportInput` (`POST /api/tables/:tableId/reports`) or `R
 | `REPORT_MESSAGES.columns` | `Choose the fields to show` | `columns` |
 | `REPORT_MESSAGES.columnsTooMany` | `Show up to 30 fields` | `columns` |
 | `REPORT_MESSAGES.columnOnce` | `A field can be shown only once` | `columns` |
-| `REPORT_MESSAGES.sortTooMany` | `Sort by up to 3 fields` | `sort` |
+| `REPORT_MESSAGES.sortTooMany` | `Sort by up to 3 fields` | `sort`; the designer beside `Add sort` once there are three |
 | `REPORT_MESSAGES.sortField` | `Records can't be sorted by this field` | `sort.<n>` |
 | `REPORT_MESSAGES.dir` | `Choose ascending or descending` | `sort.<n>`, `groupBy`, `groups.<n>` |
 | `REPORT_MESSAGES.groupField` | `Records can't be grouped by this field` | `groupBy`, `groups.<n>` |
 | `REPORT_MESSAGES.bucket` | `Choose day, week, month, quarter or year` | `groupBy`, `groups.<n>` |
-| `REPORT_MESSAGES.groupsNeeded` | `Group by one or two fields` | `groups` |
+| `REPORT_MESSAGES.groupsNeeded` | `Group by one or two fields` | `groups`; the designer beside `Add grouping` once there are two (not while the same words stand under Groupings) |
 | `REPORT_MESSAGES.totalField` | `Only a field that holds numbers can be totalled` | `totals.<n>`, `values.<n>` |
 | `REPORT_MESSAGES.totalFn` | `Choose sum, average, smallest or largest` | `totals.<n>`, `values.<n>` |
 | `REPORT_MESSAGES.totalsTooMany` | `Add up to 20 totals` | `totals` |
@@ -221,8 +221,34 @@ A report is written as `ReportInput` (`POST /api/tables/:tableId/reports`) or `R
 | `takenOffReports(names)` (`web/src/tables/Dialogs.tsx`) | ` It is also taken off the report "Open work orders".` (`the reports "A" and "B"` for two or more, joined by `listNames`) | appended to a field's delete question before ` This can't be undone.` |
 | `rangeText(result)` (`web/src/reports/ReportResult.tsx`) | `1–100 of 2,340` (an en dash; thousands with commas) | the report page and the preview, above and below a list |
 | `pageText(result)` (`web/src/reports/ReportResult.tsx`) | `Page 3 of 24` | beside `Previous` and `Next` |
+| `FIELD_GONE_NAME` (`shared/src/filter.ts`) | `A field no longer in this table` | a report's words, the designer's field selects and lines (numbered `(2)`, `(3)` in Fields shown when there is more than one), the totals on a phone |
+| `RECORD_GONE_NAME` (`shared/src/filter.ts`) | `a record that no longer exists` | a link condition in a report's words |
+| `NO_FILTER_FIELDS` (`web/src/reports/FilterBuilder.tsx`) | `This table has no fields to filter by yet.` | beside `Add condition` on a table with no field records can be filtered by |
+| (`web/src/reports/FilterBuilder.tsx`) | `No conditions: every record is in the report.` | the filter before a condition is added |
+| (`web/src/reports/FilterBuilder.tsx`) | `<operator> (no longer fits)` | the `Condition` select, for a stored condition not of its field's kind (a formula that changed kind) |
+| (`web/src/reports/FilterBuilder.tsx`) | `<choice> (no longer a choice)` | `Choice` and `Choices`, for a stored choice taken off its field |
+| `NO_REPORT_FIELDS` (`web/src/reports/ReportDesigner.tsx`) | `This table has no fields yet, so a report of it has nothing to show. Add a field on the table page first.` | in place of the designer's parts, beside `Save` and in the preview, for a table with no fields |
+| `PREVIEW_STALE` (`web/src/reports/ReportDesigner.tsx`) | `The report has changed since this preview. Press Preview to see it as it stands now.` | the preview's status line once the design differs from the one shown |
+| `PREVIEW_RUNNING` (`web/src/reports/ReportDesigner.tsx`) | `Running the preview...` | the preview's status line while it runs |
+| `previewShowsText(result)` (`web/src/reports/ReportDesigner.tsx`) | `The preview shows the first 100 of 2,340 records.` | the preview's status line when a list has more records than its first page |
+| `NO_ORDER_FIELDS` (`web/src/reports/ReportDesigner.tsx`) | `This table has no field to sort or group records by yet.` | beside `Add sort` and `Add grouping` |
+| `NO_NUMBER_FIELDS` (`web/src/reports/ReportDesigner.tsx`) | `This table has no field that holds numbers yet.` | beside `Add value`, and under Totals |
+| `TOTALS_HINT` (`web/src/reports/ReportDesigner.tsx`) | `Show a field that holds numbers to total it.` | under Totals while no field that holds numbers is shown |
+| `COUNT_SHOWN` (`web/src/reports/ReportDesigner.tsx`) | `The count of records is always shown.` | at the top of a summary's Values |
+| `SAVING_REPORT` (`web/src/reports/ReportDesigner.tsx`) | `Saving the report...` | beside `Save` while a save is out |
+| `REPORT_DELETED` (`web/src/reports/ReportDesigner.tsx`) | `This report was deleted while you were changing it. Everything here is kept: save it as a new report to keep it.` | the alert above `Save`, with the button `Save as a new report` |
+| (`web/src/reports/ReportDesigner.tsx`) | `<field> moved to position 2 of 6` | said after `Move up` or `Move down` in Fields shown |
+| (`web/src/reports/ReportDesigner.tsx`) | `Loading table...`, `Loading report...` | the designer before its table or report has come |
+| (`web/src/reports/ReportResult.tsx`) | `Total for <group>` | the line of a group's totals in a list on a desktop |
+| (`web/src/reports/ReportResult.tsx`) | `1 record`, `2 records` | beside a group's name in a list |
+| (`web/src/reports/ReportResult.tsx`) | `Sum 1250.7`, `Average —` | a total as it arrived, `—` when there was nothing to total; on a phone followed by ` of <field>` |
+| (`web/src/reports/ReportResult.tsx`) | `Farm unit, then Date` (`Group` with no grouping) | a summary's first heading |
+| (`web/src/reports/ReportResult.tsx`) | `<group>, in <first-level group>` | a second-level group's name to a screen reader |
+| (`web/src/reports/ReportsSection.tsx`) | `Loading reports...`, `No reports yet.` | the table page's Reports section |
+| (`web/src/reports/ReportsSection.tsx`, `web/src/apps/AppPage.tsx`) | `Open <report>`, `Edit <report>`, `Delete <report>` | the names of each report's buttons on the table page; `Open <report>` is also the app page's card, which shows the table's name under the report's |
+| `deleteWithFilesQuestion(name, reports)` (`web/src/tables/Dialogs.tsx`) | `Delete "<field>" and its attached files? It is also taken off the report "<report>". This can't be undone.` | an attachment field's delete question when its files could not be counted |
 
-Words used exactly so: the buttons `New report`, `Open`, `Edit`, `Delete`, `Edit report`, `Add condition`, `Remove`, `Add sort`, `Add grouping`, `Add value`, `Move up`, `Move down`, `Preview`, `Save`, `Try again`, `Save over their changes`, `Previous`, `Next`; the labels `Report name`, `Kind` (`List`, `Summary`), `Records must match` (`all of the conditions`, `any of the conditions`), `Field`, `Condition`, `Text`, `Number`, `Date or period` (`A date`, then the period names), `Date`, `Number of days`, `Choice`, `Choices`, `Record`, `Sort by`, `Order` (`Ascending`, `Descending`), `Group by` (`None` first), `Group dates by` (`Day`, `Week`, `Month`, `Quarter`, `Year`), `Show`, `Value` (`Sum`, `Average`, `Smallest`, `Largest`), `Of`; a group heading `JD 8245R` with `2 records` and, on a later page, `(continued)`; the total row `Total`; a summary's first column `Count`; `Loading report...`; `This report doesn't exist or you don't have access to it.` (the existing `NotFound` with `what="report"`). Messages that already exist and are used as they are: `Not found`, `Some fields need attention`, `Report name can't be blank` and `Keep the name under 80 characters` (`checkName` with `'Report'`), `Your session ended. Sign in, then try again.` (`SESSION_ENDED_SAVE`), `Not saved. <message>` (`notSaved`), `Delete "<name>"? This can't be undone.` (`deleteQuestion`), `Other fields depend on this field: …`.
+Words used exactly so: the buttons `New report`, `Open`, `Edit`, `Delete`, `Edit report`, `Add condition`, `Remove`, `Add sort`, `Add grouping`, `Add value`, `Move up`, `Move down`, `Preview`, `Save`, `Try again`, `Save over their changes`, `Save as a new report`, `Previous`, `Next`; the labels `Report name`, `Kind` (`List`, `Summary`), `Records must match` (`all of the conditions`, `any of the conditions`), `Field`, `Condition`, `Text`, `Number`, `Date or period` (`A date`, then the period names), `Date`, `Number of days`, `Choice`, `Choices`, `Record`, `Sort by`, `Order` (`Ascending`, `Descending`), `Group by` (`None` first), `Group dates by` (`Day`, `Week`, `Month`, `Quarter`, `Year`), `Show`, `Value` (`Sum`, `Average`, `Smallest`, `Largest`), `Of`; a group heading `JD 8245R` with `2 records` and, on a later page, `(continued)`; the total row `Total`; a summary's first column `Count`; `Loading report...`; `This report doesn't exist or you don't have access to it.` (the existing `NotFound` with `what="report"`). Messages that already exist and are used as they are: `Not found`, `Some fields need attention`, `Report name can't be blank` and `Keep the name under 80 characters` (`checkName` with `'Report'`), `Your session ended. Sign in, then try again.` (`SESSION_ENDED_SAVE`), `Not saved. <message>` (`notSaved`), `Delete "<name>"? This can't be undone.` (`deleteQuestion`), `Other fields depend on this field: …`.
 
 ---
 

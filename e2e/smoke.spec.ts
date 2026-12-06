@@ -1154,3 +1154,200 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
   expect([(await page.request.get(leftPath)).status(), (await page.request.get(pdfPath)).status()]).toEqual([404, 404]);
 });
+
+/**
+ * A fixed-offset zone where it is now about midday. The account takes the browser's zone at sign-up, so every "today" and
+ * "this month" of a test run in it is hours from a change of day, whatever the hour or the day of the month it runs on.
+ */
+function middayZone(): string {
+  const offset = 12 - new Date().getUTCHours();
+  // Etc/GMT names count the other way: Etc/GMT-5 is five hours ahead of UTC.
+  return offset === 0 ? 'Etc/GMT' : `Etc/GMT${offset > 0 ? '-' : '+'}${Math.abs(offset)}`;
+}
+
+test.describe(() => {
+  test.use({ timezoneId: middayZone() });
+
+  test('reports: open work orders by machine, overdue work orders, and loads this month by farm unit', async ({ page, request }, info) => {
+    await signUpAndOpenShop(page, request, info);
+    const localDay = () => page.evaluate(() => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()));
+    const today = await localDay();
+
+    // Equipment with two machines; Work Orders with Title, Equipment, Status, Due, Cost and Done.
+    await newTable(page, info, 'Equipment');
+    await addField(page, info, { name: 'Name', kind: 'Text', required: true });
+    for (const name of ['JD 8245R', 'Kubota M7']) {
+      await page.getByRole('button', { name: 'New record' }).click();
+      await page.getByLabel('Name', { exact: true }).fill(name);
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+    }
+    await page.getByRole('link', { name: 'Back to tables' }).click();
+    await newTable(page, info, 'Work Orders');
+    await addField(page, info, { name: 'Title', kind: 'Text', required: true });
+    await addField(page, info, { name: 'Equipment', kind: 'Link to another table', selects: { 'Table to link to': 'Equipment' } });
+    await addField(page, info, { name: 'Status', kind: 'Choice list', choices: ['Open', 'Waiting', 'Done'] });
+    await addField(page, info, { name: 'Due', kind: 'Date' });
+    await addField(page, info, { name: 'Cost', kind: 'Number' });
+    await addField(page, info, { name: 'Done', kind: 'Checkbox' });
+    const orders: [string, string, string, number, string][] = [
+      ['Hydraulic leak', 'JD 8245R', 'Open', -3, '1250.50'], ['Replace filter', 'JD 8245R', 'Waiting', 5, '300'],
+      ['Seat cushion', 'Kubota M7', 'Open', -1, '0.1'], ['Tyres', 'Kubota M7', 'Done', -10, '400'],
+    ];
+    for (const [title, machine, status, due, cost] of orders) {
+      await page.getByRole('button', { name: 'New record' }).click();
+      await page.getByLabel('Title', { exact: true }).fill(title);
+      await page.getByLabel('Search for Equipment').fill(machine.slice(0, 4));
+      await page.locator('.link-results').getByRole('button', { name: machine }).click();
+      // A short choice list is a row of buttons on the record page.
+      const choice = page.getByRole('group', { name: 'Status', exact: true }).getByRole('button', { name: status, exact: true });
+      await choice.click();
+      await expect(choice).toHaveAttribute('aria-pressed', 'true');
+      await page.getByLabel('Due', { exact: true }).fill(addDays(today, due));
+      await page.getByLabel('Cost', { exact: true }).fill(cost);
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+    }
+
+    // The foreman designs Open work orders by machine.
+    await page.getByRole('region', { name: 'Reports' }).getByRole('link', { name: 'New report' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'New report' })).toBeVisible();
+    await page.getByLabel('Report name').fill('Open work orders by machine');
+    await press(info, page.getByRole('button', { name: 'Add condition' }));
+    const c1 = page.getByRole('group', { name: 'Condition 1' });
+    await c1.getByLabel('Field', { exact: true }).selectOption({ label: 'Status' });
+    await c1.getByLabel('Condition', { exact: true }).selectOption({ label: 'is not' });
+    await c1.getByLabel('Choice', { exact: true }).selectOption('Done');
+    const shown = (name: string) => page.getByRole('group', { name: 'Fields shown' }).getByRole('group', { name, exact: true });
+    for (const name of ['Equipment', 'Status', 'Done']) await shown(name).getByLabel('Show', { exact: true }).uncheck();
+    await press(info, page.getByRole('button', { name: 'Add sort' }));
+    await page.getByRole('group', { name: 'Sort 1' }).getByLabel('Sort by', { exact: true }).selectOption({ label: 'Due' });
+    await page.getByRole('group', { name: 'Grouping', exact: true }).getByLabel('Group by', { exact: true }).selectOption({ label: 'Equipment' });
+    await page.getByRole('group', { name: 'Totals of Cost' }).getByLabel('Sum', { exact: true }).check();
+    if (isPhone(info)) {
+      for (const control of await page.locator('.report-design').getByRole('button').all()) {
+        if (await control.isVisible()) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+      }
+      for (const control of await page.locator('.report-design select').all()) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+    }
+    const preview = page.getByRole('region', { name: 'Preview' });
+    await press(info, preview.getByRole('button', { name: 'Preview' }));
+    await expect(preview).toContainText('Seat cushion');
+    await expect(preview).not.toContainText('Tyres');
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'report-designer');
+    await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+
+    // The report page: each machine's group with its count and total, and the report's total.
+    await expect(page.getByRole('heading', { level: 1, name: 'Open work orders by machine' })).toBeVisible();
+    await expect(page.getByText('Work Orders where Status is not Done, grouped by Equipment, sorted by Due')).toBeVisible();
+    if (isPhone(info)) {
+      // A phone draws the records as cards, one link each, under their machine.
+      const jd = page.getByRole('region', { name: 'JD 8245R' });
+      await expect(jd.getByRole('link', { name: 'Open Hydraulic leak' })).toBeVisible();
+      await expect(page.getByRole('table')).toHaveCount(0);
+      await expect(jd).toContainText('2 records');
+      await expect(jd).toContainText('Sum 1550.5 of Cost');
+      await expect(page.getByRole('region', { name: 'Kubota M7' })).toContainText('Sum 0.1 of Cost');
+    } else {
+      await expect(page.getByRole('row', { name: /JD 8245R 2 records/ })).toBeVisible();
+      await expect(page.getByRole('row', { name: 'Total for JD 8245R Sum 1550.5' })).toBeVisible();
+      await expect(page.getByRole('row', { name: 'Total Sum 1550.6' })).toBeVisible();
+    }
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'report-list');
+
+    // A second condition, Due is on or before today, makes it Overdue work orders.
+    await page.getByRole('link', { name: 'Edit report' }).click();
+    await page.getByLabel('Report name').fill('Overdue work orders');
+    await press(info, page.getByRole('button', { name: 'Add condition' }));
+    const c2 = page.getByRole('group', { name: 'Condition 2' });
+    await c2.getByLabel('Field', { exact: true }).selectOption({ label: 'Due' });
+    await c2.getByLabel('Condition', { exact: true }).selectOption({ label: 'is on or before' });
+    await expect(c2.getByLabel('Date or period', { exact: true })).toHaveValue('today');
+    await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+    await expect(page.getByRole('heading', { level: 1, name: 'Overdue work orders' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Open Hydraulic leak' })).toBeVisible();
+    await expect(page.getByText('Replace filter')).toHaveCount(0);
+
+    // On the app page the report opens from its card, and a record opens from the report.
+    await page.getByRole('link', { name: 'Back to Work Orders' }).click();
+    await page.getByRole('link', { name: 'Back to tables' }).click();
+    await press(info, page.getByRole('link', { name: 'Open Overdue work orders' }));
+    await expect(page.getByRole('heading', { level: 1, name: 'Overdue work orders' })).toBeVisible();
+    await press(info, page.getByRole('link', { name: 'Open Seat cushion' }));
+    await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
+    await expect(page.getByLabel('Title', { exact: true })).toHaveValue('Seat cushion');
+
+    // A field the report groups by can't be deleted, and the refusal names the report.
+    await page.goBack();
+    await page.getByRole('link', { name: 'Back to Work Orders' }).click();
+    await page.getByRole('button', { name: 'Field options for Equipment' }).click();
+    await page.getByRole('dialog', { name: 'Field options for Equipment' }).getByRole('button', { name: 'Delete field' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
+    await expect(page.getByRole('alertdialog')).toContainText('Reports depend on this field: Overdue work orders');
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+
+    // The farm manager's Loads this month by farm unit, with the days under each unit.
+    await page.getByRole('link', { name: 'Back to tables' }).click();
+    await newTable(page, info, 'Farm Units');
+    await addField(page, info, { name: 'Name', kind: 'Text', required: true });
+    for (const name of ['North 40', 'South 80']) {
+      await page.getByRole('button', { name: 'New record' }).click();
+      await page.getByLabel('Name', { exact: true }).fill(name);
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+    }
+    await page.getByRole('link', { name: 'Back to tables' }).click();
+    await newTable(page, info, 'Loads');
+    await addField(page, info, { name: 'Ticket', kind: 'Text' });
+    await addField(page, info, { name: 'Farm unit', kind: 'Link to another table', selects: { 'Table to link to': 'Farm Units' } });
+    await addField(page, info, { name: 'Date', kind: 'Date' });
+    await addField(page, info, { name: 'Gross', kind: 'Number' });
+    await addField(page, info, { name: 'Tare', kind: 'Number' });
+    await addField(page, info, { name: 'Net', kind: 'Formula', formula: '[Gross] - [Tare]', result: 'number' });
+    for (const [ticket, unit, gross, tare] of [['T-1', 'North 40', '80000.1', '30000'], ['T-2', 'North 40', '79000.2', '30000'], ['T-3', 'South 80', '60000', '29000.5']]) {
+      await page.getByRole('button', { name: 'New record' }).click();
+      await page.getByLabel('Ticket', { exact: true }).fill(ticket!);
+      await page.getByLabel('Search for Farm unit').fill(unit!.slice(0, 5));
+      await page.locator('.link-results').getByRole('button', { name: unit! }).click();
+      await page.getByLabel('Date', { exact: true }).fill(today);
+      await page.getByLabel('Gross', { exact: true }).fill(gross!);
+      await page.getByLabel('Tare', { exact: true }).fill(tare!);
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+    }
+    await page.getByRole('region', { name: 'Reports' }).getByRole('link', { name: 'New report' }).click();
+    await page.getByLabel('Report name').fill('Loads this month by farm unit');
+    await page.getByLabel('Kind').selectOption({ label: 'Summary' });
+    await press(info, page.getByRole('button', { name: 'Add condition' }));
+    await page.getByRole('group', { name: 'Condition 1' }).getByLabel('Field', { exact: true }).selectOption({ label: 'Date' });
+    await page.getByRole('group', { name: 'Condition 1' }).getByLabel('Date or period', { exact: true }).selectOption({ label: 'this month' });
+    await press(info, page.getByRole('button', { name: 'Add grouping' }));
+    await page.getByRole('group', { name: 'Grouping 1' }).getByLabel('Group by', { exact: true }).selectOption({ label: 'Farm unit' });
+    await press(info, page.getByRole('button', { name: 'Add grouping' }));
+    await page.getByRole('group', { name: 'Grouping 2' }).getByLabel('Group by', { exact: true }).selectOption({ label: 'Date' });
+    for (const [n, fn] of [[1, 'Sum'], [2, 'Average']] as const) {
+      await press(info, page.getByRole('button', { name: 'Add value' }));
+      await page.getByRole('group', { name: `Value ${n}` }).getByLabel('Value', { exact: true }).selectOption({ label: fn });
+      await page.getByRole('group', { name: `Value ${n}` }).getByLabel('Of', { exact: true }).selectOption({ label: 'Net' });
+    }
+    await expectNoSidewaysScroll(page, info);
+    await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+    await expect(page.getByRole('heading', { level: 1, name: 'Loads this month by farm unit' })).toBeVisible();
+    const rows = page.getByRole('table').getByRole('row');
+    await expect(rows).toHaveText([
+      /Farm unit, then Date\s*Count\s*Sum of Net\s*Average of Net/,
+      /North 40\s*2\s*99000.3\s*49500.15/, new RegExp(`${today}\\s*2\\s*99000.3\\s*49500.15`),
+      /South 80\s*1\s*30999.5\s*30999.5/, new RegExp(`${today}\\s*1\\s*30999.5\\s*30999.5`),
+      /Total\s*3\s*129999.8\s*43333.2667/]);
+    if (isPhone(info)) {
+      // The counts and values stay on one line each; a summary wider than the screen scrolls in its own box.
+      const box = page.locator('.report-page .report-scroll');
+      expect(await box.evaluate((el) => [getComputedStyle(el).overflowX, el.getBoundingClientRect().right <= document.documentElement.clientWidth]))
+        .toEqual(['auto', true]);
+    }
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'report-summary');
+  });
+});

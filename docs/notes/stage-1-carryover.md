@@ -5,6 +5,7 @@ Items deliberately left for later stages.
 ## Stage 8 (account settings)
 
 - The account's time zone (set from the browser at sign-up, UTC when unknown) has no screen to see or change it.
+- A week-start setting. Reports' weeks (`this week`, `last week`, grouping by week) start on Sunday.
 - An S3-compatible `FileStore` driver, once the host is chosen (callers hold keys and streams only). A network driver must bound how long a read's first byte may take (the disk driver always answers; today a stalled first read is ended only by the reader leaving).
 - Per-plan storage tiers and a storage-used display (`ACCOUNT_FILE_QUOTA_BYTES` is one number for every account).
 - Files are served with `Cross-Origin-Resource-Policy: same-origin`, which assumes the web app and the API share one origin. A proxy in front of the API must pass request bodies of 25 MB plus the thumbnail, must not buffer request bodies (or the early refusals and the upload progress mean nothing), and must allow a request to last 30 minutes.
@@ -57,6 +58,32 @@ Items deliberately left for later stages.
 - A stored form left with no field that takes a value after its last one is deleted from the table still opens as an entry page.
 - Draw the existing-record page (`/tables/:tableId/records/:id`) with `FormEdit` over the table's default form, keeping Delete and the linked lists, so one component edits a saved record. Today the record page keeps its own component, which asks before leaving, holds its inputs during a save and offers the keep-what-was-typed reload as `FormEdit` does.
 
+## Reports, later
+
+- Nested filter groups (all of these, or any of those).
+- A filter value asked for when the report is run.
+- Filtering by "me" (needs a person field, stage 5).
+- Personal reports.
+- A quick filter on the table page's grid.
+- Cross-tab summaries (a second grouping across the top).
+- Counting distinct values, and the median.
+- Indexes for commonly filtered fields.
+- Saved column widths.
+- Reordering reports from the table page. The route exists (`PUT /api/tables/:tableId/reports/order`); there is no control yet.
+- A filter on a link field by its record's name. Today a link condition names one record.
+- A total of a date field (earliest, latest).
+- A choice removed from its field still finds the records that hold its text, and saving the report asks for it to be changed (`<choice> (no longer a choice)`).
+- A list page past the last answers the last page.
+- The designer offers `Save over their changes` after someone else saved the report; there is no side-by-side view of their version.
+- A deleted report that is being changed in an open designer can be saved as a new report (`Save as a new report`), which brings it back under a new id.
+- An `is any of` condition on a field with 50 choices is a long list of tick boxes on a phone.
+- The iPhone's decimal keypad has no minus key, so a negative number can't be typed in the filter builder's number value (nor in the grid's number editor). A sign toggle beside the box is the fix.
+- A field's delete question can change its words while the dialog is open (the table's report list answers after it opens, and the lists the field is taken off are then named) without the change being announced.
+- The app page lists every report as a card, after the forms and before the tables. With many reports the tables sit far down the page on a phone; a limit or a fold belongs with stage 4b's home page.
+- `FormsSection`'s `Try again` and the form designer's save buttons still use the older pattern that lets focus drop while a request is out; `ReportsSection`, the report page and the report designer hold the button instead (`aria-disabled`), and the form pages should follow.
+- After a field is deleted, focus lands on the page body, because the menu button that opened the dialog is gone. The grid should move it to the next field's menu button. This is older than reports.
+- Still to check on real devices: with VoiceOver and TalkBack, whether moving focus to the report page's heading cuts off a failure's alert, and how a list marked busy on every revisit reads on a slow report; on a real iPhone, whether a focused control can sit under the designer's sticky Save bar (Playwright's WebKit showed it at 360 px).
+
 ## Stage 5 (permission rules)
 
 - `GET /api/tables/:tableId` and `GET /api/apps/:appId/tables` return every field definition without consulting hidden fields.
@@ -77,6 +104,10 @@ Items deliberately left for later stages.
 - On a form save that is refused, the extra messages come from the record validator run without the person's read-only fields, so their wording can differ from the store's under field-level limits.
 - Uploading needs the `change` decision, so a role that may add records but not change them cannot attach a file to a new entry.
 - `GET /api/tables/:tableId/files/count` and the delete questions count files of records and fields the caller may not see.
+- `Edit report`, `New report`, `Edit` and `Delete` show for everyone who can open the table, and the routes that create, change, reorder, delete and preview reports need `design` as forms do (until roles exist everyone who can open an app can design it).
+- Personal reports (a report only its maker sees).
+- A report's description (`describeReport`) and its delete question name fields whatever the caller's hidden fields.
+- The delete question of a field names the lists it is taken off from the table's report list, whatever the caller may see.
 
 ## Before real users
 
@@ -93,7 +124,9 @@ Items deliberately left for later stages.
 - A session lasts a fixed 30 days from sign-in and is never renewed. When it ends while a page is open, the sign-in dialog keeps what was typed and the save can be sent again, but renewing an active session (so a person in the middle of a day's entries is never asked) is still to do.
 - A form save whose answer is lost after the server made the record (the connection drops), then tried again, makes the record twice. A key sent with each entry would let the server answer the second with the first.
 - Check on a real iPhone and a real Android phone that the keyboard stays up through `Save and add another` and the cursor lands in the first empty field (after a failed save the message takes the focus, which closes the keyboard; pressing `Try again` and then tapping a field is expected there), that a read-only date field does not open its picker while a save is out, and that the designer's sticky Save bar does not cover the field being typed in with the keyboard up.
-- Later pages of a list sorted by a link label, lookup or rollup run the sort subquery for every row: at 50,000 work orders and 5,000 machines page 2 took 0.6 to 0.7 s, against about 100 ms for page 1. Revisit with reports (stage 4).
+- Reports read a page in two statements. The first works out only the formulas, lookups and rollups the report's filter, sorts, grouping and totals need, for every record of the table, then filters, sorts, counts and totals and chooses the page's record ids; the second reads every field of those records only. A sort by a link's record name, a lookup or a rollup is worked out once per record in the first statement, so a deep page costs about what the first does. Measured on the development machine, one request at a time, with the 50,000-record test in `server/test/report-summary.test.ts` (work orders on four machine values, filtered by a formula, sorted by a date and the formula, grouped by the machine link, a lookup shown, two totals; 498 pages of 100 match): page 1 in 260 to 350 ms, page 498 in 384 to 424 ms, and a two-level summary (machine, then month of Due) in 106 to 134 ms, over six runs. With a rollup over 20,000 parts, a lookup and a formula in the filter and the sorts (37,100 of 50,000 matching), page 1 took 158 to 190 ms, and a report with no filter or sort 24 ms. Not measured: reports run side by side, tables with many long formulas, a summary near its 1,000-group limit, week buckets at scale, real data and the time a phone takes to draw a page.
+- The grid's own list (cursor pages) still works out every formula of a table for every record of a sorted read, and later pages of a list sorted by a link label, lookup or rollup run the sort subquery for every row: at 50,000 work orders and 5,000 machines page 2 took 0.6 to 0.7 s, against about 100 ms for page 1 (measured in stage 2; at 50,000 records sorted by a plain field, 34 ms with no formulas, 210 to 370 ms with 7 short ones, 6 s with 20 of about 150 characters). Moving the grid onto the reports' two statements is left: its formula guard counts the copies one statement carries (the sort key's copy included), and `server/test/formula-safety.test.ts` pins those counts, so splitting its statement is a change of its own.
+- Calculated values (formulas, lookups, rollups) a report's filter needs are worked out for records the filter then drops, since the filter is applied above them. That is fine at today's sizes; measure with real data before adding indexes or moving conditions on plain fields below them.
 - A read that would run longer than the statement time limit (`STATEMENT_TIMEOUT_MS`, 15 s by default) is cut off and answers "That took too long. Try again. If this table has long formulas, shortening or removing one will help." Formulas that do a lot of work per record (joining or comparing long text many times) can make a table's own reads end that way; the budgets bound a statement's size, not its work per record, so the time limit is what bounds it. The person can always recover: loading a table's design computes nothing, so the formula can be changed or deleted.
 - A design change is cut off the same way when it runs longer than the limit, or waits that long behind another change or a long read; it then changes nothing and answers "Someone else is changing this app. Try again."
 - One account sending as many slow reads as the pool has connections (ten) delays every account's requests, the health check included, for up to the time limit, and sending them again keeps it so. A per-account limit on concurrent record reads, and a separate connection for the health check, are needed before launch.
@@ -105,10 +138,12 @@ Items deliberately left for later stages.
 - Check in real Chrome, Safari and Firefox that a PDF opens in its tab. A PDF is served inline with `Content-Security-Policy: default-src 'none'` and without `sandbox`, because a browser's own viewer does not draw a sandboxed document; if a browser's viewer refuses it even so, serve PDFs as downloads.
 - Nothing tells an operator when the files directory's disk is full (uploads then answer "Files can't be stored right now. Try again later.").
 
-## Stage 4 (reports)
+## Stage 4b (charts, home page, export, print)
 
-- Every formula of a table is computed for every record of the table before the sort and the page limit, whatever the sort key; only a list in record order stops after its page. Measured at 50,000 records sorted by a plain field: 34 ms with no formulas, 210 to 370 ms with 7 short ones, 6 s with 20 of about 150 characters. Compute formulas only for the page's rows: choose the page's record ids with only the subqueries the sort key, search and filters need, then work out the rest for those rows.
-- Attachments in report exports.
+- Charts (bar, line, pie) drawn from a summary's answer as it is (`SummaryResult`).
+- The app home page that shows chosen reports side by side.
+- Export of any report to CSV and `.xlsx`, every record of it. The store's report read pages by offset, so an export reads page after page, or a read without the page limit is added. Attachments are exported as file names, and a value starting with `=`, `+`, `-` or `@` is guarded against spreadsheet formula injection.
+- Print.
 
 ## Stage 7 (import)
 
@@ -119,6 +154,10 @@ Items deliberately left for later stages.
 
 - Dropped fields still count toward Postgres's 1,600-column limit per table.
 - Numbers beyond about 15 significant digits display rounded.
+- A record's number in a report list passes through a JavaScript number, while its group's total is exact decimal text from the database, so a value with more than 15 significant digits can show differently from its total.
+- A report's link condition names one record by id. The designer shows `That record no longer exists` when it was deleted, and the report then matches no record until it is changed.
+- A summary returns at most 1,000 groups of its two levels together.
+- The group of a date outside years 1 to 9999 (only import could store one) is (empty).
 - Deleting a record does not check its version.
 - A record read or write racing a design change that drops its table answers 404; one that loses a field it was reading, or is rolled back by a deadlock, answers 503 (busy) "Someone else is changing this app. Try again." Neither is retried by the server.
 - The Add field dialog shows a message about a link, lookup or rollup setting in its general alert, not beside the select it is about.
@@ -137,5 +176,5 @@ Items deliberately left for later stages.
 - A file that was removed can still be opened for up to an hour by someone whose browser already holds it. That hour in the browser's cache also outlasts signing out, so on a shared computer the next person can open a file the last one viewed if they have its address (this matters once roles differ, from stage 5).
 - A file name is cleaned of folders, control characters and direction marks and cut to 200 characters, so two files can end up with the same name shown.
 - A record delete decides whether to remove files from the table definition it was given, so a file attached through an attachment field added in the same instant as its record's delete keeps its row (never read again; removed with its field or table).
-- A database error while a table route looks up its table (`resolveTableContext` in server/src/access/context.ts) answers 500 "Something went wrong" rather than `busy`. This is true of every table route since stage 1, and now of the upload, file read and file count routes too; the fix is in one place but changes what every route calls.
+- A database error while a table route looks up its table (`resolveTableContext` in server/src/access/context.ts) answers 500 "Something went wrong" rather than `busy`. This is true of every table route since stage 1, and now of the upload, file read and file count routes too; the fix is in one place but changes what every route calls. On the routes under `/api/reports/:reportId`, the lookup of the report itself answers `busy`; the table lookup that follows it is the one above.
 - Three rare deadlocks answer `busy` and are simply tried again: a record save that changes files while its attachment field or table is being deleted; the sweep expiring pending files while a field or table delete removes the same files; and two saves listing the same two pending files in opposite orders.
