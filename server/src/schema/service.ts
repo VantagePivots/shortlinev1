@@ -1,10 +1,13 @@
-// Lock order for design changes, everywhere: app row, then table row, then form row, then field row (core.apps,
-// core.tables, core.forms, core.fields). A call that touches two tables locks both core.tables rows in id order;
-// changing a formula's text locks every core.tables row of its app in id order, since what depends on a formula can be
-// on any table. A record table's own lock is only taken while holding its core.tables row; a link's target record table
-// is locked before the linking table is altered, the same order a record delete takes them in. Taking them in any other
-// order lets two design calls deadlock. Each call re-checks, after taking its locks, that the table or field still
-// belongs to the caller's app; one that finds its app or table gone answers not_found.
+// Lock order for design changes, everywhere: app row, then table row, then form row, then field row, then report rows
+// in id order (core.apps, core.tables, core.forms, core.fields, core.reports). Report writes take the table's row and
+// then their own; no call takes a report row and then a table or field row. Deleting a field takes its table's row and
+// the field's row (lockField) and then every report row of that table (reportsWithoutField); deleting a table removes
+// its reports through the foreign key while holding the table's row. A call that touches two tables locks both
+// core.tables rows in id order; changing a formula's text locks every core.tables row of its app in id order, since
+// what depends on a formula can be on any table. A record table's own lock is only taken while holding its core.tables
+// row; a link's target record table is locked before the linking table is altered, the same order a record delete takes
+// them in. Taking them in any other order lets two design calls deadlock. Each call re-checks, after taking its locks,
+// that the table or field still belongs to the caller's app; one that finds its app or table gone answers not_found.
 import { randomUUID } from 'node:crypto';
 import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
 import { ATTACHMENT_CANT } from '@shortline/shared/files';
@@ -13,6 +16,7 @@ import { authorize, type AccessContext } from '../access/authorize.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { formsLacking } from '../forms/lacking.js';
+import { reportsWithoutField } from '../reports/fields.js';
 import {
   appChanging, fieldColumns, isDeadlock, isForeignKeyViolation, isQueryCanceled, isUniqueViolation, isUuid, notFound, toFieldDef,
   validateName, type FieldRow,
@@ -474,6 +478,7 @@ export async function deleteField(pool: Pool, ctx: AccessContext, fieldId: strin
     const current = await lockField(client, ctx, fieldId);
     const dependents = await dependentsOfField(client, current.id);
     if (dependents.length > 0) throw new AppError('conflict', `Other fields depend on this field: ${dependents.join(', ')}`);
+    await reportsWithoutField(client, current.table_id, current.id);
     if (hasColumn(current.type)) {
       // Dropping a link column drops its constraint and index with it; the target table is locked first, as for a link add.
       const config = current.config;

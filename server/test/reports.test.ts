@@ -7,7 +7,8 @@ import {
   createReport, deleteReport, listAppReports, listReports, previewReport, readReport, reorderReports, runReport, tableIdOfReport, updateReport,
 } from '../src/reports/service.js';
 import type { AccessContext } from '../src/access/authorize.js';
-import { addField, createTable, deleteField } from '../src/schema/service.js';
+import { addField, createTable } from '../src/schema/service.js';
+import { columnName, qualified, quoteIdent } from '../src/tenant/names.js';
 import { trackHarnesses } from './harness.js';
 import { buildWorkshop, checkBoundValues, list, summary, type Workshop } from './reporting.js';
 
@@ -316,7 +317,10 @@ test('a stored report that no longer fits its table is still read as stored, and
     filter: { match: 'all', conditions: [{ fieldId: w.f.due, op: 'onOrBefore', value: { period: 'today' } }, { fieldId: w.f.machine, op: 'is', value: { id: w.m.jd.id, label: null } }] },
     columns: [w.f.title, w.f.due], sort: [{ fieldId: w.f.due, dir: 'asc' }] }) });
   expect(await runReport(w.h.pool, w.store, w.ctx, made.id, 1)).toMatchObject({ kind: 'list', total: 1 });
-  await deleteField(w.h.pool, w.ctx, w.f.due);
+  // A field a report uses can't be deleted through the schema service any more, so it is taken out underneath the
+  // report, as a definition stored before that rule would find its table.
+  await w.h.pool.query(`alter table ${qualified(w.ctx.accountId, w.workOrders.id)} drop column ${quoteIdent(columnName(w.f.due))}`);
+  await w.h.pool.query('delete from core.fields where id = $1', [w.f.due]);
   await w.reload();
   const { report, table } = await readReport(w.h.pool, w.store, w.ctx, made.id);
   expect(table).toEqual(w.workOrders);
