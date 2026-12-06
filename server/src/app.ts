@@ -10,6 +10,7 @@ import { registerSchemaRoutes } from './schema/routes.js';
 import { registerRecordRoutes } from './records/routes.js';
 import { registerFormRoutes } from './forms/routes.js';
 import { registerAccountRoutes } from './accounts/routes.js';
+import { registerFileRoutes } from './files/routes.js';
 import type { Mailer } from './mail/mailer.js';
 import type { FileStore } from './files/store.js';
 
@@ -19,6 +20,8 @@ export interface AppDeps {
   config: Config;
   /** Where attached files' bytes are kept. */
   files: FileStore;
+  /** How long an upload may wait for more of its body (UPLOAD_IDLE_MS in files/routes.ts unless given). */
+  uploadIdleMs?: number;
 }
 
 declare module 'fastify' {
@@ -94,6 +97,7 @@ export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstanc
   app.register(async (instance) => registerSchemaRoutes(instance, deps));
   app.register(async (instance) => registerRecordRoutes(instance, deps));
   app.register(async (instance) => registerFormRoutes(instance, deps));
+  app.register(async (instance) => registerFileRoutes(instance, deps));
 
   return app;
 }

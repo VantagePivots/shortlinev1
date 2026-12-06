@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import {
   ATTACHMENT_CANT, FILE_ACCEPT, FILE_EMPTY, FILE_KINDS, FILE_KIND_REFUSED, FILE_LIMITS, FILE_MARKS, FILE_TOO_LARGE, FILE_UNAVAILABLE,
   FILES_NOT_A_LIST, NO_FILE_SENT, STORAGE_FULL, STORE_UNAVAILABLE, TOO_MANY_FILES, UPLOADS_BUSY, attachedFilesText, attachmentInFormula,
-  cleanFileName, fileExtension, fileKind, fileKindOf, filesCountText, formatBytes, mayBeAttached,
+  cleanFileName, fileExtension, fileKind, fileKindOf, filesCountText, formatBytes, mayBeAttached, nameForKind,
 } from '../src/files.js';
 
 test('the limits are stated once', () => {
@@ -89,6 +89,25 @@ test('a cut never splits a surrogate pair and never drops the last extension', (
   expect(cleanFileName(`${'a'.repeat(300)}.${'z'.repeat(11)}`)).toBe('a'.repeat(200));
   // a name already within the limit is left alone
   expect(cleanFileName(`${'a'.repeat(196)}.jpg`)).toBe(`${'a'.repeat(196)}.jpg`);
+});
+
+test('a kept name ends with an extension of the kind the file was found to be', () => {
+  // a name whose extension is one of the kind's is kept as it is, whatever its case
+  expect(nameForKind('North 40.jpg', fileKind('jpeg'))).toBe('North 40.jpg');
+  expect(nameForKind('North 40.JPEG', fileKind('jpeg'))).toBe('North 40.JPEG');
+  expect(nameForKind('log.txt', fileKind('text'))).toBe('log.txt');
+  // any other gets the kind's first extension after it, so the file never opens as something else once saved
+  expect(nameForKind('ticket.html', fileKind('jpeg'))).toBe('ticket.html.jpg');
+  expect(nameForKind('ticket', fileKind('pdf'))).toBe('ticket.pdf');
+  expect(nameForKind('scan.png', fileKind('pdf'))).toBe('scan.png.pdf');
+  expect(nameForKind('file', fileKind('heic'))).toBe('file.heic');
+  expect(nameForKind('report.', fileKind('pdf'))).toBe('report..pdf');
+  // within the name limit: the stem is cut, never the extension, and never in the middle of a surrogate pair
+  const long = nameForKind(`${'a'.repeat(196)}.htm`, fileKind('jpeg'));
+  expect(long).toBe(`${'a'.repeat(196)}.jpg`);
+  expect(Array.from(nameForKind('😀'.repeat(200), fileKind('webp')))).toEqual([...Array.from('😀'.repeat(195)), '.', 'w', 'e', 'b', 'p']);
+  expect(nameForKind(`${'a'.repeat(195)}  b`, fileKind('pdf'))).toBe(`${'a'.repeat(195)}.pdf`);
+  expect(Array.from(nameForKind('x'.repeat(200), fileKind('gif')))).toHaveLength(200);
 });
 
 test('sizes read in plain units', () => {

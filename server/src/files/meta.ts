@@ -1,5 +1,5 @@
 import type { AttachmentValue, FileCounts } from '@shortline/shared';
-import { FILE_LIMITS, STORAGE_FULL } from '@shortline/shared/files';
+import { FILE_LIMITS, STORAGE_FULL, STORE_UNAVAILABLE } from '@shortline/shared/files';
 import type { Pool } from 'pg';
 import { withTransaction } from '../db.js';
 import { AppError } from '../errors.js';
@@ -9,8 +9,22 @@ import type { Queryable } from '../schema/load.js';
 import { fileKey, thumbKey } from '../tenant/names.js';
 import type { FileStore } from './store.js';
 
-/** Where the file code reports: database errors it answers plainly (as the record store does), and blobs it could not remove. */
-export interface FilesLog extends StoreLog { error(details: { fileId: string; reason: string }, message: string): void }
+/**
+ * Where the file code reports: database errors it answers plainly (as the record store does), and blobs it could not
+ * remove or store (with the system's error code when there is one).
+ */
+export interface FilesLog extends StoreLog { error(details: { fileId: string; reason: string; code?: string }, message: string): void }
+
+/**
+ * An upload's claim was gone when its file was to be recorded: the sweep took it (and the bytes stored by then), so
+ * nothing was recorded. Answered as the store being unavailable; sending the file again goes through.
+ */
+export class ClaimGone extends AppError {
+  constructor() {
+    super('busy', STORE_UNAVAILABLE);
+    this.name = 'ClaimGone';
+  }
+}
 
 export interface NewFile {
   id: string; accountId: string; tableId: string; fieldId: string; uploadedBy: string;
@@ -60,9 +74,14 @@ export async function claimUpload(pool: Pool, accountId: string, fileId: string,
  * Records an uploaded file as pending (on no record yet) and drops its claim, in one transaction, within the account's
  * quota. The account's row is locked first, so uploads finishing together are counted one after another; the lock is
  * `for no key update`, which does not hold up statements that only reference the account. After it, this takes only
- * what its insert's foreign keys take. The field must be an attachment field of the table, in an app of the account.
+ * what its insert's foreign keys take, and then deletes its claim. The field must be an attachment field of the table, in
+ * an app of the account. With `claimed` (an upload claimed the id first), the claim must still be there: when it is
+ * gone, nothing is recorded and this is ClaimGone. A claim another transaction holds is waited for, and what that
+ * transaction did with it decides.
  */
-export async function addPendingFile(pool: Pool, file: NewFile, quotaBytes: number, log: FilesLog): Promise<AttachmentValue> {
+export async function addPendingFile(
+  pool: Pool, file: NewFile, quotaBytes: number, log: FilesLog, opts: { claimed?: boolean } = {},
+): Promise<AttachmentValue> {
   try {
     return await withTransaction(pool, async (client) => {
       const account = await client.query('select 1 from core.accounts where id = $1 for no key update', [file.accountId]);
@@ -77,7 +96,8 @@ export async function addPendingFile(pool: Pool, file: NewFile, quotaBytes: numb
           file.uploadedBy],
       );
       if (added.rowCount === 0) throw notFound();
-      await client.query('delete from core.file_removals where file_id = $1 and account_id = $2', [file.id, file.accountId]);
+      const claim = await client.query('delete from core.file_removals where file_id = $1 and account_id = $2', [file.id, file.accountId]);
+      if (opts.claimed && claim.rowCount === 0) throw new ClaimGone();
       return { id: file.id, name: file.name, size: file.size, contentType: file.contentType, hasThumb: file.hasThumb };
     });
   } catch (err) {

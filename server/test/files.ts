@@ -1,4 +1,5 @@
-// For the file tests: sample bytes, a stream that never ends, what a harness's files directory holds, and stored files.
+// For the file tests: sample bytes, a stream that never ends, what a harness's files directory holds, stored files, and
+// uploads as a browser or a slow connection sends them.
 import { randomUUID } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { join, relative } from 'node:path';
@@ -69,3 +70,40 @@ export const fileIds = async (h: Harness): Promise<string[]> =>
   (await h.pool.query<{ id: string }>('select id from core.files order by id')).rows.map((r) => r.id);
 export const queuedIds = async (h: Harness): Promise<string[]> =>
   (await h.pool.query<{ file_id: string }>('select file_id from core.file_removals order by file_id')).rows.map((r) => r.file_id);
+
+export interface UploadFile { name: string; bytes: Uint8Array; type?: string }
+
+/** Sends one file, and a thumbnail when given, to a field's upload route as a browser's form would. */
+export function upload(h: Harness, cookie: string, tableId: string, fieldId: string, file: UploadFile, thumb?: Uint8Array) {
+  const form = new FormData();
+  form.append('file', new File([new Uint8Array(file.bytes)], file.name, { type: file.type ?? 'application/octet-stream' }));
+  if (thumb) form.append('thumb', new File([new Uint8Array(thumb)], 'thumb.jpg', { type: 'image/jpeg' }));
+  return h.app.inject({ method: 'POST', url: `/api/tables/${tableId}/fields/${fieldId}/files`, headers: { cookie }, payload: form });
+}
+
+const BOUNDARY = 'shortline-test-boundary';
+
+/**
+ * A multipart upload made as it is read: one file part of `total` bytes that starts with `head`, 64 KB at a time. With
+ * `hold`, nothing after the first piece is given until it resolves. `pulled()` is how many of the file's bytes were taken.
+ */
+export function streamedUpload(o: { name: string; head: Uint8Array; total: number; hold?: Promise<void> }) {
+  let pulled = 0;
+  async function* pieces() {
+    yield Buffer.from(`--${BOUNDARY}\r\nContent-Disposition: form-data; name="file"; filename="${o.name}"\r\nContent-Type: application/octet-stream\r\n\r\n`);
+    for (let left = o.total, first = true; left > 0; first = false) {
+      const piece = Buffer.alloc(Math.min(65_536, left), 0x20);
+      if (first) Buffer.from(o.head).copy(piece);
+      left -= piece.length;
+      pulled += piece.length;
+      yield piece;
+      if (first && o.hold) await o.hold;
+    }
+    yield Buffer.from(`\r\n--${BOUNDARY}--\r\n`);
+  }
+  return {
+    payload: Readable.from(pieces(), { objectMode: false }),
+    headers: { 'content-type': `multipart/form-data; boundary=${BOUNDARY}`, 'transfer-encoding': 'chunked' } as Record<string, string>,
+    pulled: () => pulled,
+  };
+}

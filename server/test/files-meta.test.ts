@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import pg from 'pg';
 import { AppError } from '../src/errors.js';
-import { abandonUpload, accountFileBytes, addPendingFile, claimUpload, type FilesLog, type NewFile } from '../src/files/meta.js';
+import { STORE_UNAVAILABLE } from '@shortline/shared/files';
+import { abandonUpload, accountFileBytes, addPendingFile, claimUpload, ClaimGone, type FilesLog, type NewFile } from '../src/files/meta.js';
 import type { FileStore } from '../src/files/store.js';
 import { addField, createTable, deleteField, deleteTable } from '../src/schema/service.js';
 import { fileKey, thumbKey } from '../src/tenant/names.js';
@@ -306,4 +307,47 @@ test('an upload finishing while its table is deleted is recorded then cascaded a
     await raceDelete(s, table.id, field, () => deleteTable(s.h.pool, s.ctx, table.id));
   }
   expect(await fileIds(s.h)).toEqual([]);
+});
+
+test('a file recorded for a claim it no longer has is refused as the store being unavailable, and nothing is recorded', async () => {
+  const { s, ticket } = await setup();
+  const file = newFile(s, ticket);
+  await claimUpload(s.h.pool, s.ctx.accountId, file.id, quiet);
+  await s.h.pool.query('delete from core.file_removals where file_id = $1', [file.id]);
+  const refused = await addPendingFile(s.h.pool, file, 10_000, quiet, { claimed: true }).then(() => null, (err: unknown) => err);
+  expect(refused).toBeInstanceOf(ClaimGone);
+  expect(refused).toMatchObject({ code: 'busy', message: STORE_UNAVAILABLE });
+  expect([await fileIds(s.h), await queuedIds(s.h), await accountFileBytes(s.h.pool, s.ctx.accountId)]).toEqual([[], [], 0]);
+  // Without a claim made for it (as the tests record files), the same file is recorded.
+  await expect(addPendingFile(s.h.pool, file, 10_000, quiet)).resolves.toMatchObject({ id: file.id });
+});
+
+test('a claim another transaction holds is waited for: removed there, the file is refused; kept there, it is recorded', async () => {
+  const { s, ticket } = await setup();
+  const waiting = async () => (await s.h.pool.query<{ n: number }>(
+    `select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rows[0]!.n;
+  for (const there of ['removed', 'kept'] as const) {
+    const file = newFile(s, ticket);
+    await claimUpload(s.h.pool, s.ctx.accountId, file.id, quiet);
+    const other = await s.h.pool.connect();
+    try {
+      await other.query('begin');
+      await other.query('select 1 from core.file_removals where file_id = $1 for update', [file.id]);
+      const adding = addPendingFile(s.h.pool, file, 10_000, quiet, { claimed: true }).then((v) => v, (err: unknown) => err);
+      await vi.waitFor(async () => expect(await waiting()).toBe(1), { timeout: 5000 });
+      if (there === 'removed') await other.query('delete from core.file_removals where file_id = $1', [file.id]);
+      await other.query('commit');
+      const result = await adding;
+      if (there === 'removed') {
+        expect(result).toBeInstanceOf(ClaimGone);
+        expect(await fileIds(s.h)).not.toContain(file.id);
+      } else {
+        expect(result).toEqual({ id: file.id, name: 'ticket.jpg', size: 1024, contentType: 'image/jpeg', hasThumb: false });
+        expect(await fileIds(s.h)).toContain(file.id);
+      }
+      expect(await queuedIds(s.h)).toEqual([]);
+    } finally {
+      other.release();
+    }
+  }
 });

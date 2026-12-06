@@ -87,6 +87,18 @@ export function cleanFileName(raw: unknown): string {
 }
 
 /**
+ * A cleaned name as it is kept for a file of this kind: as it is when its extension is one of the kind's, otherwise with
+ * the kind's first extension added, so the file never opens as something else once saved (`x.html` holding a JPEG is
+ * kept as `x.html.jpg`). Within 200 characters: the part before the added extension is cut, never the extension.
+ */
+export function nameForKind(name: string, kind: FileKind): string {
+  if (kind.extensions.includes(fileExtension(name))) return name;
+  const ext = `.${kind.extensions[0]}`;
+  const stem = Array.from(name).slice(0, FILE_LIMITS.maxNameLength - ext.length).join('').trimEnd();
+  return `${stem}${ext}`;
+}
+
+/**
  * A size in plain units, 1024-based: bytes, then whole KB, then MB or GB with at most one decimal. A value that rounds
  * to 1024 of its unit is written in the next.
  */

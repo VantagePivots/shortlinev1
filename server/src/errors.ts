@@ -26,3 +26,15 @@ export class AppError extends Error {
     return STATUS_BY_CODE[this.code];
   }
 }
+
+/** A body or file over its limit: code `invalid`, answered with status 413 as Fastify's own too-large answer is. */
+export class TooLargeError extends AppError {
+  constructor(message: string) {
+    super('invalid', message);
+    this.name = 'TooLargeError';
+  }
+
+  override get status(): number {
+    return 413;
+  }
+}

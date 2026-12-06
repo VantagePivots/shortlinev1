@@ -1,0 +1,272 @@
+// The one way bytes come in: a file sent to an attachment field, streamed to the store as it arrives, capped, and kept
+// as what its bytes show it to be. A refused, failed or cut-off upload leaves no row and no blob, so sending it again
+// is always safe.
+import { randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
+import multipart, { type Multipart } from '@fastify/multipart';
+import type { AttachmentValue } from '@shortline/shared';
+import {
+  FILE_EMPTY, FILE_KIND_REFUSED, FILE_LIMITS, FILE_TOO_LARGE, NO_FILE_SENT, STORAGE_FULL, STORE_UNAVAILABLE, UPLOADS_BUSY,
+  cleanFileName, nameForKind,
+} from '@shortline/shared/files';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { authorize } from '../access/authorize.js';
+import { resolveTableContext } from '../access/context.js';
+import type { Config } from '../config.js';
+import type { Pool } from '../db.js';
+import { AppError, TooLargeError } from '../errors.js';
+import { notFound } from '../lib/common.js';
+import { storeError } from '../records/store.js';
+import { fileKey, thumbKey } from '../tenant/names.js';
+import { abandonUpload, accountFileBytes, addPendingFile, claimUpload, ClaimGone, type FilesLog } from './meta.js';
+import { SNIFF_BYTES, TextCheck, sniffKind } from './sniff.js';
+import { FileTooLarge, type FileStore, type StoredFile } from './store.js';
+
+/**
+ * How long an upload may wait for the next bytes of its request before the request is ended. Only time spent waiting
+ * on the sender counts, so a slow store or database never ends an upload, and a slow connection that keeps sending
+ * never does either.
+ */
+export const UPLOAD_IDLE_MS = 60_000;
+
+/** How far past the cap the parser's own per-file limit is; far more than it ever reads ahead of the store. */
+const PARSER_MARGIN_BYTES = 1024 * 1024;
+
+export interface FileRouteDeps {
+  pool: Pool;
+  files: FileStore;
+  config: Config;
+  /** UPLOAD_IDLE_MS unless given (tests give a short one). */
+  uploadIdleMs?: number;
+}
+
+/** The request body stopped before it was whole: the connection dropped, the sender gave up, or it went quiet too long. */
+class CutOff extends Error {
+  readonly statusCode = 400;
+  constructor(readonly reason: unknown) {
+    super('upload cut off');
+    this.name = 'CutOff';
+  }
+}
+
+/** A failure while reading the body, as the upload answers it: the parser's own size limit is the file being too large. */
+function bodyFailed(err: unknown): Error {
+  if (err instanceof AppError || err instanceof CutOff) return err;
+  if ((err as { statusCode?: unknown } | null)?.statusCode === 413) return new TooLargeError(FILE_TOO_LARGE);
+  return new CutOff(err);
+}
+
+const isTextKind = (id: string): boolean => id === 'text' || id === 'csv';
+const refused = (): AppError => new AppError('invalid', FILE_KIND_REFUSED);
+
+/** Stops reading a part that is not wanted, or not wanted any further. */
+function drop(part: Multipart): void {
+  if (part.type === 'file' && !part.file.readableEnded) part.file.destroy();
+}
+
+/**
+ * The file's bytes for the store: the head already read, then the rest as it arrives, each chunk held to the text check
+ * when the kind has one. A check that fails stops the write.
+ */
+function fileSource(head: readonly Buffer[], next: () => Promise<IteratorResult<Buffer>>, check: TextCheck | null): Readable {
+  const pass = (chunk: Buffer): Buffer => {
+    if (check && !check.add(chunk)) throw refused();
+    return chunk;
+  };
+  async function* bytes() {
+    for (const chunk of head) yield pass(chunk);
+    for (let n = await next(); !n.done; n = await next()) yield pass(n.value);
+    if (check && !check.end()) throw refused();
+  }
+  return Readable.from(bytes(), { objectMode: false });
+}
+
+export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): void {
+  const { pool, files, config } = deps;
+  const idleMs = deps.uploadIdleMs ?? UPLOAD_IDLE_MS;
+  const log: FilesLog = app.log;
+  /** Uploads inside the route, by person. */
+  const inFlight = new Map<string, number>();
+
+  /** Counts one more upload of the person; the function returned counts it out. */
+  function takeSlot(userId: string): () => void {
+    const held = inFlight.get(userId) ?? 0;
+    if (held >= FILE_LIMITS.uploadsPerPerson) throw new AppError('busy', UPLOADS_BUSY);
+    inFlight.set(userId, held + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (inFlight.get(userId) ?? 1) - 1;
+      if (left > 0) inFlight.set(userId, left);
+      else inFlight.delete(userId);
+    };
+  }
+
+  /** What a failed write of the file answers. Only a failure of the store itself is logged, with the system's code and message. */
+  function storeFailure(err: unknown, fileId: string): unknown {
+    if (err instanceof FileTooLarge) return new TooLargeError(FILE_TOO_LARGE);
+    if (err instanceof AppError || err instanceof CutOff) return err;
+    const code = (err as { code?: unknown } | null)?.code;
+    log.error({ fileId, reason: err instanceof Error ? err.message : String(err), ...(typeof code === 'string' ? { code } : {}) },
+      'file not stored');
+    return new AppError('busy', STORE_UNAVAILABLE);
+  }
+
+  /** Waits for the sender; when nothing comes for `idleMs`, the request is ended, which fails what was waiting. */
+  function waitForSender(req: FastifyRequest) {
+    return async <T>(waiting: Promise<T>): Promise<T> => {
+      const timer = setTimeout(() => req.raw.destroy(), idleMs);
+      try {
+        return await waiting;
+      } catch (err) {
+        throw bodyFailed(err);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+  }
+
+  /**
+   * The thumbnail, when the part after the file is one: kept only when it is a JPEG within its limit. Anything wrong
+   * with it means no thumbnail and nothing more; only the body being cut off fails the upload. Whether one was kept.
+   */
+  async function receiveThumb(
+    wait: ReturnType<typeof waitForSender>, parts: AsyncIterator<Multipart>, accountId: string, fileId: string,
+  ): Promise<boolean> {
+    const next = await wait(parts.next());
+    if (next.done) return false;
+    const part = next.value;
+    if (part.type !== 'file' || part.fieldname !== 'thumb') {
+      drop(part);
+      return false;
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const it = part.file[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
+    try {
+      for (let n = await wait(it.next()); !n.done; n = await wait(it.next())) {
+        size += n.value.length;
+        if (size > FILE_LIMITS.thumbMaxBytes) return false;
+        chunks.push(n.value);
+      }
+    } finally {
+      drop(part);
+    }
+    // The rest of the body is read only to its closing boundary: a body cut off there is still a cut-off upload.
+    const after = await wait(parts.next());
+    if (!after.done) drop(after.value);
+    const bytes = Buffer.concat(chunks);
+    if (sniffKind(bytes.subarray(0, SNIFF_BYTES), 'thumb.jpg')?.id !== 'jpeg') return false;
+    try {
+      await files.put(thumbKey(accountId, fileId), Readable.from([bytes], { objectMode: false }), FILE_LIMITS.thumbMaxBytes);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  interface Place { accountId: string; userId: string; tableId: string; fieldId: string }
+
+  /** Reads, checks, stores and records one upload, in that order. Nothing is stored before its claim is committed. */
+  async function receive(req: FastifyRequest, place: Place): Promise<AttachmentValue> {
+    const { accountId } = place;
+    let used: number;
+    try {
+      used = await accountFileBytes(pool, accountId);
+    } catch (err) {
+      throw storeError(err, log, 'files');
+    }
+    if (used >= config.accountFileQuotaBytes) throw new AppError('invalid', STORAGE_FULL);
+    if (!req.isMultipart()) throw new AppError('invalid', NO_FILE_SENT);
+
+    const wait = waitForSender(req);
+    const parts = req.parts();
+    const first = await wait(parts.next());
+    if (first.done || first.value.type !== 'file' || first.value.fieldname !== 'file') {
+      if (!first.done) drop(first.value);
+      throw new AppError('invalid', NO_FILE_SENT);
+    }
+    const part = first.value;
+    try {
+      const chunks = part.file[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
+      const nextChunk = () => wait(chunks.next());
+      // The kind is told from the first bytes, however the sender split them.
+      const head: Buffer[] = [];
+      let headSize = 0;
+      while (headSize < SNIFF_BYTES) {
+        const n = await nextChunk();
+        if (n.done) break;
+        head.push(n.value);
+        headSize += n.value.length;
+      }
+      if (headSize === 0) throw new AppError('invalid', FILE_EMPTY);
+      const cleaned = cleanFileName(part.filename);
+      const kind = sniffKind(Buffer.concat(head).subarray(0, SNIFF_BYTES), cleaned);
+      if (!kind) throw refused();
+
+      const id = randomUUID();
+      await claimUpload(pool, accountId, id, log);
+      try {
+        let stored: StoredFile;
+        try {
+          const source = fileSource(head, nextChunk, isTextKind(kind.id) ? new TextCheck() : null);
+          stored = await files.put(fileKey(accountId, id), source, FILE_LIMITS.maxFileBytes);
+        } catch (err) {
+          throw storeFailure(err, id);
+        }
+        // Cut short by the parser's own limit, should the store not have counted.
+        if (part.file.truncated) throw new TooLargeError(FILE_TOO_LARGE);
+        const hasThumb = await receiveThumb(wait, parts, accountId, id);
+        return await addPendingFile(pool, {
+          id, accountId, tableId: place.tableId, fieldId: place.fieldId, uploadedBy: place.userId,
+          name: nameForKind(cleaned, kind), contentType: kind.contentType, size: stored.size, sha256: stored.sha256, hasThumb,
+        }, config.accountFileQuotaBytes, log, { claimed: true });
+      } catch (err) {
+        await abandonUpload(pool, files, accountId, id, log);
+        // No row was recorded and the claim is gone, so nothing else will remove what this upload stored.
+        if (err instanceof ClaimGone) {
+          for (const key of [fileKey(accountId, id), thumbKey(accountId, id)]) await files.delete(key).catch(() => undefined);
+        }
+        throw err;
+      }
+    } finally {
+      drop(part);
+    }
+  }
+
+  app.register(async (scope) => {
+    // Only this scope reads multipart bodies. The store's own count is what refuses a file, at one byte over the cap.
+    // The parser's per-file limit is only a backstop, set a margin above that: the parser reads ahead of the store, and
+    // once at its limit it reads (and throws away) the rest of the body, which a refused upload must not do. A field
+    // part is never more than a short note, and nothing past the thumbnail is wanted.
+    await scope.register(multipart, {
+      limits: { fileSize: FILE_LIMITS.maxFileBytes + PARSER_MARGIN_BYTES, fieldSize: 1024, parts: 3 },
+    });
+    // A body of any other type is not read at all: the route answers that no file was sent.
+    scope.addContentTypeParser('*', (_req, _payload, done) => done(null, undefined));
+    // An answer given before the body was read to its end closes the connection, so the rest is not received.
+    scope.addHook('onSend', async (req, reply, payload) => {
+      if (!req.raw.readableEnded) reply.header('connection', 'close');
+      return payload;
+    });
+
+    scope.post<{ Params: { tableId: string; fieldId: string } }>(
+      '/api/tables/:tableId/fields/:fieldId/files', { preHandler: scope.requireUser }, async (req, reply) => {
+        const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
+        const decision = await authorize(ctx, 'change', table.id);
+        if (!decision.allowed) throw new AppError('forbidden', "You don't have access to this table");
+        const field = table.fields.find((f) => f.id === req.params.fieldId);
+        if (!field || field.type !== 'attachment' || decision.hiddenFieldIds.has(field.id) || decision.readOnlyFieldIds.has(field.id)) {
+          throw notFound();
+        }
+        const release = takeSlot(ctx.userId);
+        try {
+          const value = await receive(req, { accountId: ctx.accountId, userId: ctx.userId, tableId: table.id, fieldId: field.id });
+          return reply.status(201).send(value);
+        } finally {
+          release();
+        }
+      });
+  });
+}
