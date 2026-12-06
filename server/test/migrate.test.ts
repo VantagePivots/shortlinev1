@@ -8,7 +8,7 @@ test('migrations create the core tables and are safe to rerun', async () => {
   const { rows } = await h.pool.query(`select table_name from information_schema.tables where table_schema = 'core'`);
   expect(rows.map((r) => r.table_name as string).sort()).toEqual([
     'accounts', 'app_admins', 'apps', 'email_tokens', 'fields', 'file_removals', 'files', 'form_fields', 'forms',
-    'login_failures', 'sessions', 'tables', 'users']);
+    'login_failures', 'reports', 'sessions', 'tables', 'users']);
   expect(await runMigrations(h.pool)).toEqual([]);
 });
 
@@ -130,4 +130,28 @@ test('009 keeps files with their table and field, allows the attachment type, an
   await h.pool.query('delete from core.accounts where id = $1', [o.accountId]);
   const queued = await h.pool.query('select file_id, account_id, not_before <= now() as due from core.file_removals order by file_id');
   expect(queued.rows).toEqual([pending, attached].sort().map((id) => ({ file_id: id, account_id: o.accountId, due: true })));
+});
+
+test('010 keeps reports with their table, names unique within a table ignoring case, and a removed member\'s reports to no one', async () => {
+  const h = await makeHarness();
+  const o = await h.signUpVerified();
+  const app = (await h.app.inject({ method: 'POST', url: '/api/apps', headers: { cookie: o.cookie }, payload: { name: 'Shop' } })).json();
+  const t = (await h.app.inject({ method: 'POST', url: `/api/apps/${app.id}/tables`, headers: { cookie: o.cookie }, payload: { name: 'Parts' } })).json();
+  const insert = (name: string, kind = 'list', by = o.userId) => h.pool.query(
+    `insert into core.reports (id, table_id, name, kind, definition, position, created_by) values (gen_random_uuid(), $1, $2, $3, '{}', 0, $4)`,
+    [t.id, name, kind, by]);
+  await insert('Open');
+  await expect(insert('OPEN')).rejects.toMatchObject({ code: '23505' });
+  await expect(insert('Chart', 'chart')).rejects.toMatchObject({ code: '23514' });
+  expect((await h.pool.query('select version, created_by from core.reports')).rows).toEqual([{ version: 1, created_by: o.userId }]);
+  // The indexes the report service's statements use: a table's reports in order, and a name within a table.
+  const indexes = (await h.pool.query(`select indexdef from pg_indexes where schemaname = 'core' and tablename = 'reports'`))
+    .rows.map((r) => (r.indexdef as string).replace(/^.* USING btree /, '')).sort();
+  expect(indexes).toEqual(['(created_by)', '(id)', '(table_id, lower(name))', '(table_id, "position")'].sort());
+  const member = await h.invitedMember(o.cookie, 'member@example.com');
+  await insert('By the member', 'list', member.userId);
+  await h.pool.query('delete from core.users where id = $1', [member.userId]);
+  expect((await h.pool.query(`select created_by from core.reports where name = 'By the member'`)).rows).toEqual([{ created_by: null }]);
+  expect((await h.app.inject({ method: 'DELETE', url: `/api/tables/${t.id}`, headers: { cookie: o.cookie } })).statusCode).toBe(204);
+  expect((await h.pool.query('select count(*)::int as n from core.reports')).rows[0].n).toBe(0);
 });

@@ -3,7 +3,7 @@ import { AppError } from '../errors.js';
 
 const MAX_NAME = 80;
 
-export type NameKind = 'App' | 'Table' | 'Field' | 'Form' | 'Business';
+export type NameKind = 'App' | 'Table' | 'Field' | 'Form' | 'Report' | 'Business';
 
 /** Trims a customer-typed name; returns it, or the message saying what is wrong. `what` only words the message. */
 export function checkName(raw: unknown, what: NameKind): { name: string } | { problem: string } {

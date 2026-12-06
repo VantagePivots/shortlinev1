@@ -29,21 +29,27 @@ const invalid = (fields: Record<string, string>) => new AppError('invalid', 'Som
 const nameTaken = (name: string) => new AppError('conflict', `A form named "${name}" already exists`);
 const NO_LOG: StoreLog = { warn: () => undefined };
 
+/** Whose words `plainly` answers in: the log line's source, and what a write the database cannot read answers. */
+export interface PlainWords { source: string; refused: () => AppError }
+
+const FORM_WORDS: PlainWords = { source: 'forms', refused: () => invalid({ fields: NOT_A_LIST }) };
+
 /**
  * Runs a form read or write, answering a database error as the record store does (a statement cut off at the time
  * limit or a deadlock is `busy`, a table gone is `not_found`) and logging it. In a write, a value the database cannot
- * read (class 22) is the body's fault: it answers the list's field message and is logged too.
+ * read (class 22) is the body's fault: it answers the list's field message and is logged too. Another design object
+ * (reports) gives its own `words`, so its answers and log lines are its own.
  */
-export async function plainly<T>(log: StoreLog, mode: 'read' | 'write', run: () => Promise<T>): Promise<T> {
+export async function plainly<T>(log: StoreLog, mode: 'read' | 'write', run: () => Promise<T>, words: PlainWords = FORM_WORDS): Promise<T> {
   try {
     return await run();
   } catch (err) {
     const code = pgCode(err);
     if (mode === 'write' && code !== undefined && code.startsWith('22')) {
-      log.warn({ pgCode: code, pgMessage: String((err as { message?: unknown }).message ?? '') }, 'forms answered invalid');
-      throw invalid({ fields: NOT_A_LIST });
+      log.warn({ pgCode: code, pgMessage: String((err as { message?: unknown }).message ?? '') }, `${words.source} answered invalid`);
+      throw words.refused();
     }
-    throw storeError(err, log, 'forms');
+    throw storeError(err, log, words.source);
   }
 }
 
@@ -57,7 +63,7 @@ type StoredEntry = FormFieldInput;
 interface SentForm { name?: ReturnType<typeof checkName>; fields?: SentEntry[] | null }
 
 /** Record names by target table id, then record id. */
-type Names = Map<string, Map<string, string>>;
+export type Names = Map<string, Map<string, string>>;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const flag = (v: unknown): boolean | null => (v === undefined ? false : typeof v === 'boolean' ? v : null);
@@ -119,7 +125,7 @@ const want = (wanted: Map<string, Set<string>>, target: string, id: string) =>
  * The names of these records of each target table, read through the record store with one read per target table.
  * A target the caller cannot see, or that is gone, names none of them.
  */
-async function recordNames(pool: Queryable, store: RecordStore, ctx: AccessContext, wanted: Map<string, Set<string>>): Promise<Names> {
+export async function recordNames(pool: Queryable, store: RecordStore, ctx: AccessContext, wanted: Map<string, Set<string>>): Promise<Names> {
   const out: Names = new Map();
   if (wanted.size === 0) return out;
   const tables = await getTables(pool, [...wanted.keys()]);
