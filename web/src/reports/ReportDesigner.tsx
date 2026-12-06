@@ -32,12 +32,16 @@ export const NO_REPORT_FIELDS = 'This table has no fields yet, so a report of it
 export const PREVIEW_STALE = 'The report has changed since this preview. Press Preview to see it as it stands now.';
 export const PREVIEW_RUNNING = 'Running the preview...';
 /** Beside Add sort or Add grouping when no field of the table can order records. */
-export const NO_ORDER_FIELDS = 'This table has no field records can be sorted or grouped by yet.';
+export const NO_ORDER_FIELDS = 'This table has no field to sort or group records by yet.';
 /** Beside Add value, and under Totals, when the table has no field that holds numbers. */
 export const NO_NUMBER_FIELDS = 'This table has no field that holds numbers yet.';
 /** Under Totals while no field that holds numbers is shown. */
 export const TOTALS_HINT = 'Show a field that holds numbers to total it.';
 export const COUNT_SHOWN = 'The count of records is always shown.';
+/** Beside Save while a save is out. */
+export const SAVING_REPORT = 'Saving the report...';
+/** After a save or a version fetch answered that the report no longer exists; `Save as a new report` is offered with it. */
+export const REPORT_DELETED = 'This report was deleted while you were changing it. Everything here is kept: save it as a new report to keep it.';
 
 const counted = new Intl.NumberFormat('en-US');
 /** A preview is the first page of a list: when the list has more records, it says how many it shows of how many. */
@@ -164,7 +168,7 @@ function EditReportPage({ reportId }: { reportId: string }) {
   if (wait || !view.data || !tables.data) return wait;
   const { report, table } = view.data;
   return <Designer table={table} tables={tablesMap(table, tables.data)} report={report}
-    save={(input, version) => updateReport(reportId, { ...input, version })}
+    save={(input, version) => updateReport(reportId, { ...input, version })} create={(input) => createReport(table.id, input)}
     currentVersion={async () => (await fetchReport(reportId)).report.version} />;
 }
 
@@ -175,16 +179,18 @@ function EditReportPage({ reportId }: { reportId: string }) {
 const PART_KEY = /^(kind|filter|columns|sort|groupBy|totals|groups|values)(\.\d+)?$/;
 
 /** What the last failed save shows: messages by place, the alert above Save, and what it offers. */
-interface Failure { fields: Record<string, string>; alert: string | null; tryAgain: boolean; overwrite: boolean }
+interface Failure { fields: Record<string, string>; alert: string | null; tryAgain: boolean; overwrite: boolean; saveAsNew: boolean }
 
 /**
  * Sorts a failed save. One that may go through if sent again says Not saved and offers Try again; another save of the
  * same version offers to save over it; a taken name goes under the name box; a message about a part goes under it; any
- * other refusal is the alert.
+ * other refusal is the alert. While a stored report is being changed (`editing`), not found means it was deleted: the
+ * design can be saved as a new report.
  */
-function failureOf(err: unknown): Failure {
-  const none: Failure = { fields: {}, alert: null, tryAgain: false, overwrite: false };
+function failureOf(err: unknown, editing: boolean): Failure {
+  const none: Failure = { fields: {}, alert: null, tryAgain: false, overwrite: false, saveAsNew: false };
   if (!(err instanceof ApiFailure) || mayGoThroughAgain(err)) return { ...none, alert: notSaved(failureMessage(err)), tryAgain: true };
+  if (editing && err.code === 'not_found') return { ...none, alert: REPORT_DELETED, saveAsNew: true };
   if (err.code === 'conflict' && err.message === REPORT_MESSAGES.changed) return { ...none, alert: err.message, overwrite: true };
   if (err.code === 'conflict') return { ...none, fields: { name: err.fields?.name ?? err.message } };
   const fields: Record<string, string> = {};
@@ -217,6 +223,8 @@ interface DesignerProps {
   /** The report being changed, or null for a new one. */
   report: ReportDef | null;
   save(input: ReportInput, version: number): Promise<ReportDef>;
+  /** Saves the design as a new report of the table, once the report being changed was deleted. */
+  create?(input: ReportInput): Promise<ReportDef>;
   /** The report's version as now saved, for saving over another person's changes. */
   currentVersion?(): Promise<number>;
 }
@@ -224,7 +232,7 @@ interface DesignerProps {
 /** What a part's focus target is after an Add, a Remove or a Move, found once the change is drawn. */
 type FocusTarget = { selector: string; fallback?: string };
 
-function Designer({ table, tables, report, save, currentVersion }: DesignerProps) {
+function Designer({ table, tables, report, save, create, currentVersion }: DesignerProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [design, setDesign] = useState(() => startingDesign(table, report));
@@ -234,6 +242,8 @@ function Designer({ table, tables, report, save, currentVersion }: DesignerProps
     return { name: start.name, body: bodyOf(start) };
   });
   const [version, setVersion] = useState(report?.version ?? 0);
+  // The report being changed was deleted: Save now saves the design as a new report.
+  const [gone, setGone] = useState(false);
   // While a save is out the page takes no change: what it shows stays what was sent.
   const [saving, setSaving] = useState(false);
   // Set from the press until the answer, so a second press before the page draws again sends nothing.
@@ -254,6 +264,14 @@ function Designer({ table, tables, report, save, currentVersion }: DesignerProps
   const numberFields = fitting.filter((f) => f.kind === 'number');
   const noFields = table.fields.length === 0;
   const fieldLines = fieldLinesFor(design.fields, table);
+  // Fields no longer in the table, still shown by a stored list: numbered when there is more than one, so each line has
+  // a name of its own.
+  const goneIds = fieldLines.filter((l) => !table.fields.some((f) => f.id === l.fieldId)).map((l) => l.fieldId);
+  const lineName = (fieldId: string) => {
+    const n = goneIds.indexOf(fieldId);
+    if (n < 0) return fieldName(table, fieldId);
+    return goneIds.length > 1 ? `${FIELD_GONE_NAME} (${n + 1})` : FIELD_GONE_NAME;
+  };
   const body = bodyOf(design);
   const checked = checkReport(body, table, tables, 'save');
   const problems = checked.ok ? {} : checked.problems;
@@ -261,27 +279,39 @@ function Designer({ table, tables, report, save, currentVersion }: DesignerProps
   const shownProblems: Record<string, string> = { ...(failure?.fields ?? {}), ...problems };
   const leave = useLeaveGuard(!sameJson({ name: design.name, body }, opened), LEAVE_REPORT);
   const named = design.name.trim() !== '';
-  const ready = named && checked.ok && !noFields && !saving;
+  // Save is unavailable for these reasons; while a save is out it is held instead, so it keeps focus.
+  const canSave = named && checked.ok && !noFields;
   const reasons = (noFields ? [NO_REPORT_FIELDS] : [named ? null : REPORT_NAME_NEEDED, checked.ok ? null : FIX_PARTS])
     .flatMap((r) => (r ? [sentence(r)] : []));
   const serverSaid = Object.entries(failure?.fields ?? {}).map(([key, message]) => sentence(`${placeWords(key)}: ${message}`));
 
   // After a failed save: to the name box when its message is there, else to the first part with one, else to the alert
-  // in the bar beside Save.
+  // in the bar beside Save. While a dialog is over the page (a session that ended) the dialog keeps focus; when it
+  // closes it gives focus back to the control it was opened from, and when that control is gone (an alert replaced by
+  // this failure's), focus comes here instead of staying on the page body.
   useEffect(() => {
     if (failures === 0 || !failure) return;
-    if (failure.fields.name) {
-      const box = document.querySelector<HTMLInputElement>('.report-design [data-name] input');
-      if (box) bringIntoView(box);
+    const target = (): HTMLElement | null => {
+      if (failure.fields.name) return document.querySelector<HTMLInputElement>('.report-design [data-name] input');
+      const first = Object.keys(failure.fields)[0];
+      return (first ? placeControl(first) : null) ?? alertBox.current;
+    };
+    const dialogOpen = () => document.querySelector('[aria-modal="true"]') !== null;
+    if (!dialogOpen()) {
+      const el = target();
+      if (el) bringIntoView(el);
       return;
     }
-    const first = Object.keys(failure.fields)[0];
-    const control = first ? placeControl(first) : null;
-    if (control) {
-      bringIntoView(control);
-      return;
-    }
-    if (alertBox.current) bringIntoView(alertBox.current);
+    const watch = new MutationObserver(() => {
+      if (dialogOpen()) return;
+      watch.disconnect();
+      const active = document.activeElement;
+      if (active && active !== document.body) return;
+      const el = target();
+      if (el) bringIntoView(el);
+    });
+    watch.observe(document.body, { childList: true });
+    return () => watch.disconnect();
   }, [failures]);
 
   // Focus moved by an Add, a Remove or a Move goes to its target once the change is drawn.
@@ -340,8 +370,11 @@ function Designer({ table, tables, report, save, currentVersion }: DesignerProps
   function removeLine(part: 'sort' | 'groups' | 'values', n: number) {
     const lines: Keyed<object>[] = design[part];
     const neighbour = lines[n + 1] ?? lines[n - 1];
+    // With no line left and Add unavailable (no field fits), the part itself takes focus.
     const target = neighbour ? `[data-line="${part}-${neighbour.key}"] select` : `[data-add="${part}"]`;
-    if (change((d) => ({ ...d, [part]: (d[part] as Keyed<object>[]).filter((_, i) => i !== n) }))) focusLater({ selector: target });
+    if (change((d) => ({ ...d, [part]: (d[part] as Keyed<object>[]).filter((_, i) => i !== n) }))) {
+      focusLater({ selector: target, fallback: `[data-place="${part}"]` });
+    }
   }
 
   function changeLine<K extends 'sort' | 'groups' | 'values'>(part: K, n: number, next: Partial<Design[K][number]>) {
@@ -360,12 +393,22 @@ function Designer({ table, tables, report, save, currentVersion }: DesignerProps
     [order[index], order[to]] = [order[to]!, order[index]!];
     const fieldId = fieldLines[index]!.fieldId;
     if (!change((d) => ({ ...d, fields: order }))) return;
-    setMoved(`${fieldName(table, fieldId)} moved to position ${to + 1} of ${order.length}`);
+    setMoved(`${lineName(fieldId)} moved to position ${to + 1} of ${order.length}`);
     const line = `[data-line="field-${CSS.escape(fieldId)}"]`;
     focusLater({ selector: `${line} button[data-move="${dir}"]`, fallback: `${line} button[data-move="${dir === 'up' ? 'down' : 'up'}"]` });
   }
 
   function showField(fieldId: string, on: boolean) {
+    if (!on && goneIds.includes(fieldId)) {
+      // A field no longer in the table can't be shown again: its line leaves the list, and focus goes to a neighbour's Show.
+      const index = fieldLines.findIndex((l) => l.fieldId === fieldId);
+      const neighbour = fieldLines[index + 1] ?? fieldLines[index - 1];
+      if (change((d) => ({ ...d, fields: fieldLinesFor(d.fields, table).filter((l) => l.fieldId !== fieldId) }))) {
+        focusLater({ selector: neighbour ? `[data-line="field-${CSS.escape(neighbour.fieldId)}"] input` : '[data-place="columns"]',
+          fallback: '[data-place="columns"]' });
+      }
+      return;
+    }
     change((d) => ({ ...d, fields: fieldLinesFor(d.fields, table).map((l) => (l.fieldId === fieldId ? { ...l, on } : l)) }));
   }
 
@@ -376,25 +419,33 @@ function Designer({ table, tables, report, save, currentVersion }: DesignerProps
 
   // ---- Save
 
+  /**
+   * Saves the design: over the stored report with `overVersion` (its version as now saved) or the version it was opened
+   * at, or as a new report once the stored one was deleted. While it is out every control is held and keeps focus, and
+   * the last failure's alert stays with its buttons held until the answer replaces it.
+   */
   async function submit(overVersion?: number) {
-    if (!ready || out.current || !checked.ok) return;
+    if (!canSave || out.current || !checked.ok) return;
     out.current = true;
     setSaving(true);
-    setFailure(null);
     const input: ReportInput = { name: design.name, ...checked.report };
     try {
-      const sendVersion = overVersion ?? version;
-      const saved = await save(input, sendVersion);
+      const saved = gone && create ? await create(input) : await save(input, overVersion ?? version);
       await refreshReports(queryClient, { id: table.id, appId: table.appId });
       leave.allowLeave();
       navigate(`/reports/${encodeURIComponent(saved.id)}`);
     } catch (err) {
-      setFailure(failureOf(err));
-      setFailures((n) => n + 1);
-      setSaving(false);
+      failed(failureOf(err, report !== null && !gone));
     } finally {
       out.current = false;
     }
+  }
+
+  function failed(next: Failure) {
+    if (next.saveAsNew) setGone(true);
+    setFailure(next);
+    setFailures((n) => n + 1);
+    setSaving(false);
   }
 
   /** Fetches the report's version as now saved and saves the same design over it. */
@@ -406,9 +457,9 @@ function Designer({ table, tables, report, save, currentVersion }: DesignerProps
     try {
       latest = await currentVersion();
     } catch (err) {
-      setFailure({ ...failureOf(err), overwrite: true, tryAgain: false });
-      setFailures((n) => n + 1);
-      setSaving(false);
+      const next = failureOf(err, true);
+      // A fetch that may go through if sent again is offered again as it was asked for.
+      failed(next.tryAgain ? { ...next, tryAgain: false, overwrite: true } : next);
       out.current = false;
       return;
     }
@@ -470,14 +521,14 @@ function Designer({ table, tables, report, save, currentVersion }: DesignerProps
               onChange={(filter) => change((d) => ({ ...d, filter }))} />
             {design.kind === 'list' ? (
               <>
-                <fieldset className="design-part" data-place="columns" aria-describedby={shownProblems.columns ? 'columns-problem' : undefined}>
+                <fieldset className="design-part" data-place="columns" tabIndex={-1} aria-describedby={shownProblems.columns ? 'columns-problem' : undefined}>
                   <legend>Fields shown</legend>
                   {shownProblems.columns ? <p id="columns-problem" className="field-error">{shownProblems.columns}</p> : null}
                   <p role="status" className="sr-only">{moved}</p>
                   <ol className="design-lines">
                     {fieldLines.map((line, index) => (
                       <li key={line.fieldId} data-line={`field-${line.fieldId}`}>
-                        <FieldShownLine name={fieldName(table, line.fieldId)} on={line.on} held={held} first={index === 0}
+                        <FieldShownLine name={lineName(line.fieldId)} on={line.on} held={held} first={index === 0}
                           last={index === fieldLines.length - 1} onShow={(on) => showField(line.fieldId, on)}
                           onMove={(dir) => moveField(index, dir)} />
                       </li>
@@ -502,7 +553,7 @@ function Designer({ table, tables, report, save, currentVersion }: DesignerProps
                     problem={shownProblems.groupBy} problemId="group-by-problem"
                     onChange={(groupBy) => change((d) => ({ ...d, groupBy }))} />
                 </fieldset>
-                <TotalsPart table={table} tables={tables} fieldLines={fieldLines} totals={design.totals} body={body}
+                <TotalsPart table={table} tables={tables} nameOf={lineName} fieldLines={fieldLines} totals={design.totals} body={body}
                   problems={shownProblems} held={held} anyNumber={numberFields.length > 0} onToggle={toggleTotal} />
               </>
             ) : (
@@ -540,17 +591,18 @@ function Designer({ table, tables, report, save, currentVersion }: DesignerProps
           {alert ? (
             <div key={failures} ref={alertBox} role="alert" tabIndex={-1} className="form-alert grid-alert save-alert">
               <span>{alert}</span>
-              {failure?.tryAgain ? <button type="button" disabled={saving} onClick={() => void submit()}>Try again</button> : null}
-              {failure?.overwrite ? <button type="button" disabled={saving} onClick={() => void saveOver()}>Save over their changes</button> : null}
+              {failure?.tryAgain ? <button type="button" {...hold} onClick={() => { if (!saving) void submit(); }}>Try again</button> : null}
+              {failure?.overwrite ? <button type="button" {...hold} onClick={() => { if (!saving) void saveOver(); }}>Save over their changes</button> : null}
+              {failure?.saveAsNew ? <button type="button" {...hold} onClick={() => { if (!saving) void submit(); }}>Save as a new report</button> : null}
             </div>
           ) : null}
           {/* Says why Save is off as the reason appears or changes, and the server's words about a part after a save; an
               empty region says nothing. */}
           <p role="status" className="field-error list-problem">
-            {reasons.join(' ')}
-            {serverSaid.length > 0 ? <span key={failures}>{`${reasons.length > 0 ? ' ' : ''}${serverSaid.join(' ')}`}</span> : null}
+            {saving ? SAVING_REPORT : reasons.join(' ')}
+            {serverSaid.length > 0 && !saving ? <span key={failures}>{`${reasons.length > 0 ? ' ' : ''}${serverSaid.join(' ')}`}</span> : null}
           </p>
-          <button type="submit" className="primary" disabled={!ready}>Save</button>
+          <button type="submit" className="primary" disabled={!canSave} {...hold}>Save</button>
         </div>
       </form>
       {leave.prompt}
@@ -631,7 +683,7 @@ function LinesPart({ legend, part, problem, addLabel, held, full, fullText, none
   const id = useId();
   const hintId = `${id}-none`;
   return (
-    <fieldset className="design-part" data-place={part} aria-describedby={problem ? `${id}-problem` : undefined}>
+    <fieldset className="design-part" data-place={part} tabIndex={-1} aria-describedby={problem ? `${id}-problem` : undefined}>
       <legend>{legend}</legend>
       {intro}
       {problem ? <p id={`${id}-problem`} className="field-error">{problem}</p> : null}
@@ -823,8 +875,8 @@ function ValueLine({ n, table, fields, value, problem, held, onRemove, onChange 
  * A list's totals: a group for each shown field that holds numbers (or already has a total), each with Sum, Average,
  * Smallest and Largest. A total's message goes under its field's group.
  */
-function TotalsPart({ table, tables, fieldLines, totals, body, problems, held, anyNumber, onToggle }: {
-  table: TableDef; tables: ReadonlyMap<string, TableDef>; fieldLines: FieldLine[]; totals: ReportTotal[]; body: ReportBody;
+function TotalsPart({ table, tables, nameOf, fieldLines, totals, body, problems, held, anyNumber, onToggle }: {
+  table: TableDef; tables: ReadonlyMap<string, TableDef>; nameOf(fieldId: string): string; fieldLines: FieldLine[]; totals: ReportTotal[]; body: ReportBody;
   problems: Record<string, string>; held: boolean; anyNumber: boolean; onToggle(fieldId: string, fn: TotalFn, on: boolean): void;
 }) {
   const id = useId();
@@ -845,7 +897,7 @@ function TotalsPart({ table, tables, fieldLines, totals, body, problems, held, a
             return (
               <li key={line.fieldId}>
                 <fieldset className="design-line report-line" data-place={`totals-of-${line.fieldId}`} aria-describedby={message ? messageId : undefined}>
-                  <legend>{`Totals of ${fieldName(table, line.fieldId)}`}</legend>
+                  <legend>{`Totals of ${nameOf(line.fieldId)}`}</legend>
                   <div className="line-body totals-fns">
                     {TOTAL_FNS.map((fn) => (
                       <label key={fn} className="check">

@@ -1,14 +1,15 @@
 // web/src/reports/ReportDesigner.test.tsx
-import { screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReportDef, ReportView, SummaryResult, TableDef } from '@shortline/shared';
+import { field } from '../tables/fixtures';
 import { FIELD_GONE_NAME } from '@shortline/shared/filter';
 import { REPORT_MESSAGES } from '@shortline/shared/reports';
 import { App } from '../App';
 import { machine } from '../tables/fixtures';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { appTables, loadsResult, loadsThisMonth, loadsView, openByMachine, openPage1, openView, workOrders } from './fixtures';
-import { FIX_PARTS, NO_REPORT_FIELDS, PREVIEW_STALE, previewShowsText } from './ReportDesigner';
+import { FIX_PARTS, NO_ORDER_FIELDS, NO_REPORT_FIELDS, PREVIEW_STALE, REPORT_DELETED, SAVING_REPORT, previewShowsText } from './ReportDesigner';
 
 const base = {
   'GET /api/me': { body: owner }, 'GET /api/tables/t20': { body: workOrders }, 'GET /api/apps/app1/tables': { body: appTables },
@@ -344,6 +345,8 @@ test('a save met by a session that ended opens the sign-in dialog; once signed i
   await user.type(within(dialog).getByLabelText('Password'), 'correct horse 1');
   await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
   await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  // The dialog gives focus back to Save, which was held (never disabled) while the save was out.
+  expect(screen.getByRole('button', { name: 'Save' })).toHaveFocus();
   expect(screen.getByRole('alert')).toHaveTextContent('Not saved. Your session ended. Sign in, then try again.');
   expect(screen.getByLabelText('Report name')).toHaveValue('Shop orders');
   expect(within(group('Sort 2')).getByLabelText('Sort by')).toHaveValue('f_cost');
@@ -452,4 +455,249 @@ test('a report that does not exist is not found', async () => {
   mockApi({ 'GET /api/me': { body: owner } });
   renderApp(<App />, '/reports/nope/edit');
   expect(await screen.findByText("This report doesn't exist or you don't have access to it.")).toBeInTheDocument();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Review round 1: focus while a save is out, a report deleted while it is changed, and the guards.
+
+const BUSY = { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } };
+const CHANGED = { status: 409, body: { error: { code: 'conflict', message: REPORT_MESSAGES.changed } } };
+const GONE = { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } };
+type Answer = { status?: number; body: unknown };
+
+/** Serves `routes`; each PATCH takes the next of `answers` and is held until the test releases it. */
+function gatedPatches(routes: Record<string, Answer>, answers: Answer[]) {
+  const gates: (() => void)[] = [];
+  fetchMock.mockResponse(async (req) => {
+    const path = new URL(req.url, 'http://localhost').pathname;
+    if (req.method === 'PATCH') {
+      const answer = answers.shift() ?? { body: {} };
+      await new Promise<void>((resolve) => { gates.push(resolve); });
+      return { status: answer.status ?? 200, body: JSON.stringify(answer.body) };
+    }
+    const hit = routes[`${req.method} ${path}`];
+    return hit ? { status: hit.status ?? 200, body: JSON.stringify(hit.body) } : { status: 404, body: JSON.stringify({ error: { code: 'not_found', message: 'unmocked' } }) };
+  });
+  return gates;
+}
+
+test('while a save is out the button pressed keeps focus and is held, the bar says a save is running, and a press sends nothing: Save, Try again, Save over their changes', async () => {
+  const gates = gatedPatches({ ...base, 'GET /api/reports/rp1': { body: openView } }, [BUSY, CHANGED, { body: { ...openByMachine, version: 4 } }]);
+  renderApp(<App />, '/reports/rp1/edit');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Report name'), '!');
+  const save = screen.getByRole('button', { name: 'Save' });
+  await user.click(save);
+  await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+  expect(save).toHaveFocus();
+  expect(save).toHaveAttribute('aria-disabled', 'true');
+  expect(save).not.toBeDisabled();
+  expect(announced()).toContain(SAVING_REPORT);
+  await user.click(save);
+  await user.keyboard('{Enter}');
+  fireEvent.submit(document.querySelector('.report-design form')!);
+  expect(sent('PATCH')).toHaveLength(1);
+  gates[0]!();
+  const busy = await screen.findByRole('alert');
+  await vi.waitFor(() => expect(busy).toHaveFocus());
+  const tryAgain = within(busy).getByRole('button', { name: 'Try again' });
+  await user.click(tryAgain);
+  await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(2));
+  // The alert stays, with its button held and focused, until the answer replaces it.
+  expect(tryAgain).toBeInTheDocument();
+  expect(tryAgain).toHaveFocus();
+  expect(tryAgain).toHaveAttribute('aria-disabled', 'true');
+  await user.click(tryAgain);
+  expect(sent('PATCH')).toHaveLength(2);
+  gates[1]!();
+  await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(REPORT_MESSAGES.changed));
+  const changed = screen.getByRole('alert');
+  expect(changed).not.toBe(busy);
+  await vi.waitFor(() => expect(changed).toHaveFocus());
+  const over = within(changed).getByRole('button', { name: 'Save over their changes' });
+  await user.click(over);
+  await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(3));
+  expect(over).toHaveFocus();
+  expect(over).toHaveAttribute('aria-disabled', 'true');
+  expect(document.activeElement).not.toBe(document.body);
+  await user.click(over);
+  expect(sent('PATCH')).toHaveLength(3);
+  gates[2]!();
+  expect(await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' })).toBeInTheDocument();
+});
+
+test('a failure with the same words as the last is a fresh alert, and takes focus again', async () => {
+  const gates = gatedPatches(base, [BUSY, BUSY]);
+  renderApp(<App />, '/reports/rp1/edit');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Report name'), '!');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(gates).toHaveLength(1));
+  gates[0]!();
+  const first = await screen.findByRole('alert');
+  await user.click(within(first).getByRole('button', { name: 'Try again' }));
+  await vi.waitFor(() => expect(gates).toHaveLength(2));
+  gates[1]!();
+  await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
+  const second = screen.getByRole('alert');
+  expect(second).toHaveTextContent('Not saved. Someone else is changing this app. Try again.');
+  await vi.waitFor(() => expect(second).toHaveFocus());
+});
+
+test('a session that ends on Try again: once signed in, focus is on the new alert, not the page body', async () => {
+  mockApi({ ...base, 'PATCH /api/reports/rp1': BUSY });
+  renderApp(<App />, '/reports/rp1/edit');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Report name'), '!');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const first = await screen.findByRole('alert');
+  mockApi({ ...base, 'POST /api/auth/login': { body: {} }, 'PATCH /api/reports/rp1': { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in to continue' } } } });
+  await user.click(within(first).getByRole('button', { name: 'Try again' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Your session ended' });
+  await user.type(within(dialog).getByLabelText('Password'), 'correct horse 1');
+  await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  const alert = screen.getByRole('alert');
+  expect(alert).toHaveTextContent('Not saved. Your session ended. Sign in, then try again.');
+  await vi.waitFor(() => expect(alert).toHaveFocus());
+});
+
+test('two submits in one tick send one save', async () => {
+  const gates = gatedPatches(base, [{ body: { ...openByMachine, version: 4 } }]);
+  renderApp(<App />, '/reports/rp1/edit');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Report name'), '!');
+  const form = document.querySelector('.report-design form')!;
+  fireEvent.submit(form);
+  fireEvent.submit(form);
+  await vi.waitFor(() => expect(gates).toHaveLength(1));
+  expect(sent('PATCH')).toHaveLength(1);
+  gates[0]!();
+  expect(await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' })).toBeInTheDocument();
+  expect(sent('PATCH')).toHaveLength(1);
+});
+
+test('a preview pressed twice while it runs sends one request', async () => {
+  const gate = { release: () => {} };
+  fetchMock.mockResponse(async (req) => {
+    const path = new URL(req.url, 'http://localhost').pathname;
+    if (req.method === 'POST' && path === '/api/tables/t20/reports/preview') {
+      await new Promise<void>((resolve) => { gate.release = resolve; });
+      return { body: JSON.stringify(openPage1) };
+    }
+    const hit = (base as Record<string, { body: unknown }>)[`${req.method} ${path}`];
+    return hit ? { body: JSON.stringify(hit.body) } : { status: 404, body: JSON.stringify({ error: { code: 'not_found', message: 'unmocked' } }) };
+  });
+  renderApp(<App />, '/reports/rp1/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Edit Open work orders by machine' });
+  const preview = screen.getByRole('region', { name: 'Preview' });
+  const press = within(preview).getByRole('button', { name: 'Preview' });
+  // Both presses before the page draws again, so the second meets the button as it was.
+  act(() => {
+    press.click();
+    press.click();
+  });
+  await vi.waitFor(() => expect(sent('POST', '/api/tables/t20/reports/preview')).toHaveLength(1));
+  await user.click(press);
+  expect(sent('POST', '/api/tables/t20/reports/preview')).toHaveLength(1);
+  gate.release();
+  expect(await within(preview).findByRole('table')).toBeInTheDocument();
+  expect(sent('POST', '/api/tables/t20/reports/preview')).toHaveLength(1);
+});
+
+test('a change sent to a control while a save is out changes nothing', async () => {
+  const gates = gatedPatches(base, [BUSY]);
+  renderApp(<App />, '/reports/rp1/edit');
+  const user = userEvent.setup();
+  const name = await screen.findByLabelText('Report name');
+  await user.type(name, '!');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(gates).toHaveLength(1));
+  // Straight to the controls' own change handlers, past what the browser would hold back.
+  fireEvent.change(name, { target: { value: 'Changed while held' } });
+  fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'summary' } });
+  fireEvent.change(within(group('Sort 1')).getByLabelText('Order'), { target: { value: 'desc' } });
+  fireEvent.click(within(group('Title')).getByLabelText('Show'));
+  gates[0]!();
+  await screen.findByRole('alert');
+  expect(name).toHaveValue('Open work orders by machine!');
+  expect(screen.getByLabelText('Kind')).toHaveValue('list');
+  expect(within(group('Sort 1')).getByLabelText('Order')).toHaveValue('asc');
+  expect(within(group('Title')).getByLabelText('Show')).toBeChecked();
+});
+
+describe('a report deleted while it is being changed', () => {
+  const asNew = { ...openByMachine, id: 'rp9', name: 'Open work orders by machine!', version: 1 };
+  const newRoutes = { 'POST /api/tables/t20/reports': { status: 201, body: asNew }, 'GET /api/reports/rp9': { body: { ...openView, report: asNew } },
+    'GET /api/reports/rp9/run': { body: openPage1 } };
+
+  test('Save answered not found says so, keeps everything, and offers Save as a new report, which opens the new report', async () => {
+    mockApi({ ...base, ...newRoutes, 'PATCH /api/reports/rp1': GONE });
+    renderApp(<App />, '/reports/rp1/edit');
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Report name'), '!');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(REPORT_DELETED);
+    await vi.waitFor(() => expect(alert).toHaveFocus());
+    expect(within(alert).queryByRole('button', { name: 'Save over their changes' })).not.toBeInTheDocument();
+    expect(within(alert).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Report name')).toHaveValue('Open work orders by machine!');
+    await user.click(within(alert).getByRole('button', { name: 'Save as a new report' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine!' })).toBeInTheDocument();
+    expect(sent('PATCH')).toHaveLength(1);
+    const { name: _n, ...rest } = openInput;
+    expect(sent('POST')).toEqual([{ name: 'Open work orders by machine!', ...rest }]);
+  });
+
+  test('after a conflict, Save over their changes meeting a deleted report offers Save as a new report once, with no loop', async () => {
+    mockApi({ ...base, ...newRoutes, 'PATCH /api/reports/rp1': CHANGED });
+    renderApp(<App />, '/reports/rp1/edit');
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Report name'), '!');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const changed = await screen.findByRole('alert');
+    mockApi({ ...base, ...newRoutes, 'GET /api/reports/rp1': GONE, 'PATCH /api/reports/rp1': CHANGED });
+    await user.click(within(changed).getByRole('button', { name: 'Save over their changes' }));
+    await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(REPORT_DELETED));
+    const alert = screen.getByRole('alert');
+    expect(within(alert).queryByRole('button', { name: 'Save over their changes' })).not.toBeInTheDocument();
+    expect(within(alert).getAllByRole('button')).toHaveLength(1);
+    await user.click(within(alert).getByRole('button', { name: 'Save as a new report' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine!' })).toBeInTheDocument();
+    expect(sent('PATCH')).toHaveLength(1);
+    expect(sent('POST')).toHaveLength(1);
+  });
+});
+
+test('removing the only sort when no field can order records leaves focus on the Sorting part', async () => {
+  const photos: TableDef = { id: 't40', appId: 'app1', name: 'Photos', labelFieldId: null, fields: [field('f_ph', 't40', 'Photos', 'attachment', null, 0)] };
+  const stored: ReportDef = { id: 'rp4', tableId: 't40', version: 1, name: 'Photos', kind: 'list', filter: { match: 'all', conditions: [] },
+    columns: ['f_ph'], sort: [{ fieldId: 'f_old', dir: 'asc' }], groupBy: null, totals: [] };
+  mockApi({ ...base, 'GET /api/reports/rp4': { body: { report: stored, table: photos, timeZone: 'UTC' } } });
+  renderApp(<App />, '/reports/rp4/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Edit Photos' });
+  expect(screen.getByRole('button', { name: 'Add sort' })).toBeDisabled();
+  expect(within(group('Sorting')).getByText(NO_ORDER_FIELDS)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Remove sort 1' }));
+  await vi.waitFor(() => expect(group('Sorting')).toHaveFocus());
+});
+
+test('fields no longer in the table are named apart while shown, and leave the list once not shown', async () => {
+  const stored: ReportDef = { ...(openByMachine as Extract<ReportDef, { kind: 'list' }>), columns: ['f_title', 'f_gone1', 'f_gone2'], totals: [] };
+  mockApi({ ...base, 'GET /api/reports/rp1': { body: { ...openView, report: stored } } });
+  renderApp(<App />, '/reports/rp1/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Edit Open work orders by machine' });
+  const names = () => [...group('Fields shown').querySelectorAll('ol > li legend')].map((l) => l.textContent);
+  expect(names().slice(0, 3)).toEqual(['Title', `${FIELD_GONE_NAME} (1)`, `${FIELD_GONE_NAME} (2)`]);
+  await user.click(within(group(`${FIELD_GONE_NAME} (1)`)).getByLabelText('Show'));
+  expect(names().slice(0, 2)).toEqual(['Title', FIELD_GONE_NAME]);
+  await vi.waitFor(() => expect(within(group(FIELD_GONE_NAME)).getByLabelText('Show')).toHaveFocus());
+  await user.click(within(group(FIELD_GONE_NAME)).getByLabelText('Show'));
+  expect(names()).not.toContain(FIELD_GONE_NAME);
+  await vi.waitFor(() => expect(within(group('Equipment')).getByLabelText('Show')).toHaveFocus());
+  expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
 });

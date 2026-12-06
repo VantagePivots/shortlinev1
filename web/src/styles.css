@@ -402,7 +402,10 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .report-design .design-part { margin: 0 0 24px; }
 .report-design .design-part > .hint { margin: 0 0 8px; }
 .report-design .design-part > .design-lines { margin-bottom: 8px; }
-.report-design .report-line legend { float: none; width: auto; padding: 8px 0 4px; }
+/* The legend floats so it sits inside its box as a heading line, and a long field name wraps there rather than across the
+   box's border. */
+.report-design .report-line legend { float: left; width: 100%; padding: 8px 0 4px; overflow-wrap: anywhere; }
+.report-design .report-line > .line-body, .report-design .report-line > .line-remove { clear: both; }
 .report-design .report-line .line-body, .report-design [data-place='groupBy'] > .line-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px 12px; padding-right: 0; }
 .report-design .line-body > .field { min-width: 0; margin: 0; }
 .report-design .report-line .line-remove { display: flex; justify-content: flex-end; margin-top: 4px; }
