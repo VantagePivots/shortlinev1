@@ -206,6 +206,27 @@ describe('two levels and (empty)', () => {
       .toEqual([['(empty)', 5, '31', [['(empty)', 5, '31']]]]);
   });
 
+  test('the same field grouped at both levels, for every kind of key, nests each group under itself alone, in either direction', async () => {
+    const w = await buildWorkshop(makeHarness);
+    await w.order({ title: 'a', machine: w.m.jd.id, status: 'Open', cost: '1', due: '2026-11-03', done: true });
+    await w.order({ title: 'b', machine: w.m.kubota.id, status: 'Done', cost: '2', due: '2026-12-01' });
+    await w.order({ title: 'a', machine: w.m.jd.id, status: 'Open', cost: '1', due: '2026-11-20' });
+    await w.order({ title: 'c' });
+    await w.order({ title: 'b', machine: w.m.kubota.id, status: 'Done', cost: '2', due: '2026-12-05' });
+    const kinds = [['link', w.f.machine, null], ['text', w.f.title, null], ['choice', w.f.status, null], ['number', w.f.cost, null],
+      ['date', w.f.due, 'month'], ['checkbox', w.f.done, null], ['lookup', w.f.machineMake, null], ['formula', w.f.doubled, null]] as const;
+    for (const [kind, fieldId, bucket] of kinds) {
+      for (const second of ['asc', 'desc'] as const) {
+        const one = await w.store.summarise(w.ctx, w.workOrders, summary({ groups: [{ fieldId, bucket, dir: 'asc' }] }));
+        const two = await w.store.summarise(w.ctx, w.workOrders, summary({ groups: [{ fieldId, bucket, dir: 'asc' }, { fieldId, bucket, dir: second }] }));
+        const self = (g: SummaryGroup) => [g.label, g.value, g.count];
+        expect.soft([kind, second, two.groups.map((g) => [...self(g), g.groups!.map(self)])])
+          .toEqual([kind, second, one.groups.map((g) => [...self(g), [self(g)]])]);
+        expect(one.groups.length).toBeGreaterThan(1);
+      }
+    }
+  });
+
   test('1,000 group rows of both levels together: ten groups of 99 all come back; one more of either level is left out and said to be', async () => {
     const w = await buildWorkshop(makeHarness);
     const t = qualified(w.ctx.accountId, w.workOrders.id);

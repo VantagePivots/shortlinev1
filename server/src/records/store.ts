@@ -763,6 +763,8 @@ export class RecordStore {
       const fenced = `select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from}`
         + `${decision.recordFilter ? ` where ${p.fragment(decision.recordFilter)}` : ''} offset 0`;
       const named = levels.flatMap(({ sql }, i) => [`${sql.key} as _g${i}`, `${sql.order} as _go${i}`, ...(sql.label ? [`${sql.label} as _gl${i}`] : [])]);
+      // Fenced so the same field grouped at both levels keeps two keys: flattened, the planner merges the two identical
+      // keys and second-level groups come back under the wrong parent.
       const kept = `select q.*, ${named.join(', ')} from (${fenced}) as q${cond ? ` where ${cond}` : ''} offset 0`;
 
       const items = [
