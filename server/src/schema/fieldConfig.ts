@@ -133,13 +133,14 @@ async function checkFormulaConfig(q: Queryable, appId: string, tableId: string, 
 }
 
 /**
- * Checks a new field's settings against the current design and returns them in stored form; null for a plain field.
+ * Checks a new field's settings against the current design and returns them in stored form; null for a plain field
+ * and an attachment field, which have none.
  * The first failing check is reported as a field message.
  */
 export async function checkFieldConfig(
   q: Queryable, appId: string, tableId: string, type: FieldType, raw: unknown,
 ): Promise<StoredConfig | null> {
-  if (isPlainType(type)) {
+  if (isPlainType(type) || type === 'attachment') {
     if (raw !== undefined && raw !== null) throw invalid('config', 'Only link, lookup, rollup and formula fields have settings');
     return null;
   }

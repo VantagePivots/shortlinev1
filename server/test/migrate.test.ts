@@ -7,7 +7,7 @@ test('migrations create the core tables and are safe to rerun', async () => {
   const h = await makeHarness();                       // already ran them once
   const { rows } = await h.pool.query(`select table_name from information_schema.tables where table_schema = 'core'`);
   expect(rows.map((r) => r.table_name as string).sort()).toEqual([
-    'accounts', 'app_admins', 'apps', 'email_tokens', 'fields', 'form_fields', 'forms',
+    'accounts', 'app_admins', 'apps', 'email_tokens', 'fields', 'file_removals', 'files', 'form_fields', 'forms',
     'login_failures', 'sessions', 'tables', 'users']);
   expect(await runMigrations(h.pool)).toEqual([]);
 });
@@ -23,7 +23,7 @@ test('002 adds field settings and allows the three new field types', async () =>
   const insert = (type: string) => h.pool.query(
     `insert into core.fields (id, table_id, name, type, position) values (gen_random_uuid(), $1, $2, $2, 0)`, [t.id, type]);
   await expect(insert('rollup')).resolves.toBeDefined();
-  await expect(insert('attachment')).rejects.toMatchObject({ code: '23514' });
+  await expect(insert('video')).rejects.toMatchObject({ code: '23514' });
 });
 
 test('004 allows formula fields', async () => {
@@ -103,4 +103,31 @@ test('008 moves accounts on zone names the browser reads differently to UTC, and
   const { rows } = await h.pool.query<{ id: string; time_zone: string }>('select id, time_zone from core.accounts where id = any($1)', [accounts]);
   const zoneOf = new Map(rows.map((r) => [r.id, r.time_zone]));
   expect(accounts.map((id) => zoneOf.get(id))).toEqual(['UTC', 'UTC', 'UTC', 'UTC', 'UTC', 'Europe/Paris', 'America/Los_Angeles', 'UTC']);
+});
+
+test('009 keeps files with their table and field, allows the attachment type, and queues every deleted file', async () => {
+  const h = await makeHarness();
+  const cols = await h.pool.query(`select column_name, is_nullable from information_schema.columns
+    where table_schema = 'core' and table_name = 'files'`);
+  expect(Object.fromEntries(cols.rows.map((c) => [c.column_name, c.is_nullable]))).toEqual({
+    id: 'NO', account_id: 'NO', table_id: 'NO', field_id: 'NO', record_id: 'YES', name: 'NO', content_type: 'NO', size_bytes: 'NO',
+    sha256: 'NO', has_thumb: 'NO', uploaded_by: 'YES', created_at: 'NO', attached_at: 'YES' });
+  const o = await h.signUpVerified();
+  const app = (await h.app.inject({ method: 'POST', url: '/api/apps', headers: { cookie: o.cookie }, payload: { name: 'Shop' } })).json();
+  const t = (await h.app.inject({ method: 'POST', url: `/api/apps/${app.id}/tables`, headers: { cookie: o.cookie }, payload: { name: 'Parts' } })).json();
+  const field = (await h.pool.query(
+    `insert into core.fields (id, table_id, name, type, position) values (gen_random_uuid(), $1, 'Photos', 'attachment', 0) returning id`, [t.id])).rows[0].id;
+  const insert = (record: string | null, attached: string | null) => h.pool.query(
+    `insert into core.files (id, account_id, table_id, field_id, record_id, name, content_type, size_bytes, sha256, attached_at)
+     values (gen_random_uuid(), $1, $2, $3, $4::bigint, 'a.jpg', 'image/jpeg', 10, 'x', $5::timestamptz) returning id`,
+    [o.accountId, t.id, field, record, attached]);
+  // Attached means both a record and a time; pending means neither.
+  await expect(insert('1', null)).rejects.toMatchObject({ code: '23514' });
+  await expect(insert(null, '2026-12-07T00:00:00Z')).rejects.toMatchObject({ code: '23514' });
+  const pending = (await insert(null, null)).rows[0].id as string;
+  const attached = (await insert('1', '2026-12-07T00:00:00Z')).rows[0].id as string;
+  await h.pool.query('delete from core.files where id = $1', [pending]);
+  await h.pool.query('delete from core.accounts where id = $1', [o.accountId]);
+  const queued = await h.pool.query('select file_id, account_id, not_before <= now() as due from core.file_removals order by file_id');
+  expect(queued.rows).toEqual([pending, attached].sort().map((id) => ({ file_id: id, account_id: o.accountId, due: true })));
 });

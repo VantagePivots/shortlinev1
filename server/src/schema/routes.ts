@@ -5,6 +5,8 @@ import { AppError } from '../errors.js';
 import { notFound } from '../lib/common.js';
 import { authorize } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext } from '../access/context.js';
+import { fileCounts } from '../files/meta.js';
+import { storeError } from '../records/store.js';
 import {
   addField, createTable, deleteField, deleteTable, listTables, renameTable, tableIdOfField, updateField, updateTable,
 } from './service.js';
@@ -39,6 +41,17 @@ export function registerSchemaRoutes(app: FastifyInstance, deps: { pool: Pool })
     const { ctx } = await resolveTableContext(pool, req.me, req.params.tableId);
     await deleteTable(pool, ctx, req.params.tableId);
     return reply.status(204).send();
+  });
+
+  // What a delete would take with it: the table's attached files, in all and by field. Read as 'view' of the table.
+  app.get<{ Params: { tableId: string } }>('/api/tables/:tableId/files/count', guard, async (req) => {
+    const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
+    if (!(await authorize(ctx, 'view', table.id)).allowed) throw new AppError('forbidden', "You don't have access to this table");
+    try {
+      return await fileCounts(pool, ctx.accountId, table.id);
+    } catch (err) {
+      throw storeError(err, app.log, 'files');
+    }
   });
 
   app.post<{ Params: { tableId: string } }>('/api/tables/:tableId/fields', guard, async (req, reply) => {

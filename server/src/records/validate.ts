@@ -1,7 +1,7 @@
 import type { FieldDef } from '@shortline/shared';
 import { UNKNOWN_FIELD } from '@shortline/shared/forms';
 import { NUMBER_PATTERN } from '../lib/common.js';
-import { isCalculatedType } from '../schema/fieldTypes.js';
+import { hasColumn, isCalculatedType } from '../schema/fieldTypes.js';
 
 export type Validated =
   | { ok: true; values: Record<string, string | boolean | null> } // keyed by field id, ready to bind
@@ -37,6 +37,7 @@ function isRealDate(s: string): boolean {
 }
 
 const isCalculated = (field: FieldDef): boolean => isCalculatedType(field.type);
+const READ_ONLY = "You can't change this field";
 
 /** A value for a plain field or a link as it is stored (an id for a link), or the message saying what is wrong with it. */
 export function checkValue(field: FieldDef, v: unknown): Checked {
@@ -103,7 +104,8 @@ export function validateRecordInput(
     const field = byId.get(id);
     if (!field) problems[id] = UNKNOWN_FIELD;
     else if (isCalculated(field)) problems[id] = 'This field is calculated';
-    else if (readOnlyFieldIds.has(id)) problems[id] = "You can't change this field";
+    // An attachment field has no column; records do not yet take its files, so no value is written for it.
+    else if (readOnlyFieldIds.has(id) || !hasColumn(field.type)) problems[id] = READ_ONLY;
   }
 
   for (const field of fields) {
@@ -121,7 +123,7 @@ export function validateRecordInput(
       problems[id] = FIELD_REQUIRED;
       continue;
     }
-    if (raw === undefined) continue;
+    if (raw === undefined || !hasColumn(field.type)) continue;
     if (raw === null) {
       values[id] = null;
       continue;

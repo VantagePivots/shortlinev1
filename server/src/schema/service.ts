@@ -7,6 +7,7 @@
 // belongs to the caller's app; one that finds its app or table gone answers not_found.
 import { randomUUID } from 'node:crypto';
 import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
+import { ATTACHMENT_CANT } from '@shortline/shared/files';
 import { checkFormula, formulaErrorText, recordNameField } from '@shortline/shared/formula';
 import { authorize, type AccessContext } from '../access/authorize.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
@@ -20,7 +21,7 @@ import { columnName, linkIndexName, qualified, quoteIdent } from '../tenant/name
 import { dependentsOfField, dependentsOfTable } from './dependents.js';
 import { checkFieldConfig, formulaTextOf, tablesToLock } from './fieldConfig.js';
 import { brokenDependents } from './formulaDesign.js';
-import { PG_TYPE, isCalculatedType, isFieldType, isPlainType, linkColumnSql } from './fieldTypes.js';
+import { PG_TYPE, hasColumn, isCalculatedType, isFieldType, isPlainType, linkColumnSql } from './fieldTypes.js';
 import { getTable, getTables, withFormulaText } from './load.js';
 
 export { getTable };
@@ -113,12 +114,13 @@ export async function createTable(pool: Pool, ctx: AccessContext, rawName: strin
 
 const notALabelField = () => invalid({ labelFieldId: 'Choose a field of this table that is not a link, lookup or rollup' });
 const labelFormulaNotSimple = () => invalid({ labelFieldId: "This formula uses a lookup or rollup, so it can't name records" });
+const labelAttachment = () => invalid({ labelFieldId: ATTACHMENT_CANT.nameRecords });
 
 /**
  * Applies a checked change to a table's name and the field its records are named by, in one transaction: the table
  * row, then the chosen field's row (the design lock order). The field must be a plain field or a simple formula of
  * this very table; a link, lookup or rollup, or any other id (one deleted meanwhile included), gets the same field
- * message, and a formula that is not simple gets its own.
+ * message, and a formula that is not simple and an attachment field each get their own.
  */
 async function changeTable(
   pool: Pool, ctx: AccessContext, tableId: string, change: { name?: string; labelFieldId?: string | null },
@@ -144,7 +146,10 @@ async function changeTable(
         const locked = await client.query('select 1 from core.fields where id = $1 and table_id = $2 for update', [chosen.id, tableId]);
         if (!locked.rows[0]) throw notALabelField();
         // A field may be chosen exactly when the shared record-name rule would name records by it.
-        if (recordNameField(own.fields, chosen.id) !== chosen) throw chosen.type === 'formula' ? labelFormulaNotSimple() : notALabelField();
+        if (recordNameField(own.fields, chosen.id) !== chosen) {
+          if (chosen.type === 'formula') throw labelFormulaNotSimple();
+          throw chosen.type === 'attachment' ? labelAttachment() : notALabelField();
+        }
       }
       try {
         await client.query('update core.tables set label_field_id = $2 where id = $1', [tableId, fieldId]);
@@ -307,6 +312,7 @@ export async function addField(
     }
     const own = qualified(ctx.accountId, tableId);
     const column = quoteIdent(columnName(id));
+    // Only a plain field and a link get a column (hasColumn); a calculated field and an attachment field run no DDL.
     if (isPlainType(type)) {
       await client.query(`alter table ${own} add column ${column} ${PG_TYPE[type]}`);
     } else if (config?.kind === 'link') {
@@ -468,7 +474,7 @@ export async function deleteField(pool: Pool, ctx: AccessContext, fieldId: strin
     const current = await lockField(client, ctx, fieldId);
     const dependents = await dependentsOfField(client, current.id);
     if (dependents.length > 0) throw new AppError('conflict', `Other fields depend on this field: ${dependents.join(', ')}`);
-    if (!isCalculatedType(current.type)) {
+    if (hasColumn(current.type)) {
       // Dropping a link column drops its constraint and index with it; the target table is locked first, as for a link add.
       const config = current.config;
       if (config?.kind === 'link' && config.targetTableId !== current.table_id) {
@@ -476,6 +482,7 @@ export async function deleteField(pool: Pool, ctx: AccessContext, fieldId: strin
       }
       await client.query(`alter table ${qualified(ctx.accountId, current.table_id)} drop column ${quoteIdent(columnName(current.id))}`);
     }
+    // An attachment field's files go with its row (core.files' foreign key), and the removal trigger queues each blob.
     await client.query('delete from core.fields where id = $1', [current.id]);
   });
 }
