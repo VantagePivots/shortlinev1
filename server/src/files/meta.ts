@@ -3,7 +3,7 @@ import { FILE_LIMITS, STORAGE_FULL, STORE_UNAVAILABLE } from '@shortline/shared/
 import type { Pool } from 'pg';
 import { withTransaction } from '../db.js';
 import { AppError } from '../errors.js';
-import { isForeignKeyViolation, isUuid, notFound } from '../lib/common.js';
+import { isForeignKeyViolation, isUuid, notFound, pgCode } from '../lib/common.js';
 import { storeError, type StoreLog } from '../records/store.js';
 import type { Queryable } from '../schema/load.js';
 import { fileKey, thumbKey } from '../tenant/names.js';
@@ -13,7 +13,11 @@ import type { FileStore } from './store.js';
  * Where the file code reports: database errors it answers plainly (as the record store does), and blobs it could not
  * remove or store (with the system's error code when there is one).
  */
-export interface FilesLog extends StoreLog { error(details: { fileId: string; reason: string; code?: string }, message: string): void }
+export interface FilesLog extends StoreLog {
+  /** A database error, or, with the file id, a cleanup step that failed and was left to the sweep. */
+  warn(details: { pgCode: string; pgMessage: string; fileId?: string }, message: string): void;
+  error(details: { fileId: string; reason: string; code?: string }, message: string): void;
+}
 
 /**
  * An upload's claim was gone when its file was to be recorded: the sweep took it (and the bytes stored by then), so
@@ -45,6 +49,14 @@ export async function fileCounts(q: Queryable, accountId: string, tableId: strin
   }
   return { total, byField };
 }
+
+/**
+ * How long before its due time a claim stops being recordable. The sweep only touches a claim once it is due, and a
+ * sweep that removed the bytes but failed to commit leaves the claim back as it was, bytes gone; so recording only a
+ * claim at least this far from due means no claim the sweep could have touched is ever recorded. Far above the
+ * statement timeout and the time any upload transaction takes; far below FILE_LIMITS.pendingHours.
+ */
+const CLAIM_MARGIN_MINUTES = 60;
 
 /** How many bytes the account's files hold, attached and pending together. */
 export async function accountFileBytes(q: Queryable, accountId: string): Promise<number> {
@@ -91,12 +103,18 @@ export async function addPendingFile(
         `insert into core.files (id, account_id, table_id, field_id, name, content_type, size_bytes, sha256, has_thumb, uploaded_by)
          select $1, a.account_id, t.id, f.id, $5, $6, $7, $8, $9, $10
          from core.fields f join core.tables t on t.id = f.table_id join core.apps a on a.id = t.app_id
-         where f.id = $4 and f.type = 'attachment' and t.id = $3 and a.account_id = $2`,
+         where f.id = $4 and f.type = 'attachment' and t.id = $3 and a.account_id = $2
+           and exists (select 1 from core.users u where u.id = $10 and u.account_id = $2)`,
         [file.id, file.accountId, file.tableId, file.fieldId, file.name, file.contentType, file.size, file.sha256, file.hasThumb,
           file.uploadedBy],
       );
       if (added.rowCount === 0) throw notFound();
-      const claim = await client.query('delete from core.file_removals where file_id = $1 and account_id = $2', [file.id, file.accountId]);
+      const claim = opts.claimed
+        ? await client.query(
+          `delete from core.file_removals
+           where file_id = $1 and account_id = $2 and not_before > now() + make_interval(mins => $3::int)`,
+          [file.id, file.accountId, CLAIM_MARGIN_MINUTES])
+        : await client.query('delete from core.file_removals where file_id = $1 and account_id = $2', [file.id, file.accountId]);
       if (opts.claimed && claim.rowCount === 0) throw new ClaimGone();
       return { id: file.id, name: file.name, size: file.size, contentType: file.contentType, hasThumb: file.hasThumb };
     });
@@ -112,21 +130,31 @@ const reasonOf = (err: unknown): string => (err instanceof Error ? err.message :
 /**
  * Cleans up after an upload that failed: removes the file's bytes and its preview, then its claim. Only while the
  * claim is there: the claim and the file's row are swapped in one transaction, so a missing claim means the file was
- * recorded and its bytes stay. Never throws. A blob that cannot be removed makes the claim due now, for the next sweep,
- * and is reported; when a statement of its own fails, the claim stays until it falls due.
+ * recorded and its bytes stay. The claim is read `for update`, so a recording whose commit is still in doubt (its
+ * answer was lost) is waited for: committed, the claim is gone and nothing is removed; rolled back, the claim is there.
+ * Never throws. A blob that cannot be removed makes the claim due now, for the next sweep, and is reported; whatever
+ * else fails is logged, and the claim stays until it falls due.
  */
 export async function abandonUpload(pool: Pool, files: FileStore, accountId: string, fileId: string, log: FilesLog): Promise<void> {
   if (!isUuid(fileId)) return;
+  const left = (err: unknown): void => {
+    try {
+      log.warn({ fileId, pgCode: pgCode(err) ?? '', pgMessage: reasonOf(err) }, 'file cleanup left to the sweep');
+    } catch {
+      // Nothing further can be reported; the claim stays for the sweep.
+    }
+  };
   const statement = async (sql: string): Promise<number | null> => {
     try {
       return (await pool.query(sql, [fileId, accountId])).rowCount;
     } catch (err) {
       storeError(err, log, 'files');
+      left(err);
       return null;
     }
   };
   try {
-    if (!(await statement('select 1 from core.file_removals where file_id = $1 and account_id = $2'))) return;
+    if (!(await statement('select 1 from core.file_removals where file_id = $1 and account_id = $2 for update'))) return;
     let failed: unknown = null;
     for (const key of [fileKey(accountId, fileId), thumbKey(accountId, fileId)]) {
       try {
@@ -141,7 +169,7 @@ export async function abandonUpload(pool: Pool, files: FileStore, accountId: str
       return;
     }
     await statement('delete from core.file_removals where file_id = $1 and account_id = $2');
-  } catch {
-    // A log that throws is the only thing left; the claim stays and the sweep acts on it.
+  } catch (err) {
+    left(err);
   }
 }

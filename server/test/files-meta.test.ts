@@ -165,12 +165,10 @@ test('another account\'s id touches neither the claim, the blobs nor the tables 
   // A field of another table, or a field that is not an attachment, is not found either.
   await expect(addPendingFile(s.h.pool, { ...file, tableId: s.trucks.id }, 10_000, quiet)).rejects.toMatchObject({ code: 'not_found' });
   await expect(addPendingFile(s.h.pool, { ...file, fieldId: s.f.notes }, 10_000, quiet)).rejects.toMatchObject({ code: 'not_found' });
+  // Nor is a file uploaded by a person of another account.
+  await expect(addPendingFile(s.h.pool, { ...file, uploadedBy: other.ctx.userId }, 10_000, quiet))
+    .rejects.toMatchObject({ code: 'not_found', message: 'Not found' });
   expect([await fileIds(s.h), await queuedIds(s.h)]).toEqual([[], [file.id]]);
-  // A claim made in their account for an id is not this account's claim to drop.
-  const theirs = randomUUID();
-  await claimUpload(s.h.pool, other.ctx.accountId, theirs, quiet);
-  await expect(addPendingFile(s.h.pool, newFile(s, ticket, 1024, { id: theirs }), 10_000, quiet)).resolves.toMatchObject({ id: theirs });
-  expect(await queuedIds(s.h)).toEqual([file.id, theirs].sort());
 });
 
 test('a cut-off claim is busy, logged, and leaves nothing', async () => {
@@ -208,6 +206,12 @@ test('a pending file cut off at any of its statements is busy and leaves its cla
   await expect(addPendingFile(s.h.pool, file, 10_000, quiet)).resolves.toMatchObject({ id: file.id });
 });
 
+/** What an abandon logs for a statement cut off: the store's busy line, then the file left to the sweep. */
+const cutOffLines = (fileId: string) => [
+  [{ pgCode: '57014', pgMessage: CUT_OFF.message }, 'files answered busy'],
+  [{ fileId, pgCode: '57014', pgMessage: CUT_OFF.message }, 'file cleanup left to the sweep'],
+];
+
 test('an abandon that cannot read its claim deletes nothing; one cut off after the blobs went leaves the claim; neither throws', async () => {
   const { s } = await setup();
   const id = randomUUID();
@@ -221,14 +225,14 @@ test('an abandon that cannot read its claim deletes nothing; one cut off after t
   await expect(abandonUpload(s.h.pool, s.h.files, s.ctx.accountId, id, w.log)).resolves.toBeUndefined();
   expect(deletes).not.toHaveBeenCalled();
   vi.restoreAllMocks();
-  expect(w.lines).toEqual([[{ pgCode: '57014', pgMessage: CUT_OFF.message }, 'files answered busy']]);
+  expect(w.lines).toEqual(cutOffLines(id));
   expect([(await blobNames(s.h)).length, await queuedIds(s.h)]).toEqual([2, [id]]);
 
   w = warnings();
   cutOff(/delete from core\.file_removals/);
   await expect(abandonUpload(s.h.pool, s.h.files, s.ctx.accountId, id, w.log)).resolves.toBeUndefined();
   vi.restoreAllMocks();
-  expect(w.lines).toEqual([[{ pgCode: '57014', pgMessage: CUT_OFF.message }, 'files answered busy']]);
+  expect(w.lines).toEqual(cutOffLines(id));
   // The blobs are gone and the claim waits for the sweep, which finds nothing left to remove.
   expect([await blobNames(s.h), await queuedIds(s.h)]).toEqual([[], [id]]);
 
@@ -242,13 +246,30 @@ test('an abandon that cannot read its claim deletes nothing; one cut off after t
   await expect(abandonUpload(s.h.pool, s.h.files, s.ctx.accountId, again, w.log)).resolves.toBeUndefined();
   vi.restoreAllMocks();
   expect(w.errors).toEqual([[{ fileId: again, reason: 'the disk is gone' }, 'file blob not removed']]);
-  expect(w.lines).toEqual([[{ pgCode: '57014', pgMessage: CUT_OFF.message }, 'files answered busy']]);
+  expect(w.lines).toEqual(cutOffLines(again));
   expect(await queuedIds(s.h)).toEqual([id, again].sort());
 
-  // Ids that could never be keys, and a database that is gone, are not thrown either.
+  // Ids that could never be keys are not thrown either.
   await expect(abandonUpload(s.h.pool, s.h.files, s.ctx.accountId, 'not-an-id', quiet)).resolves.toBeUndefined();
+});
+
+test('an abandon whose database refuses it logs the file it left, deletes nothing, and does not throw', async () => {
+  const { s } = await setup();
+  const id = randomUUID();
+  await claimUpload(s.h.pool, s.ctx.accountId, id, quiet);
+  await putBlob(s, fileKey(s.ctx.accountId, id));
+  const w = warnings();
+  const deletes = vi.spyOn(s.h.files, 'delete');
+  vi.spyOn(s.h.pool, 'query').mockRejectedValue(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' }));
+  await expect(abandonUpload(s.h.pool, s.h.files, s.ctx.accountId, id, w.log)).resolves.toBeUndefined();
+  vi.restoreAllMocks();
+  expect(deletes).not.toHaveBeenCalled();
+  expect(w.lines).toEqual([[{ fileId: id, pgCode: 'ECONNREFUSED', pgMessage: 'connect ECONNREFUSED 127.0.0.1:5432' }, 'file cleanup left to the sweep']]);
+  expect([await blobNames(s.h), await queuedIds(s.h)]).toEqual([[fileKey(s.ctx.accountId, id)], [id]]);
+  // A log that throws as well is still not thrown.
   vi.spyOn(s.h.pool, 'query').mockRejectedValue(new Error('the database is gone'));
-  await expect(abandonUpload(s.h.pool, s.h.files, s.ctx.accountId, again, quiet)).resolves.toBeUndefined();
+  const broken: FilesLog = { warn: () => { throw new Error('the log is gone'); }, error: () => { throw new Error('the log is gone'); } };
+  await expect(abandonUpload(s.h.pool, s.h.files, s.ctx.accountId, id, broken)).resolves.toBeUndefined();
 });
 
 test('uploads finishing together, round after round, admit exactly as many as fit and refuse the rest plainly', async () => {
@@ -350,4 +371,103 @@ test('a claim another transaction holds is waited for: removed there, the file i
       other.release();
     }
   }
+});
+
+/** How many backends of this database wait on a lock while running a statement whose text contains `text`. */
+const waitingOn = async (s: Hauling, text: string): Promise<number> => (await s.h.pool.query<{ n: number }>(
+  `select count(*)::int as n from pg_stat_activity
+   where datname = current_database() and wait_event_type = 'Lock' and position($1 in query) > 0 and pid <> pg_backend_pid()`,
+  [text])).rows[0]!.n;
+
+test('an abandon waits for a recording whose commit is in doubt: committed, the file keeps its bytes; rolled back, all is removed', async () => {
+  const { s, ticket } = await setup();
+  for (const outcome of ['commit', 'rollback'] as const) {
+    const file = newFile(s, ticket, 2048, { hasThumb: true });
+    await claimUpload(s.h.pool, s.ctx.accountId, file.id, quiet);
+    await putBlob(s, fileKey(s.ctx.accountId, file.id));
+    await putBlob(s, thumbKey(s.ctx.accountId, file.id));
+    const recording = await s.h.pool.connect();
+    try {
+      // The recording's statements have run and its COMMIT is on its way: the caller saw it fail, the server may still commit.
+      await recording.query('begin');
+      await recording.query('select 1 from core.accounts where id = $1 for no key update', [s.ctx.accountId]);
+      await recording.query(
+        `insert into core.files (id, account_id, table_id, field_id, name, content_type, size_bytes, sha256, has_thumb, uploaded_by)
+         values ($1, $2, $3, $4, 'ticket.jpg', 'image/jpeg', 2048, $5, true, $6)`,
+        [file.id, s.ctx.accountId, s.loads.id, ticket, 'a'.repeat(64), s.ctx.userId]);
+      await recording.query('delete from core.file_removals where file_id = $1 and account_id = $2', [file.id, s.ctx.accountId]);
+      const abandoning = abandonUpload(s.h.pool, s.h.files, s.ctx.accountId, file.id, quiet);
+      await vi.waitFor(async () => expect(await waitingOn(s, 'from core.file_removals')).toBe(1), { timeout: 5000 });
+      expect(await blobNames(s.h)).toHaveLength(2);
+      await recording.query(outcome);
+      await abandoning;
+    } finally {
+      recording.release();
+    }
+    const blobs = [fileKey(s.ctx.accountId, file.id), thumbKey(s.ctx.accountId, file.id)].sort();
+    if (outcome === 'commit') {
+      expect([await fileIds(s.h), await blobNames(s.h), await queuedIds(s.h)]).toEqual([[file.id], blobs, []]);
+      await s.h.pool.query('delete from core.files where id = $1', [file.id]);
+      for (const key of blobs) await s.h.files.delete(key);
+      await s.h.pool.query('delete from core.file_removals');
+    } else {
+      expect([await fileIds(s.h), await blobNames(s.h), await queuedIds(s.h)]).toEqual([[], [], []]);
+    }
+  }
+});
+
+test('a claim due, or due within the hour, is never recorded; a fresh one is', async () => {
+  const { s, ticket } = await setup();
+  for (const due of ['now()', `now() + interval '59 minutes'`]) {
+    const file = newFile(s, ticket);
+    await claimUpload(s.h.pool, s.ctx.accountId, file.id, quiet);
+    await s.h.pool.query(`update core.file_removals set not_before = ${due} where file_id = $1`, [file.id]);
+    const refused = await addPendingFile(s.h.pool, file, 10_000, quiet, { claimed: true }).then(() => null, (err: unknown) => err);
+    expect(refused).toBeInstanceOf(ClaimGone);
+    expect(await fileIds(s.h)).toEqual([]);
+    expect(await queuedIds(s.h)).toContain(file.id);
+  }
+  const fresh = newFile(s, ticket);
+  await claimUpload(s.h.pool, s.ctx.accountId, fresh.id, quiet);
+  await expect(addPendingFile(s.h.pool, fresh, 10_000, quiet, { claimed: true })).resolves.toMatchObject({ id: fresh.id });
+  expect(await fileIds(s.h)).toEqual([fresh.id]);
+  expect(await queuedIds(s.h)).not.toContain(fresh.id);
+});
+
+test('an upload held behind a field delete\'s locks is not found once the field is gone, and nothing is recorded', async () => {
+  const { s } = await setup();
+  const field = (await addField(s.h.pool, s.ctx, s.loads.id, { name: 'Photos', type: 'attachment' })).id;
+  const file = newFile(s, field);
+  await claimUpload(s.h.pool, s.ctx.accountId, file.id, quiet);
+  const design = await s.h.pool.connect();
+  try {
+    // The locks deleteField takes, in its order: the table's row, then the field's.
+    await design.query('begin');
+    await design.query('select 1 from core.tables where id = $1 for update', [s.loads.id]);
+    await design.query('select 1 from core.fields where id = $1 for update', [field]);
+    const adding = addPendingFile(s.h.pool, file, 10_000, quiet, { claimed: true }).then((v) => v, (err: unknown) => err);
+    await vi.waitFor(async () => expect(await waitingOn(s, 'insert into core.files')).toBe(1), { timeout: 5000 });
+    await design.query('delete from core.fields where id = $1', [field]);
+    await design.query('commit');
+    const result = await adding;
+    expect(result).toBeInstanceOf(AppError);
+    expect(result).toMatchObject({ code: 'not_found', message: 'Not found' });
+  } finally {
+    design.release();
+  }
+  expect(await fileIds(s.h)).toEqual([]);
+  expect(await queuedIds(s.h)).toEqual([file.id]);
+});
+
+test('removing a member keeps their pending files with no uploader; a file they upload after is not found', async () => {
+  const { s, ticket } = await setup();
+  const member = await s.h.invitedMember(s.cookie, 'driver@example.com');
+  const theirs = newFile(s, ticket, 1024, { uploadedBy: member.userId });
+  await addPendingFile(s.h.pool, theirs, 10_000, quiet);
+  await s.h.pool.query('delete from core.users where id = $1', [member.userId]);
+  expect((await s.h.pool.query('select id, uploaded_by from core.files')).rows).toEqual([{ id: theirs.id, uploaded_by: null }]);
+  const late = newFile(s, ticket, 1024, { uploadedBy: member.userId });
+  await claimUpload(s.h.pool, s.ctx.accountId, late.id, quiet);
+  await expect(addPendingFile(s.h.pool, late, 10_000, quiet, { claimed: true })).rejects.toMatchObject({ code: 'not_found', message: 'Not found' });
+  expect([await fileIds(s.h), await queuedIds(s.h)]).toEqual([[theirs.id], [late.id]]);
 });
