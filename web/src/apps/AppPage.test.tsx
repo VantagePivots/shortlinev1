@@ -9,6 +9,7 @@ const base = {
   'GET /api/apps': { body: [{ id: 'app1', name: 'Shop' }] },
   'GET /api/account/members': { body: [] },
   'GET /api/apps/app1/tables': { body: tables },
+  'GET /api/apps/app1/forms': { body: [] },
 };
 
 test('the app page lists its tables as cards', async () => {
@@ -112,4 +113,65 @@ test('a delete the server refuses shows its message in the dialog', async () => 
   expect(await within(dialog).findByRole('alert')).toHaveTextContent('Only the account owner can delete apps');
   await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+});
+
+const forms = [
+  { id: 'fm2', tableId: 't1', name: 'Zebra stripes', tableName: 'Tractors' },
+  { id: 'fm1', tableId: 't1', name: 'Load entry with a very long name that has to wrap instead of widening the page on a phone', tableName: 'Tractors' },
+];
+
+test('the forms keep the order the server gives, and the page has Forms and Tables headings to jump between', async () => {
+  mockApi({ ...base, 'GET /api/apps/app1/forms': { body: forms } });
+  renderApp(<App />, '/apps/app1');
+  const links = await screen.findAllByRole('link', { name: /^Fill in / });
+  expect(links.map((l) => l.getAttribute('href'))).toEqual(['/forms/fm2', '/forms/fm1']);
+  expect(links[0]).toHaveClass('card', 'form-card');
+  expect(links[0]).toHaveTextContent('Zebra stripesTractors');
+  expect(links[0]).toHaveAccessibleDescription('Tractors');
+  const headings = screen.getAllByRole('heading').map((h) => h.textContent);
+  expect(headings.slice(-2)).toEqual(['Forms', 'Tables']);
+});
+
+test('an app whose forms cannot be loaded still shows its tables and no Forms heading', async () => {
+  mockApi({ ...base, 'GET /api/apps/app1/forms': { status: 500, body: { error: { code: 'internal', message: 'Something went wrong. Try again.' } } } });
+  renderApp(<App />, '/apps/app1');
+  expect(await screen.findByRole('link', { name: 'Tractors' })).toHaveAttribute('href', '/tables/t1');
+  expect(screen.queryByRole('heading', { name: 'Forms' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+test('nothing of the forms shows while they load, and the tables show at once', async () => {
+  const gate = { release: () => {} };
+  fetchMock.mockResponse(async (req) => {
+    const path = new URL(req.url, 'http://localhost').pathname;
+    if (path === '/api/apps/app1/forms') {
+      await new Promise<void>((resolve) => { gate.release = resolve; });
+      return JSON.stringify(forms);
+    }
+    const hit = (base as Record<string, { body: unknown } | undefined>)[`${req.method} ${path}`];
+    return hit ? JSON.stringify(hit.body) : { status: 404, body: '{}' };
+  });
+  renderApp(<App />, '/apps/app1');
+  expect(await screen.findByRole('link', { name: 'Tractors' })).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: 'Forms' })).not.toBeInTheDocument();
+  gate.release();
+  expect(await screen.findByRole('heading', { name: 'Forms' })).toBeInTheDocument();
+});
+
+test('the app page puts each custom form first, as a large Fill in button', async () => {
+  mockApi({ ...base, 'GET /api/apps/app1/forms': { body: [{ id: 'fm1', tableId: 't1', name: 'Load entry', tableName: 'Tractors' }] } });
+  renderApp(<App />, '/apps/app1');
+  const fill = await screen.findByRole('link', { name: 'Fill in Load entry' });
+  expect(fill).toHaveAttribute('href', '/forms/fm1');
+  expect(fill).toHaveTextContent('Tractors');
+  expect(screen.getByRole('heading', { name: 'Forms' })).toBeInTheDocument();
+  const table = await screen.findByRole('link', { name: 'Tractors' });
+  expect(fill.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test('an app with no custom forms shows no Forms heading', async () => {
+  mockApi(base);
+  renderApp(<App />, '/apps/app1');
+  await screen.findByRole('link', { name: 'Tractors' });
+  expect(screen.queryByRole('heading', { name: 'Forms' })).not.toBeInTheDocument();
 });

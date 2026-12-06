@@ -8,7 +8,7 @@ import { FORM_CHANGED, RECORD_CHANGED } from '../tables/saveFailure';
 import { NORTH, entry, everything, loadEntry, loads, loadView, pickerLists, saved1 } from './fixtures';
 
 const BUSY = 'Someone else is changing this app. Try again.';
-const base = { 'GET /api/me': { body: owner }, 'GET /api/forms/fm1': { body: loadView }, ...pickerLists };
+const base = { 'GET /api/me': { body: owner }, 'GET /api/apps/app1/forms': { body: [] }, 'GET /api/forms/fm1': { body: loadView }, ...pickerLists };
 const calls = (method: string) => fetchMock.mock.calls.filter((c) => c[1]?.method === method);
 const bodies = (method: string) => calls(method).map((c) => JSON.parse(String(c[1]?.body)));
 const order = () => [...document.querySelectorAll('.form-fill [data-field-id]')].map((el) => el.getAttribute('data-field-id'));

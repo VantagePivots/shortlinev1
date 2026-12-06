@@ -253,3 +253,15 @@ fieldset.design-line { min-width: 0; margin: 0; padding: 4px 8px 8px 12px; backg
 .design-actions .list-problem { margin: 0 0 8px; }
 .design-actions .list-problem:empty { margin: 0; }
 .design-actions button[type='submit'] { width: 100%; }
+
+/* Forms: a table's list under its grid, and an app's forms as large links above its tables */
+.forms-section { min-width: 0; margin-top: 24px; }
+.forms-section h2 { overflow-wrap: anywhere; }
+.form-list { list-style: none; margin: 0 0 16px; padding: 0; }
+.form-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.form-name { flex: 1 1 12rem; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.form-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.forms-section .button, .forms-section button { min-height: var(--tap); }
+.form-card { flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; width: 100%; min-height: max(72px, var(--tap)); }
+.form-card span { max-width: 100%; overflow-wrap: anywhere; }
+.form-card .form-card-table { font-size: 0.95rem; font-weight: 400; color: var(--muted); }

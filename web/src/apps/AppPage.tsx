@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AppDef, TableDef } from '@shortline/shared';
 import { api, ApiFailure } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
+import { appFormsKey, fetchAppForms } from '../forms/api';
 import { FormAlert, TextField } from '../ui';
 import { ConfirmDialog, deleteQuestion } from '../tables/Dialogs';
 import { tablesKey } from '../tables/TablePage';
@@ -98,6 +99,8 @@ export function AppPage() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const apps = useQuery({ queryKey: APPS_KEY, queryFn: () => api<AppDef[]>('GET', '/api/apps') });
   const tables = useQuery({ queryKey: tablesKey(appId), queryFn: () => api<TableDef[]>('GET', `/api/apps/${appId}/tables`) });
+  // The forms are a convenience above the tables: while they load, or if they cannot, the page shows only the tables.
+  const forms = useQuery({ queryKey: appFormsKey(appId), queryFn: () => fetchAppForms(appId) });
   const app = apps.data?.find((a) => a.id === appId);
 
   const remove = useMutation({
@@ -124,6 +127,22 @@ export function AppPage() {
           </h1>
         </div>
       )}
+      {forms.data && forms.data.length > 0 ? (
+        <section aria-labelledby="app-forms-heading">
+          <h2 id="app-forms-heading">Forms</h2>
+          <ul className="cards">
+            {forms.data.map((f) => (
+              <li key={f.id}>
+                <Link className="card form-card" to={`/forms/${f.id}`} aria-label={`Fill in ${f.name}`} aria-describedby={`form-table-${f.id}`}>
+                  <span>{f.name}</span>
+                  <span id={`form-table-${f.id}`} className="form-card-table">{f.tableName}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      <h2>Tables</h2>
       {tables.isPending ? <p role="status">Loading your tables...</p> : null}
       {tables.isError ? <p role="alert" className="form-alert">{tables.error.message}</p> : null}
       {tables.data && tables.data.length === 0 ? <p>This app has no tables yet. Use New table to make the first one.</p> : null}

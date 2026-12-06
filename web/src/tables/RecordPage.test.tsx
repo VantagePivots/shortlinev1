@@ -23,6 +23,7 @@ const base = {
   'GET /api/tables/t1': { body: table },
   'GET /api/tables/t1/records/r1': { body: record(1) },
   'GET /api/tables/t1/records': { body: { items: [record(1)], nextCursor: null } },
+  'GET /api/tables/t1/forms': { body: [{ id: 'default', tableId: 't1', name: 'All fields' }] },
 };
 
 test('deleting a record asks first and only deletes on confirm', async () => {
@@ -154,7 +155,7 @@ test('the record form shows lookups and rollups as text and never sends them', a
   const linked = { id: '7', label: 'JD 8245R' };
   mockApi({
     'GET /api/me': { body: owner },
-    'GET /api/tables/t2': { body: linkTable },
+    'GET /api/tables/t2': { body: linkTable }, 'GET /api/tables/t2/forms': { body: [] },
     'GET /api/tables/t2/records/w1': { body: workOrder(1, linked) },
     'GET /api/tables/t2/records': { body: { items: [], nextCursor: null } },
     'PATCH /api/tables/t2/records/w1': { body: { ...workOrder(1, linked), version: 2 } },
@@ -176,7 +177,7 @@ test('the record form shows lookups and rollups as text and never sends them', a
 test('a new record picks its link by search and sends the id, with no calculated fields', async () => {
   mockApi({
     'GET /api/me': { body: owner },
-    'GET /api/tables/t2': { body: linkTable },
+    'GET /api/tables/t2': { body: linkTable }, 'GET /api/tables/t2/forms': { body: [] },
     'GET /api/tables/t2/records': { body: { items: [], nextCursor: null } },
     'GET /api/tables/t1/records': { body: { items: [machine('7', 'JD 8245R')], nextCursor: null } },
     'POST /api/tables/t2/records': { status: 201, body: workOrder(2, { id: '7', label: 'JD 8245R' }) },
@@ -192,7 +193,7 @@ test('a new record picks its link by search and sends the id, with no calculated
 });
 
 describe('a new record started from a parent', () => {
-  const prefilled = { ...base, 'GET /api/tables/t2': { body: linkTable }, 'GET /api/tables/t1/records/r1': { body: record(1) },
+  const prefilled = { ...base, 'GET /api/tables/t2': { body: linkTable }, 'GET /api/tables/t2/forms': { body: [] }, 'GET /api/tables/t1/records/r1': { body: record(1) },
     'POST /api/tables/t2/records': { status: 201, body: workOrder(9, { id: 'r1', label: 'Tractor 1' }) } };
 
   test('a link that names no link field of the table is ignored', async () => {
@@ -506,7 +507,7 @@ test('a field deleted from the table while the page is open is a changed form: R
 });
 
 test('a new record started from a parent keeps its link through Save and add another, and Save goes to the parent', async () => {
-  mockApi({ ...base, 'GET /api/apps/app1/tables': { body: [table, linkTable] }, 'GET /api/tables/t2': { body: linkTable },
+  mockApi({ ...base, 'GET /api/apps/app1/tables': { body: [table, linkTable] }, 'GET /api/tables/t2': { body: linkTable }, 'GET /api/tables/t2/forms': { body: [] },
     'GET /api/tables/t2/records': { body: { items: [], nextCursor: null } },
     'POST /api/tables/t2/records': { status: 201, body: workOrder(9, { id: 'r1', label: 'Tractor 1' }) } });
   renderApp(<App />, '/tables/t2/records/new?link=f_link&to=r1');

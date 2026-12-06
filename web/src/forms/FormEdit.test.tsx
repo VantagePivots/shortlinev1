@@ -8,7 +8,7 @@ import { mockApi, owner, renderApp } from '../test-utils';
 import { load, loadView, pickerLists, saved1 } from './fixtures';
 
 const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
-const base = { 'GET /api/me': { body: owner }, 'GET /api/forms/fm1': { body: loadView }, 'GET /api/tables/t12/records/l1': { body: saved1 }, ...pickerLists };
+const base = { 'GET /api/me': { body: owner }, 'GET /api/apps/app1/forms': { body: [] }, 'GET /api/forms/fm1': { body: loadView }, 'GET /api/tables/t12/records/l1': { body: saved1 }, ...pickerLists };
 const patches = () => fetchMock.mock.calls.filter((c) => c[1]?.method === 'PATCH').map((c) => [String(c[0]), JSON.parse(String(c[1]?.body))]);
 const gets = (path: string) => fetchMock.mock.calls.filter((c) => (c[1]?.method ?? 'GET') === 'GET' && String(c[0]) === path);
 

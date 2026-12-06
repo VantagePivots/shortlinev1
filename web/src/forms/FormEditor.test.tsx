@@ -7,7 +7,7 @@ import { field } from '../tables/fixtures';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { NORTH, entry, everything, kinds, loadEntry, loadView, loads, pickerLists } from './fixtures';
 
-const base = { 'GET /api/me': { body: owner }, 'GET /api/tables/t12': { body: loads }, ...pickerLists };
+const base = { 'GET /api/me': { body: owner }, 'GET /api/tables/t12': { body: loads }, 'GET /api/tables/t12/forms': { body: [] }, ...pickerLists };
 const line = (name: string) => screen.getByRole('group', { name });
 const sent = (method: string) => fetchMock.mock.calls.filter((c) => c[1]?.method === method).map((c) => JSON.parse(String(c[1]?.body)));
 const e = (fieldId: string, extra: object = {}) => ({ fieldId, hidden: false, required: false, default: null, keep: false, ...extra });
@@ -140,7 +140,7 @@ test('Move down moves a line one place, keeps focus on the button pressed and sa
 
 test('a checkbox default, a choice default and Keep for the next entry are sent, and Save goes back to the table', async () => {
   const checks = { ...kinds, fields: kinds.fields.filter((f) => f.id !== 'f_k_link') };
-  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t13': { body: checks },
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t13': { body: checks }, 'GET /api/tables/t13/forms': { body: [] },
     'POST /api/tables/t13/forms': { status: 201, body: { id: 'fm9', tableId: 't13', name: 'Quick check', fields: [] } } });
   renderApp(<App />, '/tables/t13/forms/new');
   const user = userEvent.setup();

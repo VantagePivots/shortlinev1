@@ -5,6 +5,7 @@ import type { TableDef } from '@shortline/shared';
 import { api, ApiFailure } from '../api/client';
 import { FormAlert, Page, TextField } from '../ui';
 import { AddFieldDialog } from './AddFieldDialog';
+import { FormsSection } from '../forms/FormsSection';
 import { ConfirmDialog, deleteQuestion } from './Dialogs';
 import { RecordGrid } from './RecordGrid';
 import { fetchTable, tableKey, tablesKey } from './useRecords';
@@ -114,6 +115,7 @@ export function TablePage() {
         <button type="button" className="primary" onClick={() => navigate(`/tables/${def.id}/records/new`)}>New record</button>
       </div>
       <RecordGrid key={def.id} table={def} />
+      <FormsSection key={`forms-${def.id}`} table={def} />
       <div className="danger-zone">
         <button type="button" className="danger" onClick={() => { setDeleteError(null); setDeleting(true); }}>Delete table</button>
       </div>

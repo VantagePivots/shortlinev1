@@ -1,6 +1,8 @@
 import { screen, within } from '@testing-library/react';
+import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
+import { appFormsKey } from '../forms/api';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { record, table, YEAR_ID } from './fixtures';
 
@@ -8,6 +10,7 @@ const base = {
   'GET /api/me': { body: owner },
   'GET /api/tables/t1': { body: table },
   'GET /api/tables/t1/records': { body: { items: [record(1)], nextCursor: null } },
+  'GET /api/tables/t1/forms': { body: [{ id: 'default', tableId: 't1', name: 'All fields' }] },
 };
 
 function calls(method: string) {
@@ -81,4 +84,174 @@ test('the Required toggle is offered for a number field but not for a checkbox',
   await user.click(screen.getByRole('button', { name: 'Close' }));
   await user.click(screen.getByRole('button', { name: 'Field options for Done' }));
   expect(screen.queryByRole('button', { name: 'Required' })).not.toBeInTheDocument();
+});
+
+const quick = { id: 'fm1', tableId: 't1', name: 'Quick entry' };
+const withQuick = { ...base, 'GET /api/tables/t1/forms': { body: [{ id: 'default', tableId: 't1', name: 'All fields' }, quick] } };
+const openDelete = async (user: ReturnType<typeof userEvent.setup>) => {
+  const forms = await screen.findByRole('region', { name: 'Forms' });
+  await user.click(await within(forms).findByRole('button', { name: 'Delete Quick entry' }));
+  return screen.getByRole('alertdialog');
+};
+
+test('a table with only the default form still shows it, with Fill in and New form', async () => {
+  mockApi(base);
+  renderApp(<App />, '/tables/t1');
+  const forms = await screen.findByRole('region', { name: 'Forms' });
+  expect(await within(forms).findByText('All fields')).toBeInTheDocument();
+  expect(within(forms).getByRole('link', { name: 'Fill in All fields' })).toHaveTextContent('Fill in');
+  expect(within(forms).getByRole('link', { name: 'New form' })).toBeInTheDocument();
+  expect(forms.compareDocumentPosition(screen.getByRole('button', { name: 'Delete table' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test('the Forms links are named for assistive technology with the visible text inside the name', async () => {
+  mockApi(withQuick);
+  renderApp(<App />, '/tables/t1');
+  const forms = await screen.findByRole('region', { name: 'Forms' });
+  for (const [role, visible, name] of [['link', 'Fill in', 'Fill in Quick entry'], ['link', 'Edit', 'Edit Quick entry'], ['button', 'Delete', 'Delete Quick entry']] as const) {
+    const control = await within(forms).findByRole(role, { name });
+    expect(control).toHaveTextContent(new RegExp(`^${visible}$`));
+    expect(name).toContain(visible);
+  }
+});
+
+test('the forms list shows Loading forms... until it answers, and the table below it already works', async () => {
+  const gate = { release: () => {} };
+  fetchMock.mockResponse(async (req) => {
+    const path = new URL(req.url, 'http://localhost').pathname;
+    if (path === '/api/tables/t1/forms') {
+      await new Promise<void>((resolve) => { gate.release = resolve; });
+      return JSON.stringify([{ id: 'default', tableId: 't1', name: 'All fields' }]);
+    }
+    const hit = (base as Record<string, { body: unknown } | undefined>)[`${req.method} ${path}`];
+    return hit ? JSON.stringify(hit.body) : { status: 404, body: '{}' };
+  });
+  renderApp(<App />, '/tables/t1');
+  const forms = await screen.findByRole('region', { name: 'Forms' });
+  expect(within(forms).getByText('Loading forms...')).toBeInTheDocument();
+  expect(await screen.findByLabelText('Name for record 1')).toHaveValue('Tractor 1');
+  gate.release();
+  expect(await within(forms).findByRole('link', { name: 'Fill in All fields' })).toBeInTheDocument();
+  expect(within(forms).queryByText('Loading forms...')).not.toBeInTheDocument();
+});
+
+test('a list that cannot be loaded says so and Try again asks for it again', async () => {
+  mockApi({ ...base, 'GET /api/tables/t1/forms': { status: 500, body: { error: { code: 'internal', message: 'Something went wrong. Try again.' } } } });
+  renderApp(<App />, '/tables/t1');
+  const forms = await screen.findByRole('region', { name: 'Forms' });
+  expect(await within(forms).findByText('Something went wrong. Try again.')).toBeInTheDocument();
+  expect(within(forms).getByRole('link', { name: 'New form' })).toBeInTheDocument();
+  mockApi(base);
+  await userEvent.setup().click(within(forms).getByRole('button', { name: 'Try again' }));
+  expect(await within(forms).findByRole('link', { name: 'Fill in All fields' })).toBeInTheDocument();
+  expect(within(forms).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+});
+
+test('a delete the server refuses shows its message in the dialog, which stays open and takes no second press', async () => {
+  mockApi({ ...withQuick, 'DELETE /api/forms/fm1': { status: 403, body: { error: { code: 'forbidden', message: 'You may not delete forms here.' } } } });
+  renderApp(<App />, '/tables/t1');
+  const user = userEvent.setup();
+  const dialog = await openDelete(user);
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent('You may not delete forms here.');
+  expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+  expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeDisabled();
+  expect(calls('DELETE')).toHaveLength(1);
+  expect(within(screen.getByRole('region', { name: 'Forms' })).getByRole('link', { name: 'Fill in Quick entry' })).toBeInTheDocument();
+});
+
+test('a delete that was busy shows the message and can be sent again', async () => {
+  mockApi({ ...withQuick, 'DELETE /api/forms/fm1': { status: 503, body: { error: { code: 'busy', message: 'The server is busy. Try again.' } } } });
+  renderApp(<App />, '/tables/t1');
+  const user = userEvent.setup();
+  const dialog = await openDelete(user);
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent('The server is busy. Try again.');
+  expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled();
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  await vi.waitFor(() => expect(calls('DELETE')).toHaveLength(2));
+});
+
+test('after a delete the form leaves both lists, the dialog closes and focus goes to the Forms heading', async () => {
+  const appForms = [{ ...quick, tableName: 'Tractors' }];
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  mockApi({ ...withQuick, 'GET /api/apps/app1/forms': { body: appForms }, 'DELETE /api/forms/fm1': { status: 204 } });
+  client.setQueryData(appFormsKey('app1'), appForms);
+  renderApp(<App />, '/tables/t1', client);
+  const user = userEvent.setup();
+  const dialog = await openDelete(user);
+  mockApi({ ...base, 'GET /api/apps/app1/forms': { body: [] }, 'DELETE /api/forms/fm1': { status: 204 } });
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  const forms = screen.getByRole('region', { name: 'Forms' });
+  expect(within(forms).queryByRole('link', { name: 'Fill in Quick entry' })).not.toBeInTheDocument();
+  expect(within(forms).getByRole('link', { name: 'Fill in All fields' })).toBeInTheDocument();
+  expect(within(forms).getByRole('heading', { name: 'Forms' })).toHaveFocus();
+  expect(client.getQueryState(appFormsKey('app1'))?.isInvalidated).toBe(true);
+});
+
+test('a second press of Delete while the delete is out sends nothing more', async () => {
+  const gate = { release: () => {} };
+  fetchMock.mockResponse(async (req) => {
+    const path = new URL(req.url, 'http://localhost').pathname;
+    if (req.method === 'DELETE') {
+      await new Promise<void>((resolve) => { gate.release = resolve; });
+      return { status: 204 };
+    }
+    const hit = (withQuick as Record<string, { body: unknown } | undefined>)[`${req.method} ${path}`];
+    return hit ? JSON.stringify(hit.body) : { status: 404, body: '{}' };
+  });
+  renderApp(<App />, '/tables/t1');
+  const user = userEvent.setup();
+  const dialog = await openDelete(user);
+  const confirm = within(dialog).getByRole('button', { name: 'Delete' });
+  await user.click(confirm);
+  await user.click(confirm);
+  expect(calls('DELETE')).toHaveLength(1);
+  expect(confirm).toBeDisabled();
+  gate.release();
+  await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  expect(calls('DELETE')).toHaveLength(1);
+});
+
+test('a form someone else already deleted counts as deleted: the list is refreshed and the dialog closes', async () => {
+  mockApi({ ...withQuick, 'DELETE /api/forms/fm1': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
+  renderApp(<App />, '/tables/t1');
+  const user = userEvent.setup();
+  const dialog = await openDelete(user);
+  mockApi({ ...base, 'DELETE /api/forms/fm1': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  expect(screen.queryByText('Not found')).not.toBeInTheDocument();
+  expect(within(screen.getByRole('region', { name: 'Forms' })).queryByRole('link', { name: 'Fill in Quick entry' })).not.toBeInTheDocument();
+});
+
+test('Cancel closes the delete question, sends nothing and returns focus to the Delete button', async () => {
+  mockApi(withQuick);
+  renderApp(<App />, '/tables/t1');
+  const user = userEvent.setup();
+  const dialog = await openDelete(user);
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  expect(calls('DELETE')).toHaveLength(0);
+  expect(screen.getByRole('button', { name: 'Delete Quick entry' })).toHaveFocus();
+});
+
+test('the Forms section lists the default form and custom forms with Fill in, Edit and Delete', async () => {
+  mockApi({ ...withQuick, 'DELETE /api/forms/fm1': { status: 204 } });
+  renderApp(<App />, '/tables/t1');
+  const user = userEvent.setup();
+  const forms = await screen.findByRole('region', { name: 'Forms' });
+  expect(await within(forms).findByRole('link', { name: 'Fill in All fields' })).toHaveAttribute('href', '/tables/t1/records/new');
+  expect(within(forms).queryByRole('link', { name: 'Edit All fields' })).not.toBeInTheDocument();
+  expect(within(forms).queryByRole('button', { name: 'Delete All fields' })).not.toBeInTheDocument();
+  expect(within(forms).getByRole('link', { name: 'Fill in Quick entry' })).toHaveAttribute('href', '/forms/fm1');
+  expect(within(forms).getByRole('link', { name: 'Edit Quick entry' })).toHaveAttribute('href', '/forms/fm1/edit');
+  expect(within(forms).getByRole('link', { name: 'New form' })).toHaveAttribute('href', '/tables/t1/forms/new');
+  await user.click(within(forms).getByRole('button', { name: 'Delete Quick entry' }));
+  const dialog = screen.getByRole('alertdialog');
+  expect(dialog).toHaveTextContent('Delete "Quick entry"? This can\'t be undone.');
+  expect(calls('DELETE')).toHaveLength(0);
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  await vi.waitFor(() => expect(calls('DELETE')).toHaveLength(1));
+  expect(String(calls('DELETE')[0]?.[0])).toBe('/api/forms/fm1');
 });
