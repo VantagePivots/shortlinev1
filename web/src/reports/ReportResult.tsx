@@ -1,0 +1,177 @@
+import { useId, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import type { FieldDef, ListGroupHead, ListResult, RecordDto, TableDef, TotalValue } from '@shortline/shared';
+import { FIELD_GONE_NAME } from '@shortline/shared/filter';
+import { REPORT_MESSAGES, TOTAL_NAMES } from '@shortline/shared/reports';
+import { usePhone } from '../usePhone';
+import { displayText, namesWithNumbers } from '../tables/values';
+
+const counted = new Intl.NumberFormat('en-US');
+const count = (n: number) => counted.format(n);
+
+/** The records on the page out of all that match: `1–100 of 2,340`; empty when no record is on the page. */
+export function rangeText(result: ListResult): string {
+  if (result.records.length === 0) return '';
+  const first = (result.page - 1) * result.pageSize + 1;
+  return `${count(first)}–${count(first + result.records.length - 1)} of ${count(result.total)}`;
+}
+
+/** Which page this is of how many: `Page 3 of 24`. */
+export const pageText = (result: ListResult): string => `Page ${count(result.page)} of ${count(result.pages)}`;
+
+const recordsText = (n: number) => `${count(n)} ${n === 1 ? 'record' : 'records'}`;
+const groupName = (group: ListGroupHead) => (group.continued ? `${group.label} (continued)` : group.label);
+/** A total as it arrived, with the name of what it is: `Sum 1250.7`, `Average —` when there was nothing to total. */
+const totalText = (total: TotalValue) => `${TOTAL_NAMES[total.fn]} ${total.value ?? '—'}`;
+const recordPath = (table: TableDef, record: RecordDto) => `/tables/${encodeURIComponent(table.id)}/records/${encodeURIComponent(record.id)}`;
+
+/** A group of the page's records, or every record on the page when the report is not grouped. */
+interface Part { group: ListGroupHead | null; records: RecordDto[] }
+
+function partsOf(result: ListResult): Part[] {
+  if (!result.groups) return [{ group: null, records: result.records }];
+  return result.groups.map((group) => ({ group, records: result.records.slice(group.start, group.start + group.size) }));
+}
+
+/**
+ * A list report's page of records, read-only: on a desktop one table, each group a block of it headed by its name and
+ * count and closed by its totals, with the report's totals at the foot; on a phone each group a section of cards, one
+ * card per record. Values are shown as the grid shows them and totals as the text they arrived as; a record opens its
+ * record page. `name` names the table for a screen reader (the report's name where there is one).
+ */
+export function ListResultView({ table, result, name }: { table: TableDef; result: ListResult; name?: string }) {
+  const phone = usePhone();
+  if (result.records.length === 0) return <p className="report-empty">{REPORT_MESSAGES.noRecords}</p>;
+  const fields = result.columns.map((id) => table.fields.find((f) => f.id === id)).filter((f): f is FieldDef => f !== undefined);
+  const names = namesWithNumbers(result.records);
+  const nameOf = (record: RecordDto) => names.get(record.id) ?? record.label;
+  const parts = partsOf(result);
+  const view = { table, fields, nameOf, parts, totals: result.totals };
+  return phone ? <ReportCards {...view} /> : <ReportTable {...view} name={name ?? table.name} />;
+}
+
+interface ViewProps {
+  table: TableDef;
+  fields: FieldDef[];
+  nameOf(record: RecordDto): string;
+  parts: Part[];
+  totals: TotalValue[];
+}
+
+function ReportTable({ table, fields, nameOf, parts, totals, name }: ViewProps & { name: string }) {
+  const width = fields.length + 1;
+  return (
+    <div className="report-scroll">
+      <table className="report-table">
+        <caption className="sr-only">{name}</caption>
+        <thead>
+          <tr>
+            <th scope="col" className="open-col">Open</th>
+            {fields.map((f) => <th key={f.id} scope="col">{f.name}</th>)}
+          </tr>
+        </thead>
+        {parts.map(({ group, records }, n) => (
+          <tbody key={group ? `${n}:${String(group.value)}` : 'all'}>
+            {group ? (
+              <tr className="group-row">
+                <th scope="rowgroup" colSpan={width}>
+                  <span className="group-name">{groupName(group)}</span> <span className="group-count">{recordsText(group.count)}</span>
+                </th>
+              </tr>
+            ) : null}
+            {records.map((record) => (
+              <tr key={record.id}>
+                <td className="open-col">
+                  <Link className="record-link" to={recordPath(table, record)} aria-label={`Open ${nameOf(record)}`}>Open</Link>
+                </td>
+                {fields.map((f) => <td key={f.id}>{displayText(record.values[f.id] ?? null, f)}</td>)}
+              </tr>
+            ))}
+            {group && group.totals.length > 0 ? <TotalRow heading={`Total for ${group.label}`} fields={fields} totals={group.totals} /> : null}
+          </tbody>
+        ))}
+        {totals.length > 0 ? (
+          <tfoot>
+            <TotalRow heading="Total" fields={fields} totals={totals} />
+          </tfoot>
+        ) : null}
+      </table>
+    </div>
+  );
+}
+
+/** A line of totals: its heading in the first cell, then each field's totals under that field's heading. */
+function TotalRow({ heading, fields, totals }: { heading: string; fields: FieldDef[]; totals: TotalValue[] }) {
+  return (
+    <tr className="total-row">
+      <th scope="row">{heading}</th>
+      {fields.map((f) => (
+        <td key={f.id}>
+          {totals.filter((t) => t.fieldId === f.id).map((t) => <div key={t.fn}>{totalText(t)}</div>)}
+        </td>
+      ))}
+    </tr>
+  );
+}
+
+function ReportCards({ table, fields, nameOf, parts, totals }: ViewProps) {
+  const fieldName = (id: string) => table.fields.find((f) => f.id === id)?.name ?? FIELD_GONE_NAME;
+  return (
+    <div className="report-cards">
+      {parts.map(({ group, records }, n) => {
+        const cards = <RecordCards table={table} fields={fields} nameOf={nameOf} records={records} />;
+        if (!group) return <div key="all">{cards}</div>;
+        return (
+          <GroupSection key={`${n}:${String(group.value)}`} heading={groupName(group)} count={recordsText(group.count)}
+            totals={group.totals.map((t) => `${totalText(t)} of ${fieldName(t.fieldId)}`)}>
+            {cards}
+          </GroupSection>
+        );
+      })}
+      {totals.length > 0 ? <GroupSection heading="Total" totals={totals.map((t) => `${totalText(t)} of ${fieldName(t.fieldId)}`)} /> : null}
+    </div>
+  );
+}
+
+/** A group on a phone: a section named by its heading, with its count and totals in one block above its cards. */
+function GroupSection({ heading, count: countText, totals, children }: { heading: string; count?: string; totals: string[]; children?: ReactNode }) {
+  const id = useId();
+  return (
+    <section className="report-group" aria-labelledby={id}>
+      <div className="report-group-head">
+        <h2 id={id}>{heading}</h2>
+        {countText ? <p className="group-count">{countText}</p> : null}
+        {totals.length > 0 ? <ul className="report-totals">{totals.map((t, n) => <li key={n}>{t}</li>)}</ul> : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function RecordCards({ table, fields, nameOf, records }: { table: TableDef; fields: FieldDef[]; nameOf(record: RecordDto): string; records: RecordDto[] }) {
+  return (
+    <ul className="record-cards">
+      {records.map((record) => <RecordCard key={record.id} table={table} fields={fields} name={nameOf(record)} record={record} />)}
+    </ul>
+  );
+}
+
+/** One link per record: its name, then each field shown and its value, which a screen reader hears as the link's description. */
+function RecordCard({ table, fields, name, record }: { table: TableDef; fields: FieldDef[]; name: string; record: RecordDto }) {
+  const id = useId();
+  return (
+    <li>
+      <Link className="record-card" to={recordPath(table, record)} aria-label={`Open ${name}`} aria-describedby={id}>
+        <span className="record-card-name">{name}</span>
+        <dl id={id}>
+          {fields.map((f) => (
+            <div key={f.id}>
+              <dt>{f.name}</dt>
+              <dd>{displayText(record.values[f.id] ?? null, f)}</dd>
+            </div>
+          ))}
+        </dl>
+      </Link>
+    </li>
+  );
+}

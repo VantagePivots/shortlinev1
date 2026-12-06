@@ -10,6 +10,7 @@ import { AppPage } from './apps/AppPage';
 import { FormEditor } from './forms/FormEditor';
 import { FormPage } from './forms/FormPage';
 import { askBeforeLeaving } from './forms/useLeaveGuard';
+import { ReportPage } from './reports/ReportPage';
 import { RecordPage } from './tables/RecordPage';
 import { TablePage } from './tables/TablePage';
 
@@ -83,6 +84,7 @@ export function App() {
         <Route path="/forms/:formId/edit" element={<RequireSignIn><FormEditor /></RequireSignIn>} />
         <Route path="/forms/:formId" element={<RequireSignIn><FormPage /></RequireSignIn>} />
         <Route path="/forms/:formId/records/:recordId" element={<RequireSignIn><FormPage /></RequireSignIn>} />
+        <Route path="/reports/:reportId" element={<RequireSignIn><ReportPage /></RequireSignIn>} />
         <Route path="*" element={<RequireSignIn><Navigate to="/" replace /></RequireSignIn>} />
       </Route>
     </Routes>

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
 import { AttachmentCell } from '../files/AttachmentCell';
+import { usePhone } from '../usePhone';
 import { CellEditor } from './CellEditor';
 import { FieldMenu } from './FieldMenu';
 import { listNames, maySendAgain, saveFailure, type SaveFailure } from './saveFailure';
@@ -25,22 +26,6 @@ const recordOf = (key: string) => key.slice(0, key.indexOf(':'));
 /** Drops the given cells from a map keyed by cell. */
 function without<T>(all: Record<string, T>, keys: ReadonlySet<string>): Record<string, T> {
   return Object.fromEntries(Object.entries(all).filter(([key]) => !keys.has(key)));
-}
-
-const PHONE = '(max-width: 639px)';
-
-/** True while the screen is under 640 px wide; follows rotation and window changes. */
-function usePhone(): boolean {
-  const [phone, setPhone] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia(PHONE).matches);
-  useEffect(() => {
-    if (typeof window.matchMedia !== 'function') return;
-    const query = window.matchMedia(PHONE);
-    const update = () => setPhone(query.matches);
-    update();
-    query.addEventListener('change', update);
-    return () => query.removeEventListener('change', update);
-  }, []);
-  return phone;
 }
 
 /**

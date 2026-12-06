@@ -337,3 +337,49 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
   .filter-builder .design-line .line-body { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
   .filter-builder .line-body > .line-remove, .filter-builder .line-body > .field-error { grid-column: 1 / -1; }
 }
+
+/* The report page. A list's table sits in its own box that scrolls sideways, so however many fields it shows the page
+   itself never does; headings and values wrap, a word too long for its cell breaks anywhere. On a phone each group is a
+   compact block (name, count, totals) over its records, each a card of field names and values. */
+.report-page { min-width: 0; }
+.report-page h1, .report-page .back { overflow-wrap: anywhere; }
+.report-page .back { max-width: 100%; }
+.report-of { margin: 0; color: var(--muted); font-weight: 600; overflow-wrap: anywhere; }
+.report-words { margin: 0 0 12px; overflow-wrap: anywhere; }
+.report-actions { margin: 0 0 12px; }
+.report-page .button, .report-page button { min-height: var(--tap); font-size: 16px; }
+.report-range { margin: 0 0 8px; color: var(--muted); }
+.report-range:empty { margin: 0; }
+.report-problems p { margin: 0 0 4px; }
+.report-problems ul { margin: 0; padding-left: 20px; }
+.report-problems li { overflow-wrap: anywhere; }
+.report-empty { padding: 16px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+.report-scroll { max-width: 100%; overflow-x: auto; margin-bottom: 16px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+.report-table { border-collapse: collapse; width: 100%; }
+.report-table th, .report-table td { min-width: 8rem; max-width: 24rem; padding: 4px 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
+.report-table thead th { background: var(--ground); }
+.report-table .open-col { width: 56px; min-width: 56px; vertical-align: middle; }
+.report-table td.open-col a { display: inline-flex; align-items: center; justify-content: center; min-width: 48px; min-height: var(--tap); color: var(--accent); font-weight: 600; }
+.report-table .group-row th { max-width: none; padding-top: 16px; font-weight: 700; background: var(--ground); }
+.report-table .group-count { margin-left: 8px; font-weight: 400; color: var(--muted); }
+.total-row th, .total-row td { font-weight: 700; border-top: 2px solid var(--ink); }
+.report-table tfoot .total-row th, .report-table tfoot .total-row td { border-top-width: 4px; border-bottom: 0; }
+.report-cards { min-width: 0; }
+.report-group { min-width: 0; margin-bottom: 24px; }
+.report-group-head { margin-bottom: 8px; padding: 8px 12px; background: var(--paper); border-left: 4px solid var(--ink); }
+.report-group-head h2 { margin: 0; overflow-wrap: anywhere; }
+.report-group-head .group-count { margin: 0; color: var(--muted); }
+.report-totals { margin: 4px 0 0; padding: 0; list-style: none; font-weight: 700; overflow-wrap: anywhere; }
+.record-cards { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.record-cards > li { min-width: 0; }
+.record-card { display: block; min-height: var(--tap); padding: 12px; color: var(--ink); background: var(--paper); border: 2px solid var(--line); border-radius: 8px; text-decoration: none; }
+.record-card:hover { border-color: var(--accent); }
+.record-card-name { display: block; color: var(--accent); font-weight: 700; text-decoration: underline; overflow-wrap: anywhere; }
+.report-cards dl { margin: 8px 0 0; }
+.report-cards dl > div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 0 12px; padding: 2px 0; }
+.report-cards dt { font-weight: 600; color: var(--muted); overflow-wrap: anywhere; }
+.report-cards dd { margin: 0; overflow-wrap: anywhere; }
+.report-paging { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 16px 0; }
+.report-paging p { margin: 0; }
+.report-paging .actions { flex-wrap: wrap; }
+.report-paging button { min-height: var(--tap); min-width: 7rem; }

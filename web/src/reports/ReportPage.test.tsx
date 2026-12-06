@@ -1,0 +1,332 @@
+import { screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { useLocation, useNavigate } from 'react-router-dom';
+import type { ListResult } from '@shortline/shared';
+import { App } from '../App';
+import { mockApi, owner, renderApp } from '../test-utils';
+import { openPage1, openPage2, openView, order } from './fixtures';
+import { pageText, rangeText } from './ReportResult';
+
+const base = { 'GET /api/me': { body: owner }, 'GET /api/reports/rp1': { body: openView } };
+const rowTexts = (table: HTMLElement) => within(table).getAllByRole('row').map((r) => Array.from(r.querySelectorAll('th, td')).map((c) => c.textContent));
+const runsAsked = () => fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/run'));
+
+/** Where the page is, and a way to move through its history as the browser's Back does. */
+const where = { path: '', go: (_n: number) => {} };
+function Where() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  where.path = `${location.pathname}${location.search}`;
+  where.go = (n) => void navigate(n);
+  return null;
+}
+const renderAt = (path: string) => renderApp(<><App /><Where /></>, path);
+
+/** Answers the report and its runs; the run of `held` waits for `gate.release`. Page 2 is answered with openPage2. */
+function gatedRun(held: string) {
+  const gate = { release: () => {} };
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (url.pathname === '/api/reports/rp1') return JSON.stringify(openView);
+    if (url.pathname === '/api/reports/rp1/run') {
+      const page = url.searchParams.get('page');
+      if (page === held) await new Promise<void>((resolve) => { gate.release = resolve; });
+      return JSON.stringify(page === '2' ? openPage2 : openPage1);
+    }
+    return { status: 404, body: JSON.stringify({ error: { code: 'not_found', message: 'unmocked' } }) };
+  });
+  return gate;
+}
+
+describe('on a desktop', () => {
+  test('a list report: its name, table and words, each group with its count, its records and its total, and the report total', async () => {
+    mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage1 } });
+    renderApp(<App />, '/reports/rp1');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' })).toBeInTheDocument();
+    expect(screen.getByText('Work Orders where Status is not Done, grouped by Equipment, sorted by Due')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Edit report' })).toHaveAttribute('href', '/reports/rp1/edit');
+    const table = await screen.findByRole('table');
+    const rows = rowTexts(table);
+    expect(rows.slice(0, 6)).toEqual([
+      ['Open', 'Title', 'Due', 'Cost'],
+      ['JD 8245R 3 records'],
+      ['Open', 'Belt', '2026-11-20', '1250.5'],
+      ['Open', 'Filter', '2026-12-02', '0.2'],
+      ['Open', 'Seat', '2026-12-03', ''],
+      ['Total for JD 8245R', '', '', 'Sum 1250.7']]);
+    expect(rows[6]).toEqual(['Kubota M7 101 records']);
+    expect(rows.at(-1)).toEqual(['Total', '', '', 'Sum 1351.7']);
+    expect(screen.getByRole('link', { name: 'Open Belt' })).toHaveAttribute('href', '/tables/t20/records/11');
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    const pages = screen.getByRole('navigation', { name: 'Pages' });
+    expect(pages).toHaveTextContent('1–100 of 104');
+    expect(pages).toHaveTextContent('Page 1 of 2');
+    expect(within(pages).getByRole('button', { name: 'Previous' })).toBeDisabled();
+  });
+
+  test('Next shows the next page, whose first group says it continues, and moves focus to the heading', async () => {
+    mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage1 } });
+    renderApp(<App />, '/reports/rp1');
+    const user = userEvent.setup();
+    await screen.findByRole('table');
+    mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage2 } });
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('Kubota M7 (continued)')).toBeInTheDocument();
+    expect(screen.getByRole('navigation', { name: 'Pages' })).toHaveTextContent('101–104 of 104');
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+    const asked = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/run'));
+    expect(asked.at(-1)).toContain('/api/reports/rp1/run?page=2');
+  });
+
+  test('the table is named by the report, its headings are headings of their fields and groups, and it scrolls sideways in its own box', async () => {
+    mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage1 } });
+    renderApp(<App />, '/reports/rp1');
+    const table = await screen.findByRole('table', { name: 'Open work orders by machine' });
+    expect(table.parentElement).toHaveClass('report-scroll');
+    const heads = within(table).getAllByRole('columnheader');
+    expect(heads.map((h) => [h.textContent, h.getAttribute('scope')])).toEqual([['Open', 'col'], ['Title', 'col'], ['Due', 'col'], ['Cost', 'col']]);
+    const group = within(table).getByRole('rowheader', { name: 'JD 8245R 3 records' });
+    expect(group).toHaveAttribute('scope', 'rowgroup');
+    expect(group).toHaveAttribute('colspan', '4');
+    expect(group.closest('tr')).toHaveClass('group-row');
+    const total = within(table).getByRole('rowheader', { name: 'Total for JD 8245R' });
+    expect(total).toHaveAttribute('scope', 'row');
+    expect(total.closest('tr')).toHaveClass('total-row');
+    expect(total.closest('tbody')).toBe(group.closest('tbody'));
+    expect(within(table).getByRole('rowheader', { name: 'Total' }).closest('tfoot')).not.toBeNull();
+    // A record's first cell opens it, and the same name twice on a page is told apart by the record's number.
+    expect(within(table).getAllByRole('row')[2]!.querySelector('td')).toContainElement(screen.getByRole('link', { name: 'Open Belt' }));
+  });
+
+  test('a report with no grouping and no totals: its records under the headings, with no group or total lines', async () => {
+    const plain: ListResult = { ...openPage1, total: 2, pages: 1, groups: null, totals: [], records: [order(11, 'Belt', '2026-11-20', 1250.5), order(12, 'Belt', '2026-12-02', null)] };
+    mockApi({ ...base, 'GET /api/reports/rp1/run': { body: plain } });
+    renderApp(<App />, '/reports/rp1');
+    const table = await screen.findByRole('table');
+    expect(rowTexts(table)).toEqual([['Open', 'Title', 'Due', 'Cost'], ['Open', 'Belt', '2026-11-20', '1250.5'], ['Open', 'Belt', '2026-12-02', '']]);
+    expect(table.querySelector('tfoot')).toBeNull();
+    expect(screen.getByRole('link', { name: 'Open Belt (record 11)' })).toHaveAttribute('href', '/tables/t20/records/11');
+    expect(screen.getByRole('link', { name: 'Open Belt (record 12)' })).toHaveAttribute('href', '/tables/t20/records/12');
+    const pages = screen.getByRole('navigation', { name: 'Pages' });
+    expect(pages).toHaveTextContent('1–2 of 2');
+    expect(within(pages).getByRole('button', { name: 'Previous' })).toBeDisabled();
+    expect(within(pages).getByRole('button', { name: 'Next' })).toBeDisabled();
+  });
+
+  test('each of a field\'s totals is named, a total with nothing to total reads as a dash, and only the fields the run could read are shown', async () => {
+    const result: ListResult = {
+      ...openPage1, columns: ['f_title', 'f_cost'], total: 1, pages: 1, records: [order(11, 'Belt', '2026-11-20', null)],
+      groups: [{ value: null, label: '(empty)', count: 1, start: 0, size: 1, continued: false,
+        totals: [{ fieldId: 'f_cost', fn: 'sum', value: '0' }, { fieldId: 'f_cost', fn: 'avg', value: null }] }],
+      totals: [{ fieldId: 'f_cost', fn: 'sum', value: '0' }, { fieldId: 'f_cost', fn: 'avg', value: null }],
+    };
+    mockApi({ ...base, 'GET /api/reports/rp1/run': { body: result } });
+    renderApp(<App />, '/reports/rp1');
+    const table = await screen.findByRole('table');
+    expect(rowTexts(table)[0]).toEqual(['Open', 'Title', 'Cost']);
+    expect(rowTexts(table)[1]).toEqual(['(empty) 1 record']);
+    const groupTotal = within(table).getByRole('row', { name: /^Total for \(empty\)/ });
+    expect(within(groupTotal).getByText('Sum 0')).toBeInTheDocument();
+    expect(within(groupTotal).getByText('Average —')).toBeInTheDocument();
+  });
+
+  test('a press waits with the last page on screen, then the address names the new page and Back goes back to the last one', async () => {
+    const gate = gatedRun('2');
+    renderAt('/reports/rp1');
+    const user = userEvent.setup();
+    await screen.findByRole('table');
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await vi.waitFor(() => expect(runsAsked().at(-1)).toContain('/api/reports/rp1/run?page=2'));
+    expect(where.path).toBe('/reports/rp1?page=2');
+    // Page 1 stays drawn while page 2 is out.
+    expect(screen.getByRole('link', { name: 'Open Belt' })).toBeInTheDocument();
+    expect(screen.getByRole('navigation', { name: 'Pages' })).toHaveTextContent('1–100 of 104');
+    expect(screen.queryByText('Loading report...')).not.toBeInTheDocument();
+    gate.release();
+    expect(await screen.findByText('Kubota M7 (continued)')).toBeInTheDocument();
+    where.go(-1);
+    expect(await screen.findByRole('link', { name: 'Open Belt' })).toBeInTheDocument();
+    expect(where.path).toBe('/reports/rp1');
+    expect(screen.getByRole('navigation', { name: 'Pages' })).toHaveTextContent('1–100 of 104');
+  });
+
+  test('Previous on the second page goes to the first, where Previous is unavailable and focus is on the heading', async () => {
+    mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage2 } });
+    renderAt('/reports/rp1?page=2');
+    const user = userEvent.setup();
+    await screen.findByText('Kubota M7 (continued)');
+    mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage1 } });
+    await user.click(screen.getByRole('button', { name: 'Previous' }));
+    expect(await screen.findByRole('link', { name: 'Open Belt' })).toBeInTheDocument();
+    expect(where.path).toBe('/reports/rp1?page=1');
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled();
+    await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+  });
+
+  test.each(['0', 'abc', '-1', '1.5', '', '1234567890', '0x10'])('?page=%s is read as the first page, with the address left as it is', async (raw) => {
+    mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage1 } });
+    renderAt(`/reports/rp1?page=${raw}`);
+    await screen.findByRole('table');
+    expect(runsAsked()).toEqual(['/api/reports/rp1/run?page=1']);
+    expect(where.path).toBe(`/reports/rp1?page=${raw}`);
+  });
+
+  test('a page past the last shows the last, and the address then names it', async () => {
+    mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage2 } });
+    renderAt('/reports/rp1?page=9');
+    expect(await screen.findByText('Kubota M7 (continued)')).toBeInTheDocument();
+    await vi.waitFor(() => expect(where.path).toBe('/reports/rp1?page=2'));
+    expect(runsAsked()[0]).toBe('/api/reports/rp1/run?page=9');
+    expect(screen.getByRole('navigation', { name: 'Pages' })).toHaveTextContent('Page 2 of 2');
+  });
+});
+
+describe('on a phone', () => {
+  const original = window.matchMedia;
+  beforeEach(() => {
+    window.matchMedia = ((query: string) => ({
+      matches: query === '(max-width: 639px)', media: query, addEventListener: () => {}, removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+  });
+  afterEach(() => {
+    window.matchMedia = original;
+  });
+
+  test('each record is a card that opens it, under its group with its count and totals', async () => {
+    mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage1 } });
+    renderApp(<App />, '/reports/rp1');
+    const jd = await screen.findByRole('region', { name: 'JD 8245R' });
+    expect(within(jd).getByRole('heading', { level: 2, name: 'JD 8245R' })).toBeInTheDocument();
+    expect(jd).toHaveTextContent('3 records');
+    expect(within(jd).getByText('Sum 1250.7 of Cost')).toBeInTheDocument();
+    const card = within(jd).getByRole('link', { name: 'Open Belt' });
+    expect(card).toHaveAttribute('href', '/tables/t20/records/11');
+    expect(Array.from(card.querySelectorAll('dt, dd')).map((e) => e.textContent)).toEqual(['Title', 'Belt', 'Due', '2026-11-20', 'Cost', '1250.5']);
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.getByText('Sum 1351.7 of Cost')).toBeInTheDocument();
+  });
+
+  test('a card\'s fields are its description, the report\'s total comes last, and a continued group says so', async () => {
+    mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage2 } });
+    renderApp(<App />, '/reports/rp1?page=2');
+    const kubota = await screen.findByRole('region', { name: 'Kubota M7 (continued)' });
+    expect(kubota).toHaveTextContent('101 records');
+    const card = within(kubota).getByRole('link', { name: 'Open Kubota job 98' });
+    expect(card).toHaveAccessibleDescription('Title Kubota job 98 Due 2026-12-05 Cost 1');
+    const regions = screen.getAllByRole('region');
+    expect(regions.at(-1)).toHaveAccessibleName('Total');
+    expect(within(regions.at(-1)!).getByText('Sum 1351.7 of Cost')).toBeInTheDocument();
+  });
+});
+
+test('the range and page lines count from the page and show thousands with commas', () => {
+  const big: ListResult = { ...openPage1, total: 2340, page: 3, pages: 24 };
+  expect(rangeText(big)).toBe('201–300 of 2,340');
+  expect(pageText(big)).toBe('Page 3 of 24');
+  expect(rangeText({ ...big, page: 24, records: big.records.slice(0, 40) })).toBe('2,301–2,340 of 2,340');
+  expect(rangeText({ ...big, records: [], total: 0 })).toBe('');
+});
+
+test('a report that needs changing says which part, with Edit report; nothing else is offered', async () => {
+  mockApi({ ...base, 'GET /api/reports/rp1/run': { status: 422, body: { error: { code: 'invalid', message: 'This report needs changing before it can run.',
+    fields: { 'filter.0': 'Choose a condition that fits this field', 'sort.0': "Records can't be sorted by this field" } } } } });
+  renderApp(<App />, '/reports/rp1');
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('This report needs changing before it can run.');
+  expect(within(alert).getAllByRole('listitem').map((li) => li.textContent))
+    .toEqual(['Condition 1: Choose a condition that fits this field', "Sort 1: Records can't be sorted by this field"]);
+  expect(within(alert).queryByRole('button')).not.toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Edit report' })).toBeInTheDocument();
+});
+
+test('every place a report can need changing is named in words', async () => {
+  mockApi({ ...base, 'GET /api/reports/rp1/run': { status: 422, body: { error: { code: 'invalid', message: 'This report needs changing before it can run.',
+    fields: { columns: 'Choose the fields to show', 'sort.1': 'Choose ascending or descending', groupBy: "Records can't be grouped by this field", 'totals.0': 'Show the field to total it' } } } } });
+  renderApp(<App />, '/reports/rp1');
+  const alert = await screen.findByRole('alert');
+  expect(within(alert).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+    'Fields shown: Choose the fields to show', 'Sort 2: Choose ascending or descending',
+    "Grouping: Records can't be grouped by this field", 'Total 1: Show the field to total it']);
+  expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+});
+
+test('a report that took too long says so, and Try again runs it again', async () => {
+  mockApi({ ...base, 'GET /api/reports/rp1/run': { status: 503, body: { error: { code: 'busy', message: 'This report took too long to run. Narrow its filter and try again.' } } } });
+  renderApp(<App />, '/reports/rp1');
+  const user = userEvent.setup();
+  expect(await screen.findByRole('alert')).toHaveTextContent('This report took too long to run. Narrow its filter and try again.');
+  mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage1 } });
+  await user.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByRole('table')).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  // Try again is gone with its alert; focus goes to the heading, not the page body.
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+});
+
+test('no records match: the page says so and offers no pages', async () => {
+  mockApi({ ...base, 'GET /api/reports/rp1/run': { body: { ...openPage1, records: [], groups: [], total: 0, pages: 1, totals: [{ fieldId: 'f_cost', fn: 'sum', value: '0' }] } } });
+  renderApp(<App />, '/reports/rp1');
+  expect(await screen.findByText('No records match this report.')).toBeInTheDocument();
+  expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument();
+  expect(screen.getByRole('heading', { level: 1, name: 'Open work orders by machine' })).toBeInTheDocument();
+  expect(screen.getByText('Work Orders where Status is not Done, grouped by Equipment, sorted by Due')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Edit report' })).toBeInTheDocument();
+  expect(screen.queryByRole('table')).not.toBeInTheDocument();
+});
+
+test('the page leads back to its table and is drawn while its run loads', async () => {
+  const gate = gatedRun('1');
+  renderApp(<App />, '/reports/rp1');
+  expect(await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Back to Work Orders' })).toHaveAttribute('href', '/tables/t20');
+  expect(screen.getByRole('status')).toHaveTextContent('Loading report...');
+  gate.release();
+  expect(await screen.findByRole('table')).toBeInTheDocument();
+});
+
+test('a report that does not exist, or is another account\'s, is not found', async () => {
+  mockApi({ 'GET /api/me': { body: owner } });
+  renderApp(<App />, '/reports/rp9');
+  expect(await screen.findByText("This report doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+});
+
+test('a report deleted after it was read is not found when it runs', async () => {
+  mockApi({ ...base, 'GET /api/reports/rp1/run': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
+  renderApp(<App />, '/reports/rp1');
+  expect(await screen.findByText("This report doesn't exist or you don't have access to it.")).toBeInTheDocument();
+});
+
+test('a report that could not be read says so, and Try again reads it again', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/reports/rp1': { status: 503, body: { error: { code: 'busy', message: 'Shortline is busy. Try again.' } } },
+    'GET /api/reports/rp1/run': { body: openPage1 } });
+  renderApp(<App />, '/reports/rp1');
+  const user = userEvent.setup();
+  expect(await screen.findByRole('alert')).toHaveTextContent('Shortline is busy. Try again.');
+  mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage1 } });
+  await user.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' })).toBeInTheDocument();
+  expect(await screen.findByRole('table')).toBeInTheDocument();
+});
+
+test('a session that ends while the next page loads opens the sign-in dialog over the page; once signed in the next page shows', async () => {
+  mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage1 } });
+  renderApp(<App />, '/reports/rp1');
+  const user = userEvent.setup();
+  await screen.findByRole('table');
+  const ended = { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in to continue' } } };
+  mockApi({ ...base, 'GET /api/reports/rp1/run': ended, 'POST /api/auth/login': { body: {} } });
+  await user.click(screen.getByRole('button', { name: 'Next' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Your session ended' });
+  // Under the dialog the page is as it was: the last page, and no alert of its own.
+  expect(screen.getByRole('link', { name: 'Open Belt' })).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage2 }, 'POST /api/auth/login': { body: {} } });
+  await user.type(within(dialog).getByLabelText('Password'), 'correct horse 1');
+  await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(await screen.findByText('Kubota M7 (continued)')).toBeInTheDocument();
+  expect(screen.getByRole('navigation', { name: 'Pages' })).toHaveTextContent('101–104 of 104');
+});
