@@ -1,4 +1,4 @@
-import type { ListParts, ReportBody, ReportInput } from '@shortline/shared';
+import type { ReportInput } from '@shortline/shared';
 import pg from 'pg';
 import { authorize } from '../src/access/authorize.js';
 import type { Pool } from '../src/db.js';
@@ -6,7 +6,8 @@ import { RecordStore, type StoreLog } from '../src/records/store.js';
 import {
   createReport, deleteReport, listAppReports, listReports, previewReport, readReport, reorderReports, runReport, tableIdOfReport, updateReport,
 } from '../src/reports/service.js';
-import { createTable, deleteField } from '../src/schema/service.js';
+import type { AccessContext } from '../src/access/authorize.js';
+import { addField, createTable, deleteField } from '../src/schema/service.js';
 import { trackHarnesses } from './harness.js';
 import { buildWorkshop, checkBoundValues, list, summary, type Workshop } from './reporting.js';
 
@@ -103,6 +104,21 @@ test('a version that is not a whole number from 1 is a field message, and an upd
   const stored = await w.h.pool.query('select name, version, definition from core.reports where id = $1', [made.id]);
   const { name: _name, ...body } = openOrders(w);
   expect(stored.rows).toEqual([{ name: 'Open work orders', version: 1, definition: body }]);
+});
+
+test('a save from a version that is not the stored one is told so before anything about its body, and writes nothing', async () => {
+  const w = await buildWorkshop(makeHarness);
+  const made = await createReport(w.h.pool, w.store, w.ctx, w.workOrders.id, openOrders(w));
+  await updateReport(w.h.pool, w.store, w.ctx, made.id, { ...openOrders(w, 'Second'), version: 1 });
+  const stored = async () => (await w.h.pool.query('select name, version, definition, updated_at from core.reports where id = $1', [made.id])).rows;
+  const before = await stored();
+  const changed = { code: 'conflict', message: 'Someone else saved this report while you were changing it.' };
+  await expect(updateReport(w.h.pool, w.store, w.ctx, made.id, { ...openOrders(w, 'Stale'), columns: [], version: 1 })).rejects.toMatchObject(changed);
+  await expect(updateReport(w.h.pool, w.store, w.ctx, made.id, { ...openOrders(w, 'Stale'), version: 1 })).rejects.toMatchObject(changed);
+  await refused(updateReport(w.h.pool, w.store, w.ctx, made.id, { ...openOrders(w, 'Current'), columns: [], version: 2 }),
+    { columns: 'Choose the fields to show' });
+  expect(await stored()).toEqual(before);
+  expect(before[0]).toMatchObject({ name: 'Second', version: 2 });
 });
 
 test('names are 1 to 80 characters and unique within a table ignoring case; another table may reuse one', async () => {
@@ -315,25 +331,42 @@ test('a stored report that no longer fits its table is still read as stored, and
   expect((await w.h.pool.query('select version from core.reports where id = $1', [made.id])).rows).toEqual([{ version: 1 }]);
 });
 
-test('another app\'s table and report are not found, whatever the call', async () => {
+test('another app\'s table and report, of this account or another, are not found, whatever the call', async () => {
   const w = await buildWorkshop(makeHarness);
   const other = await buildWorkshop(async () => w.h);
   const theirs = await createReport(w.h.pool, other.store, other.ctx, other.workOrders.id, openOrders(other));
+  // Another app of the same account.
+  const yard = (await w.h.app.inject({ method: 'POST', url: '/api/apps', headers: { cookie: w.cookie }, payload: { name: 'Yard' } })).json().id as string;
+  const sibling: AccessContext = { ...w.ctx, appId: yard };
+  const loads = await createTable(w.h.pool, sibling, 'Loads');
+  const ticket = (await addField(w.h.pool, sibling, loads.id, { name: 'Ticket', type: 'text' })).id;
+  const yardInput = { name: 'Loads', ...list({ columns: [ticket] }) };
+  const yardReport = await createReport(w.h.pool, w.store, sibling, loads.id, yardInput);
   const mine = (await createTable(w.h.pool, w.ctx, 'Mine')).id;
-  const body: ReportBody & ListParts = list({ columns: [other.f.title] });
+  const foreign = [
+    { tableId: other.workOrders.id, reportId: theirs.id, input: openOrders(other) },
+    { tableId: loads.id, reportId: yardReport.id, input: yardInput },
+  ];
+  for (const { tableId, reportId, input } of foreign) {
+    const { name: _name, ...body } = input;
+    for (const call of [
+      () => readReport(w.h.pool, w.store, w.ctx, reportId), () => runReport(w.h.pool, w.store, w.ctx, reportId, 1),
+      () => updateReport(w.h.pool, w.store, w.ctx, reportId, { ...input, version: 1 }), () => deleteReport(w.h.pool, w.ctx, reportId),
+      () => listReports(w.h.pool, w.ctx, tableId), () => createReport(w.h.pool, w.store, w.ctx, tableId, input),
+      () => previewReport(w.h.pool, w.store, w.ctx, tableId, body, 1), () => reorderReports(w.h.pool, w.ctx, tableId, { ids: [reportId] }),
+    ]) await expect(call()).rejects.toMatchObject({ code: 'not_found', message: 'Not found' });
+  }
   for (const call of [
-    () => readReport(w.h.pool, w.store, w.ctx, theirs.id), () => runReport(w.h.pool, w.store, w.ctx, theirs.id, 1),
-    () => updateReport(w.h.pool, w.store, w.ctx, theirs.id, { ...openOrders(other), version: 1 }), () => deleteReport(w.h.pool, w.ctx, theirs.id),
-    () => listReports(w.h.pool, w.ctx, other.workOrders.id), () => createReport(w.h.pool, w.store, w.ctx, other.workOrders.id, openOrders(other)),
-    () => previewReport(w.h.pool, w.store, w.ctx, other.workOrders.id, body, 1), () => reorderReports(w.h.pool, w.ctx, other.workOrders.id, { ids: [theirs.id] }),
     () => readReport(w.h.pool, w.store, w.ctx, 'not-a-uuid'), () => readReport(w.h.pool, w.store, w.ctx, crypto.randomUUID()),
     () => updateReport(w.h.pool, w.store, w.ctx, 'not-a-uuid', { ...openOrders(w), version: 1 }), () => deleteReport(w.h.pool, w.ctx, crypto.randomUUID()),
     () => runReport(w.h.pool, w.store, w.ctx, 'not-a-uuid', 1), () => listReports(w.h.pool, w.ctx, 'not-a-uuid'),
-    () => createReport(w.h.pool, w.store, w.ctx, crypto.randomUUID(), openOrders(w)), () => previewReport(w.h.pool, w.store, w.ctx, 'x', body, 1),
+    () => createReport(w.h.pool, w.store, w.ctx, crypto.randomUUID(), openOrders(w)), () => previewReport(w.h.pool, w.store, w.ctx, 'x', list({ columns: [w.f.title] }), 1),
     () => reorderReports(w.h.pool, w.ctx, crypto.randomUUID(), { ids: [] }),
   ]) await expect(call()).rejects.toMatchObject({ code: 'not_found', message: 'Not found' });
   expect(await listAppReports(w.h.pool, w.ctx)).toEqual([]);
   expect((await readReport(w.h.pool, other.store, other.ctx, theirs.id)).report.name).toBe('Open work orders');
+  expect((await listAppReports(w.h.pool, sibling)).map((r) => [r.tableName, r.name])).toEqual([['Loads', 'Loads']]);
+  expect((await readReport(w.h.pool, w.store, sibling, yardReport.id)).report).toEqual(yardReport);
   // A filter cannot name a field of another table: it is not one of this table's.
   await refused(createReport(w.h.pool, w.store, w.ctx, mine, { name: 'Sneaky', ...list({
     filter: { match: 'all', conditions: [{ fieldId: other.f.title, op: 'notEmpty', value: null }] }, columns: [] }) }),
@@ -347,7 +380,16 @@ test('a cut-off statement answers busy in every report call, never a server erro
   const log: StoreLog = { warn: (...args) => { lines.push(args); } };
   const store = new RecordStore(w.h.pool, authorize, { log });
   const { name: _name, ...body } = openOrders(w);
-  const busy = (p: Promise<unknown>) => expect(p).rejects.toMatchObject({ code: 'busy' });
+  const CUT_OFF = { pgCode: '57014', pgMessage: 'canceling statement due to statement timeout' };
+  /** The store's words for a statement cut off, logged once as the reports'. */
+  const TOO_SLOW = 'That took too long. Try again. If this table has long formulas, shortening or removing one will help.';
+  /** The design transaction's words for a statement cut off while it held its locks; it logs nothing. */
+  const CHANGING = 'Someone else is changing this app. Try again.';
+  const busy = async (p: Promise<unknown>, message: string) => {
+    const before = lines.length;
+    await expect(p).rejects.toMatchObject({ code: 'busy', message });
+    expect(lines.slice(before)).toEqual(message === TOO_SLOW ? [[CUT_OFF, 'reports answered busy']] : []);
+  };
   const holding = async (table: string, run: () => Promise<void>) => {
     const holder = await w.h.pool.connect();
     try {
@@ -361,24 +403,23 @@ test('a cut-off statement answers busy in every report call, never a server erro
   };
   // Every statement on core.reports: outside a transaction each is mapped by the service; inside one, by the design transaction.
   await holding('reports', async () => {
-    await busy(tableIdOfReport(w.h.pool, made.id, log));
-    await busy(listReports(w.h.pool, w.ctx, w.workOrders.id, log));
-    await busy(listAppReports(w.h.pool, w.ctx, log));
-    await busy(readReport(w.h.pool, store, w.ctx, made.id));
-    await busy(runReport(w.h.pool, store, w.ctx, made.id, 1));
-    await busy(updateReport(w.h.pool, store, w.ctx, made.id, { ...openOrders(w), version: 1 }));
-    await busy(deleteReport(w.h.pool, w.ctx, made.id, log));
-    await busy(createReport(w.h.pool, store, w.ctx, w.workOrders.id, openOrders(w, 'Another')));
-    await busy(reorderReports(w.h.pool, w.ctx, w.workOrders.id, { ids: [made.id] }, log));
+    await busy(tableIdOfReport(w.h.pool, made.id, log), TOO_SLOW);
+    await busy(listReports(w.h.pool, w.ctx, w.workOrders.id, log), TOO_SLOW);
+    await busy(listAppReports(w.h.pool, w.ctx, log), TOO_SLOW);
+    await busy(readReport(w.h.pool, store, w.ctx, made.id), TOO_SLOW);
+    await busy(runReport(w.h.pool, store, w.ctx, made.id, 1), TOO_SLOW);
+    await busy(updateReport(w.h.pool, store, w.ctx, made.id, { ...openOrders(w), version: 1 }), TOO_SLOW);
+    await busy(deleteReport(w.h.pool, w.ctx, made.id, log), TOO_SLOW);
+    await busy(createReport(w.h.pool, store, w.ctx, w.workOrders.id, openOrders(w, 'Another')), CHANGING);
+    await busy(reorderReports(w.h.pool, w.ctx, w.workOrders.id, { ids: [made.id] }, log), CHANGING);
   });
   // The table reads every call starts from.
   await holding('tables', async () => {
-    await busy(previewReport(w.h.pool, store, w.ctx, w.workOrders.id, body, 1));
-    await busy(createReport(w.h.pool, store, w.ctx, w.workOrders.id, openOrders(w, 'Another')));
-    await busy(listReports(w.h.pool, w.ctx, w.workOrders.id, log));
+    await busy(previewReport(w.h.pool, store, w.ctx, w.workOrders.id, body, 1), TOO_SLOW);
+    await busy(createReport(w.h.pool, store, w.ctx, w.workOrders.id, openOrders(w, 'Another')), TOO_SLOW);
+    await busy(listReports(w.h.pool, w.ctx, w.workOrders.id, log), TOO_SLOW);
   });
-  expect(lines.length).toBeGreaterThanOrEqual(9);
-  expect(lines.every(([details, message]) => (details as { pgCode: string }).pgCode === '57014' && message === 'reports answered busy')).toBe(true);
+  expect(lines).toHaveLength(10);
   expect((await readReport(w.h.pool, store, w.ctx, made.id)).report).toEqual(made);
   expect(await listReports(w.h.pool, w.ctx, w.workOrders.id)).toHaveLength(1);
 });

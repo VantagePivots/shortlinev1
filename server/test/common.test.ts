@@ -12,6 +12,14 @@ test('names keep their stage 1 messages', () => {
   expect(() => validateName(42, 'Table')).toThrowError(expect.objectContaining({
     code: 'invalid', message: 'Some fields need attention', fields: { name: "Table name can't be blank" } }));
 });
+test('a name holding half of a surrogate pair is refused for every kind, in the words a NUL gets; a whole pair is kept', () => {
+  for (const kind of ['App', 'Table', 'Field', 'Form', 'Report', 'Business'] as const) {
+    for (const bad of ['Shop\ud800', '\udc00Shop', 'Sh\udbffop']) {
+      expect(checkName(bad, kind), `${kind} ${JSON.stringify(bad)}`).toEqual({ problem: `${kind} name contains a character that can't be used` });
+    }
+  }
+  expect(checkName('Tractor \ud83d\ude9c', 'Report')).toEqual({ name: 'Tractor \ud83d\ude9c' });
+});
 test('uuids, numbers and Postgres error codes', () => {
   expect(isUuid('0b9d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e')).toBe(true);
   expect(isUuid('0B9D2C3E-4F5A-4B6C-8D7E-9F0A1B2C3D4E')).toBe(true);

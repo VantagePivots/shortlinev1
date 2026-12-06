@@ -179,3 +179,30 @@ test('app names with a control character are refused; names with accents, emoji 
   const accent = await call('POST', `/api/tables/${table.json().id}/fields`, { name: 'ñANDÚ cAFÉ  fARM', type: 'text' });
   expect(accent.statusCode).toBe(409);
 });
+
+test('a name holding half of a surrogate pair is refused for apps, tables, fields and forms, never stored as another character', async () => {
+  const h = await makeHarness();
+  const { cookie } = await h.signUpVerified();
+  // Written as JSON by hand: "\ud800" in a body reads as half of a pair.
+  const send = (method: 'POST' | 'PATCH', url: string, json: string) =>
+    h.app.inject({ method, url, headers: { cookie, 'content-type': 'application/json' }, payload: json });
+  const refusedAs = async (res: Awaited<ReturnType<typeof send>>, kind: string) => {
+    expect(res.statusCode).toBe(422);
+    expect(res.json().error.fields.name).toBe(`${kind} name contains a character that can't be used`);
+  };
+  await refusedAs(await send('POST', '/api/apps', '{"name":"Shop\\ud800"}'), 'App');
+  const app = (await create(h, cookie, 'Shop')).json();
+  await refusedAs(await send('PATCH', `/api/apps/${app.id}`, '{"name":"\\udc00Shop"}'), 'App');
+  await refusedAs(await send('POST', `/api/apps/${app.id}/tables`, '{"name":"Parts\\ud800"}'), 'Table');
+  const table = (await send('POST', `/api/apps/${app.id}/tables`, '{"name":"Parts"}')).json();
+  await refusedAs(await send('PATCH', `/api/tables/${table.id}`, '{"name":"Parts\\ud800"}'), 'Table');
+  await refusedAs(await send('POST', `/api/tables/${table.id}/fields`, '{"name":"Bin\\ud800","type":"text"}'), 'Field');
+  const field = (await send('POST', `/api/tables/${table.id}/fields`, '{"name":"Bin","type":"text"}')).json();
+  await refusedAs(await send('PATCH', `/api/fields/${field.id}`, '{"name":"Bin\\udc00"}'), 'Field');
+  await refusedAs(await send('POST', `/api/tables/${table.id}/forms`, `{"name":"Entry\\ud800","fields":[{"fieldId":"${field.id}"}]}`), 'Form');
+  const form = (await send('POST', `/api/tables/${table.id}/forms`, `{"name":"Entry","fields":[{"fieldId":"${field.id}"}]}`)).json();
+  await refusedAs(await send('PATCH', `/api/forms/${form.id}`, '{"name":"Entry\\ud800"}'), 'Form');
+  const names = (await h.pool.query(`select name from core.apps union all select name from core.tables
+    union all select name from core.fields union all select name from core.forms`)).rows.map((r) => r.name as string);
+  expect(names.sort()).toEqual(['Bin', 'Entry', 'Parts', 'Shop']);
+});

@@ -1,7 +1,10 @@
 import type { FieldConfig, FieldDef, FieldType } from '@shortline/shared';
+import { LONE_SURROGATE } from '@shortline/shared/files';
 import { AppError } from '../errors.js';
 
 const MAX_NAME = 80;
+/** Half of a surrogate pair: the database cannot hold it, and the driver would write it as another character. */
+const HALF_PAIR = new RegExp(LONE_SURROGATE.source);   // without the `g` flag, so `test` keeps no position between calls
 
 export type NameKind = 'App' | 'Table' | 'Field' | 'Form' | 'Report' | 'Business';
 
@@ -10,7 +13,7 @@ export function checkName(raw: unknown, what: NameKind): { name: string } | { pr
   const name = typeof raw === 'string' ? raw.trim() : '';
   if (!name) return { problem: `${what} name can't be blank` };
   if (name.length > MAX_NAME) return { problem: 'Keep the name under 80 characters' };
-  if (/\p{Cc}/u.test(name)) return { problem: `${what} name contains a character that can't be used` };
+  if (/\p{Cc}/u.test(name) || HALF_PAIR.test(name)) return { problem: `${what} name contains a character that can't be used` };
   return { name };
 }
 

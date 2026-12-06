@@ -9,7 +9,6 @@
 // (`busy`, `not_found`, or a field message) and logged as the reports'.
 import { randomUUID } from 'node:crypto';
 import type { AppReportSummary, Condition, ReportBody, ReportDef, ReportKind, ReportResult, ReportSummary, TableDef } from '@shortline/shared';
-import { LONE_SURROGATE } from '@shortline/shared/files';
 import { FILTER_MESSAGES, filterLinks } from '@shortline/shared/filter';
 import { REPORT_LIMITS, REPORT_MESSAGES, checkReport, reportFieldUses, reportNameTaken } from '@shortline/shared/reports';
 import { authorize, type AccessContext } from '../access/authorize.js';
@@ -33,9 +32,6 @@ const NO_LOG: StoreLog = { warn: () => undefined };
 const REPORT_WORDS: PlainWords = { source: 'reports', refused: () => invalid({ filter: FILTER_MESSAGES.textChar }) };
 
 const plainlyReports = <T>(log: StoreLog, mode: 'read' | 'write', run: () => Promise<T>): Promise<T> => plainly(log, mode, run, REPORT_WORDS);
-
-/** Half of a surrogate pair: the database cannot hold it, and the driver would write it as another character. */
-const HALF_PAIR = new RegExp(LONE_SURROGATE.source);
 
 type Obj = Record<string, unknown>;
 const isObject = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -92,19 +88,17 @@ function labelled(body: ReportBody, table: TableDef, tables: ReadonlyMap<string,
 // ---------------------------------------------------------------------------------------------------------------
 // The one save check
 
-/** What a check asks for besides the body: the name (not for a preview), and the version an update started from. */
-interface Wants { name: boolean; version: boolean }
-const CREATE: Wants = { name: true, version: false };
-const UPDATE: Wants = { name: true, version: true };
-const PREVIEW: Wants = { name: false, version: false };
+/** What a check asks for besides the body: the name, which a preview does not have. */
+interface Wants { name: boolean }
+const SAVE: Wants = { name: true };
+const PREVIEW: Wants = { name: false };
 
-interface Checked { problems: Record<string, string>; name: string; version: number; report: ReportBody | null }
+interface Checked { problems: Record<string, string>; name: string; report: ReportBody | null }
 
 /**
- * Every problem of a sent report, by place: its name (`checkName`, and no half of a surrogate pair), the version it
- * started from, its body (`checkReport` in save mode against the table and the tables it reads from) and, once the
- * body fits and `names` are given, each link condition whose record `names` did not find. `report` is the body as it
- * is stored, null when it does not fit.
+ * Every problem of a sent report, by place: its name (`checkName`), its body (`checkReport` in save mode against the
+ * table and the tables it reads from) and, once the body fits and `names` are given, each link condition whose record
+ * `names` did not find. `report` is the body as it is stored, null when it does not fit.
  */
 function checked(raw: unknown, table: TableDef, tables: ReadonlyMap<string, TableDef>, names: Names | null, wants: Wants): Checked {
   const problems: Record<string, string> = {};
@@ -112,24 +106,17 @@ function checked(raw: unknown, table: TableDef, tables: ReadonlyMap<string, Tabl
   if (wants.name) {
     const n = checkName(own(raw, 'name'), 'Report');
     if ('problem' in n) problems.name = n.problem;
-    else if (HALF_PAIR.test(n.name)) problems.name = "Report name contains a character that can't be used";
     else name = n.name;
   }
-  let version = 0;
-  if (wants.version) {
-    const v = own(raw, 'version');
-    if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 1) version = v;
-    else problems.version = REPORT_MESSAGES.changed;
-  }
   const body = checkReport(raw, table, tables, 'save');
-  if (!body.ok) return { problems: { ...problems, ...body.problems }, name, version, report: null };
+  if (!body.ok) return { problems: { ...problems, ...body.problems }, name, report: null };
   if (names) {
     conditionsOf(body.report).forEach((c, n) => {
       const link = linkOf(c, table, tables);
       if (link && !names.get(link.target)?.has(link.id)) problems[`filter.${n}`] = FILTER_MESSAGES.recordGone;
     });
   }
-  return { problems, name, version, report: body.report };
+  return { problems, name, report: body.report };
 }
 
 const refuseIf = (c: Checked): void => {
@@ -143,14 +130,14 @@ const refuseIf = (c: Checked): void => {
  */
 async function prepare(
   pool: Pool, store: RecordStore, ctx: AccessContext, table: TableDef, raw: unknown, wants: Wants,
-): Promise<{ names: Names; report: ReportBody; version: number }> {
+): Promise<{ names: Names; report: ReportBody }> {
   const tables = await scopeOf(pool, table);
   const first = checked(raw, table, tables, null, wants);
   if (!first.report) throw invalid(first.problems);
   const names = await recordNames(pool, store, ctx, wantedOf(first.report, table, tables));
   const second = checked(raw, table, tables, names, wants);
   refuseIf(second);
-  return { names, report: second.report!, version: second.version };
+  return { names, report: second.report! };
 }
 
 /** The same check again inside the transaction, once the table's row is held, against the table as it is now. */
@@ -286,11 +273,11 @@ export async function createReport(pool: Pool, store: RecordStore, ctx: AccessCo
   return plainlyReports(store.log, 'write', async () => {
     const before = await ownTable(pool, ctx, tableId);
     await requireDesign(ctx, before.id);
-    const { names } = await prepare(pool, store, ctx, before, raw, CREATE);
+    const { names } = await prepare(pool, store, ctx, before, raw, SAVE);
     const id = randomUUID();
     return designTransaction(pool, async (client) => {
       if (!(await lockTables(client, ctx.appId, [before.id])).has(before.id)) throw notFound();
-      const now = await checkUnderLock(client, before.id, raw, names, CREATE);
+      const now = await checkUnderLock(client, before.id, raw, names, SAVE);
       const { rows } = await client.query<{ n: number; next: number }>(
         'select count(*)::int as n, coalesce(max(position) + 1, 0)::int as next from core.reports where table_id = $1', [before.id],
       );
@@ -311,17 +298,28 @@ export async function createReport(pool: Pool, store: RecordStore, ctx: AccessCo
   });
 }
 
+/** The version an update says it started from: a whole number from 1, else its field message. */
+function sentVersion(raw: unknown): number {
+  const v = own(raw, 'version');
+  if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 1) return v;
+  throw invalid({ version: REPORT_MESSAGES.changed });
+}
+
 /**
- * Replaces a report's name and body, from the version the caller started from. Under the table's row and then the
- * report's: a version other than the stored one is a conflict and writes nothing; otherwise the check against the table
- * as it is then, and the write, which raises the version by one. A refused update leaves the report as it was.
+ * Replaces a report's name and body, from the version the caller started from. A stale save is told so before
+ * anything about its body: the version is compared with the stored one first, as read before any lock, and again under
+ * the table's row and then the report's, where it is the real guard. Only then is the body checked (before the
+ * transaction, and again under the lock against the table as it is then), and written with the version raised by one.
+ * A refused update leaves the report as it was.
  */
 export async function updateReport(pool: Pool, store: RecordStore, ctx: AccessContext, reportId: string, raw: unknown): Promise<ReportDef> {
   return plainlyReports(store.log, 'write', async () => {
     const own = await ownReport(pool, ctx, reportId);
     await requireDesign(ctx, own.table_id);
+    const version = sentVersion(raw);
+    if (own.version !== version) throw new AppError('conflict', REPORT_MESSAGES.changed);
     const before = await ownTable(pool, ctx, own.table_id);
-    const { names, version } = await prepare(pool, store, ctx, before, raw, UPDATE);
+    const { names } = await prepare(pool, store, ctx, before, raw, SAVE);
     return designTransaction(pool, async (client) => {
       if (!(await lockTables(client, ctx.appId, [own.table_id])).has(own.table_id)) throw notFound();
       const { rows } = await client.query<{ version: number }>(
@@ -329,7 +327,7 @@ export async function updateReport(pool: Pool, store: RecordStore, ctx: AccessCo
       );
       if (!rows[0]) throw notFound();
       if (rows[0].version !== version) throw new AppError('conflict', REPORT_MESSAGES.changed);
-      const now = await checkUnderLock(client, own.table_id, raw, names, UPDATE);
+      const now = await checkUnderLock(client, own.table_id, raw, names, SAVE);
       try {
         await client.query(
           `update core.reports set name = $2, kind = $3, definition = $4::jsonb, version = version + 1, updated_at = now()
