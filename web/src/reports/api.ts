@@ -42,6 +42,12 @@ export function refreshReports(queryClient: QueryClient, table: { id: string; ap
   ]);
 }
 
+/** After a report is deleted: what was read of it and its runs are dropped, so its address says it is gone at once. */
+export function forgetReport(queryClient: QueryClient, reportId: string): void {
+  queryClient.removeQueries({ queryKey: reportKey(reportId) });
+  queryClient.removeQueries({ queryKey: [...reportRunsKey, reportId] });
+}
+
 /** After a table is deleted: its reports leave the app's list at once (the app page opens without them), then as above. */
 export function reportsOfDeletedTable(queryClient: QueryClient, table: { id: string; appId: string }): Promise<unknown> {
   queryClient.setQueryData<AppReportSummary[]>(appReportsKey(table.appId), (cards) => cards?.filter((card) => card.tableId !== table.id));

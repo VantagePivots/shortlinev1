@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import type { ReportSummary } from '@shortline/shared';
 import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
+import { reportKey, reportRunKey } from './api';
 import { ReportsSection } from './ReportsSection';
 import { workOrders } from './fixtures';
 
@@ -92,6 +93,93 @@ test('a refused delete says why in the dialog and offers Delete again', async ()
   expect(await within(dialog).findByRole('alert')).toHaveTextContent('Someone else is changing this app. Try again.');
   expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled();
   expect(screen.getByText('Overdue work orders')).toBeInTheDocument();
+});
+
+/** Answers every request from `routes`, except the ones `gated` names, which wait until the test releases them. */
+function gate(routes: Record<string, { status?: number; body?: unknown }>, gated: string[]) {
+  const held: ((status: number, body?: unknown) => void)[] = [];
+  fetchMock.mockResponse((req) => {
+    const path = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+    if (gated.includes(path)) {
+      return new Promise((resolve) => held.push((status, body) => resolve({ status, body: status === 204 ? undefined : JSON.stringify(body ?? {}) })));
+    }
+    const hit = routes[path];
+    if (!hit) return Promise.resolve({ status: 404, body: JSON.stringify({ error: { code: 'not_found', message: `unmocked ${path}` } }) });
+    return Promise.resolve({ status: hit.status ?? 200, body: hit.status === 204 ? undefined : JSON.stringify(hit.body ?? {}) });
+  });
+  return held;
+}
+const busy = { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } };
+const listCalls = () => fetchMock.mock.calls.filter((c) => String(c[0]) === '/api/tables/t20/reports');
+
+test('Try again stays on screen, held, while the list is asked for again; once it comes focus goes to the heading', async () => {
+  const held = gate({ 'GET /api/me': { body: owner } }, ['GET /api/tables/t20/reports']);
+  renderApp(<ReportsSection table={workOrders} />);
+  const user = userEvent.setup();
+  const section = await screen.findByRole('region', { name: 'Reports' });
+  const status = within(section).getByRole('status');
+  expect(status).toHaveTextContent('Loading reports...');
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  held[0]!(503, busy);
+  const retry = await within(section).findByRole('button', { name: 'Try again' });
+  expect(status).toHaveTextContent(/^$/);
+  await user.click(retry);
+  await vi.waitFor(() => expect(held).toHaveLength(2));
+  // While it runs: the same button, held and focused, the failure still shown, and the status line (there all along) says so.
+  expect(retry).toBeInTheDocument();
+  expect(retry).toHaveAttribute('aria-disabled', 'true');
+  expect(retry).not.toBeDisabled();
+  expect(retry).toHaveFocus();
+  expect(within(section).getByRole('alert')).toHaveTextContent(busy.error.message);
+  expect(within(section).getByRole('status')).toBe(status);
+  expect(status).toHaveTextContent('Loading reports...');
+  await user.click(retry);
+  expect(listCalls()).toHaveLength(2);
+  held[1]!(200, two);
+  await vi.waitFor(() => expect(within(section).getByRole('heading', { name: 'Reports' })).toHaveFocus());
+  expect(within(section).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+  expect(within(section).queryByRole('alert')).not.toBeInTheDocument();
+  expect(within(section).getAllByRole('listitem')).toHaveLength(2);
+  expect(status).toHaveTextContent(/^$/);
+});
+
+test('a Try again that fails again is a new alert, and Try again is offered again with focus on it', async () => {
+  const held = gate({ 'GET /api/me': { body: owner } }, ['GET /api/tables/t20/reports']);
+  renderApp(<ReportsSection table={workOrders} />);
+  const user = userEvent.setup();
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  held[0]!(503, busy);
+  const first = await screen.findByRole('alert');
+  const retry = screen.getByRole('button', { name: 'Try again' });
+  await user.click(retry);
+  await vi.waitFor(() => expect(held).toHaveLength(2));
+  held[1]!(503, busy);
+  await vi.waitFor(() => expect(retry).not.toHaveAttribute('aria-disabled'));
+  const second = screen.getByRole('alert');
+  expect(second).not.toBe(first);
+  expect(second).toHaveTextContent(busy.error.message);
+  expect(retry).toHaveFocus();
+  expect(screen.getByRole('status')).toHaveTextContent(/^$/);
+});
+
+test('a deleted report is dropped from what was read of it, so its address says it is gone at once', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t20/reports': { body: two }, 'DELETE /api/reports/rp3': { status: 204 } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(reportKey('rp3'), { report: { id: 'rp3' } });
+  client.setQueryData(reportRunKey('rp3', 1), { kind: 'list' });
+  client.setQueryData(reportRunKey('rp3', 2), { kind: 'list' });
+  client.setQueryData(reportKey('rp1'), { report: { id: 'rp1' } });
+  client.setQueryData(reportRunKey('rp1', 1), { kind: 'list' });
+  renderApp(<ReportsSection table={workOrders} />, '/', client);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Delete Overdue work orders' }));
+  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+  await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Reports' })).toHaveFocus());
+  expect(client.getQueryCache().findAll({ queryKey: reportKey('rp3') })).toEqual([]);
+  expect(client.getQueryCache().findAll({ queryKey: ['report-run', 'rp3'] })).toEqual([]);
+  // Another report's are kept (and asked for again where shown).
+  expect(client.getQueryData(reportKey('rp1'))).toEqual({ report: { id: 'rp1' } });
+  expect(client.getQueryData(reportRunKey('rp1', 1))).toEqual({ kind: 'list' });
 });
 
 test('the app page lists its reports after its forms and before its tables, each opening the report', async () => {

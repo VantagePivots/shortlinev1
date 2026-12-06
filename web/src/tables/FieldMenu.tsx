@@ -13,15 +13,17 @@ import { isSimpleValue, offersRequired, recordNameField } from './values';
 
 type View = 'closed' | 'options' | 'rename' | 'choices' | 'formula' | 'delete';
 
+/** Whether the report stops the field's delete, as the server decides (`blocks` in server/src/reports/fields.ts). */
+const blocksDelete = (r: ReportSummary, fieldId: string): boolean =>
+  r.uses.includes(fieldId) || (r.kind === 'list' && r.columns.length === 1 && r.columns[0] === fieldId);
+
 /**
- * The lists a field's delete takes it off, as the server decides (`reportsWithoutField`): each list that shows the field
- * among others without filtering, sorting, grouping or totalling by it. A report that uses the field, or a list of that
- * field alone, stops the delete instead; the server then refuses it and says which reports, so none of those is named.
+ * The lists a field's delete takes it off, as the server decides (`reportsWithoutField`): when no report stops the
+ * delete, each list that shows the field. When any report stops it (it filters, sorts, groups or totals by the field,
+ * or is a list of that field alone), the server refuses the whole delete and says which reports, so no list is named.
  */
 const listsLosing = (reports: readonly ReportSummary[], fieldId: string): string[] =>
-  reports
-    .filter((r) => r.kind === 'list' && r.columns.includes(fieldId) && r.columns.length > 1 && !r.uses.includes(fieldId))
-    .map((r) => r.name);
+  reports.some((r) => blocksDelete(r, fieldId)) ? [] : reports.filter((r) => r.kind === 'list' && r.columns.includes(fieldId)).map((r) => r.name);
 
 /** Change a formula's text. Values in other tables can depend on it, so every record list is refreshed on success. */
 function EditFormulaDialog({ field, table, onClose }: { field: FieldDef; table: TableDef; onClose(): void }) {
@@ -110,10 +112,12 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
   // The table's reports are asked for once the menu opens, so a delete question can name the lists that lose the field.
   // Only an answer that came after the menu opened counts (one held from before may be out of date): until then, or if
   // the list cannot be had, the question says nothing about reports and the server's answer to the delete decides.
+  // `isFetching` is read on every draw, so the menu is drawn again when its request is answered, even by a list equal
+  // to the one held (which keeps the same `data`); the number of answers is then read from the cache.
   const reports = useQuery({ queryKey: reportsKey(table.id), queryFn: () => fetchReports(table.id), enabled: view !== 'closed' });
   const [answersAtOpen, setAnswersAtOpen] = useState(0);
-  const answers = queryClient.getQueryState(reportsKey(table.id))?.dataUpdateCount ?? 0;
-  const losing = reports.data && answers > answersAtOpen ? listsLosing(reports.data, field.id) : [];
+  const answered = !reports.isFetching && (queryClient.getQueryState(reportsKey(table.id))?.dataUpdateCount ?? 0) > answersAtOpen;
+  const losing = reports.data && answered ? listsLosing(reports.data, field.id) : [];
 
   const close = () => {
     setView('closed');

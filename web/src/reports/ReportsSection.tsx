@@ -1,11 +1,13 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReportSummary, TableDef } from '@shortline/shared';
 import { ApiFailure } from '../api/client';
 import { ConfirmDialog, deleteQuestion } from '../tables/Dialogs';
 import { failureMessage } from '../tables/saveFailure';
-import { deleteReport, fetchReports, refreshReports, reportsKey } from './api';
+import { deleteReport, fetchReports, forgetReport, refreshReports, reportsKey } from './api';
+
+const LOADING = 'Loading reports...';
 
 /** A table's reports, each to open, change or delete, and the way to make a new one. */
 export function ReportsSection({ table }: { table: TableDef }) {
@@ -16,11 +18,23 @@ export function ReportsSection({ table }: { table: TableDef }) {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [refocus, setRefocus] = useState(0);
   const reports = useQuery({ queryKey: reportsKey(table.id), queryFn: () => fetchReports(table.id) });
+  // The failure Try again is asking about again: it stays on screen, with its button held, until the list is answered.
+  const [retrying, setRetrying] = useState<{ error: Error; at: number } | null>(null);
+  // Set by Try again: once the list it asked for has come, its button is gone and focus goes to the heading.
+  const focusOnList = useRef(false);
+  const fetching = reports.isFetching;
 
   // The deleted report's buttons are gone, so focus goes to the section's heading once the dialog has closed.
   useEffect(() => {
     if (refocus > 0) heading.current?.focus();
   }, [refocus]);
+
+  useLayoutEffect(() => {
+    if (!retrying || fetching) return;
+    setRetrying(null);
+    if (reports.data && focusOnList.current) heading.current?.focus();
+    focusOnList.current = false;
+  });
 
   const remove = useMutation({
     mutationFn: async (report: ReportSummary) => {
@@ -31,7 +45,8 @@ export function ReportsSection({ table }: { table: TableDef }) {
         if (!(err instanceof ApiFailure && err.code === 'not_found')) throw err;
       }
     },
-    onSuccess: async () => {
+    onSuccess: async (_answer, report) => {
+      forgetReport(queryClient, report.id);
       await refreshReports(queryClient, table);
       setDeleting(null);
       setRefocus((n) => n + 1);
@@ -46,14 +61,26 @@ export function ReportsSection({ table }: { table: TableDef }) {
     remove.mutate(deleting);
   }
 
+  /** Asks for the list again; while it is asked for, the button is held (focus stays on it) and a press sends nothing. */
+  function tryAgain() {
+    if (retrying || fetching || !reports.error) return;
+    focusOnList.current = true;
+    setRetrying({ error: reports.error, at: reports.errorUpdatedAt });
+    void reports.refetch();
+  }
+
+  const rerunning = retrying !== null && fetching;
+  const failure = rerunning ? retrying : reports.isError && !reports.data ? { error: reports.error, at: reports.errorUpdatedAt } : null;
+  const loading = rerunning || (reports.isPending && failure === null);
+
   return (
-    <section className="forms-section" aria-labelledby={headingId}>
+    <section className="forms-section reports-section" aria-labelledby={headingId}>
       <h2 id={headingId} ref={heading} tabIndex={-1}>Reports</h2>
-      {reports.isPending ? <p role="status" className="hint">Loading reports...</p> : null}
-      {reports.isError ? (
+      <p role="status" className="hint">{loading ? LOADING : ''}</p>
+      {failure ? (
         <>
-          <p role="alert" className="hint">{reports.error.message}</p>
-          <button type="button" onClick={() => void reports.refetch()}>Try again</button>
+          <p key={failure.at} role="alert" className="hint">{failure.error.message}</p>
+          <button type="button" aria-disabled={rerunning || undefined} onClick={tryAgain}>Try again</button>
         </>
       ) : null}
       {reports.data && reports.data.length === 0 ? <p className="hint">No reports yet.</p> : null}
