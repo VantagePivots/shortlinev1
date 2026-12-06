@@ -5,14 +5,16 @@ import { defaultForm } from '@shortline/shared/forms';
 import type { CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { FormEntry } from '../forms/FormEntry';
+import { changedSince, useLeaveGuard } from '../forms/useLeaveGuard';
 import { Page } from '../ui';
 import { CellEditor } from './CellEditor';
 import { ConfirmDialog, deleteQuestion } from './Dialogs';
 import { NotFound } from './TablePage';
 import { LinkedRecords } from './LinkedRecords';
 import { LinkPicker } from './LinkPicker';
+import { SaveAlert } from './SaveAlert';
 import { useSaveFailure } from './saveFailure';
-import { fetchTable, recordKey, tableKey, useRecordMutations } from './useRecords';
+import { fetchTable, recordKey, recordPath, tableKey, useRecordMutations } from './useRecords';
 import { displayText, isCalculated, isLinkValue, sameValue, toWire } from './values';
 
 const failureText = (err: unknown) => (err instanceof ApiFailure ? err.message : UNEXPECTED);
@@ -29,7 +31,13 @@ interface FormProps {
   reloadForm(): Promise<unknown>;
 }
 
-/** A saved record: every field of the table, Save and Delete. */
+/** The record page saves through the table's design, which can change under it, for a saved record. */
+const RECORD_FORM = { form: true, record: true } as const;
+
+/**
+ * A saved record: every field of the table, Save and Delete. Leaving with changes not yet saved asks first; while a save
+ * is out the inputs take nothing; a message saying a field has left the table offers the reload that keeps what was typed.
+ */
 function RecordForm({ table, record, onReload, reloadForm }: FormProps) {
   const navigate = useNavigate();
   const mutations = useRecordMutations(table.id);
@@ -40,7 +48,7 @@ function RecordForm({ table, record, onReload, reloadForm }: FormProps) {
   // Fields a value was typed or picked in; a fresh copy of the record keeps those values and shows the rest as saved.
   const touched = useRef(new Set<string>());
   const shownRecord = useRef(record);
-  const failed = useSaveFailure();
+  const failed = useSaveFailure(RECORD_FORM);
   // Messages under inputs, each cleared when its input changes.
   const [errors, setErrors] = useState<Record<string, string>>({});
   // A message from Reload the form when the table could not be fetched again.
@@ -52,6 +60,7 @@ function RecordForm({ table, record, onReload, reloadForm }: FormProps) {
   const label = saved.label;
   const inputs = fields.filter((f) => !isCalculated(f)).map((f) => f.id);
   const offer = failed.offer;
+  const leave = useLeaveGuard(changedSince(inputs, values, saved.values));
 
   // A fresh copy of the record (Reload after a refusal) replaces what was not typed and keeps what was, for fields that can
   // still be edited.
@@ -87,6 +96,7 @@ function RecordForm({ table, record, onReload, reloadForm }: FormProps) {
       const changed = Object.fromEntries(fields.filter((f) => !isCalculated(f) && !sameValue(values[f.id] ?? null, saved.values[f.id] ?? null)).map((f) => [f.id, toWire(values[f.id] ?? null)]));
       if (Object.keys(changed).length > 0) await mutations.update(saved.id, saved.version, changed);
       failed.succeeded();
+      leave.allowLeave();
       navigate(`/tables/${table.id}`);
     } catch (err) {
       setErrors(failed.failed(err, inputs).fields);
@@ -100,6 +110,7 @@ function RecordForm({ table, record, onReload, reloadForm }: FormProps) {
 
   async function runReload() {
     if (!reloadRun) return;
+    setReloadError(null);
     try {
       await reloadRun();
       failed.reloaded();
@@ -115,6 +126,7 @@ function RecordForm({ table, record, onReload, reloadForm }: FormProps) {
     setDeleteError(null);
     try {
       await mutations.remove(saved.id);
+      leave.allowLeave();
       navigate(`/tables/${table.id}`, { replace: true });
     } catch (err) {
       setDeleteError(failureText(err));
@@ -128,13 +140,6 @@ function RecordForm({ table, record, onReload, reloadForm }: FormProps) {
 
   return (
     <form onSubmit={(e) => void submit(e)} noValidate className="record-form">
-      {offer.alert !== null || reloadError !== null ? (
-        <div role="alert" className="form-alert grid-alert">
-          <span>{reloadError ?? offer.alert}</span>
-          {offer.tryAgain ? <button type="button" disabled={busy} onClick={() => void save()}>Try again</button> : null}
-          {reloadRun ? <button type="button" onClick={() => void runReload()}>Reload</button> : null}
-        </div>
-      ) : null}
       <fieldset disabled={offer.lock} className="record-lock">
         {fields.map((field) => {
           const id = `record-field-${field.id}`;
@@ -151,17 +156,24 @@ function RecordForm({ table, record, onReload, reloadForm }: FormProps) {
             return (
               <div className="field" key={field.id}>
                 <span className="field-caption">{field.name}</span>
-                <LinkPicker field={field} value={isLinkValue(current) ? current : null} label={field.name} error={errors[field.id]} onCommit={(v) => edit(field.id, v)} />
+                <LinkPicker field={field} value={isLinkValue(current) ? current : null} label={field.name} error={errors[field.id]} readOnly={busy}
+                  onCommit={(v) => { if (!busy) edit(field.id, v); }} />
               </div>
             );
           }
           return (
             <div className="field" key={field.id}>
               <label htmlFor={id}>{field.name}</label>
-              <CellEditor live id={id} field={field} value={values[field.id] ?? null} error={errors[field.id]} onCommit={(v) => edit(field.id, v)} />
+              <CellEditor live id={id} field={field} value={values[field.id] ?? null} error={errors[field.id]} readOnly={busy}
+                onCommit={(v) => { if (!busy) edit(field.id, v); }} />
             </div>
           );
         })}
+      </fieldset>
+      {/* Outside the locked fields, so Reload can be pressed after a conflict; right above the buttons that were pressed. */}
+      <SaveAlert offer={offer} message={reloadError} busy={busy} onTryAgain={() => void save()}
+        reload={reloadRun ? { label: 'Reload', run: runReload } : null} />
+      <fieldset disabled={offer.lock} className="record-lock">
         <div className="actions">
           <button type="submit" className="primary" disabled={busy}>Save</button>
           <button type="button" className="danger" disabled={busy} onClick={() => { setDeleteError(null); setDeleting(true); }}>Delete</button>
@@ -176,6 +188,7 @@ function RecordForm({ table, record, onReload, reloadForm }: FormProps) {
           onCancel={() => setDeleting(false)}
         />
       ) : null}
+      {leave.prompt}
     </form>
   );
 }
@@ -226,7 +239,7 @@ function NewRecordPage() {
   const prefill = table.data ? prefillFrom(table.data, params) : null;
   const parent = useQuery({
     queryKey: recordKey(prefill?.target ?? '', prefill?.to ?? ''),
-    queryFn: () => api<RecordDto>('GET', `/api/tables/${prefill?.target}/records/${prefill?.to}`),
+    queryFn: () => api<RecordDto>('GET', recordPath(prefill?.target ?? '', prefill?.to ?? '')),
     enabled: prefill !== null,
     retry: false,
     refetchOnMount: 'always',
@@ -278,7 +291,7 @@ function RecordPageBody() {
   const table = useQuery({ queryKey: tableKey(tableId), queryFn: () => fetchTable(tableId) });
   const record = useQuery({
     queryKey: recordKey(tableId, id),
-    queryFn: () => api<RecordDto>('GET', `/api/tables/${tableId}/records/${id}`),
+    queryFn: () => api<RecordDto>('GET', recordPath(tableId, id)),
     // Every open fetches the record again; once open, the form keeps its own copy and only Reload fetches again.
     refetchOnMount: 'always',
     staleTime: Infinity,
@@ -304,7 +317,7 @@ function RecordPageBody() {
    */
   async function refresh() {
     try {
-      const [freshTable, freshRecord] = await Promise.all([fetchTable(tableId), api<RecordDto>('GET', `/api/tables/${tableId}/records/${id}`)]);
+      const [freshTable, freshRecord] = await Promise.all([fetchTable(tableId), api<RecordDto>('GET', recordPath(tableId, id))]);
       queryClient.setQueryData(tableKey(tableId), freshTable);
       queryClient.setQueryData(recordKey(tableId, id), freshRecord);
     } catch (err) {

@@ -323,7 +323,7 @@ test('a refusal is counted again from the start after a field is changed', async
   expect(screen.queryByRole('button', { name: 'Reload' })).not.toBeInTheDocument();
 });
 
-test('a field message for a field the page shows sits under it; the others go in the alert', async () => {
+test('a field message for a field the page shows sits under it; one for a field gone from the table offers the reload that keeps what was typed', async () => {
   mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention',
     fields: { [YEAR_ID]: 'Enter a number', f_gone: 'Unknown field' } } } } });
   renderApp(<App />, '/tables/t1/records/r1');
@@ -332,7 +332,8 @@ test('a field message for a field the page shows sits under it; the others go in
   await user.clear(year);
   await user.type(year, 'abc');
   await user.click(screen.getByRole('button', { name: 'Save' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent('Unknown field');
+  expect(await screen.findByRole('alert')).toHaveTextContent(FORM_CHANGED);
+  expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument();
   expect(year).toHaveAccessibleDescription('Enter a number');
   expect(year).toBeEnabled();
 });
@@ -542,4 +543,113 @@ test('from the grid\'s New record, the back button asks first with typed values,
   await screen.findByRole('heading', { name: /Tractors/ });
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   expect(calls('POST')).toHaveLength(1);
+});
+
+describe('the record page asks before leaving, holds during a save, and brings a failure to the person', () => {
+  test('leaving with typed values asks first: Stay keeps them, Leave goes', async () => {
+    mockApi(base);
+    renderApp(<App />, '/tables/t1/records/r1');
+    const user = userEvent.setup();
+    const name = await screen.findByLabelText('Name');
+    await user.type(name, ' edited');
+    await user.click(screen.getByRole('link', { name: 'Back to Tractors' }));
+    const ask = screen.getByRole('alertdialog', { name: LEAVE_QUESTION });
+    await user.click(within(ask).getByRole('button', { name: 'Stay' }));
+    expect(name).toHaveValue('Tractor 1 edited');
+    await user.click(screen.getByRole('link', { name: 'Back to Tractors' }));
+    await user.click(within(screen.getByRole('alertdialog', { name: LEAVE_QUESTION })).getByRole('button', { name: 'Leave' }));
+    await screen.findByRole('heading', { name: /Tractors/ });
+  });
+
+  test('Delete goes to the table without asking, typed values and all', async () => {
+    mockApi({ ...base, 'DELETE /api/tables/t1/records/r1': { status: 204 } });
+    renderApp(<App />, '/tables/t1/records/r1');
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Name'), ' edited');
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+    await screen.findByRole('heading', { name: /Tractors/ });
+    expect(screen.queryByRole('alertdialog', { name: LEAVE_QUESTION })).not.toBeInTheDocument();
+  });
+
+  test('a save that went through goes to the table without asking', async () => {
+    mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': { body: { ...record(1, { [NAME_ID]: 'Tractor 1 edited', [YEAR_ID]: 2001 }), version: 2 } } });
+    renderApp(<App />, '/tables/t1/records/r1');
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Name'), ' edited');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('heading', { name: /Tractors/ });
+    expect(screen.queryByRole('alertdialog', { name: LEAVE_QUESTION })).not.toBeInTheDocument();
+  });
+
+  test('while a save is out the inputs keep what was sent and take no typing', async () => {
+    const gate = { release: () => {} };
+    fetchMock.mockResponse(async (req) => {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/me') return JSON.stringify(owner);
+      if (url.pathname === '/api/tables/t1') return JSON.stringify(table);
+      if (url.pathname === '/api/tables/t1/records/r1' && req.method === 'GET') return JSON.stringify(record(1));
+      if (url.pathname === '/api/apps/app1/tables') return JSON.stringify([table]);
+      if (req.method === 'PATCH') {
+        await new Promise<void>((resolve) => { gate.release = resolve; });
+        return { status: 503, body: JSON.stringify({ error: { code: 'busy', message: BUSY } }) };
+      }
+      return { status: 404, body: '{}' };
+    });
+    renderApp(<App />, '/tables/t1/records/r1');
+    const user = userEvent.setup();
+    const name = await screen.findByLabelText('Name');
+    await user.type(name, ' edited');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled());
+    expect(name).toHaveAttribute('readonly');
+    await user.type(name, 'X');
+    expect(name).toHaveValue('Tractor 1 edited');
+    gate.release();
+    expect(await screen.findByRole('alert')).toHaveTextContent(`Not saved. ${BUSY}`);
+    expect(name).not.toHaveAttribute('readonly');
+    expect(name).toHaveValue('Tractor 1 edited');
+  });
+
+  test('a busy answer\'s alert sits right above Save and Delete, and has focus', async () => {
+    mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': { status: 503, body: { error: { code: 'busy', message: BUSY } } } });
+    renderApp(<App />, '/tables/t1/records/r1');
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Name'), ' edited');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveFocus();
+    expect(alert.nextElementSibling).toContainElement(screen.getByRole('button', { name: 'Save' }));
+    expect(alert.compareDocumentPosition(screen.getByLabelText('Year')) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+  });
+
+  test('a field deleted under the page offers Reload, which keeps what was typed, and the next Save goes through', async () => {
+    const notes = { id: 'f_notes', tableId: 't1', name: 'Notes', type: 'text' as const, required: false, position: 2, options: null, config: null };
+    const withNotes = { ...table, fields: [...table.fields, notes] };
+    mockApi({ ...base, 'GET /api/tables/t1': { body: withNotes }, 'PATCH /api/tables/t1/records/r1': { status: 422, body: { error: {
+      code: 'invalid', message: 'Some fields need attention', fields: { f_notes: 'Unknown field' } } } } });
+    renderApp(<App />, '/tables/t1/records/r1');
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Name'), ' edited');
+    await user.type(screen.getByLabelText('Notes'), 'Gone soon');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(FORM_CHANGED);
+    mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': { body: { ...record(1, { [NAME_ID]: 'Tractor 1 edited', [YEAR_ID]: 2001 }), version: 2 } } });
+    await user.click(within(alert).getByRole('button', { name: 'Reload' }));
+    await vi.waitFor(() => expect(screen.queryByLabelText('Notes')).not.toBeInTheDocument());
+    expect(screen.getByLabelText('Name')).toHaveValue('Tractor 1 edited');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('heading', { name: /Tractors/ });
+    expect(JSON.parse(String(calls('PATCH').at(-1)?.[1]?.body))).toEqual({ version: 1, values: { [NAME_ID]: 'Tractor 1 edited' } });
+  });
+
+  test('a record id from the address stays one segment of the request path, and is not found', async () => {
+    mockApi(base);
+    renderApp(<App />, '/tables/t1/records/..%2F..%2Fme');
+    expect(await screen.findByText("This record doesn't exist or you don't have access to it.")).toBeInTheDocument();
+    const asked = fetchMock.mock.calls.map((c) => new URL(String(c[0]), 'http://localhost').pathname);
+    expect(asked).toContain('/api/tables/t1/records/..%2F..%2Fme');
+    expect(asked.filter((p) => p === '/api/me')).toHaveLength(1);
+  });
 });
