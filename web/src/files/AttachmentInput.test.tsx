@@ -1,0 +1,309 @@
+import { StrictMode, useState } from 'react';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import type { AttachmentValue } from '@shortline/shared';
+import { ApiFailure } from '../api/client';
+import { field } from '../tables/fixtures';
+import { AttachmentInput } from './AttachmentInput';
+import { fileValue, gateSends, picked, type Send } from './fakeSends';
+import { prepareUpload, type Prepared } from './prepare';
+import { useUploads } from './useUploads';
+
+vi.mock('./transport', async (original) => ({ ...(await original<typeof import('./transport')>()), sendFile: vi.fn() }));
+// Preparing is the real one unless a test holds it.
+vi.mock('./prepare', async (original) => {
+  const real = await original<typeof import('./prepare')>();
+  return { ...real, prepareUpload: vi.fn(real.prepareUpload) };
+});
+
+let sends: Send[];
+beforeEach(() => { sends = gateSends(); });
+
+const photos = field('f_photos', 't1', 'Photos', 'attachment', null, 2);
+const BUSY = 'Too many uploads at once. Try again in a moment.';
+
+function Field({ start = [], readOnly = false }: { start?: AttachmentValue[]; readOnly?: boolean }) {
+  const [value, setValue] = useState(start);
+  const uploads = useUploads('t1', (_fieldId, file) => setValue((list) => [...list, file]));
+  return (
+    <>
+      <AttachmentInput field={photos} label="Photos" value={value} uploads={uploads} error={undefined} readOnly={readOnly} onChange={setValue} />
+      <output aria-label="Running">{String(uploads.running)}</output>
+      <button type="button" onClick={uploads.clear}>Next entry</button>
+    </>
+  );
+}
+const group = () => screen.getByRole('group', { name: 'Photos' });
+const pick = (user: ReturnType<typeof userEvent.setup>, ...files: File[]) => user.upload(screen.getByLabelText('Add files to Photos'), files);
+/** The names of the files listed as attached or uploaded, in order. */
+const listed = () => within(group()).queryAllByRole('link').map((a) => a.getAttribute('aria-label'));
+
+test('picked files upload two at a time, show their progress, and join the list as each finishes', async () => {
+  render(<Field />);
+  const user = userEvent.setup();
+  await pick(user, picked('a.jpg'), picked('b.jpg'), picked('c.pdf', 'application/pdf'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  expect(sends.map((s) => [s.path, s.file.name])).toEqual([['/api/tables/t1/fields/f_photos/files', 'a.jpg'], ['/api/tables/t1/fields/f_photos/files', 'b.jpg']]);
+  expect(within(group()).getByText('Waiting to upload')).toBeInTheDocument();
+  expect(screen.getByLabelText('Running')).toHaveTextContent('true');
+  sends[0]!.progress(900, 2000);
+  const bar = await within(group()).findByRole('progressbar', { name: 'Uploading a.jpg' });
+  await vi.waitFor(() => expect(bar).toHaveAttribute('value', '900'));
+  expect(within(group()).getByText('45%')).toBeInTheDocument();
+  sends[0]!.finish(fileValue(1, { name: 'a.jpg' }));
+  await vi.waitFor(() => expect(sends).toHaveLength(3));
+  expect(sends[2]!.file.name).toBe('c.pdf');
+  expect(listed()).toEqual(['Open a.jpg']);
+  sends[1]!.finish(fileValue(2, { name: 'b.jpg', hasThumb: false }));
+  sends[2]!.finish(fileValue(3, { name: 'c.pdf', contentType: 'application/pdf', hasThumb: false, size: 2_516_582 }));
+  await vi.waitFor(() => expect(listed()).toEqual(['Open a.jpg', 'Open b.jpg', 'Open c.pdf']));
+  expect(screen.getByLabelText('Running')).toHaveTextContent('false');
+  // A file with a thumbnail shows it; one without shows what kind it is; each opens in a new tab and says its size.
+  const first = within(group()).getByRole('link', { name: 'Open a.jpg' });
+  expect([first.getAttribute('href'), first.getAttribute('target'), first.querySelector('img')?.getAttribute('src')])
+    .toEqual(['/api/files/file1', '_blank', '/api/files/file1/thumb']);
+  expect(within(group()).getByRole('link', { name: 'Open b.jpg' })).toHaveTextContent('Photo');
+  expect(within(group()).getByRole('link', { name: 'Open c.pdf' })).toHaveTextContent('PDF');
+  expect(group()).toHaveTextContent('2.4 MB');
+});
+
+test('a failed upload stays in the list and Try again sends the same file', async () => {
+  render(<Field start={[fileValue(9, { name: 'kept.jpg' })]} />);
+  const user = userEvent.setup();
+  const photo = picked('ticket.jpg', 'image/jpeg', 20 * 1024);
+  await pick(user, photo);
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  sends[0]!.progress(19_456, 20_480);
+  expect(await within(group()).findByText('95%')).toBeInTheDocument();
+  sends[0]!.fail(new ApiFailure('invalid', "Can't reach Shortline. Check your connection and try again."));
+  expect(await within(group()).findByText("Not uploaded. Can't reach Shortline. Check your connection and try again.")).toBeInTheDocument();
+  expect(screen.getByLabelText('Running')).toHaveTextContent('false');
+  expect(listed()).toEqual(['Open kept.jpg']);
+  await user.click(within(group()).getByRole('button', { name: 'Try again ticket.jpg' }));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  expect(sends[1]!.file).toBe(sends[0]!.file);
+  expect(within(group()).queryByText(/Not uploaded/)).not.toBeInTheDocument();
+  sends[1]!.finish(fileValue(1, { name: 'ticket.jpg' }));
+  await vi.waitFor(() => expect(listed()).toEqual(['Open kept.jpg', 'Open ticket.jpg']));
+  expect(sends).toHaveLength(2);
+});
+
+test('a busy answer and a session that ended can be tried again; a refusal the server would repeat offers only Remove', async () => {
+  render(<Field />);
+  const user = userEvent.setup();
+  await pick(user, picked('a.jpg'), picked('b.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  sends[0]!.fail(new ApiFailure('busy', BUSY, undefined, 503));
+  sends[1]!.fail(new ApiFailure('unauthenticated', 'Sign in to continue', undefined, 401));
+  expect(await within(group()).findByText(`Not uploaded. ${BUSY}`)).toBeInTheDocument();
+  expect(await within(group()).findByText('Not uploaded. Your session ended. Sign in, then try again.')).toBeInTheDocument();
+  expect(within(group()).getByRole('button', { name: 'Try again a.jpg' })).toBeInTheDocument();
+  expect(within(group()).getByRole('button', { name: 'Try again b.jpg' })).toBeInTheDocument();
+  await user.click(within(group()).getByRole('button', { name: 'Remove a.jpg' }));
+  await user.click(within(group()).getByRole('button', { name: 'Remove b.jpg' }));
+  expect(within(group()).queryByText(/Not uploaded/)).not.toBeInTheDocument();
+  await pick(user, picked('c.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(3));
+  sends[2]!.fail(new ApiFailure('invalid', "That kind of file can't be attached", undefined, 422));
+  expect(await within(group()).findByText("Not uploaded. That kind of file can't be attached")).toBeInTheDocument();
+  expect(within(group()).queryByRole('button', { name: 'Try again c.jpg' })).not.toBeInTheDocument();
+  expect(within(group()).getByRole('button', { name: 'Remove c.jpg' })).toBeInTheDocument();
+});
+
+test('Cancel stops an upload and drops it, and the next one waiting starts', async () => {
+  render(<Field />);
+  const user = userEvent.setup();
+  await pick(user, picked('a.jpg'), picked('b.jpg'), picked('c.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  await user.click(within(group()).getByRole('button', { name: 'Cancel a.jpg' }));
+  expect(sends[0]!.signal.aborted).toBe(true);
+  expect(within(group()).queryByText('a.jpg')).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(sends).toHaveLength(3));
+  await user.click(within(group()).getByRole('button', { name: 'Cancel c.jpg' }));
+  sends[1]!.finish(fileValue(2, { name: 'b.jpg' }));
+  await vi.waitFor(() => expect(listed()).toEqual(['Open b.jpg']));
+  expect(screen.getByLabelText('Running')).toHaveTextContent('false');
+});
+
+test('a kind that cannot be attached, a file over 25 MB and a file past the twentieth are refused without being sent', async () => {
+  const nineteen = Array.from({ length: 19 }, (_, i) => fileValue(i + 1));
+  render(<Field start={nineteen} />);
+  const user = userEvent.setup({ applyAccept: false });
+  await pick(user, picked('setup.exe', 'application/octet-stream'));
+  expect(await within(group()).findByText("Not uploaded. That kind of file can't be attached")).toBeInTheDocument();
+  await pick(user, picked('survey.pdf', 'application/pdf', 26_214_401));
+  expect(await within(group()).findByText('Not uploaded. That file is larger than 25 MB')).toBeInTheDocument();
+  expect(sends).toHaveLength(0);
+  for (const name of ['setup.exe', 'survey.pdf']) {
+    expect(within(group()).queryByRole('button', { name: `Try again ${name}` })).not.toBeInTheDocument();
+    await user.click(within(group()).getByRole('button', { name: `Remove ${name}` }));
+  }
+  await pick(user, picked('twentieth.jpg'), picked('one-too-many.jpg'));
+  expect(await within(group()).findByText('Not uploaded. A field can hold up to 20 files')).toBeInTheDocument();
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  expect(sends[0]!.file.name).toBe('twentieth.jpg');
+});
+
+test('Remove takes a file off the list; while a save is out nothing changes; a new entry starts with no uploads', async () => {
+  const start = [fileValue(1), fileValue(2)];
+  const { rerender } = render(<Field start={start} />);
+  const user = userEvent.setup();
+  await user.click(within(group()).getByRole('button', { name: 'Remove photo1.jpg' }));
+  expect(listed()).toEqual(['Open photo2.jpg']);
+  await pick(user, picked('late.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  sends[0]!.fail(new ApiFailure('busy', BUSY, undefined, 503));
+  await within(group()).findByText(`Not uploaded. ${BUSY}`);
+  rerender(<Field start={start} readOnly />);
+  for (const name of ['Remove photo2.jpg', 'Try again late.jpg', 'Remove late.jpg', 'Add files']) {
+    const button = within(group()).getByRole('button', { name });
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    await user.click(button);
+  }
+  await pick(user, picked('ignored.jpg'));
+  expect(listed()).toEqual(['Open photo2.jpg']);
+  expect(within(group()).getByText(`Not uploaded. ${BUSY}`)).toBeInTheDocument();
+  expect(sends).toHaveLength(1);
+  rerender(<Field start={start} />);
+  await user.click(screen.getByRole('button', { name: 'Next entry' }));
+  expect(within(group()).queryByText(/Not uploaded/)).not.toBeInTheDocument();
+});
+
+test('Take photo is offered on a touch device, and asks for the camera', async () => {
+  const had = Object.getOwnPropertyDescriptor(navigator, 'maxTouchPoints');
+  render(<Field />);
+  expect(within(group()).getByRole('button', { name: 'Add files' })).toBeInTheDocument();
+  expect(within(group()).queryByRole('button', { name: 'Take photo' })).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Add files to Photos')).toHaveAttribute('multiple');
+  Object.defineProperty(navigator, 'maxTouchPoints', { value: 5, configurable: true });
+  try {
+    render(<Field />);
+    expect(screen.getByRole('button', { name: 'Take photo' })).toBeInTheDocument();
+    const camera = screen.getByLabelText('Take a photo for Photos');
+    expect([camera.getAttribute('accept'), camera.getAttribute('capture')]).toEqual(['image/*', 'environment']);
+    await userEvent.setup().upload(camera, picked('IMG_0042.jpg'));
+    await vi.waitFor(() => expect(sends).toHaveLength(1));
+    expect(sends[0]!.file.name).toBe('IMG_0042.jpg');
+  } finally {
+    if (had) Object.defineProperty(navigator, 'maxTouchPoints', had);
+    else delete (navigator as { maxTouchPoints?: number }).maxTouchPoints;
+  }
+});
+
+/** A field whose page hands finished uploads to `heard`, as given on each render. */
+function Heard({ heard, readOnly = false }: { heard: (fieldId: string, file: AttachmentValue) => void; readOnly?: boolean }) {
+  const [value, setValue] = useState<AttachmentValue[]>([]);
+  const uploads = useUploads('t1', (fieldId, file) => {
+    heard(fieldId, file);
+    setValue((list) => [...list, file]);
+  });
+  return (
+    <>
+      <AttachmentInput field={photos} label="Photos" value={value} uploads={uploads} error={undefined} readOnly={readOnly} onChange={setValue} />
+      <button type="button" onClick={uploads.clear}>Next entry</button>
+    </>
+  );
+}
+
+test('under strict mode each file is sent once; leaving the page stops its uploads and hands nothing on', async () => {
+  const heard = vi.fn();
+  const { unmount } = render(<StrictMode><Heard heard={heard} /></StrictMode>);
+  const user = userEvent.setup();
+  await pick(user, picked('a.jpg'), picked('b.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  sends[0]!.finish(fileValue(1, { name: 'a.jpg' }));
+  await vi.waitFor(() => expect(listed()).toEqual(['Open a.jpg']));
+  expect(heard).toHaveBeenCalledTimes(1);
+  unmount();
+  expect(sends[1]!.signal.aborted).toBe(true);
+  sends[1]!.finish(fileValue(2, { name: 'b.jpg' }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(heard).toHaveBeenCalledTimes(1);
+  expect(sends).toHaveLength(2);
+});
+
+test('the page\'s latest handler is the one called, and nothing is handed on after a new entry starts', async () => {
+  const first = vi.fn();
+  const latest = vi.fn();
+  const { rerender } = render(<Heard heard={first} />);
+  const user = userEvent.setup();
+  await pick(user, picked('a.jpg'), picked('b.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  rerender(<Heard heard={latest} />);
+  sends[0]!.finish(fileValue(1, { name: 'a.jpg' }));
+  await vi.waitFor(() => expect(latest).toHaveBeenCalledWith('f_photos', fileValue(1, { name: 'a.jpg' })));
+  expect(first).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('button', { name: 'Next entry' }));
+  expect(sends[1]!.signal.aborted).toBe(true);
+  sends[1]!.finish(fileValue(2, { name: 'b.jpg' }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(latest).toHaveBeenCalledTimes(1);
+  expect(within(group()).queryByText('b.jpg')).not.toBeInTheDocument();
+});
+
+test('no more than two are sent at once, a failure frees its slot, and a finish and a pick together still keep to two', async () => {
+  render(<Field />);
+  const user = userEvent.setup();
+  await pick(user, picked('a.jpg'), picked('b.jpg'), picked('c.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  sends[0]!.fail(new ApiFailure('busy', BUSY, undefined, 503));
+  await vi.waitFor(() => expect(sends).toHaveLength(3));
+  sends[1]!.finish(fileValue(2, { name: 'b.jpg' }));
+  await pick(user, picked('d.jpg'), picked('e.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(4));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(sends.map((s) => s.file.name)).toEqual(['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg']);
+  expect(within(group()).getAllByRole('progressbar')).toHaveLength(2);
+  expect(within(group()).getByText('Waiting to upload')).toBeInTheDocument();
+});
+
+test('the same file picked twice is two uploads, and the room counts uploads still under way', async () => {
+  const eighteen = Array.from({ length: 18 }, (_, i) => fileValue(i + 1));
+  render(<Field start={eighteen} />);
+  const user = userEvent.setup();
+  const photo = picked('same.jpg');
+  await pick(user, photo);
+  expect((screen.getByLabelText('Add files to Photos') as HTMLInputElement).value).toBe('');
+  await pick(user, photo);
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  expect(sends.map((s) => s.file)).toEqual([photo, photo]);
+  await pick(user, picked('twenty-first.jpg'));
+  expect(await within(group()).findByText('Not uploaded. A field can hold up to 20 files')).toBeInTheDocument();
+  expect(sends).toHaveLength(2);
+});
+
+test('pictures are prepared one at a time, in their turn, and one cancelled while waiting to be prepared is never sent', async () => {
+  const held: { file: File; done(p: Prepared): void }[] = [];
+  vi.mocked(prepareUpload).mockImplementation((file) => new Promise<Prepared>((resolve) => { held.push({ file, done: resolve }); }));
+  try {
+    render(<Field />);
+    const user = userEvent.setup();
+    await pick(user, picked('a.jpg'), picked('b.jpg'), picked('c.jpg'));
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(held).toHaveLength(1);
+    await user.click(within(group()).getByRole('button', { name: 'Cancel b.jpg' }));
+    held[0]!.done({ file: held[0]!.file, thumb: null });
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+    expect(held.map((h) => h.file.name)).toEqual(['a.jpg', 'c.jpg']);
+    held[1]!.done({ file: held[1]!.file, thumb: null });
+    await vi.waitFor(() => expect(sends.map((s) => s.file.name)).toEqual(['a.jpg', 'c.jpg']));
+  } finally {
+    const real = await vi.importActual<typeof import('./prepare')>('./prepare');
+    vi.mocked(prepareUpload).mockImplementation(real.prepareUpload);
+  }
+});
+
+test('while read-only, an upload already under way still finishes into the field', async () => {
+  const heard = vi.fn();
+  const { rerender } = render(<Heard heard={heard} />);
+  const user = userEvent.setup();
+  await pick(user, picked('a.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  rerender(<Heard heard={heard} readOnly />);
+  expect(within(group()).getByRole('button', { name: 'Cancel a.jpg' })).toHaveAttribute('aria-disabled', 'true');
+  await user.click(within(group()).getByRole('button', { name: 'Cancel a.jpg' }));
+  expect(sends[0]!.signal.aborted).toBe(false);
+  sends[0]!.finish(fileValue(1, { name: 'a.jpg' }));
+  await vi.waitFor(() => expect(listed()).toEqual(['Open a.jpg']));
+});

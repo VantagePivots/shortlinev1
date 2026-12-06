@@ -1,0 +1,61 @@
+import type { AttachmentValue } from '@shortline/shared';
+import { ApiFailure, answerFailure, UNEXPECTED } from '../api/client';
+
+/** An upload stopped on purpose (Cancel, leaving the page): never shown as a failure. */
+export class UploadCancelled extends Error {
+  constructor() {
+    super('The upload was cancelled');
+    this.name = 'UploadCancelled';
+  }
+}
+
+export interface SendOptions {
+  /** Bytes of the request sent so far, of how many. */
+  onProgress(sent: number, total: number): void;
+  /** Aborting it stops the upload, which then rejects with UploadCancelled. */
+  signal: AbortSignal;
+}
+
+/**
+ * Posts one file, and its thumbnail when there is one, with the session cookie, reporting progress as it goes (which
+ * `fetch` cannot). Resolves with the file as the server keeps it; rejects with the failure `api` would give for the same
+ * answer, or with UploadCancelled when the signal aborts.
+ */
+export function sendFile(path: string, file: File, thumb: Blob | null, { onProgress, signal }: SendOptions): Promise<AttachmentValue> {
+  return new Promise<AttachmentValue>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new UploadCancelled());
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    const stop = () => xhr.abort();
+    const settle = (finish: () => void) => {
+      signal.removeEventListener('abort', stop);
+      finish();
+    };
+    // The browser reports no total when it cannot work one out; the bytes being sent stand in for it then.
+    const bodyBytes = file.size + (thumb?.size ?? 0);
+    xhr.upload.onprogress = (e) => onProgress(e.loaded, e.total > 0 ? e.total : bodyBytes);
+    xhr.onload = () => settle(() => {
+      if (xhr.status !== 201) {
+        reject(answerFailure(xhr.status, xhr.responseText, path));
+        return;
+      }
+      try {
+        resolve(JSON.parse(xhr.responseText) as AttachmentValue);
+      } catch {
+        reject(new ApiFailure('invalid', UNEXPECTED, undefined, xhr.status));
+      }
+    });
+    xhr.onerror = () => settle(() => reject(answerFailure(0, '', path)));
+    xhr.onabort = () => settle(() => reject(new UploadCancelled()));
+    signal.addEventListener('abort', stop);
+    const body = new FormData();
+    body.append('file', file, file.name);
+    if (thumb) body.append('thumb', thumb, 'thumb.jpg');
+    xhr.open('POST', path);
+    xhr.withCredentials = true;
+    // No Content-Type of our own: the browser writes the multipart boundary.
+    xhr.send(body);
+  });
+}

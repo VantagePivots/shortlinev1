@@ -269,3 +269,23 @@ fieldset.design-line { min-width: 0; margin: 0; padding: 4px 8px 8px 12px; backg
 .form-card { flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; width: 100%; min-height: max(72px, var(--tap)); }
 .form-card span { max-width: 100%; overflow-wrap: anywhere; }
 .form-card .form-card-table { font-size: 0.95rem; font-weight: 400; color: var(--muted); }
+
+/* An attachment field: its files, each a 72 px thumbnail (or the word for its kind) with its name and size, then its
+   uploads, then Add files. Lines wrap, names break anywhere, and every button is a full tap tall with 16 px text, so
+   nothing is wider than a 360 px screen wherever the field is drawn. */
+.attachment-cell { min-width: 0; max-width: 100%; }
+.attachments { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.file-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; min-width: 0; }
+.file-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.file-open { display: flex; align-items: center; gap: 8px; flex: 1 1 12rem; min-width: 0; min-height: var(--tap); color: var(--accent); font-weight: 600; }
+.file-name { min-width: 0; overflow-wrap: anywhere; }
+.upload-line > .file-name { flex: 1 1 12rem; font-weight: 600; }
+.file-thumb { flex: none; width: 72px; height: 72px; object-fit: cover; border: 1px solid var(--line); border-radius: 4px; background: var(--ground); }
+.file-mark { display: flex; align-items: center; justify-content: center; padding: 2px; color: var(--ink); font-size: 0.9rem; font-weight: 700; text-align: center; overflow-wrap: anywhere; }
+.file-size { color: var(--muted); white-space: nowrap; }
+.upload-status { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.upload-status.field-error { margin: 0; }
+.upload-status progress { width: 8rem; max-width: 100%; }
+.file-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.attachments button { min-height: var(--tap); max-width: 100%; font-size: 16px; overflow-wrap: anywhere; }
+.attachments [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
