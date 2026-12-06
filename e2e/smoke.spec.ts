@@ -1,25 +1,17 @@
-import { expect, test as base, type APIRequestContext, type ConsoleMessage, type Locator, type Page, type TestInfo } from '@playwright/test';
+import { expect, test as base, type APIRequestContext, type Locator, type Page, type TestInfo } from '@playwright/test';
+import { letThrough } from './guard.ts';
 
-/**
- * Every test fails if the page raised an uncaught error or logged a console error, which a person never sees.
- * A 4xx or 5xx answer from the API, which the app handles and shows, is logged by the browser as a failed resource load;
- * only that is let through. A script or stylesheet that fails to load still fails the test.
- */
-const failedLoad = /^Failed to load resource: the server responded with a status of [45]\d\d\b/;
-function handledApiAnswer(message: ConsoleMessage): boolean {
-  if (!failedLoad.test(message.text())) return false;
-  try {
-    return new URL(message.location().url).pathname.startsWith('/api/');
-  } catch {
-    return false;
-  }
-}
+/** See guard.ts for what a page may log without failing a test. */
 const test = base.extend({
   page: async ({ page }, use) => {
     const seen: string[] = [];
-    page.on('pageerror', (error) => seen.push(`page error: ${error.stack ?? error.message}`));
+    page.on('pageerror', (error) => {
+      // WebKit's own page errors arrive split at the first colon (name `Fetch API cannot load http`), so the whole line is the stack's first.
+      const line = (error.stack ?? error.message).split('\n')[0]!;
+      if (!letThrough({ kind: 'pageerror', text: line, url: '' })) seen.push(`page error: ${error.stack ?? error.message}`);
+    });
     page.on('console', (message) => {
-      if (message.type() === 'error' && !handledApiAnswer(message)) seen.push(`console error: ${message.text()} (${message.location().url})`);
+      if (message.type() === 'error' && !letThrough({ kind: 'console', text: message.text(), url: message.location().url })) seen.push(`console error: ${message.text()} (${message.location().url})`);
     });
     await use(page);
     expect(seen, 'the page raised errors a person would not see').toEqual([]);

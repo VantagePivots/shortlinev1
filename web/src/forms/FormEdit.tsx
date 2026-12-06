@@ -39,6 +39,7 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload,
   // Fields a value was typed or picked in since the last save; a fresh copy of the record keeps those and shows the rest.
   const touched = useRef(new Set<string>());
   const save = useFormSave(form, table, { record: true });
+  const statusLine = useRef<HTMLParagraphElement>(null);
   const { offer, busy } = save;
   const inputIds = formInputs(form.fields, table).map(({ field }) => field.id);
   const leave = useLeaveGuard(changedSince(inputIds, values, saved.values));
@@ -98,8 +99,8 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload,
 
   return (
     <>
-      <FormFrame table={table} form={form} back={back} status={showSaved ? 'Saved' : ''} arrived={justSaved} onSubmit={() => void submit()}
-        alert={<SaveAlert offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit()} reload={reloadAction} />}
+      <FormFrame table={table} form={form} back={back} statusRef={statusLine} status={showSaved ? 'Saved' : ''} arrived={justSaved} onSubmit={() => void submit()}
+        alert={<SaveAlert landing={statusLine} offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit()} reload={reloadAction} />}
         actions={<button type="submit" className="primary" disabled={busy || offer.lock}>Save</button>}>
         <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={saved} disabled={offer.lock} readOnly={busy} />
       </FormFrame>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { defaultForm } from '@shortline/shared/forms';
@@ -20,6 +20,8 @@ import { displayText, isCalculated, isLinkValue, sameValue, toWire } from './val
 const failureText = (err: unknown) => (err instanceof ApiFailure ? err.message : UNEXPECTED);
 
 interface FormProps {
+  /** The page's heading, where focus lands when the save alert goes away holding it. */
+  heading: RefObject<HTMLElement | null>;
   table: TableDef;
   record: RecordDto;
   /** After a version conflict: fetches the record afresh and starts a new form from it, replacing what was typed. */
@@ -38,7 +40,7 @@ const RECORD_FORM = { form: true, record: true, everyField: true } as const;
  * A saved record: every field of the table, Save and Delete. Leaving with changes not yet saved asks first; while a save
  * is out the inputs take nothing; a message saying a field has left the table offers the reload that keeps what was typed.
  */
-function RecordForm({ table, record, onReload, reloadForm }: FormProps) {
+function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps) {
   const navigate = useNavigate();
   const mutations = useRecordMutations(table.id);
   const fields = [...table.fields].sort((a, b) => a.position - b.position);
@@ -171,7 +173,7 @@ function RecordForm({ table, record, onReload, reloadForm }: FormProps) {
         })}
       </fieldset>
       {/* Outside the locked fields, so Reload can be pressed after a conflict; right above the buttons that were pressed. */}
-      <SaveAlert offer={offer} message={reloadError} busy={busy} onTryAgain={() => void save()}
+      <SaveAlert landing={heading} offer={offer} message={reloadError} busy={busy} onTryAgain={() => void save()}
         reload={reloadRun ? { label: 'Reload', run: runReload } : null} />
       <fieldset disabled={offer.lock} className="record-lock">
         <div className="actions">
@@ -288,6 +290,7 @@ function RecordPageBody() {
   const { tableId = '', id = '' } = useParams();
   const queryClient = useQueryClient();
   const [generation, setGeneration] = useState(0);
+  const heading = useRef<HTMLHeadingElement>(null);
   const table = useQuery({ queryKey: tableKey(tableId), queryFn: () => fetchTable(tableId) });
   const record = useQuery({
     queryKey: recordKey(tableId, id),
@@ -329,7 +332,7 @@ function RecordPageBody() {
   const ready = record.isSuccess && record.isFetchedAfterMount;
 
   return (
-    <Page title="Record">
+    <Page title="Record" headingRef={heading}>
       {back}
       {!record.isError && !ready ? <p role="status">Loading record...</p> : null}
       {record.isError ? (
@@ -338,7 +341,7 @@ function RecordPageBody() {
           <button type="button" onClick={() => void record.refetch()}>Try again</button>
         </>
       ) : null}
-      {ready ? <RecordForm key={generation} table={def} record={record.data} onReload={reload} reloadForm={refresh} /> : null}
+      {ready ? <RecordForm key={generation} heading={heading} table={def} record={record.data} onReload={reload} reloadForm={refresh} /> : null}
       {ready ? <LinkedRecords table={def} recordId={id} /> : null}
     </Page>
   );

@@ -653,3 +653,34 @@ describe('the record page asks before leaving, holds during a save, and brings a
     expect(asked.filter((p) => p === '/api/me')).toHaveLength(1);
   });
 });
+
+test('after Reload removes a focused alert on the record page, focus goes to the page heading, not the top of the page', async () => {
+  const conflict = { status: 409, body: { error: { code: 'conflict', message: CONFLICT } } };
+  mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': conflict });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Name'), ' edited');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  await vi.waitFor(() => expect(alert).toHaveFocus());
+  mockApi({ ...base, 'GET /api/tables/t1/records/r1': { body: { ...record(1, { [NAME_ID]: 'Theirs', [YEAR_ID]: 2001 }), version: 2 } } });
+  await user.click(within(alert).getByRole('button', { name: 'Reload' }));
+  await vi.waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue('Theirs'));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Record' })).toHaveFocus());
+});
+
+test('after a Reload that keeps what was typed removes a focused alert, focus goes to the page heading', async () => {
+  mockApi({ ...base, 'PATCH /api/tables/t1/records/r1': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention',
+    fields: { f_gone: 'Unknown field' } } } } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Name'), ' edited');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  await vi.waitFor(() => expect(alert).toHaveFocus());
+  await user.click(within(alert).getByRole('button', { name: 'Reload' }));
+  await vi.waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Record' })).toHaveFocus());
+  expect(screen.getByLabelText('Name')).toHaveValue('Tractor 1 edited');
+});

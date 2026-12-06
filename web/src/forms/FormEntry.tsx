@@ -109,6 +109,7 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
 
   // Which button made the last save, so Try again repeats that save.
   const lastAnother = useRef(false);
+  const statusLine = useRef<HTMLParagraphElement>(null);
 
   async function submit(another: boolean) {
     if (busy) return;
@@ -148,8 +149,8 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
 
   return (
     <>
-      <FormFrame table={table} form={form} back={back} status={status} onSubmit={() => void submit(false)}
-        alert={<SaveAlert offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit(lastAnother.current)} reload={reloadAction} />}
+      <FormFrame table={table} form={form} back={back} statusRef={statusLine} status={status} onSubmit={() => void submit(false)}
+        alert={<SaveAlert landing={statusLine} offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit(lastAnother.current)} reload={reloadAction} />}
         actions={
           <div className="actions form-actions">
             <button type="submit" className="primary" disabled={busy}>Save</button>

@@ -7,10 +7,12 @@ import { FormAlert, TextField } from '../ui';
  * the dialog over a page whose session ended both use it. `onSignIn` makes the request and whatever follows; while it is
  * out, and after it went through, the button is off, unless it answers `'again'` (the page it was to leave is still here).
  */
-export function SignInForm({ initialEmail = '', focusPassword = false, onSignIn }: {
+export function SignInForm({ initialEmail = '', focusPassword = false, disabled = false, onSignIn }: {
   initialEmail?: string;
   /** Puts the cursor in the password box at once (the email is already filled in). */
   focusPassword?: boolean;
+  /** Takes no sign-in while something else (a sign-out) is under way. */
+  disabled?: boolean;
   onSignIn(email: string, password: string): Promise<void | 'again'>;
 }) {
   const [email, setEmail] = useState(initialEmail);
@@ -36,7 +38,7 @@ export function SignInForm({ initialEmail = '', focusPassword = false, onSignIn 
       <TextField label="Password" type="password" autoComplete="current-password" autoFocus={focusPassword} value={password}
         onChange={(e) => setPassword(e.target.value)} error={errors.fields.password} />
       <FormAlert message={errors.general} />
-      <button type="submit" className="primary" disabled={busy}>Sign in</button>
+      <button type="submit" className="primary" disabled={busy || disabled}>Sign in</button>
     </form>
   );
 }

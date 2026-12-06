@@ -15,7 +15,7 @@ export function changedSince(inputIds: readonly string[], values: Record<string,
 }
 
 /** A page that may have something typed: whether it has, and how to ask it before a leave the router does not see. */
-interface Guard { dirty(): boolean; ask(leave: () => void): void; allow(): void }
+interface Guard { dirty(): boolean; ask(leave: () => void): void; allow(on: boolean): void }
 
 /** Every open page's guard. One app shows one page, so at most one has something typed. */
 const guards = new Set<Guard>();
@@ -35,7 +35,18 @@ export function askBeforeLeaving(leave: () => void): void {
  * reload that discards what was typed by design (a different person signed in over the page).
  */
 export function allowEveryLeave(): void {
-  for (const guard of guards) guard.allow();
+  switchedOff = true;
+  for (const guard of guards) guard.allow(true);
+}
+
+/** Set by `allowEveryLeave`, so `askEveryLeaveAgain` touches nothing when nothing was switched off. */
+let switchedOff = false;
+
+/** Switches the guards `allowEveryLeave` turned off back on, for a page that stays after all. */
+export function askEveryLeaveAgain(): void {
+  if (!switchedOff) return;
+  switchedOff = false;
+  for (const guard of guards) guard.allow(false);
 }
 
 /**
@@ -62,7 +73,7 @@ export function useLeaveGuard(dirty: boolean, question: string = LEAVE_QUESTION)
   // A leave asked about through `askBeforeLeaving`, waiting for an answer.
   const [asked, setAsked] = useState<{ leave(): void } | null>(null);
   useEffect(() => {
-    const guard: Guard = { dirty: shouldBlock, ask: (leave) => setAsked({ leave }), allow: () => { allowed.current = true; } };
+    const guard: Guard = { dirty: shouldBlock, ask: (leave) => setAsked({ leave }), allow: (on) => { allowed.current = on; } };
     guards.add(guard);
     return () => {
       guards.delete(guard);

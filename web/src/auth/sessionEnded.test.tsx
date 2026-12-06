@@ -15,7 +15,7 @@ import { owner, renderApp } from '../test-utils';
 const NOT_SAVED = 'Not saved. Your session ended. Sign in, then try again.';
 
 type Answer = { status?: number; body?: unknown };
-type Routes = Record<string, Answer | ((body: unknown) => Answer)>;
+type Routes = Record<string, Answer | ((body: unknown) => Answer | Promise<Answer>)>;
 
 /**
  * The server for these tests: `routes` by "METHOD /path", while `session.ended` every call but signing in answers 401,
@@ -42,7 +42,7 @@ function serve(routes: Routes) {
     if (key === 'GET /api/me') return json(session.ended ? 401 : 200, session.ended ? { error: { code: 'unauthenticated', message: 'x' } } : session.me);
     const route = routes[key];
     if (!route) return json(404, { error: { code: 'not_found', message: `unmocked ${key}` } });
-    const hit = typeof route === 'function' ? route(body) : route;
+    const hit = await (typeof route === 'function' ? route(body) : route);
     return json(hit.status ?? 200, hit.body ?? {});
   });
 }
@@ -321,6 +321,25 @@ describe('a different person signing in through the dialog', () => {
     await vi.waitFor(() => expect(within(dialog).getByRole('button', { name: 'Sign in' })).toBeEnabled());
   });
 
+  test('if the reload does not happen and the first person signs in again, what is typed is guarded again', async () => {
+    const user = userEvent.setup();
+    const dialog = await typedAndEnded(user);
+    session.me = { ...owner, userId: 'u2', email: 'sam@example.com' };
+    await user.type(within(dialog).getByLabelText('Password'), 'another password 1');
+    await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
+    await vi.waitFor(() => expect(within(dialog).getByRole('button', { name: 'Sign in' })).toBeEnabled());
+    const open = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(open);
+    expect(open.defaultPrevented).toBe(false);
+    session.me = owner;
+    await user.type(within(dialog).getByLabelText('Password'), 'correct horse 1');
+    await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const again = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(again);
+    expect(again.defaultPrevented).toBe(true);
+  });
+
   test('the same person signing in is not reloaded, and the guard still asks', async () => {
     const user = userEvent.setup();
     const dialog = await typedAndEnded(user);
@@ -332,4 +351,27 @@ describe('a different person signing in through the dialog', () => {
     window.dispatchEvent(stay);
     expect(stay.defaultPrevented).toBe(true);
   });
+});
+
+test('the dialog\'s Sign out sends one logout however often it is pressed, and Sign in is off meanwhile', async () => {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  serve({ ...editRoutes, 'POST /api/auth/logout': async () => { await gate; return { status: 204 }; } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderApp(<App />, '/forms/fm1/records/l1', client);
+  const user = userEvent.setup();
+  await screen.findByLabelText('Gross');
+  session.ended = true;
+  void client.invalidateQueries();
+  const dialog = await screen.findByRole('dialog', { name: 'Your session ended' });
+  // The server takes the logout (the dialog only shows because of the earlier 401).
+  session.ended = false;
+  const out = within(dialog).getByRole('link', { name: 'Sign out' });
+  await user.click(out);
+  await user.click(out);
+  expect(bodies('POST /api/auth/logout')).toHaveLength(1);
+  expect(within(dialog).getByRole('button', { name: 'Sign in' })).toBeDisabled();
+  release();
+  expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
+  expect(bodies('POST /api/auth/logout')).toHaveLength(1);
 });

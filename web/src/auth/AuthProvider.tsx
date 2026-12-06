@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useQueryClient } from '@tanstack/react-query';
 import type { Me } from '@shortline/shared';
 import { api, ApiFailure, onUnauthenticated, UNEXPECTED } from '../api/client';
-import { allowEveryLeave } from '../forms/useLeaveGuard';
+import { allowEveryLeave, askEveryLeaveAgain } from '../forms/useLeaveGuard';
 import { SessionDialog } from './SessionDialog';
 
 interface Auth {
@@ -124,6 +124,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       appReload.to('/');
       return 'again';
     }
+    // The page stayed after all (a reload for someone else that never happened): what is typed on it is asked about again.
+    askEveryLeaveAgain();
     setMe(found);
     setSessionEnded(false);
     // What failed while signed out is fetched again; what loaded before stays as it is, so no open edit is replaced.

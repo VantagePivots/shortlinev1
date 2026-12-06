@@ -1,4 +1,4 @@
-import { useId, type InputHTMLAttributes, type ReactNode } from 'react';
+import { useId, type InputHTMLAttributes, type ReactNode, type Ref } from 'react';
 
 interface TextFieldProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'id'> {
   label: string;
@@ -23,10 +23,11 @@ export function FormAlert({ message }: { message: string | null }) {
   return message ? <p role="alert" className="form-alert">{message}</p> : null;
 }
 
-export function Page({ title, children }: { title: string; children: ReactNode }) {
+/** `headingRef` makes the heading somewhere focus can be put (a page naming where focus lands after its alert goes). */
+export function Page({ title, headingRef, children }: { title: string; headingRef?: Ref<HTMLHeadingElement>; children: ReactNode }) {
   return (
     <section className="page">
-      <h1>{title}</h1>
+      <h1 ref={headingRef} tabIndex={headingRef ? -1 : undefined}>{title}</h1>
       {children}
     </section>
   );
