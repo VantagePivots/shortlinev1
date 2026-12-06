@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import type { FieldDef, LinkValue, Page, RecordDto } from '@shortline/shared';
 import { api } from '../api/client';
 import { RetryButton } from './RetryButton';
+import { recordsPath } from './useRecords';
 import { namesWithNumbers } from './values';
 
 interface Props {
@@ -44,7 +45,7 @@ function searchPath(targetTableId: string, text: string, cursor: string | null =
   const query = new URLSearchParams({ limit: '20', sort: 'id', dir: 'asc' });
   if (text.trim() !== '') query.set('search', text.trim());
   if (cursor !== null) query.set('cursor', cursor);
-  return `/api/tables/${targetTableId}/records?${query.toString()}`;
+  return `${recordsPath(targetTableId)}?${query.toString()}`;
 }
 
 /** Where the open list goes: fixed to the screen so no scrolling box clips it, kept inside the visible width, above the input when there is no room below. */

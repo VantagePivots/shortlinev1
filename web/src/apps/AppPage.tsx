@@ -8,6 +8,7 @@ import { appFormsKey, fetchAppForms } from '../forms/api';
 import { FormAlert, TextField } from '../ui';
 import { ConfirmDialog, deleteQuestion } from '../tables/Dialogs';
 import { tablesKey } from '../tables/TablePage';
+import { fetchAppTables } from '../tables/useRecords';
 import { APPS_KEY } from './AppListPage';
 
 function NewTableForm({ appId, onDone }: { appId: string; onDone(): void }) {
@@ -98,7 +99,7 @@ export function AppPage() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const apps = useQuery({ queryKey: APPS_KEY, queryFn: () => api<AppDef[]>('GET', '/api/apps') });
-  const tables = useQuery({ queryKey: tablesKey(appId), queryFn: () => api<TableDef[]>('GET', `/api/apps/${appId}/tables`) });
+  const tables = useQuery({ queryKey: tablesKey(appId), queryFn: () => fetchAppTables(appId) });
   // The forms are a convenience above the tables: while they load, or if they cannot, the page shows only the tables.
   const forms = useQuery({ queryKey: appFormsKey(appId), queryFn: () => fetchAppForms(appId) });
   const app = apps.data?.find((a) => a.id === appId);

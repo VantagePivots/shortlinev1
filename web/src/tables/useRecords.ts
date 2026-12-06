@@ -14,18 +14,25 @@ export const tablesKey = (appId: string) => ['tables', appId] as const;
 export const recordsKey = (tableId: string) => ['records', tableId] as const;
 export const recordKey = (tableId: string, id: string) => ['record', tableId, id] as const;
 
+// The request paths for tables and their records. Ids may come from the address (decoded by the router), so each is
+// encoded: an id such as `../me` stays one path segment and is answered as a record or table that does not exist.
+const seg = encodeURIComponent;
+export const tablePath = (tableId: string) => `/api/tables/${seg(tableId)}`;
+export const recordsPath = (tableId: string) => `${tablePath(tableId)}/records`;
+export const recordPath = (tableId: string, id: string) => `${recordsPath(tableId)}/${seg(id)}`;
+
 export async function fetchTable(tableId: string): Promise<TableDef> {
-  return api<TableDef>('GET', `/api/tables/${tableId}`);
+  return api<TableDef>('GET', tablePath(tableId));
 }
 
 export async function fetchAppTables(appId: string): Promise<TableDef[]> {
-  return api<TableDef[]>('GET', `/api/apps/${appId}/tables`);
+  return api<TableDef[]>('GET', `/api/apps/${seg(appId)}/tables`);
 }
 
 function listPath(tableId: string, sort: Sort, cursor: string | null): string {
   const query = new URLSearchParams({ limit: String(PAGE_SIZE), sort: sort.fieldId, dir: sort.dir });
   if (cursor) query.set('cursor', cursor);
-  return `/api/tables/${tableId}/records?${query.toString()}`;
+  return `${recordsPath(tableId)}?${query.toString()}`;
 }
 
 /** Create, update and delete for a table's records, keeping every cached list in step. */
@@ -39,19 +46,19 @@ export function useRecordMutations(tableId: string) {
 
   return {
     async create(values: Values): Promise<RecordDto> {
-      const created = await api<RecordDto>('POST', `/api/tables/${tableId}/records`, { values });
+      const created = await api<RecordDto>('POST', recordsPath(tableId), { values });
       await queryClient.invalidateQueries({ queryKey: recordsKey(tableId) });
       return created;
     },
     /** Sends only the given values with the version they were edited from; the returned record replaces the cached one. */
     async update(id: string, version: number, values: Values): Promise<RecordDto> {
-      const saved = await api<RecordDto>('PATCH', `/api/tables/${tableId}/records/${id}`, { version, values });
+      const saved = await api<RecordDto>('PATCH', recordPath(tableId, id), { version, values });
       changeLists((items) => items.map((r) => (r.id === id ? saved : r)));
       queryClient.setQueryData(recordKey(tableId, id), saved);
       return saved;
     },
     async remove(id: string): Promise<void> {
-      await api<void>('DELETE', `/api/tables/${tableId}/records/${id}`);
+      await api<void>('DELETE', recordPath(tableId, id));
       changeLists((items) => items.filter((r) => r.id !== id));
       queryClient.removeQueries({ queryKey: recordKey(tableId, id) });
     },
@@ -118,7 +125,7 @@ export function useLinkedRecords(childTableId: string, linkFieldId: string, reco
     queryFn: ({ pageParam }) => {
       const params = new URLSearchParams({ limit: String(PAGE_SIZE), sort: 'id', dir: 'asc', linkField: linkFieldId, linkedTo: recordId });
       if (pageParam) params.set('cursor', pageParam);
-      return api<Page<RecordDto>>('GET', `/api/tables/${childTableId}/records?${params.toString()}`);
+      return api<Page<RecordDto>>('GET', `${recordsPath(childTableId)}?${params.toString()}`);
     },
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
