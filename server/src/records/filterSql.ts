@@ -17,6 +17,17 @@ export interface FilterEnv { accountId: string; table: TableDef; tables: Readonl
 /** For each field the level above refers to, the SQL that refers to its value (`ReadPlan.value`) in the level below. */
 export type ValueRefs = ReadonlyMap<string, string>;
 
+/**
+ * White space as a regular-expression bracket class: exactly the characters JavaScript's `trim()` removes (tab to
+ * carriage return, the space, the no-break space, the other Unicode space separators, the line and paragraph
+ * separators and the zero-width no-break space). Required and a condition's text are trimmed by `trim()`, so text that
+ * is only these is empty in a filter (`empty`) and in a group, and a text group's key is its value without them at
+ * either end. Postgres's own `\s` leaves out the no-break spaces.
+ */
+export const SPACE = '[\\u0009-\\u000d\\u0020\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]';
+/** Any character that is not white space (`SPACE`). */
+export const NOT_SPACE = `[^${SPACE.slice(1)}`;
+
 /** Text taken as typed in a `like` pattern: `%`, `_` and the backslash lose their meaning. Use with `escape '\'`. */
 export const likeEscape = (text: string): string => text.replace(/[\\%_]/g, '\\$&');
 
@@ -29,7 +40,7 @@ function positive(kind: ValueKind, op: FilterOp, value: Condition['value'], v: s
     return `not exists (select 1 from core.files where account_id = ${p.add(env.accountId)}::uuid and table_id = ${p.add(env.table.id)}::uuid`
       + ` and field_id = ${p.add(field.id)}::uuid and record_id = ${env.recordId})`;
   }
-  if (op === 'empty') return kind === 'text' || kind === 'choice' ? `(${v} is null or ${v} !~ '\\S')` : `${v} is null`;
+  if (op === 'empty') return kind === 'text' || kind === 'choice' ? `(${v} is null or ${v} !~ '${NOT_SPACE}')` : `${v} is null`;
   switch (kind) {
     case 'text': {
       const text = value as string;

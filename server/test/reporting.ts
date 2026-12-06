@@ -32,22 +32,25 @@ export const NOW = new Date('2026-12-08T20:30:00Z');
 const checked = new Map<Pool, Pool['query']>();
 const unplaced: string[] = [];
 
+/** The check `checkBoundValues` makes of one statement: throws, and fails the test, when a bound value has no place. */
+export function checkStatement(text: unknown, values: unknown): void {
+  if (typeof text !== 'string') return;
+  const n = Array.isArray(values) ? values.length : 0;
+  const used = new Set([...text.matchAll(/\$(\d+)/g)].map((m) => Number(m[1])));
+  const fits = used.size === n && [...used].every((i) => i >= 1 && i <= n);
+  if (!fits) {
+    const problem = `a statement binds ${n} values but refers to $${[...used].sort((x, y) => x - y).join(', $')}:\n${text}`;
+    unplaced.push(problem);
+    throw new Error(problem);
+  }
+}
+
 export function checkBoundValues(pool: Pool): void {
   if (checked.has(pool)) return;
   const original = pool.query;
   checked.set(pool, original);
   pool.query = function (this: Pool, ...args: unknown[]) {
-    const [text, values] = args;
-    if (typeof text === 'string') {
-      const n = Array.isArray(values) ? values.length : 0;
-      const used = new Set([...text.matchAll(/\$(\d+)/g)].map((m) => Number(m[1])));
-      const fits = used.size === n && [...used].every((i) => i >= 1 && i <= n);
-      if (!fits) {
-        const problem = `a statement binds ${n} values but refers to $${[...used].sort((x, y) => x - y).join(', $')}:\n${text}`;
-        unplaced.push(problem);
-        throw new Error(problem);
-      }
-    }
+    checkStatement(args[0], args[1]);
     return (original as (...a: unknown[]) => unknown).apply(this, args);
   } as Pool['query'];
 }

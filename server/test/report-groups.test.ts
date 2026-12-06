@@ -1,10 +1,11 @@
 import type { ListParts, ListResult, ReportBody } from '@shortline/shared';
 import { RecordStore } from '../src/records/store.js';
 import { addField, setLabelField, updateField } from '../src/schema/service.js';
+import { SPACE } from '../src/records/filterSql.js';
 import { columnName, formulaAlias, qualified, quoteIdent } from '../src/tenant/names.js';
 import { trackHarnesses } from './harness.js';
 import { byTable } from './shop.js';
-import { buildWorkshop, list, NOW, plant, type Workshop } from './reporting.js';
+import { buildWorkshop, checkStatement, list, NOW, plant, type Workshop } from './reporting.js';
 
 const makeHarness = trackHarnesses();
 
@@ -148,6 +149,8 @@ test('the session time zone never moves a stored date into another group', async
   // Every statement of these reports runs in a session far from UTC, as an account's own database session could.
   for (const zone of ['Pacific/Kiritimati', 'Pacific/Pago_Pago']) {
     w.h.pool.query = async function (this: typeof w.h.pool, ...args: unknown[]) {
+      // The bound-values guard stays on for the report's own statements.
+      checkStatement(args[0], args[1]);
       const c = await w.h.pool.connect();
       try {
         await c.query(`set time zone '${zone}'`);
@@ -254,4 +257,99 @@ test('a record deleted between choosing the page and reading it is in none of th
   } finally {
     spy.mockRestore();
   }
+});
+
+test('a text group is its value without white space at either end, case kept; white space is what trim() removes, and only that is (empty)', async () => {
+  const w = await buildWorkshop(makeHarness);
+  for (const [title, cost] of [['a', '1'], ['a ', '2'], ['a\u00a0', '4'], [' a', '8'], ['A', '16'], ['b', '32'], ['\u00a0', '64'], [' \t', '128'], ['\u3000\ufeff', '256']] as const) {
+    await w.order({ title, cost });
+  }
+  const r = await w.store.reportPage(w.ctx, w.workOrders, list({
+    columns: [w.f.title, w.f.cost], groupBy: { fieldId: w.f.title, bucket: null, dir: 'asc' }, totals: [{ fieldId: w.f.cost, fn: 'sum' }] }), 1);
+  const found = r.groups!.map((g) => [g.label, g.value, g.count, g.totals[0]!.value]);
+  // `a` and `A` stay two groups; which comes first is the database's text order, so only the set is compared.
+  expect(found.slice(0, -1).sort()).toEqual([['A', 'A', 1, '16'], ['a', 'a', 4, '15'], ['b', 'b', 1, '32']].sort());
+  // Only a no-break space, only a space and a tab, only an ideographic and a zero-width no-break space: all empty.
+  expect(found.at(-1)).toEqual(['(empty)', null, 3, '448']);
+  // The filter's empty agrees with the (empty) group.
+  const empty = await w.store.reportPage(w.ctx, w.workOrders, list({
+    filter: { match: 'all', conditions: [{ fieldId: w.f.title, op: 'empty', value: null }] }, columns: [w.f.cost], totals: [{ fieldId: w.f.cost, fn: 'sum' }] }), 1);
+  expect([empty.total, empty.totals[0]!.value]).toEqual([3, '448']);
+});
+
+test('the database\'s white space is exactly what trim() removes, for every character of the basic plane', async () => {
+  const h = await makeHarness();
+  const chars: string[] = [];
+  for (let c = 1; c <= 0xffff; c++) if (c < 0xd800 || c > 0xdfff) chars.push(String.fromCharCode(c));
+  const { rows } = await h.pool.query<{ c: string; s: boolean }>(`select c, c ~ '^${SPACE}$' as s from unnest($1::text[]) as c`, [chars]);
+  expect(rows.length).toBe(chars.length);
+  expect(rows.filter((r) => r.s !== (r.c.trim() === '')).map((r) => r.c.charCodeAt(0).toString(16))).toEqual([]);
+});
+
+describe('grouped by lookups and rollups whose statements bind values', () => {
+  /** A formula holding text names each machine: `JD 8245R (Deere)`. Work Orders look it up through Equipment. */
+  async function named(w: Workshop) {
+    const called = (await addField(w.h.pool, w.ctx, w.equipment.id, { name: 'Called', type: 'formula', config: { expression: '[Name] & " (" & [Make] & ")"' } })).id;
+    const machineCalled = (await addField(w.h.pool, w.ctx, w.workOrders.id, { name: 'Machine called', type: 'lookup', config: { linkFieldId: w.f.machine, targetFieldId: called } })).id;
+    await w.reload();
+    return machineCalled;
+  }
+  const groupsOf = (r: ListResult) => [r.page, r.groups!.map((g) => [g.label, g.count])];
+
+  test('a lookup of a formula holding text: alone, and as a condition and a sort as well, and on a page past the last', async () => {
+    const w = await buildWorkshop(makeHarness);
+    const machineCalled = await named(w);
+    await w.order({ title: 'a', machine: w.m.jd.id });
+    await w.order({ title: 'b', machine: w.m.kubota.id });
+    await w.order({ title: 'c', machine: w.m.jd.id });
+    await w.order({ title: 'd' });
+    const groupBy = { fieldId: machineCalled, bucket: null, dir: 'asc' as const };
+    const alone = list({ columns: [w.f.title], groupBy });
+    const all = [['JD 8245R (Deere)', 2], ['Kubota M7 (Kubota)', 1], ['(empty)', 1]];
+    expect(groupsOf(await w.store.reportPage(w.ctx, w.workOrders, alone, 1))).toEqual([1, all]);
+    expect(groupsOf(await w.store.reportPage(w.ctx, w.workOrders, alone, 4))).toEqual([1, all]);
+    const used = list({
+      filter: { match: 'all', conditions: [{ fieldId: machineCalled, op: 'contains', value: ' (' }] },
+      columns: [w.f.title], sort: [{ fieldId: machineCalled, dir: 'desc' }, { fieldId: w.f.title, dir: 'desc' }], groupBy });
+    for (const page of [1, 4]) {
+      const r = await w.store.reportPage(w.ctx, w.workOrders, used, page);
+      expect(groupsOf(r)).toEqual([1, [['JD 8245R (Deere)', 2], ['Kubota M7 (Kubota)', 1]]]);
+      expect(titlesOf(w, r)).toEqual(['c', 'a', 'b']);
+    }
+  });
+
+  test('a rollup over a table under a record filter, as the grouping and as a total, and on a page past the last', async () => {
+    const w = await buildWorkshop(makeHarness);
+    const spent = (await addField(w.h.pool, w.ctx, w.equipment.id, {
+      name: 'Spent', type: 'rollup', config: { childTableId: w.workOrders.id, linkFieldId: w.f.machine, fn: 'sum', targetFieldId: w.f.cost } })).id;
+    await w.reload();
+    await w.order({ title: 'a', machine: w.m.jd.id, cost: '1.5' });
+    await w.order({ title: 'hidden', machine: w.m.jd.id, cost: '100' });
+    await w.order({ title: 'b', machine: w.m.kubota.id, cost: '1.50' });
+    await w.order({ title: 'hidden', machine: w.m.case.id, cost: '7' });
+    // The reader may not see work orders titled `hidden`, so their costs are in no total.
+    const store = new RecordStore(w.h.pool, byTable({ [w.workOrders.id]: { recordFilter: { sql: `${quoteIdent(columnName(w.f.title))} <> ?`, params: ['hidden'] } } }), { now: () => NOW });
+    const body = list({ columns: [w.f.name, spent], sort: [{ fieldId: w.f.name, dir: 'asc' }], groupBy: { fieldId: spent, bucket: null, dir: 'desc' }, totals: [{ fieldId: spent, fn: 'sum' }] });
+    for (const page of [1, 9]) {
+      const r = await store.reportPage(w.ctx, w.equipment, body, page);
+      expect([r.page, r.groups!.map((g) => [g.label, g.count, g.totals[0]!.value]), r.totals[0]!.value]).toEqual([1, [['1.5', 2, '3'], ['0', 1, '0']], '3']);
+      expect(r.records.map((x) => x.values[w.f.name])).toEqual(['JD 8245R', 'Kubota M7', 'Case 340']);
+    }
+  });
+
+  test('lookups through a link whose linked table is under a record filter', async () => {
+    const w = await buildWorkshop(makeHarness);
+    const machineCalled = await named(w);
+    await w.order({ title: 'a', machine: w.m.jd.id });
+    await w.order({ title: 'b', machine: w.m.case.id });
+    await w.order({ title: 'c', machine: w.m.kubota.id });
+    // The reader may not see the Case: what is looked up through it is empty, as its records show it.
+    const store = new RecordStore(w.h.pool, byTable({ [w.equipment.id]: { recordFilter: { sql: `${quoteIdent(columnName(w.f.make))} <> ?`, params: ['Case'] } } }), { now: () => NOW });
+    const run = async (fieldId: string, page: number) => groupsOf(await store.reportPage(w.ctx, w.workOrders, list({
+      filter: { match: 'all', conditions: [{ fieldId: w.f.machine, op: 'notEmpty', value: null }] }, columns: [w.f.title], groupBy: { fieldId, bucket: null, dir: 'asc' } }), page));
+    for (const page of [1, 3]) {
+      expect(await run(w.f.machineMake, page)).toEqual([1, [['Deere', 1], ['Kubota', 1], ['(empty)', 1]]]);
+      expect(await run(machineCalled, page)).toEqual([1, [['JD 8245R (Deere)', 1], ['Kubota M7 (Kubota)', 1], ['(empty)', 1]]]);
+    }
+  });
 });

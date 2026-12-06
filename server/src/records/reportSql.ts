@@ -3,6 +3,7 @@
 // a stored report.
 import type { DateBucket, FieldDef, ReportGroup, ReportTotal, TotalFn, ValueKind } from '@shortline/shared';
 import { boundDate } from './formulaSql.js';
+import { NOT_SPACE, SPACE } from './filterSql.js';
 import type { Params } from './params.js';
 import type { ReadPlan } from './readPlan.js';
 
@@ -86,8 +87,10 @@ export interface GroupSql { key: string; order: string; text: (key: string) => s
 /**
  * The grouping `g` of `field` (whose value is of `kind`), written over the aliases of `level`: the value it needs, and
  * for a link the linked record's name (`plan.sort`, the grid's own label expression), are added to the level, so a
- * field that is also a condition, a sort or a total is still worked out once per record. Text and a choice group by
- * value with only spaces as empty, a choice in the field's own order with a choice no longer offered after the others;
+ * field that is also a condition, a sort or a total is still worked out once per record. Text groups by its value
+ * without white space at either end (`SPACE`), case kept, so values that look the same are one group; a choice by its
+ * value exactly, in the field's own order with a choice no longer offered after the others; text or a choice of only
+ * white space is empty, as the filter's `empty` says;
  * a number by its exact value; a checkbox by yes or no; a date by the start of its bucket, a date outside years 1 to
  * 9999 as empty; a link by the linked record, in the order of its name. The key and order refer to the value more than
  * once, so they are written above the level rather than added to it, where the value would be worked out again.
@@ -97,10 +100,13 @@ export function groupSql(g: ReportGroup, field: FieldDef, kind: ValueKind, plan:
   if (!value) throw new Error('a grouping field the report does not read');
   const v = level.add(value.sql);
   switch (kind) {
-    case 'text': case 'choice': {
-      const key = `(case when ${v} ~ '\\S' then ${v} end)`;
-      const order = kind === 'choice' ? `array_position(${p.add(field.options ?? [])}::text[], ${key})` : key;
-      return { key, order, text: (k) => k, label: null };
+    case 'text': {
+      const key = `nullif(regexp_replace(${v}, '^${SPACE}+|${SPACE}+$', '', 'g'), '')`;
+      return { key, order: key, text: (k) => k, label: null };
+    }
+    case 'choice': {
+      const key = `(case when ${v} ~ '${NOT_SPACE}' then ${v} end)`;
+      return { key, order: `array_position(${p.add(field.options ?? [])}::text[], ${key})`, text: (k) => k, label: null };
     }
     case 'number': return { key: v, order: v, text: (k) => `trim_scale(${k})::text`, label: null };
     case 'checkbox': return { key: v, order: `(${v})::int`, text: (k) => k, label: null };
