@@ -1,0 +1,107 @@
+import { expect, test } from 'vitest';
+import {
+  ATTACHMENT_CANT, FILE_ACCEPT, FILE_EMPTY, FILE_KINDS, FILE_KIND_REFUSED, FILE_LIMITS, FILE_MARKS, FILE_TOO_LARGE, FILE_UNAVAILABLE,
+  FILES_NOT_A_LIST, NO_FILE_SENT, STORAGE_FULL, STORE_UNAVAILABLE, TOO_MANY_FILES, UPLOADS_BUSY, attachedFilesText, attachmentInFormula,
+  cleanFileName, fileExtension, fileKind, fileKindOf, filesCountText, formatBytes, mayBeAttached,
+} from '../src/files.js';
+
+test('the limits are stated once', () => {
+  expect(FILE_LIMITS).toEqual({
+    maxFileBytes: 26_214_400, maxFilesPerField: 20, maxNameLength: 200, thumbMaxEdge: 400, thumbMaxBytes: 102_400,
+    shrinkMaxEdge: 2400, shrinkOverBytes: 2_097_152, shrinkQuality: 0.85, pendingHours: 24, uploadsPerPerson: 3, uploadsPerPage: 2 });
+});
+
+test('every message a person sees about files is worded here', () => {
+  expect([FILE_TOO_LARGE, FILE_KIND_REFUSED, FILE_EMPTY, NO_FILE_SENT, STORAGE_FULL, UPLOADS_BUSY, STORE_UNAVAILABLE, FILE_UNAVAILABLE,
+    TOO_MANY_FILES, FILES_NOT_A_LIST]).toEqual([
+    'That file is larger than 25 MB', "That kind of file can't be attached", 'That file is empty', 'Choose a file to attach',
+    "This account's file storage is full", 'Too many uploads at once. Try again in a moment.',
+    "Files can't be stored right now. Try again later.", 'That file is no longer available. Add it again.',
+    'A field can hold up to 20 files', 'Give the files as a list']);
+  expect(ATTACHMENT_CANT).toEqual({
+    nameRecords: "An attachment field can't name records",
+    beLookedUp: "An attachment field can't be shown by a lookup",
+    beRolledUp: "An attachment field can't be totalled by a rollup",
+    beHiddenOnForm: "An attachment field can't be hidden, kept or given a default" });
+  expect(attachmentInFormula('Photos')).toBe('"Photos" holds files, so a formula can\'t use it');
+});
+
+test('the kinds that can be attached, how each is served and marked, and what the file picker offers', () => {
+  expect(FILE_KINDS.map((k) => [k.id, k.contentType, k.extensions.join('|'), k.mark, k.inline])).toEqual([
+    ['jpeg', 'image/jpeg', 'jpg|jpeg', 'photo', true],
+    ['png', 'image/png', 'png', 'photo', true],
+    ['webp', 'image/webp', 'webp', 'photo', true],
+    ['gif', 'image/gif', 'gif', 'photo', true],
+    ['heic', 'image/heic', 'heic', 'photo', true],
+    ['heif', 'image/heif', 'heif', 'photo', true],
+    ['pdf', 'application/pdf', 'pdf', 'pdf', true],
+    ['text', 'text/plain; charset=utf-8', 'txt', 'text', false],
+    ['csv', 'text/csv; charset=utf-8', 'csv', 'sheet', false],
+    ['docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'docx', 'document', false],
+    ['xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'xlsx', 'sheet', false],
+  ]);
+  expect(FILE_MARKS).toEqual({ photo: 'Photo', pdf: 'PDF', text: 'Text', sheet: 'Sheet', document: 'Document' });
+  expect(fileKind('pdf').contentType).toBe('application/pdf');
+  expect([fileKindOf('text/csv; charset=utf-8')?.id, fileKindOf('image/svg+xml'), fileKindOf('text/html')]).toEqual(['csv', null, null]);
+  expect(FILE_ACCEPT).toBe('image/jpeg,.jpg,.jpeg,image/png,.png,image/webp,.webp,image/gif,.gif,image/heic,.heic,image/heif,.heif,'
+    + 'application/pdf,.pdf,text/plain,.txt,text/csv,.csv,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,'
+    + 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.xlsx');
+  expect(['Ticket.JPG', 'notes.txt', 'page.html', 'drawing.svg', 'run.exe', 'noextension', '.txt'].map(mayBeAttached))
+    .toEqual([true, true, false, false, false, false, false]);
+  expect(['a.tar.GZ', 'a.', '.hidden', 'plain'].map(fileExtension)).toEqual(['gz', '', '', '']);
+});
+
+test('a file name is cleaned for display: no folders, no control or direction-override characters, at most 200 characters', () => {
+  expect(cleanFileName('../../etc/passwd')).toBe('passwd');
+  expect(cleanFileName('C:\\Users\\ben\\Scale ticket.jpg')).toBe('Scale ticket.jpg');
+  expect(cleanFileName('photo\u202Egpj.exe')).toBe('photogpj.exe');
+  expect(cleanFileName('a\u0000b\tc\r\n.txt')).toBe('abc.txt');
+  expect(cleanFileName('  ..hidden.txt  ')).toBe('hidden.txt');
+  expect(['', '   ', '..', '/', 7, null, undefined].map(cleanFileName)).toEqual(['file', 'file', 'file', 'file', 'file', 'file', 'file']);
+  const long = cleanFileName(`${'a'.repeat(300)}.jpg`);
+  expect([long.length, long.endsWith('.jpg'), long.startsWith('aaa')]).toEqual([200, true, true]);
+  expect(cleanFileName('b'.repeat(300))).toBe('b'.repeat(200));
+  expect(Array.from(cleanFileName(`${'😀'.repeat(250)}.png`))).toHaveLength(200);
+  expect(cleanFileName('Ticket №7 "north".jpg')).toBe('Ticket №7 "north".jpg');
+});
+
+test('a name made only of removed characters, and every direction character, leave the fallback or nothing behind', () => {
+  expect(cleanFileName('\u0000\u0007\u202E\u200F\u2066')).toBe('file');
+  expect(cleanFileName('\u061Ca\u200Eb\u200Fc\u202Ad\u202Ee\u2066f\u2069g')).toBe('abcdefg');
+  expect(cleanFileName('...')).toBe('file');
+  expect(cleanFileName('dir/\u0000')).toBe('file');
+  expect(cleanFileName('a\u007Fb\u0085c')).toBe('abc');
+});
+
+test('a cut never splits a surrogate pair and never drops the last extension', () => {
+  const noLoneHalf = (text: string) => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text);
+  // the 200th code point is an emoji of two UTF-16 units: it is kept whole or not at all, and the count is in code points
+  const atCut = cleanFileName(`${'a'.repeat(199)}😀${'b'.repeat(50)}`);
+  expect(atCut).toBe(`${'a'.repeat(199)}😀`);
+  expect(Array.from(atCut)).toHaveLength(200);
+  expect(noLoneHalf(atCut)).toBe(true);
+  // the extension is kept and the cut before it falls between two halves of nothing
+  const withExt = cleanFileName(`${'a'.repeat(195)}${'😀'.repeat(10)}.jpg`);
+  expect(withExt).toBe(`${'a'.repeat(195)}😀.jpg`);
+  expect(Array.from(withExt)).toHaveLength(200);
+  expect(noLoneHalf(withExt)).toBe(true);
+  // a last extension longer than 10 is not kept
+  expect(cleanFileName(`${'a'.repeat(300)}.${'z'.repeat(11)}`)).toBe('a'.repeat(200));
+  // a name already within the limit is left alone
+  expect(cleanFileName(`${'a'.repeat(196)}.jpg`)).toBe(`${'a'.repeat(196)}.jpg`);
+});
+
+test('sizes read in plain units', () => {
+  expect([0, 1, 1023, 1024, 1536, 812 * 1024, 1_048_575, 1_048_576, 2_516_582, 26_214_400, 5 * 1024 ** 3].map(formatBytes))
+    .toEqual(['0 bytes', '1 byte', '1023 bytes', '1 KB', '2 KB', '812 KB', '1 MB', '1 MB', '2.4 MB', '25 MB', '5 GB']);
+});
+
+test('a size that rounds up to 1024 of its unit is written in the next', () => {
+  expect([1_073_741_823, 1_073_741_824, 1_048_575 * 1024 - 1].map(formatBytes)).toEqual(['1 GB', '1 GB', '1 GB']);
+  expect([1024 * 1023 + 511, 1024 * 1023 + 512].map(formatBytes)).toEqual(['1023 KB', '1 MB']);
+});
+
+test('counts of files read as a person would say them', () => {
+  expect([0, 1, 3].map(filesCountText)).toEqual(['', '1 file', '3 files']);
+  expect([1, 14].map(attachedFilesText)).toEqual(['1 attached file', '14 attached files']);
+});

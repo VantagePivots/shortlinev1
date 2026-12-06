@@ -1,4 +1,6 @@
-import { displayText, isCalculated, isSimpleValue, recordNameField, valueKind } from './values';
+import {
+  displayText, filesOf, isCalculated, isFilesValue, isLinkValue, isSimpleValue, offersRequired, recordNameField, sameValue, toWire, valueKind,
+} from './values';
 import type { FieldDef, TableDef } from '@shortline/shared';
 import { field, formula, machines, orders } from './fixtures';
 
@@ -61,4 +63,17 @@ test('with no usable choice, records are named by the first plain field by posit
   expect(recordNameField(listedBackwards)?.id).toBe('f_hours');
   const shuffled: TableDef = { ...orders, labelFieldId: 'f_job', fields: [orders.fields[3]!, ...orders.fields.slice(0, 3), ...orders.fields.slice(4)] };
   expect(recordNameField(shuffled)?.id).toBe('f_hours');
+});
+
+test('a list of files is a value of its own: shown as a count, sent as ids, compared by ids in order', () => {
+  const photos = field('f_photos', 't5', 'Photos', 'attachment', null, 9);
+  const a = { id: 'file1', name: 'a.jpg', size: 10, contentType: 'image/jpeg', hasThumb: true };
+  const b = { ...a, id: 'file2', name: 'b.pdf' };
+  expect([isLinkValue([a]), isFilesValue([a]), isFilesValue({ id: '1', label: 'x' }), isFilesValue(null)]).toEqual([false, true, false, false]);
+  expect([displayText([], photos), displayText([a], photos), displayText([a, b], photos)]).toEqual(['', '1 file', '2 files']);
+  expect([toWire([a, b]), toWire([])]).toEqual([['file1', 'file2'], []]);
+  expect([sameValue([a, b], [{ ...a }, { ...b }]), sameValue([a, b], [b, a]), sameValue([a], [a, b]), sameValue([], null), sameValue(null, [a]), sameValue([a], 'file1')])
+    .toEqual([true, false, false, true, false, false]);
+  expect([filesOf([a]), filesOf(null), filesOf(undefined), filesOf('x')]).toEqual([[a], [], [], []]);
+  expect([isCalculated(photos), isSimpleValue(photos, orders), offersRequired('attachment')]).toEqual([false, false, true]);
 });

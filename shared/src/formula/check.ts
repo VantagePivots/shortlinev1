@@ -1,6 +1,7 @@
 import type {
   FieldDef, FormulaConfig, FormulaFn, FormulaNode, FormulaOp, FormulaType, RollupFn, TableDef,
 } from '../types.js';
+import { ATTACHMENT_CANT, attachmentInFormula } from '../files.js';
 import { isPlainFieldType, plainFieldKind } from './fields.js';
 import { FORMULA_FUNCTIONS, isFormulaFn } from './functions.js';
 import { FORMULA_LIMITS, NUMBER_LITERAL, echoText, type FormulaError } from './limits.js';
@@ -474,6 +475,7 @@ const NOT_SIMPLE = "This formula uses a lookup or rollup, so it can't be used he
  * may; otherwise the problem, as shown under the lookup's target.
  */
 export function lookupTargetProblem(target: FieldDef | undefined, targetFields: readonly FieldDef[]): string | null {
+  if (target?.type === 'attachment') return ATTACHMENT_CANT.beLookedUp;
   if (target?.type === 'formula') return isSimpleFormula(target, targetFields) ? null : NOT_SIMPLE;
   return target && isPlainFieldType(target.type) ? null : 'Choose a field in the linked table';
 }
@@ -488,6 +490,7 @@ export function rollupTargetProblem(
   fn: Exclude<RollupFn, 'count'>, target: FieldDef | undefined, childFields: readonly FieldDef[],
 ): string | null {
   if (fn !== 'sum' && fn !== 'avg' && fn !== 'min' && fn !== 'max') return 'Choose count, sum, average, smallest or largest';
+  if (target?.type === 'attachment') return ATTACHMENT_CANT.beRolledUp;
   if (target?.type === 'formula' && !isSimpleFormula(target, childFields)) return NOT_SIMPLE;
   const numeric = fn === 'sum' || fn === 'avg';
   const kind = target?.type === 'formula' || target?.type === 'number' || target?.type === 'date' ? targetKind(target) : null;
@@ -553,6 +556,7 @@ function useField(name: string, at: number, scope: FormulaScope): string {
   };
   const field = findField(name, scope.fields) ?? refuse(`There is no field named "${echoText(name)}"`);
   if (field.id === scope.selfId) refuse("A formula can't use itself");
+  if (field.type === 'attachment') refuse(attachmentInFormula(field.name));
   const kind = fieldFormulaType(field, scope);
   if (kind === 'link') {
     refuse(`"${field.name}" links to another table, so a formula can't use it. Add a lookup field and use that`);

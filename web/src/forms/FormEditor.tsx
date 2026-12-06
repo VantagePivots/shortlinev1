@@ -11,7 +11,7 @@ import { NotFound } from '../tables/TablePage';
 import { bringIntoView } from '../tables/SaveAlert';
 import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
 import { fetchTable, tableKey } from '../tables/useRecords';
-import { isLinkValue } from '../tables/values';
+import { isFilesValue, isLinkValue } from '../tables/values';
 import { Page, TextField } from '../ui';
 import { appFormsKey, createForm, fetchForm, formKey, formsKey, updateForm } from './api';
 import { useLeaveGuard } from './useLeaveGuard';
@@ -82,6 +82,7 @@ function storedDefault(field: FieldDef, line: Line): string | boolean | null {
   if (field.type === 'date' && line.today) return TODAY_DEFAULT;
   const v = line.value;
   if (v === null || v === '') return null;
+  if (isFilesValue(v)) return null;
   if (isLinkValue(v)) return v.id;
   return typeof v === 'number' ? String(v) : v;
 }

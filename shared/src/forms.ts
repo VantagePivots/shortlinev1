@@ -1,3 +1,4 @@
+import { ATTACHMENT_CANT } from './files.js';
 import { isCalculatedFieldType, isPlainFieldType } from './formula/fields.js';
 import type { FieldDef, FormDef, FormField, FormFieldInput, TableDef } from './types.js';
 
@@ -9,9 +10,9 @@ export const NOT_ON_FORM = 'This field is not on this form';
 /** The field message for a value sent for a field the table does not have (the record store's answer). */
 export const UNKNOWN_FIELD = 'Unknown field';
 
-/** A plain field or a link: a form can take a value for it. */
+/** A plain field, a link or an attachment field: a form can take a value for it. */
 export function isFormInputField(field: FieldDef): boolean {
-  return isPlainFieldType(field.type) || field.type === 'link';
+  return isPlainFieldType(field.type) || field.type === 'link' || field.type === 'attachment';
 }
 
 const byPosition = (a: FieldDef, b: FieldDef): number => a.position - b.position;
@@ -73,6 +74,8 @@ export function formDesignProblems(entries: readonly FormFieldInput[], table: Ta
     present.add(field.id);
     if (isCalculatedFieldType(field.type)) {
       if (entry.hidden || entry.required || entry.keep || entry.default !== null) problems[field.id] = 'A calculated field can only be shown';
+    } else if (field.type === 'attachment') {
+      if (entry.hidden || entry.keep || entry.default !== null) problems[field.id] = ATTACHMENT_CANT.beHiddenOnForm;
     } else if (entry.hidden && entry.default === null) {
       problems[field.id] = 'A field that is not shown needs a default';
     }

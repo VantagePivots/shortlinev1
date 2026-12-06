@@ -1,12 +1,13 @@
 import { useRef } from 'react';
 import { useInfiniteQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
-import type { CellValue, Page, RecordDto, TableDef } from '@shortline/shared';
+import type { Page, RecordDto, TableDef } from '@shortline/shared';
 import { api } from '../api/client';
+import type { WireValue } from './values';
 
 export const PAGE_SIZE = 50;
 
 export type Sort = { fieldId: string | 'id'; dir: 'asc' | 'desc' };
-type Values = Record<string, CellValue>;
+type Values = Record<string, WireValue>;
 type RecordPages = InfiniteData<Page<RecordDto>, string | null>;
 
 export const tableKey = (tableId: string) => ['table', tableId] as const;

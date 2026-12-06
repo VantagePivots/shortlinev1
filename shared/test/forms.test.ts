@@ -107,3 +107,16 @@ test('todayIn handles half-hour zones, daylight-saving changes, the date line an
   for (const zone of odd) expect(todayIn(zone, instant)).toBe('2026-12-05');
   for (const zone of [null, undefined, 5, {}, [], Symbol('x')]) expect(todayIn(zone as unknown as string, instant)).toBe('2026-12-05');
 });
+
+test('an attachment field is a form input that can be shown and required, never hidden, kept or given a default', () => {
+  const photos = field('lo', 'photos', 'Photos', 'attachment', null, 10);
+  const table: TableDef = { ...loads, fields: [...loads.fields, photos] };
+  expect(isFormInputField(photos)).toBe(true);
+  expect(defaultForm(table).fields.at(-1)).toEqual(entry('photos'));
+  const base = [entry('unit'), entry('truck')];
+  expect(formDesignProblems([...base, entry('photos', { required: true })], table)).toEqual({});
+  expect(ids(formInputs([...base, entry('photos', { required: true })], table))).toEqual(['unit', 'truck', 'photos']);
+  for (const extra of [{ hidden: true }, { keep: true }, { default: 'x' }, { hidden: true, default: 'x' }]) {
+    expect(formDesignProblems([...base, entry('photos', extra)], table)).toEqual({ photos: "An attachment field can't be hidden, kept or given a default" });
+  }
+});

@@ -1,4 +1,5 @@
-import type { CellValue, FieldDef, FieldType, FormulaType, LinkValue, TableDef } from '@shortline/shared';
+import type { AttachmentValue, CellValue, FieldDef, FieldType, FormulaType, LinkValue, TableDef } from '@shortline/shared';
+import { filesCountText } from '@shortline/shared/files';
 import {
   isCalculatedFieldType, isPlainFieldType, isSimpleFormula, readFormulaConfig, recordNameField as sharedRecordNameField,
 } from '@shortline/shared/formula';
@@ -39,11 +40,19 @@ export function namesWithNumbers(records: { id: string; label: string }[]): Map<
 }
 
 export function isLinkValue(value: CellValue | undefined): value is LinkValue {
-  return typeof value === 'object' && value !== null;
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
+
+export function isFilesValue(value: CellValue | undefined): value is AttachmentValue[] {
+  return Array.isArray(value);
+}
+
+/** The files a value holds: the list, or none for anything else. */
+export const filesOf = (value: CellValue | undefined): AttachmentValue[] => (isFilesValue(value) ? value : []);
 
 /** What a cell shows as plain text. A plain checkbox with no value reads No; a calculated blank reads empty. */
 export function displayText(value: CellValue, field: FieldDef): string {
+  if (isFilesValue(value)) return filesCountText(value.length);
   if (isLinkValue(value)) return value.label;
   if (value === true) return 'Yes';
   if (value === false) return 'No';
@@ -51,15 +60,22 @@ export function displayText(value: CellValue, field: FieldDef): string {
   return String(value);
 }
 
-/** A value as a request body carries it. */
-export type WireValue = string | number | boolean | null;
+/** A value as a request body carries it: a list of files travels as its ids. */
+export type WireValue = string | number | boolean | string[] | null;
 
-/** The form a value takes in a request body: a link is written as the id of the record it points to. */
+/** The form a value takes in a request body: a link is written as the id of the record it points to, files as their ids. */
 export function toWire(value: CellValue): WireValue {
+  if (isFilesValue(value)) return value.map((f) => f.id);
   return isLinkValue(value) ? value.id : value;
 }
 
 export function sameValue(a: CellValue, b: CellValue): boolean {
+  if (isFilesValue(a) || isFilesValue(b)) {
+    if ((a !== null && !isFilesValue(a)) || (b !== null && !isFilesValue(b))) return false;
+    const ids = filesOf(b).map((f) => f.id);
+    const mine = filesOf(a);
+    return mine.length === ids.length && mine.every((f, i) => f.id === ids[i]);
+  }
   if (isLinkValue(a) && isLinkValue(b)) return a.id === b.id;
   return a === b;
 }

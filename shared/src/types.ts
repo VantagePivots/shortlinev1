@@ -1,5 +1,5 @@
 export type PlainFieldType = 'text' | 'number' | 'date' | 'checkbox' | 'choice';
-export type FieldType = PlainFieldType | 'link' | 'lookup' | 'rollup' | 'formula';
+export type FieldType = PlainFieldType | 'link' | 'lookup' | 'rollup' | 'formula' | 'attachment';
 export type RollupFn = 'count' | 'sum' | 'avg' | 'min' | 'max';
 export type FormulaType = 'number' | 'text' | 'date' | 'checkbox';          // checkbox = yes/no
 export type FormulaOp = 'or' | 'and' | '=' | '!=' | '<' | '<=' | '>' | '>=' | '&' | '+' | '-' | '*' | '/';
@@ -32,7 +32,9 @@ export interface FieldDef {
 export interface TableDef { id: string; appId: string; name: string; labelFieldId: string | null; fields: FieldDef[] }
 export interface LinkValue { id: string; label: string }
 export interface AppDef { id: string; name: string }
-export type CellValue = string | number | boolean | LinkValue | null; // date travels as 'YYYY-MM-DD'
+/** One file of an attachment field as a record carries it. `contentType` is what the server found the file to be. */
+export interface AttachmentValue { id: string; name: string; size: number; contentType: string; hasThumb: boolean }
+export type CellValue = string | number | boolean | LinkValue | AttachmentValue[] | null; // date travels as 'YYYY-MM-DD'
 export interface RecordDto {
   id: string; version: number; values: Record<string, CellValue>; // keyed by field id
   label: string;

@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import type { FieldDef, FormulaNode, TableDef } from '../src/types.js';
 import {
   checkFormula, fieldFormulaType, formulaChainLength, formulaErrorText, formulaNodeCount, formulaRefs, formulaUsesField, isSimpleFormula,
-  readFormulaConfig, TABLE_FORMULAS_TOO_LARGE, typeStoredFormula, type FormulaScope,
+  readFormulaConfig, recordNameField, TABLE_FORMULAS_TOO_LARGE, typeStoredFormula, type FormulaScope,
 } from '../src/formula/index.js';
 import { FORMULA_FUNCTIONS, lookupTargetProblem, rollupTargetProblem } from '../src/formula/index.js';
 import { equipment, formula, orders, scopeOf, withFields } from './scope.js';
@@ -470,4 +470,14 @@ test('formulaUsesField follows formulas through other formulas, and nothing else
   expect(['twice', 'again', 'total', 'hours'].map((id) => formulaUsesField(byId(id), 'total', t.fields))).toEqual([true, true, false, false]);
   expect(formulaUsesField(byId('again'), 'hours', t.fields)).toBe(true);
   expect(formulaUsesField(byId('twice'), 'again', t.fields)).toBe(false);
+});
+
+test('an attachment field cannot be used in a formula, shown by a lookup or totalled by a rollup, and each refusal says so', () => {
+  const photos: FieldDef = { id: 'photos', tableId: 'wo', name: 'Photos', type: 'attachment', required: false, position: 20, options: null, config: null };
+  const w = withFields(orders, photos);
+  expect(problem('[Photos] & ""', scopeOf(w))).toBe('"Photos" holds files, so a formula can\'t use it (at character 1)');
+  expect(fieldFormulaType(photos, scopeOf(w))).toBeNull();
+  expect(lookupTargetProblem(photos, w.fields)).toBe("An attachment field can't be shown by a lookup");
+  for (const fn of ['sum', 'avg', 'min', 'max'] as const) expect(rollupTargetProblem(fn, photos, w.fields)).toBe("An attachment field can't be totalled by a rollup");
+  expect(recordNameField([photos, ...orders.fields.map((f) => ({ ...f, position: f.position + 1 }))], 'photos')?.id).toBe('hours');
 });
