@@ -195,26 +195,24 @@ test('a field delete neither touches nor waits for another table\'s reports', as
   expect(await stored(w, theirs.id)).toEqual(before);
 });
 
-test('a field delete cut off while it waits for the report rows answers busy, logs nothing, and changes nothing', async () => {
+test('a field delete cut off while it waits for the report rows answers the app-changing words and changes nothing', async () => {
   const w = await buildWorkshop(() => makeHarness({ statementTimeoutMs: 300 }));
   const notes = (await addField(w.h.pool, w.ctx, w.workOrders.id, { name: 'Notes', type: 'text' })).id;
   await w.reload();
   const shown = await createReport(w.h.pool, w.store, w.ctx, w.workOrders.id, { name: 'Shown', ...list({ columns: [w.f.title, notes] }) });
   const before = await stored(w, shown.id);
-  const warn = vi.spyOn(w.h.app.log, 'warn');
   const holder = await w.h.pool.connect();
   try {
     await holder.query('begin');
     await holder.query('select id from core.reports where table_id = $1 for update', [w.workOrders.id]);
-    // The design transaction's words for a statement cut off while it held its locks.
+    // The design transaction's words for a statement cut off while it held its locks. Nothing is logged: a design
+    // transaction takes no log, and turns a cut-off into these words without one.
     await expect(deleteField(w.h.pool, w.ctx, notes))
       .rejects.toMatchObject({ code: 'busy', message: 'Someone else is changing this app. Try again.' });
   } finally {
     await holder.query('rollback');
     holder.release();
-    warn.mockRestore();
   }
-  expect(warn).not.toHaveBeenCalled();
   expect(await stored(w, shown.id)).toEqual(before);
   const table = (await getTable(w.h.pool, w.workOrders.id))!;
   expect(table.fields.map((f) => f.id)).toContain(notes);

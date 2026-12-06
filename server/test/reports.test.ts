@@ -7,7 +7,7 @@ import {
   createReport, deleteReport, listAppReports, listReports, previewReport, readReport, reorderReports, runReport, tableIdOfReport, updateReport,
 } from '../src/reports/service.js';
 import type { AccessContext } from '../src/access/authorize.js';
-import { addField, createTable } from '../src/schema/service.js';
+import { addField, createTable, updateField } from '../src/schema/service.js';
 import { columnName, qualified, quoteIdent } from '../src/tenant/names.js';
 import { trackHarnesses } from './harness.js';
 import { buildWorkshop, checkBoundValues, list, summary, type Workshop } from './reporting.js';
@@ -317,8 +317,8 @@ test('a stored report that no longer fits its table is still read as stored, and
     filter: { match: 'all', conditions: [{ fieldId: w.f.due, op: 'onOrBefore', value: { period: 'today' } }, { fieldId: w.f.machine, op: 'is', value: { id: w.m.jd.id, label: null } }] },
     columns: [w.f.title, w.f.due], sort: [{ fieldId: w.f.due, dir: 'asc' }] }) });
   expect(await runReport(w.h.pool, w.store, w.ctx, made.id, 1)).toMatchObject({ kind: 'list', total: 1 });
-  // A field a report uses can't be deleted through the schema service any more, so it is taken out underneath the
-  // report, as a definition stored before that rule would find its table.
+  // A definition naming a field that is gone, made by hand: the product can no longer produce one, since a field a
+  // report depends on can't be deleted. Kept to prove a damaged definition is still read, and answered plainly.
   await w.h.pool.query(`alter table ${qualified(w.ctx.accountId, w.workOrders.id)} drop column ${quoteIdent(columnName(w.f.due))}`);
   await w.h.pool.query('delete from core.fields where id = $1', [w.f.due]);
   await w.reload();
@@ -333,6 +333,36 @@ test('a stored report that no longer fits its table is still read as stored, and
   await refused(updateReport(w.h.pool, w.store, w.ctx, made.id, { ...made }), {
     'filter.0': 'Choose a field of this table', columns: 'Choose the fields to show', 'sort.0': "Records can't be sorted by this field" });
   expect((await w.h.pool.query('select version from core.reports where id = $1', [made.id])).rows).toEqual([{ version: 1 }]);
+});
+
+test('a saved report whose formula changes kind is listed, read as stored and says what to fix, and runs again once it is changed back', async () => {
+  const w = await buildWorkshop(makeHarness);
+  await w.order({ title: 'a', status: 'Open', cost: '3' });
+  await w.order({ title: 'b', status: 'Open', cost: '7' });
+  const costs = await createReport(w.h.pool, w.store, w.ctx, w.workOrders.id, { name: 'Doubled costs', ...list({
+    columns: [w.f.title, w.f.doubled], sort: [{ fieldId: w.f.doubled, dir: 'desc' }], totals: [{ fieldId: w.f.doubled, fn: 'sum' }] }) });
+  const per = await createReport(w.h.pool, w.store, w.ctx, w.workOrders.id, { name: 'Doubled per status', ...summary({
+    groups: [{ fieldId: w.f.status, bucket: null, dir: 'asc' }], values: [{ fieldId: w.f.doubled, fn: 'sum' }] }) });
+  const listed = await listReports(w.h.pool, w.ctx, w.workOrders.id);
+  await updateField(w.h.pool, w.ctx, w.f.doubled, { config: { expression: '"x" & [Cost]' } });
+  // Both are still listed and read exactly as they were saved.
+  expect(await listReports(w.h.pool, w.ctx, w.workOrders.id)).toEqual(listed);
+  expect((await readReport(w.h.pool, w.store, w.ctx, costs.id)).report).toEqual(costs);
+  expect((await readReport(w.h.pool, w.store, w.ctx, per.id)).report).toEqual(per);
+  /** What running the report answers: its code, message and every problem, by place. */
+  const answer = (id: string) => runReport(w.h.pool, w.store, w.ctx, id, 1).then(
+    () => 'ran', (e: { code: string; message: string; fields?: Record<string, string> }) => ({ code: e.code, message: e.message, fields: e.fields }));
+  const needsFixing = (fields: Record<string, string>) => ({ code: 'invalid', message: 'This report needs changing before it can run.', fields });
+  // Text can still be sorted by, so the list's only problem is its total; the summary's is its value.
+  expect(await answer(costs.id)).toEqual(needsFixing({ 'totals.0': 'Only a field that holds numbers can be totalled' }));
+  expect(await answer(per.id)).toEqual(needsFixing({ 'values.0': 'Only a field that holds numbers can be totalled' }));
+  // Changed back, both run again with the right numbers, and neither report was written to.
+  await updateField(w.h.pool, w.ctx, w.f.doubled, { config: { expression: '[Cost] * 2' } });
+  const ran = await runReport(w.h.pool, w.store, w.ctx, costs.id, 1);
+  expect(ran.kind === 'list' && [ran.records.map((r) => r.values[w.f.title]), ran.totals.map((t) => t.value)]).toEqual([['b', 'a'], ['20']]);
+  expect(await runReport(w.h.pool, w.store, w.ctx, per.id, 1)).toMatchObject({
+    kind: 'summary', groups: [{ label: 'Open', count: 2, values: ['20'] }], total: { count: 2, values: ['20'] } });
+  expect((await w.h.pool.query('select version from core.reports order by name')).rows).toEqual([{ version: 1 }, { version: 1 }]);
 });
 
 test('another app\'s table and report, of this account or another, are not found, whatever the call', async () => {
