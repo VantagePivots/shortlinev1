@@ -38,15 +38,23 @@ test('bytes are stored under their key with their size and sha256, read back, re
   expect(await store.exists(KEY)).toBe(false);
   expect(await store.put(KEY, from(bytes), 10_000)).toEqual({ size: 5000, sha256: createHash('sha256').update(bytes).digest('hex') });
   expect(await store.exists(KEY)).toBe(true);
-  expect(Buffer.compare(await buffer(await store.get(KEY)), Buffer.from(bytes))).toBe(0);
+  const read = await store.get(KEY);
+  expect(read.size).toBe(5000);
+  expect(Buffer.compare(await buffer(read.stream), Buffer.from(bytes))).toBe(0);
   expect((await store.put(KEY, from(jpeg(7)), 10_000)).size).toBe(7);
-  expect((await buffer(await store.get(KEY))).length).toBe(7);
+  expect((await buffer((await store.get(KEY)).stream)).length).toBe(7);
   expect(await filesIn(dir)).toEqual([KEY]);
   await store.delete(KEY);
   await store.delete(KEY);
   expect(await store.exists(KEY)).toBe(false);
   await expect(store.get(KEY)).rejects.toBeInstanceOf(FileMissing);
   expect(await filesIn(dir)).toEqual([]);
+});
+
+test('what stands under a key but is not a file is read as nothing stored there', async () => {
+  const { dir, store } = await open();
+  await mkdir(join(dir, KEY), { recursive: true });
+  await expect(store.get(KEY)).rejects.toBeInstanceOf(FileMissing);
 });
 
 test('the cap cuts a stream off while it is read: a stream with no end is refused after about the cap, and nothing is left', async () => {
@@ -58,7 +66,7 @@ test('the cap cuts a stream off while it is read: a stream with no end is refuse
   expect(await filesIn(dir)).toEqual([]);
   expect((await store.put(KEY, from(new Uint8Array(1_000_000)), 1_000_000)).size).toBe(1_000_000);
   await expect(store.put(KEY, from(new Uint8Array(1_000_001)), 1_000_000)).rejects.toBeInstanceOf(FileTooLarge);
-  expect((await buffer(await store.get(KEY))).length).toBe(1_000_000);
+  expect((await buffer((await store.get(KEY)).stream)).length).toBe(1_000_000);
 });
 
 test('a write is not there until it is whole: the key holds nothing while the bytes arrive, and nothing when they stop coming', async () => {
@@ -145,19 +153,19 @@ test('a reader sees the old whole bytes or the new whole bytes, never a mix, whi
   await vi.waitFor(async () => expect((await filesIn(dir)).filter((n) => n.startsWith('tmp'))).toHaveLength(2));
 
   // Both writes are half done: a reader gets the old bytes, all of them.
-  const during = await store.get(KEY);
+  const during = (await store.get(KEY)).stream;
   expect(Buffer.compare(await buffer(during), old)).toBe(0);
 
   // A reader that opened before a write finished keeps the bytes it opened, whole.
-  const openedBefore = await store.get(KEY);
+  const openedBefore = (await store.get(KEY)).stream;
   b.release();
   expect((await putB).size).toBe(10_000);
   expect(Buffer.compare(await buffer(openedBefore), old)).toBe(0);
-  expect(Buffer.compare(await buffer(await store.get(KEY)), Buffer.alloc(10_000, 0x62))).toBe(0);
+  expect(Buffer.compare(await buffer((await store.get(KEY)).stream), Buffer.alloc(10_000, 0x62))).toBe(0);
 
   a.release();
   expect((await putA).size).toBe(6000);
-  expect(Buffer.compare(await buffer(await store.get(KEY)), Buffer.alloc(6000, 0x61))).toBe(0);
+  expect(Buffer.compare(await buffer((await store.get(KEY)).stream), Buffer.alloc(6000, 0x61))).toBe(0);
   expect(await filesIn(dir)).toEqual([KEY]);
 });
 

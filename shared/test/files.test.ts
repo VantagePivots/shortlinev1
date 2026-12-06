@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import {
   ATTACHMENT_CANT, FILE_ACCEPT, FILE_EMPTY, FILE_KINDS, FILE_KIND_REFUSED, FILE_LIMITS, FILE_MARKS, FILE_TOO_LARGE, FILE_UNAVAILABLE,
+  FILE_UNREADABLE,
   FILES_NOT_A_LIST, NO_FILE_SENT, STORAGE_FULL, STORE_UNAVAILABLE, TOO_MANY_FILES, UPLOADS_BUSY, attachedFilesText, attachmentInFormula,
   cleanFileName, fileExtension, fileKind, fileKindOf, filesCountText, formatBytes, mayBeAttached, nameForKind,
 } from '../src/files.js';
@@ -13,11 +14,11 @@ test('the limits are stated once', () => {
 
 test('every message a person sees about files is worded here', () => {
   expect([FILE_TOO_LARGE, FILE_KIND_REFUSED, FILE_EMPTY, NO_FILE_SENT, STORAGE_FULL, UPLOADS_BUSY, STORE_UNAVAILABLE, FILE_UNAVAILABLE,
-    TOO_MANY_FILES, FILES_NOT_A_LIST]).toEqual([
+    FILE_UNREADABLE, TOO_MANY_FILES, FILES_NOT_A_LIST]).toEqual([
     'That file is larger than 25 MB', "That kind of file can't be attached", 'That file is empty', 'Choose a file to attach',
     "This account's file storage is full", 'Too many uploads at once. Try again in a moment.',
     "Files can't be stored right now. Try again later.", 'That file is no longer available. Add it again.',
-    'A field can hold up to 20 files', 'Give the files as a list']);
+    "That file can't be opened right now. Try again later.", 'A field can hold up to 20 files', 'Give the files as a list']);
   expect(ATTACHMENT_CANT).toEqual({
     nameRecords: "An attachment field can't name records",
     beLookedUp: "An attachment field can't be shown by a lookup",

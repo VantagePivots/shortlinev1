@@ -7,7 +7,7 @@ import { Readable } from 'node:stream';
 import multipart, { type Multipart } from '@fastify/multipart';
 import type { AttachmentValue } from '@shortline/shared';
 import {
-  FILE_EMPTY, FILE_KIND_REFUSED, FILE_LIMITS, FILE_TOO_LARGE, NO_FILE_SENT, STORAGE_FULL, STORE_UNAVAILABLE, UPLOADS_BUSY,
+  FILE_EMPTY, FILE_KIND_REFUSED, FILE_LIMITS, FILE_TOO_LARGE, FILE_UNREADABLE, NO_FILE_SENT, STORAGE_FULL, STORE_UNAVAILABLE, UPLOADS_BUSY,
   type FileKind, cleanFileName, fileKind, fileKindOf, nameForKind,
 } from '@shortline/shared/files';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -24,7 +24,7 @@ import {
 } from './meta.js';
 import type { FileRow } from './records.js';
 import { SNIFF_BYTES, TextCheck, sniffKind } from './sniff.js';
-import { FileMissing, FileTooLarge, type FileStore, type StoredFile } from './store.js';
+import { FileMissing, FileTooLarge, type FileStore, type ReadFile, type StoredFile } from './store.js';
 
 /**
  * How long an upload may wait for the next bytes of its request before the request is ended. Only time spent waiting
@@ -73,13 +73,32 @@ export function contentSecurityPolicy(kind: FileKind | null): string {
 
 /**
  * Whether an If-None-Match header names this tag: `*`, or the tag in its list, weak or strong (the comparison
- * If-None-Match is defined with is the weak one).
+ * If-None-Match is defined with is the weak one). Splitting the list on commas is safe only because the tags this
+ * server makes are hex digits, which never hold a comma.
  */
 function namesTag(header: string | undefined, etag: string): boolean {
   if (!header) return false;
   return header.split(',').some((entry) => {
     const tag = entry.trim();
     return tag === '*' || (tag.startsWith('W/') ? tag.slice(2) : tag) === etag;
+  });
+}
+
+/**
+ * Resolves once the stream has bytes to give, or has ended with none; rejects with its error when its first read fails.
+ * Until then nothing about the answer is decided.
+ */
+function firstRead(stream: Readable): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const settle = (err?: Error): void => {
+      stream.off('readable', onReadable);
+      stream.off('error', settle);
+      if (err) reject(err);
+      else resolve();
+    };
+    const onReadable = (): void => settle();
+    stream.on('readable', onReadable);
+    stream.once('error', settle);
   });
 }
 
@@ -401,27 +420,49 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
     };
     if (namesTag(req.headers['if-none-match'], etag)) return reply.status(304).headers(headers).send();
 
-    let body: Readable;
+    let read: ReadFile;
     try {
-      body = await files.get(thumb ? thumbKey(accountId, file.id) : fileKey(accountId, file.id));
+      read = await files.get(thumb ? thumbKey(accountId, file.id) : fileKey(accountId, file.id));
     } catch (err) {
-      if (!(err instanceof FileMissing)) throw err;
+      if (!(err instanceof FileMissing)) throw unreadable(file.id, err);
       // A row is recorded only after its bytes are stored, so only a damaged files directory gets here.
       log.error({ fileId: file.id, reason: 'no blob' }, 'file blob missing');
       throw notFound();
     }
-    if (!thumb) headers['content-length'] = String(file.size);
-    reply.headers(headers);
+    const body = read.stream;
+    // The thumbnail's size is recorded nowhere; the file's tag and length must be true of the bytes sent.
+    if (!thumb && read.size !== file.size) {
+      body.destroy();
+      log.error({ fileId: file.id, reason: 'size differs' }, 'file blob damaged');
+      throw notFound();
+    }
+    headers['content-length'] = String(read.size);
     if (req.method === 'HEAD') {
       body.destroy();
-      return reply.send();
+      return reply.headers(headers).send();
+    }
+    // A read that fails before the first byte can still be answered plainly, with none of the file's headers.
+    try {
+      await firstRead(body);
+    } catch (err) {
+      body.destroy();
+      throw unreadable(file.id, err);
     }
     // Once the answer has begun, a failed read can only end it; Fastify does, and this says why.
-    body.once('error', (err) => {
-      const code = (err as { code?: unknown }).code;
-      log.error({ fileId: file.id, reason: err.message, ...(typeof code === 'string' ? { code } : {}) }, 'file not read');
-    });
-    return reply.send(body);
+    body.once('error', (err) => logUnread(file.id, err));
+    return reply.headers(headers).send(body);
+  }
+
+  function logUnread(fileId: string, err: unknown): void {
+    const code = (err as { code?: unknown } | null)?.code;
+    log.error({ fileId, reason: err instanceof Error ? err.message : String(err), ...(typeof code === 'string' ? { code } : {}) },
+      'file not read');
+  }
+
+  /** What a file that cannot be read answers, before anything of it was sent: logged, and `busy`. */
+  function unreadable(fileId: string, err: unknown): AppError {
+    logUnread(fileId, err);
+    return new AppError('busy', FILE_UNREADABLE);
   }
 
   // HEAD is routed here rather than left to Fastify, which would read the whole file only to throw it away.

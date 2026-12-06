@@ -12,6 +12,12 @@ export interface StoredFile {
   sha256: string;
 }
 
+/** Bytes being read back, and how many there are. */
+export interface ReadFile {
+  stream: Readable;
+  size: number;
+}
+
 export class FileTooLarge extends Error {
   constructor() {
     super('file too large');
@@ -30,11 +36,12 @@ export interface FileStore {
   /** Stores the bytes under the key, replacing what was there. More than `maxBytes` is FileTooLarge. Whatever goes wrong, nothing new is left under the key. */
   put(key: string, bytes: Readable, maxBytes: number): Promise<StoredFile>;
   /**
-   * The bytes stored under the key; FileMissing when nothing is. The stream is of the bytes as they were when it was
-   * opened, whole, even if the key is replaced or deleted while it is read. A read that fails after that is an
-   * 'error' event on the stream, for the caller to handle; a caller that stops early destroys the stream.
+   * The bytes stored under the key, and their size, from one look at what is there; FileMissing when nothing is (a
+   * network driver has both from a single answer). The stream is of the bytes as they were when it was opened, whole,
+   * even if the key is replaced or deleted while it is read. A read that fails after that is an 'error' event on the
+   * stream, for the caller to handle; a caller that stops early destroys the stream.
    */
-  get(key: string): Promise<Readable>;
+  get(key: string): Promise<ReadFile>;
   /** Resolves when nothing was there. */
   delete(key: string): Promise<void>;
   exists(key: string): Promise<boolean>;
@@ -116,14 +123,24 @@ export class DiskFileStore implements FileStore {
     return { size, sha256: hash.digest('hex') };
   }
 
-  async get(key: string): Promise<Readable> {
+  async get(key: string): Promise<ReadFile> {
     const path = this.pathOf(key);
+    let handle: FileHandle;
     try {
       // The open handle keeps the bytes it found, whatever is renamed over the key afterwards.
-      const handle = await open(path, 'r');
-      return handle.createReadStream();
+      handle = await open(path, 'r');
     } catch (err) {
       if (isAbsent(err)) throw new FileMissing();
+      throw err;
+    }
+    try {
+      // The size is of the very file the handle holds. Anything but a plain file (a folder left in a key's place) is
+      // nothing this store put there.
+      const found = await handle.stat();
+      if (!found.isFile()) throw new FileMissing();
+      return { stream: handle.createReadStream(), size: found.size };
+    } catch (err) {
+      await handle.close();
       throw err;
     }
   }

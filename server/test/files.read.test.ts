@@ -1,20 +1,32 @@
 import { createHash } from 'node:crypto';
-import { rm } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { request, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
-import { fileKind } from '@shortline/shared/files';
+import { FILE_UNREADABLE, fileKind } from '@shortline/shared/files';
+import type { Authorize } from '../src/access/authorize.js';
 import { addAdmin } from '../src/apps/service.js';
 import { contentDisposition, contentSecurityPolicy } from '../src/files/routes.js';
 import type { FileStore } from '../src/files/store.js';
 import { RecordStore } from '../src/records/store.js';
 import { addField } from '../src/schema/service.js';
-import { columnName, fileKey, qualified, quoteIdent } from '../src/tenant/names.js';
+import { columnName, fileKey, qualified, quoteIdent, thumbKey } from '../src/tenant/names.js';
 import { bytesOf, jpeg, pdf, storedFile, type StoredOptions } from './files.js';
 import { trackHarnesses, type HarnessOptions } from './harness.js';
 import { buildHauling } from './hauling.js';
 import { byTable, hide } from './shop.js';
+
+// The routes decide through `authorize`; a test may put rules of its own in its place for a while.
+const rules = vi.hoisted(() => ({ current: null as Authorize | null }));
+vi.mock('../src/access/authorize.js', async (original) => {
+  const real = await original<typeof import('../src/access/authorize.js')>();
+  const authorize: Authorize = (...args) => (rules.current ?? real.authorize)(...args);
+  return { ...real, authorize };
+});
+afterEach(() => {
+  rules.current = null;
+});
 
 const makeHarness = trackHarnesses();
 const NOT_FOUND = { error: { code: 'not_found', message: 'Not found' } };
@@ -50,9 +62,10 @@ function watchedStore(wrap: (key: string, stream: Readable) => Readable = (_key,
   const watch = (store: FileStore): FileStore => ({
     put: (key, bytes, max) => store.put(key, bytes, max),
     get: async (key) => {
-      const stream = wrap(key, await store.get(key));
+      const got = await store.get(key);
+      const stream = wrap(key, got.stream);
       opened.push(stream);
-      return stream;
+      return { stream, size: got.size };
     },
     delete: (key) => store.delete(key),
     exists: (key) => store.exists(key),
@@ -160,14 +173,15 @@ test('a name anyone could have chosen reaches the header whole in its encoded fo
 });
 
 test('files of another account, another person\'s pending files and ids that name nothing are the same 404', async () => {
-  const { s, put, get } = await setup();
+  const { s, photos, put, get } = await setup();
   const attached = await put({ thumb: jpeg(500) });
   const member = await s.h.invitedMember(s.cookie, 'mechanic@example.com');
   await addAdmin(s.h.pool, s.ctx.appId, member.userId);
   const theirPending = await put({ pending: true, uploadedBy: member.userId, thumb: jpeg(500) });
   const myPending = await put({ pending: true, thumb: jpeg(500) });
   const stranger = (await s.h.signUpVerified()).cookie;
-  const tries: [string, string, string][] = [
+  const onlyT200 = byTable({ [s.loads.id]: { recordFilter: { sql: `${quoteIdent(columnName(s.f.ticket))} = ?`, params: ['T-200'] } } });
+  const tries: [string, string, string, Authorize?][] = [
     ['another account, an attached file', stranger, attached],
     ['another account, a pending file', stranger, myPending],
     ["another person's pending file", s.cookie, theirPending],
@@ -175,14 +189,18 @@ test('files of another account, another person\'s pending files and ids that nam
     ['an id that names nothing', s.cookie, '00000000-0000-4000-8000-000000000000'],
     ['text that is not an id', s.cookie, 'ticket.jpg'],
     ['a path', s.cookie, '..%2F..%2Fetc%2Fpasswd'],
+    ['a file in a field hidden from the reader', s.cookie, attached, byTable({ [s.loads.id]: hide([photos]) })],
+    ["a file on a record the reader's filter leaves out", s.cookie, attached, onlyT200],
   ];
   /** What an answer shows besides its body: every header but the date. */
   const shape = (res: { headers: Record<string, unknown> }) =>
     Object.fromEntries(Object.entries(res.headers).filter(([name]) => name !== 'date').map(([k, v]) => [k, String(v)]));
   let first: Record<string, string> | undefined;
-  for (const [what, cookie, id] of tries) {
+  for (const [what, cookie, id, rule] of tries) {
     for (const tail of ['', '/thumb']) {
+      rules.current = rule ?? null;
       const res = await get(cookie, `/api/files/${id}${tail}`);
+      rules.current = null;
       expect([what, tail, res.statusCode, res.json()]).toEqual([what, tail, 404, NOT_FOUND]);
       first ??= shape(res);
       expect([what, tail, shape(res)]).toEqual([what, tail, first]);
@@ -378,6 +396,80 @@ test('a file that cannot be read further after its answer began ends the answer,
   const next = await s.h.app.inject({ method: 'GET', url: `/api/files/${id}`, headers: { cookie: s.cookie } });
   expect([next.statusCode, next.rawPayload.length, opened.length]).toEqual([200, 5000, 2]);
   expect(errors).toHaveBeenCalledTimes(1);
+});
+
+/** An answer that carries none of a file's own headers. */
+const NO_FILE_HEADERS = { etag: undefined, 'content-disposition': undefined, 'cache-control': undefined, 'content-security-policy': undefined,
+  'cross-origin-resource-policy': undefined, 'content-type': 'application/json; charset=utf-8' };
+const FILE_HEADER_NAMES = Object.keys(NO_FILE_HEADERS);
+const UNREADABLE = { error: { code: 'busy', message: FILE_UNREADABLE } };
+
+test('a file that cannot be read before its first byte answers plainly, with none of its headers, and is logged', async () => {
+  // Each opened stream fails on its first read; with `refuse`, the store cannot even open it.
+  let refuse = false;
+  const { opened, watch } = watchedStore((_key, stream) => {
+    stream.destroy();
+    return new Readable({
+      read() {
+        this.destroy(Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }));
+      },
+    });
+  });
+  const refusing = (store: FileStore): FileStore => {
+    const watched = watch(store);
+    return { ...watched, get: async (key) => {
+      if (refuse) throw new Error('the disk went away');
+      return watched.get(key);
+    } };
+  };
+  const { s, put, get } = await setup({ files: refusing });
+  const errors = vi.spyOn(s.h.app.log, 'error');
+  const id = await put({ name: 'secret plan.jpg', bytes: jpeg(5000), thumb: jpeg(300) });
+  for (const tail of ['', '/thumb']) {
+    const res = await get(s.cookie, `/api/files/${id}${tail}`);
+    expect([tail, res.statusCode, res.json(), headersOf(res, FILE_HEADER_NAMES)]).toEqual([tail, 503, UNREADABLE, NO_FILE_HEADERS]);
+  }
+  expect(errors.mock.calls).toEqual([
+    [{ fileId: id, reason: 'EIO: i/o error, read', code: 'EIO' }, 'file not read'],
+    [{ fileId: id, reason: 'EIO: i/o error, read', code: 'EIO' }, 'file not read']]);
+  expect(opened.map((stream) => stream.destroyed)).toEqual([true, true]);
+  refuse = true;
+  for (const tail of ['', '/thumb']) {
+    const res = await get(s.cookie, `/api/files/${id}${tail}`);
+    expect([tail, res.statusCode, res.json(), headersOf(res, FILE_HEADER_NAMES)]).toEqual([tail, 503, UNREADABLE, NO_FILE_HEADERS]);
+  }
+  expect(errors.mock.calls.slice(2)).toEqual([
+    [{ fileId: id, reason: 'the disk went away' }, 'file not read'], [{ fileId: id, reason: 'the disk went away' }, 'file not read']]);
+});
+
+test('a stream that ends before giving a byte is answered, not waited on for ever', async () => {
+  // No file is recorded empty, but a thumbnail's bytes are not checked against anything: an empty one is served empty.
+  const { s, put, get } = await setup();
+  const id = await put({ thumb: jpeg(300) });
+  await writeFile(join(s.h.filesDir, thumbKey(s.ctx.accountId, id)), Buffer.alloc(0));
+  const res = await get(s.cookie, `/api/files/${id}/thumb`);
+  expect([res.statusCode, res.body, res.headers['content-length'], res.headers['content-type']]).toEqual([200, '', '0', 'image/jpeg']);
+});
+
+test('a blob that is not what was recorded is not served: too short, too long, or not a file at all', async () => {
+  const { s, put, get } = await setup();
+  const errors = vi.spyOn(s.h.app.log, 'error');
+  const blob = (id: string) => join(s.h.filesDir, fileKey(s.ctx.accountId, id));
+  const short = await put({ bytes: jpeg(5000) });
+  await writeFile(blob(short), Buffer.from(jpeg(100)));
+  const long = await put({ bytes: jpeg(5000) });
+  await writeFile(blob(long), Buffer.from(jpeg(9000)));
+  const folder = await put({ bytes: jpeg(5000) });
+  await rm(blob(folder));
+  await mkdir(blob(folder));
+  for (const id of [short, long, folder]) {
+    const res = await get(s.cookie, `/api/files/${id}`);
+    expect([res.statusCode, res.json(), headersOf(res, FILE_HEADER_NAMES)]).toEqual([404, NOT_FOUND, NO_FILE_HEADERS]);
+  }
+  expect(errors.mock.calls).toEqual([
+    [{ fileId: short, reason: 'size differs' }, 'file blob damaged'],
+    [{ fileId: long, reason: 'size differs' }, 'file blob damaged'],
+    [{ fileId: folder, reason: 'no blob' }, 'file blob missing']]);
 });
 
 test('a file is read only by those who may see its field and its record', async () => {

@@ -124,6 +124,7 @@ export const STORAGE_FULL = "This account's file storage is full";
 export const UPLOADS_BUSY = 'Too many uploads at once. Try again in a moment.';
 export const STORE_UNAVAILABLE = "Files can't be stored right now. Try again later.";
 export const FILE_UNAVAILABLE = 'That file is no longer available. Add it again.';
+export const FILE_UNREADABLE = "That file can't be opened right now. Try again later.";
 export const TOO_MANY_FILES = 'A field can hold up to 20 files';
 export const FILES_NOT_A_LIST = 'Give the files as a list';
 
