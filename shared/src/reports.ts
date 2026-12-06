@@ -178,7 +178,7 @@ export function checkReport(
   }
 
   if (!body || Object.keys(problems).length > 0) return { ok: false, problems };
-  return { ok: true, report: { filter: cleanFilter(rawFilter as Filter), ...body } as ReportBody };
+  return { ok: true, report: { filter: cleanFilter(rawFilter as Filter, scope), ...body } as ReportBody };
 }
 
 // ---------------------------------------------------------------------------------------------------------------

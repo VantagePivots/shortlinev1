@@ -96,7 +96,8 @@ const own = (o: Obj, key: string): unknown => (Object.hasOwn(o, key) ? o[key] : 
 
 const MAX_RECORD_ID = 9223372036854775807n;
 const RECORD_ID = /^[1-9]\d{0,18}$/;
-const isRecordId = (v: unknown): v is string => typeof v === 'string' && RECORD_ID.test(v) && BigInt(v) <= MAX_RECORD_ID;
+/** True for the id of a record: digits with no leading zero, no more than the database's largest whole number. */
+export const isRecordId = (v: unknown): v is string => typeof v === 'string' && RECORD_ID.test(v) && BigInt(v) <= MAX_RECORD_ID;
 
 /** Text the database can hold: no NUL and no half of a surrogate pair. */
 const HALF_PAIR = new RegExp(LONE_SURROGATE.source);   // without the `g` flag, so `test` keeps no position between calls
@@ -130,10 +131,12 @@ export function readDateValue(raw: unknown): DateValue | null {
   return takesDays(period) ? { period, days: o.days as number } : { period };
 }
 
+/** Text is judged, and stored, without the spaces around it: a phone keyboard leaves one after a finished word. */
 function textProblem(v: unknown): string | null {
-  if (typeof v !== 'string' || v.trim() === '') return FILTER_MESSAGES.text;
-  if (characters(v) > FILTER_LIMITS.maxText) return FILTER_MESSAGES.textLong;
-  return canStore(v) ? null : FILTER_MESSAGES.textChar;
+  const text = typeof v === 'string' ? v.trim() : '';
+  if (text === '') return FILTER_MESSAGES.text;
+  if (characters(text) > FILTER_LIMITS.maxText) return FILTER_MESSAGES.textLong;
+  return canStore(text) ? null : FILTER_MESSAGES.textChar;
 }
 
 /** One choice: refused when it is not one of the field's choices on a save; a run takes any text a record could hold. */
@@ -198,50 +201,66 @@ export function filterProblems(raw: unknown, scope: Scope, mode: CheckMode): Rec
 // ---------------------------------------------------------------------------------------------------------------
 // Storing and reading
 
-function cleanValue(op: FilterOp, value: unknown): ConditionValue {
+/** The value as its field's kind stores it, whatever else the value carried; null for an operator that takes none. */
+function cleanValue(kind: ValueKind | null, op: FilterOp, value: unknown): ConditionValue {
   if (takesNoValue(op)) return null;
-  if (typeof value === 'string') return value;
-  if (Array.isArray(value)) return value.map(String);
-  if (isObject(value)) {
-    if (own(value, 'id') !== undefined) return { id: String(value.id), label: null };
-    return readDateValue(value);
+  switch (kind) {
+    case 'text': return typeof value === 'string' ? value.trim() : null;
+    case 'number': return typeof value === 'string' ? value : null;
+    case 'choice': return Array.isArray(value) ? value.map(String) : typeof value === 'string' ? value : null;
+    case 'date': return readDateValue(value);
+    case 'link': return isObject(value) ? { id: String(own(value, 'id')), label: null } : null;
+    default: return null;
   }
-  return null;
 }
 
-/** The filter as it is stored: only `match`, and for each condition only its field, operator and value (a link as `{ id, label: null }`). Call once `filterProblems` found nothing. */
-export function cleanFilter(filter: Filter): Filter {
+const kindOf = (fieldId: string, scope: Scope): ValueKind | null => {
+  const field = scope.fields.find((f) => f.id === fieldId);
+  return field ? fieldValueKind(field, scope) : null;
+};
+
+/**
+ * The filter as it is stored, once `filterProblems` found nothing: only `match`, and for each condition only its field,
+ * operator and value, the value built from its field's kind alone (a link as `{ id, label: null }`, text trimmed).
+ */
+export function cleanFilter(filter: Filter, scope: Scope): Filter {
   return {
     match: filter.match,
-    conditions: filter.conditions.map((c) => ({ fieldId: c.fieldId, op: c.op, value: cleanValue(c.op, c.value) }) as Condition),
+    conditions: filter.conditions.map((c) => ({ fieldId: c.fieldId, op: c.op, value: cleanValue(kindOf(c.fieldId, scope), c.op, c.value) }) as Condition),
   };
 }
 
 const isLinkValue = (v: unknown): v is { id: string; label?: string | null } => isObject(v) && typeof own(v, 'id') === 'string';
 
-/** Each record a filter's link conditions name, with the field it is named under. */
-export function filterLinks(filter: Filter): { fieldId: string; id: string }[] {
+/** Each record a filter's link conditions name, with the field it is named under; only a condition on a link field names one. */
+export function filterLinks(filter: Filter, scope: Scope): { fieldId: string; id: string }[] {
   const links: { fieldId: string; id: string }[] = [];
-  for (const c of filter.conditions) if (isLinkValue(c.value)) links.push({ fieldId: c.fieldId, id: c.value.id });
+  for (const c of filter.conditions) {
+    if (!takesNoValue(c.op) && kindOf(c.fieldId, scope) === 'link' && isLinkValue(c.value)) links.push({ fieldId: c.fieldId, id: c.value.id });
+  }
   return links;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // In words
 
-function valueText(value: unknown): string {
+/** A value in words. A date or link field reads its own kind; for the rest (a lookup can be either) a date is tried first. */
+function valueText(value: unknown, field: FieldDef | undefined): string {
   if (typeof value === 'string') return value;
   if (Array.isArray(value)) return value.map(String).join(', ');
-  if (isLinkValue(value)) return typeof value.label === 'string' ? value.label : RECORD_GONE_NAME;
+  const link = (): string => (isLinkValue(value) ? (typeof value.label === 'string' ? value.label : RECORD_GONE_NAME) : '');
+  if (field?.type === 'link') return link();
   const date = readDateValue(value);
-  return date ? dateValueText(date) : '';
+  if (date) return dateValueText(date);
+  return field?.type === 'date' ? '' : link();
 }
 
 /** One condition as people read it: `Status is not Done`; a field no longer in the table reads as `A field no longer in this table`. */
 export function conditionText(c: Condition, fields: readonly FieldDef[]): string {
-  const name = fields.find((f) => f.id === c?.fieldId)?.name ?? FIELD_GONE_NAME;
+  const field = fields.find((f) => f.id === c?.fieldId);
+  const name = field?.name ?? FIELD_GONE_NAME;
   const op = typeof c?.op === 'string' && Object.hasOwn(OP_NAMES, c.op) ? OP_NAMES[c.op] : '';
-  const value = takesNoValue(c?.op) ? '' : valueText(c?.value);
+  const value = takesNoValue(c?.op) ? '' : valueText(c?.value, field);
   return [name, op, value].filter((part) => part !== '').join(' ');
 }
 

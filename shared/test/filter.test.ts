@@ -125,11 +125,11 @@ test('a filter is stored with only what each condition needs, and its link recor
     { fieldId: 'machine', op: 'is', value: { id: '17', label: 'JD 8245R', extra: 1 } }, { fieldId: 'notes', op: 'empty', value: null },
     { fieldId: 'opened', op: 'is', value: { period: 'thisWeek' } }, { fieldId: 'status', op: 'anyOf', value: ['Open'] },
   ] } as unknown as Filter;
-  const clean = cleanFilter(sent);
+  const clean = cleanFilter(sent, scope);
   expect(clean).toEqual({ match: 'all', conditions: [
     { fieldId: 'machine', op: 'is', value: { id: '17', label: null } }, { fieldId: 'notes', op: 'empty', value: null },
     { fieldId: 'opened', op: 'is', value: { period: 'thisWeek' } }, { fieldId: 'status', op: 'anyOf', value: ['Open'] }] });
-  expect(filterLinks(clean)).toEqual([{ fieldId: 'machine', id: '17' }]);
+  expect(filterLinks(clean, scope)).toEqual([{ fieldId: 'machine', id: '17' }]);
 });
 
 test('a filter in words', () => {
@@ -186,9 +186,72 @@ test('nothing throws on any input, and keys that are not part of a condition are
     expect(() => filterProblems({ match: 'all', conditions: [cond] }, scope, 'run')).not.toThrow();
     expect(() => filterProblems(cond, scope, 'save')).not.toThrow();
   }
+  expect(problem({ fieldId: 'notes', op: '__proto__', value: 'x' })).toBe(FILTER_MESSAGES.op);
+  expect(problem({ fieldId: 'notes', op: 'constructor', value: 'x' })).toBe(FILTER_MESSAGES.op);
+  expect(problem({ fieldId: '__proto__', op: 'empty' })).toBe(FILTER_MESSAGES.field);
+  expect(problem({ fieldId: { toString: () => 'notes' }, op: 'empty' })).toBe(FILTER_MESSAGES.field);
+  expect(problem(Object.create({ fieldId: 'notes', op: 'empty' }))).toBe(FILTER_MESSAGES.field);
   expect(problem({ fieldId: 'notes', op: 'is', value: 'x', extra: 1 })).toBeNull();
   expect(problem(JSON.parse('{"fieldId":"notes","op":"is","value":"x","__proto__":{"a":1}}'))).toBeNull();
   const sent = { match: 'any', other: 1, conditions: [{ fieldId: 'notes', op: 'is', value: 'x', extra: 1 }] } as unknown as Filter;
-  expect(cleanFilter(sent)).toEqual({ match: 'any', conditions: [{ fieldId: 'notes', op: 'is', value: 'x' }] });
-  expect(Object.keys(cleanFilter(sent))).toEqual(['match', 'conditions']);
+  expect(cleanFilter(sent, scope)).toEqual({ match: 'any', conditions: [{ fieldId: 'notes', op: 'is', value: 'x' }] });
+  expect(Object.keys(cleanFilter(sent, scope))).toEqual(['match', 'conditions']);
+});
+
+test('a condition on a lookup whose link or target is gone, or on another table\'s field, is refused in either mode', () => {
+  const broken: FieldDef = field('wo', 'bad', 'Bad', 'lookup', { kind: 'lookup', linkFieldId: 'gone', targetFieldId: 'sn' }, 12);
+  const s = scopeOf(withFields(wo, broken));
+  const noTarget: FieldDef = field('wo', 'bad2', 'Bad 2', 'lookup', { kind: 'lookup', linkFieldId: 'machine', targetFieldId: 'gone' }, 13);
+  const s2 = scopeOf(withFields(wo, noTarget));
+  for (const mode of ['save', 'run'] as const) {
+    expect(conditionProblem(c('bad', 'empty'), s, mode)).toBe(FILTER_MESSAGES.cantFilter);
+    expect(conditionProblem(c('bad2', 'notEmpty'), s2, mode)).toBe(FILTER_MESSAGES.cantFilter);
+    expect(conditionProblem(c('sn', 'empty'), scope, mode)).toBe(FILTER_MESSAGES.field);
+    expect(conditionProblem(c('last', 'is', { date: '2026-01-01' }), scope, mode)).toBe(FILTER_MESSAGES.field);
+  }
+});
+
+test('a value is read by its field\'s kind, never by its shape', () => {
+  const sent = (...conditions: unknown[]) => ({ match: 'all', conditions }) as unknown as Filter;
+  const date = { fieldId: 'opened', op: 'is', value: { date: '2026-01-01', id: '5' } };
+  const period = { fieldId: 'opened', op: 'is', value: { period: 'today', id: 5 } };
+  const link = { fieldId: 'machine', op: 'is', value: { id: '5', date: '2026-01-01', period: 'today', label: 'x' } };
+  const f = sent(date, period, link);
+  expect(filterProblems(f, scope, 'save')).toEqual({});
+  const clean = cleanFilter(f, scope);
+  expect(clean.conditions.map((x) => x.value)).toEqual([{ date: '2026-01-01' }, { period: 'today' }, { id: '5', label: null }]);
+  expect(filterLinks(clean, scope)).toEqual([{ fieldId: 'machine', id: '5' }]);
+  expect(filterLinks(f, scope)).toEqual([{ fieldId: 'machine', id: '5' }]);
+  expect(filterText(sent(date, link), wo.fields)).toBe('Opened is 2026-01-01 and Equipment is x');
+});
+
+test('after a filter fits, each cleaned value has exactly the keys and types its kind stores', () => {
+  const f = { match: 'any', conditions: [
+    { fieldId: 'notes', op: 'is', value: 'x', extra: 1 }, { fieldId: 'hours', op: 'gt', value: '1.5', extra: 1 },
+    { fieldId: 'opened', op: 'after', value: { period: 'lastDays', days: 7, id: '1', extra: 1 } }, { fieldId: 'due', op: 'is', value: { date: '2026-02-01', days: 4 } },
+    { fieldId: 'status', op: 'is', value: 'Open' }, { fieldId: 'status', op: 'anyOf', value: ['Open', 'Done'] },
+    { fieldId: 'machine', op: 'isNot', value: { id: '3', label: 'z', date: '2026-01-01' } },
+    { fieldId: 'paid', op: 'checked', value: undefined }, { fieldId: 'photos', op: 'empty', value: undefined },
+  ] } as unknown as Filter;
+  expect(filterProblems(f, scope, 'save')).toEqual({});
+  const clean = cleanFilter(f, scope);
+  expect(clean.conditions).toEqual([
+    { fieldId: 'notes', op: 'is', value: 'x' }, { fieldId: 'hours', op: 'gt', value: '1.5' },
+    { fieldId: 'opened', op: 'after', value: { period: 'lastDays', days: 7 } }, { fieldId: 'due', op: 'is', value: { date: '2026-02-01' } },
+    { fieldId: 'status', op: 'is', value: 'Open' }, { fieldId: 'status', op: 'anyOf', value: ['Open', 'Done'] },
+    { fieldId: 'machine', op: 'isNot', value: { id: '3', label: null } },
+    { fieldId: 'paid', op: 'checked', value: null }, { fieldId: 'photos', op: 'empty', value: null },
+  ]);
+  for (const x of clean.conditions) expect(Object.keys(x)).toEqual(['fieldId', 'op', 'value']);
+  expect(Object.keys(clean.conditions[6]!.value as object)).toEqual(['id', 'label']);
+});
+
+test('a text value is judged and stored without the spaces around it', () => {
+  expect(problem(c('notes', 'is', '  Done '))).toBeNull();
+  expect(problem(c('notes', 'is', ' ' + 'x'.repeat(200) + '  '))).toBeNull();
+  expect(problem(c('notes', 'is', ' ' + 'x'.repeat(201)))).toBe(FILTER_MESSAGES.textLong);
+  expect(problem(c('notes', 'contains', ' \t '))).toBe(FILTER_MESSAGES.text);
+  const f: Filter = { match: 'all', conditions: ['is', 'isNot', 'contains', 'notContains', 'startsWith'].map((op) => c('notes', op as Condition['op'], ' Done ')) };
+  expect(cleanFilter(f, scope).conditions.map((x) => x.value)).toEqual(['Done', 'Done', 'Done', 'Done', 'Done']);
+  expect(cleanFilter({ match: 'all', conditions: [c('serial', 'is', ' KB1 ')] }, scope).conditions[0]!.value).toBe('KB1');
 });

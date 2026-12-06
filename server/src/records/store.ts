@@ -1,5 +1,6 @@
 import type { FieldDef, Page, RecordDto, TableDef } from '@shortline/shared';
 import type { AccessContext, Action, Authorize, Decision } from '../access/authorize.js';
+import { isRecordId } from '@shortline/shared/filter';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
@@ -19,9 +20,7 @@ export interface ListOptions {
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
-const MAX_BIGINT = 9223372036854775807n;
 const MAX_VERSION = 2147483647;
-const ID_RE = /^[1-9]\d{0,18}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** Wide enough for any total or average a rollup can return, as well as a number cell. */
 const SORT_NUMBER_RE = /^-?\d{1,30}(\.\d{1,6})?$/;
@@ -74,8 +73,6 @@ export function storeError(err: unknown, log: StoreLog, source = 'record store')
     default: return err;
   }
 }
-
-const isRecordId = (v: unknown): v is string => typeof v === 'string' && ID_RE.test(v) && BigInt(v) <= MAX_BIGINT;
 
 type Row = Record<string, unknown>;
 

@@ -1,5 +1,6 @@
 import type { FieldDef } from '@shortline/shared';
 import { FILE_LIMITS, FILE_UNAVAILABLE, FILES_NOT_A_LIST, TOO_MANY_FILES } from '@shortline/shared/files';
+import { isRecordId } from '@shortline/shared/filter';
 import { UNKNOWN_FIELD } from '@shortline/shared/forms';
 import { isUuid, NUMBER_PATTERN } from '../lib/common.js';
 import { hasColumn, isCalculatedType } from '../schema/fieldTypes.js';
@@ -12,8 +13,6 @@ export type Validated =
 
 const MAX_TEXT = 10_000;
 const DATE_STRING = /^(\d{4})-(\d{2})-(\d{2})$/;
-const RECORD_ID = /^[1-9]\d{0,18}$/;
-const MAX_RECORD_ID = 9223372036854775807n;
 
 export type Checked = { value: string | boolean | null } | { error: string };
 
@@ -72,7 +71,7 @@ export function checkValue(field: FieldDef, v: unknown): Checked {
       return field.options?.includes(v) ? good(v) : bad('Pick one of the listed choices');
     case 'link':
       if (v === '') return good(null);
-      return typeof v === 'string' && RECORD_ID.test(v) && BigInt(v) <= MAX_RECORD_ID ? good(v) : bad('Pick a record from the list');
+      return isRecordId(v) ? good(v) : bad('Pick a record from the list');
     default:
       return bad('This field is calculated');
   }
