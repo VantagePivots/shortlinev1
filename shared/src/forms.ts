@@ -6,6 +6,8 @@ export const DEFAULT_FORM_NAME = 'All fields';
 export const FORM_LIMITS = { maxForms: 50 } as const;
 /** The field message for a value sent for a field the form does not take. */
 export const NOT_ON_FORM = 'This field is not on this form';
+/** The field message for a value sent for a field the table does not have (the record store's answer). */
+export const UNKNOWN_FIELD = 'Unknown field';
 
 /** A plain field or a link: a form can take a value for it. */
 export function isFormInputField(field: FieldDef): boolean {

@@ -4,8 +4,11 @@ import userEvent from '@testing-library/user-event';
 import { useNavigate } from 'react-router-dom';
 import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { linkTable, machine, machines, NAME_ID, order, orders, record, table, workOrder, YEAR_ID } from './fixtures';
+import { field, formula, linkTable, machine, machines, NAME_ID, order, orders, record, table, workOrder, YEAR_ID } from './fixtures';
 import { recordKey } from './useRecords';
+import { FORM_CHANGED } from './saveFailure';
+import { LEAVE_QUESTION } from '../forms/useLeaveGuard';
+import type { TableDef } from '@shortline/shared';
 
 const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
 const CONFLICT_SHOWN = 'This record was changed by someone else. Reload shows the saved record; what you typed will be replaced.';
@@ -249,7 +252,7 @@ test('a new record with a formula sends no formula value', async () => {
   renderApp(<App />, '/tables/t6/records/new');
   const user = userEvent.setup();
   await user.type(await screen.findByLabelText('Name'), 'Kubota');
-  expect(screen.getByLabelText('Service due').tagName).toBe('OUTPUT');
+  expect(screen.queryByLabelText('Service due')).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await vi.waitFor(() => expect(calls('POST')).toHaveLength(1));
   expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { f_name6: 'Kubota' } });
@@ -415,10 +418,127 @@ test('on a new record a version conflict offers Reload the form, which keeps wha
   const user = userEvent.setup();
   await user.type(await screen.findByLabelText('Name'), 'Baler');
   await user.click(screen.getByRole('button', { name: 'Save' }));
-  const reload = await within(await screen.findByRole('alert')).findByRole('button', { name: 'Reload the form' });
-  expect(screen.getByLabelText('Name')).toBeDisabled();
+  const alert = await screen.findByRole('alert');
+  const reload = await within(alert).findByRole('button', { name: 'Reload the form' });
+  // A new entry has no saved record to conflict with: what changed is the table it was drawn from, offered as a changed form.
+  expect(alert).toHaveTextContent(FORM_CHANGED);
+  expect(screen.getByLabelText('Name')).toBeEnabled();
   await user.click(reload);
   await vi.waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
   expect(screen.getByLabelText('Name')).toBeEnabled();
   expect(screen.getByLabelText('Name')).toHaveValue('Baler');
+});
+
+test('the new-record page is the default form: every field it can take, Save and add another opens a fresh entry', async () => {
+  mockApi({ ...base, 'POST /api/tables/t1/records': { status: 201, body: record(7, { [NAME_ID]: 'Baler', [YEAR_ID]: 2012 }) } });
+  renderApp(<App />, '/tables/t1/records/new');
+  const user = userEvent.setup();
+  expect(await screen.findByRole('heading', { level: 1, name: 'All fields' })).toBeInTheDocument();
+  expect(screen.getByText('Tractors', { selector: '.form-table' })).toBeInTheDocument();
+  expect(screen.getByLabelText('Year')).toHaveAttribute('inputmode', 'decimal');
+  await user.type(screen.getByLabelText('Name'), 'Baler');
+  await user.type(screen.getByLabelText('Year'), '2012');
+  await user.click(screen.getByRole('button', { name: 'Save and add another' }));
+  expect(await screen.findByText('Saved Baler')).toBeInTheDocument();
+  expect(screen.getByLabelText('Name')).toHaveValue('');
+  expect(screen.getByLabelText('Name')).toHaveFocus();
+  expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { [NAME_ID]: 'Baler', [YEAR_ID]: 2012 } });
+});
+
+test('the new-record page links back to the table', async () => {
+  mockApi(base);
+  renderApp(<App />, '/tables/t1/records/new');
+  expect(await screen.findByRole('link', { name: 'Back to Tractors' })).toHaveAttribute('href', '/tables/t1');
+});
+
+describe('a table with nothing to fill in', () => {
+  const onlyFormula: TableDef = { ...table, fields: [formula('f_one', 't1', 'One', { k: 'num', v: '1' }, 'number', '1', 0)] };
+  test.each([
+    ['no fields', { ...table, fields: [] }, 'This table has no fields yet. Add a field on the table page first.'],
+    ['only calculated fields', onlyFormula, 'This table has no fields to fill in yet. Add a field on the table page first.'],
+  ])('with %s says so and offers no Save', async (_name, def, text) => {
+    mockApi({ ...base, 'GET /api/tables/t1': { body: def } });
+    renderApp(<App />, '/tables/t1/records/new');
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to Tractors' })).toHaveAttribute('href', '/tables/t1');
+    expect(screen.queryByRole('button', { name: /Save/ })).not.toBeInTheDocument();
+    expect(calls('POST')).toHaveLength(0);
+  });
+});
+
+test('a required choice left unpressed shows the store\'s message under its buttons and focuses the first', async () => {
+  const status = { ...field('f_status', 't1', 'Status', 'choice', null, 2), required: true, options: ['Active', 'Sold'] };
+  const def: TableDef = { ...table, fields: [...table.fields, status] };
+  mockApi({ ...base, 'GET /api/tables/t1': { body: def }, 'POST /api/tables/t1/records': { status: 422,
+    body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { f_status: 'This field is required' } } } } });
+  renderApp(<App />, '/tables/t1/records/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Name'), 'Baler');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const group = screen.getByRole('group', { name: 'Status' });
+  await vi.waitFor(() => expect(group).toHaveAccessibleDescription(/This field is required/));
+  await vi.waitFor(() => expect(within(group).getByRole('button', { name: 'Active' })).toHaveFocus());
+  expect(screen.getByLabelText('Name')).toHaveValue('Baler');
+  expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { [NAME_ID]: 'Baler' } });
+});
+
+test('a field deleted from the table while the page is open is a changed form: Reload the form keeps what was typed', async () => {
+  const notes = field('f_notes', 't1', 'Notes', 'text', null, 2);
+  // The record store's answer to a value for a field the table no longer has (server/src/records/validate.ts).
+  const unknown = { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { f_notes: 'Unknown field' } } } };
+  mockApi({ ...base, 'GET /api/tables/t1': { body: { ...table, fields: [...table.fields, notes] } }, 'POST /api/tables/t1/records': unknown });
+  renderApp(<App />, '/tables/t1/records/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Name'), 'Baler');
+  await user.type(screen.getByLabelText('Notes'), 'Worn belt');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(FORM_CHANGED);
+  expect(screen.getByLabelText('Notes')).not.toHaveAccessibleDescription(/Unknown field/);
+  mockApi({ ...base, 'POST /api/tables/t1/records': { status: 201, body: record(7, { [NAME_ID]: 'Baler', [YEAR_ID]: null }) } });
+  await user.click(within(alert).getByRole('button', { name: 'Reload the form' }));
+  await vi.waitFor(() => expect(screen.queryByLabelText('Notes')).not.toBeInTheDocument());
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Name')).toHaveValue('Baler');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('heading', { name: /Tractors/ });
+  expect(JSON.parse(String(calls('POST').at(-1)?.[1]?.body))).toEqual({ values: { [NAME_ID]: 'Baler' } });
+});
+
+test('a new record started from a parent keeps its link through Save and add another, and Save goes to the parent', async () => {
+  mockApi({ ...base, 'GET /api/apps/app1/tables': { body: [table, linkTable] }, 'GET /api/tables/t2': { body: linkTable },
+    'GET /api/tables/t2/records': { body: { items: [], nextCursor: null } },
+    'POST /api/tables/t2/records': { status: 201, body: workOrder(9, { id: 'r1', label: 'Tractor 1' }) } });
+  renderApp(<App />, '/tables/t2/records/new?link=f_link&to=r1');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Title'), 'Belt');
+  await user.click(screen.getByRole('button', { name: 'Save and add another' }));
+  expect(await screen.findByText('Saved Job 9')).toBeInTheDocument();
+  expect(screen.getByLabelText('Title')).toHaveValue('');
+  expect(within(screen.getByRole('group', { name: 'Equipment' })).getByRole('link', { name: 'Tractor 1' })).toBeInTheDocument();
+  await user.type(screen.getByLabelText('Title'), 'Chain');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('heading', { name: 'Record' });
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  expect(calls('POST').map((c) => JSON.parse(String(c[1]?.body)))).toEqual([
+    { values: { f_title: 'Belt', f_link: 'r1' } }, { values: { f_title: 'Chain', f_link: 'r1' } }]);
+});
+
+test('from the grid\'s New record, the back button asks first with typed values, and Save goes back to the table unasked', async () => {
+  mockApi({ ...base, 'POST /api/tables/t1/records': { status: 201, body: record(7, { [NAME_ID]: 'Baler', [YEAR_ID]: null }) } });
+  let go: (to: number) => void = () => {};
+  function Nav() { const navigate = useNavigate(); go = navigate; return null; }
+  renderApp(<><App /><Nav /></>, '/tables/t1');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'New record' }));
+  await user.type(await screen.findByLabelText('Name'), 'Baler');
+  act(() => { go(-1); });
+  const ask = await screen.findByRole('alertdialog', { name: LEAVE_QUESTION });
+  await user.click(within(ask).getByRole('button', { name: 'Stay' }));
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Name')).toHaveValue('Baler');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('heading', { name: /Tractors/ });
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  expect(calls('POST')).toHaveLength(1);
 });

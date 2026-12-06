@@ -1,4 +1,5 @@
 import type { FieldDef } from '@shortline/shared';
+import { UNKNOWN_FIELD } from '@shortline/shared/forms';
 import { NUMBER_PATTERN } from '../lib/common.js';
 import { isCalculatedType } from '../schema/fieldTypes.js';
 
@@ -97,7 +98,7 @@ export function validateRecordInput(
   for (const id of Object.keys(input)) {
     if (input[id] === undefined) continue;
     const field = byId.get(id);
-    if (!field) problems[id] = 'Unknown field';
+    if (!field) problems[id] = UNKNOWN_FIELD;
     else if (isCalculated(field)) problems[id] = 'This field is calculated';
     else if (readOnlyFieldIds.has(id)) problems[id] = "You can't change this field";
   }

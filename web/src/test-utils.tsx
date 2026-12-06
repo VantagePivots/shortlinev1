@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import { render } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider, useRouteError } from 'react-router-dom';
 import { AuthProvider } from './auth/AuthProvider';
 import userEvent from '@testing-library/user-event';
 import type { Me } from '@shortline/shared';
@@ -22,9 +22,17 @@ export function mockApi(routes: Routes): void {
   });
 }
 
-/** Renders `ui` at `path` the way main.tsx renders the app: inside a data router with one route that takes every address. */
+/** A page that failed while drawing is thrown on, so the test fails, where the app would show its error page. */
+function Rethrow(): null {
+  throw useRouteError();
+}
+
+/**
+ * Renders `ui` at `path` the way main.tsx renders the app: inside a data router with one route that takes every address.
+ * Unlike the app, a page that throws while drawing fails the test instead of showing an error page.
+ */
 export function renderApp(ui: ReactElement, path = '/', client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
-  const router = createMemoryRouter([{ path: '*', element: <AuthProvider>{ui}</AuthProvider> }], { initialEntries: [path] });
+  const router = createMemoryRouter([{ path: '*', element: <AuthProvider>{ui}</AuthProvider>, errorElement: <Rethrow /> }], { initialEntries: [path] });
   return render(
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />

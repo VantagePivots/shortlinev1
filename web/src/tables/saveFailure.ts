@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { NOT_ON_FORM } from '@shortline/shared/forms';
+import { NOT_ON_FORM, UNKNOWN_FIELD } from '@shortline/shared/forms';
 import { ApiFailure } from '../api/client';
 
 /** What a failed save means for whoever made it. */
@@ -18,13 +18,16 @@ const RECORD_PAGE: SavePage = { form: false, record: true };
 
 const UNEXPECTED = 'Something went wrong. Try again.';
 
+/** A field message saying the field has left what the page was drawn from: the form, or (for the default form) the table. */
+const leftTheForm = (message: string) => message === NOT_ON_FORM || message === UNKNOWN_FIELD;
+
 /**
  * True when a save through a form was answered as if the form had changed under the page: a message says a field is not on
- * the form, or a message is under a field the page does not show as an input.
+ * the form or no longer in the table, or a message is under a field the page does not show as an input.
  */
 export function formChangedUnder(err: unknown, inputs: readonly string[]): boolean {
   if (!(err instanceof ApiFailure)) return false;
-  return Object.entries(err.fields ?? {}).some(([id, message]) => message === NOT_ON_FORM || !inputs.includes(id));
+  return Object.entries(err.fields ?? {}).some(([id, message]) => leftTheForm(message) || !inputs.includes(id));
 }
 
 /**
@@ -39,7 +42,7 @@ export function saveFailure(err: unknown, inputs: readonly string[], previous: S
   if (err.code === 'busy' || err.code === 'rate_limited' || err.status === 0 || err.status >= 500) return { kind: 'retry', message: err.message };
   if (page.form && formChangedUnder(err, inputs)) {
     // Messages the person can act on stay under their inputs; one saying a field left the form goes with the reload.
-    const fields = Object.fromEntries(Object.entries(err.fields ?? {}).filter(([id, message]) => inputs.includes(id) && message !== NOT_ON_FORM));
+    const fields = Object.fromEntries(Object.entries(err.fields ?? {}).filter(([id, message]) => inputs.includes(id) && !leftTheForm(message)));
     return { kind: 'formChanged', fields };
   }
   // A form with no saved record behind it has no version to conflict with: what changed is what the page was drawn from,

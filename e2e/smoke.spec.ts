@@ -31,7 +31,7 @@ async function addField(page: Page, info: TestInfo, field: { name: string; kind:
     if (field.result) await expect(dialog.getByText(`Result: ${field.result}`)).toBeVisible();
   }
   await expectNoSidewaysScroll(page, info);
-  await dialog.getByRole('button', { name: 'Save' }).click();
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog).toBeHidden();
 }
 
@@ -135,9 +135,10 @@ test('sign up, build the Equipment table, add and edit a record', async ({ page,
   await expect(page).toHaveURL(/\/tables\/[^/]+\/records\/new$/);
   await page.getByLabel('Name', { exact: true }).fill('JD 8245R');
   await page.getByLabel('Year', { exact: true }).fill('2019');
-  await page.getByLabel('Status', { exact: true }).selectOption('Active');
+  // A choice of six or fewer is a row of buttons on the form.
+  await page.getByRole('group', { name: 'Status' }).getByRole('button', { name: 'Active', exact: true }).click();
   await expectNoSidewaysScroll(page, info);
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
   await expect(page.getByRole('button', { name: 'Rename table Equipment' })).toBeVisible();
   await expect(page.getByText('JD 8245R').or(page.getByLabel('Name for record 1'))).toBeVisible();
@@ -147,7 +148,7 @@ test('sign up, build the Equipment table, add and edit a record', async ({ page,
   await page.getByRole('button', { name: 'New record' }).click();
   await page.getByLabel('Name', { exact: true }).fill('Kubota M7');
   await page.getByLabel('Year', { exact: true }).fill('2015');
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
   await expect(page.getByText('Kubota M7').or(page.getByLabel('Name for record 2'))).toBeVisible();
 
@@ -173,7 +174,7 @@ test('sign up, build the Equipment table, add and edit a record', async ({ page,
   await page.getByLabel('Year', { exact: true }).fill('2020');
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'record');
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
 
   // It is still there after a reload.
@@ -233,11 +234,11 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
   await page.getByRole('button', { name: 'New record' }).click();
   await page.getByLabel('Name', { exact: true }).fill('JD 8245R');
   await page.getByLabel('Serial number', { exact: true }).fill('1RW8245RCLD012345');
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
   await page.getByRole('button', { name: 'New record' }).click();
   await page.getByLabel('Name', { exact: true }).fill('Kubota M7');
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
 
   // One machine, opened on its own page.
@@ -255,7 +256,7 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
     await page.getByLabel('Title', { exact: true }).fill(title);
     await page.getByLabel('Cost', { exact: true }).fill(cost);
     await expectNoSidewaysScroll(page, info);
-    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(workOrders.getByRole('link', { name: title })).toBeVisible();
   }
   await expect(page.getByLabel('Work orders', { exact: true })).toHaveText('2');
@@ -303,14 +304,14 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
   await expectListInsideViewport(page);
   await page.locator('.link-results').getByRole('button', { name: 'JD 8245R' }).click();
   await expect(page.getByRole('group', { name: 'Equipment' }).getByRole('link', { name: 'JD 8245R' })).toBeVisible();
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
   await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
 
   // A fourth work order with no machine, so the grid has a row whose link is empty.
   await page.getByRole('button', { name: 'New record' }).click();
   await page.getByLabel('Title', { exact: true }).fill('Oil change');
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
   await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
 
@@ -367,7 +368,7 @@ test('loads named by their ticket: choosing the field records are named by', asy
     await page.getByRole('button', { name: 'New record' }).click();
     await page.getByLabel('Date', { exact: true }).fill('2026-10-01');
     await page.getByLabel('Ticket', { exact: true }).fill(ticket);
-    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page).toHaveURL(/\/tables\/[^/]+$/);
   }
   await page.getByRole('link', { name: 'Back to tables' }).click();
@@ -443,7 +444,7 @@ test('formulas: service due dates, work order totals, and loads named by date an
     await page.getByRole('button', { name: 'New record' }).click();
     await page.getByLabel('Name', { exact: true }).fill(name);
     await page.getByLabel('Last service', { exact: true }).fill(last);
-    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page).toHaveURL(/\/tables\/[^/]+$/);
   }
   await openRecord(page, info, 1);
@@ -466,11 +467,11 @@ test('formulas: service due dates, work order totals, and loads named by date an
   await expect(editBox).toHaveValue('[Last service] + 180');
   await editBox.fill('[Last service] < today()');
   await expect(edit.getByText('Result: yes/no')).toBeVisible();
-  await press(info, edit.getByRole('button', { name: 'Save' }));
+  await press(info, edit.getByRole('button', { name: 'Save', exact: true }));
   const refusal = edit.getByText(/Other fields depend on this formula and would stop working: .*Overdue/);
   await expect(refusal).toBeVisible();
   await expect(edit.getByLabel('Formula', { exact: true })).toHaveValue('[Last service] < today()');
-  await expect(edit.getByRole('button', { name: 'Save' }), 'the same text is not sent again').toBeDisabled();
+  await expect(edit.getByRole('button', { name: 'Save', exact: true }), 'the same text is not sent again').toBeDisabled();
   const [boxBox, refusalBox] = [await editBox.boundingBox(), await refusal.boundingBox()];
   expect(refusalBox!.y, 'the refusal is under the box').toBeGreaterThan(boxBox!.y + boxBox!.height - 1);
   await expectNoSidewaysScroll(page, info);
@@ -503,7 +504,7 @@ test('formulas: service due dates, work order totals, and loads named by date an
   // (c) A mistake names the field and its place, and fits a phone.
   await box.fill('[Hrs] * 2');
   await expect(dialog.getByText('There is no field named "Hrs" (at character 1)')).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'formula-problem');
 
@@ -541,7 +542,7 @@ test('formulas: service due dates, work order totals, and loads named by date an
   await expect(functions).not.toHaveJSProperty('open', true);
   await press(info, summary);
   await expect(functions).toHaveJSProperty('open', true);
-  const save = dialog.getByRole('button', { name: 'Save' });
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
   await save.scrollIntoViewIfNeeded();
   await expect(save).toBeInViewport();
   await expect(save).toBeEnabled();
@@ -563,7 +564,7 @@ test('formulas: service due dates, work order totals, and loads named by date an
     await page.getByLabel('Hours', { exact: true }).fill(hours);
     await page.getByLabel('Rate', { exact: true }).fill(rate);
     await page.getByLabel('Parts cost', { exact: true }).fill(parts);
-    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
   }
   await expect(page.getByLabel('Total spent', { exact: true })).toHaveText('400.75');
@@ -594,7 +595,7 @@ test('formulas: service due dates, work order totals, and loads named by date an
   await page.getByLabel('Ticket', { exact: true }).fill('T-100');
   await page.getByLabel('Gross', { exact: true }).fill('80000');
   await page.getByLabel('Tare', { exact: true }).fill('30000');
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
   if (isPhone(info)) {
     // (e) The pinned first column is the formula, and it reads date and ticket.
@@ -632,7 +633,7 @@ test('formulas: service due dates, work order totals, and loads named by date an
   const netEdit = page.getByRole('dialog', { name: 'Edit formula for Net weight' });
   await netEdit.getByLabel('Formula', { exact: true }).fill('[Gross] - [Tare] - 100');
   await expect(netEdit.getByText('Result: number')).toBeVisible();
-  await press(info, netEdit.getByRole('button', { name: 'Save' }));
+  await press(info, netEdit.getByRole('button', { name: 'Save', exact: true }));
   await expect(netEdit).toBeHidden();
   await openRecord(page, info, 1);
   await expect(page.getByLabel('Net weight', { exact: true })).toHaveText('49900');
