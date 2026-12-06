@@ -19,7 +19,8 @@ const open: ReportBody = {
 test('the limits and messages of reports are stated once', () => {
   expect(REPORT_LIMITS).toEqual({ maxReports: 100, maxColumns: 30, maxSortLevels: 3, maxTotals: 20, maxGroupLevels: 2, maxValues: 5, maxGroups: 1000, pageSize: 100 });
   expect(REPORT_MESSAGES).toEqual({
-    kind: 'Choose a list or a summary', columns: 'Choose the fields to show', columnsTooMany: 'Show up to 30 fields',
+    kind: 'Choose a list or a summary', columns: 'Choose the fields to show', columnGone: 'A field shown is no longer in this table.',
+    columnsTooMany: 'Show up to 30 fields',
     columnOnce: 'A field can be shown only once', sortTooMany: 'Sort by up to 3 fields', sortField: "Records can't be sorted by this field",
     dir: 'Choose ascending or descending', groupField: "Records can't be grouped by this field", bucket: 'Choose day, week, month, quarter or year',
     groupsNeeded: 'Group by one or two fields', totalField: 'Only a field that holds numbers can be totalled',
@@ -42,7 +43,8 @@ test('a list report: its fields, up to three sorts, one grouping and totals of t
   expect(check({ ...open, sort: [1, 2, 3].map(() => ({ fieldId: 'hours', dir: 'asc' })) }).ok).toBe(true);
   const refusals: [object, Record<string, string>][] = [
     [{ ...open, columns: [] }, { columns: REPORT_MESSAGES.columns }],
-    [{ ...open, columns: ['notes', 'sn'] }, { columns: REPORT_MESSAGES.columns }],
+    [{ ...open, columns: ['notes', 'sn'] }, { columns: REPORT_MESSAGES.columnGone }],
+    [{ ...open, columns: ['notes', 7] }, { columns: REPORT_MESSAGES.columns }],
     [{ ...open, columns: ['notes', 'notes'], totals: [] }, { columns: REPORT_MESSAGES.columnOnce }],
     [{ ...open, columns: Array.from({ length: 31 }, () => 'notes'), totals: [] }, { columns: REPORT_MESSAGES.columnsTooMany }],
     [{ ...open, sort: [{ fieldId: 'photos', dir: 'asc' }, { fieldId: 'hours', dir: 'up' }] }, { 'sort.0': REPORT_MESSAGES.sortField, 'sort.1': REPORT_MESSAGES.dir }],
@@ -151,7 +153,7 @@ test('a stored report against a table that has changed answers with problems und
   const ok: ReportBody = { ...stored, filter: none as ReportBody['filter'], sort: [], groupBy: null };
   expect(checkReport(ok, asText, tables, 'run')).toEqual({ ok: false, problems: { 'totals.0': REPORT_MESSAGES.totalField } });
   const noColumn: ReportBody = { ...ok, columns: ['notes', 'deleted'] };
-  expect(check(noColumn, 'run')).toEqual({ ok: false, problems: { columns: REPORT_MESSAGES.columns } });
+  expect(check(noColumn, 'run')).toEqual({ ok: false, problems: { columns: REPORT_MESSAGES.columnGone } });
   const summary: ReportBody = { kind: 'summary', filter: none as ReportBody['filter'], groups: [{ fieldId: 'machine', bucket: null, dir: 'asc' }], values: [{ fieldId: 'total', fn: 'sum' }] };
   expect(checkReport(summary, asText, tables, 'run')).toEqual({ ok: false, problems: { 'values.0': REPORT_MESSAGES.totalField } });
 });

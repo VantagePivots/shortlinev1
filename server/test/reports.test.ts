@@ -327,11 +327,11 @@ test('a stored report that no longer fits its table is still read as stored, and
   expect(report).toEqual(made);
   await expect(runReport(w.h.pool, w.store, w.ctx, made.id, 1)).rejects.toMatchObject({
     code: 'invalid', message: 'This report needs changing before it can run.',
-    fields: { 'filter.0': 'Choose a field of this table', columns: 'Choose the fields to show', 'sort.0': "Records can't be sorted by this field" } });
+    fields: { 'filter.0': 'Choose a field of this table', columns: 'A field shown is no longer in this table.', 'sort.0': "Records can't be sorted by this field" } });
   expect((await listReports(w.h.pool, w.ctx, w.workOrders.id))[0]!.uses).toEqual([w.f.due, w.f.machine]);
   // Saving it as it was is refused the same way, and leaves it as it was.
   await refused(updateReport(w.h.pool, w.store, w.ctx, made.id, { ...made }), {
-    'filter.0': 'Choose a field of this table', columns: 'Choose the fields to show', 'sort.0': "Records can't be sorted by this field" });
+    'filter.0': 'Choose a field of this table', columns: 'A field shown is no longer in this table.', 'sort.0': "Records can't be sorted by this field" });
   expect((await w.h.pool.query('select version from core.reports where id = $1', [made.id])).rows).toEqual([{ version: 1 }]);
 });
 

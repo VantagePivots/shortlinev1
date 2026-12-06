@@ -436,7 +436,7 @@ test('a report whose fields were deleted since it was saved opens with its parts
   await screen.findByRole('heading', { level: 1, name: 'Edit Open work orders by machine' });
   expect(screen.getByText(`${FIX_PARTS}.`)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
-  expect(within(group('Fields shown')).getByText(REPORT_MESSAGES.columns)).toBeInTheDocument();
+  expect(within(group('Fields shown')).getByText(REPORT_MESSAGES.columnGone)).toBeInTheDocument();
   expect(within(group(FIELD_GONE_NAME)).getByLabelText('Show')).toBeChecked();
   expect(group('Sort 1')).toHaveAccessibleDescription(REPORT_MESSAGES.sortField);
   expect(within(group('Sort 1')).getByLabelText('Sort by')).toHaveDisplayValue(FIELD_GONE_NAME);
@@ -684,6 +684,66 @@ describe('a report deleted while it is being changed', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine!' })).toBeInTheDocument();
     expect(sent('PATCH')).toHaveLength(1);
     expect(sent('POST')).toHaveLength(1);
+  });
+});
+
+describe('a field deleted elsewhere while the designer is open', () => {
+  const PATCH_OK = { body: { ...openByMachine, name: 'Open work orders by machine!', version: 5 } };
+
+  test('a new report: Save answered about the fields shown reads the table again, names the field gone, and saves once it is not shown', async () => {
+    mockApi({ ...base, 'POST /api/tables/t20/reports': { status: 201, body: openByMachine } });
+    renderApp(<App />, '/tables/t20/reports/new');
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Report name'), 'Open work orders by machine');
+    await user.click(within(group('Photos')).getByLabelText('Show'));
+    // Someone deletes Done from the table; the server refuses the list that still shows it.
+    const noDone: TableDef = { ...workOrders, fields: workOrders.fields.filter((f) => f.id !== 'f_done') };
+    mockApi({ ...base, 'GET /api/tables/t20': { body: noDone }, 'GET /api/apps/app1/tables': { body: appTables.map((t) => (t.id === 't20' ? noDone : t)) },
+      'POST /api/tables/t20/reports': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { columns: REPORT_MESSAGES.columnGone } } } } });
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(within(group('Fields shown')).getByRole('group', { name: FIELD_GONE_NAME })).toBeInTheDocument());
+    expect(screen.queryByRole('group', { name: 'Done' })).not.toBeInTheDocument();
+    expect(group('Fields shown')).toHaveAccessibleDescription(REPORT_MESSAGES.columnGone);
+    expect(announced()).toContain(`Fields shown: ${REPORT_MESSAGES.columnGone}`);
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(screen.getByLabelText('Report name')).toHaveValue('Open work orders by machine');
+    expect(within(group('Photos')).getByLabelText('Show')).not.toBeChecked();
+    mockApi({ ...base, 'GET /api/tables/t20': { body: noDone }, 'POST /api/tables/t20/reports': { status: 201, body: openByMachine } });
+    await user.click(within(group(FIELD_GONE_NAME)).getByLabelText('Show'));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(sent('POST')).toHaveLength(2));
+    expect(sent('POST')[1].columns).toEqual(['f_title', 'f_machine', 'f_status', 'f_due', 'f_cost']);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' })).toBeInTheDocument();
+  });
+
+  test('a stored report: the conflict reads the report and table again, Save over their changes checks against the table as it is now, and the fixed report saves', async () => {
+    mockApi(base);
+    renderApp(<App />, '/reports/rp1/edit');
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Report name'), '!');
+    // Title is deleted from the table, which takes it off this list and moves the report's version.
+    const noTitle: TableDef = { ...workOrders, fields: workOrders.fields.filter((f) => f.id !== 'f_title') };
+    const moved = { ...openView, report: { ...openByMachine, version: 4, columns: ['f_due', 'f_cost'] }, table: noTitle };
+    mockApi({ ...base, 'GET /api/reports/rp1': { body: moved }, 'GET /api/apps/app1/tables': { body: appTables.map((t) => (t.id === 't20' ? noTitle : t)) },
+      'PATCH /api/reports/rp1': CHANGED });
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const changed = await screen.findByRole('alert');
+    expect(changed).toHaveTextContent(REPORT_MESSAGES.changed);
+    await vi.waitFor(() => expect(within(group('Fields shown')).getByRole('group', { name: FIELD_GONE_NAME })).toBeInTheDocument());
+    expect(screen.getByText(`${FIX_PARTS}.`)).toBeInTheDocument();
+    await user.click(within(changed).getByRole('button', { name: 'Save over their changes' }));
+    // Checked against the table as it is now: nothing is sent, and the part is marked and takes focus.
+    await vi.waitFor(() => expect(group('Fields shown')).toHaveAccessibleDescription(REPORT_MESSAGES.columnGone));
+    await vi.waitFor(() => expect(group('Fields shown')).toContainElement(document.activeElement as HTMLElement));
+    expect(sent('PATCH')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Save over their changes' })).not.toBeInTheDocument();
+    expect(announced()).toContain(`Fields shown: ${REPORT_MESSAGES.columnGone}`);
+    expect(screen.getByLabelText('Report name')).toHaveValue('Open work orders by machine!');
+    mockApi({ ...base, 'GET /api/reports/rp1': { body: moved }, 'PATCH /api/reports/rp1': PATCH_OK });
+    await user.click(within(group(FIELD_GONE_NAME)).getByLabelText('Show'));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(2));
+    expect(sent('PATCH')[1]).toMatchObject({ name: 'Open work orders by machine!', version: 4, columns: ['f_due', 'f_cost'] });
   });
 });
 

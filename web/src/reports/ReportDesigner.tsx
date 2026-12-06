@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import type {
   DateBucket, FieldDef, Filter, ListResult, ReportBody, ReportDef, ReportGroup, ReportInput, ReportKind, ReportResult, ReportTotal,
-  SortDir, SortLevel, TableDef, TotalFn, ValueKind,
+  ReportView, SortDir, SortLevel, TableDef, TotalFn, ValueKind,
 } from '@shortline/shared';
 import { BUCKETS, BUCKET_NAMES } from '@shortline/shared/dates';
 import { FIELD_GONE_NAME } from '@shortline/shared/filter';
@@ -164,6 +164,7 @@ function NewReportPage({ tableId }: { tableId: string }) {
 }
 
 function EditReportPage({ reportId }: { reportId: string }) {
+  const queryClient = useQueryClient();
   const view = useQuery({ queryKey: reportKey(reportId), queryFn: () => fetchReport(reportId) });
   const tables = useTables(view.data?.table);
   const wait = waiting(view, 'report') ?? waiting(tables, 'table');
@@ -171,7 +172,7 @@ function EditReportPage({ reportId }: { reportId: string }) {
   const { report, table } = view.data;
   return <Designer table={table} tables={tablesMap(table, tables.data)} report={report}
     save={(input, version) => updateReport(reportId, { ...input, version })} create={(input) => createReport(table.id, input)}
-    currentVersion={async () => (await fetchReport(reportId)).report.version} />;
+    readAgain={() => queryClient.fetchQuery({ queryKey: reportKey(reportId), queryFn: () => fetchReport(reportId), staleTime: 0 })} />;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -231,14 +232,17 @@ interface DesignerProps {
   save(input: ReportInput, version: number): Promise<ReportDef>;
   /** Saves the design as a new report of the table, once the report being changed was deleted. */
   create?(input: ReportInput): Promise<ReportDef>;
-  /** The report's version as now saved, for saving over another person's changes. */
-  currentVersion?(): Promise<number>;
+  /**
+   * The report and its table as now saved, for saving over another person's changes; the page then draws the table as
+   * it is now.
+   */
+  readAgain?(): Promise<ReportView>;
 }
 
 /** What a part's focus target is after an Add, a Remove or a Move, found once the change is drawn. */
 type FocusTarget = { selector: string; fallback?: string };
 
-function Designer({ table, tables, report, save, create, currentVersion }: DesignerProps) {
+function Designer({ table, tables, report, save, create, readAgain }: DesignerProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [design, setDesign] = useState(() => startingDesign(table, report));
@@ -434,15 +438,27 @@ function Designer({ table, tables, report, save, create, currentVersion }: Desig
   // ---- Save
 
   /**
-   * Saves the design: over the stored report with `overVersion` (its version as now saved) or the version it was opened
-   * at, or as a new report once the stored one was deleted. While it is out every control is held and keeps focus, and
-   * the last failure's alert stays with its buttons held until the answer replaces it.
+   * After a save answered about a part or by another person's save, the report's table may have changed under the page
+   * (a field deleted elsewhere): the page reads it (the report too, when changing one) and the app's tables again, so a
+   * field that is gone is drawn as gone and the design is checked against the table as it is now.
    */
-  async function submit(overVersion?: number) {
-    if (!canSave || out.current || !checked.ok) return;
+  function readTableAgain() {
+    void queryClient.invalidateQueries({ queryKey: report ? reportKey(report.id) : tableKey(table.id) });
+    void queryClient.invalidateQueries({ queryKey: tablesKey(table.appId) });
+  }
+
+  /**
+   * Saves the design (`checkedBody`, or the design as this draw checked it): over the stored report with `overVersion`
+   * (its version as now saved) or the version it was opened at, or as a new report once the stored one was deleted.
+   * While it is out every control is held and keeps focus, and the last failure's alert stays with its buttons held until
+   * the answer replaces it.
+   */
+  async function submit(overVersion?: number, checkedBody?: ReportBody) {
+    const sending = checkedBody ?? (canSave && checked.ok ? checked.report : null);
+    if (!sending || out.current) return;
     out.current = true;
     setSaving(true);
-    const input: ReportInput = { name: design.name, ...checked.report };
+    const input: ReportInput = { name: design.name, ...sending };
     try {
       const saved = gone && create ? await create(input) : await save(input, overVersion ?? version);
       await refreshReports(queryClient, { id: table.id, appId: table.appId });
@@ -453,7 +469,9 @@ function Designer({ table, tables, report, save, create, currentVersion }: Desig
         setTableGone(true);
         failed({ ...failureOf(err, false), alert: TABLE_DELETED, tableGone: true });
       } else {
-        failed(failureOf(err, report !== null && !gone));
+        const next = failureOf(err, report !== null && !gone);
+        failed(next);
+        if (next.overwrite || Object.keys(next.fields).some((key) => key !== 'name')) readTableAgain();
       }
     } finally {
       out.current = false;
@@ -467,14 +485,18 @@ function Designer({ table, tables, report, save, create, currentVersion }: Desig
     setSaving(false);
   }
 
-  /** Fetches the report's version as now saved and saves the same design over it. */
+  /**
+   * Reads the report and its table as now saved, checks the same design against that table, and saves it over the
+   * report's current version. A design that no longer fits (a field it shows was deleted) is not sent: its parts are
+   * marked as a refused save's are, and the next Save goes over the version just read.
+   */
   async function saveOver() {
-    if (out.current || !currentVersion) return;
+    if (out.current || !readAgain || !named || noFields || tableGone) return;
     out.current = true;
     setSaving(true);
-    let latest: number;
+    let now: ReportView;
     try {
-      latest = await currentVersion();
+      now = await readAgain();
     } catch (err) {
       const next = failureOf(err, true);
       // A fetch that may go through if sent again is offered again as it was asked for.
@@ -483,8 +505,13 @@ function Designer({ table, tables, report, save, create, currentVersion }: Desig
       return;
     }
     out.current = false;
-    setVersion(latest);
-    await submit(latest);
+    setVersion(now.report.version);
+    const fresh = checkReport(body, now.table, tablesMap(now.table, [...tables.values()]), 'save');
+    if (!fresh.ok) {
+      failed({ fields: fresh.problems, alert: null, tryAgain: false, overwrite: false, saveAsNew: false, tableGone: false });
+      return;
+    }
+    await submit(now.report.version, fresh.report);
   }
 
   // ---- Preview

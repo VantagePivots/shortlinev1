@@ -22,6 +22,7 @@ export const EMPTY_GROUP = '(empty)';
 export const REPORT_MESSAGES = {
   kind: 'Choose a list or a summary',
   columns: 'Choose the fields to show',
+  columnGone: 'A field shown is no longer in this table.',
   columnsTooMany: `Show up to ${REPORT_LIMITS.maxColumns} fields`,
   columnOnce: 'A field can be shown only once',
   sortTooMany: `Sort by up to ${REPORT_LIMITS.maxSortLevels} fields`,
@@ -125,7 +126,8 @@ const hasRepeat = (totals: readonly ReportTotal[]): boolean => new Set(totals.ma
 function checkColumns(raw: unknown, scope: Scope, problems: Record<string, string>): string[] | null {
   if (!Array.isArray(raw) || raw.length === 0) { problems.columns = REPORT_MESSAGES.columns; return null; }
   if (raw.length > REPORT_LIMITS.maxColumns) { problems.columns = REPORT_MESSAGES.columnsTooMany; return null; }
-  if (raw.some((id) => typeof id !== 'string' || !scope.fields.some((f) => f.id === id))) { problems.columns = REPORT_MESSAGES.columns; return null; }
+  if (raw.some((id) => typeof id !== 'string')) { problems.columns = REPORT_MESSAGES.columns; return null; }
+  if (raw.some((id) => !scope.fields.some((f) => f.id === id))) { problems.columns = REPORT_MESSAGES.columnGone; return null; }
   if (new Set(raw).size !== raw.length) { problems.columns = REPORT_MESSAGES.columnOnce; return null; }
   return raw as string[];
 }
