@@ -1,6 +1,10 @@
 // The SQL pieces a report is built from beyond the read plan's own: the level that works out each value a report
-// needs once per record, and its totals. Aggregate names come from the literals here, never from a stored report.
-import type { ReportTotal, TotalFn } from '@shortline/shared';
+// needs once per record, its groups and its totals. Bucket and aggregate names come from the literals here, never from
+// a stored report.
+import type { DateBucket, FieldDef, ReportGroup, ReportTotal, TotalFn, ValueKind } from '@shortline/shared';
+import { boundDate } from './formulaSql.js';
+import type { Params } from './params.js';
+import type { ReadPlan } from './readPlan.js';
 
 const AGGREGATES: Record<TotalFn, string> = { sum: 'sum', avg: 'avg', min: 'min', max: 'max' };
 
@@ -52,5 +56,64 @@ export class ValueLevel {
   /** The select list of the level: the record id, then each value. */
   get select(): string {
     return ['r.id as _rid', ...this.items].join(', ');
+  }
+}
+
+const TRUNCATED: Record<'month' | 'quarter' | 'year', string> = { month: 'month', quarter: 'quarter', year: 'year' };
+
+/**
+ * The first day of the bucket `date` (SQL of a date) falls in, as `bucketStart` in shared/src/dates.ts says: weeks start
+ * on Sunday, and the week of the calendar's first days starts on 0001-01-01. Truncated over a `timestamp`, never a
+ * `timestamptz`, so the session's time zone never moves a day. `date` is written more than once: give it a column.
+ */
+export function bucketSql(date: string, bucket: DateBucket): string {
+  const d = `(${date})`;
+  switch (bucket) {
+    case 'day': return d;
+    case 'week': return `(${d} - least(extract(dow from ${d})::int, ${d} - date '0001-01-01'))`;
+    default: return `date_trunc('${TRUNCATED[bucket]}', ${d}::timestamp)::date`;
+  }
+}
+
+/**
+ * A grouping as SQL over the level above a `ValueLevel`: `key` is what records are grouped by (null for (empty)),
+ * `order` what the groups are put in order by before the key itself, `text(key)` the group's value as it travels
+ * (`GroupValue`: text, decimal text, a day, a record id; true or false for a checkbox) given SQL that refers to the key,
+ * and `label` a linked record's name (null for any other kind, which is named by `groupLabel`).
+ */
+export interface GroupSql { key: string; order: string; text: (key: string) => string; label: string | null }
+
+/**
+ * The grouping `g` of `field` (whose value is of `kind`), written over the aliases of `level`: the value it needs, and
+ * for a link the linked record's name (`plan.sort`, the grid's own label expression), are added to the level, so a
+ * field that is also a condition, a sort or a total is still worked out once per record. Text and a choice group by
+ * value with only spaces as empty, a choice in the field's own order with a choice no longer offered after the others;
+ * a number by its exact value; a checkbox by yes or no; a date by the start of its bucket, a date outside years 1 to
+ * 9999 as empty; a link by the linked record, in the order of its name. The key and order refer to the value more than
+ * once, so they are written above the level rather than added to it, where the value would be worked out again.
+ */
+export function groupSql(g: ReportGroup, field: FieldDef, kind: ValueKind, plan: ReadPlan, level: ValueLevel, p: Params): GroupSql {
+  const value = plan.value(g.fieldId);
+  if (!value) throw new Error('a grouping field the report does not read');
+  const v = level.add(value.sql);
+  switch (kind) {
+    case 'text': case 'choice': {
+      const key = `(case when ${v} ~ '\\S' then ${v} end)`;
+      const order = kind === 'choice' ? `array_position(${p.add(field.options ?? [])}::text[], ${key})` : key;
+      return { key, order, text: (k) => k, label: null };
+    }
+    case 'number': return { key: v, order: v, text: (k) => `trim_scale(${k})::text`, label: null };
+    case 'checkbox': return { key: v, order: `(${v})::int`, text: (k) => k, label: null };
+    case 'date': {
+      const key = bucketSql(boundDate(v), g.bucket ?? 'day');
+      return { key, order: key, text: (k) => `(${k})::text`, label: null };
+    }
+    case 'link': {
+      const name = plan.sort(g.fieldId);
+      if (!name) throw new Error('a link grouped by without its record name');
+      const label = level.add(name.sql);
+      return { key: v, order: label, text: (k) => `(${k})::text`, label };
+    }
+    default: throw new Error(`no grouping by a ${kind} field`);
   }
 }

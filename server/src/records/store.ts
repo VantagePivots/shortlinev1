@@ -1,8 +1,8 @@
-import type { FieldDef, Filter, ListParts, ListResult, Page, RecordDto, ReportBody, TableDef, TotalValue } from '@shortline/shared';
+import type { FieldDef, Filter, GroupValue, ListGroupHead, ListParts, ListResult, Page, RecordDto, ReportBody, TableDef, TotalValue } from '@shortline/shared';
 import type { AccessContext, Action, Authorize, Decision } from '../access/authorize.js';
-import { FILTER_MESSAGES, isRecordId } from '@shortline/shared/filter';
+import { FILTER_MESSAGES, fieldValueKind, isRecordId } from '@shortline/shared/filter';
 import { todayIn } from '@shortline/shared/forms';
-import { REPORT_LIMITS, REPORT_MESSAGES, checkReport, reportFieldUses } from '@shortline/shared/reports';
+import { EMPTY_GROUP, REPORT_LIMITS, REPORT_MESSAGES, checkReport, groupLabel, reportFieldUses } from '@shortline/shared/reports';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
@@ -13,7 +13,7 @@ import { columnName, fieldIdFromConstraint, qualified, quoteIdent } from '../ten
 import { FORMULA_BUDGET, type FormulaBudget } from './formulaSql.js';
 import { filterSql } from './filterSql.js';
 import { Params } from './params.js';
-import { ValueLevel, totalSql } from './reportSql.js';
+import { ValueLevel, groupSql, totalSql } from './reportSql.js';
 import { buildReadPlan, relatedTableIds, rowToDto, type ReadPlan, type Related, type RelatedTable, type SortCast } from './readPlan.js';
 import { validateRecordInput } from './validate.js';
 
@@ -84,6 +84,13 @@ type Row = Record<string, unknown>;
 
 /** What a cut-off report read answers. */
 const reportTooSlow = (): AppError => new AppError('busy', REPORT_MESSAGES.tooSlow);
+
+/**
+ * Whether two records next to each other in a grouped report's order are in one group: their group values, as the
+ * database gave them (`GroupSql.text`), are the same. A key that is equal is written the same way (a number's text has
+ * no trailing zeros), and records of one group are next to each other because the order starts with the grouping.
+ */
+export const sameGroup = (a: GroupValue, b: GroupValue): boolean => a === b;
 
 /** The tables a plan's related tables are, for working out the kinds of lookups, rollups and formulas. */
 const tablesOf = (related: Related): Map<string, TableDef> => new Map([...related].map(([id, r]) => [id, r.table]));
@@ -542,8 +549,10 @@ export class RecordStore {
     const fullParams = new Params();
     const full = await this.plan(ctx, table, decision, fullParams, { related, timeZone });
     const chooseParams = new Params();
-    // A link is sorted (and grouped) by its linked record's name, so only those read it.
-    const labels = new Set(report.kind === 'list' ? report.sort.map((s) => s.fieldId) : []);
+    // A link is sorted and grouped by its linked record's name, so only those read it.
+    const labels = new Set(report.kind === 'list'
+      ? [...report.sort.map((s) => s.fieldId), ...(report.groupBy ? [report.groupBy.fieldId] : [])]
+      : report.groups.map((g) => g.fieldId));
     const choose = await this.plan(ctx, table, decision, chooseParams, { related, timeZone, only: reportFieldUses(report).uses, labels });
 
     // A field is read for a report when the full plan reads it and the choosing plan has its value (files have none).
@@ -586,14 +595,17 @@ export class RecordStore {
 
   /**
    * One page of a list report: the records that pass the record filter of the caller's `view` decision and the report's
-   * filter, in the report's sort order (each level with blanks last, then record id), `REPORT_LIMITS.pageSize` to a
-   * page; with how many match and the report's totals over all of them. A page past the last answers the last.
+   * filter, in the report's order (its grouping first, in its own direction with (empty) last, then each sort level
+   * with blanks last, then record id), `REPORT_LIMITS.pageSize` to a page; with how many match and the report's totals
+   * over all of them. A grouped page has the groups its records are in, each with the count and totals of the whole
+   * group, wherever its records fall, and whether it began on an earlier page. A page past the last answers the last.
    *
    * Two statements. The first chooses the page's record ids, counts and totals over the choosing plan: a level that
-   * works out each value the filter, sorts and totals need once per record behind an `offset 0` fence (`ValueLevel`),
-   * and above it the filter, the order and the totals over that level's aliases. The second reads the chosen records
-   * with the full plan. When the page asked for is past the last, a count over the same records finds the last page,
-   * which is then chosen.
+   * works out each value the filter, grouping, sorts and totals need once per record behind an `offset 0` fence
+   * (`ValueLevel`); above it, for a grouped report, a level that names the grouping's key `_g`, its order `_go` and a
+   * link's name `_gl` (`groupSql`); and above that the filter, the order, the totals and each group's count and totals
+   * (windows partitioned by `_g`) over those aliases. The second reads the chosen records with the full plan. When the
+   * page asked for is past the last, a count over the same records finds the last page, which is then chosen.
    */
   async reportPage(ctx: AccessContext, table: TableDef, body: { filter: Filter } & ListParts, page: number): Promise<ListResult> {
     if (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1) throw new AppError('invalid', REPORT_MESSAGES.page);
@@ -609,22 +621,45 @@ export class RecordStore {
         const value = choose.value(c.fieldId);
         if (value) refs.set(c.fieldId, level.add(value.sql));
       }
+      // `checkReport` keeps a grouping only by a field of this table whose value has a kind.
+      const g = report.groupBy;
+      const gField = g ? table.fields.find((f) => f.id === g.fieldId)! : null;
+      const kind = gField ? fieldValueKind(gField, { fields: table.fields, tables: start.tables })! : null;
+      const grouping = g && gField && kind ? groupSql(g, gField, kind, choose, level, p) : null;
       const order = report.sort.map((s) => `${level.add(choose.sort(s.fieldId)!.sql)} ${s.dir} nulls last`);
-      const totals = report.totals.map((t, n) => `${totalSql(t, level.add(choose.value(t.fieldId)!.sql), 'over ()')} as _t${n}`);
+      if (g && grouping) order.unshift(`q._go ${g.dir} nulls last`, `q._g ${g.dir} nulls last`);
+      order.push('q._rid asc');
+      const totalRefs = report.totals.map((t) => level.add(choose.value(t.fieldId)!.sql));
+      const items = [
+        'q._rid::text as _rid', 'count(*) over ()::text as _count',
+        ...report.totals.map((t, n) => `${totalSql(t, totalRefs[n]!, 'over ()')} as _t${n}`),
+      ];
+      if (grouping) {
+        const whole = 'over (partition by q._g)';
+        items.push(
+          `${grouping.text('q._g')} as _gv`, `count(*) ${whole}::text as _gcount`,
+          `(row_number() over (partition by q._g order by ${order.join(', ')}) > 1) as _gcont`,
+          ...report.totals.map((t, n) => `${totalSql(t, totalRefs[n]!, whole)} as _gt${n}`),
+        );
+        if (grouping.label) items.push('q._gl as _gl');
+      }
 
-      const inner = `select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from}`
+      let from = `select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from}`
         + `${decision.recordFilter ? ` where ${p.fragment(decision.recordFilter)}` : ''} offset 0`;
+      if (grouping) {
+        from = `select q.*, ${grouping.key} as _g, ${grouping.order} as _go${grouping.label ? `, ${grouping.label} as _gl` : ''} from (${from}) as q`;
+      }
       const cond = filterSql(report.filter, refs, p, {
         accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId,
       });
-      const chosen = `from (${inner}) as q${cond ? ` where ${cond}` : ''}`;
+      const chosen = `from (${from}) as q${cond ? ` where ${cond}` : ''}`;
       // The count of the same records binds exactly what `chosen` does; the page binds its size and offset as well.
       const counting = [...p.values];
       const limit = p.add(size);
       const offsetAt = p.values.length;
       const offset = p.add(0);
-      const sql = `select q._rid::text as _rid, count(*) over ()::text as _count${totals.map((t) => `, ${t}`).join('')} ${chosen}
-         order by ${[...order, 'q._rid asc'].join(', ')} limit ${limit} offset ${offset}`;
+      const sql = `select ${items.join(', ')} ${chosen}
+         order by ${order.join(', ')} limit ${limit} offset ${offset}`;
       const values = this.bound(p);
       const choosePage = async (n: number) => {
         const bound = [...values];
@@ -644,6 +679,31 @@ export class RecordStore {
       const total = first ? Number(first._count) : 0;
       const records = await this.readInOrder(ctx, table, start, rows.map((r) => String(r._rid)));
       const reads = new Set(start.full.fields.map((f) => f.id));
+      let groups: ListGroupHead[] | null = null;
+      if (g && kind && grouping) {
+        // The groups of the records the page shows: one deleted since it was chosen is in none of them.
+        const shown = new Set(records.map((r) => r.id));
+        const kept = rows.filter((row) => shown.has(String(row._rid)));
+        const heads: ListGroupHead[] = [];
+        kept.forEach((row, i) => {
+          const value = row._gv as GroupValue;
+          const head = heads[heads.length - 1];
+          if (head && sameGroup(kept[i - 1]!._gv as GroupValue, value)) {
+            head.size += 1;
+            return;
+          }
+          heads.push({
+            value,
+            label: value === null ? EMPTY_GROUP : grouping.label ? String(row._gl) : groupLabel(value, kind, g.bucket),
+            count: Number(row._gcount),
+            totals: report.totals.map((t, n): TotalValue => ({ fieldId: t.fieldId, fn: t.fn, value: row[`_gt${n}`] as string | null })),
+            start: i,
+            size: 1,
+            continued: row._gcont === true,
+          });
+        });
+        groups = heads;
+      }
       return {
         kind: 'list',
         columns: report.columns.filter((id) => reads.has(id)),
@@ -652,7 +712,7 @@ export class RecordStore {
         page: at,
         pages: Math.max(1, Math.ceil(total / size)),
         pageSize: size,
-        groups: null,
+        groups,
         totals: report.totals.map((t, n): TotalValue => ({
           fieldId: t.fieldId, fn: t.fn, value: first ? (first[`_t${n}`] as string | null) : t.fn === 'sum' ? '0' : null,
         })),
