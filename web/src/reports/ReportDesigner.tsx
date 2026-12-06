@@ -42,9 +42,9 @@ export const COUNT_SHOWN = 'The count of records is always shown.';
 /** Beside Save while a save is out. */
 export const SAVING_REPORT = 'Saving the report...';
 /** After a save or a version fetch answered that the report no longer exists; `Save as a new report` is offered with it. */
+export const REPORT_DELETED = 'This report was deleted while you were changing it. Everything here is kept: save it as a new report to keep it.';
 /** After `Save as a new report` answered that the report's table no longer exists either. */
 export const TABLE_DELETED = "This report's table was deleted too, so the report can't be saved. What you made is still shown here.";
-export const REPORT_DELETED = 'This report was deleted while you were changing it. Everything here is kept: save it as a new report to keep it.';
 
 const counted = new Intl.NumberFormat('en-US');
 /** A preview is the first page of a list: when the list has more records, it says how many it shows of how many. */
