@@ -25,7 +25,7 @@ create table core.file_removals (
   file_id uuid primary key,
   account_id uuid not null,                    -- no foreign key: the blob must still be found after its account is gone
   not_before timestamptz not null default now());
-create index on core.file_removals (not_before);
+create index on core.file_removals (not_before, file_id);              -- the sweep walks the queue in this order
 -- Every row that leaves core.files, by whatever statement, puts its blob on the removal queue in the same transaction.
 create function core.queue_file_removal() returns trigger language plpgsql as $$
 begin

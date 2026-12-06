@@ -20,7 +20,8 @@ import { notFound } from '../lib/common.js';
 import { RecordStore, storeError } from '../records/store.js';
 import { fileKey, thumbKey } from '../tenant/names.js';
 import {
-  abandonUpload, accountFileBytes, addPendingFile, claimUpload, ClaimGone, queueRemoval, tableIdOfFile, type FilesLog,
+  abandonUpload, accountFileBytes, addPendingFile, claimUpload, ClaimGone, queueRemoval, removeBlobs, reportBlobNotRemoved,
+  tableIdOfFile, type FilesLog,
 } from './meta.js';
 import type { FileRow } from './records.js';
 import { SNIFF_BYTES, TextCheck, sniffKind } from './sniff.js';
@@ -247,18 +248,9 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
    * removed is logged and put on the removal queue, due now, so the next sweep tries again.
    */
   async function removeUnclaimed(accountId: string, fileId: string): Promise<void> {
-    let failed: unknown = null;
-    for (const key of [fileKey(accountId, fileId), thumbKey(accountId, fileId)]) {
-      try {
-        await files.delete(key);
-      } catch (err) {
-        failed ??= err;
-      }
-    }
+    const failed = await removeBlobs(files, accountId, fileId);
     if (failed === null) return;
-    const code = (failed as { code?: unknown } | null)?.code;
-    log.error({ fileId, reason: failed instanceof Error ? failed.message : String(failed), ...(typeof code === 'string' ? { code } : {}) },
-      'file blob not removed');
+    reportBlobNotRemoved(log, fileId, failed);
     await queueRemoval(pool, accountId, fileId, log);
   }
 

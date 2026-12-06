@@ -42,7 +42,12 @@ export interface FileStore {
    * stream, for the caller to handle; a caller that stops early destroys the stream.
    */
   get(key: string): Promise<ReadFile>;
-  /** Resolves when nothing was there. */
+  /**
+   * Removes what is stored under the key; resolves when nothing was there. Settles within a bounded time (a driver's own
+   * timeout, well under the database's statement timeout), rejecting rather than hanging, since the sweep holds its
+   * batch's queue rows while it waits. A rejection means only "not known to be gone": the caller keeps the key queued, so
+   * a delete that completes after it was given up on is harmless.
+   */
   delete(key: string): Promise<void>;
   exists(key: string): Promise<boolean>;
 }

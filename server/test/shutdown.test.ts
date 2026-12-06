@@ -1,0 +1,114 @@
+import { EventEmitter } from 'node:events';
+import { HARD_STOP_MS, stopOnSignals } from '../src/shutdown.js';
+
+/** A promise the test resolves when it chooses. */
+function gate() {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  return { held, release: () => release() };
+}
+
+/** The parts of a server, each held until the test lets it finish, and what was done to them in order. */
+function parts() {
+  const done: string[] = [];
+  const sweep = gate();
+  const requests = gate();
+  const exited = gate();
+  const logged: string[] = [];
+  return {
+    done, sweep, requests, exited, logged,
+    parts: {
+      sweeper: { stop: async () => { done.push('sweeper stopping'); await sweep.held; done.push('sweeper stopped'); } },
+      server: { close: async () => { done.push('server closing'); await requests.held; done.push('server closed'); } },
+      pool: { end: async () => { done.push('pool ended'); } },
+      log: { info: (m: string) => { logged.push(m); }, error: (m: string) => { logged.push(m); } },
+      exit: (code: number) => { done.push(`exit ${code}`); exited.release(); },
+    },
+  };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+test('a stop signal stops the sweeper and the server together, and ends the pool only once both are done', async () => {
+  const signals = new EventEmitter();
+  const p = parts();
+  stopOnSignals(signals, p.parts);
+  signals.emit('SIGTERM', 'SIGTERM');
+  await Promise.resolve();
+  expect(p.done).toEqual(['sweeper stopping', 'server closing']);
+  p.requests.release();
+  await vi.waitFor(() => expect(p.done).toContain('server closed'));
+  expect(p.done).not.toContain('pool ended');
+  p.sweep.release();
+  await p.exited.held;
+  expect(p.done).toEqual(['sweeper stopping', 'server closing', 'server closed', 'sweeper stopped', 'pool ended', 'exit 0']);
+  expect(p.logged).toEqual(['SIGTERM received, stopping']);
+});
+
+test('a second signal ends the process at once', async () => {
+  const signals = new EventEmitter();
+  const p = parts();
+  stopOnSignals(signals, p.parts);
+  signals.emit('SIGINT', 'SIGINT');
+  signals.emit('SIGINT', 'SIGINT');
+  await p.exited.held;
+  expect(p.done).toEqual(['sweeper stopping', 'server closing', 'exit 1']);
+  expect(p.logged).toEqual(['SIGINT received, stopping', 'SIGINT received again, stopping at once']);
+});
+
+test('a stop that is still waiting at the hard stop ends the process, saying what it waited for', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const signals = new EventEmitter();
+  const p = parts();
+  stopOnSignals(signals, p.parts);
+  signals.emit('SIGTERM', 'SIGTERM');
+  vi.advanceTimersByTime(HARD_STOP_MS - 1);
+  expect(p.done).not.toContain('exit 1');
+  vi.advanceTimersByTime(1);
+  expect(p.done.at(-1)).toBe('exit 1');
+  expect(p.logged.at(-1)).toBe('Stopped after 25 s still waiting for the file sweep and open requests');
+  // What it names is what is still going: here only the sweep, once the requests are done.
+  const q = parts();
+  const again = new EventEmitter();
+  stopOnSignals(again, q.parts);
+  again.emit('SIGTERM', 'SIGTERM');
+  q.requests.release();
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  expect(q.done).toContain('server closed');
+  vi.advanceTimersByTime(HARD_STOP_MS);
+  expect(q.logged.at(-1)).toBe('Stopped after 25 s still waiting for the file sweep');
+  p.sweep.release();
+  p.requests.release();
+  q.sweep.release();
+});
+
+test('the hard stop never keeps the process up, and a stop that finishes clears it', async () => {
+  const timeouts = vi.spyOn(globalThis, 'setTimeout');
+  const clears = vi.spyOn(globalThis, 'clearTimeout');
+  const signals = new EventEmitter();
+  const p = parts();
+  stopOnSignals(signals, p.parts);
+  signals.emit('SIGTERM', 'SIGTERM');
+  const timer = timeouts.mock.results.find((r, i) => timeouts.mock.calls[i]![1] === HARD_STOP_MS)!.value as NodeJS.Timeout;
+  expect(timer.hasRef()).toBe(false);
+  p.sweep.release();
+  p.requests.release();
+  await p.exited.held;
+  expect(clears).toHaveBeenCalledWith(timer);
+  expect(p.done.at(-1)).toBe('exit 0');
+});
+
+test('a stop that fails says so and ends the process', async () => {
+  const signals = new EventEmitter();
+  const p = parts();
+  stopOnSignals(signals, { ...p.parts, pool: { end: async () => { throw new Error('the pool is already closed'); } } });
+  signals.emit('SIGTERM', 'SIGTERM');
+  p.sweep.release();
+  p.requests.release();
+  await p.exited.held;
+  expect(p.done.at(-1)).toBe('exit 1');
+  expect(p.logged.at(-1)).toBe('Stopping failed: the pool is already closed');
+});

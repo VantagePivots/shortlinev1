@@ -137,7 +137,30 @@ export async function addPendingFile(
   }
 }
 
-const reasonOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+/** What an error says, for a log line. */
+export const reasonOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/**
+ * Deletes a file's bytes and its preview: the only code that removes bytes. Tries both whatever happens to the first;
+ * the first failure, or null when both are gone (a key that held nothing counts as gone).
+ */
+export async function removeBlobs(files: FileStore, accountId: string, fileId: string): Promise<unknown> {
+  let failed: unknown = null;
+  for (const key of [fileKey(accountId, fileId), thumbKey(accountId, fileId)]) {
+    try {
+      await files.delete(key);
+    } catch (err) {
+      failed ??= err;
+    }
+  }
+  return failed;
+}
+
+/** Reports bytes that could not be removed: the file id, why, and the system's error code when there is one. */
+export function reportBlobNotRemoved(log: FilesLog, fileId: string, err: unknown): void {
+  const code = pgCode(err);
+  log.error({ fileId, reason: reasonOf(err), ...(typeof code === 'string' ? { code } : {}) }, 'file blob not removed');
+}
 
 /**
  * Puts a file's bytes on the removal queue, due now: for bytes stored under an id that has neither a row nor a claim,
@@ -152,7 +175,7 @@ export async function queueRemoval(pool: Pool, accountId: string, fileId: string
     );
   } catch (err) {
     try {
-      storeError(err, log, 'files');
+      // One line, naming the file whose bytes are left behind; storeError's own line would only repeat it.
       log.warn({ fileId, pgCode: pgCode(err) ?? '', pgMessage: reasonOf(err) }, 'file removal not queued');
     } catch {
       // Nothing further can be reported.
@@ -188,16 +211,9 @@ export async function abandonUpload(pool: Pool, files: FileStore, accountId: str
   };
   try {
     if (!(await statement('select 1 from core.file_removals where file_id = $1 and account_id = $2 for update'))) return;
-    let failed: unknown = null;
-    for (const key of [fileKey(accountId, fileId), thumbKey(accountId, fileId)]) {
-      try {
-        await files.delete(key);
-      } catch (err) {
-        failed ??= err;
-      }
-    }
+    const failed = await removeBlobs(files, accountId, fileId);
     if (failed !== null) {
-      log.error({ fileId, reason: reasonOf(failed) }, 'file blob not removed');
+      reportBlobNotRemoved(log, fileId, failed);
       await statement('update core.file_removals set not_before = now() where file_id = $1 and account_id = $2');
       return;
     }

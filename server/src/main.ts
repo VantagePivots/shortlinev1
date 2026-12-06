@@ -5,6 +5,7 @@ import { runMigrations } from './migrate.js';
 import { ConsoleMailer } from './mail/mailer.js';
 import { DiskFileStore } from './files/store.js';
 import { SWEEP_EVERY_MS, startSweeper, sweepOnce } from './files/sweeper.js';
+import { stopOnSignals } from './shutdown.js';
 
 const config = loadConfig(process.env);
 let app: ReturnType<typeof buildApp> | undefined;
@@ -39,20 +40,8 @@ const server = buildApp({ pool, mailer: new ConsoleMailer(), config, files }, { 
 app = server;
 
 await server.listen({ port: config.port, host: '0.0.0.0' });
-const sweeper = startSweeper(() => sweepOnce(pool, files, server.log), SWEEP_EVERY_MS);
-
-// On a stop signal: no new sweep, the one running (if any) finishes, the server stops taking requests and finishes
-// those it has, and only then is the pool closed. A second signal ends the process at once.
-const stop = async (signal: NodeJS.Signals): Promise<void> => {
-  server.log.info(`${signal} received, stopping`);
-  try {
-    await sweeper.stop();
-    await server.close();
-    await pool.end();
-  } catch (err) {
-    server.log.error(`Stopping failed: ${err instanceof Error ? err.message : String(err)}`);
-    process.exit(1);
-  }
-  process.exit(0);
-};
-for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, (s) => void stop(s));
+const sweeper = startSweeper((signal) => sweepOnce(pool, files, server.log, { signal }), SWEEP_EVERY_MS);
+stopOnSignals(process, {
+  sweeper, server, pool, exit: (code) => process.exit(code),
+  log: { info: (message) => server.log.info(message), error: (message) => server.log.error(message) },
+});

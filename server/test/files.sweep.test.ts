@@ -392,6 +392,69 @@ test('rows whose bytes keep failing are tried once in a pass, and the rows after
   expect(await queuedIds(s.h)).toEqual([...failing].sort());
 });
 
+test('a pass over thousands of failing rows looks at each once, two store calls a row, binding a bounded number of values', async () => {
+  const { s, sweep } = await setup();
+  const total = 3000;
+  await s.h.pool.query(
+    `insert into core.file_removals (file_id, account_id, not_before)
+     select gen_random_uuid(), $1, now() - make_interval(secs => g) from generate_series(1, $2::int) g`, [s.ctx.accountId, total]);
+  let deletes = 0;
+  const failing = deletingWith(s.h.files, async () => {
+    deletes += 1;
+    throw new Error('EIO: i/o error, unlink');
+  });
+  const bound: unknown[][] = [];
+  const query = pg.Client.prototype.query;
+  vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+    if (Array.isArray(args[1])) bound.push(args[1]);
+    return (query as (...a: unknown[]) => unknown).apply(this, args);
+  } as typeof query);
+  expect(await sweep(failing)).toEqual({ expired: 0, removed: 0, failed: total });
+  vi.restoreAllMocks();
+  expect(deletes).toBe(2 * total);
+  // One expiry, then a batch select for each 200 rows and the empty one that ends the pass; none binds more than three
+  // values, and no list grows with the pass.
+  expect(bound).toHaveLength(1 + total / 200 + 1);
+  expect(Math.max(...bound.map((values) => values.length))).toBeLessThanOrEqual(3);
+  expect(bound.flat().some((value) => Array.isArray(value))).toBe(false);
+  expect(await queuedIds(s.h)).toHaveLength(total);
+});
+
+test('a sweeper told to stop finishes the batch it is in, commits it, and starts no other', async () => {
+  const { s } = await setup();
+  await s.h.pool.query(
+    `insert into core.file_removals (file_id, account_id, not_before)
+     select gen_random_uuid(), $1, now() - interval '1 minute' from generate_series(1, 1000)`, [s.ctx.accountId]);
+  const inBatch = gate();
+  const held = gate();
+  let deletes = 0;
+  const gated = deletingWith(s.h.files, async (key) => {
+    deletes += 1;
+    if (deletes === 1) {
+      inBatch.release();
+      await held.held;
+    }
+    await s.h.files.delete(key);
+  });
+  const results: SweepResult[] = [];
+  const sweeper = startSweeper(async (signal) => { results.push(await sweepOnce(s.h.pool, gated, quiet, { signal })); }, 60_000);
+  let stopped = false;
+  try {
+    await inBatch.held;
+    const stopping = sweeper.stop().then(() => { stopped = true; });
+    await Promise.resolve();
+    expect(stopped).toBe(false);
+    held.release();
+    await stopping;
+  } finally {
+    held.release();
+    await sweeper.stop();
+  }
+  expect(results).toEqual([{ expired: 0, removed: 200, failed: 0 }]);
+  expect(deletes).toBe(400);
+  expect(await queuedIds(s.h)).toHaveLength(800);
+});
+
 test('the bytes of an account that is gone are still removed, by the key its queue rows give', async () => {
   const { s, put, sweep } = await setup();
   const file = await put({ recordId: '1', thumb: jpeg(500) });

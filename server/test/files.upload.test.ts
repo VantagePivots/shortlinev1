@@ -516,12 +516,12 @@ test('the deadline ends with the body: storing the thumbnail and recording the f
     },
     get: (key) => store.get(key), delete: (key) => store.delete(key), exists: (key) => store.exists(key),
   });
-  const { s, send } = await setup({ files: slowThumbs, uploadDeadlineMs: 200 });
+  const { s, send } = await setup({ files: slowThumbs, uploadDeadlineMs: 1000 });
   const sent = send({ name: 'ticket.jpg', bytes: jpeg() }, jpeg(900));
   try {
     await thumbStarted.held;
     // The whole body is in; the server's own work on it runs well past the deadline.
-    await new Promise<void>((resolve) => { setTimeout(resolve, 500); });
+    await new Promise<void>((resolve) => { setTimeout(resolve, 1500); });
   } finally {
     thumbHeld.release();
   }
@@ -540,7 +540,7 @@ test('the deadline ends with the body: storing the thumbnail and recording the f
     await vi.waitFor(async () => expect((await s.h.pool.query<{ n: number }>(
       `select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rows[0]!.n).toBe(1),
     { timeout: 5000 });
-    await new Promise<void>((resolve) => { setTimeout(resolve, 500); });
+    await new Promise<void>((resolve) => { setTimeout(resolve, 1500); });
   } finally {
     await holder.query('rollback').catch(() => undefined);
     holder.release();
