@@ -281,7 +281,7 @@ fieldset.design-line { min-width: 0; margin: 0; padding: 4px 8px 8px 12px; backg
 .file-name { min-width: 0; overflow-wrap: anywhere; }
 .upload-line > .file-name { flex: 1 1 12rem; font-weight: 600; }
 .file-thumb { flex: none; width: 72px; height: 72px; object-fit: cover; border: 1px solid var(--line); border-radius: 4px; background: var(--ground); }
-.file-mark { display: flex; align-items: center; justify-content: center; padding: 2px; color: var(--ink); font-size: 0.9rem; font-weight: 700; text-align: center; overflow-wrap: anywhere; }
+.file-mark { display: flex; align-items: center; justify-content: center; padding: 2px; color: var(--ink); font-size: 0.9rem; font-weight: 700; text-align: center; overflow-wrap: anywhere; text-decoration: none; }
 .file-size { color: var(--muted); white-space: nowrap; }
 .upload-status { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .upload-status.field-error { margin: 0; }

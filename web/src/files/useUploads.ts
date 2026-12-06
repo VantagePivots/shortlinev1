@@ -34,8 +34,8 @@ export interface Uploads {
   add(fieldId: string, files: readonly File[], room: number): void;
   /** Stops a waiting or sending upload and drops it. */
   cancel(key: string): void;
-  /** A failed upload that may be retried goes back to waiting. */
-  retry(key: string): void;
+  /** A failed upload that may be retried goes back to waiting, if the field has room for it (`room` as for `add`). */
+  retry(key: string, room: number): void;
   /** Drops a failed upload. */
   remove(key: string): void;
   /** Drops every upload, stopping those in flight. */
@@ -167,10 +167,12 @@ export function useUploads(tableId: string, onUploaded: (fieldId: string, file: 
         pump();
         publish();
       },
-      retry(key) {
+      retry(key, room) {
         const entry = find(key);
         if (!entry || entry.item.state !== 'failed' || !entry.item.canRetry) return;
-        entry.item = { ...entry.item, state: 'waiting', message: null, canRetry: false };
+        // Files that finished while this one waited may have filled the field.
+        if (room <= 0) failed(entry, TOO_MANY_FILES, false);
+        else entry.item = { ...entry.item, state: 'waiting', message: null, canRetry: false };
         pump();
         publish();
       },

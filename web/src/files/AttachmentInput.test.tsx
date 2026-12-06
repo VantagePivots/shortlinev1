@@ -60,8 +60,9 @@ test('picked files upload two at a time, show their progress, and join the list 
   expect(screen.getByLabelText('Running')).toHaveTextContent('false');
   // A file with a thumbnail shows it; one without shows what kind it is; each opens in a new tab and says its size.
   const first = within(group()).getByRole('link', { name: 'Open a.jpg' });
-  expect([first.getAttribute('href'), first.getAttribute('target'), first.querySelector('img')?.getAttribute('src')])
-    .toEqual(['/api/files/file1', '_blank', '/api/files/file1/thumb']);
+  expect([first.getAttribute('href'), first.getAttribute('target'), first.getAttribute('rel'), first.querySelector('img')?.getAttribute('src')])
+    .toEqual(['/api/files/file1', '_blank', 'noopener', '/api/files/file1/thumb']);
+  for (const name of ['Open b.jpg', 'Open c.pdf']) expect(within(group()).getByRole('link', { name }).querySelector('img')).toBeNull();
   expect(within(group()).getByRole('link', { name: 'Open b.jpg' })).toHaveTextContent('Photo');
   expect(within(group()).getByRole('link', { name: 'Open c.pdf' })).toHaveTextContent('PDF');
   expect(group()).toHaveTextContent('2.4 MB');
@@ -306,4 +307,55 @@ test('while read-only, an upload already under way still finishes into the field
   expect(sends[0]!.signal.aborted).toBe(false);
   sends[0]!.finish(fileValue(1, { name: 'a.jpg' }));
   await vi.waitFor(() => expect(listed()).toEqual(['Open a.jpg']));
+});
+
+test('the group is described by what the page gives, such as its Required mark, and then by its message', () => {
+  function Described({ error }: { error: string | undefined }) {
+    const uploads = useUploads('t1', () => undefined);
+    return (
+      <>
+        <span id="photos-required">Required</span>
+        <AttachmentInput field={photos} label="Photos" value={[]} uploads={uploads} error={error} describedBy="photos-required" onChange={() => undefined} />
+      </>
+    );
+  }
+  const { rerender } = render(<Described error={undefined} />);
+  expect(group()).toHaveAccessibleDescription('Required');
+  rerender(<Described error="This field is required" />);
+  expect(group()).toHaveAccessibleDescription('Required This field is required');
+});
+
+test('Try again cannot take a field past twenty files: with no room left the upload is refused and offers only Remove', async () => {
+  const nineteen = Array.from({ length: 19 }, (_, i) => fileValue(i + 1));
+  render(<Field start={nineteen} />);
+  const user = userEvent.setup();
+  await pick(user, picked('x.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  sends[0]!.fail(new ApiFailure('busy', BUSY, undefined, 503));
+  await within(group()).findByText(`Not uploaded. ${BUSY}`);
+  await pick(user, picked('y.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  sends[1]!.finish(fileValue(20, { name: 'y.jpg' }));
+  await vi.waitFor(() => expect(listed()).toHaveLength(20));
+  await user.click(within(group()).getByRole('button', { name: 'Try again x.jpg' }));
+  expect(await within(group()).findByText('Not uploaded. A field can hold up to 20 files')).toBeInTheDocument();
+  expect(within(group()).queryByRole('button', { name: 'Try again x.jpg' })).not.toBeInTheDocument();
+  expect(within(group()).getByRole('button', { name: 'Remove x.jpg' })).toBeInTheDocument();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(sends).toHaveLength(2);
+  expect(listed()).toHaveLength(20);
+  // With room again, a retry sends the same prepared file once.
+  await user.click(within(group()).getByRole('button', { name: 'Remove photo1.jpg' }));
+  await user.click(within(group()).getByRole('button', { name: 'Remove x.jpg' }));
+  await pick(user, picked('z.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(3));
+  sends[2]!.fail(new ApiFailure('busy', BUSY, undefined, 503));
+  await within(group()).findByText(`Not uploaded. ${BUSY}`);
+  await user.click(within(group()).getByRole('button', { name: 'Try again z.jpg' }));
+  await vi.waitFor(() => expect(sends).toHaveLength(4));
+  expect(sends[3]!.file).toBe(sends[2]!.file);
+  sends[3]!.finish(fileValue(21, { name: 'z.jpg' }));
+  await vi.waitFor(() => expect(listed()).toHaveLength(20));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(sends).toHaveLength(4);
 });

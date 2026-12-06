@@ -13,8 +13,8 @@ export interface AttachmentInputProps {
   /** The page's uploads; this field's are drawn after its files. */
   uploads: Uploads;
   error: string | undefined;
-  /** The field must hold a file: the file picker says so to assistive technology. */
-  required?: boolean;
+  /** Ids of what else describes the group (the field's `Required` mark), read before its message. */
+  describedBy?: string;
   /** A save is out: every button says it is unavailable, keeping focus, and nothing changes. */
   readOnly?: boolean;
   /** Remove. */
@@ -39,8 +39,9 @@ export function Thumb({ file }: { file: AttachmentValue }) {
 const percent = (item: UploadItem) => (item.total > 0 ? Math.floor((Math.min(item.sent, item.total) / item.total) * 100) : 0);
 
 /** The files of one attachment field, its uploads under way or failed, and the buttons that add more. */
-export function AttachmentInput({ field, label, value, uploads, error, required = false, readOnly = false, onChange }: AttachmentInputProps) {
+export function AttachmentInput({ field, label, value, uploads, error, describedBy, readOnly = false, onChange }: AttachmentInputProps) {
   const errorId = `${useId()}-error`;
+  const description = [describedBy, error ? errorId : undefined].filter(Boolean).join(' ');
   const filesInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
   const touch = isTouchDevice();
@@ -61,7 +62,7 @@ export function AttachmentInput({ field, label, value, uploads, error, required 
 
   return (
     <div className="cell attachment-cell">
-      <div role="group" aria-label={label} aria-describedby={error ? errorId : undefined} className="attachments">
+      <div role="group" aria-label={label} aria-describedby={description || undefined} className="attachments">
         {value.length > 0 || mine.length > 0 ? (
           <ul className="file-list">
             {value.map((file) => (
@@ -89,7 +90,7 @@ export function AttachmentInput({ field, label, value, uploads, error, required 
                 {item.state === 'failed' ? (
                   <>
                     {item.canRetry ? (
-                      <button type="button" aria-label={`Try again ${item.name}`} aria-disabled={unavailable} onClick={press(() => uploads.retry(item.key))}>Try again</button>
+                      <button type="button" aria-label={`Try again ${item.name}`} aria-disabled={unavailable} onClick={press(() => uploads.retry(item.key, room))}>Try again</button>
                     ) : null}
                     <button type="button" aria-label={`Remove ${item.name}`} aria-disabled={unavailable} onClick={press(() => uploads.remove(item.key))}>Remove</button>
                   </>
@@ -105,7 +106,7 @@ export function AttachmentInput({ field, label, value, uploads, error, required 
           {touch ? <button type="button" aria-disabled={unavailable} onClick={press(() => cameraInput.current?.click())}>Take photo</button> : null}
           {/* After the buttons, so `Add files` is the group's first control; hidden, as the buttons open them. */}
           <input ref={filesInput} type="file" hidden multiple accept={FILE_ACCEPT} aria-label={`Add files to ${label}`}
-            aria-required={required ? true : undefined} onChange={picked} />
+            onChange={picked} />
           {touch ? (
             <input ref={cameraInput} type="file" hidden accept="image/*" capture="environment" aria-label={`Take a photo for ${label}`} onChange={picked} />
           ) : null}
