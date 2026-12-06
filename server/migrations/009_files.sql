@@ -20,6 +20,7 @@ create index on core.files (table_id, record_id);                    -- a page o
 create index on core.files (field_id);                               -- a field's files
 create index on core.files (account_id) include (size_bytes);        -- an account's total size
 create index on core.files (created_at) where record_id is null;     -- pending files by age
+create index on core.files (uploaded_by);                            -- a removed member's files, set to no one
 create table core.file_removals (
   file_id uuid primary key,
   account_id uuid not null,                    -- no foreign key: the blob must still be found after its account is gone

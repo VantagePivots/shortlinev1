@@ -1,5 +1,21 @@
-import type { FileCounts } from '@shortline/shared';
+import type { AttachmentValue, FileCounts } from '@shortline/shared';
+import { FILE_LIMITS, STORAGE_FULL } from '@shortline/shared/files';
+import type { Pool } from 'pg';
+import { withTransaction } from '../db.js';
+import { AppError } from '../errors.js';
+import { isForeignKeyViolation, isUuid, notFound } from '../lib/common.js';
+import { storeError, type StoreLog } from '../records/store.js';
 import type { Queryable } from '../schema/load.js';
+import { fileKey, thumbKey } from '../tenant/names.js';
+import type { FileStore } from './store.js';
+
+/** Where the file code reports: database errors it answers plainly (as the record store does), and blobs it could not remove. */
+export interface FilesLog extends StoreLog { error(details: { fileId: string; reason: string }, message: string): void }
+
+export interface NewFile {
+  id: string; accountId: string; tableId: string; fieldId: string; uploadedBy: string;
+  name: string; contentType: string; size: number; sha256: string; hasThumb: boolean;
+}
 
 /** How many files are attached to the table's records, in all and by field: one statement, bound by account and table. Pending files are not counted. */
 export async function fileCounts(q: Queryable, accountId: string, tableId: string): Promise<FileCounts> {
@@ -14,4 +30,98 @@ export async function fileCounts(q: Queryable, accountId: string, tableId: strin
     total += r.n;
   }
   return { total, byField };
+}
+
+/** How many bytes the account's files hold, attached and pending together. */
+export async function accountFileBytes(q: Queryable, accountId: string): Promise<number> {
+  const { rows } = await q.query<{ bytes: string }>(
+    'select coalesce(sum(size_bytes), 0)::bigint as bytes from core.files where account_id = $1', [accountId],
+  );
+  return Number(rows[0]!.bytes);
+}
+
+/**
+ * Commits the claim for an upload's file id, before any of its bytes are stored: a removal that falls due once the
+ * file has had its time to be recorded. Recording the file drops the claim; a crash before that leaves the claim for
+ * the sweep to act on, which removes whatever bytes were stored.
+ */
+export async function claimUpload(pool: Pool, accountId: string, fileId: string, log: FilesLog): Promise<void> {
+  try {
+    await pool.query(
+      `insert into core.file_removals (file_id, account_id, not_before)
+       values ($1, $2, now() + make_interval(hours => $3::int))`, [fileId, accountId, FILE_LIMITS.pendingHours],
+    );
+  } catch (err) {
+    throw storeError(err, log, 'files');
+  }
+}
+
+/**
+ * Records an uploaded file as pending (on no record yet) and drops its claim, in one transaction, within the account's
+ * quota. The account's row is locked first, so uploads finishing together are counted one after another; the lock is
+ * `for no key update`, which does not hold up statements that only reference the account. After it, this takes only
+ * what its insert's foreign keys take. The field must be an attachment field of the table, in an app of the account.
+ */
+export async function addPendingFile(pool: Pool, file: NewFile, quotaBytes: number, log: FilesLog): Promise<AttachmentValue> {
+  try {
+    return await withTransaction(pool, async (client) => {
+      const account = await client.query('select 1 from core.accounts where id = $1 for no key update', [file.accountId]);
+      if (account.rowCount === 0) throw notFound();
+      if ((await accountFileBytes(client, file.accountId)) + file.size > quotaBytes) throw new AppError('invalid', STORAGE_FULL);
+      const added = await client.query(
+        `insert into core.files (id, account_id, table_id, field_id, name, content_type, size_bytes, sha256, has_thumb, uploaded_by)
+         select $1, a.account_id, t.id, f.id, $5, $6, $7, $8, $9, $10
+         from core.fields f join core.tables t on t.id = f.table_id join core.apps a on a.id = t.app_id
+         where f.id = $4 and f.type = 'attachment' and t.id = $3 and a.account_id = $2`,
+        [file.id, file.accountId, file.tableId, file.fieldId, file.name, file.contentType, file.size, file.sha256, file.hasThumb,
+          file.uploadedBy],
+      );
+      if (added.rowCount === 0) throw notFound();
+      await client.query('delete from core.file_removals where file_id = $1 and account_id = $2', [file.id, file.accountId]);
+      return { id: file.id, name: file.name, size: file.size, contentType: file.contentType, hasThumb: file.hasThumb };
+    });
+  } catch (err) {
+    // The field, the table or the person went while the file uploaded.
+    if (isForeignKeyViolation(err)) throw notFound();
+    throw storeError(err, log, 'files');
+  }
+}
+
+const reasonOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/**
+ * Cleans up after an upload that failed: removes the file's bytes and its preview, then its claim. Only while the
+ * claim is there: the claim and the file's row are swapped in one transaction, so a missing claim means the file was
+ * recorded and its bytes stay. Never throws. A blob that cannot be removed makes the claim due now, for the next sweep,
+ * and is reported; when a statement of its own fails, the claim stays until it falls due.
+ */
+export async function abandonUpload(pool: Pool, files: FileStore, accountId: string, fileId: string, log: FilesLog): Promise<void> {
+  if (!isUuid(fileId)) return;
+  const statement = async (sql: string): Promise<number | null> => {
+    try {
+      return (await pool.query(sql, [fileId, accountId])).rowCount;
+    } catch (err) {
+      storeError(err, log, 'files');
+      return null;
+    }
+  };
+  try {
+    if (!(await statement('select 1 from core.file_removals where file_id = $1 and account_id = $2'))) return;
+    let failed: unknown = null;
+    for (const key of [fileKey(accountId, fileId), thumbKey(accountId, fileId)]) {
+      try {
+        await files.delete(key);
+      } catch (err) {
+        failed ??= err;
+      }
+    }
+    if (failed !== null) {
+      log.error({ fileId, reason: reasonOf(failed) }, 'file blob not removed');
+      await statement('update core.file_removals set not_before = now() where file_id = $1 and account_id = $2');
+      return;
+    }
+    await statement('delete from core.file_removals where file_id = $1 and account_id = $2');
+  } catch {
+    // A log that throws is the only thing left; the claim stays and the sweep acts on it.
+  }
 }
