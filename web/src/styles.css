@@ -348,6 +348,7 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .report-words { margin: 0 0 12px; overflow-wrap: anywhere; }
 .report-actions { margin: 0 0 12px; }
 .report-page .button, .report-page button { min-height: var(--tap); font-size: 16px; }
+.report-page [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .report-range { margin: 0 0 8px; color: var(--muted); }
 .report-range:empty { margin: 0; }
 .report-problems p { margin: 0 0 4px; }

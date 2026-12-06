@@ -35,11 +35,9 @@ function ReportScreen({ reportId }: { reportId: string }) {
   const page = pageParam(params.get('page'));
   const queryClient = useQueryClient();
   const view = useQuery({ queryKey: reportKey(reportId), queryFn: () => fetchReport(reportId) });
-  // While another page loads, the last one stays on screen. A page just answered is not asked for again at once (the
-  // address naming the last page when one past it was asked for is served from that answer).
-  const run = useQuery({
-    queryKey: reportRunKey(reportId, page), queryFn: () => runReport(reportId, page), placeholderData: keepPreviousData, staleTime: 30_000,
-  });
+  // While another page loads, the last one stays on screen. Every visit runs the report again, so it shows the records
+  // as they are now.
+  const run = useQuery({ queryKey: reportRunKey(reportId, page), queryFn: () => runReport(reportId, page), placeholderData: keepPreviousData });
   const heading = useRef<HTMLHeadingElement>(null);
   // Set by Previous, Next and Try again, whose buttons may be gone or unavailable once the run they asked for is
   // answered: focus then goes to the heading, whether the run was drawn or failed. A failure is heard from its alert,
@@ -49,6 +47,8 @@ function ReportScreen({ reportId }: { reportId: string }) {
   const lastShown = useRef<ReportResult | null>(null);
   // The failure Try again is running again: it stays on screen, with its button, until the run is answered.
   const [retrying, setRetrying] = useState<{ error: Error; at: number } | null>(null);
+  // Read on every draw, so the page is drawn again whenever a run starts or ends (the query tracks what is read).
+  const fetching = run.isFetching;
   const settled = run.data !== undefined && !run.isPlaceholderData;
   const runCode = codeOf(run.error);
   const failedNow = run.isError && run.data === undefined && runCode !== 'unauthenticated';
@@ -56,7 +56,7 @@ function ReportScreen({ reportId }: { reportId: string }) {
   useLayoutEffect(() => {
     if (settled) lastShown.current = run.data;
     // Cleared once the run Try again asked for is answered.
-    if (retrying && !run.isFetching && (settled || run.isError)) setRetrying(null);
+    if (retrying && !fetching && (settled || run.isError)) setRetrying(null);
     if (!(settled || failedNow) || !focusHeading.current || !heading.current) return;
     focusHeading.current = false;
     heading.current.focus();
@@ -100,18 +100,20 @@ function ReportScreen({ reportId }: { reportId: string }) {
     });
   }
 
+  /** Runs the report again; while it runs, its button is unavailable (focus stays on it) and a press sends nothing. */
   function tryAgain() {
-    if (run.isFetching || !run.error) return;
+    if (retrying || fetching || !run.error) return;
     focusHeading.current = true;
     setRetrying({ error: run.error, at: run.errorUpdatedAt });
     void run.refetch();
   }
 
-  const failure = failedNow ? { error: run.error, at: run.errorUpdatedAt } : retrying && run.isFetching ? retrying : null;
+  const rerunning = retrying !== null && fetching;
+  const failure = failedNow ? { error: run.error, at: run.errorUpdatedAt } : rerunning ? retrying : null;
   const failed = failure !== null;
   const result = failed ? null : run.data ?? (runCode === 'unauthenticated' ? lastShown.current : null);
   const places = failure ? placesOf(failure.error) : null;
-  const status = failed ? '' : !result ? LOADING : result.kind === 'list' ? rangeText(result) : result.truncated ? REPORT_MESSAGES.truncated : '';
+  const status = rerunning ? LOADING : failed ? '' : !result ? LOADING : result.kind === 'list' ? rangeText(result) : result.truncated ? REPORT_MESSAGES.truncated : '';
 
   return (
     <section className="page wide report-page">
@@ -131,12 +133,13 @@ function ReportScreen({ reportId }: { reportId: string }) {
       {failure && !places ? (
         <>
           <p key={failure.at} role="alert" className="form-alert">{failure.error.message}</p>
-          <button type="button" onClick={tryAgain}>Try again</button>
+          <button type="button" aria-disabled={rerunning || undefined} onClick={tryAgain}>Try again</button>
         </>
       ) : null}
       {result ? (
         <>
-          <div aria-busy={run.isPlaceholderData || undefined}>
+          {/* Busy while the result shown is being read again (another page, or the same one afresh). */}
+          <div className="report-result" aria-busy={fetching || undefined}>
             <ReportResultView table={table} body={report} result={result} name={report.name} />
           </div>
           {result.kind === 'list' && result.records.length > 0 ? (

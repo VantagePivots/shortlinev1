@@ -1,5 +1,6 @@
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { QueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { ListResult, SummaryResult } from '@shortline/shared';
 import { App } from '../App';
@@ -13,12 +14,13 @@ const rowTexts = (table: HTMLElement) => within(table).getAllByRole('row').map((
 const runsAsked = () => fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/run'));
 
 /** Where the page is, and a way to move through its history as the browser's Back does. */
-const where = { path: '', go: (_n: number) => {} };
+const where = { path: '', go: (_n: number) => {}, to: (_path: string) => {} };
 function Where() {
   const location = useLocation();
   const navigate = useNavigate();
   where.path = `${location.pathname}${location.search}`;
   where.go = (n) => void navigate(n);
+  where.to = (path) => void navigate(path);
   return null;
 }
 const renderAt = (path: string) => renderApp(<><App /><Where /></>, path);
@@ -185,9 +187,11 @@ describe('on a desktop', () => {
     renderAt('/reports/rp1?page=9');
     expect(await screen.findByText('Kubota M7 (continued)')).toBeInTheDocument();
     await vi.waitFor(() => expect(where.path).toBe('/reports/rp1?page=2'));
+    await vi.waitFor(() => expect(runsAsked()).toHaveLength(2));
     await act(async () => {});
-    // The page shown is the one already answered: the report runs once.
-    expect(runsAsked()).toEqual(['/api/reports/rp1/run?page=9']);
+    // The address is corrected once: the page asked for, then the page shown, read afresh, and nothing more.
+    expect(runsAsked()).toEqual(['/api/reports/rp1/run?page=9', '/api/reports/rp1/run?page=2']);
+    expect(where.path).toBe('/reports/rp1?page=2');
     expect(screen.getByRole('navigation', { name: 'Pages' })).toHaveTextContent('Page 2 of 2');
   });
 });
@@ -513,20 +517,72 @@ describe('a press answered with a failure leaves focus on the heading, with the 
     const first = await screen.findByRole('alert');
     await user.click(screen.getByRole('button', { name: 'Try again' }));
     await vi.waitFor(() => expect(runsAsked()).toHaveLength(2));
-    // While it runs again the failure and its button stay, and focus stays on the button.
+    // While it runs again the failure and its button stay, the status line says it is loading, and the button is
+    // unavailable with focus still on it: a second press sends nothing.
     expect(screen.getByRole('alert')).toHaveTextContent('This report took too long to run.');
-    expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
+    const again = screen.getByRole('button', { name: 'Try again' });
+    expect(again).toHaveFocus();
+    expect(again).toHaveAttribute('aria-disabled', 'true');
+    expect(again).toBeEnabled();
+    expect(screen.getByRole('status')).toHaveTextContent('Loading report...');
+    await user.click(again);
+    await user.keyboard('{Enter}');
+    expect(runsAsked()).toHaveLength(2);
     gate.release();
     // The same words again arrive in a new alert, so they are announced again.
     await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
     expect(screen.getByRole('alert')).toHaveTextContent('This report took too long to run.');
     await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    expect(screen.getByRole('button', { name: 'Try again' })).not.toHaveAttribute('aria-disabled');
     gate.answer = null;
     await user.click(screen.getByRole('button', { name: 'Try again' }));
     await vi.waitFor(() => expect(runsAsked()).toHaveLength(3));
     gate.release();
     expect(await screen.findByRole('table')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('1–100 of 104');
     await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
   });
+
+  test('after a Try again that worked, the report read again later never brings the old failure back', async () => {
+    const gate = gatedRun('1');
+    gate.answer = BUSY;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderApp(<><App /><Where /></>, '/reports/rp1', client);
+    const user = userEvent.setup();
+    await vi.waitFor(() => expect(runsAsked()).toHaveLength(1));
+    gate.release();
+    await screen.findByRole('alert');
+    gate.answer = null;
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(runsAsked()).toHaveLength(2));
+    gate.release();
+    expect(await screen.findByRole('table')).toBeInTheDocument();
+    // The report is read again (as after a save elsewhere) and held: its page stays, with no failure over it.
+    act(() => {
+      void client.invalidateQueries({ queryKey: ['report-run'] });
+    });
+    await vi.waitFor(() => expect(runsAsked()).toHaveLength(3));
+    await vi.waitFor(() => expect(screen.getByRole('table').closest('.report-result')).toHaveAttribute('aria-busy', 'true'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    gate.release();
+    await vi.waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('1–100 of 104'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});
+
+test('coming back to a report shows its records as they are now', async () => {
+  mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage1 } });
+  renderAt('/reports/rp1');
+  expect(await screen.findByRole('link', { name: 'Open Belt' })).toBeInTheDocument();
+  // Someone changes a record elsewhere; the person goes to the table and comes back.
+  const changed: ListResult = { ...openPage1, records: [order(11, 'Belt and pulley', '2026-11-20', 1250.5), ...openPage1.records.slice(1)] };
+  mockApi({ ...base, 'GET /api/reports/rp1/run': { body: changed } });
+  where.to('/tables/t20');
+  await vi.waitFor(() => expect(screen.queryByRole('heading', { level: 1, name: 'Open work orders by machine' })).not.toBeInTheDocument());
+  where.go(-1);
+  expect(await screen.findByRole('link', { name: 'Open Belt and pulley' })).toBeInTheDocument();
+  expect(runsAsked()).toEqual(['/api/reports/rp1/run?page=1', '/api/reports/rp1/run?page=1']);
 });
