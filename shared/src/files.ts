@@ -63,24 +63,25 @@ export function mayBeAttached(name: string): boolean {
 }
 
 const FALLBACK_NAME = 'file';
-const REMOVED = /[\p{Cc}؜‎‏‪-‮⁦-⁩]/gu;
+const REMOVED = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const LEADING = /^[\s.]+/;
 const LAST_EXTENSION = /\.[A-Za-z0-9]{1,10}$/;
 
 /**
  * A file name as it is kept and shown: the part after the last `/` or `\`, without control or direction characters,
- * spaces trimmed and leading dots dropped, cut to 200 characters (counted as code points) with a last extension of 1 to
+ * made well-formed (a lone surrogate becomes U+FFFD), leading dots and white space dropped, trailing white space trimmed, cut to 200 characters (counted as code points) with a last extension of 1 to
  * 10 letters or digits kept. `file` when nothing is left or the value is not text.
  */
 export function cleanFileName(raw: unknown): string {
   if (typeof raw !== 'string') return FALLBACK_NAME;
   const base = raw.slice(Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\')) + 1);
-  const name = base.replace(REMOVED, '').trim().replace(/^\.+/, '').trim();
+  const name = base.replace(LONE_SURROGATE, '\uFFFD').replace(REMOVED, '').replace(LEADING, '').trim();
   const points = Array.from(name);
   if (points.length > FILE_LIMITS.maxNameLength) {
     const ext = LAST_EXTENSION.exec(name)?.[0] ?? '';
     const room = FILE_LIMITS.maxNameLength - Array.from(ext).length;
-    const cut = `${points.slice(0, room).join('').trimEnd()}${ext}`;
-    return cut === '' ? FALLBACK_NAME : cut;
+    return `${points.slice(0, room).join('').trimEnd()}${ext}`;
   }
   return name === '' ? FALLBACK_NAME : name;
 }

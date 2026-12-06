@@ -105,3 +105,23 @@ test('counts of files read as a person would say them', () => {
   expect([0, 1, 3].map(filesCountText)).toEqual(['', '1 file', '3 files']);
   expect([1, 14].map(attachedFilesText)).toEqual(['1 attached file', '14 attached files']);
 });
+
+test('leading dots and white space go together, whatever order they come in', () => {
+  expect([cleanFileName('. .x'), cleanFileName(' . . .hidden'), cleanFileName(' . .. . '), cleanFileName('.\u00A0.x')]).toEqual(['x', 'hidden', 'file', 'x']);
+});
+
+test('the name returned is well-formed text, the same one a database would keep', () => {
+  expect(cleanFileName('x\ud800y.jpg')).toBe('x\uFFFDy.jpg');
+  expect(cleanFileName('\udc00')).toBe('\uFFFD');
+  const cut = cleanFileName(`${'a'.repeat(195)}${'\ud83d'}${'😀'.repeat(10)}.jpg`);
+  expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(cut)).toBe(false);
+  expect(Array.from(cut)).toHaveLength(200);
+  expect(cut.endsWith('.jpg')).toBe(true);
+});
+
+test('the pattern of removed characters is written in escapes, never as the invisible characters themselves', async () => {
+  const fs = 'node:fs';
+  const { readFileSync } = await import(fs);
+  const source: string = readFileSync(new URL('../src/files.ts', import.meta.url), 'utf8');
+  expect(/[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u.test(source.replace(/\n/g, ''))).toBe(false);
+});
