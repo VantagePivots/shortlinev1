@@ -88,3 +88,19 @@ test('007 keeps forms and their entries, removed with their table or field', asy
   expect(await entriesOf(binsForm)).toEqual([]);
   expect((await h.pool.query('select 1 from core.forms where id = $1', [partsForm])).rowCount).toBe(1);
 });
+
+test('008 moves accounts on zone names the browser reads differently to UTC, and leaves the rest', async () => {
+  const h = await makeHarness();
+  const zones = ['CET', 'EET', 'WET', 'MET', 'posixrules', 'Europe/Paris', 'America/Los_Angeles', 'UTC'];
+  const accounts: string[] = [];
+  for (const zone of zones) {
+    const { accountId } = await h.signUpVerified();
+    await h.pool.query('update core.accounts set time_zone = $2 where id = $1', [accountId, zone]);
+    accounts.push(accountId);
+  }
+  await h.pool.query(`delete from public.schema_migrations where name = '008_legacy_time_zones.sql'`);
+  expect(await runMigrations(h.pool)).toEqual(['008_legacy_time_zones.sql']);
+  const { rows } = await h.pool.query<{ id: string; time_zone: string }>('select id, time_zone from core.accounts where id = any($1)', [accounts]);
+  const zoneOf = new Map(rows.map((r) => [r.id, r.time_zone]));
+  expect(accounts.map((id) => zoneOf.get(id))).toEqual(['UTC', 'UTC', 'UTC', 'UTC', 'UTC', 'Europe/Paris', 'America/Los_Angeles', 'UTC']);
+});
