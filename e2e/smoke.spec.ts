@@ -765,7 +765,7 @@ test('forms: a load entry form filled on a phone, with the farm unit and truck k
 
   // Leaving now asks first; Stay keeps the entry.
   await page.getByRole('link', { name: 'Back to tables' }).click();
-  const ask = page.getByRole('alertdialog', { name: 'Leave this form? What you typed will be lost.' });
+  const ask = page.getByRole('alertdialog', { name: 'Leave this form? What you typed or added will be lost.' });
   await expect(ask).toBeVisible();
   await ask.getByRole('button', { name: 'Stay' }).click();
   await expect(ticket).toHaveValue('T-101');

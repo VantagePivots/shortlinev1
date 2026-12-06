@@ -18,7 +18,7 @@ import { LEAVE_QUESTION } from '../forms/useLeaveGuard';
 import type { TableDef } from '@shortline/shared';
 
 const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
-const CONFLICT_SHOWN = 'This record was changed by someone else. Reload shows the saved record; what you typed will be replaced.';
+const CONFLICT_SHOWN = 'This record was changed by someone else. Reload shows the saved record; what you typed or added will be replaced.';
 
 function calls(method: string) {
   return fetchMock.mock.calls.filter((c) => c[1]?.method === method);

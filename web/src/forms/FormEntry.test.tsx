@@ -493,7 +493,7 @@ test('leaving with typed values asks first; Stay keeps them and Leave goes', asy
   expect(closing.defaultPrevented).toBe(true);
   const back = screen.getByRole('link', { name: 'Back to tables' });
   await user.click(back);
-  const ask = await screen.findByRole('alertdialog', { name: 'Leave this form? What you typed will be lost.' });
+  const ask = await screen.findByRole('alertdialog', { name: 'Leave this form? What you typed or added will be lost.' });
   // Staying is where a stray Enter lands.
   expect(within(ask).getByRole('button', { name: 'Stay' })).toHaveFocus();
   await user.click(within(ask).getByRole('button', { name: 'Stay' }));

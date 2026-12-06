@@ -33,7 +33,7 @@ Items deliberately left for later stages.
 - A file removed from the list before it was ever saved stays on the server, counted toward the quota, until the sweep takes it up to 24 hours later. A route to give a pending file up at once would close that.
 - A photo small enough to be sent as it is (2400 px or less and 2 MB or less) keeps its embedded location, since only redrawing drops it.
 - A HEIC photo on a browser that cannot decode it is sent as it is and shows the `Photo` mark in place of a thumbnail.
-- The leave question and the "record was changed" message say "what you typed" about added files too.
+- Keeping added files across a conflict Reload. Reload after "This record was changed by someone else" shows the saved record, so files uploaded and not yet saved leave the list (the message says so), although they stay pending for this person until the sweep. Putting them back after the reload, on the record page and on the page that changes a record through a form, would keep them.
 - The record page does not mark a required field before Save (true of every field kind there).
 - Every delete question (field, table, record) puts focus on the dialog box, not on `Cancel`, in a real browser; a test in jsdom puts it on `Cancel`. Enter on the box deletes nothing.
 

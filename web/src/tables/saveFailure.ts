@@ -93,7 +93,7 @@ export function offersReload(failure: SaveFailure): boolean {
 }
 
 /** What a form editing one record says after a version conflict: Reload replaces what was typed. */
-export const RECORD_CHANGED = 'This record was changed by someone else. Reload shows the saved record; what you typed will be replaced.';
+export const RECORD_CHANGED = 'This record was changed by someone else. Reload shows the saved record; what you typed or added will be replaced.';
 
 /** What a page filled in through a form says when the form changed under it: the reload keeps what was typed. */
 export const FORM_CHANGED = 'This form has changed since you opened it. Reload it to carry on; what you typed is kept.';

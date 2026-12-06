@@ -4,7 +4,7 @@ import type { CellValue } from '@shortline/shared';
 import { Modal } from '../tables/Dialogs';
 import { sameValue } from '../tables/values';
 
-export const LEAVE_QUESTION = 'Leave this form? What you typed will be lost.';
+export const LEAVE_QUESTION = 'Leave this form? What you typed or added will be lost.';
 
 /** An input left empty reads the same whether it holds null or ''. */
 const emptyAsNull = (value: CellValue | undefined): CellValue => (value === undefined || value === '' ? null : value);

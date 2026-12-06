@@ -151,7 +151,7 @@ test('leaving a record with typed changes asks first; once saved it leaves witho
   window.dispatchEvent(closing);
   expect(closing.defaultPrevented).toBe(true);
   await user.click(screen.getByRole('link', { name: 'Back to tables' }));
-  const ask = await screen.findByRole('alertdialog', { name: 'Leave this form? What you typed will be lost.' });
+  const ask = await screen.findByRole('alertdialog', { name: 'Leave this form? What you typed or added will be lost.' });
   await user.click(within(ask).getByRole('button', { name: 'Stay' }));
   expect(screen.getByLabelText('Gross')).toHaveValue('81000');
   await user.click(screen.getByRole('button', { name: 'Save' }));
