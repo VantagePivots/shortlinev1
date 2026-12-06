@@ -3,6 +3,7 @@
 // is always safe. And the one way they go out: a file and its thumbnail, streamed to those who may see its record, with
 // headers that keep whatever was uploaded from running in the app's pages.
 import { randomUUID } from 'node:crypto';
+import type { ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import multipart, { type Multipart } from '@fastify/multipart';
 import type { AttachmentValue } from '@shortline/shared';
@@ -86,20 +87,23 @@ function namesTag(header: string | undefined, etag: string): boolean {
 }
 
 /**
- * Resolves once the stream has bytes to give, or has ended with none; rejects with its error when its first read fails.
- * Until then nothing about the answer is decided.
+ * Waits until the stream has bytes to give, has ended with none, or has failed (the caller's own `error` listener says
+ * which), or until the reader has gone. Whether the reader is still there. Leaves no listener behind.
  */
-function firstRead(stream: Readable): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const settle = (err?: Error): void => {
+function firstRead(stream: Readable, response: ServerResponse): Promise<boolean> {
+  if (response.destroyed) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const settle = (here: boolean) => (): void => {
       stream.off('readable', onReadable);
-      stream.off('error', settle);
-      if (err) reject(err);
-      else resolve();
+      stream.off('error', onReadable);
+      response.off('close', onGone);
+      resolve(here);
     };
-    const onReadable = (): void => settle();
+    const onReadable = settle(true);
+    const onGone = settle(false);
     stream.on('readable', onReadable);
-    stream.once('error', settle);
+    stream.on('error', onReadable);
+    response.on('close', onGone);
   });
 }
 
@@ -433,16 +437,38 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
       body.destroy();
       return reply.headers(headers).send();
     }
-    // A read that fails before the first byte can still be answered plainly, with none of the file's headers.
-    try {
-      await firstRead(body);
-    } catch (err) {
+    // A read that fails before the answer begins can still be answered plainly, with none of the file's headers. The
+    // stream's error listener is there from now until it closes, so no error of it ever goes unheard.
+    let begun = false;
+    let failure: unknown = null;
+    const onError = (err: Error): void => {
+      if (!begun) {
+        failure ??= err;
+        return;
+      }
+      // Once the answer has begun, a failed read can only end it.
+      logUnread(file.id, err);
+      reply.raw.destroy();
+    };
+    body.on('error', onError);
+    body.once('close', () => body.off('error', onError));
+    if (!(await firstRead(body, reply.raw))) {
+      // The reader went while the store was silent: nothing is left to answer.
       body.destroy();
-      throw unreadable(file.id, err);
+      return reply.hijack();
     }
-    // Once the answer has begun, a failed read can only end it; Fastify does, and this says why.
-    body.once('error', (err) => logUnread(file.id, err));
-    return reply.headers(headers).send(body);
+    if (failure !== null) {
+      body.destroy();
+      throw unreadable(file.id, failure);
+    }
+    // The head is written in the same step that checked for a failure, so from here a failure ends the answer rather
+    // than replacing it. A reader that goes away destroys the stream, which closes the file.
+    begun = true;
+    reply.hijack();
+    reply.raw.writeHead(200, headers);
+    reply.raw.once('close', () => body.destroy());
+    body.pipe(reply.raw);
+    return reply;
   }
 
   function logUnread(fileId: string, err: unknown): void {

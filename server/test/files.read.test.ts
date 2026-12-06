@@ -350,6 +350,77 @@ test('a file is streamed: a reader that goes away part way closes the file it wa
   expect(stream.readableEnded).toBe(false);
 });
 
+/** Our own listeners a stream can hold while a file is served. */
+const listenersOn = (stream: Readable) =>
+  Object.fromEntries(['readable', 'data', 'end', 'error', 'close'].map((event) => [event, stream.listenerCount(event)]));
+
+test('a read that gives nothing is not waited on once the reader has gone: the stream is destroyed and let go', async () => {
+  // The stored file is opened and put away; in its place, a stream that never gives a byte (a stalled mount).
+  const { opened, watch } = watchedStore((_key, stream) => {
+    stream.destroy();
+    return new Readable({ read() {} });
+  });
+  const { s, put } = await setup({ files: watch });
+  const errors = vi.spyOn(s.h.app.log, 'error');
+  const id = await put({ bytes: jpeg(5000) });
+  const port = await listening(s.h.app);
+  let answered = false;
+  const req = request({ port, host: '127.0.0.1', path: `/api/files/${id}`, headers: { cookie: s.cookie } }, () => {
+    answered = true;
+  });
+  req.on('error', () => undefined);
+  req.end();
+  await vi.waitFor(() => expect(opened).toHaveLength(1), { timeout: 5000 });
+  const stalled = opened[0]!;
+  await vi.waitFor(() => expect(stalled.listenerCount('readable')).toBe(1));
+  req.destroy();
+  await vi.waitFor(() => expect([stalled.destroyed, stalled.closed]).toEqual([true, true]), { timeout: 5000 });
+  expect(listenersOn(stalled)).toEqual({ readable: 0, data: 0, end: 0, error: 0, close: 0 });
+  expect([answered, errors.mock.calls]).toEqual([false, []]);
+  // The server goes on answering.
+  expect((await s.h.app.inject({ method: 'GET', url: `/api/files/${id}/x`, headers: { cookie: s.cookie } })).statusCode).toBe(404);
+});
+
+test('a read error that comes right behind the first bytes is caught, logged once, and answered', async () => {
+  const uncaught: unknown[] = [];
+  const guard = (err: unknown) => uncaught.push(err);
+  process.once('uncaughtException', guard);
+  try {
+    // One chunk, then an error on the very next tick: before the answer has begun to be written.
+    const { watch } = watchedStore((_key, stream) => {
+      stream.destroy();
+      return new Readable({
+        read() {
+          this.push(Buffer.alloc(1000, 0x41));
+          process.nextTick(() => this.destroy(Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' })));
+        },
+      });
+    });
+    const { s, put } = await setup({ files: watch });
+    const errors = vi.spyOn(s.h.app.log, 'error');
+    const id = await put({ bytes: jpeg(5000) });
+    const port = await listening(s.h.app);
+    const outcome = await new Promise<{ status: number | undefined; body: string; etag: unknown }>((resolve, reject) => {
+      const req = request({ port, host: '127.0.0.1', path: `/api/files/${id}`, headers: { cookie: s.cookie } }, (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => {
+          body += chunk;
+        });
+        res.on('error', () => undefined);
+        res.on('close', () => resolve({ status: res.statusCode, body, etag: res.headers.etag }));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    expect([outcome.status, JSON.parse(outcome.body), outcome.etag]).toEqual([503, UNREADABLE, undefined]);
+    expect(errors.mock.calls).toEqual([[{ fileId: id, reason: 'EIO: i/o error, read', code: 'EIO' }, 'file not read']]);
+    expect(uncaught).toEqual([]);
+  } finally {
+    process.off('uncaughtException', guard);
+  }
+});
+
 test('a file that cannot be read further after its answer began ends the answer, once, and is logged', async () => {
   let release = (): void => undefined;
   const held = new Promise<void>((resolve) => { release = resolve; });
@@ -442,7 +513,7 @@ test('a file that cannot be read before its first byte answers plainly, with non
     [{ fileId: id, reason: 'the disk went away' }, 'file not read'], [{ fileId: id, reason: 'the disk went away' }, 'file not read']]);
 });
 
-test('a stream that ends before giving a byte is answered, not waited on for ever', async () => {
+test('a stored file with no bytes at all is answered empty: its end settles the wait for a first read', async () => {
   // No file is recorded empty, but a thumbnail's bytes are not checked against anything: an empty one is served empty.
   const { s, put, get } = await setup();
   const id = await put({ thumb: jpeg(300) });
