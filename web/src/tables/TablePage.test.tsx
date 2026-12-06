@@ -190,7 +190,7 @@ test('after a delete the form leaves both lists, the dialog closes and focus goe
   const forms = screen.getByRole('region', { name: 'Forms' });
   expect(within(forms).queryByRole('link', { name: 'Fill in Quick entry' })).not.toBeInTheDocument();
   expect(within(forms).getByRole('link', { name: 'Fill in All fields' })).toBeInTheDocument();
-  expect(within(forms).getByRole('heading', { name: 'Forms' })).toHaveFocus();
+  await vi.waitFor(() => expect(within(forms).getByRole('heading', { name: 'Forms' })).toHaveFocus());
   expect(client.getQueryState(appFormsKey('app1'))?.isInvalidated).toBe(true);
 });
 

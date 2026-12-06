@@ -135,7 +135,8 @@ test('Show more fetches the next page under the results, then goes, and focus mo
   await user.click(screen.getByRole('searchbox', { name: 'Search for Equipment' }));
   expect(await screen.findByRole('button', { name: 'First page' })).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Show more' }));
-  expect(await screen.findByRole('button', { name: 'Second page' })).toHaveFocus();
+  const second = await screen.findByRole('button', { name: 'Second page' });
+  await vi.waitFor(() => expect(second).toHaveFocus());
   expect(searchUrls().at(-1)).toBe('/api/tables/t1/records?limit=20&sort=id&dir=asc&cursor=c1');
   expect(screen.getAllByRole('listitem').map((li) => li.textContent)).toEqual(['First page', 'Second page']);
   expect(screen.queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument();
@@ -152,7 +153,8 @@ test('Show more works from the keyboard, and new search text drops the pages loa
   await user.tab();
   expect(screen.getByRole('button', { name: 'Show more' })).toHaveFocus();
   await user.keyboard('{Enter}');
-  expect(await screen.findByRole('button', { name: 'Second page' })).toHaveFocus();
+  const again = await screen.findByRole('button', { name: 'Second page' });
+  await vi.waitFor(() => expect(again).toHaveFocus());
   await user.type(box, 's');
   expect(await screen.findByRole('button', { name: 'Searched' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Second page' })).not.toBeInTheDocument();

@@ -62,7 +62,7 @@ test('a 401 from a later call keeps the page under a dialog; signing in as the s
   const dialog = await screen.findByRole('dialog', { name: 'Your session ended' });
   expect(within(dialog).getByText('Sign in to carry on. What you typed is kept.')).toBeInTheDocument();
   expect(within(dialog).getByLabelText('Email')).toHaveValue('ben@example.com');
-  expect(within(dialog).getByLabelText('Password')).toHaveFocus();
+  await vi.waitFor(() => expect(within(dialog).getByLabelText('Password')).toHaveFocus());
   // The page stays where it was; nothing moved to the sign-in page.
   expect(screen.getByRole('heading', { name: 'Your apps' })).toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: 'Sign in' })).not.toBeInTheDocument();

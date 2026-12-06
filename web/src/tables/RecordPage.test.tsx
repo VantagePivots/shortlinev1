@@ -450,7 +450,7 @@ test('the new-record page is the default form: every field it can take, Save and
   await user.click(screen.getByRole('button', { name: 'Save and add another' }));
   expect(await screen.findByText('Saved Baler')).toBeInTheDocument();
   expect(screen.getByLabelText('Name')).toHaveValue('');
-  expect(screen.getByLabelText('Name')).toHaveFocus();
+  await vi.waitFor(() => expect(screen.getByLabelText('Name')).toHaveFocus());
   expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { [NAME_ID]: 'Baler', [YEAR_ID]: 2012 } });
 });
 
@@ -625,7 +625,7 @@ describe('the record page asks before leaving, holds during a save, and brings a
     await user.type(await screen.findByLabelText('Name'), ' edited');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveFocus();
+    await vi.waitFor(() => expect(alert).toHaveFocus());
     expect(alert.nextElementSibling).toContainElement(screen.getByRole('button', { name: 'Save' }));
     expect(alert.compareDocumentPosition(screen.getByLabelText('Year')) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
   });

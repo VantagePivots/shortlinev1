@@ -127,7 +127,7 @@ test('a refused save keeps what was typed, shows each message under its input, a
   expect(screen.getByLabelText('Tare')).toHaveAccessibleDescription('Enter a number');
   expect(screen.getByLabelText('Ticket')).toHaveValue('T-101');
   expect(screen.getByLabelText('Tare')).toHaveValue('abc');
-  expect(gross).toHaveFocus();
+  await vi.waitFor(() => expect(gross).toHaveFocus());
   expect(scrolled.mock.contexts[0]).toBe(gross);
   expect(scrolled).toHaveBeenCalledWith({ block: 'center' });
   // A message goes once its field is edited; the others stay.
@@ -146,7 +146,7 @@ test('a message for a button group is the group\'s description, and a message fo
   const size = screen.getByRole('group', { name: 'Size' });
   await vi.waitFor(() => expect(size).toHaveAccessibleDescription('Choose one of the choices'));
   expect(screen.getByRole('group', { name: 'Unit' })).toHaveAccessibleDescription('That record no longer exists');
-  expect(within(size).getByRole('button', { name: 'S' })).toHaveFocus();
+  await vi.waitFor(() => expect(within(size).getByRole('button', { name: 'S' })).toHaveFocus());
 });
 
 test('a busy answer says Not saved, keeps the entry, and Try again sends the same entry', async () => {
@@ -251,7 +251,7 @@ test('while an entry is on its way the input being typed in keeps focus and take
   gate.release();
   expect(await screen.findByRole('alert')).toHaveTextContent(`Not saved. ${BUSY}`);
   // A failure with no message under an input is brought to the person: its alert, right above the buttons, has focus.
-  expect(screen.getByRole('alert')).toHaveFocus();
+  await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveFocus());
   expect(ticket).not.toHaveAttribute('readonly');
   expect(ticket).toHaveValue('T-101');
   await user.click(ticket);
@@ -373,7 +373,7 @@ test('Save and add another saves, says so, and opens the next entry with the kep
   expect(within(screen.getByRole('group', { name: 'Farm unit' })).getByRole('link', { name: 'North 40' })).toBeInTheDocument();
   expect(within(screen.getByRole('group', { name: 'Truck' })).getByRole('link', { name: 'Truck 1' })).toBeInTheDocument();
   for (const name of ['Ticket', 'Gross', 'Tare']) expect(screen.getByLabelText(name)).toHaveValue('');
-  expect(screen.getByLabelText('Ticket')).toHaveFocus();
+  await vi.waitFor(() => expect(screen.getByLabelText('Ticket')).toHaveFocus());
   expect(screen.queryByLabelText('Net weight')).not.toBeInTheDocument();
   expect(screen.getByLabelText('Where').textContent).toBe(where);
   await user.type(screen.getByLabelText('Ticket'), 'T-102');
@@ -417,7 +417,7 @@ test('while Save and add another is out, both buttons are disabled and the input
   expect(tare).toHaveAttribute('readonly');
   gate.release();
   expect(await screen.findByText('Saved T-101')).toBeInTheDocument();
-  expect(screen.getByLabelText('Ticket')).toHaveFocus();
+  await vi.waitFor(() => expect(screen.getByLabelText('Ticket')).toHaveFocus());
   expect(screen.getByRole('button', { name: 'Save and add another' })).toBeEnabled();
 });
 
@@ -469,7 +469,7 @@ test('a kept input cleared before saving starts empty in the next entry, and tak
   await screen.findByText('Saved T-101');
   expect(bodies('POST')[0].values).not.toHaveProperty('f_truck');
   expect(within(screen.getByRole('group', { name: 'Farm unit' })).getByRole('link', { name: 'North 40' })).toBeInTheDocument();
-  expect(screen.getByRole('searchbox', { name: 'Search for Truck' })).toHaveFocus();
+  await vi.waitFor(() => expect(screen.getByRole('searchbox', { name: 'Search for Truck' })).toHaveFocus());
 });
 
 test('a saved record with no name is named as the rest of the app names it', async () => {
@@ -495,7 +495,7 @@ test('leaving with typed values asks first; Stay keeps them and Leave goes', asy
   await user.click(back);
   const ask = await screen.findByRole('alertdialog', { name: 'Leave this form? What you typed or added will be lost.' });
   // Staying is where a stray Enter lands.
-  expect(within(ask).getByRole('button', { name: 'Stay' })).toHaveFocus();
+  await vi.waitFor(() => expect(within(ask).getByRole('button', { name: 'Stay' })).toHaveFocus());
   await user.click(within(ask).getByRole('button', { name: 'Stay' }));
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   expect(back).toHaveFocus();
@@ -710,7 +710,7 @@ test('after Save the saved record\'s page puts focus on its heading, and Saved a
   expect(await screen.findByText('Saved')).toBeInTheDocument();
   watch.disconnect();
   expect(added).toEqual(['']);
-  expect(screen.getByRole('heading', { level: 1, name: 'Load entry' })).toHaveFocus();
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Load entry' })).toHaveFocus());
 });
 
 describe('a failed save with no message under an input brings its alert, right above the buttons, to the person', () => {
@@ -749,7 +749,7 @@ describe('a failed save with no message under an input brings its alert, right a
       // The dialog over the page keeps focus; the alert is in view once it closes.
       expect(await screen.findByRole('dialog', { name: 'Your session ended' })).toContainElement(document.activeElement as HTMLElement);
     } else {
-      expect(box).toHaveFocus();
+      await vi.waitFor(() => expect(box).toHaveFocus());
     }
     expect(screen.getByLabelText('Ticket')).toHaveValue('T-7');
   });
@@ -868,7 +868,7 @@ test('a required attachment field left empty is refused under its input, and the
   expect(within(document.querySelector<HTMLElement>('.form-fill [data-field-id="f_scale"]')!).getByText('Required')).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await vi.waitFor(() => expect(ticket).toHaveAccessibleDescription('Required This field is required'));
-  expect(within(ticket).getByRole('button', { name: 'Add files' })).toHaveFocus();
+  await vi.waitFor(() => expect(within(ticket).getByRole('button', { name: 'Add files' })).toHaveFocus());
   expect(bodies('POST')[0].values).not.toHaveProperty('f_scale');
 });
 
@@ -885,7 +885,7 @@ test('a refused save with files held puts the cursor on the first file\'s Remove
   await user.click(screen.getByRole('button', { name: 'Save' }));
   const ticket = screen.getByRole('group', { name: 'Scale ticket' });
   await vi.waitFor(() => expect(ticket).toHaveAccessibleDescription('Required That file is no longer available. Add it again.'));
-  expect(within(ticket).getByRole('button', { name: 'Remove ticket.jpg' })).toHaveFocus();
+  await vi.waitFor(() => expect(within(ticket).getByRole('button', { name: 'Remove ticket.jpg' })).toHaveFocus());
   await addFiles(user, 'Scale ticket', picked('again.jpg'));
   await vi.waitFor(() => expect(sends).toHaveLength(2));
   sends[1]!.finish(fileValue(2, { name: 'again.jpg' }));

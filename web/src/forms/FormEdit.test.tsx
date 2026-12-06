@@ -216,7 +216,7 @@ test('a version conflict\'s alert, with Reload, sits right above Save and has fo
   await user.click(screen.getByRole('button', { name: 'Save' }));
   const alert = await screen.findByRole('alert');
   expect(alert).toHaveTextContent(RECORD_CHANGED);
-  expect(alert).toHaveFocus();
+  await vi.waitFor(() => expect(alert).toHaveFocus());
   expect(alert.nextElementSibling).toBe(screen.getByRole('button', { name: 'Save' }));
   expect(within(alert).getByRole('button', { name: 'Reload' })).toBeEnabled();
 });

@@ -1369,7 +1369,7 @@ test('Escape in a link cell whose pick is Not saved after a busy answer shows th
   await user.click(await screen.findByRole('searchbox', { name: 'Search for Equipment for record 1' }));
   await user.click(await screen.findByRole('button', { name: 'JD 8245R' }));
   await screen.findByText('Not saved');
-  expect(within(picker()).getByRole('button', { name: 'Change' })).toHaveFocus();
+  await vi.waitFor(() => expect(within(picker()).getByRole('button', { name: 'Change' })).toHaveFocus());
   await user.keyboard('{Escape}');
   expect(within(picker()).queryByRole('link')).not.toBeInTheDocument();
   expect(within(picker()).getByRole('searchbox')).toHaveFocus();
