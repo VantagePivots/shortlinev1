@@ -51,7 +51,7 @@ const headersOf = (res: { headers: Record<string, unknown> }, names: string[]) =
   Object.fromEntries(names.map((name) => [name, res.headers[name] === undefined ? undefined : String(res.headers[name])]));
 const SAFE = ['x-content-type-options', 'content-security-policy', 'cache-control', 'cross-origin-resource-policy'];
 const SAFE_VALUES = {
-  'x-content-type-options': 'nosniff', 'content-security-policy': "sandbox; default-src 'none'",
+  'x-content-type-options': 'nosniff', 'content-security-policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'",
   'cache-control': 'private, max-age=3600', 'cross-origin-resource-policy': 'same-origin',
 };
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -122,9 +122,9 @@ test('pictures and PDFs open in the browser; every other kind, and whatever is s
   // A PDF viewer draws nothing in a sandboxed document; every other kind, and no kind, is sandboxed.
   expect(contentSecurityPolicy(fileKind('pdf'))).toBe("default-src 'none'");
   for (const id of ['jpeg', 'png', 'webp', 'gif', 'heic', 'heif', 'text', 'csv', 'docx', 'xlsx'] as const) {
-    expect([id, contentSecurityPolicy(fileKind(id))]).toEqual([id, "sandbox; default-src 'none'"]);
+    expect([id, contentSecurityPolicy(fileKind(id))]).toEqual([id, "sandbox; default-src 'none'; style-src 'unsafe-inline'"]);
   }
-  expect(contentSecurityPolicy(null)).toBe("sandbox; default-src 'none'");
+  expect(contentSecurityPolicy(null)).toBe("sandbox; default-src 'none'; style-src 'unsafe-inline'");
   const { s, put, get } = await setup();
   const page = bytesOf('<!doctype html><script>alert(1)</script>', 300);
   const asText = await get(s.cookie, `/api/files/${await put({ name: 'page.txt', bytes: page, contentType: 'text/plain; charset=utf-8' })}`);

@@ -92,6 +92,26 @@ test('a blob that cannot be removed keeps its place in the queue and is reported
   expect([await queuedIds(s.h), await blobNames(s.h)]).toEqual([[], []]);
 });
 
+test('a store whose delete rejects with null has failed: the queue row stays and is counted as failed', async () => {
+  const { s, photos, base, put, sweep } = await setup();
+  const a = await put();
+  const load = await s.store.create(s.ctx, s.loads, { ...base, [photos]: [a] });
+  await s.store.delete(s.ctx, s.loads, load.id);
+  const rejectsNull: FileStore = {
+    put: (key, bytes, max) => s.h.files.put(key, bytes, max),
+    get: (key) => s.h.files.get(key),
+    exists: (key) => s.h.files.exists(key),
+    delete: () => Promise.reject(null),
+  };
+  const reported: object[] = [];
+  expect(await sweep(rejectsNull, { warn: () => undefined, error: (details) => { reported.push(details); } }))
+    .toEqual({ expired: 0, removed: 0, failed: 1 });
+  expect(reported).toEqual([{ fileId: a, reason: 'The store rejected a delete without an error' }]);
+  expect([await queuedIds(s.h), await blobNames(s.h)]).toEqual([[a], [fileKey(s.ctx.accountId, a)]]);
+  expect(await sweep()).toEqual({ expired: 0, removed: 1, failed: 0 });
+  expect([await queuedIds(s.h), await blobNames(s.h)]).toEqual([[], []]);
+});
+
 test(`a save racing the sweep ${ROUNDS} times never attaches a file the sweep removed, and the sweep never removes one a save attached`, async () => {
   const { s, photos, base, put, sweep } = await setup();
   for (let i = 0; i < ROUNDS; i++) {

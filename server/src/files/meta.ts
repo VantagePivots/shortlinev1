@@ -142,7 +142,8 @@ export const reasonOf = (err: unknown): string => (err instanceof Error ? err.me
 
 /**
  * Deletes a file's bytes and its preview: the only code that removes bytes. Tries both whatever happens to the first;
- * the first failure, or null when both are gone (a key that held nothing counts as gone).
+ * the first failure, or null when both are gone (a key that held nothing counts as gone). A rejection with no reason
+ * (null or undefined) is a failure all the same, given as an `Error`.
  */
 export async function removeBlobs(files: FileStore, accountId: string, fileId: string): Promise<unknown> {
   let failed: unknown = null;
@@ -150,7 +151,7 @@ export async function removeBlobs(files: FileStore, accountId: string, fileId: s
     try {
       await files.delete(key);
     } catch (err) {
-      failed ??= err;
+      failed ??= err ?? new Error('The store rejected a delete without an error');
     }
   }
   return failed;

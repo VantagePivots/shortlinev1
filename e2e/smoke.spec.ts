@@ -1064,7 +1064,7 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
   expect(await pictureSize(page, photoPath)).toEqual([1600, 2400]);
   const served = await page.request.get(photoPath);
   expect([served.status(), served.headers()['content-type'], served.headers()['x-content-type-options'], served.headers()['content-security-policy']])
-    .toEqual([200, 'image/jpeg', 'nosniff', "sandbox; default-src 'none'"]);
+    .toEqual([200, 'image/jpeg', 'nosniff', "sandbox; default-src 'none'; style-src 'unsafe-inline'"]);
   expect(served.headers()['content-disposition']).toContain('inline; filename="IMG_0042.jpg"');
   // It opens full size in a tab of its own; someone not signed in gets nothing.
   const [opened] = await Promise.all([page.waitForEvent('popup'), press(info, photo)]);

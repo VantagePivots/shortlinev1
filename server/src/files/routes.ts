@@ -66,11 +66,20 @@ export function contentDisposition(kind: FileKind | null, name: string): string 
 
 /**
  * The content security policy a stored file is served under: nothing it holds may load or run anything, and it is
- * sandboxed, so even a page opened from it has no origin of its own. A PDF is the one kind not sandboxed, because a
- * browser's PDF viewer draws nothing in a sandboxed document.
+ * sandboxed, so even a page opened from it has no origin of its own.
+ *
+ * | Kind                         | Policy                                                     |
+ * | ---------------------------- | ---------------------------------------------------------- |
+ * | PDF                          | `default-src 'none'`                                       |
+ * | every other kind, and none   | `sandbox; default-src 'none'; style-src 'unsafe-inline'`   |
+ *
+ * A PDF is the one kind not sandboxed, because a browser's PDF viewer draws nothing in a sandboxed document. Inline
+ * styles are allowed so that a picture opened in a tab of its own keeps the browser's own layout (centred, scaled to
+ * the window); the browser's image page sets them, a stored file cannot (no kind served inline holds markup), and
+ * `sandbox` still blocks every script.
  */
 export function contentSecurityPolicy(kind: FileKind | null): string {
-  return kind?.id === 'pdf' ? "default-src 'none'" : "sandbox; default-src 'none'";
+  return kind?.id === 'pdf' ? "default-src 'none'" : "sandbox; default-src 'none'; style-src 'unsafe-inline'";
 }
 
 /**
