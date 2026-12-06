@@ -10,22 +10,19 @@ import { accountTimeZone } from '../accounts/timeZone.js';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import type { RecordStore } from '../records/store.js';
-import { isMissingInput, validateRecordInput } from '../records/validate.js';
+import { FIELD_REQUIRED, isMissingInput, validateRecordInput } from '../records/validate.js';
 import { plainly, readForm } from './service.js';
 
 export type FormValues = { ok: true; values: Record<string, unknown> } | { ok: false; fields: Record<string, string> };
 
-const REQUIRED = 'This field is required';
-
-/** The form's hidden entries that carry a default rather than asking for a value (see `formInputs`). */
+/** The form's entries on input fields that are not its inputs: hidden, they carry a default instead (see `formInputs`). */
 function hiddenDefaults(form: FormDef, table: TableDef): { entry: FormField; field: FieldDef }[] {
+  const inputs = new Set(formInputs(form.fields, table).map(({ entry }) => entry));
   const byId = new Map(table.fields.map((f) => [f.id, f]));
-  const out: { entry: FormField; field: FieldDef }[] = [];
-  for (const entry of form.fields) {
+  return form.fields.flatMap((entry) => {
     const field = byId.get(entry.fieldId);
-    if (field && isFormInputField(field) && entry.hidden && entry.default !== null) out.push({ entry, field });
-  }
-  return out;
+    return field && isFormInputField(field) && !inputs.has(entry) ? [{ entry, field }] : [];
+  });
 }
 
 const isToday = (entry: FormField, field: FieldDef) => field.type === 'date' && entry.default === TODAY_DEFAULT;
@@ -62,7 +59,7 @@ export function formValues(
     if (!isRequiredOn(entry, field)) continue;
     if (mode === 'update' && !rest.has(field.id)) continue;
     if (isMissingInput(field, rest.get(field.id))) {
-      problems.set(field.id, REQUIRED);
+      problems.set(field.id, FIELD_REQUIRED);
       rest.delete(field.id);
     }
   }

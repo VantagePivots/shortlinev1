@@ -271,7 +271,7 @@ test(`changing a formula racing adding a formula that uses it ${ROUNDS} times le
   // A = [Hours] * 2 on Work Orders. Each round changes A, to text in odd rounds and to [Hours] * 3 in even ones, while
   // a new formula [A] * 2 is added. Whichever goes second is checked against what the first left: A cannot become text
   // once a number formula uses it, and a new [A] * 2 is refused while A is text, so in odd rounds exactly one of them
-  // is done and in even rounds both are. Every refusal is an AppError ('invalid', or 'conflict' for a clash Postgres
+  // is done and in even rounds both are. Every refusal is an AppError ('invalid', or 'busy' for a clash Postgres
   // broke), and no formula is ever left unusable. Each round removes what it added and puts A back, so every round races.
   const y = await buildYard(makeHarness);
   const a = await y.formula(y.workOrders.id, 'A', '[Hours] * 2');
@@ -313,7 +313,7 @@ test(`changing a formula racing adding, on another table, a formula that reaches
 
 test(`two changes to formulas of one app at once, ${ROUNDS} times, never leave a broken formula`, async () => {
   // A = [Hours] * 2 and B = [Hours] + 1. Each round, at once: A becomes text, and B becomes [A] * 2. Either change alone
-  // is fine; together they are not, so one of them must be refused (an AppError, 'invalid' or 'conflict'). Then both are
+  // is fine; together they are not, so one of them must be refused (an AppError, 'invalid' or 'busy'). Then both are
   // put back for the next round.
   const y = await buildYard(makeHarness);
   const a = await y.formula(y.workOrders.id, 'A', '[Hours] * 2');

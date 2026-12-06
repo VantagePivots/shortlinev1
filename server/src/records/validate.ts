@@ -74,6 +74,9 @@ export function checkValue(field: FieldDef, v: unknown): Checked {
   }
 }
 
+/** The message under a required field left without a value. */
+export const FIELD_REQUIRED = 'This field is required';
+
 /**
  * Nothing there for Required: undefined, null, or a value `checkValue` reads as null or as text of only spaces. A value
  * `checkValue` refuses is not missing; its own message says what is wrong with it.
@@ -115,7 +118,7 @@ export function validateRecordInput(
       continue;
     }
     if (field.required && isMissingInput(field, raw)) {
-      problems[id] = 'This field is required';
+      problems[id] = FIELD_REQUIRED;
       continue;
     }
     if (raw === undefined) continue;

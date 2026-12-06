@@ -11,6 +11,7 @@ import { checkFormula, formulaErrorText, recordNameField } from '@shortline/shar
 import { authorize, type AccessContext } from '../access/authorize.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
+import { formsLacking } from '../forms/lacking.js';
 import {
   appChanging, fieldColumns, isDeadlock, isForeignKeyViolation, isQueryCanceled, isUniqueViolation, isUuid, notFound, toFieldDef,
   validateName, type FieldRow,
@@ -18,7 +19,6 @@ import {
 import { columnName, linkIndexName, qualified, quoteIdent } from '../tenant/names.js';
 import { dependentsOfField, dependentsOfTable } from './dependents.js';
 import { checkFieldConfig, formulaTextOf, tablesToLock } from './fieldConfig.js';
-import { formsLacking } from '../forms/service.js';
 import { brokenDependents } from './formulaDesign.js';
 import { PG_TYPE, isCalculatedType, isFieldType, isPlainType, linkColumnSql } from './fieldTypes.js';
 import { getTable, getTables, withFormulaText } from './load.js';
