@@ -2,12 +2,12 @@ import { useEffect, useLayoutEffect, useRef } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReportResult } from '@shortline/shared';
-import { describeReport, problemPlace } from '@shortline/shared/reports';
+import { REPORT_MESSAGES, describeReport, problemPlace } from '@shortline/shared/reports';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { NotFound } from '../tables/TablePage';
 import { Page } from '../ui';
 import { fetchReport, reportKey, reportRunKey, runReport } from './api';
-import { ListResultView, pageText, rangeText } from './ReportResult';
+import { ReportResultView, pageText, rangeText } from './ReportResult';
 
 const LOADING = 'Loading report...';
 const codeOf = (err: unknown) => (err instanceof ApiFailure ? err.code : null);
@@ -99,7 +99,7 @@ function ReportScreen({ reportId }: { reportId: string }) {
   const failed = run.isError && run.data === undefined && runCode !== 'unauthenticated';
   const result = failed ? null : run.data ?? (runCode === 'unauthenticated' ? lastShown.current : null);
   const places = failed ? placesOf(run.error) : null;
-  const status = failed ? '' : !result ? LOADING : result.kind === 'list' ? rangeText(result) : '';
+  const status = failed ? '' : !result ? LOADING : result.kind === 'list' ? rangeText(result) : result.truncated ? REPORT_MESSAGES.truncated : '';
 
   return (
     <section className="page wide report-page">
@@ -122,12 +122,12 @@ function ReportScreen({ reportId }: { reportId: string }) {
           <button type="button" onClick={tryAgain}>Try again</button>
         </>
       ) : null}
-      {result?.kind === 'list' ? (
+      {result ? (
         <>
           <div aria-busy={run.isPlaceholderData || undefined}>
-            <ListResultView table={table} result={result} name={report.name} />
+            <ReportResultView table={table} body={report} result={result} name={report.name} />
           </div>
-          {result.records.length > 0 ? (
+          {result.kind === 'list' && result.records.length > 0 ? (
             <nav aria-label="Pages" className="report-paging">
               <p>{rangeText(result)}</p>
               <p>{pageText(result)}</p>

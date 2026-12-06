@@ -1,11 +1,12 @@
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useLocation, useNavigate } from 'react-router-dom';
-import type { ListResult } from '@shortline/shared';
+import type { ListResult, SummaryResult } from '@shortline/shared';
 import { App } from '../App';
+import { loads } from '../forms/fixtures';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { openPage1, openPage2, openView, order } from './fixtures';
-import { pageText, rangeText } from './ReportResult';
+import { loadsResult, loadsThisMonth, loadsView, openPage1, openPage2, openView, order } from './fixtures';
+import { ReportResultView, pageText, rangeText } from './ReportResult';
 
 const base = { 'GET /api/me': { body: owner }, 'GET /api/reports/rp1': { body: openView } };
 const rowTexts = (table: HTMLElement) => within(table).getAllByRole('row').map((r) => Array.from(r.querySelectorAll('th, td')).map((c) => c.textContent));
@@ -183,6 +184,102 @@ describe('on a desktop', () => {
   });
 });
 
+describe('a summary report', () => {
+  const summary = (result: SummaryResult) => mockApi({ 'GET /api/me': { body: owner }, 'GET /api/reports/rp2': { body: loadsView }, 'GET /api/reports/rp2/run': { body: result } });
+
+  test('a summary: each farm unit with its count and values, its days indented under it, and the grand total', async () => {
+    summary(loadsResult);
+    renderApp(<App />, '/reports/rp2');
+    expect(await screen.findByText('Loads where Date is this month, grouped by Farm unit and Date (by day), showing the count, the sum of Net weight and the average of Net weight')).toBeInTheDocument();
+    const table = await screen.findByRole('table');
+    expect(rowTexts(table)).toEqual([
+      ['Farm unit, then Date', 'Count', 'Sum of Net weight', 'Average of Net weight'],
+      ['North 40', '3', '150000.3', '50000.1'],
+      ['2026-12-01', '2', '99000.3', '49500.15'],
+      ['2026-12-03', '1', '51000', '51000'],
+      ['South 80', '1', '30999.5', '30999.5'],
+      ['2026-12-02', '1', '30999.5', '30999.5'],
+      ['Total', '4', '180999.8', '45249.95']]);
+    expect(within(table).getAllByRole('row')[2]).toHaveClass('level-2');
+    expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument();
+  });
+
+  test('the table is named by the report, sits in the box that scrolls, and its headings, group names and total are headings', async () => {
+    summary(loadsResult);
+    renderApp(<App />, '/reports/rp2?page=7');
+    const table = await screen.findByRole('table', { name: 'Loads this month by farm unit' });
+    expect(table.parentElement).toHaveClass('report-scroll');
+    expect(within(table).getAllByRole('columnheader').map((h) => h.getAttribute('scope'))).toEqual(['col', 'col', 'col', 'col']);
+    expect(within(table).getByRole('rowheader', { name: 'North 40' })).toHaveAttribute('scope', 'row');
+    // A day under a farm unit is told apart from a first-level group by more than its indentation.
+    expect(within(table).getByRole('rowheader', { name: '2026-12-01, in North 40' })).toHaveAttribute('scope', 'row');
+    expect(within(table).getByRole('rowheader', { name: 'Total' }).closest('tfoot')).not.toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('');
+    expect(fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/run'))).toHaveLength(1);
+  });
+
+  test('counts show thousands, values are the text they came in, and a value of nothing is a dash', async () => {
+    summary({ kind: 'summary', truncated: false, total: { count: 1234567, values: ['12345678901234567890.123456789', null] },
+      groups: [{ value: null, label: '(empty)', count: 1234567, values: ['12345678901234567890.123456789', null], groups: [
+        { value: null, label: '(empty)', count: 1234567, values: ['12345678901234567890.123456789', null], groups: null }] }] });
+    renderApp(<App />, '/reports/rp2');
+    const table = await screen.findByRole('table');
+    expect(rowTexts(table).slice(1)).toEqual([
+      ['(empty)', '1,234,567', '12345678901234567890.123456789', '—'],
+      ['(empty)', '1,234,567', '12345678901234567890.123456789', '—'],
+      ['Total', '1,234,567', '12345678901234567890.123456789', '—']]);
+  });
+
+  test('with no groups the page says no records match, and draws no table', async () => {
+    summary({ kind: 'summary', truncated: false, total: { count: 0, values: [null, null] }, groups: [] });
+    renderApp(<App />, '/reports/rp2');
+    expect(await screen.findByText('No records match this report.')).toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+  });
+
+  test('a cut-off result says so above the table from the first draw, and its last farm unit says its days are not all shown', async () => {
+    const cut = { ...loadsResult, truncated: true, groups: [loadsResult.groups[0]!, { ...loadsResult.groups[1]!, groups: [] }] };
+    const gate = { release: () => {} };
+    fetchMock.mockResponse(async (req) => {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/me') return JSON.stringify(owner);
+      if (url.pathname === '/api/reports/rp2') return JSON.stringify(loadsView);
+      await new Promise<void>((resolve) => { gate.release = resolve; });
+      return JSON.stringify(cut);
+    });
+    renderApp(<App />, '/reports/rp2');
+    // The status line is on the page before the run answers, and holds the message once it has.
+    await screen.findByRole('heading', { level: 1, name: 'Loads this month by farm unit' });
+    expect(screen.getByRole('status')).toHaveTextContent('Loading report...');
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/run'))).toBe(true));
+    gate.release();
+    const table = await screen.findByRole('table');
+    const message = 'Showing the first 1,000 groups. Narrow the filter to see the rest.';
+    expect(screen.getAllByRole('status').some((s) => s.textContent === message)).toBe(true);
+    const south = within(table).getByRole('rowheader', { name: 'South 80' }).closest('tbody')!;
+    expect(south).toHaveTextContent(message);
+    expect(within(within(table).getByRole('rowheader', { name: 'North 40' }).closest('tbody')!).queryByText(message)).not.toBeInTheDocument();
+    expect(screen.getAllByText(message)).toHaveLength(2);
+  });
+
+  test('a cut-off report grouped one level deep has only the line above the table', async () => {
+    const oneLevel = { ...loadsThisMonth, kind: 'summary' as const, groups: [{ fieldId: 'f_unit', bucket: null, dir: 'asc' as const }], values: [] };
+    mockApi({ 'GET /api/me': { body: owner }, 'GET /api/reports/rp2': { body: { ...loadsView, report: oneLevel } },
+      'GET /api/reports/rp2/run': { body: { ...loadsResult, truncated: true, groups: loadsResult.groups.map((g) => ({ ...g, groups: null })) } } });
+    renderApp(<App />, '/reports/rp2');
+    await screen.findByRole('table');
+    expect(screen.getAllByText('Showing the first 1,000 groups. Narrow the filter to see the rest.')).toHaveLength(1);
+  });
+
+  test('a field gone from the table is named, not thrown on', () => {
+    const body = { ...loadsView.report, groups: [{ fieldId: 'f_gone', bucket: null, dir: 'asc' as const }], values: [{ fieldId: 'f_gone', fn: 'min' as const }] };
+    renderApp(<ReportResultView table={loads} body={body} result={{ ...loadsResult, groups: [{ ...loadsResult.groups[0]!, groups: null }], total: { count: 3, values: ['1', '2'] } }} />, '/');
+    const heads = within(screen.getByRole('table', { name: loads.name })).getAllByRole('columnheader').map((h) => h.textContent);
+    expect(heads[0]).toBe('A field no longer in this table');
+    expect(heads.slice(1)).toEqual(['Count', 'Smallest of A field no longer in this table']);
+  });
+});
+
 describe('on a phone', () => {
   const original = window.matchMedia;
   beforeEach(() => {
@@ -192,6 +289,14 @@ describe('on a phone', () => {
   });
   afterEach(() => {
     window.matchMedia = original;
+  });
+
+  test('a summary is still one table, in its box', async () => {
+    mockApi({ 'GET /api/me': { body: owner }, 'GET /api/reports/rp2': { body: loadsView }, 'GET /api/reports/rp2/run': { body: loadsResult } });
+    renderApp(<App />, '/reports/rp2');
+    const table = await screen.findByRole('table', { name: 'Loads this month by farm unit' });
+    expect(table.parentElement).toHaveClass('report-scroll');
+    expect(within(table).getAllByRole('row')).toHaveLength(7);
   });
 
   test('each record is a card that opens it, under its group with its count and totals', async () => {

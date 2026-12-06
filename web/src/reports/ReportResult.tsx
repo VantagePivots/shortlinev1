@@ -1,6 +1,6 @@
 import { useId, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import type { FieldDef, ListGroupHead, ListResult, RecordDto, TableDef, TotalValue } from '@shortline/shared';
+import type { FieldDef, ListGroupHead, ListResult, RecordDto, ReportBody, ReportResult, SummaryGroup, SummaryLine, SummaryResult, TableDef, TotalValue } from '@shortline/shared';
 import { FIELD_GONE_NAME } from '@shortline/shared/filter';
 import { REPORT_MESSAGES, TOTAL_NAMES } from '@shortline/shared/reports';
 import { usePhone } from '../usePhone';
@@ -173,5 +173,77 @@ function RecordCard({ table, fields, name, record }: { table: TableDef; fields: 
         </dl>
       </Link>
     </li>
+  );
+}
+
+/** A count as text with thousands separated by commas. */
+const countText = (n: number | string) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+/** A value as it arrived (nothing parsed or rounded); `—` for none. */
+const valueText = (v: string | null) => v ?? '—';
+
+/**
+ * A summary report's result, read-only, as one table on every screen: each first-level group a line with its count and
+ * values, its second-level groups after it (indented, and named for their group to a screen reader), the grand total
+ * last. `groupNames` and `valueNames` are the headings, as the report as run names them. A first-level group cut off by
+ * the group limit says its groups are not all shown. `name` names the table for a screen reader.
+ */
+export function SummaryResultView({ result, groupNames, valueNames, name }: { result: SummaryResult; groupNames: string[]; valueNames: string[]; name?: string }) {
+  if (result.groups.length === 0) return <p className="report-empty">{REPORT_MESSAGES.noRecords}</p>;
+  const width = valueNames.length + 2;
+  const cells = (line: SummaryLine) => (
+    <>
+      <td>{countText(line.count)}</td>
+      {valueNames.map((_, n) => <td key={n}>{valueText(line.values[n] ?? null)}</td>)}
+    </>
+  );
+  const row = (group: SummaryGroup, parent: SummaryGroup | null) => (
+    <tr key={String(group.value)} className={parent ? 'level-2' : undefined}>
+      <th scope="row" aria-label={parent ? `${group.label}, in ${parent.label}` : undefined}>{group.label}</th>
+      {cells(group)}
+    </tr>
+  );
+  return (
+    <div className="report-scroll">
+      <table className="report-table summary-table">
+        {name ? <caption className="sr-only">{name}</caption> : null}
+        <thead>
+          <tr>
+            <th scope="col">{groupNames.length > 0 ? groupNames.join(', then ') : 'Group'}</th>
+            <th scope="col">Count</th>
+            {valueNames.map((v, n) => <th key={n} scope="col">{v}</th>)}
+          </tr>
+        </thead>
+        {result.groups.map((group, n) => (
+          <tbody key={`${n}:${String(group.value)}`}>
+            {row(group, null)}
+            {(group.groups ?? []).map((inner) => row(inner, group))}
+            {result.truncated && groupNames.length > 1 && n === result.groups.length - 1 ? (
+              <tr className="level-2 cut-off"><td colSpan={width}>{REPORT_MESSAGES.truncated}</td></tr>
+            ) : null}
+          </tbody>
+        ))}
+        <tfoot>
+          <tr className="total-row">
+            <th scope="row">Total</th>
+            {cells(result.total)}
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+  );
+}
+
+/**
+ * A report's result as its kind draws it; a summary's headings come from the report as run. `name` names the table for a
+ * screen reader (the report's name; the table's when not given, as in the designer's preview).
+ */
+export function ReportResultView({ table, body, result, name }: { table: TableDef; body: ReportBody; result: ReportResult; name?: string }) {
+  if (result.kind === 'list') return <ListResultView table={table} result={result} name={name} />;
+  const fieldName = (id: string) => table.fields.find((f) => f.id === id)?.name ?? FIELD_GONE_NAME;
+  const groups = body.kind === 'summary' ? body.groups : [];
+  const values = body.kind === 'summary' ? body.values : [];
+  return (
+    <SummaryResultView result={result} name={name ?? table.name} groupNames={groups.map((g) => fieldName(g.fieldId))}
+      valueNames={values.map((v) => `${TOTAL_NAMES[v.fn]} of ${fieldName(v.fieldId)}`)} />
   );
 }
