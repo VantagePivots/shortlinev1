@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
@@ -387,7 +388,11 @@ test('a field of any other type is asked about as before, and nothing is counted
   renderApp(<FieldMenu field={jobs.fields[0]!} table={jobs} />);
   await user.click(await screen.findByRole('button', { name: 'Field options for Title' }));
   await user.click(screen.getByRole('button', { name: 'Delete field' }));
-  expect(screen.getByRole('alertdialog')).toHaveTextContent('Delete "Title"? This can\'t be undone.');
+  const plain = screen.getByRole('alertdialog');
+  expect(plain).toHaveTextContent('Delete "Title"? This can\'t be undone.');
+  // A question that never waited has no status line: its heading, then Delete and Cancel.
+  expect(within(plain).queryByRole('status')).not.toBeInTheDocument();
+  expect([...plain.children].map((el) => el.tagName)).toEqual(['H2', 'DIV']);
   await new Promise((r) => setTimeout(r, 20));
   expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/files/count'))).toBe(false);
 });
@@ -404,4 +409,54 @@ test('after an attachment field is deleted its table\'s records are asked for ag
   await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
   expect(invalidated.mock.calls.map(([filters]) => JSON.stringify(filters?.queryKey))).toEqual(expect.arrayContaining(['["records","t8"]']));
   expect(client.getQueryCache().findAll({ queryKey: fileCountsKey('t8') })).toEqual([]);
+});
+
+test.each([
+  ['a count', 200, { total: 14, byField: { f_photos: 14 } }, 'Delete "Photos" and 14 attached files? This can\'t be undone.'],
+  ['a count that fails', 503, { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } }, 'Delete "Photos" and its attached files? This can\'t be undone.'],
+  ['no files', 200, { total: 0, byField: {} }, 'Delete "Photos"? This can\'t be undone.'],
+] as const)('the status line that says the files are being counted then says the question, so it is announced: %s', async (_what, status, body, question) => {
+  const held = holdCounts({ 'GET /api/me': { body: owner } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={photosField} table={jobs} />);
+  await openDelete(user);
+  const line = within(await screen.findByRole('dialog', { name: 'Delete Photos' })).getByRole('status');
+  expect(line).toHaveTextContent(/^Counting attached files\.\.\.$/);
+  expect(line).not.toHaveClass('sr-only');
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  held[0]!(status, body);
+  const dialog = await screen.findByRole('alertdialog');
+  // The same element, never mounted again; hidden from sight, as the heading shows the question.
+  expect(within(dialog).getByRole('status')).toBe(line);
+  expect(line).toHaveTextContent(question);
+  expect(line).toHaveClass('sr-only');
+  expect(within(dialog).getByRole('heading')).toHaveTextContent(question);
+});
+
+test('in strict mode opening the question asks for the count once it is open, and the answer is shown', async () => {
+  const held = holdCounts({ 'GET /api/me': { body: owner } });
+  const user = userEvent.setup();
+  renderApp(<StrictMode><FieldMenu field={photosField} table={jobs} /></StrictMode>);
+  await openDelete(user);
+  expect(await screen.findByRole('dialog', { name: 'Delete Photos' })).toHaveTextContent('Counting attached files...');
+  await vi.waitFor(() => expect(held.length).toBeGreaterThan(0));
+  for (const answer of held) answer(200, { total: 7, byField: { f_photos: 7 } });
+  expect(await screen.findByRole('alertdialog')).toHaveTextContent('Delete "Photos" and 7 attached files? This can\'t be undone.');
+});
+
+test('a session that ends during the count leaves the question warning beneath the sign-in dialog; once signed in the files are counted again', async () => {
+  const held = holdCounts({ 'GET /api/me': { body: owner }, 'POST /api/auth/login': { body: {} } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={photosField} table={jobs} />);
+  await openDelete(user);
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  held[0]!(401, { error: { code: 'unauthenticated', message: 'Sign in to continue' } });
+  const session = await screen.findByRole('dialog', { name: SESSION_ENDED_TITLE });
+  expect(screen.getByRole('alertdialog')).toHaveTextContent('Delete "Photos" and its attached files? This can\'t be undone.');
+  await user.type(within(session).getByLabelText('Password'), 'correct horse 1');
+  await user.click(within(session).getByRole('button', { name: 'Sign in' }));
+  await vi.waitFor(() => expect(held).toHaveLength(2));
+  held[1]!(200, { total: 6, byField: { f_photos: 6 } });
+  expect(await screen.findByRole('alertdialog')).toHaveTextContent('Delete "Photos" and 6 attached files? This can\'t be undone.');
+  expect(screen.queryByRole('dialog', { name: SESSION_ENDED_TITLE })).not.toBeInTheDocument();
 });

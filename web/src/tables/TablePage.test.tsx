@@ -396,3 +396,28 @@ test('after a table that held files is deleted, neither its records nor a count 
   expect(client.getQueryCache().findAll({ queryKey: fileCountsKey('t8') })).toEqual([]);
   expect(client.getQueryCache().findAll({ queryKey: recordsKey('t8') })).toEqual([]);
 });
+
+test('a count of the table\'s files already in hand is not shown: the question waits for a new one', async () => {
+  let answer: (status: number, body: unknown) => void = () => undefined;
+  let asked = 0;
+  fetchMock.mockResponse((req) => {
+    const path = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+    if (path === 'GET /api/tables/t8/files/count') {
+      asked += 1;
+      return new Promise((resolve) => { answer = (status, body) => resolve({ status, body: JSON.stringify(body) }); });
+    }
+    const hit = (jobsPage as Record<string, { body: unknown }>)[path];
+    return Promise.resolve(hit ? { status: 200, body: JSON.stringify(hit.body) } : { status: 404, body: '{}' });
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderApp(<App />, '/tables/t8', client);
+  const user = userEvent.setup();
+  const button = await screen.findByRole('button', { name: 'Delete table' });
+  client.setQueryData(fileCountsKey('t8'), { total: 2, byField: { f_photos: 2 } });
+  await user.click(button);
+  expect(await screen.findByRole('dialog', { name: 'Delete Jobs' })).toHaveTextContent('Counting attached files...');
+  expect(screen.queryByText(/2 attached files/)).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(asked).toBe(1));
+  answer(200, { total: 5, byField: { f_photos: 5 } });
+  expect(await screen.findByRole('alertdialog')).toHaveTextContent('Delete "Jobs" and 5 attached files? This can\'t be undone.');
+});

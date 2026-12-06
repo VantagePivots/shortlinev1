@@ -5,7 +5,6 @@ import type { TableDef } from '@shortline/shared';
 import { api, ApiFailure } from '../api/client';
 import { FormAlert, Page, TextField } from '../ui';
 import { AddFieldDialog } from './AddFieldDialog';
-import { forgetFileCounts } from '../files/api';
 import { formsOfDeletedTable, refreshForms } from '../forms/api';
 import { FormsSection } from '../forms/FormsSection';
 import { ConfirmDialog, ConfirmWithFilesDialog, deleteQuestion } from './Dialogs';
@@ -83,9 +82,8 @@ export function TablePage() {
       queryClient.removeQueries({ queryKey: tableKey(tableId) });
       if (appId) await Promise.all([queryClient.invalidateQueries({ queryKey: tablesKey(appId) }), formsOfDeletedTable(queryClient, { id: tableId, appId })]);
       navigate(appId ? `/apps/${appId}` : '/', { replace: true });
-      // Its records and the count of their files went with it; dropped once the page that showed them has gone.
+      // Its records went with it; dropped once the page that showed them has gone.
       queryClient.removeQueries({ queryKey: recordsKey(tableId) });
-      forgetFileCounts(queryClient, tableId);
     },
     onError: (err) => setDeleteError(err instanceof ApiFailure ? err.message : 'Something went wrong. Try again.'),
   });
@@ -106,10 +104,8 @@ export function TablePage() {
   const def = table.data;
   const holdsFiles = def.fields.some((f) => f.type === 'attachment');
 
-  /** Opens the delete question; a table with an attachment field has its files counted afresh each time. */
   function askDelete() {
     setDeleteError(null);
-    if (holdsFiles) forgetFileCounts(queryClient, def.id);
     setDeleting(true);
   }
   return (

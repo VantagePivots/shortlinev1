@@ -295,10 +295,12 @@ fieldset.design-line { min-width: 0; margin: 0; padding: 4px 8px 8px 12px; backg
 .attachments [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 /* An attachment field's cell in the grid: two 40 px thumbnails and the count, wrapping inside the field's width. */
 .grid td.files { vertical-align: middle; }
-.grid-files { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; max-width: 100%; min-height: var(--tap); color: var(--accent); font-weight: 600; }
+.grid-files { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; max-width: 100%; min-height: var(--tap); color: var(--accent); font-weight: 600; text-decoration: none; }
 .grid-files .file-thumb { width: 40px; height: 40px; }
 .grid-files .file-mark { font-size: 0.6rem; }
+/* As in the file list, the link draws no underline of its own: the count carries it, the kind word does not. */
 .grid-files-count { white-space: nowrap; }
+a.grid-files .grid-files-count { text-decoration: underline; }
 /* Says why Save is held while a file uploads; there and empty otherwise, taking no room. */
 .uploads-hold { margin: 8px 0 0; overflow-wrap: anywhere; }
 .uploads-hold:empty { margin: 0; }

@@ -6,7 +6,6 @@ import { FormAlert, TextField } from '../ui';
 import { ChoicesField, linesOf } from './ChoicesField';
 import { ConfirmDialog, ConfirmWithFilesDialog, deleteQuestion, Modal } from './Dialogs';
 import { checkFormulaIn, FormulaEditor } from './FormulaEditor';
-import { forgetFileCounts } from '../files/api';
 import { refreshForms } from '../forms/api';
 import { fetchAppTables, recordsKey, tableKey, tablePath, tablesKey } from './useRecords';
 import { isSimpleValue, offersRequired, recordNameField } from './values';
@@ -147,8 +146,6 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
         refreshForms(queryClient, table),
       ]);
       close();
-      // The field's files went with it; a count taken before says otherwise.
-      if (holdsFiles) forgetFileCounts(queryClient, table.id);
     },
     onError: (err) => setGeneral(err instanceof ApiFailure ? err.message : 'Something went wrong. Try again.'),
   });
@@ -160,10 +157,8 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
     setView('options');
   }
 
-  /** Opens the delete question; for an attachment field the files are counted afresh each time it opens. */
   function askDelete() {
     setGeneral(null);
-    if (holdsFiles) forgetFileCounts(queryClient, table.id);
     setView('delete');
   }
 

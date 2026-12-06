@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { FileCounts } from '@shortline/shared';
 import { attachedFilesText } from '@shortline/shared/files';
-import { fetchFileCounts, fileCountsKey } from '../files/api';
+import { fetchFileCounts, fileCountsKey, forgetFileCounts } from '../files/api';
 import { FormAlert } from '../ui';
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
@@ -67,10 +67,11 @@ interface ConfirmProps {
   /** The whole question, e.g. `Delete "Tractors"? This can't be undone.` */
   question: string;
   /**
-   * Set while the question is not known yet: the dialog has this title, says the files are being counted, and offers
-   * only Cancel. The question then takes over the same dialog, so focus stays in it and goes back to what opened it.
+   * For a question that waits for a count. While `waiting`, the dialog is titled `waitingTitle`, says the files are being
+   * counted, and offers only Cancel. The question then takes over the same dialog, and the same status line, there all
+   * along, changes to it, so it is announced (it is hidden from sight then, as the heading shows it).
    */
-  waitingTitle?: string | undefined;
+  counting?: { waiting: boolean; waitingTitle: string };
   busy?: boolean;
   error?: string | null;
   onConfirm(): void;
@@ -78,11 +79,12 @@ interface ConfirmProps {
 }
 
 /** Asks before a delete. Focus starts on Cancel so a stray Enter never deletes. */
-export function ConfirmDialog({ question, waitingTitle, busy = false, error = null, onConfirm, onCancel }: ConfirmProps) {
-  const waiting = waitingTitle !== undefined;
+export function ConfirmDialog({ question, counting, busy = false, error = null, onConfirm, onCancel }: ConfirmProps) {
+  const waiting = counting?.waiting === true;
   return (
-    <Modal title={waiting ? waitingTitle : question} role={waiting ? 'dialog' : 'alertdialog'} onClose={onCancel}>
-      {waiting ? <p role="status">Counting attached files...</p> : <FormAlert message={error} />}
+    <Modal title={waiting ? counting!.waitingTitle : question} role={waiting ? 'dialog' : 'alertdialog'} onClose={onCancel}>
+      {counting ? <p role="status" className={waiting ? undefined : 'sr-only'}>{waiting ? 'Counting attached files...' : question}</p> : null}
+      {waiting ? null : <FormAlert message={error} />}
       <div className="actions">
         {waiting ? null : <button type="button" className="danger" disabled={busy} onClick={onConfirm}>Delete</button>}
         <button type="button" autoFocus onClick={onCancel}>Cancel</button>
@@ -91,7 +93,7 @@ export function ConfirmDialog({ question, waitingTitle, busy = false, error = nu
   );
 }
 
-interface ConfirmWithFilesProps extends Omit<ConfirmProps, 'question' | 'waitingTitle'> {
+interface ConfirmWithFilesProps extends Omit<ConfirmProps, 'question' | 'counting'> {
   /** The name of what is deleted: a field or a table. */
   name: string;
   /** The table whose files are counted. */
@@ -101,14 +103,24 @@ interface ConfirmWithFilesProps extends Omit<ConfirmProps, 'question' | 'waiting
 }
 
 /**
- * Asks before deleting something that holds attached files, saying how many go with it. The files are counted while the
- * question is open, and whatever opens it calls `forgetFileCounts` first, so an earlier answer is never shown. Until the
- * answer only Cancel is offered; a count that cannot be had still warns that files go with it.
+ * Asks before deleting something that holds attached files, saying how many go with it. Each time it opens it first
+ * drops every count of the table held so far (an answer kept from before, or one still on its way) and then counts
+ * afresh, so an earlier answer is never shown. Until the answer only Cancel is offered; a count that cannot be had still
+ * warns that files go with it.
  */
 export function ConfirmWithFilesDialog({ name, tableId, filesOf, ...rest }: ConfirmWithFilesProps) {
-  const counts = useQuery({ queryKey: fileCountsKey(tableId), queryFn: () => fetchFileCounts(tableId), gcTime: 0 });
-  const question = counts.data ? deleteQuestion(name, filesOf(counts.data)) : deleteWithFilesQuestion(name);
-  return <ConfirmDialog {...rest} question={question} waitingTitle={counts.isPending ? `Delete ${name}` : undefined} />;
+  const queryClient = useQueryClient();
+  // The count is asked for only once the old ones are dropped. Dropping them in an effect, before any request of this
+  // dialog's own, keeps a second pass of the effect (strict mode) from cancelling that request.
+  const [cleared, setCleared] = useState(false);
+  useEffect(() => {
+    forgetFileCounts(queryClient, tableId);
+    setCleared(true);
+  }, [queryClient, tableId]);
+  const counts = useQuery({ queryKey: fileCountsKey(tableId), queryFn: () => fetchFileCounts(tableId), enabled: cleared, gcTime: 0 });
+  const waiting = !cleared || counts.isPending;
+  const question = !waiting && counts.data ? deleteQuestion(name, filesOf(counts.data)) : deleteWithFilesQuestion(name);
+  return <ConfirmDialog {...rest} question={question} counting={{ waiting, waitingTitle: `Delete ${name}` }} />;
 }
 
 export const deleteQuestion = (name: string, files = 0) =>

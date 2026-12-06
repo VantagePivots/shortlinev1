@@ -681,12 +681,12 @@ export function queuedIds(h: Harness): Promise<string[]>;     // file ids in cor
 
 | Route | Answer |
 | --- | --- |
-| `GET /api/tables/:tableId/files/count` | 200 `FileCounts`; needs `view` on the table |
+| `GET /api/tables/:tableId/files/count` | 200 `FileCounts`; needs `design` on the table, as the deletes it serves do |
 
 - `addField` takes `type: 'attachment'` with `required` and nothing else: it runs no DDL, as for a lookup. `config` on it is the field message `config`: `Only link, lookup, rollup and formula fields have settings`; `options` is refused as for any field that is not a choice. `required: true` is still refused while a form lacks the field (`formsLacking`, unchanged).
 - `updateField` renames it and changes `required`, unchanged. `deleteField` drops a column only when `hasColumn` holds; deleting the `core.fields` row removes the field's `core.files` rows through the foreign key, and the trigger queues each blob. `deleteTable` and `deleteApp` need no change for the same reason. No delete is refused because of files.
 - Choosing an attachment field as the record name (`PATCH /api/tables/:tableId` with `labelFieldId`) is the field message `labelFieldId`: `ATTACHMENT_CANT.nameRecords`. A lookup or rollup that names one, and a formula that uses one, are refused by the shared rules of Task 1 through the existing checks, under `targetFieldId` and `expression`.
-- The count route resolves its table with `resolveTableContext`, asks `authorize(ctx, 'view', table.id)` (refused: `forbidden`, `You don't have access to this table`), and answers `fileCounts`. It is what the delete questions of Task 13 read.
+- The count route resolves its table with `resolveTableContext`, requires `design` on the table through `requireDesign(ctx, table.id)` as `deleteTable` does (refused: `forbidden`, `You don't have access to this app`, as any design route answers), and answers `fileCounts` under `storeError`. It is what the delete questions of Task 13 read.
 - Errors: the new statements are one select and the cascade inside `designTransaction`, whose mapper already answers a deadlock or a cut-off statement as `busy`.
 - Until Task 7 the record store neither reads nor writes an attachment field: a read leaves it out, and a value sent for it is refused. The web app cannot make one until Task 13.
 
