@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { ListResult, SummaryResult } from '@shortline/shared';
@@ -23,16 +23,22 @@ function Where() {
 }
 const renderAt = (path: string) => renderApp(<><App /><Where /></>, path);
 
-/** Answers the report and its runs; the run of `held` waits for `gate.release`. Page 2 is answered with openPage2. */
+/**
+ * Answers the report and its runs; each run of `held` waits for `gate.release`, then answers `gate.answer` when one is
+ * set. Page 2 is otherwise answered with openPage2, any other page with openPage1.
+ */
 function gatedRun(held: string) {
-  const gate = { release: () => {} };
+  const gate = { release: () => {}, answer: null as { status: number; body: unknown } | null };
   fetchMock.mockResponse(async (req) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/api/me') return JSON.stringify(owner);
     if (url.pathname === '/api/reports/rp1') return JSON.stringify(openView);
     if (url.pathname === '/api/reports/rp1/run') {
       const page = url.searchParams.get('page');
-      if (page === held) await new Promise<void>((resolve) => { gate.release = resolve; });
+      if (page === held) {
+        await new Promise<void>((resolve) => { gate.release = resolve; });
+        if (gate.answer) return { status: gate.answer.status, body: JSON.stringify(gate.answer.body) };
+      }
       return JSON.stringify(page === '2' ? openPage2 : openPage1);
     }
     return { status: 404, body: JSON.stringify({ error: { code: 'not_found', message: 'unmocked' } }) };
@@ -179,7 +185,9 @@ describe('on a desktop', () => {
     renderAt('/reports/rp1?page=9');
     expect(await screen.findByText('Kubota M7 (continued)')).toBeInTheDocument();
     await vi.waitFor(() => expect(where.path).toBe('/reports/rp1?page=2'));
-    expect(runsAsked()[0]).toBe('/api/reports/rp1/run?page=9');
+    await act(async () => {});
+    // The page shown is the one already answered: the report runs once.
+    expect(runsAsked()).toEqual(['/api/reports/rp1/run?page=9']);
     expect(screen.getByRole('navigation', { name: 'Pages' })).toHaveTextContent('Page 2 of 2');
   });
 });
@@ -434,4 +442,66 @@ test('a session that ends while the next page loads opens the sign-in dialog ove
   await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   expect(await screen.findByText('Kubota M7 (continued)')).toBeInTheDocument();
   expect(screen.getByRole('navigation', { name: 'Pages' })).toHaveTextContent('101–104 of 104');
+});
+
+describe('a press answered with a failure leaves focus on the heading, with the failure in its alert', () => {
+  const BUSY = { status: 503, body: { error: { code: 'busy', message: 'This report took too long to run. Narrow its filter and try again.' } } };
+
+  test('Next answered busy: the alert says so, Try again is offered, and focus is on the heading', async () => {
+    const gate = gatedRun('2');
+    gate.answer = BUSY;
+    renderAt('/reports/rp1');
+    const user = userEvent.setup();
+    await screen.findByRole('table');
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await vi.waitFor(() => expect(runsAsked().at(-1)).toContain('/api/reports/rp1/run?page=2'));
+    expect(screen.getByRole('button', { name: 'Next' })).toHaveFocus();
+    gate.release();
+    expect(await screen.findByRole('alert')).toHaveTextContent('This report took too long to run. Narrow its filter and try again.');
+    await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+  });
+
+  test('Next answered with a report that needs changing: the places are listed and focus is on the heading', async () => {
+    const gate = gatedRun('2');
+    gate.answer = { status: 422, body: { error: { code: 'invalid', message: 'This report needs changing before it can run.',
+      fields: { 'sort.0': "Records can't be sorted by this field" } } } };
+    renderAt('/reports/rp1');
+    const user = userEvent.setup();
+    await screen.findByRole('table');
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await vi.waitFor(() => expect(runsAsked().at(-1)).toContain('/api/reports/rp1/run?page=2'));
+    gate.release();
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getAllByRole('listitem').map((li) => li.textContent)).toEqual(["Sort 1: Records can't be sorted by this field"]);
+    await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+  });
+
+  test('Try again answered busy again: the alert and its button stay while it runs, the failure is a new alert, and Try again still works', async () => {
+    const gate = gatedRun('1');
+    gate.answer = BUSY;
+    renderAt('/reports/rp1');
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' });
+    await vi.waitFor(() => expect(runsAsked()).toHaveLength(1));
+    gate.release();
+    const first = await screen.findByRole('alert');
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(runsAsked()).toHaveLength(2));
+    // While it runs again the failure and its button stay, and focus stays on the button.
+    expect(screen.getByRole('alert')).toHaveTextContent('This report took too long to run.');
+    expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
+    gate.release();
+    // The same words again arrive in a new alert, so they are announced again.
+    await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
+    expect(screen.getByRole('alert')).toHaveTextContent('This report took too long to run.');
+    await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+    gate.answer = null;
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(runsAsked()).toHaveLength(3));
+    gate.release();
+    expect(await screen.findByRole('table')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+  });
 });

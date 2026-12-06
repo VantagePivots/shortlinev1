@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReportResult } from '@shortline/shared';
@@ -35,19 +35,29 @@ function ReportScreen({ reportId }: { reportId: string }) {
   const page = pageParam(params.get('page'));
   const queryClient = useQueryClient();
   const view = useQuery({ queryKey: reportKey(reportId), queryFn: () => fetchReport(reportId) });
-  // While another page loads, the last one stays on screen.
-  const run = useQuery({ queryKey: reportRunKey(reportId, page), queryFn: () => runReport(reportId, page), placeholderData: keepPreviousData });
+  // While another page loads, the last one stays on screen. A page just answered is not asked for again at once (the
+  // address naming the last page when one past it was asked for is served from that answer).
+  const run = useQuery({
+    queryKey: reportRunKey(reportId, page), queryFn: () => runReport(reportId, page), placeholderData: keepPreviousData, staleTime: 30_000,
+  });
   const heading = useRef<HTMLHeadingElement>(null);
-  // Set by Previous, Next and Try again, whose buttons may be gone or unavailable once the page they asked for is drawn:
-  // focus then goes to the heading.
+  // Set by Previous, Next and Try again, whose buttons may be gone or unavailable once the run they asked for is
+  // answered: focus then goes to the heading, whether the run was drawn or failed. A failure is heard from its alert,
+  // which is a new element for each failure.
   const focusHeading = useRef(false);
   // The last result drawn. A run that met a session that ended leaves it on screen while the person signs in again.
   const lastShown = useRef<ReportResult | null>(null);
+  // The failure Try again is running again: it stays on screen, with its button, until the run is answered.
+  const [retrying, setRetrying] = useState<{ error: Error; at: number } | null>(null);
   const settled = run.data !== undefined && !run.isPlaceholderData;
-  if (settled) lastShown.current = run.data;
+  const runCode = codeOf(run.error);
+  const failedNow = run.isError && run.data === undefined && runCode !== 'unauthenticated';
 
   useLayoutEffect(() => {
-    if (!settled || !focusHeading.current || !heading.current) return;
+    if (settled) lastShown.current = run.data;
+    // Cleared once the run Try again asked for is answered.
+    if (retrying && !run.isFetching && (settled || run.isError)) setRetrying(null);
+    if (!(settled || failedNow) || !focusHeading.current || !heading.current) return;
     focusHeading.current = false;
     heading.current.focus();
   });
@@ -62,11 +72,10 @@ function ReportScreen({ reportId }: { reportId: string }) {
       next.set('page', String(answered));
       return next;
     }, { replace: true });
-  }, [answered, page]);
+  }, [answered, page, reportId, queryClient, setParams, run.data]);
 
   if (view.isPending) return <p role="status" className="page">{LOADING}</p>;
   const viewCode = codeOf(view.error);
-  const runCode = codeOf(run.error);
   if (viewCode === 'not_found' || runCode === 'not_found') return <NotFound what="report" backTo="/" backLabel="Back to your apps" />;
   if (!view.data) {
     // A session that ended: the sign-in dialog is over the page, and the report is read again once it is closed.
@@ -92,13 +101,16 @@ function ReportScreen({ reportId }: { reportId: string }) {
   }
 
   function tryAgain() {
+    if (run.isFetching || !run.error) return;
     focusHeading.current = true;
+    setRetrying({ error: run.error, at: run.errorUpdatedAt });
     void run.refetch();
   }
 
-  const failed = run.isError && run.data === undefined && runCode !== 'unauthenticated';
+  const failure = failedNow ? { error: run.error, at: run.errorUpdatedAt } : retrying && run.isFetching ? retrying : null;
+  const failed = failure !== null;
   const result = failed ? null : run.data ?? (runCode === 'unauthenticated' ? lastShown.current : null);
-  const places = failed ? placesOf(run.error) : null;
+  const places = failure ? placesOf(failure.error) : null;
   const status = failed ? '' : !result ? LOADING : result.kind === 'list' ? rangeText(result) : result.truncated ? REPORT_MESSAGES.truncated : '';
 
   return (
@@ -110,15 +122,15 @@ function ReportScreen({ reportId }: { reportId: string }) {
       {/* Shown to everyone who can open the report until roles decide who may change it. */}
       <p className="report-actions"><Link className="button" to={`/reports/${encodeURIComponent(reportId)}/edit`}>Edit report</Link></p>
       <p role="status" className="report-range">{status}</p>
-      {failed && places ? (
-        <div role="alert" className="form-alert report-problems">
-          <p>{run.error.message}</p>
+      {failure && places ? (
+        <div key={failure.at} role="alert" className="form-alert report-problems">
+          <p>{failure.error.message}</p>
           <ul>{places.map(([place, message]) => <li key={place}>{`${problemPlace(place)}: ${message}`}</li>)}</ul>
         </div>
       ) : null}
-      {failed && !places ? (
+      {failure && !places ? (
         <>
-          <p role="alert" className="form-alert">{run.error.message}</p>
+          <p key={failure.at} role="alert" className="form-alert">{failure.error.message}</p>
           <button type="button" onClick={tryAgain}>Try again</button>
         </>
       ) : null}
