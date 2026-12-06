@@ -201,6 +201,70 @@ test('a second refusal of the same words is a new alert, so it is announced agai
   expect(del).toHaveFocus();
 });
 
+test('a list already shown that fails to be read again stays, said to be out of date, with Try again beside it', async () => {
+  // The first read answers both reports; the delete goes through; the read after it is refused, then held, then answered.
+  let reads = 0;
+  const held: ((status: number, body: unknown) => void)[] = [];
+  fetchMock.mockResponse((req) => {
+    const path = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+    if (path === 'GET /api/me') return Promise.resolve({ status: 200, body: JSON.stringify(owner) });
+    if (path === 'DELETE /api/reports/rp3') return Promise.resolve({ status: 204 });
+    if (path === 'GET /api/tables/t20/reports') {
+      reads += 1;
+      if (reads === 1) return Promise.resolve({ status: 200, body: JSON.stringify(two) });
+      if (reads === 2) return Promise.resolve({ status: 503, body: JSON.stringify(busy) });
+      return new Promise((resolve) => held.push((status, body) => resolve({ status, body: JSON.stringify(body) })));
+    }
+    return Promise.resolve({ status: 404, body: JSON.stringify({ error: { code: 'not_found', message: `unmocked ${path}` } }) });
+  });
+  renderApp(<ReportsSection table={workOrders} />);
+  const user = userEvent.setup();
+  const section = await screen.findByRole('region', { name: 'Reports' });
+  await user.click(await within(section).findByRole('button', { name: 'Delete Overdue work orders' }));
+  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+  expect(await within(section).findByRole('alert')).toHaveTextContent(
+    "The reports couldn't be read again, so this list may be out of date. Someone else is changing this app. Try again.");
+  expect(within(section).getAllByRole('listitem')).toHaveLength(2);
+  const retry = within(section).getByRole('button', { name: 'Try again' });
+  await user.click(retry);
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  expect(retry).toHaveAttribute('aria-disabled', 'true');
+  expect(retry).toHaveFocus();
+  expect(within(section).getByRole('status')).toHaveTextContent('Loading reports...');
+  await user.click(retry);
+  expect(reads).toBe(3);
+  held[0]!(200, [two[0]]);
+  await vi.waitFor(() => expect(within(section).getByRole('heading', { name: 'Reports' })).toHaveFocus());
+  expect(within(section).queryByRole('alert')).not.toBeInTheDocument();
+  expect(within(section).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+  expect(within(section).getAllByRole('listitem')).toHaveLength(1);
+});
+
+test('while a delete is out Cancel and Escape are held too; after a refusal both work again', async () => {
+  const held = gate({ 'GET /api/me': { body: owner }, 'GET /api/tables/t20/reports': { body: two } }, ['DELETE /api/reports/rp3']);
+  renderApp(<ReportsSection table={workOrders} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Delete Overdue work orders' }));
+  const dialog = screen.getByRole('alertdialog');
+  const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  expect(cancel).toHaveAttribute('aria-disabled', 'true');
+  expect(cancel).not.toBeDisabled();
+  await user.keyboard('{Escape}');
+  await user.click(cancel);
+  expect(screen.getByRole('alertdialog')).toBe(dialog);
+  held[0]!(503, busy);
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(busy.error.message);
+  expect(cancel).not.toHaveAttribute('aria-disabled');
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Delete Overdue work orders' }));
+  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'DELETE')).toHaveLength(1);
+});
+
 test('a deleted report is dropped from what was read of it, so its address says it is gone at once', async () => {
   mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t20/reports': { body: two }, 'DELETE /api/reports/rp3': { status: 204 } });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

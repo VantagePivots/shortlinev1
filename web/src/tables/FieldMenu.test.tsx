@@ -657,3 +657,48 @@ test('while a field delete is out Delete is held, a press sends nothing, and a r
   await user.keyboard('{Escape}');
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
 });
+
+test('a list held from before whose new read fails adds nothing to the question', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t8/reports': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(reportsKey('t8'), jobReports);
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={jobs3.fields[0]!} table={jobs3} />, '/', client);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Title' }));
+  await user.click(screen.getByRole('button', { name: 'Delete field' }));
+  await vi.waitFor(() => expect(client.getQueryState(reportsKey('t8'))?.status).toBe('error'));
+  expect(client.getQueryData(reportsKey('t8'))).toEqual(jobReports);
+  expect(within(screen.getByRole('alertdialog')).getByRole('heading')).toHaveTextContent(/^Delete "Title"\? This can't be undone\.$/);
+});
+
+test('a field delete refused twice in the same words is a new alert the second time', async () => {
+  const releases: (() => void)[] = [];
+  fetchMock.mockResponse((req) => {
+    const path = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+    if (path === 'DELETE /api/fields/f_jtitle') {
+      return new Promise((resolve) => releases.push(() => resolve({ status: 409, body: JSON.stringify({ error: { code: 'conflict', message: 'Reports depend on this field: Photo check' } }) })));
+    }
+    if (path === 'GET /api/me') return Promise.resolve({ status: 200, body: JSON.stringify(owner) });
+    if (path === 'GET /api/tables/t8/reports') return Promise.resolve({ status: 200, body: JSON.stringify(blockingTitle) });
+    return Promise.resolve({ status: 404, body: JSON.stringify({ error: { code: 'not_found', message: `unmocked ${path}` } }) });
+  });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={jobs.fields[0]!} table={jobs} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Title' }));
+  await user.click(screen.getByRole('button', { name: 'Delete field' }));
+  const dialog = screen.getByRole('alertdialog');
+  const del = within(dialog).getByRole('button', { name: 'Delete' });
+  await user.click(del);
+  await vi.waitFor(() => expect(releases).toHaveLength(1));
+  releases[0]!();
+  const first = await within(dialog).findByRole('alert');
+  await user.click(del);
+  await vi.waitFor(() => expect(releases).toHaveLength(2));
+  // While the second delete is out the first refusal is not shown; the answer then draws a new alert.
+  expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+  releases[1]!();
+  const second = await within(dialog).findByRole('alert');
+  expect(second).not.toBe(first);
+  expect(second).toHaveTextContent('Reports depend on this field: Photo check');
+  expect(del).toHaveFocus();
+});

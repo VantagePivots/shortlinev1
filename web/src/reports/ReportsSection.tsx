@@ -8,6 +8,8 @@ import { failureMessage } from '../tables/saveFailure';
 import { deleteReport, fetchReports, forgetReport, refreshReports, reportsKey } from './api';
 
 const LOADING = 'Loading reports...';
+/** Said before the failure when the list shown is the one read before. */
+const STALE = "The reports couldn't be read again, so this list may be out of date.";
 
 /** A table's reports, each to open, change or delete, and the way to make a new one. */
 export function ReportsSection({ table }: { table: TableDef }) {
@@ -70,7 +72,8 @@ export function ReportsSection({ table }: { table: TableDef }) {
   }
 
   const rerunning = retrying !== null && fetching;
-  const failure = rerunning ? retrying : reports.isError && !reports.data ? { error: reports.error, at: reports.errorUpdatedAt } : null;
+  // The last read failed: said whether or not a list is shown. A list already shown stays beneath, said to be out of date.
+  const failure = rerunning ? retrying : reports.isError ? { error: reports.error, at: reports.errorUpdatedAt } : null;
   const loading = rerunning || (reports.isPending && failure === null);
 
   return (
@@ -79,7 +82,7 @@ export function ReportsSection({ table }: { table: TableDef }) {
       <p role="status" className="hint">{loading ? LOADING : ''}</p>
       {failure ? (
         <>
-          <p key={failure.at} role="alert" className="hint">{failure.error.message}</p>
+          <p key={failure.at} role="alert" className="hint">{reports.data ? `${STALE} ${failure.error.message}` : failure.error.message}</p>
           <button type="button" aria-disabled={rerunning || undefined} onClick={tryAgain}>Try again</button>
         </>
       ) : null}

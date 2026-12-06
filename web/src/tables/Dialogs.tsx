@@ -80,18 +80,19 @@ interface ConfirmProps {
 }
 
 /**
- * Asks before a delete. Focus starts on Cancel so a stray Enter never deletes. While the delete is out, Delete is held
- * rather than disabled (a press sends nothing), so focus never leaves the dialog; a refusal is a new alert each time.
+ * Asks before a delete. Focus starts on Cancel so a stray Enter never deletes. While the delete is out, Delete and Cancel
+ * are held rather than disabled (a press does nothing) and Escape does nothing, so focus never leaves the dialog and the
+ * dialog stays until the answer: a refusal is seen in it, as a new alert each time.
  */
 export function ConfirmDialog({ question, counting, busy = false, error = null, onConfirm, onCancel }: ConfirmProps) {
   const waiting = counting?.waiting === true;
   return (
-    <Modal title={waiting ? counting!.waitingTitle : question} role={waiting ? 'dialog' : 'alertdialog'} onClose={onCancel}>
+    <Modal title={waiting ? counting!.waitingTitle : question} role={waiting ? 'dialog' : 'alertdialog'} onClose={() => { if (!busy) onCancel(); }}>
       {counting ? <p role="status" className={waiting ? undefined : 'sr-only'}>{waiting ? 'Counting attached files...' : question}</p> : null}
       {waiting || busy ? null : <FormAlert message={error} />}
       <div className="actions">
         {waiting ? null : <button type="button" className="danger" aria-disabled={busy || undefined} onClick={() => { if (!busy) onConfirm(); }}>Delete</button>}
-        <button type="button" autoFocus onClick={onCancel}>Cancel</button>
+        <button type="button" autoFocus aria-disabled={busy || undefined} onClick={() => { if (!busy) onCancel(); }}>Cancel</button>
       </div>
     </Modal>
   );
