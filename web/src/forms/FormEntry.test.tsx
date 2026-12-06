@@ -219,7 +219,7 @@ test('a required link field\'s search box is aria-required', async () => {
   expect(screen.getByRole('searchbox', { name: 'Search for Farm unit' })).toHaveAttribute('aria-required', 'true');
 });
 
-test('while an entry is on its way the input being typed in keeps focus and takes no typing; after the answer it takes typing again', async () => {
+test('while an entry is on its way the input being typed in keeps focus and takes no typing; after the answer the alert has focus and the input takes typing again', async () => {
   const gate = { release: () => {} };
   fetchMock.mockResponse(async (req) => {
     const url = new URL(req.url, 'http://localhost');
@@ -243,9 +243,11 @@ test('while an entry is on its way the input being typed in keeps focus and take
   expect(ticket).toHaveValue('T-101');
   gate.release();
   expect(await screen.findByRole('alert')).toHaveTextContent(`Not saved. ${BUSY}`);
-  expect(ticket).toHaveFocus();
+  // A failure with no message under an input is brought to the person: its alert, right above the buttons, has focus.
+  expect(screen.getByRole('alert')).toHaveFocus();
   expect(ticket).not.toHaveAttribute('readonly');
   expect(ticket).toHaveValue('T-101');
+  await user.click(ticket);
   await user.type(ticket, '2');
   expect(ticket).toHaveValue('T-1012');
   expect(calls('POST')).toHaveLength(1);
@@ -651,4 +653,97 @@ test('every entry after Save and add another starts with the values the page gav
   await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(2));
   expect(create.mock.calls[1]?.[0]).toEqual({ f_unit: '1', f_truck: '5', f_ticket: 'T-102' });
   expect(bodies('POST')[1]).toEqual({ values: { f_unit: '1', f_truck: '5', f_ticket: 'T-102' } });
+});
+
+test('a saved entry opens from the save\'s answer: when the fetch of its fresh copy fails, the page still shows it with Saved', async () => {
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (url.pathname === '/api/forms/fm1') return JSON.stringify(loadView);
+    if (url.pathname.startsWith('/api/tables/t10/') || url.pathname.startsWith('/api/tables/t11/')) {
+      return JSON.stringify(pickerLists[`GET ${url.pathname}` as keyof typeof pickerLists].body);
+    }
+    if (req.method === 'POST') return { status: 201, body: JSON.stringify(saved1) };
+    if (url.pathname === '/api/tables/t12/records/l1') throw new TypeError('Failed to fetch');
+    return { status: 404, body: '{}' };
+  });
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await fillLoad(user);
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText('Saved')).toBeInTheDocument();
+  await vi.waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]) === '/api/tables/t12/records/l1')).toBe(true));
+  // The failed fetch behind the page changes nothing on it.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(screen.getByText('Saved')).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Ticket')).toHaveValue('T-101');
+  expect(screen.getByLabelText('Gross')).toHaveValue('80000');
+});
+
+test('after Save the saved record\'s page puts focus on its heading, and Saved arrives in a status region already there', async () => {
+  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 201, body: saved1 }, 'GET /api/tables/t12/records/l1': { body: saved1 } });
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await fillLoad(user);
+  // Each status region as it is first put on the page, with the text it held then.
+  const added: string[] = [];
+  const watch = new MutationObserver((changes) => {
+    for (const change of changes) {
+      for (const node of change.addedNodes) {
+        if (!(node instanceof Element)) continue;
+        for (const el of [node, ...node.querySelectorAll('.saved')]) if (el.classList.contains('saved')) added.push(el.textContent ?? '');
+      }
+    }
+  });
+  watch.observe(document.body, { childList: true, subtree: true });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText('Saved')).toBeInTheDocument();
+  watch.disconnect();
+  expect(added).toEqual(['']);
+  expect(screen.getByRole('heading', { level: 1, name: 'Load entry' })).toHaveFocus();
+});
+
+describe('a failed save with no message under an input brings its alert, right above the buttons, to the person', () => {
+  const failures: [string, { status: number; body: unknown } | 'offline', string][] = [
+    ['busy', { status: 503, body: { error: { code: 'busy', message: BUSY } } }, `Not saved. ${BUSY}`],
+    ['a lost connection', 'offline', "Not saved. Can't reach Shortline. Check your connection and try again."],
+    ['a refusal', { status: 403, body: { error: { code: 'forbidden', message: "You don't have access to add records here." } } }, "You don't have access to add records here."],
+    ['a changed form', { status: 409, body: { error: { code: 'conflict', message: 'Changed' } } }, FORM_CHANGED],
+    ['a session that ended', { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in to continue' } } }, 'Not saved. Your session ended. Sign in, then try again.'],
+  ];
+  test.each(failures)('%s', async (_name, answer, text) => {
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolled.push(this); };
+    fetchMock.mockResponse(async (req) => {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/me') return JSON.stringify(owner);
+      if (url.pathname === '/api/forms/fm1') return JSON.stringify(loadView);
+      if (req.method === 'POST') {
+        if (answer === 'offline') throw new TypeError('Failed to fetch');
+        return { status: answer.status, body: JSON.stringify(answer.body) };
+      }
+      return { status: 404, body: '{}' };
+    });
+    renderApp(<App />, '/forms/fm1');
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { name: 'Load entry' });
+    await user.type(screen.getByLabelText('Ticket'), 'T-7');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByText(text, { selector: '[role="alert"] span' });
+    const box = alert.closest('[role="alert"]') as HTMLElement;
+    // Inside the form, after its fields and right before its buttons.
+    expect(box.nextElementSibling).toContainElement(screen.getByRole('button', { name: 'Save' }));
+    expect(box.closest('form')).toContainElement(screen.getByLabelText('Ticket'));
+    expect(scrolled).toContain(box);
+    if (answer !== 'offline' && answer.status === 401) {
+      // The dialog over the page keeps focus; the alert is in view once it closes.
+      expect(await screen.findByRole('dialog', { name: 'Your session ended' })).toContainElement(document.activeElement as HTMLElement);
+    } else {
+      expect(box).toHaveFocus();
+    }
+    expect(screen.getByLabelText('Ticket')).toHaveValue('T-7');
+  });
 });

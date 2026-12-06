@@ -8,7 +8,8 @@ import { CellEditor } from '../tables/CellEditor';
 import { holdProps } from '../tables/hold';
 import { LinkPicker } from '../tables/LinkPicker';
 import { NotFound } from '../tables/TablePage';
-import { mayGoThroughAgain, notSaved } from '../tables/saveFailure';
+import { bringIntoView } from '../tables/SaveAlert';
+import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
 import { fetchTable, tableKey } from '../tables/useRecords';
 import { isLinkValue } from '../tables/values';
 import { Page, TextField } from '../ui';
@@ -18,6 +19,9 @@ import { useLeaveGuard } from './useLeaveGuard';
 const TABLE_CHANGED = "This table's fields have changed since this page was opened. Reload the table to carry on; the choices made here are kept.";
 const NO_INPUTS = 'This table has no fields to fill in yet. Add a field on the table page first.';
 export const LEAVE_DESIGN = 'Leave this page? The changes to this form will be lost.';
+/** Why Save is off, beside it: the name left blank, or a line with a problem. */
+export const NAME_NEEDED = 'Give the form a name';
+export const FIX_LINES = 'Fix the fields marked above';
 
 /** Where a field's line puts it: on the form and shown, on it but not shown (filled with its default), or not on it. */
 type OnForm = 'shown' | 'hidden' | 'off';
@@ -148,7 +152,7 @@ interface Failure { fields: Record<string, string>; alert: string | null; tryAga
 function failureOf(err: unknown, lineIds: readonly string[]): Failure {
   const none: Failure = { fields: {}, alert: null, tryAgain: false, reloadTable: false };
   if (!(err instanceof ApiFailure) || mayGoThroughAgain(err)) {
-    return { ...none, alert: notSaved(err instanceof ApiFailure ? err.message : UNEXPECTED), tryAgain: true };
+    return { ...none, alert: notSaved(failureMessage(err)), tryAgain: true };
   }
   if (err.code === 'conflict') return { ...none, fields: { name: err.message } };
   const { fields, general } = formErrors(err, ['name', ...lineIds]);
@@ -199,6 +203,9 @@ function Designer({ table, form, reload, save }: DesignerProps) {
   const [failure, setFailure] = useState<Failure | null>(null);
   const [reloadError, setReloadError] = useState<string | null>(null);
   const [moved, setMoved] = useState('');
+  // Each failed save, so the page can bring its message to the person once it is drawn.
+  const [failures, setFailures] = useState(0);
+  const alertBox = useRef<HTMLDivElement>(null);
   // The button to put focus on once a moved line is drawn in its new place.
   const [focusAfterMove, setFocusAfterMove] = useState<{ fieldId: string; dir: 'up' | 'down' } | null>(null);
   const bar = useBarPadding();
@@ -220,6 +227,26 @@ function Designer({ table, form, reload, save }: DesignerProps) {
   });
   const hasInputs = table.fields.some(isFormInputField);
   const ready = name.trim() !== '' && Object.keys(problems).length === 0 && !saving;
+  // Why Save is off, said beside it: the list as a whole, a blank name, a line with a problem.
+  const reasons = [problems.fields, name.trim() === '' ? NAME_NEEDED : null, Object.keys(problems).some((k) => k !== 'fields') ? FIX_LINES : null];
+
+  // After a failed save: to the name box when its message is there, else to the first line with one, else to the alert
+  // in the bar beside Save.
+  useEffect(() => {
+    if (failures === 0 || !failure) return;
+    if (failure.fields.name) {
+      const box = document.querySelector<HTMLInputElement>('.form-design [data-name] input');
+      if (box) bringIntoView(box);
+      return;
+    }
+    const line = shownLines.find(({ line: l }) => failure.fields[l.fieldId]);
+    if (line) {
+      const control = document.querySelector(`[data-line="${CSS.escape(line.line.fieldId)}"] .line-body`)?.querySelector<HTMLElement>('input, select, button');
+      if (control) bringIntoView(control);
+      return;
+    }
+    if (alertBox.current) bringIntoView(alertBox.current);
+  }, [failures]);
 
   useEffect(() => {
     if (!focusAfterMove) return;
@@ -268,6 +295,7 @@ function Designer({ table, form, reload, save }: DesignerProps) {
       navigate(`/tables/${table.id}`);
     } catch (err) {
       setFailure(failureOf(err, shownLines.map(({ line }) => line.fieldId)));
+      setFailures((n) => n + 1);
       setSaving(false);
     } finally {
       out.current = false;
@@ -295,12 +323,14 @@ function Designer({ table, form, reload, save }: DesignerProps) {
         <p className="hint">{NO_INPUTS}</p>
       ) : (
         <form className="form-design" noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-          <TextField label="Form name" value={name} error={failure?.fields.name} readOnly={saving}
-            onChange={(e) => {
-              if (out.current) return;
-              setName(e.target.value);
-              withoutMessage('name');
-            }} />
+          <div data-name>
+            <TextField label="Form name" value={name} error={failure?.fields.name} readOnly={saving}
+              onChange={(e) => {
+                if (out.current) return;
+                setName(e.target.value);
+                withoutMessage('name');
+              }} />
+          </div>
           <p role="status" className="sr-only">{moved}</p>
           <ol className="design-lines">
             {shownLines.map(({ line, field }, index) => (
@@ -311,16 +341,17 @@ function Designer({ table, form, reload, save }: DesignerProps) {
               </li>
             ))}
           </ol>
-          {alert ? (
-            <div role="alert" className="form-alert grid-alert">
-              <span>{alert}</span>
-              {failure?.tryAgain && !reloadError ? <button type="button" disabled={saving} onClick={() => void submit()}>Try again</button> : null}
-              {failure?.reloadTable ? <button type="button" onClick={() => void reloadTable()}>Reload the table</button> : null}
-            </div>
-          ) : null}
           <div ref={bar} className="design-actions">
+            {/* In the bar, right above Save, so the bar never covers it. */}
+            {alert ? (
+              <div ref={alertBox} role="alert" tabIndex={-1} className="form-alert grid-alert save-alert">
+                <span>{alert}</span>
+                {failure?.tryAgain && !reloadError ? <button type="button" disabled={saving} onClick={() => void submit()}>Try again</button> : null}
+                {failure?.reloadTable ? <button type="button" onClick={() => void reloadTable()}>Reload the table</button> : null}
+              </div>
+            ) : null}
             {/* Says why Save is off as the reason appears or changes; an empty region says nothing. */}
-            <p role="status" className="field-error list-problem">{problems.fields ?? ''}</p>
+            <p role="status" className="field-error list-problem">{reasons.filter(Boolean).join(' ')}</p>
             <button type="submit" className="primary" disabled={!ready}>Save</button>
           </div>
         </form>

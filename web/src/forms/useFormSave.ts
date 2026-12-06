@@ -59,6 +59,3 @@ export function useFormSave(form: FormDef, table: TableDef, { record }: { record
 
   return { busy, errors, offer: failed.offer, run, edited, reloaded };
 }
-
-/** A page's reload as offered after a failed save: its button text and what it does. */
-export interface ReloadAction { label: string; run(): Promise<void> }

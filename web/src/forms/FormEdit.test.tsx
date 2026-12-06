@@ -198,3 +198,18 @@ test('a save refused the same way twice offers Reload, which fetches the form an
   expect(await screen.findByText('Saved')).toBeInTheDocument();
   expect(patches().at(-1)).toEqual(['/api/forms/fm1/records/l1', { version: 3, values: { f_gross: 81000 } }]);
 });
+
+test('a version conflict\'s alert, with Reload, sits right above Save and has focus', async () => {
+  mockApi({ ...base, 'PATCH /api/forms/fm1/records/l1': { status: 409, body: { error: { code: 'conflict', message: CONFLICT } } } });
+  renderApp(<App />, '/forms/fm1/records/l1');
+  const user = userEvent.setup();
+  const gross = await screen.findByLabelText('Gross');
+  await user.clear(gross);
+  await user.type(gross, '1');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(RECORD_CHANGED);
+  expect(alert).toHaveFocus();
+  expect(alert.nextElementSibling).toBe(screen.getByRole('button', { name: 'Save' }));
+  expect(within(alert).getByRole('button', { name: 'Reload' })).toBeEnabled();
+});

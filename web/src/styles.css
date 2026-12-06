@@ -223,6 +223,10 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 .choice-group + .cell-error { margin-top: 4px; }
 .form-fill > button[type='submit'] { margin-top: 8px; }
 .form-fill .form-actions { margin-top: 8px; flex-wrap: wrap; }
+/* A failed save's message sits right above the buttons that were pressed. */
+.save-alert { margin: 16px 0 8px; }
+.save-alert:focus { outline: 3px solid var(--ink); outline-offset: 2px; }
+.tap { min-height: var(--tap); }
 /* While a form's save is out its controls keep focus but take nothing, and look it. */
 .form-fill [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .form-fill input[readonly] { background: var(--ground); }
@@ -247,7 +251,7 @@ fieldset.design-line { min-width: 0; margin: 0; padding: 4px 8px 8px 12px; backg
 .design-line .field label.check { display: flex; margin: 0; font-weight: 400; }
 .design-line .hint { margin: -8px 0 4px 34px; font-size: 0.9rem; }
 .design-line .line-body > .field-error { margin: 4px 0 0; }
-.form-design > .form-alert { margin-bottom: 12px; }
+.design-actions .save-alert { margin: 0 0 8px; }
 /* Save stays in reach on a long list; the page's scroll padding follows the bar's height (set by the page). */
 .design-actions { position: sticky; bottom: 0; z-index: 2; margin: 0 -16px; padding: 8px 16px 12px; background: var(--ground); border-top: 2px solid var(--line); }
 .design-actions .list-problem { margin: 0 0 8px; }
@@ -260,7 +264,7 @@ fieldset.design-line { min-width: 0; margin: 0; padding: 4px 8px 8px 12px; backg
 .form-list { list-style: none; margin: 0 0 16px; padding: 0; }
 .form-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .form-name { flex: 1 1 12rem; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
-.form-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.form-row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .forms-section .button, .forms-section button { min-height: var(--tap); }
 .form-card { flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; width: 100%; min-height: max(72px, var(--tap)); }
 .form-card span { max-width: 100%; overflow-wrap: anywhere; }

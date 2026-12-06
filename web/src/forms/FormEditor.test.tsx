@@ -461,3 +461,62 @@ test('a checkbox default of No opens as No and is sent as false', async () => {
   await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
   expect((sent('PATCH')[0].fields as { fieldId: string; default: unknown }[]).find((x) => x.fieldId === 'f_k_check')?.default).toBe(false);
 });
+
+describe('after a failed save the designer brings the reason to the person', () => {
+  test('a taken name puts focus on the name box', async () => {
+    mockApi({ ...base, 'GET /api/forms/fm1': { body: loadView },
+      'PATCH /api/forms/fm1': { status: 409, body: { error: { code: 'conflict', message: 'A form named "Quick" already exists' } } } });
+    renderApp(<App />, '/forms/fm1/edit');
+    const user = userEvent.setup();
+    const name = await screen.findByLabelText('Form name');
+    await user.clear(name);
+    await user.type(name, 'Quick');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(name).toHaveFocus());
+    expect(name).toHaveAccessibleDescription('A form named "Quick" already exists');
+  });
+
+  test('a message on a line puts focus on that line\'s first control', async () => {
+    mockApi({ ...base, 'GET /api/forms/fm1': { body: loadView }, 'PATCH /api/forms/fm1': { status: 422,
+      body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { f_ticket: 'Something about Ticket' } } } } });
+    renderApp(<App />, '/forms/fm1/edit');
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Form name'), '!');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(within(line('Ticket')).getByLabelText('On the form')).toHaveFocus());
+  });
+
+  test('a busy answer\'s alert is in the bar right above Save, with Try again, and has focus', async () => {
+    mockApi({ ...base, 'GET /api/forms/fm1': { body: loadView },
+      'PATCH /api/forms/fm1': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
+    renderApp(<App />, '/forms/fm1/edit');
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Form name'), '!');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Not saved. Someone else is changing this app. Try again.');
+    await vi.waitFor(() => expect(alert).toHaveFocus());
+    const bar = screen.getByRole('button', { name: 'Save' }).parentElement;
+    expect(bar).toContainElement(alert);
+    expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+
+  test('Save being off always says why beside it: a blank name, a line with a problem', async () => {
+    mockApi({ ...base, 'POST /api/tables/t12/forms': { status: 201, body: loadEntry } });
+    renderApp(<App />, '/tables/t12/forms/new');
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { level: 1, name: 'New form' });
+    const save = screen.getByRole('button', { name: 'Save' });
+    const reason = () => save.parentElement?.querySelector('[role="status"]')?.textContent;
+    expect(save).toBeDisabled();
+    expect(reason()).toBe('Give the form a name');
+    await user.type(screen.getByLabelText('Form name'), 'Loads in');
+    expect(reason()).toBe('');
+    expect(save).toBeEnabled();
+    await user.selectOptions(within(line('Ticket')).getByLabelText('On the form'), 'hidden');
+    expect(reason()).toBe('Fix the fields marked above');
+    expect(save).toBeDisabled();
+    await user.clear(screen.getByLabelText('Form name'));
+    expect(reason()).toBe('Give the form a name Fix the fields marked above');
+  });
+});

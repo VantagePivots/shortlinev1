@@ -4,10 +4,10 @@ import { TODAY_DEFAULT, formInputs, todayIn } from '@shortline/shared/forms';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { isLinkValue, toWire, type WireValue } from '../tables/values';
 import { FormFields, focusField } from './FormFields';
-import { FormFrame, SaveAlert } from './FormFrame';
+import { SaveAlert } from '../tables/SaveAlert';
+import { FormFrame } from './FormFrame';
 import { useFormSave } from './useFormSave';
 import { changedSince, useLeaveGuard } from './useLeaveGuard';
-
 
 export interface FormEntryProps {
   table: TableDef;
@@ -149,13 +149,15 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
   return (
     <>
       <FormFrame table={table} form={form} back={back} status={status} onSubmit={() => void submit(false)}
-        alert={<SaveAlert offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit(lastAnother.current)} reload={reloadAction} />}>
+        alert={<SaveAlert offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit(lastAnother.current)} reload={reloadAction} />}
+        actions={
+          <div className="actions form-actions">
+            <button type="submit" className="primary" disabled={busy}>Save</button>
+            {/* Pressing it leaves focus where it was, so a phone's keyboard stays up for the next entry. */}
+            <button type="button" disabled={busy} onMouseDown={(e) => e.preventDefault()} onClick={() => void submit(true)}>Save and add another</button>
+          </div>
+        }>
         <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={null} readOnly={busy} />
-        <div className="actions form-actions">
-          <button type="submit" className="primary" disabled={busy}>Save</button>
-          {/* Pressing it leaves focus where it was, so a phone's keyboard stays up for the next entry. */}
-          <button type="button" disabled={busy} onMouseDown={(e) => e.preventDefault()} onClick={() => void submit(true)}>Save and add another</button>
-        </div>
       </FormFrame>
       {leave.prompt}
     </>

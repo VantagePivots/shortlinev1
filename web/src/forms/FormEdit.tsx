@@ -1,13 +1,13 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CellValue, FormDef, RecordDto, TableDef } from '@shortline/shared';
 import { formInputs } from '@shortline/shared/forms';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { sameValue, toWire, type WireValue } from '../tables/values';
 import { FormFields } from './FormFields';
-import { FormFrame, SaveAlert } from './FormFrame';
+import { SaveAlert } from '../tables/SaveAlert';
+import { FormFrame } from './FormFrame';
 import { useFormSave } from './useFormSave';
 import { changedSince, useLeaveGuard } from './useLeaveGuard';
-
 
 export interface FormEditProps {
   table: TableDef;
@@ -30,7 +30,11 @@ export interface FormEditProps {
 export function FormEdit({ table, form, record, justSaved, back, update, reload, reloadForm }: FormEditProps) {
   const [saved, setSaved] = useState(record);
   const [values, setValues] = useState<Record<string, CellValue>>(() => ({ ...record.values }));
-  const [showSaved, setShowSaved] = useState(justSaved);
+  // Put in after the page is drawn, so the status region is there before its text and the text is announced.
+  const [showSaved, setShowSaved] = useState(false);
+  useEffect(() => {
+    if (justSaved) setShowSaved(true);
+  }, []); // once, as the page opens
   const [reloadError, setReloadError] = useState<string | null>(null);
   // Fields a value was typed or picked in since the last save; a fresh copy of the record keeps those and shows the rest.
   const touched = useRef(new Set<string>());
@@ -94,10 +98,10 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload,
 
   return (
     <>
-      <FormFrame table={table} form={form} back={back} status={showSaved ? 'Saved' : ''} onSubmit={() => void submit()}
-        alert={<SaveAlert offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit()} reload={reloadAction} />}>
+      <FormFrame table={table} form={form} back={back} status={showSaved ? 'Saved' : ''} arrived={justSaved} onSubmit={() => void submit()}
+        alert={<SaveAlert offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit()} reload={reloadAction} />}
+        actions={<button type="submit" className="primary" disabled={busy || offer.lock}>Save</button>}>
         <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={saved} disabled={offer.lock} readOnly={busy} />
-        <button type="submit" className="primary" disabled={busy || offer.lock}>Save</button>
       </FormFrame>
       {leave.prompt}
     </>
