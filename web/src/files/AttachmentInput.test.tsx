@@ -7,7 +7,7 @@ import { field } from '../tables/fixtures';
 import { AttachmentInput } from './AttachmentInput';
 import { fileValue, gateSends, picked, type Send } from './fakeSends';
 import { prepareUpload, type Prepared } from './prepare';
-import { useUploads } from './useUploads';
+import { useUploads, withUploadedFile } from './useUploads';
 
 vi.mock('./transport', async (original) => ({ ...(await original<typeof import('./transport')>()), sendFile: vi.fn() }));
 // Preparing is the real one unless a test holds it.
@@ -24,7 +24,9 @@ const BUSY = 'Too many uploads at once. Try again in a moment.';
 
 function Field({ start = [], readOnly = false }: { start?: AttachmentValue[]; readOnly?: boolean }) {
   const [value, setValue] = useState(start);
-  const uploads = useUploads('t1', (_fieldId, file) => setValue((list) => [...list, file]));
+  // As the pages add a finished file: through withUploadedFile, in pick order.
+  const uploads = useUploads('t1', (fieldId, file, laterIds) =>
+    setValue((list) => withUploadedFile(fieldId, file, laterIds)({ [fieldId]: list })[fieldId] as AttachmentValue[]));
   return (
     <>
       <AttachmentInput field={photos} label="Photos" value={value} uploads={uploads} error={undefined} readOnly={readOnly} onChange={setValue} />
@@ -38,7 +40,7 @@ const pick = (user: ReturnType<typeof userEvent.setup>, ...files: File[]) => use
 /** The names of the files listed as attached or uploaded, in order. */
 const listed = () => within(group()).queryAllByRole('link').map((a) => a.getAttribute('aria-label'));
 
-test('picked files upload two at a time, show their progress, and join the list as each finishes', async () => {
+test('picked files upload two at a time, show their progress, and join the list as each finishes, in pick order', async () => {
   render(<Field />);
   const user = userEvent.setup();
   await pick(user, picked('a.jpg'), picked('b.jpg'), picked('c.pdf', 'application/pdf'));
@@ -192,11 +194,11 @@ test('Take photo is offered on a touch device, and asks for the camera', async (
 });
 
 /** A field whose page hands finished uploads to `heard`, as given on each render. */
-function Heard({ heard, readOnly = false }: { heard: (fieldId: string, file: AttachmentValue) => void; readOnly?: boolean }) {
+function Heard({ heard, readOnly = false }: { heard: (fieldId: string, file: AttachmentValue, laterIds: readonly string[]) => void; readOnly?: boolean }) {
   const [value, setValue] = useState<AttachmentValue[]>([]);
-  const uploads = useUploads('t1', (fieldId, file) => {
-    heard(fieldId, file);
-    setValue((list) => [...list, file]);
+  const uploads = useUploads('t1', (fieldId, file, laterIds) => {
+    heard(fieldId, file, laterIds);
+    setValue((list) => withUploadedFile(fieldId, file, laterIds)({ [fieldId]: list })[fieldId] as AttachmentValue[]);
   });
   return (
     <>
@@ -232,7 +234,7 @@ test('the page\'s latest handler is the one called, and nothing is handed on aft
   await vi.waitFor(() => expect(sends).toHaveLength(2));
   rerender(<Heard heard={latest} />);
   sends[0]!.finish(fileValue(1, { name: 'a.jpg' }));
-  await vi.waitFor(() => expect(latest).toHaveBeenCalledWith('f_photos', fileValue(1, { name: 'a.jpg' })));
+  await vi.waitFor(() => expect(latest).toHaveBeenCalledWith('f_photos', fileValue(1, { name: 'a.jpg' }), []));
   expect(first).not.toHaveBeenCalled();
   await user.click(screen.getByRole('button', { name: 'Next entry' }));
   expect(sends[1]!.signal.aborted).toBe(true);
@@ -466,4 +468,56 @@ test('the input says when a file is uploaded, not uploaded or removed, and says 
   expect(announced().textContent).toBe('kept.jpg removed');
   await user.click(within(group()).getByRole('button', { name: 'Remove b.jpg' }));
   expect(announced().textContent).toBe('b.jpg removed');
+});
+
+test('files picked together and finishing 2, 3, 1 are handed on with the later picks already in, and end as 1, 2, 3', async () => {
+  const heard = vi.fn();
+  render(<Heard heard={heard} />);
+  const user = userEvent.setup();
+  await pick(user, picked('a.jpg'), picked('b.jpg'), picked('c.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  sends[1]!.finish(fileValue(2, { name: 'b.jpg' }));
+  await vi.waitFor(() => expect(sends).toHaveLength(3));
+  sends[2]!.finish(fileValue(3, { name: 'c.jpg' }));
+  await vi.waitFor(() => expect(listed()).toEqual(['Open b.jpg', 'Open c.jpg']));
+  sends[0]!.finish(fileValue(1, { name: 'a.jpg' }));
+  await vi.waitFor(() => expect(listed()).toEqual(['Open a.jpg', 'Open b.jpg', 'Open c.jpg']));
+  expect(heard.mock.calls.map(([, file, later]) => [(file as AttachmentValue).id, later])).toEqual([['file2', []], ['file3', []], ['file1', ['file2', 'file3']]]);
+});
+
+test('a retried upload keeps its place among the files picked with it', async () => {
+  const heard = vi.fn();
+  render(<Heard heard={heard} />);
+  const user = userEvent.setup();
+  await pick(user, picked('a.jpg'), picked('b.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  sends[0]!.fail(new ApiFailure('busy', BUSY, undefined, 503));
+  sends[1]!.finish(fileValue(2, { name: 'b.jpg' }));
+  await vi.waitFor(() => expect(listed()).toEqual(['Open b.jpg']));
+  await user.click(within(group()).getByRole('button', { name: 'Try again a.jpg' }));
+  await vi.waitFor(() => expect(sends).toHaveLength(3));
+  sends[2]!.finish(fileValue(1, { name: 'a.jpg' }));
+  await vi.waitFor(() => expect(listed()).toEqual(['Open a.jpg', 'Open b.jpg']));
+});
+
+test('a file finishing after a later pick was removed goes at the end; files held before stay in front', async () => {
+  render(<Field start={[fileValue(9, { name: 'kept.jpg' })]} />);
+  const user = userEvent.setup();
+  await pick(user, picked('a.jpg'), picked('b.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  sends[1]!.finish(fileValue(2, { name: 'b.jpg' }));
+  await vi.waitFor(() => expect(listed()).toEqual(['Open kept.jpg', 'Open b.jpg']));
+  await user.click(within(group()).getByRole('button', { name: 'Remove b.jpg' }));
+  sends[0]!.finish(fileValue(1, { name: 'a.jpg' }));
+  await vi.waitFor(() => expect(listed()).toEqual(['Open kept.jpg', 'Open a.jpg']));
+});
+
+test('withUploadedFile puts a file in front of the first later pick still listed, skipping those removed, else at the end', () => {
+  const [a, b, c, kept] = [fileValue(1), fileValue(2), fileValue(3), fileValue(9)];
+  const ids = (values: Record<string, unknown>) => (values.f as AttachmentValue[]).map((f) => f.id);
+  expect(ids(withUploadedFile('f', a, ['file2', 'file3'])({ f: [kept, b, c] }))).toEqual(['file9', 'file1', 'file2', 'file3']);
+  expect(ids(withUploadedFile('f', a, ['file2', 'file3'])({ f: [kept, c] }))).toEqual(['file9', 'file1', 'file3']);
+  expect(ids(withUploadedFile('f', a, ['file2'])({ f: [kept] }))).toEqual(['file9', 'file1']);
+  expect(ids(withUploadedFile('f', a, [])({ f: [kept, b] }))).toEqual(['file9', 'file2', 'file1']);
+  expect(ids(withUploadedFile('f', a, [])({}))).toEqual(['file1']);
 });

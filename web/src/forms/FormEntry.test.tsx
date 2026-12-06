@@ -824,19 +824,21 @@ test('a form with no attachment field never shows the status line\'s text', asyn
   expect(screen.queryByText('Wait for the uploads to finish')).not.toBeInTheDocument();
 });
 
-test('two uploads finishing together both land, in the order they finished', async () => {
+test('uploads finishing together all land, in the order they were picked', async () => {
   mockApi(ticketBase);
   renderApp(<App />, '/forms/fm3');
   const user = userEvent.setup();
   await screen.findByRole('heading', { name: 'Load with ticket' });
-  await addFiles(user, 'Scale ticket', picked('a.jpg'), picked('b.jpg'));
+  await addFiles(user, 'Scale ticket', picked('a.jpg'), picked('b.jpg'), picked('c.jpg'));
   await vi.waitFor(() => expect(sends).toHaveLength(2));
+  sends[1]!.finish(fileValue(2, { name: 'b.jpg' }));
+  await vi.waitFor(() => expect(sends).toHaveLength(3));
   act(() => {
-    sends[1]!.finish(fileValue(2, { name: 'b.jpg' }));
+    sends[2]!.finish(fileValue(3, { name: 'c.jpg' }));
     sends[0]!.finish(fileValue(1, { name: 'a.jpg' }));
   });
-  await vi.waitFor(() => expect(filesIn('Scale ticket')).toHaveLength(2));
-  expect(filesIn('Scale ticket')).toEqual(['Open b.jpg', 'Open a.jpg']);
+  await vi.waitFor(() => expect(filesIn('Scale ticket')).toHaveLength(3));
+  expect(filesIn('Scale ticket')).toEqual(['Open a.jpg', 'Open b.jpg', 'Open c.jpg']);
 });
 
 test('a file removed while another uploads stays removed when the other finishes', async () => {

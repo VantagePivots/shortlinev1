@@ -13,10 +13,16 @@ export const notUploaded = (message: string): string => `Not uploaded. ${message
 
 /**
  * The update that adds a finished upload to its field's files as they are when it is applied, so two finishing together
- * both land and a file removed meanwhile stays removed.
+ * both land and a file removed meanwhile stays removed. `laterIds` are the field's files already handed on that were
+ * picked after this one, in pick order: the file goes in front of the first of them still listed, else at the end, so
+ * files picked together keep the order they were picked in whichever finishes first.
  */
-export const withUploadedFile = (fieldId: string, file: AttachmentValue) =>
-  (values: Record<string, CellValue>): Record<string, CellValue> => ({ ...values, [fieldId]: [...filesOf(values[fieldId]), file] });
+export const withUploadedFile = (fieldId: string, file: AttachmentValue, laterIds: readonly string[]) =>
+  (values: Record<string, CellValue>): Record<string, CellValue> => {
+    const list = filesOf(values[fieldId]);
+    const at = laterIds.map((id) => list.findIndex((f) => f.id === id)).find((i) => i >= 0);
+    return { ...values, [fieldId]: at === undefined ? [...list, file] : [...list.slice(0, at), file, ...list.slice(at)] };
+  };
 
 export interface UploadItem {
   key: string;
@@ -53,6 +59,8 @@ export interface Uploads {
 /** One upload as the hook keeps it: what is shown, the file picked, what is sent once prepared, and its request while out. */
 interface Entry {
   item: UploadItem;
+  /** When it was picked, among every file picked on the page: rising, and kept through Try again. */
+  pick: number;
   picked: File;
   /** Prepared once, on its first turn, and kept for Try again. */
   prepared: Prepared | null;
@@ -62,10 +70,13 @@ interface Entry {
 
 /**
  * A page's uploads: each file picked is prepared and sent in its turn, at most `FILE_LIMITS.uploadsPerPage` at once, and
- * handed to `onUploaded` (always the latest the page gave) when it finishes. Leaving the page stops every upload in flight,
- * and nothing is handed on after that or after `clear`.
+ * handed to `onUploaded` (always the latest the page gave) when it finishes, with the ids of the field's files already
+ * handed on that were picked after it, in pick order (for `withUploadedFile`). Leaving the page stops every upload in
+ * flight, and nothing is handed on after that or after `clear`.
  */
-export function useUploads(tableId: string, onUploaded: (fieldId: string, file: AttachmentValue) => void): Uploads {
+export function useUploads(
+  tableId: string, onUploaded: (fieldId: string, file: AttachmentValue, laterIds: readonly string[]) => void,
+): Uploads {
   const [items, setItems] = useState<readonly UploadItem[]>([]);
   const tableIdRef = useRef(tableId);
   const onUploadedRef = useRef(onUploaded);
@@ -81,6 +92,8 @@ export function useUploads(tableId: string, onUploaded: (fieldId: string, file: 
     let entries: Entry[] = [];
     let alive = true;
     let lastKey = 0;
+    // Per field, the files handed on and when each was picked, so a file finishing late goes in front of later picks.
+    let delivered = new Map<string, { id: string; pick: number }[]>();
     // Pictures are prepared one at a time, whatever the number of uploads, as preparing one holds it decoded in memory.
     let preparing: Promise<unknown> = Promise.resolve();
 
@@ -139,7 +152,11 @@ export function useUploads(tableId: string, onUploaded: (fieldId: string, file: 
         if (!current(entry, attempt)) return;
         drop(entry);
         publish();
-        onUploadedRef.current(entry.item.fieldId, value);
+        const { fieldId } = entry.item;
+        const handed = delivered.get(fieldId) ?? [];
+        const laterIds = handed.filter((d) => d.pick > entry.pick).sort((a, b) => a.pick - b.pick).map((d) => d.id);
+        delivered.set(fieldId, [...handed, { id: value.id, pick: entry.pick }]);
+        onUploadedRef.current(fieldId, value, laterIds);
       } catch (err) {
         if (err instanceof UploadCancelled || !current(entry, attempt)) return;
         failed(entry, failureMessage(err), mayGoThroughAgain(err));
@@ -157,10 +174,11 @@ export function useUploads(tableId: string, onUploaded: (fieldId: string, file: 
       add(fieldId, files, room) {
         let left = room;
         for (const file of files) {
+          const pick = ++lastKey;
           const item: UploadItem = {
-            key: `upload-${++lastKey}`, fieldId, name: file.name, size: file.size, state: 'waiting', sent: 0, total: 0, message: null, canRetry: false,
+            key: `upload-${pick}`, fieldId, name: file.name, size: file.size, state: 'waiting', sent: 0, total: 0, message: null, canRetry: false,
           };
-          const entry: Entry = { item, picked: file, prepared: null, attempt: null };
+          const entry: Entry = { item, pick, picked: file, prepared: null, attempt: null };
           if (left <= 0) failed(entry, TOO_MANY_FILES, false);
           else if (!mayBeAttached(file.name)) failed(entry, FILE_KIND_REFUSED, false);
           else left -= 1;
@@ -195,6 +213,7 @@ export function useUploads(tableId: string, onUploaded: (fieldId: string, file: 
       clear() {
         const stopped = entries;
         entries = [];
+        delivered = new Map();
         for (const entry of stopped) entry.attempt?.abort();
         publish();
       },
@@ -205,6 +224,7 @@ export function useUploads(tableId: string, onUploaded: (fieldId: string, file: 
         alive = false;
         const stopped = entries;
         entries = [];
+        delivered = new Map();
         for (const entry of stopped) entry.attempt?.abort();
       },
     };

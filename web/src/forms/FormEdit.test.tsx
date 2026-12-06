@@ -332,19 +332,21 @@ const ticketRecord = (files: ReturnType<typeof fileValue>[]) => ({ ...base, 'GET
   'GET /api/tables/t12/records/l1': { body: load(1, { ...saved1.values, f_scale: files }) } });
 const ticketFiles = () => within(screen.getByRole('group', { name: 'Scale ticket' })).queryAllByRole('link').map((a) => a.getAttribute('aria-label'));
 
-test('two uploads finishing together on a record through a form both land, in the order they finished', async () => {
+test('uploads finishing together on a record through a form all land, in the order they were picked', async () => {
   mockApi(ticketRecord([fileValue(1, { name: 'ticket.jpg' })]));
   renderApp(<App />, '/forms/fm3/records/l1');
   const user = userEvent.setup();
   await screen.findByRole('group', { name: 'Scale ticket' });
-  await user.upload(screen.getByLabelText('Add files to Scale ticket'), [picked('a.jpg'), picked('b.jpg')]);
+  await user.upload(screen.getByLabelText('Add files to Scale ticket'), [picked('a.jpg'), picked('b.jpg'), picked('c.jpg')]);
   await vi.waitFor(() => expect(sends).toHaveLength(2));
+  sends[1]!.finish(fileValue(3, { name: 'b.jpg' }));
+  await vi.waitFor(() => expect(sends).toHaveLength(3));
   act(() => {
-    sends[1]!.finish(fileValue(3, { name: 'b.jpg' }));
+    sends[2]!.finish(fileValue(4, { name: 'c.jpg' }));
     sends[0]!.finish(fileValue(2, { name: 'a.jpg' }));
   });
-  await vi.waitFor(() => expect(ticketFiles()).toHaveLength(3));
-  expect(ticketFiles()).toEqual(['Open ticket.jpg', 'Open b.jpg', 'Open a.jpg']);
+  await vi.waitFor(() => expect(ticketFiles()).toHaveLength(4));
+  expect(ticketFiles()).toEqual(['Open ticket.jpg', 'Open a.jpg', 'Open b.jpg', 'Open c.jpg']);
 });
 
 test('on a record through a form, leaving asks while a file uploads and after it failed, with every value as saved', async () => {

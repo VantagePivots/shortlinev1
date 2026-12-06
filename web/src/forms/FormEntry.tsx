@@ -83,8 +83,8 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
   const inputs = formInputs(form.fields, table);
   const inputIds = inputs.map(({ field }) => field.id);
   // A finished upload joins its field's files as they are then, so two finishing together both land.
-  const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue) => {
-    setValues(withUploadedFile(fieldId, file));
+  const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue, laterIds: readonly string[]) => {
+    setValues(withUploadedFile(fieldId, file, laterIds));
     save.edited(fieldId);
   });
   // A file picked counts as typed from the moment it is picked, whether it is uploading, failed or uploaded.

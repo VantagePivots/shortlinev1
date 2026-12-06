@@ -1106,9 +1106,11 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
     { name: 'right.png', mimeType: 'image/png', buffer: png(640, 480) },
     { name: 'invoice.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n') },
   ]);
-  // The large picture was redrawn as a JPEG; the small one and the PDF went as they are. They join in the order they finish.
-  // Decoding and redrawing the large picture is the slowest step, in WebKit most of all.
+  // The large picture was redrawn as a JPEG; the small one and the PDF went as they are. They join in the order they were
+  // picked, whichever finishes first. Decoding and redrawing the large picture is the slowest step, in WebKit most of all.
   for (const name of ['left.jpg', 'right.png', 'invoice.pdf']) await expect(photos.getByRole('link', { name: `Open ${name}` })).toBeVisible({ timeout: 15_000 });
+  expect(await photos.getByRole('link').evaluateAll((links) => links.map((a) => a.getAttribute('aria-label'))))
+    .toEqual(['Open left.jpg', 'Open right.png', 'Open invoice.pdf']);
   await expect(photos.getByRole('link', { name: 'Open invoice.pdf' })).toContainText('PDF');
   await expect(page.getByText('Wait for the uploads to finish')).toHaveCount(0);
   await expectNoSidewaysScroll(page, info);

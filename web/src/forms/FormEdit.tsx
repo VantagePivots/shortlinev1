@@ -45,9 +45,9 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload,
   const { offer, busy } = save;
   const inputIds = formInputs(form.fields, table).map(({ field }) => field.id);
   // A finished upload joins its field's files as they are then, so two finishing together both land.
-  const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue) => {
+  const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue, laterIds: readonly string[]) => {
     touched.current.add(fieldId);
-    setValues(withUploadedFile(fieldId, file));
+    setValues(withUploadedFile(fieldId, file, laterIds));
     setShowSaved(false);
     save.edited(fieldId);
   });

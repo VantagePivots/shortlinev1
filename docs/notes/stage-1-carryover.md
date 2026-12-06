@@ -29,7 +29,7 @@ Items deliberately left for later stages.
 - An "original size" switch for photos.
 - Drag and drop.
 - Counting files in rollups or formulas.
-- Reordering a field's files. Files are listed in the order their uploads finished, which can differ from the order they were picked, and keep that order.
+- Reordering a field's files. Files keep the order they were picked in, whichever upload finishes first, and there is still no way to reorder them afterwards.
 - A file removed from the list before it was ever saved stays on the server, counted toward the quota, until the sweep takes it up to 24 hours later. A route to give a pending file up at once would close that.
 - A photo small enough to be sent as it is (2400 px or less and 2 MB or less) keeps its embedded location, since only redrawing drops it.
 - A HEIC photo on a browser that cannot decode it is sent as it is and shows the `Photo` mark in place of a thumbnail.

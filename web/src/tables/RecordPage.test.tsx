@@ -780,19 +780,21 @@ function leavingAsks(): boolean {
 }
 const photoNames = () => within(screen.getByRole('group', { name: 'Photos' })).queryAllByRole('link').map((a) => a.getAttribute('aria-label'));
 
-test('two uploads finishing together on the record page both land, in the order they finished', async () => {
+test('uploads finishing together on the record page all land, in the order they were picked', async () => {
   mockApi(jobBase);
   renderApp(<App />, '/tables/t8/records/j1');
   const user = userEvent.setup();
   await screen.findByRole('group', { name: 'Photos' });
-  await user.upload(screen.getByLabelText('Add files to Photos'), [picked('a.jpg'), picked('b.jpg')]);
+  await user.upload(screen.getByLabelText('Add files to Photos'), [picked('a.jpg'), picked('b.jpg'), picked('c.jpg')]);
   await vi.waitFor(() => expect(sends).toHaveLength(2));
+  sends[1]!.finish(fileValue(3, { name: 'b.jpg' }));
+  await vi.waitFor(() => expect(sends).toHaveLength(3));
   act(() => {
-    sends[1]!.finish(fileValue(3, { name: 'b.jpg' }));
+    sends[2]!.finish(fileValue(4, { name: 'c.jpg' }));
     sends[0]!.finish(fileValue(2, { name: 'a.jpg' }));
   });
-  await vi.waitFor(() => expect(photoNames()).toHaveLength(3));
-  expect(photoNames()).toEqual(['Open photo1.jpg', 'Open b.jpg', 'Open a.jpg']);
+  await vi.waitFor(() => expect(photoNames()).toHaveLength(4));
+  expect(photoNames()).toEqual(['Open photo1.jpg', 'Open a.jpg', 'Open b.jpg', 'Open c.jpg']);
 });
 
 test('on the record page, leaving asks while a file uploads and after it failed, with every value as saved', async () => {

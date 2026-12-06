@@ -66,9 +66,9 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
   const inputs = fields.filter((f) => !isCalculated(f)).map((f) => f.id);
   const offer = failed.offer;
   // A finished upload joins its field's files as they are then, so two finishing together both land.
-  const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue) => {
+  const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue, laterIds: readonly string[]) => {
     touched.current.add(fieldId);
-    setValues(withUploadedFile(fieldId, file));
+    setValues(withUploadedFile(fieldId, file, laterIds));
     setErrors(({ [fieldId]: _gone, ...rest }) => rest);
     failed.edited();
   });
