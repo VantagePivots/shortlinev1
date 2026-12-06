@@ -1073,7 +1073,11 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
   expect((await request.get(photoPath)).status()).toBe(401);
 
   // Removing it and saving takes it away for good.
-  await press(info, onRecord.getByRole('button', { name: 'Remove IMG_0042.jpg' }));
+  // From the keyboard, so focus is on the button as it goes: focus stays in the field rather than falling to the page.
+  await onRecord.getByRole('button', { name: 'Remove IMG_0042.jpg' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(photo).toHaveCount(0);
+  expect(await onRecord.evaluate((group) => group.contains(document.activeElement) && document.activeElement !== group)).toBe(true);
   await press(info, page.getByRole('button', { name: 'Save', exact: true }));
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
   // The grid has drawn the load before it is checked for a file count.

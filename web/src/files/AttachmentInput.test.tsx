@@ -372,3 +372,98 @@ test('a failure that may go through again keeps the prepared file, so Try again 
   expect(sends[1]!.file).toBe(sends[0]!.file);
   expect(prepareUpload).toHaveBeenCalledTimes(1);
 });
+
+/** The input's own announcement line. */
+const announced = () => group().closest('.attachment-cell')!.querySelector('p[role="status"]')!;
+/** Focus is on a button of the group. */
+const focusInGroup = () => {
+  const active = document.activeElement;
+  expect(active?.tagName).toBe('BUTTON');
+  expect(group().contains(active)).toBe(true);
+};
+
+test('Remove of a held file moves focus to the next file\'s Remove, and from the last to Add files', async () => {
+  render(<Field start={[fileValue(1), fileValue(2)]} />);
+  const user = userEvent.setup();
+  await user.click(within(group()).getByRole('button', { name: 'Remove photo1.jpg' }));
+  expect(document.activeElement).toBe(within(group()).getByRole('button', { name: 'Remove photo2.jpg' }));
+  await user.keyboard('{Enter}');
+  expect(listed()).toEqual([]);
+  expect(document.activeElement).toBe(within(group()).getByRole('button', { name: 'Add files' }));
+});
+
+test('Cancel, Try again and Remove of an upload keep focus inside the group', async () => {
+  render(<Field />);
+  const user = userEvent.setup();
+  await pick(user, picked('a.jpg'), picked('b.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  await user.click(within(group()).getByRole('button', { name: 'Cancel a.jpg' }));
+  expect(document.activeElement).toBe(within(group()).getByRole('button', { name: 'Cancel b.jpg' }));
+  sends[1]!.fail(new ApiFailure('busy', BUSY, undefined, 503));
+  const again = await within(group()).findByRole('button', { name: 'Try again b.jpg' });
+  // The line's first button is the same node throughout: Cancel became Try again and becomes Cancel again.
+  expect(document.activeElement).toBe(again);
+  await user.keyboard('{Enter}');
+  await vi.waitFor(() => expect(sends).toHaveLength(3));
+  expect(document.activeElement).toBe(again);
+  expect(again).toHaveAccessibleName('Cancel b.jpg');
+  sends[2]!.fail(new ApiFailure('busy', BUSY, undefined, 503));
+  await within(group()).findByRole('button', { name: 'Try again b.jpg' });
+  await user.click(within(group()).getByRole('button', { name: 'Remove b.jpg' }));
+  expect(within(group()).queryByText('b.jpg')).not.toBeInTheDocument();
+  expect(document.activeElement).toBe(within(group()).getByRole('button', { name: 'Add files' }));
+});
+
+test('an upload that finishes or fails with focus on its Cancel leaves focus inside the group, read-only too', async () => {
+  const heard = vi.fn();
+  const { rerender } = render(<Heard heard={heard} />);
+  const user = userEvent.setup();
+  await pick(user, picked('a.jpg'), picked('b.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  within(group()).getByRole('button', { name: 'Cancel a.jpg' }).focus();
+  sends[0]!.finish(fileValue(1, { name: 'a.jpg' }));
+  await vi.waitFor(() => expect(listed()).toEqual(['Open a.jpg']));
+  focusInGroup();
+  rerender(<Heard heard={heard} readOnly />);
+  within(group()).getByRole('button', { name: 'Cancel b.jpg' }).focus();
+  sends[1]!.fail(new ApiFailure('invalid', "That kind of file can't be attached", undefined, 422));
+  await within(group()).findByText("Not uploaded. That kind of file can't be attached");
+  expect(document.activeElement).toBe(within(group()).getByRole('button', { name: 'Remove b.jpg' }));
+});
+
+test('an upload that finishes while focus is outside the group leaves focus where it was', async () => {
+  render(<Field />);
+  const user = userEvent.setup();
+  await pick(user, picked('a.jpg'), picked('b.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  const elsewhere = screen.getByRole('button', { name: 'Next entry' });
+  elsewhere.focus();
+  sends[0]!.finish(fileValue(1, { name: 'a.jpg' }));
+  await vi.waitFor(() => expect(listed()).toEqual(['Open a.jpg']));
+  expect(document.activeElement).toBe(elsewhere);
+  // Focus that was in the group and left it, to nowhere, is not pulled back by a later finish.
+  within(group()).getByRole('button', { name: 'Cancel b.jpg' }).focus();
+  (document.activeElement as HTMLElement).blur();
+  await Promise.resolve();
+  sends[1]!.finish(fileValue(2, { name: 'b.jpg' }));
+  await vi.waitFor(() => expect(listed()).toEqual(['Open a.jpg', 'Open b.jpg']));
+  expect(document.activeElement).toBe(document.body);
+});
+
+test('the input says when a file is uploaded, not uploaded or removed, and says nothing at first of files already held', async () => {
+  render(<Field start={[fileValue(9, { name: 'kept.jpg' })]} />);
+  expect(announced()).toBeInTheDocument();
+  expect(announced()).toHaveClass('sr-only');
+  expect(announced().textContent).toBe('');
+  const user = userEvent.setup();
+  await pick(user, picked('a.jpg'), picked('b.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  sends[0]!.finish(fileValue(1, { name: 'a.jpg' }));
+  await vi.waitFor(() => expect(announced().textContent).toBe('a.jpg uploaded'));
+  sends[1]!.fail(new ApiFailure('busy', BUSY, undefined, 503));
+  await vi.waitFor(() => expect(announced().textContent).toBe(`b.jpg not uploaded. ${BUSY}`));
+  await user.click(within(group()).getByRole('button', { name: 'Remove kept.jpg' }));
+  expect(announced().textContent).toBe('kept.jpg removed');
+  await user.click(within(group()).getByRole('button', { name: 'Remove b.jpg' }));
+  expect(announced().textContent).toBe('b.jpg removed');
+});

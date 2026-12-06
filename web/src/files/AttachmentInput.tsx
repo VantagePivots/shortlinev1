@@ -1,4 +1,4 @@
-import { useId, useRef, type ChangeEvent } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ChangeEvent, type FocusEvent } from 'react';
 import type { AttachmentValue, FieldDef } from '@shortline/shared';
 import { FILE_ACCEPT, FILE_KINDS, FILE_LIMITS, FILE_MARKS, fileExtension, fileKindOf, formatBytes } from '@shortline/shared/files';
 import { filePath, thumbPath } from './api';
@@ -36,6 +36,11 @@ export function Thumb({ file }: { file: AttachmentValue }) {
   return <span className="file-thumb file-mark">{markOf(file)}</span>;
 }
 
+/** What the announcement line says of one upload that failed. */
+const failedLine = (item: UploadItem) => `${item.name} not uploaded. ${item.message ?? ''}`;
+/** Several things said at once, each ended so they do not run together. */
+const joined = (said: readonly string[]) => (said.length === 1 ? said[0]! : said.map((s) => (/[.!?]$/.test(s) ? s : `${s}.`)).join(' '));
+
 const percent = (item: UploadItem) => (item.total > 0 ? Math.floor((Math.min(item.sent, item.total) / item.total) * 100) : 0);
 
 /** The files of one attachment field, its uploads under way or failed, and the buttons that add more. */
@@ -48,6 +53,68 @@ export function AttachmentInput({ field, label, value, uploads, error, described
   const mine = uploads.items.filter((item) => item.fieldId === field.id);
   const room = FILE_LIMITS.maxFilesPerField - value.length - mine.filter((item) => item.state !== 'failed').length;
   const unavailable = readOnly ? true : undefined;
+  const groupRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const addFiles = useRef<HTMLButtonElement>(null);
+  const [said, setSaid] = useState('');
+
+  // The control of the group that has focus, and its line; null once focus has gone elsewhere.
+  const focused = useRef<{ el: Element; line: string | null } | null>(null);
+  // The lines and the field's uploads as last drawn, and the uploads a press dropped (so they are not taken as finished).
+  const lines = [...value.map((f) => `file:${f.id}`), ...mine.map((i) => `upload:${i.key}`)];
+  const drawn = useRef<{ lines: string[]; fileIds: Set<string>; uploads: Map<string, UploadItem> } | null>(null);
+  const dropped = useRef(new Set<string>());
+
+  function focusIn(e: FocusEvent<HTMLDivElement>) {
+    focused.current = { el: e.target, line: e.target.closest('li[data-line]')?.getAttribute('data-line') ?? null };
+  }
+  function focusOut(e: FocusEvent<HTMLDivElement>) {
+    const left = e.target;
+    if (e.relatedTarget instanceof Node && groupRef.current?.contains(e.relatedTarget)) return;
+    // A control that leaves the page loses focus without anyone moving it; one still on the page was left on purpose.
+    queueMicrotask(() => {
+      if (left.isConnected && focused.current?.el === left) focused.current = null;
+    });
+  }
+
+  useLayoutEffect(() => {
+    const before = drawn.current;
+    const now = { lines, fileIds: new Set(value.map((f) => f.id)), uploads: new Map(mine.map((i) => [i.key, i])) };
+    drawn.current = now;
+    if (!before) return;
+
+    // Focus on a control this drawing removed goes to the next line still shown, else to Add files; focus elsewhere stays.
+    const had = focused.current;
+    const active = document.activeElement;
+    if (had && !had.el.isConnected && (!active || active === document.body)) {
+      const from = had.line === null ? -1 : before.lines.indexOf(had.line);
+      const next = from < 0 ? undefined : before.lines.slice(from).find((line) => lines.includes(line));
+      const li = next ? [...(listRef.current?.children ?? [])].find((el) => el.getAttribute('data-line') === next) : undefined;
+      (li?.querySelector('button') ?? addFiles.current)?.focus();
+    }
+
+    // What changed of this field's uploads since the last drawing: one that finished put a new file in the list.
+    const news: string[] = [];
+    let ended = false;
+    for (const key of before.uploads.keys()) {
+      if (now.uploads.has(key)) continue;
+      if (!dropped.current.delete(key)) ended = true;
+    }
+    if (ended) for (const file of value) if (!before.fileIds.has(file.id)) news.push(`${file.name} uploaded`);
+    for (const item of mine) {
+      const was = before.uploads.get(item.key);
+      if (item.state === 'failed' && (was?.state !== 'failed' || was.message !== item.message)) news.push(failedLine(item));
+    }
+    if (news.length > 0) setSaid(joined(news));
+  });
+
+  /** A press that drops a file or an upload from the list, said aloud. */
+  const dropping = (name: string, act: () => void, key?: string) => () => {
+    if (readOnly) return;
+    if (key) dropped.current.add(key);
+    setSaid(`${name} removed`);
+    act();
+  };
   /** A button's press, which does nothing while read-only. */
   const press = (act: () => void) => () => {
     if (!readOnly) act();
@@ -62,47 +129,50 @@ export function AttachmentInput({ field, label, value, uploads, error, described
 
   return (
     <div className="cell attachment-cell">
-      <div role="group" aria-label={label} aria-describedby={description || undefined} className="attachments">
+      <div ref={groupRef} role="group" aria-label={label} aria-describedby={description || undefined} className="attachments"
+        onFocus={focusIn} onBlur={focusOut}>
         {value.length > 0 || mine.length > 0 ? (
-          <ul className="file-list">
+          <ul ref={listRef} className="file-list">
             {value.map((file) => (
-              <li key={file.id} className="file-line">
+              <li key={file.id} data-line={`file:${file.id}`} className="file-line">
                 <a className="file-open" href={filePath(file.id)} target="_blank" rel="noopener" aria-label={`Open ${file.name}`}>
                   <Thumb file={file} />
                   <span className="file-name">{file.name}</span>
                 </a>
                 <span className="file-size">{formatBytes(file.size)}</span>
                 <button type="button" aria-label={`Remove ${file.name}`} aria-disabled={unavailable}
-                  onClick={press(() => onChange(value.filter((f) => f.id !== file.id)))}>Remove</button>
+                  onClick={dropping(file.name, () => onChange(value.filter((f) => f.id !== file.id)))}>Remove</button>
               </li>
             ))}
-            {mine.map((item) => (
-              <li key={item.key} className="file-line upload-line">
-                <span className="file-name">{item.name}</span>
-                {item.state === 'waiting' ? <span className="upload-status">Waiting to upload</span> : null}
-                {item.state === 'sending' ? (
-                  <span className="upload-status">
-                    <progress aria-label={`Uploading ${item.name}`} max={item.total > 0 ? item.total : 1} value={item.total > 0 ? Math.min(item.sent, item.total) : 0} />
-                    <span>{`${percent(item)}%`}</span>
-                  </span>
-                ) : null}
-                {item.state === 'failed' ? <span className="upload-status field-error">{notUploaded(item.message ?? '')}</span> : null}
-                {item.state === 'failed' ? (
-                  <>
-                    {item.canRetry ? (
-                      <button type="button" aria-label={`Try again ${item.name}`} aria-disabled={unavailable} onClick={press(() => uploads.retry(item.key, room))}>Try again</button>
-                    ) : null}
-                    <button type="button" aria-label={`Remove ${item.name}`} aria-disabled={unavailable} onClick={press(() => uploads.remove(item.key))}>Remove</button>
-                  </>
-                ) : (
-                  <button type="button" aria-label={`Cancel ${item.name}`} aria-disabled={unavailable} onClick={press(() => uploads.cancel(item.key))}>Cancel</button>
-                )}
-              </li>
-            ))}
+            {mine.map((item) => {
+              const failed = item.state === 'failed';
+              // One first button per line, kept while its word changes (Cancel, Try again, Remove), so focus stays on it.
+              const [word, act] = !failed ? ['Cancel', dropping(item.name, () => uploads.cancel(item.key), item.key)] as const
+                : item.canRetry ? ['Try again', press(() => uploads.retry(item.key, room))] as const
+                  : ['Remove', dropping(item.name, () => uploads.remove(item.key), item.key)] as const;
+              return (
+                <li key={item.key} data-line={`upload:${item.key}`} className="file-line upload-line">
+                  <span className="file-name">{item.name}</span>
+                  {item.state === 'waiting' ? <span className="upload-status">Waiting to upload</span> : null}
+                  {item.state === 'sending' ? (
+                    <span className="upload-status">
+                      <progress aria-label={`Uploading ${item.name}`} max={item.total > 0 ? item.total : 1} value={item.total > 0 ? Math.min(item.sent, item.total) : 0} />
+                      <span>{`${percent(item)}%`}</span>
+                    </span>
+                  ) : null}
+                  {failed ? <span className="upload-status field-error">{notUploaded(item.message ?? '')}</span> : null}
+                  <button type="button" aria-label={`${word} ${item.name}`} aria-disabled={unavailable} onClick={act}>{word}</button>
+                  {failed && item.canRetry ? (
+                    <button type="button" aria-label={`Remove ${item.name}`} aria-disabled={unavailable}
+                      onClick={dropping(item.name, () => uploads.remove(item.key), item.key)}>Remove</button>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         ) : null}
         <div className="file-actions">
-          <button type="button" aria-disabled={unavailable} onClick={press(() => filesInput.current?.click())}>Add files</button>
+          <button ref={addFiles} type="button" aria-disabled={unavailable} onClick={press(() => filesInput.current?.click())}>Add files</button>
           {touch ? <button type="button" aria-disabled={unavailable} onClick={press(() => cameraInput.current?.click())}>Take photo</button> : null}
           {/* After the buttons, so `Add files` is the group's first control; hidden, as the buttons open them. */}
           <input ref={filesInput} type="file" hidden multiple accept={FILE_ACCEPT} aria-label={`Add files to ${label}`}
@@ -112,6 +182,8 @@ export function AttachmentInput({ field, label, value, uploads, error, described
           ) : null}
         </div>
       </div>
+      {/* Says what happened to a file of this field; empty until something does. */}
+      <p role="status" className="sr-only">{said}</p>
       {error ? <p id={errorId} className="field-error cell-error">{error}</p> : null}
     </div>
   );
