@@ -7,7 +7,7 @@ import { abandonUpload, accountFileBytes, addPendingFile, claimUpload, ClaimGone
 import type { FileStore } from '../src/files/store.js';
 import { addField, createTable, deleteField, deleteTable } from '../src/schema/service.js';
 import { fileKey, thumbKey } from '../src/tenant/names.js';
-import { blobNames, fileIds, jpeg, queuedIds, storedFile } from './files.js';
+import { blobNames, fileIds, jpeg, lockWaits, queuedIds, storedFile } from './files.js';
 import { trackHarnesses } from './harness.js';
 import { buildHauling, type Hauling } from './hauling.js';
 
@@ -345,8 +345,6 @@ test('a file recorded for a claim it no longer has is refused as the store being
 
 test('a claim another transaction holds is waited for: removed there, the file is refused; kept there, it is recorded', async () => {
   const { s, ticket } = await setup();
-  const waiting = async () => (await s.h.pool.query<{ n: number }>(
-    `select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rows[0]!.n;
   for (const there of ['removed', 'kept'] as const) {
     const file = newFile(s, ticket);
     await claimUpload(s.h.pool, s.ctx.accountId, file.id, quiet);
@@ -355,7 +353,7 @@ test('a claim another transaction holds is waited for: removed there, the file i
       await other.query('begin');
       await other.query('select 1 from core.file_removals where file_id = $1 for update', [file.id]);
       const adding = addPendingFile(s.h.pool, file, 10_000, quiet, { claimed: true }).then((v) => v, (err: unknown) => err);
-      await vi.waitFor(async () => expect(await waiting()).toBe(1), { timeout: 5000 });
+      await vi.waitFor(async () => expect(await lockWaits(s.h)).toBe(1), { timeout: 5000 });
       if (there === 'removed') await other.query('delete from core.file_removals where file_id = $1', [file.id]);
       await other.query('commit');
       const result = await adding;

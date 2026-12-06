@@ -3,7 +3,7 @@ import { deleteApp } from '../src/apps/service.js';
 import { fileCounts } from '../src/files/meta.js';
 import { addField, createTable, deleteField, deleteTable, getTable, setLabelField, updateField } from '../src/schema/service.js';
 import { schemaName, tableName } from '../src/tenant/names.js';
-import { fileIds, queuedIds, storedFile } from './files.js';
+import { fileIds, queuedIds, refused, storedFile } from './files.js';
 import { trackHarnesses } from './harness.js';
 import { buildHauling, type Hauling } from './hauling.js';
 
@@ -19,8 +19,6 @@ afterEach(() => {
 });
 
 const makeHarness = trackHarnesses();
-const refused = (p: Promise<unknown>, fields: Record<string, string>) =>
-  expect(p).rejects.toMatchObject({ code: 'invalid', message: 'Some fields need attention', fields });
 const attachment = async (s: Hauling, tableId: string, name: string) =>
   (await addField(s.h.pool, s.ctx, tableId, { name, type: 'attachment' })).id;
 const file = (s: Hauling, tableId: string, fieldId: string, recordId?: string) =>

@@ -107,3 +107,33 @@ export function streamedUpload(o: { name: string; head: Uint8Array; total: numbe
     pulled: () => pulled,
   };
 }
+
+/** A promise the test resolves when it chooses. */
+export function gate() {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  return { held, release: () => release() };
+}
+
+/** How many statements on this database are waiting for a lock another transaction holds. */
+export const lockWaits = async (h: Harness): Promise<number> => (await h.pool.query<{ n: number }>(
+  `select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rows[0]!.n;
+
+/** A record save refused with these field messages. */
+export const refused = (p: Promise<unknown>, fields: Record<string, string>) =>
+  expect(p).rejects.toMatchObject({ code: 'invalid', message: 'Some fields need attention', fields });
+
+/**
+ * What the files tables and the store always agree on: every file row has its bytes (and its thumbnail, when it says it
+ * has one), and every blob in the store, unfinished writes included, belongs to a row or waits on the removal queue.
+ */
+export async function expectFilesAgree(h: Harness): Promise<void> {
+  const { rows } = await h.pool.query<{ id: string; account_id: string; has_thumb: boolean }>('select id, account_id, has_thumb from core.files');
+  const queued = new Set(await queuedIds(h));
+  const blobs = await blobNames(h);
+  const owned = new Set(rows.flatMap((r) => [fileKey(r.account_id, r.id), thumbKey(r.account_id, r.id)]));
+  const missing = rows.flatMap((r) => [fileKey(r.account_id, r.id), ...(r.has_thumb ? [thumbKey(r.account_id, r.id)] : [])])
+    .filter((key) => !blobs.includes(key));
+  const stray = blobs.filter((key) => !owned.has(key) && !queued.has(key.split('/')[1]!.replace(/\.thumb$/, '')));
+  expect({ missing, stray }).toEqual({ missing: [], stray: [] });
+}

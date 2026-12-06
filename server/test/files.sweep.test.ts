@@ -10,8 +10,8 @@ import type { FileStore } from '../src/files/store.js';
 import { startSweeper, sweepOnce, type SweepResult } from '../src/files/sweeper.js';
 import { addField, deleteField, deleteTable } from '../src/schema/service.js';
 import { fileKey, thumbKey } from '../src/tenant/names.js';
-import { blobNames, fileIds, jpeg, queuedIds, storedFile, streamedUpload, type StoredOptions } from './files.js';
-import { trackHarnesses, type Harness } from './harness.js';
+import { blobNames, fileIds, gate, jpeg, lockWaits, queuedIds, storedFile, streamedUpload, type StoredOptions } from './files.js';
+import { trackHarnesses } from './harness.js';
 import { buildHauling } from './hauling.js';
 
 const makeHarness = trackHarnesses();
@@ -183,13 +183,6 @@ test('the sweeper runs at once and then on its interval, never two runs at a tim
   }
 });
 
-/** A promise the test resolves when it chooses. */
-function gate() {
-  let release = () => {};
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  return { held, release: () => release() };
-}
-
 /** The store as it is, but for what `remove` does in place of its delete. */
 const deletingWith = (store: FileStore, remove: (key: string) => Promise<void>): FileStore => ({
   put: (key, bytes, max) => store.put(key, bytes, max),
@@ -200,10 +193,6 @@ const deletingWith = (store: FileStore, remove: (key: string) => Promise<void>):
 
 /** The file id a key was made from. */
 const idOfKey = (key: string): string => key.split('/')[1]!.replace(/\.thumb$/, '');
-
-/** How many statements on this database are waiting for a lock another transaction holds. */
-const lockWaits = async (h: Harness): Promise<number> => (await h.pool.query<{ n: number }>(
-  `select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rows[0]!.n;
 
 /** Makes the first statement whose text matches fail with `err`, whichever way it was sent. */
 function failFirst(pattern: RegExp, err: Error) {

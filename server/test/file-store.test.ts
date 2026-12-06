@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
 import { DiskFileStore, FileMissing, FileTooLarge } from '../src/files/store.js';
 import { fileKey, isFileKey, thumbKey } from '../src/tenant/names.js';
-import { endless, filesIn, jpeg } from './files.js';
+import { endless, filesIn, gate, jpeg } from './files.js';
 
 const ACCOUNT = '11111111-1111-4111-8111-111111111111';
 const FILE = '22222222-2222-4222-8222-222222222222';
@@ -132,14 +132,13 @@ test('a key with a NUL, a trailing slash, a doubled slash or a missing part is r
 
 /** A stream whose first piece comes at once and whose second waits until `release()`. */
 function gated(first: Buffer, second: Buffer) {
-  const gate = { release: () => {} };
-  const held = new Promise<void>((resolve) => { gate.release = resolve; });
+  const { held, release } = gate();
   async function* pieces() {
     yield first;
     await held;
     yield second;
   }
-  return { stream: Readable.from(pieces(), { objectMode: false }), release: () => gate.release() };
+  return { stream: Readable.from(pieces(), { objectMode: false }), release };
 }
 
 test('a reader sees the old whole bytes or the new whole bytes, never a mix, while writes to the same key overlap', async () => {

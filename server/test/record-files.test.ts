@@ -5,7 +5,7 @@ import { authorize } from '../src/access/authorize.js';
 import { RecordStore, type StoreLog } from '../src/records/store.js';
 import { addField, deleteField, updateField } from '../src/schema/service.js';
 import { columnName, quoteIdent } from '../src/tenant/names.js';
-import { fileIds, pdf, queuedIds, storedFile, type StoredOptions } from './files.js';
+import { fileIds, pdf, queuedIds, refused, storedFile, type StoredOptions } from './files.js';
 import { trackHarnesses } from './harness.js';
 import { buildHauling } from './hauling.js';
 import { byTable, hide } from './shop.js';
@@ -13,8 +13,6 @@ import { byTable, hide } from './shop.js';
 const makeHarness = trackHarnesses();
 const ROUNDS = 20;
 const UNAVAILABLE = 'That file is no longer available. Add it again.';
-const refused = (p: Promise<unknown>, fields: Record<string, string>) =>
-  expect(p).rejects.toMatchObject({ code: 'invalid', message: 'Some fields need attention', fields });
 const files = (value: unknown) => value as AttachmentValue[];
 const names = (value: unknown) => files(value).map((f) => f.name);
 

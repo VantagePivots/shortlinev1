@@ -9,7 +9,7 @@ import type { FileStore } from '../src/files/store.js';
 import { sweepOnce } from '../src/files/sweeper.js';
 import { addField } from '../src/schema/service.js';
 import { fileKey, thumbKey } from '../src/tenant/names.js';
-import { blobNames, bytesOf, fileIds, jpeg, pdf, queuedIds, storedFile, streamedUpload, upload, type UploadFile } from './files.js';
+import { blobNames, bytesOf, fileIds, gate, jpeg, pdf, queuedIds, storedFile, streamedUpload, upload, type UploadFile } from './files.js';
 import { trackHarnesses, type HarnessOptions } from './harness.js';
 import { buildHauling } from './hauling.js';
 
@@ -42,13 +42,6 @@ async function setup(opts: HarnessOptions = {}) {
     .toEqual(refusal('Choose a file to attach'));
   return { s, ticket, url, send, stream, raw, nothingLeft, slotFree };
 }
-/** A promise the test resolves when it chooses. */
-function gate() {
-  let release = () => {};
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  return { held, release: () => release() };
-}
-
 const BOUNDARY = 'edge-case-boundary';
 interface Part { disposition: string; type?: string; bytes: Uint8Array }
 /** A multipart body made by hand, part by part; without `close` it stops before its closing boundary. */
