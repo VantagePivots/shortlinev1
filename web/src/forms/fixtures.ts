@@ -28,6 +28,11 @@ export const loadEntry: FormDef = { id: 'fm1', tableId: 't12', name: 'Load entry
   entry('f_tare'), entry('f_net'), entry('f_date', { hidden: true, default: 'today' })] };
 export const loadView: FormView = { form: loadEntry, table: loads, timeZone: 'America/Los_Angeles' };
 
+/** Loads with a Scale ticket attachment field, and a form that requires it after the weights. */
+export const ticketLoads: TableDef = { ...loads, fields: [...loads.fields, field('f_scale', 't12', 'Scale ticket', 'attachment', null, 8)] };
+export const ticketEntry: FormDef = { id: 'fm3', tableId: 't12', name: 'Load with ticket', fields: [...loadEntry.fields, entry('f_scale', { required: true })] };
+export const ticketView: FormView = { form: ticketEntry, table: ticketLoads, timeZone: 'America/Los_Angeles' };
+
 export const kinds: TableDef = { id: 't13', appId: 'app1', name: 'Checks', labelFieldId: null, fields: [
   field('f_k_text', 't13', 'Note', 'text', null, 0),
   field('f_k_num', 't13', 'Count', 'number', null, 1),

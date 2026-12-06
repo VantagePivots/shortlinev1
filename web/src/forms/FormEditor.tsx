@@ -42,6 +42,8 @@ const newFormLine = (field: FieldDef): Line => blankLine(field.id, isFormInputFi
 /** A stored entry as a line: its default as the input shows it (a number as its stored decimal text, a link as its record). */
 function entryLine(entry: FormField, field: FieldDef): Line {
   if (!isFormInputField(field)) return blankLine(field.id, 'shown');
+  // An attachment field is only ever shown or left off: a stored entry is read as shown, with nothing to keep or fill in.
+  if (field.type === 'attachment') return { ...blankLine(field.id, 'shown'), required: entry.required };
   const given = entry.default;
   const today = field.type === 'date' && given === TODAY_DEFAULT;
   let value: CellValue = given;
@@ -94,6 +96,7 @@ function designOf(lines: Line[], table: TableDef): FormFieldInput[] {
     const field = byId.get(line.fieldId);
     if (!field || line.on === 'off') return [];
     if (!isFormInputField(field)) return [{ fieldId: field.id, hidden: false, required: false, default: null, keep: false }];
+    if (field.type === 'attachment') return [{ fieldId: field.id, hidden: false, required: line.required || field.required, default: null, keep: false }];
     const shown = line.on === 'shown';
     return [{ fieldId: field.id, hidden: !shown, required: shown && (line.required || field.required), default: storedDefault(field, line), keep: shown && line.keep }];
   });
@@ -381,6 +384,7 @@ function DesignLine({ field, line, message, held, first, last, onChange, onMove 
   const id = useId();
   const messageId = `${id}-message`;
   const input = isFormInputField(field);
+  const attachment = field.type === 'attachment';
   const hold = holdProps(held);
   const moveButton = (dir: 'up' | 'down', label: string, arrow: string, disabled: boolean) => (
     <button type="button" className="move" data-move={dir} aria-label={label} title={label} disabled={disabled}
@@ -402,7 +406,7 @@ function DesignLine({ field, line, message, held, first, last, onChange, onMove 
               <label htmlFor={`${id}-on`}>On the form</label>
               <select id={`${id}-on`} value={line.on} {...hold} onChange={(e) => { if (!held) onChange({ on: e.target.value as OnForm }); }}>
                 <option value="shown">Shown</option>
-                <option value="hidden">Not shown, filled with the default</option>
+                {attachment ? null : <option value="hidden">Not shown, filled with the default</option>}
                 <option value="off">Not on the form</option>
               </select>
             </div>
@@ -415,13 +419,15 @@ function DesignLine({ field, line, message, held, first, last, onChange, onMove 
                   Required
                 </label>
                 {field.required ? <p id={`${id}-table-required`} className="hint">The table requires this field</p> : null}
-                <label className="check">
-                  <input type="checkbox" checked={line.keep} {...hold} onChange={(e) => { if (!held) onChange({ keep: e.target.checked }); }} />
-                  Keep for the next entry
-                </label>
+                {attachment ? null : (
+                  <label className="check">
+                    <input type="checkbox" checked={line.keep} {...hold} onChange={(e) => { if (!held) onChange({ keep: e.target.checked }); }} />
+                    Keep for the next entry
+                  </label>
+                )}
               </>
             ) : null}
-            {line.on !== 'off' ? <DefaultInput field={field} line={line} held={held} onChange={onChange} /> : null}
+            {line.on !== 'off' && !attachment ? <DefaultInput field={field} line={line} held={held} onChange={onChange} /> : null}
           </>
         ) : (
           <label className="check">

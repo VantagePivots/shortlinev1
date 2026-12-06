@@ -370,3 +370,19 @@ test('form reads cut off at the time limit answer busy and are logged', async ()
   expect(lines.every(([details, message]) => (details as { pgCode: string }).pgCode === '57014' && message === 'forms answered busy')).toBe(true);
   expect((await readForm(s.h.pool, store, s.ctx, form.id)).form.name).toBe('Load entry');
 });
+
+test('an attachment field on a form can be shown and required; hidden, kept or given a default it is refused', async () => {
+  const s = await buildHauling(makeHarness);
+  const ticket = (await addField(s.h.pool, s.ctx, s.loads.id, { name: 'Scale ticket', type: 'attachment' })).id;
+  const base = loadEntry(s).fields;
+  const form = await create(s, { name: 'With ticket', fields: [...base, entry(ticket, { required: true })] });
+  expect(form.fields.at(-1)).toEqual(entry(ticket, { required: true }));
+  for (const extra of [{ hidden: true }, { keep: true }, { default: 'x' }, { hidden: true, default: 'x' }]) {
+    await refused(create(s, { name: 'Bad', fields: [...base, entry(ticket, extra)] }),
+      { [ticket]: "An attachment field can't be hidden, kept or given a default" });
+  }
+  await create(s, loadEntry(s, 'No ticket'));
+  await expect(updateField(s.h.pool, s.ctx, ticket, { required: true })).rejects.toMatchObject({
+    code: 'invalid', fields: { required: 'These forms would stop working: No ticket' } });
+  expect(await formCount(s)).toBe(2);
+});

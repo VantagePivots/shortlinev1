@@ -5,7 +5,7 @@ import type { TableDef } from '@shortline/shared';
 import { App } from '../App';
 import { field } from '../tables/fixtures';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { NORTH, entry, everything, kinds, loadEntry, loadView, loads, pickerLists } from './fixtures';
+import { NORTH, entry, everything, kinds, loadEntry, loadView, loads, pickerLists, ticketEntry, ticketLoads, ticketView } from './fixtures';
 
 const base = { 'GET /api/me': { body: owner }, 'GET /api/tables/t12': { body: loads }, 'GET /api/tables/t12/forms': { body: [] }, ...pickerLists };
 const line = (name: string) => screen.getByRole('group', { name });
@@ -522,4 +522,32 @@ describe('after a failed save the designer brings the reason to the person', () 
     await user.selectOptions(within(line('Truck')).getByLabelText('On the form'), 'Not on the form');
     expect(reason()).toBe('Fields the table requires must be on the form: Truck. Give the form a name. Fix the fields marked above.');
   });
+});
+
+test('an attachment field can be shown or left off a form and required, with no default and nothing to keep', async () => {
+  mockApi({ ...base, 'GET /api/tables/t12': { body: ticketLoads }, 'POST /api/tables/t12/forms': { status: 201, body: ticketEntry } });
+  renderApp(<App />, '/tables/t12/forms/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Form name'), 'Load with ticket');
+  const ticket = line('Scale ticket');
+  expect(within(within(ticket).getByLabelText('On the form')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Shown', 'Not on the form']);
+  expect(within(ticket).queryByLabelText('Default')).not.toBeInTheDocument();
+  expect(within(ticket).queryByLabelText('Keep for the next entry')).not.toBeInTheDocument();
+  expect(within(line('Ticket')).getByLabelText('Keep for the next entry')).toBeInTheDocument();
+  await user.click(within(ticket).getByLabelText('Required'));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(sent('POST')).toHaveLength(1));
+  expect((sent('POST')[0].fields as { fieldId: string }[]).at(-1)).toEqual(e('f_scale', { required: true }));
+});
+
+test('a stored form shows its attachment field as required, and taking it off the form sends the form without it', async () => {
+  mockApi({ ...base, 'GET /api/forms/fm3': { body: ticketView }, 'PATCH /api/forms/fm3': { body: ticketEntry } });
+  renderApp(<App />, '/forms/fm3/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Edit Load with ticket' });
+  expect(within(line('Scale ticket')).getByLabelText('Required')).toBeChecked();
+  await user.selectOptions(within(line('Scale ticket')).getByLabelText('On the form'), 'Not on the form');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+  expect((sent('PATCH')[0].fields as { fieldId: string }[]).map((x) => x.fieldId)).not.toContain('f_scale');
 });

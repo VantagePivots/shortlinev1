@@ -1,4 +1,4 @@
-import type { FormDef } from '@shortline/shared';
+import type { AttachmentValue, FormDef } from '@shortline/shared';
 import { todayIn } from '@shortline/shared/forms';
 import { createForm, readForm } from '../src/forms/service.js';
 import { createThroughForm, formValues, updateThroughForm } from '../src/forms/records.js';
@@ -266,4 +266,28 @@ test('a form that requires an attachment field refuses no files and an empty lis
   await refused(updateThroughForm(s.h.pool, s.store, s.ctx, form.id, made.id, 1, { [photos]: [] }), required);
   const changed = await updateThroughForm(s.h.pool, s.store, s.ctx, form.id, made.id, 1, { [s.f.unit]: s.r.south.id });
   expect([changed.version, (changed.values[photos] as { id: string }[]).map((f) => f.id)]).toEqual([2, [file]]);
+});
+
+test('a form takes files for an attachment field among its inputs, requires one when it says so, and refuses a field it does not hold', async () => {
+  const s = await buildHauling(makeHarness);
+  const ticket = (await addField(s.h.pool, s.ctx, s.loads.id, { name: 'Scale ticket', type: 'attachment' })).id;
+  const photos = (await addField(s.h.pool, s.ctx, s.loads.id, { name: 'Photos', type: 'attachment' })).id;
+  const form = await createForm(s.h.pool, s.store, s.ctx, s.loads.id, { name: 'Load entry', fields: [...loadEntry(s).fields, entry(ticket, { required: true })] });
+  const typed = { [s.f.unit]: s.r.north.id, [s.f.truck]: s.r.truck1.id, [s.f.gross]: 80000 };
+  const pending = (fieldId: string) => storedFile(s.h, { accountId: s.ctx.accountId, tableId: s.loads.id, fieldId, uploadedBy: s.ctx.userId });
+  const ids = (value: unknown) => (value as AttachmentValue[]).map((f) => f.id);
+  await refused(createThroughForm(s.h.pool, s.store, s.ctx, form.id, typed), { [ticket]: 'This field is required' });
+  await refused(createThroughForm(s.h.pool, s.store, s.ctx, form.id, { ...typed, [ticket]: [] }), { [ticket]: 'This field is required' });
+  await refused(createThroughForm(s.h.pool, s.store, s.ctx, form.id, { ...typed, [ticket]: [await pending(ticket)], [photos]: [await pending(photos)] }),
+    { [photos]: 'This field is not on this form' });
+  await refused(createThroughForm(s.h.pool, s.store, s.ctx, form.id, { ...typed, [ticket]: ['00000000-0000-4000-8000-000000000000'] }),
+    { [ticket]: 'That file is no longer available. Add it again.' });
+  expect(await loadCount(s)).toBe(0);
+  const file = await pending(ticket);
+  const saved = await createThroughForm(s.h.pool, s.store, s.ctx, form.id, { ...typed, [ticket]: [file] });
+  expect([ids(saved.values[ticket]), saved.values[s.f.net]]).toEqual([[file], null]);
+  await refused(updateThroughForm(s.h.pool, s.store, s.ctx, form.id, saved.id, saved.version, { [ticket]: [] }), { [ticket]: 'This field is required' });
+  const second = await pending(ticket);
+  const changed = await updateThroughForm(s.h.pool, s.store, s.ctx, form.id, saved.id, saved.version, { [ticket]: [second] });
+  expect([changed.version, ids(changed.values[ticket])]).toEqual([2, [second]]);
 });
