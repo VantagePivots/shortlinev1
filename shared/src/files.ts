@@ -18,7 +18,10 @@ export interface FileKind { id: FileKindId; contentType: string; extensions: rea
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-/** The kinds that can be attached, with the content type each is served as and whether a browser may show it in the page. */
+/**
+ * The kinds that can be attached, with the content type each is served as and whether a browser may show it in the page.
+ * A text kind's is the one for UTF-8; one in another encoding is stored as `textContentType` says.
+ */
 export const FILE_KINDS: readonly FileKind[] = [
   { id: 'jpeg', contentType: 'image/jpeg', extensions: ['jpg', 'jpeg'], mark: 'photo', inline: true },
   { id: 'png', contentType: 'image/png', extensions: ['png'], mark: 'photo', inline: true },
@@ -41,9 +44,26 @@ export function fileKind(id: FileKindId): FileKind {
   return kind;
 }
 
-/** The kind whose content type is exactly this one, as it is stored; null for any other. */
+/** Text and CSV: the kinds told by their name and held to a check of their whole content rather than by a signature. */
+export const isTextKind = (kind: FileKind): boolean => kind.id === 'text' || kind.id === 'csv';
+
+/**
+ * What a text or CSV file's bytes were found to be: well-formed UTF-8, UTF-16 with its byte-order mark, or text in some
+ * other encoding (a Windows code page, say) that the bytes do not name.
+ */
+export type TextEncoding = 'utf-8' | 'utf-16' | 'other';
+const TEXT_ENCODINGS: readonly TextEncoding[] = ['utf-8', 'utf-16', 'other'];
+
+/** The content type a text or CSV file is stored and served as: the charset its bytes show, and none when they show none. */
+export function textContentType(kind: FileKind, encoding: TextEncoding): string {
+  const type = kind.contentType.split(';')[0]!;
+  return encoding === 'other' ? type : `${type}; charset=${encoding}`;
+}
+
+/** The kind whose content type is exactly this one, as it is stored (a text kind under any of its charsets); null for any other. */
 export function fileKindOf(contentType: string): FileKind | null {
-  return FILE_KINDS.find((k) => k.contentType === contentType) ?? null;
+  return FILE_KINDS.find((k) => k.contentType === contentType
+    || (isTextKind(k) && TEXT_ENCODINGS.some((e) => textContentType(k, e) === contentType))) ?? null;
 }
 
 /** The file picker's `accept`: each kind's type (without parameters) and its extensions. */

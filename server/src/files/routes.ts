@@ -9,7 +9,7 @@ import multipart, { type Multipart } from '@fastify/multipart';
 import type { AttachmentValue } from '@shortline/shared';
 import {
   FILE_EMPTY, FILE_KIND_REFUSED, FILE_LIMITS, FILE_TOO_LARGE, FILE_UNREADABLE, NO_FILE_SENT, STORAGE_FULL, STORE_UNAVAILABLE, UPLOADS_BUSY,
-  type FileKind, cleanFileName, fileKind, fileKindOf, nameForKind,
+  type FileKind, cleanFileName, fileKind, fileKindOf, isTextKind, nameForKind, textContentType,
 } from '@shortline/shared/files';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { authorize } from '../access/authorize.js';
@@ -142,7 +142,6 @@ function bodyFailed(err: unknown): Error {
   return new CutOff(err);
 }
 
-const isTextKind = (id: string): boolean => id === 'text' || id === 'csv';
 const refused = (): AppError => new AppError('invalid', FILE_KIND_REFUSED);
 
 /** Stops reading a part that is not wanted, or not wanted any further. */
@@ -325,8 +324,9 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
       await claimUpload(pool, accountId, id, log);
       try {
         let stored: StoredFile;
+        const check = isTextKind(kind) ? new TextCheck() : null;
         try {
-          const source = fileSource(head, nextChunk, isTextKind(kind.id) ? new TextCheck() : null);
+          const source = fileSource(head, nextChunk, check);
           stored = await files.put(fileKey(accountId, id), source, FILE_LIMITS.maxFileBytes);
         } catch (err) {
           throw storeFailure(err, id);
@@ -338,7 +338,7 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
         const hasThumb = thumb !== null && await storeThumb(thumb, accountId, id);
         return await addPendingFile(pool, {
           id, accountId, tableId: place.tableId, fieldId: place.fieldId, uploadedBy: place.userId,
-          name: nameForKind(cleaned, kind), contentType: kind.contentType, size: stored.size, sha256: stored.sha256, hasThumb,
+          name: nameForKind(cleaned, kind), contentType: check ? textContentType(kind, check.encoding()) : kind.contentType, size: stored.size, sha256: stored.sha256, hasThumb,
         }, config.accountFileQuotaBytes, log, { claimed: true });
       } catch (err) {
         await abandonUpload(pool, files, accountId, id, log);

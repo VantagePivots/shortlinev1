@@ -126,31 +126,44 @@ describe('TextCheck', () => {
     const each = pieces.map((p) => check.add(p));
     return [...each, check.end()];
   };
+  /** What the check finds of these pieces: the encoding, or null when they are not text. */
+  const found = (pieces: readonly Uint8Array[]) => {
+    const check = new TextCheck();
+    for (const p of pieces) check.add(p);
+    return check.end() ? check.encoding() : null;
+  };
   const bytes = (...b: number[]) => new Uint8Array(b);
 
   test('every way to cut a multi-byte character in two is accepted when the next piece completes it', () => {
     for (const ch of ['é', '€', '😀', '\u{10FFFF}', '߿', '￿']) {
       const b = Buffer.from(ch);
-      for (let cut = 0; cut <= b.length; cut++) expect(run([b.subarray(0, cut), b.subarray(cut)])).toEqual([true, true, true]);
+      for (let cut = 0; cut <= b.length; cut++) {
+        expect(run([b.subarray(0, cut), b.subarray(cut)])).toEqual([true, true, true]);
+        expect(found([b.subarray(0, cut), b.subarray(cut)])).toBe('utf-8');
+      }
     }
     const b = Buffer.from('a😀b');
     for (let i = 0; i <= b.length; i++) for (let j = i; j <= b.length; j++) {
       expect(run([b.subarray(0, i), b.subarray(i, j), b.subarray(j)])).toEqual([true, true, true, true]);
+      expect(found([b.subarray(0, i), b.subarray(i, j), b.subarray(j)])).toBe('utf-8');
     }
     const one = Buffer.from('😀');
     expect(run([...one].map((x) => bytes(x)))).toEqual([true, true, true, true, true]);
   });
 
-  test('a file that stops in the middle of a character fails at the end, wherever it stops', () => {
+  test('a file that stops in the middle of a character is text, but not UTF-8, wherever it stops', () => {
     for (const ch of ['é', '€', '😀']) {
       const b = Buffer.from(ch);
-      for (let cut = 1; cut < b.length; cut++) expect(run([b.subarray(0, cut)])).toEqual([true, false]);
+      for (let cut = 1; cut < b.length; cut++) {
+        expect(run([b.subarray(0, cut)])).toEqual([true, true]);
+        expect(found([b.subarray(0, cut)])).toBe('other');
+      }
     }
-    expect(run([Buffer.from('ok'), bytes(0xf0, 0x9f)])).toEqual([true, true, false]);
+    expect(found([Buffer.from('ok'), bytes(0xf0, 0x9f)])).toBe('other');
   });
 
-  test('bytes that are not UTF-8 text are refused however they are cut, and stay refused', () => {
-    const bad: [string, number[]][] = [
+  test('bytes that are not UTF-8 but hold no NUL are text in another encoding, however they are cut', () => {
+    const notUtf8: [string, number[]][] = [
       ['an overlong slash', [0xc0, 0xaf]],
       ['an overlong slash in three bytes', [0xe0, 0x80, 0xaf]],
       ['an overlong slash in four bytes', [0xf0, 0x80, 0x80, 0xaf]],
@@ -162,52 +175,77 @@ describe('TextCheck', () => {
       ['a lone continuation byte after text', [0x61, 0xbf]],
       ['0xff', [0xff]],
       ['a start byte followed by an ASCII byte', [0xe2, 0x82, 0x41]],
-      ['a NUL', [0x61, 0x00, 0x62]],
-      ['a NUL alone', [0x00]],
+      ['Windows-1252 é and °', [0x43, 0x61, 0x66, 0xe9, 0x2c, 0x31, 0x32, 0xb0]],
     ];
-    for (const [, b] of bad) {
-      expect(run([bytes(...b)])).toEqual([false, false]);
+    for (const [name, b] of notUtf8) {
+      expect([name, run([bytes(...b)])]).toEqual([name, [true, true]]);
+      expect([name, found([bytes(...b)])]).toEqual([name, 'other']);
       for (let cut = 1; cut < b.length; cut++) {
-        const r = run([bytes(...b.slice(0, cut)), bytes(...b.slice(cut)), Buffer.from('fine')]);
-        expect(r[r.length - 2]).toBe(false);
-        expect(r[r.length - 1]).toBe(false);
+        expect([name, found([bytes(...b.slice(0, cut)), bytes(...b.slice(cut)), Buffer.from('fine')])]).toEqual([name, 'other']);
       }
     }
+  });
+
+  test('a NUL with no UTF-16 mark is refused wherever it falls, even as the last byte or alone in a piece, and stays refused', () => {
+    expect(run([bytes(0x61, 0x00, 0x62)])).toEqual([false, false]);
+    expect(run([bytes(0x00)])).toEqual([false, false]);
+    expect(run([Buffer.from('abc'), bytes(0)])).toEqual([true, false, false]);
+    expect(run([bytes(0), Buffer.from('abc')])).toEqual([false, false, false]);
+    expect(run([Buffer.from('é'), bytes(0)])).toEqual([true, false, false]);
+    // Not UTF-8 and a NUL: refused as well.
+    expect(run([bytes(0xe9, 0x00)])).toEqual([false, false]);
+    // A first byte that could start a mark, and then a NUL instead of its second byte.
+    expect(run([bytes(0xff), bytes(0x00, 0x61)])).toEqual([true, false, false]);
+    expect(run([bytes(0xfe), bytes(0x00)])).toEqual([true, false, false]);
+    // UTF-16 without its mark holds NULs and is refused.
+    expect(found([Buffer.from('a,b\n', 'utf16le')])).toBeNull();
     const check = new TextCheck();
     expect(check.add(bytes(0x00))).toBe(false);
     expect(check.add(Buffer.from('fine'))).toBe(false);
     expect(check.end()).toBe(false);
   });
 
-  test('a NUL is refused wherever it falls, even as the last byte or alone in a piece', () => {
-    expect(run([Buffer.from('abc'), bytes(0)])).toEqual([true, false, false]);
-    expect(run([bytes(0), Buffer.from('abc')])).toEqual([false, false, false]);
-    expect(run([Buffer.from('é'), bytes(0)])).toEqual([true, false, false]);
+  test('a file starting with a UTF-16 byte-order mark is UTF-16 text, NULs and all, however the mark is cut', () => {
+    const le = Buffer.concat([bytes(0xff, 0xfe), Buffer.from('Gross,Tare\r\n80000,30000\r\n', 'utf16le')]);
+    const be = Buffer.concat([bytes(0xfe, 0xff), Buffer.from('Gross', 'utf16le').swap16()]);
+    for (const b of [le, be]) {
+      expect(run([b])).toEqual([true, true]);
+      for (let cut = 1; cut < 4; cut++) expect(found([b.subarray(0, cut), b.subarray(cut)])).toBe('utf-16');
+    }
+    expect(found([bytes(0xff), bytes(0xfe), bytes(0x00)])).toBe('utf-16');
+    // The mark only counts at the very start.
+    expect(found([Buffer.from('a'), bytes(0xff, 0xfe, 0x61, 0x00)])).toBeNull();
   });
 
-  test('a byte-order mark is ordinary text: kept, not stripped and not refused', () => {
+  test('a UTF-8 byte-order mark is ordinary UTF-8 text: kept, not stripped and not refused', () => {
     expect(run([bytes(0xef, 0xbb, 0xbf), Buffer.from('a,b\n')])).toEqual([true, true, true]);
-    expect(run([bytes(0xef), bytes(0xbb), bytes(0xbf)])).toEqual([true, true, true, true]);
-    expect(run([bytes(0xef, 0xbb)])).toEqual([true, false]);
-    expect(run([bytes(0xff, 0xfe, 0x61, 0x00)])).toEqual([false, false]);
+    expect(found([bytes(0xef, 0xbb, 0xbf), Buffer.from('a,b\n')])).toBe('utf-8');
+    expect(found([bytes(0xef), bytes(0xbb), bytes(0xbf)])).toBe('utf-8');
+    expect(found([bytes(0xef, 0xbb)])).toBe('other');
   });
 
-  test('the well-formed edges are accepted', () => {
+  test('the well-formed edges are UTF-8', () => {
     for (const b of [[0x7f], [0xc2, 0x80], [0xdf, 0xbf], [0xe0, 0xa0, 0x80], [0xed, 0x9f, 0xbf], [0xee, 0x80, 0x80],
-      [0xf0, 0x90, 0x80, 0x80], [0xf4, 0x8f, 0xbf, 0xbf]]) expect(run([bytes(...b)])).toEqual([true, true]);
+      [0xf0, 0x90, 0x80, 0x80], [0xf4, 0x8f, 0xbf, 0xbf]]) {
+      expect(run([bytes(...b)])).toEqual([true, true]);
+      expect(found([bytes(...b)])).toBe('utf-8');
+    }
   });
 
-  test('an empty input, and empty pieces, are text', () => {
+  test('an empty input, and empty pieces, are UTF-8 text', () => {
     expect(run([])).toEqual([true]);
     expect(run([new Uint8Array(0)])).toEqual([true, true]);
-    expect(run([bytes(0xe2), new Uint8Array(0), bytes(0x82, 0xac)])).toEqual([true, true, true, true]);
+    expect(found([])).toBe('utf-8');
+    expect(found([bytes(0xe2), new Uint8Array(0), bytes(0x82, 0xac)])).toBe('utf-8');
   });
 
-  test('end can be asked twice with the same answer', () => {
-    const check = new TextCheck();
-    check.add(bytes(0xe2));
-    expect(check.end()).toBe(false);
-    expect(check.end()).toBe(false);
+  test('end and encoding can be asked twice with the same answer', () => {
+    const refused = new TextCheck();
+    refused.add(bytes(0x61, 0x00));
+    expect([refused.end(), refused.end()]).toEqual([false, false]);
+    const other = new TextCheck();
+    other.add(bytes(0xe2));
+    expect([other.end(), other.end(), other.encoding(), other.encoding()]).toEqual([true, true, 'other', 'other']);
   });
 
   test('a large file in odd pieces is checked as a whole', () => {
@@ -215,6 +253,11 @@ describe('TextCheck', () => {
     const check = new TextCheck();
     let ok = true;
     for (let at = 0; at < big.length; at += 65_537) ok = check.add(big.subarray(at, at + 65_537)) && ok;
-    expect(ok && check.end()).toBe(true);
+    expect([ok && check.end(), check.encoding()]).toEqual([true, 'utf-8']);
+    const late = Buffer.from(big);
+    late[late.length - 1] = 0xb0;
+    const other = new TextCheck();
+    for (let at = 0; at < late.length; at += 65_537) other.add(late.subarray(at, at + 65_537));
+    expect([other.end(), other.encoding()]).toEqual([true, 'other']);
   });
 });

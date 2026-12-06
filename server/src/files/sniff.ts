@@ -1,4 +1,4 @@
-import { fileExtension, fileKind, type FileKind, type FileKindId } from '@shortline/shared/files';
+import { fileExtension, fileKind, type FileKind, type FileKindId, type TextEncoding } from '@shortline/shared/files';
 
 /** How many leading bytes `sniffKind` needs at most. */
 export const SNIFF_BYTES = 16;
@@ -38,7 +38,7 @@ function byBytes(head: Uint8Array): FileKindId | 'zip' | null {
  * The kind of a file from its first bytes and, for the kinds bytes alone cannot tell, its cleaned name's extension;
  * null when it is none of the kinds. The bytes decide: a name never turns a picture into text or text into a picture.
  * Any bytes that no signature claims are text for a `.txt` name and CSV for a `.csv` name; the caller then holds the
- * whole file to `TextCheck`. A zip is a Word or Excel file only when its name says so.
+ * whole file to `TextCheck`, which also says what charset it is stored with. A zip is a Word or Excel file only when its name says so.
  */
 export function sniffKind(head: Uint8Array, name: string): FileKind | null {
   const found = byBytes(head.subarray(0, SNIFF_BYTES));
@@ -53,39 +53,69 @@ export function sniffKind(head: Uint8Array, name: string): FileKind | null {
 }
 
 /**
- * Fed a file's bytes in order: whether everything so far is UTF-8 text, that is, well-formed UTF-8 (no overlong form,
- * surrogate or code point above U+10FFFF) with no NUL. A byte-order mark is an ordinary character and is kept.
+ * Fed a file's bytes in order, without holding them: whether they are text, and in what encoding. They are text when
+ * they are well-formed UTF-8 (no overlong form, surrogate or code point above U+10FFFF) with no NUL, when they start
+ * with a UTF-16 byte-order mark (`FF FE` or `FE FF`), or when they hold no NUL at all (text in an encoding the bytes do
+ * not name, such as a Windows code page). A UTF-8 byte-order mark is an ordinary character and is kept.
  */
 export class TextCheck {
   private readonly decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  /** The first two bytes, once seen. */
+  private readonly start: number[] = [];
+  private utf8 = true;
+  private nul = false;
   private ok = true;
   private ended: boolean | null = null;
 
-  /** False once the bytes cannot be UTF-8 text; it stays false. A character split across calls is accepted when a later call completes it. */
+  /** False once the bytes cannot be text (a NUL, with no UTF-16 mark at the start); it stays false. */
   add(chunk: Uint8Array): boolean {
     if (!this.ok || this.ended !== null) return false;
-    if (chunk.includes(0)) return this.fail();
-    try {
-      this.decoder.decode(chunk, { stream: true });
-    } catch {
-      return this.fail();
+    for (let i = 0; i < chunk.length && this.start.length < 2; i++) this.start.push(chunk[i]!);
+    if (chunk.includes(0)) {
+      this.nul = true;
+      if (!this.mayBeMarked()) return this.fail();
+    }
+    if (this.utf8) {
+      try {
+        this.decoder.decode(chunk, { stream: true });
+      } catch {
+        this.utf8 = false;
+      }
     }
     return true;
   }
 
-  /** False when the bytes so far are not text or stop in the middle of a character. */
+  /** Whether the bytes, now that all are in, are text. */
   end(): boolean {
     if (this.ended !== null) return this.ended;
-    let result = this.ok;
-    if (result) {
+    if (this.utf8) {
       try {
         this.decoder.decode(new Uint8Array(0));
       } catch {
-        result = false;
+        // It stops in the middle of a character.
+        this.utf8 = false;
       }
     }
-    this.ended = result;
-    return result;
+    this.ended = this.ok && (!this.nul || this.marked());
+    return this.ended;
+  }
+
+  /** What the text was found to be; asked after `end` says it is text. */
+  encoding(): TextEncoding {
+    if (this.utf8 && !this.nul) return 'utf-8';
+    return this.marked() ? 'utf-16' : 'other';
+  }
+
+  /** The file starts with a UTF-16 byte-order mark. */
+  private marked(): boolean {
+    const [a, b] = this.start;
+    return (a === 0xff && b === 0xfe) || (a === 0xfe && b === 0xff);
+  }
+
+  /** The bytes seen so far may still start with a UTF-16 byte-order mark. */
+  private mayBeMarked(): boolean {
+    if (this.start.length >= 2) return this.marked();
+    return this.start.length === 0 || this.start[0] === 0xff || this.start[0] === 0xfe;
   }
 
   private fail(): false {

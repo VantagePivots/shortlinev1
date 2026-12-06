@@ -3,7 +3,7 @@ import {
   ATTACHMENT_CANT, FILE_ACCEPT, FILE_EMPTY, FILE_KINDS, FILE_KIND_REFUSED, FILE_LIMITS, FILE_MARKS, FILE_TOO_LARGE, FILE_UNAVAILABLE,
   FILE_UNREADABLE,
   FILES_NOT_A_LIST, NO_FILE_SENT, STORAGE_FULL, STORE_UNAVAILABLE, TOO_MANY_FILES, UPLOADS_BUSY, attachedFilesText, attachmentInFormula,
-  cleanFileName, fileExtension, fileKind, fileKindOf, filesCountText, formatBytes, mayBeAttached, nameForKind,
+  cleanFileName, fileExtension, fileKind, fileKindOf, filesCountText, formatBytes, isTextKind, mayBeAttached, nameForKind, textContentType,
 } from '../src/files.js';
 
 test('the limits are stated once', () => {
@@ -50,6 +50,19 @@ test('the kinds that can be attached, how each is served and marked, and what th
   expect(['Ticket.JPG', 'notes.txt', 'page.html', 'drawing.svg', 'run.exe', 'noextension', '.txt'].map(mayBeAttached))
     .toEqual([true, true, false, false, false, false, false]);
   expect(['a.tar.GZ', 'a.', '.hidden', 'plain'].map(fileExtension)).toEqual(['gz', '', '', '']);
+});
+
+test('a text or CSV file is stored with the charset its bytes show, or none, and is known by any of those types', () => {
+  expect(['utf-8', 'utf-16', 'other'].map((e) => textContentType(fileKind('text'), e as 'utf-8' | 'utf-16' | 'other')))
+    .toEqual(['text/plain; charset=utf-8', 'text/plain; charset=utf-16', 'text/plain']);
+  expect(['utf-8', 'utf-16', 'other'].map((e) => textContentType(fileKind('csv'), e as 'utf-8' | 'utf-16' | 'other')))
+    .toEqual(['text/csv; charset=utf-8', 'text/csv; charset=utf-16', 'text/csv']);
+  expect(['text/plain', 'text/plain; charset=utf-16', 'text/csv', 'text/csv; charset=utf-16'].map((t) => fileKindOf(t)?.id))
+    .toEqual(['text', 'text', 'csv', 'csv']);
+  // Only those: any other parameter, and any other kind's type with a parameter, is no kind.
+  expect(['text/plain; charset=latin1', 'text/csv; charset=UTF-8', 'image/jpeg; charset=utf-8', 'text/html'].map(fileKindOf))
+    .toEqual([null, null, null, null]);
+  expect(FILE_KINDS.filter(isTextKind).map((k) => k.id)).toEqual(['text', 'csv']);
 });
 
 test('a file name is cleaned for display: no folders, no control or direction-override characters, at most 200 characters', () => {

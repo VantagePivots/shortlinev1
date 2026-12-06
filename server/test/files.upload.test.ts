@@ -83,25 +83,59 @@ test('an upload is kept under a key of the server\'s making, as what the server 
   expect(await queuedIds(s.h)).toEqual([]);
 });
 
+test('a text or CSV file need not be UTF-8: it is kept byte for byte, with the charset its bytes show or none', async () => {
+  const { s, send } = await setup();
+  const read = async (id: string) => {
+    const res = await s.h.app.inject({ method: 'GET', url: `/api/files/${id}`, headers: { cookie: s.cookie } });
+    return { type: res.headers['content-type'], disposition: String(res.headers['content-disposition']).split(';')[0],
+      nosniff: res.headers['x-content-type-options'], policy: res.headers['content-security-policy'], bytes: res.rawPayload };
+  };
+  const SANDBOXED = { disposition: 'attachment', nosniff: 'nosniff', policy: "sandbox; default-src 'none'; style-src 'unsafe-inline'" };
+  // Excel's CSV in the Windows code page, with an accented letter and a degree sign.
+  const cp1252 = Buffer.from('Ticket,Field,Temp\r\nT-100,Caf\xe9 40,72\xb0F\r\n', 'latin1');
+  const csv = await send({ name: 'loads.csv', bytes: cp1252, type: 'text/csv' });
+  expect([csv.statusCode, csv.json().contentType, csv.json().size]).toEqual([201, 'text/csv', cp1252.length]);
+  expect(await read(csv.json().id)).toEqual({ type: 'text/csv', ...SANDBOXED, bytes: cp1252 });
+  // Excel's "Unicode Text": UTF-16 with its byte-order mark.
+  const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Gross\tTare\r\n80000\t30000\r\n', 'utf16le')]);
+  const unicode = await send({ name: 'loads.txt', bytes: utf16 });
+  expect([unicode.statusCode, unicode.json().contentType]).toEqual([201, 'text/plain; charset=utf-16']);
+  expect(await read(unicode.json().id)).toEqual({ type: 'text/plain; charset=utf-16', ...SANDBOXED, bytes: utf16 });
+  // UTF-8 is as it was, and so is a file that stops in the middle of a character, now text in no named encoding.
+  const utf8 = Buffer.from('Gross 80,000 — 72°F\n');
+  const plain = await send({ name: 'notes.txt', bytes: utf8 });
+  expect([plain.statusCode, plain.json().contentType]).toEqual([201, 'text/plain; charset=utf-8']);
+  expect(await read(plain.json().id)).toEqual({ type: 'text/plain; charset=utf-8', ...SANDBOXED, bytes: utf8 });
+  const half = await send({ name: 'log.csv', bytes: bytesOf('Gross 80,000 \xe2\x82', 15) });
+  expect([half.statusCode, half.json().contentType]).toEqual([201, 'text/csv']);
+  // A web page named as text is text in any encoding, and is only ever a download, sandboxed and never sniffed.
+  const page = Buffer.from('<!doctype html><script>alert("caf\xe9")</script>', 'latin1');
+  const asText = await send({ name: 'page.txt', bytes: page });
+  expect([asText.statusCode, asText.json().contentType]).toEqual([201, 'text/plain']);
+  expect(await read(asText.json().id)).toEqual({ type: 'text/plain', ...SANDBOXED, bytes: page });
+  // A NUL with no UTF-16 mark is still not text: refused as before, and nothing of it is left.
+  const before = await fileIds(s.h);
+  const nul = await send({ name: 'data.txt', bytes: bytesOf([0x48, 0x69, 0x00], 300) });
+  expect([nul.statusCode, nul.json()]).toEqual([422, refusal("That kind of file can't be attached")]);
+  expect(await fileIds(s.h)).toEqual(before);
+});
+
 test('a file that is not what its name says is refused, and a name never reaches the store', async () => {
   const { s, send, nothingLeft } = await setup();
   const html = bytesOf('<!doctype html><script>alert(1)</script>', 400);
   const refused: [string, Uint8Array][] = [['ticket.jpg', html], ['page.html', html],
     ['drawing.svg', bytesOf('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>', 200)],
-    ['setup.exe', bytesOf([0x4d, 0x5a, 0x90, 0x00], 300)], ['notes.txt', bytesOf([0x48, 0x69, 0xff, 0xfe], 300)]];
+    ['setup.exe', bytesOf([0x4d, 0x5a, 0x90, 0x00], 300)], ['notes.txt', bytesOf([0x48, 0x69, 0x00, 0xfe], 300)]];
   for (const [name, bytes] of refused) {
     const res = await send({ name, bytes, type: 'image/jpeg' });
     expect([name, res.statusCode, res.json()]).toEqual([name, 422, refusal("That kind of file can't be attached")]);
   }
   const empty = await send({ name: 'ticket.jpg', bytes: new Uint8Array(0) });
   expect([empty.statusCode, empty.json()]).toEqual([422, refusal('That file is empty')]);
-  // Text whose bytes stop being text far past its start is refused too, after part of it was written.
+  // Text whose bytes stop being text (a NUL, with no UTF-16 mark) far past its start is refused too, after part of it was written.
   const late = new Uint8Array(200_000).fill(0x61);
-  late[150_000] = 0xff;
-  expect((await send({ name: 'log.txt', bytes: late })).statusCode).toBe(422);
-  // Text that stops in the middle of a character is not text.
-  const halfCharacter = bytesOf('Gross 80,000 \xe2\x82', 15);
-  expect((await send({ name: 'log.csv', bytes: halfCharacter })).json()).toEqual(refusal("That kind of file can't be attached"));
+  late[150_000] = 0x00;
+  expect((await send({ name: 'log.txt', bytes: late })).json()).toEqual(refusal("That kind of file can't be attached"));
   await nothingLeft();
   // What a name says goes into the name shown and nowhere else: the bytes are kept under the file's id.
   const odd = await send({ name: '../../etc/passwd‮gpj.txt', bytes: bytesOf('Gross 80,000\n', 64) });
