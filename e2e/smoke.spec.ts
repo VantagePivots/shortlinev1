@@ -1159,8 +1159,10 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
  * A fixed-offset zone where it is now about midday. The account takes the browser's zone at sign-up, so every "today" and
  * "this month" of a test run in it is hours from a change of day, whatever the hour or the day of the month it runs on.
  * Its day is always UTC's day, so these tests do not prove that the server works out today in the account's zone rather
- * than in UTC: server/test/report-filter.test.ts, report-dates.test.ts and report-groups.test.ts do, in Pacific/Auckland,
- * Pacific/Kiritimati and Pacific/Pago_Pago.
+ * than in UTC. The server tests do: server/test/report-filter.test.ts sets an account's zone to Pacific/Auckland and reads
+ * `today` and `yesterday` through the store; report-dates.test.ts checks `todayIn` against the database's own date in 11
+ * zones across midnight and daylight-saving changes; report-groups.test.ts runs reports in database sessions set to
+ * Pacific/Kiritimati and Pacific/Pago_Pago and checks no stored date changes group.
  */
 function middayZone(): string {
   const offset = 12 - new Date().getUTCHours();
@@ -1174,6 +1176,8 @@ test.describe(() => {
   const localDay = (page: Page) => page.evaluate(() => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()));
 
   test('reports: open work orders by machine and overdue work orders', async ({ page, request }, info) => {
+    // It builds two tables and a report through the pages; WebKit on a loaded machine has taken over 20 s.
+    test.setTimeout(90_000);
     await signUpAndOpenShop(page, request, info);
     const today = await localDay(page);
 
