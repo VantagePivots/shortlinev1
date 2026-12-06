@@ -23,20 +23,26 @@ export type Related = ReadonlyMap<string, RelatedTable>;                // keyed
  */
 export type ReadAs = 'number' | 'link' | 'as-is' | 'files';
 
-/** What the records are read for: the account's time zone, for today(); and the formula budget, FORMULA_BUDGET when not given. */
-export interface ReadEnv { timeZone: string; budget?: FormulaBudget }
+/**
+ * What the records are read for: the account's time zone, for today(); the formula budget, FORMULA_BUDGET when not
+ * given; and, for a plan that chooses records without naming them, the fields it needs (`only`, see `buildReadPlan`).
+ */
+export interface ReadEnv { timeZone: string; budget?: FormulaBudget; only?: ReadonlySet<string> }
 
 export interface ReadPlan {
   fields: FieldDef[];                                       // fields this caller may read, position order
   select: string;                                           // select list over alias r
   label: string;                                            // this table's label over alias r; may read the subqueries in `from`, so use it only with them
   sort(fieldId: string): SortKey | null;                    // null for a field the caller cannot read
+  value(fieldId: string): ValueSql | null;                  // a link's record id, else exactly `sort`; null where `sort` is null
   readAs: ReadonlyMap<string, ReadAs>;                      // keyed by field id, one entry per readable field
   from: string;                                             // the formula subqueries that follow '<T> as r'; '' when there are none
   formulaCost: FormulaCost;                                 // the most formula SQL and data one statement of this plan carries
 }
 
 export interface SortKey { sql: string; cast: SortCast }
+/** A field's value over alias r, as a filter, a grouping or a total reads it: a link reads as its record's id. */
+export interface ValueSql { sql: string; cast: SortCast | 'link' }
 
 const SORT_CAST: Record<PlainFieldType, SortCast> = {
   text: 'text', number: 'numeric', date: 'date', checkbox: 'boolean', choice: 'text',
@@ -60,6 +66,25 @@ export function relatedTableIds(table: TableDef): string[] {
     else if (f.config?.kind === 'rollup') ids.add(f.config.childTableId);
   }
   return [...ids].sort();
+}
+
+/**
+ * The fields of `table` a plan reading `only` needs: those, and every field a formula among them uses, directly or
+ * through other formulas. A field that is not in the table is left out.
+ */
+export function neededFields(table: TableDef, only: ReadonlySet<string>): Set<string> {
+  const byId = new Map(table.fields.map((f) => [f.id, f]));
+  const needed = new Set<string>();
+  const visit = (id: string): void => {
+    const f = byId.get(id);
+    if (!f || needed.has(id)) return;
+    needed.add(id);
+    if (f.type !== 'formula') return;
+    const config = readFormulaConfig(f.config);
+    if (config) for (const ref of formulaRefs(config.ast)) visit(ref);
+  };
+  for (const id of only) visit(id);
+  return needed;
 }
 
 const OPEN: Decision = { allowed: true, hiddenFieldIds: new Set(), readOnlyFieldIds: new Set(), recordFilter: null };
@@ -290,13 +315,21 @@ function keepingParamsOnlyIfUsed<T>(p: Params, attempt: () => T | null): T | nul
  * reads), then the table's own formulas in position order, each after the formulas it uses. The first that does not
  * fit is unreadable, as is every formula after it and everything that needs one of them, exactly as for a damaged
  * formula. A plan within the budget is the same as it would be with no budget at all.
+ *
+ * With `env.only`, the plan chooses records and names none of them: it reads only the fields `neededFields` gives,
+ * compiles only the formulas among them (so `from` holds only their subqueries), and has no record label (`label` is
+ * '' and the select list has no `_label`). It spends the budget in the same order over fewer formulas, so it reads
+ * every field of `only` that the plan without it reads. Without `only` nothing here changes.
  */
 export function buildReadPlan(
   accountId: string, table: TableDef, decision: Decision, related: Related, p: Params, env: ReadEnv,
 ): ReadPlan {
   const spend = new FormulaSpend(env.budget ?? FORMULA_BUDGET);
+  const needed = env.only ? neededFields(table, env.only) : null;
   const filter = (d: Decision): string => (d.recordFilter ? ` and ${p.fragment(d.recordFilter)}` : '');
   const visible = (f: FieldDef | undefined): f is FieldDef => f !== undefined && !decision.hiddenFieldIds.has(f.id);
+  /** A field this plan reads, as far as `only` goes: every visible field without it. */
+  const wanted = (f: FieldDef): boolean => visible(f) && (needed === null || needed.has(f.id));
   /**
    * A formula of a related table worked out over `alias`, with the subqueries it needs and what they cost; null when it
    * is unreadable there or does not fit. The field that reads it carries that subquery in the select list, and again
@@ -419,6 +452,7 @@ export function buildReadPlan(
 
   const readAs = new Map<string, ReadAs>();
   const sorts = new Map<string, SortKey>();
+  const linkIds = new Map<string, ValueSql>();
   const selects = new Map<string, string[]>();
   /**
    * What each readable field other than a link and a formula gives a formula, with numbers and dates bounded the way
@@ -428,20 +462,21 @@ export function buildReadPlan(
   const select = ['r.id::text as id', 'r.version', 'r.created_at', 'r.updated_at', ''];   // the label goes last, once formulas are known
 
   for (const f of table.fields) {
-    if (!visible(f) || f.type === 'formula') continue;
+    if (!wanted(f) || f.type === 'formula') continue;
     // Whatever binds values for a field that turns out unreadable gives them back, so none is left without SQL using it.
     const read = keepingParamsOnlyIfUsed(p, () => readField(f));
     if (!read) continue;
     selects.set(f.id, read.select);
     readAs.set(f.id, read.readAs);
     if (read.sort) sorts.set(f.id, read.sort);
+    if (read.readAs === 'link') linkIds.set(f.id, { sql: `r.${col(f.id)}`, cast: 'link' });
     if (read.input) inputs.set(f.id, read.input);
   }
 
   const scope = formulaScope(table, decision, inputs, p, env, spend);
   const fields: FieldDef[] = [];
   for (const f of table.fields) {
-    if (!visible(f)) continue;
+    if (!wanted(f)) continue;
     if (f.type === 'formula') {
       const value = scope.formula(f);
       if (!value) continue;
@@ -456,14 +491,20 @@ export function buildReadPlan(
     fields.push(f);
   }
 
-  const label = labelOver('r', labelField(table), decision, scope.formula);
-  select[4] = `${label} as _label`;
+  let label = '';
+  if (needed === null) {
+    label = labelOver('r', labelField(table), decision, scope.formula);
+    select[4] = `${label} as _label`;
+  } else {
+    select.splice(4, 1);
+  }
   return {
     fields,
     select: select.join(', '),
     label,
     readAs,
     sort: (fieldId: string) => sorts.get(fieldId) ?? null,
+    value: (fieldId: string) => (sorts.has(fieldId) ? linkIds.get(fieldId) ?? sorts.get(fieldId)! : null),
     from: scope.from.join(''),
     formulaCost: spend.total,
   };

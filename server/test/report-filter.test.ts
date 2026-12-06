@@ -1,0 +1,115 @@
+import type { Condition, Filter } from '@shortline/shared';
+import { addField } from '../src/schema/service.js';
+import { trackHarnesses } from './harness.js';
+import { buildWorkshop, list, type Workshop } from './reporting.js';
+
+const makeHarness = trackHarnesses();
+
+/** The titles of the work orders a filter matches, in title order. */
+async function titles(w: Workshop, conditions: Condition[], match: Filter['match'] = 'all'): Promise<string[]> {
+  const page = await w.store.reportPage(w.ctx, w.workOrders, list({ filter: { match, conditions }, columns: [w.f.title], sort: [{ fieldId: w.f.title, dir: 'asc' }] }), 1);
+  return page.records.map((r) => r.values[w.f.title] as string);
+}
+
+const c = (fieldId: string, op: Condition['op'], value: Condition['value'] = null): Condition => ({ fieldId, op, value });
+
+async function seeded() {
+  const w = await buildWorkshop(makeHarness);
+  await w.order({ title: 'A leak', machine: w.m.jd.id, status: 'Open', due: '2026-12-01', cost: '0.1', done: false });
+  await w.order({ title: 'B filter 50% off_', machine: w.m.jd.id, status: 'Done', due: '2026-12-08', cost: '0.2', done: true });
+  await w.order({ title: 'C belt\\guard "x"', machine: w.m.kubota.id, status: 'Waiting', due: '2026-12-09', cost: '1250.50' });
+  await w.order({ title: 'D tyres', status: null, due: null, cost: null });
+  await w.order({ title: 'E   ', machine: w.m.case.id, status: 'Open', due: '2027-01-15', cost: '999999999999999.999999' });
+  return w;
+}
+
+test('text compares ignoring case; contains and starts with take %, _, a backslash and quotes as typed', async () => {
+  const w = await seeded();
+  const t = w.f.title;
+  expect(await titles(w, [c(t, 'is', 'a LEAK')])).toEqual(['A leak']);
+  expect(await titles(w, [c(t, 'contains', '50% off_')])).toEqual(['B filter 50% off_']);
+  expect(await titles(w, [c(t, 'contains', '%')])).toEqual(['B filter 50% off_']);
+  expect(await titles(w, [c(t, 'contains', '_')])).toEqual(['B filter 50% off_']);
+  expect(await titles(w, [c(t, 'contains', 'belt\\guard "x"')])).toEqual(['C belt\\guard "x"']);
+  expect(await titles(w, [c(t, 'contains', "'")])).toEqual([]);
+  expect(await titles(w, [c(t, 'startsWith', 'c BELT')])).toEqual(['C belt\\guard "x"']);
+  expect(await titles(w, [c(t, 'notContains', 'e')])).toEqual(['A leak', 'B filter 50% off_', 'C belt\\guard "x"', 'D tyres', 'E   ']
+    .filter((x) => !x.toLowerCase().includes('e')));
+});
+
+test('empty is no value or only spaces, and every negated operator also matches records with no value', async () => {
+  const w = await seeded();
+  const titlesNamed = w.f.title;
+  const notes = (await addField(w.h.pool, w.ctx, w.workOrders.id, { name: 'Notes', type: 'text' })).id;
+  await w.reload();
+  await w.store.update(w.ctx, w.workOrders, (await w.store.list(w.ctx, w.workOrders, {})).items[0]!.id, 1, { [notes]: '   ' });
+  expect(await titles(w, [c(notes, 'empty')])).toHaveLength(5);
+  expect(await titles(w, [c(notes, 'notEmpty')])).toEqual([]);
+  expect(await titles(w, [c(w.f.status, 'isNot', 'Done')])).toEqual(['A leak', 'C belt\\guard "x"', 'D tyres', 'E   ']);
+  expect(await titles(w, [c(w.f.status, 'empty')])).toEqual(['D tyres']);
+  expect(await titles(w, [c(w.f.cost, 'ne', '0.1')])).toEqual(['B filter 50% off_', 'C belt\\guard "x"', 'D tyres', 'E   ']);
+  expect(await titles(w, [c(w.f.machine, 'isNot', { id: w.m.jd.id, label: null })])).toEqual(['C belt\\guard "x"', 'D tyres', 'E   ']);
+  expect(await titles(w, [c(w.f.done, 'notChecked')])).toEqual(['A leak', 'C belt\\guard "x"', 'D tyres', 'E   ']);
+  expect(await titles(w, [c(titlesNamed, 'empty')])).toEqual([]);
+});
+
+test('numbers compare exactly as decimals, never through a float', async () => {
+  const w = await seeded();
+  expect(await titles(w, [c(w.f.cost, 'eq', '0.1')])).toEqual(['A leak']);
+  expect(await titles(w, [c(w.f.cost, 'gt', '999999999999999.999998')])).toEqual(['E   ']);
+  expect(await titles(w, [c(w.f.cost, 'lte', '0.2')])).toEqual(['A leak', 'B filter 50% off_']);
+  expect(await titles(w, [c(w.f.cost, 'gte', '1250.5'), c(w.f.cost, 'lt', '1250.500001')])).toEqual(['C belt\\guard "x"']);
+  expect(await titles(w, [c(w.f.doubled, 'eq', '0.6')])).toEqual([]);
+  expect(await titles(w, [c(w.f.doubled, 'eq', '0.4')])).toEqual(['B filter 50% off_']);
+  expect(await titles(w, [c(w.f.cost, 'empty')])).toEqual(['D tyres']);
+});
+
+test('dates and named periods: today is the account\'s, and before, after and on-or rules use the period\'s first and last day', async () => {
+  const w = await seeded();
+  const d = w.f.due;
+  // NOW is 2026-12-08 in UTC, the account's zone.
+  expect(await titles(w, [c(d, 'is', { period: 'today' })])).toEqual(['B filter 50% off_']);
+  expect(await titles(w, [c(d, 'onOrBefore', { period: 'today' })])).toEqual(['A leak', 'B filter 50% off_']);
+  expect(await titles(w, [c(d, 'before', { period: 'today' })])).toEqual(['A leak']);
+  expect(await titles(w, [c(d, 'after', { period: 'thisWeek' })])).toEqual(['E   ']);
+  expect(await titles(w, [c(d, 'is', { period: 'thisMonth' })])).toEqual(['A leak', 'B filter 50% off_', 'C belt\\guard "x"']);
+  expect(await titles(w, [c(d, 'is', { period: 'nextDays', days: 2 })])).toEqual(['B filter 50% off_', 'C belt\\guard "x"']);
+  expect(await titles(w, [c(d, 'onOrAfter', { date: '2026-12-09' })])).toEqual(['C belt\\guard "x"', 'E   ']);
+  expect(await titles(w, [c(d, 'empty')])).toEqual(['D tyres']);
+  // In Auckland it is already 2026-12-09.
+  await w.h.pool.query("update core.accounts set time_zone = 'Pacific/Auckland' where id = $1", [w.ctx.accountId]);
+  expect(await titles(w, [c(d, 'is', { period: 'today' })])).toEqual(['C belt\\guard "x"']);
+  expect(await titles(w, [c(d, 'is', { period: 'yesterday' })])).toEqual(['B filter 50% off_']);
+});
+
+test('choices, checkboxes, links, lookups and files', async () => {
+  const w = await seeded();
+  expect(await titles(w, [c(w.f.status, 'anyOf', ['Open', 'Waiting'])])).toEqual(['A leak', 'C belt\\guard "x"', 'E   ']);
+  expect(await titles(w, [c(w.f.done, 'checked')])).toEqual(['B filter 50% off_']);
+  expect(await titles(w, [c(w.f.machine, 'is', { id: w.m.jd.id, label: null })])).toEqual(['A leak', 'B filter 50% off_']);
+  expect(await titles(w, [c(w.f.machine, 'empty')])).toEqual(['D tyres']);
+  expect(await titles(w, [c(w.f.machineMake, 'is', 'kubota')])).toEqual(['C belt\\guard "x"']);
+  expect(await titles(w, [c(w.f.machineMake, 'empty')])).toEqual(['D tyres']);
+  const photos = (await addField(w.h.pool, w.ctx, w.workOrders.id, { name: 'Photos', type: 'attachment' })).id;
+  await w.reload();
+  expect(await titles(w, [c(photos, 'empty')])).toHaveLength(5);
+  expect(await titles(w, [c(photos, 'notEmpty')])).toEqual([]);
+});
+
+test('all and any', async () => {
+  const w = await seeded();
+  const open = c(w.f.status, 'is', 'Open');
+  const jd = c(w.f.machine, 'is', { id: w.m.jd.id, label: null });
+  expect(await titles(w, [open, jd])).toEqual(['A leak']);
+  expect(await titles(w, [open, jd], 'any')).toEqual(['A leak', 'B filter 50% off_', 'E   ']);
+  expect(await titles(w, [])).toHaveLength(5);
+});
+
+test('a choice removed from the field still finds the records that hold it, and a deleted linked record matches nothing', async () => {
+  const w = await seeded();
+  const { updateField } = await import('../src/schema/service.js');
+  await updateField(w.h.pool, w.ctx, w.f.status, { options: ['Open', 'Done'] });
+  await w.reload();
+  expect(await titles(w, [c(w.f.status, 'is', 'Waiting')])).toEqual(['C belt\\guard "x"']);
+  expect(await titles(w, [c(w.f.machine, 'is', { id: '999999', label: null })])).toEqual([]);
+});

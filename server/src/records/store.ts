@@ -1,6 +1,8 @@
-import type { FieldDef, Page, RecordDto, TableDef } from '@shortline/shared';
+import type { FieldDef, Filter, ListParts, ListResult, Page, RecordDto, ReportBody, TableDef, TotalValue } from '@shortline/shared';
 import type { AccessContext, Action, Authorize, Decision } from '../access/authorize.js';
-import { isRecordId } from '@shortline/shared/filter';
+import { FILTER_MESSAGES, isRecordId } from '@shortline/shared/filter';
+import { todayIn } from '@shortline/shared/forms';
+import { REPORT_LIMITS, REPORT_MESSAGES, checkReport, reportFieldUses } from '@shortline/shared/reports';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
@@ -9,7 +11,9 @@ import { appChanging, isForeignKeyViolation, isQueryCanceled, isUuid, notFound, 
 import { getTables, type Queryable } from '../schema/load.js';
 import { columnName, fieldIdFromConstraint, qualified, quoteIdent } from '../tenant/names.js';
 import { FORMULA_BUDGET, type FormulaBudget } from './formulaSql.js';
+import { filterSql } from './filterSql.js';
 import { Params } from './params.js';
+import { ValueLevel, totalSql } from './reportSql.js';
 import { buildReadPlan, relatedTableIds, rowToDto, type ReadPlan, type Related, type RelatedTable, type SortCast } from './readPlan.js';
 import { validateRecordInput } from './validate.js';
 
@@ -45,7 +49,8 @@ const tooSlow = (): AppError =>
 /** Where the store reports the database errors it turns into plain answers. */
 export interface StoreLog { warn(details: { pgCode: string; pgMessage: string }, message: string): void }
 
-export interface StoreOptions { limits?: StoreLimits; log?: StoreLog }
+/** `now` is the store's clock, read for today in the account's time zone; the real clock when not given. */
+export interface StoreOptions { limits?: StoreLimits; log?: StoreLog; now?: () => Date }
 
 const NO_LOG: StoreLog = { warn: () => undefined };
 
@@ -55,9 +60,10 @@ const NO_LOG: StoreLog = { warn: () => undefined };
  * deadlock Postgres broke by rolling this statement back (40P01), is a clash with that change, and a statement
  * cancelled for running past the statement timeout (57014) says it took too long; both are `busy`, which a retry can
  * fix. Each of those is logged with its Postgres code and message only (never the statement or its values). Any other
- * error is returned as it is and not logged. `source` names, in the log line, what met the error.
+ * error is returned as it is and not logged. `source` names, in the log line, what met the error; `slow` gives what a
+ * statement cut off by the timeout answers, when its caller has words of its own for it.
  */
-export function storeError(err: unknown, log: StoreLog, source = 'record store'): unknown {
+export function storeError(err: unknown, log: StoreLog, source = 'record store', slow: () => AppError = tooSlow): unknown {
   const answered = (answer: AppError): AppError => {
     log.warn(
       { pgCode: pgCode(err) ?? '', pgMessage: String((err as { message?: unknown }).message ?? '') },
@@ -65,7 +71,7 @@ export function storeError(err: unknown, log: StoreLog, source = 'record store')
     );
     return answer;
   };
-  if (isQueryCanceled(err)) return answered(tooSlow());
+  if (isQueryCanceled(err)) return answered(slow());
   switch (pgCode(err)) {
     case '42P01': return answered(notFound());
     case '42703':
@@ -75,6 +81,24 @@ export function storeError(err: unknown, log: StoreLog, source = 'record store')
 }
 
 type Row = Record<string, unknown>;
+
+/** What a cut-off report read answers. */
+const reportTooSlow = (): AppError => new AppError('busy', REPORT_MESSAGES.tooSlow);
+
+/** The tables a plan's related tables are, for working out the kinds of lookups, rollups and formulas. */
+const tablesOf = (related: Related): Map<string, TableDef> => new Map([...related].map(([id, r]) => [id, r.table]));
+
+/**
+ * What every report read starts from: the caller's `view` decision and related tables; the report as `checkReport`
+ * keeps it; the account's time zone and today there; the full plan, which reads the records a report shows; and the
+ * choosing plan, which reads only what the filter, sorts, grouping and totals need (`ReadEnv.only`). Each plan has the
+ * values it bound, and the statement built over it binds its own after them.
+ */
+interface ReportStart {
+  decision: Decision; related: Related; tables: ReadonlyMap<string, TableDef>; report: ReportBody; timeZone: string; today: string;
+  full: ReadPlan; fullParams: Params;
+  choose: ReadPlan; chooseParams: Params;
+}
 
 interface Cursor { s: string; d: 'asc' | 'desc'; v: string | boolean | null; i: string }
 
@@ -125,12 +149,14 @@ function cursorValueFits(cast: SortCast, v: string | boolean | null): boolean {
 
 export class RecordStore {
   private readonly limits: StoreLimits;
+  private readonly now: () => Date;
   /** Where mapped database errors are reported; services that read beside the store report theirs here too. */
   readonly log: StoreLog;
 
   constructor(private readonly pool: Pool, private readonly authorize: Authorize, opts: StoreOptions = {}) {
     this.limits = opts.limits ?? LIMITS;
     this.log = opts.log ?? NO_LOG;
+    this.now = opts.now ?? (() => new Date());
   }
 
   /** Runs a query, answering its error as `storeError` says. */
@@ -189,8 +215,19 @@ export class RecordStore {
     return out;
   }
 
-  /** The read plan; the account's time zone is read only when the table or a table it reads from has a formula. */
-  private async plan(ctx: AccessContext, table: TableDef, decision: Decision, p: Params): Promise<ReadPlan> {
+  /**
+   * The read plan; the account's time zone is read only when the table or a table it reads from has a formula. A caller
+   * that has the related tables and the time zone already gives them (`given`), with `only` for a plan that chooses
+   * records (`ReadEnv.only`).
+   */
+  private async plan(
+    ctx: AccessContext, table: TableDef, decision: Decision, p: Params,
+    given?: { related: Related; timeZone: string; only?: ReadonlySet<string> },
+  ): Promise<ReadPlan> {
+    if (given) {
+      const env = { timeZone: given.timeZone, budget: this.limits.formulas, ...(given.only ? { only: given.only } : {}) };
+      return buildReadPlan(ctx.accountId, table, decision, given.related, p, env);
+    }
     const related = await this.related(ctx, table);
     const hasFormula = (t: TableDef) => t.fields.some((f) => f.type === 'formula');
     const formulas = hasFormula(table) || [...related.values()].some((r) => hasFormula(r.table));
@@ -474,6 +511,138 @@ export class RecordStore {
       this.pool.query(`select 1 from ${qualified(ctx.accountId, table.id)} where ${where.join(' and ')}`, this.bound(p)));
     if (!found.rowCount) throw notFound();
     return file;
+  }
+
+  /** Runs a report read, answering its error as `storeError` says, with the report's own words for a cut-off statement. */
+  private async reportGuarded<T>(run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } catch (err) {
+      throw storeError(err, this.log, 'reports', reportTooSlow);
+    }
+  }
+
+  /**
+   * Everything a report read starts from (`ReportStart`). A report that does not fit its table as it is now, or that
+   * needs a field this reader's plan cannot read (hidden from them, or a formula past the budget or damaged), answers
+   * `invalid` with each problem under its place; it never runs as something else.
+   */
+  private async reportStart(ctx: AccessContext, table: TableDef, body: unknown): Promise<ReportStart> {
+    const decision = await this.decide(ctx, table, 'view');
+    const related = await this.related(ctx, table);
+    const tables = tablesOf(related);
+    const checked = checkReport(body, table, tables, 'run');
+    if (!checked.ok) throw new AppError('invalid', REPORT_MESSAGES.needsFixing, checked.problems);
+    const report = checked.report;
+    const timeZone = await accountTimeZone(this.pool, ctx.accountId);
+    const today = todayIn(timeZone, this.now());
+    const fullParams = new Params();
+    const full = await this.plan(ctx, table, decision, fullParams, { related, timeZone });
+    const chooseParams = new Params();
+    const choose = await this.plan(ctx, table, decision, chooseParams, { related, timeZone, only: reportFieldUses(report).uses });
+
+    // A field is read for a report when the full plan reads it and the choosing plan has its value (files have none).
+    const reads = new Set(full.fields.filter((f) => full.readAs.get(f.id) === 'files' || choose.value(f.id) !== null).map((f) => f.id));
+    const problems: Record<string, string> = {};
+    const need = (fieldId: string, place: string, message: string): void => {
+      if (!reads.has(fieldId)) problems[place] = message;
+    };
+    report.filter.conditions.forEach((c, n) => need(c.fieldId, `filter.${n}`, FILTER_MESSAGES.cantFilter));
+    if (report.kind === 'list') {
+      report.sort.forEach((s, n) => need(s.fieldId, `sort.${n}`, REPORT_MESSAGES.sortField));
+      if (report.groupBy) need(report.groupBy.fieldId, 'groupBy', REPORT_MESSAGES.groupField);
+      report.totals.forEach((t, n) => need(t.fieldId, `totals.${n}`, REPORT_MESSAGES.totalField));
+    } else {
+      report.groups.forEach((g, n) => need(g.fieldId, `groups.${n}`, REPORT_MESSAGES.groupField));
+      report.values.forEach((v, n) => need(v.fieldId, `values.${n}`, REPORT_MESSAGES.totalField));
+    }
+    if (Object.keys(problems).length > 0) throw new AppError('invalid', REPORT_MESSAGES.needsFixing, problems);
+    return { decision, related, tables, report, timeZone, today, full, fullParams, choose, chooseParams };
+  }
+
+  /**
+   * The records with these ids, read with the full plan under the record filter, in the order of `ids`, with their
+   * files. A record deleted since its id was chosen is left out.
+   */
+  private async readInOrder(ctx: AccessContext, table: TableDef, start: ReportStart, ids: readonly string[]): Promise<RecordDto[]> {
+    if (ids.length === 0) return [];
+    const { full, fullParams: p, decision } = start;
+    const where = [`r.id = any(${p.add(ids)}::bigint[])`];
+    if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
+    const { rows } = await this.pool.query<Row>(
+      `select ${full.select} from ${qualified(ctx.accountId, table.id)} as r${full.from} where ${where.join(' and ')}`, this.bound(p));
+    const byId = new Map(rows.map((row) => [String(row.id), rowToDto(full, row)]));
+    const records = ids.map((id) => byId.get(id)).filter((r): r is RecordDto => r !== undefined);
+    return this.fillFiles(this.pool, ctx, table, full, records);
+  }
+
+  /**
+   * One page of a list report: the records that pass the record filter of the caller's `view` decision and the report's
+   * filter, in the report's sort order (each level with blanks last, then record id), `REPORT_LIMITS.pageSize` to a
+   * page; with how many match and the report's totals over all of them. A page past the last answers the last.
+   *
+   * Two statements. The first chooses the page's record ids, counts and totals over the choosing plan: a level that
+   * works out each value the filter, sorts and totals need once per record behind an `offset 0` fence (`ValueLevel`),
+   * and above it the filter, the order and the totals over that level's aliases. The second reads the chosen records
+   * with the full plan. When the page asked for is past the last, a count over the same records finds the last page,
+   * which is then chosen.
+   */
+  async reportPage(ctx: AccessContext, table: TableDef, body: { filter: Filter } & ListParts, page: number): Promise<ListResult> {
+    if (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1) throw new AppError('invalid', REPORT_MESSAGES.page);
+    return this.reportGuarded(async () => {
+      const start = await this.reportStart(ctx, table, body);
+      const { report, choose, chooseParams: p, decision } = start;
+      if (report.kind !== 'list') throw new AppError('invalid', REPORT_MESSAGES.needsFixing, { kind: REPORT_MESSAGES.kind });
+      const size = REPORT_LIMITS.pageSize;
+
+      const level = new ValueLevel('q');
+      const refs = new Map<string, string>();
+      for (const c of report.filter.conditions) {
+        const value = choose.value(c.fieldId);
+        if (value) refs.set(c.fieldId, level.add(value.sql));
+      }
+      const order = report.sort.map((s) => `${level.add(choose.sort(s.fieldId)!.sql)} ${s.dir} nulls last`);
+      const totals = report.totals.map((t, n) => `${totalSql(t, level.add(choose.value(t.fieldId)!.sql), 'over ()')} as _t${n}`);
+
+      const inner = `select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from}`
+        + `${decision.recordFilter ? ` where ${p.fragment(decision.recordFilter)}` : ''} offset 0`;
+      const cond = filterSql(report.filter, refs, p, {
+        accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId,
+      });
+      const chosen = `from (${inner}) as q${cond ? ` where ${cond}` : ''}`;
+      // The count of the same records binds what `chosen` does; the page binds its size and offset after those.
+      const counting = [...p.values];
+      const sql = `select q._rid::text as _rid, count(*) over ()::text as _count${totals.map((t) => `, ${t}`).join('')} ${chosen}
+         order by ${[...order, 'q._rid asc'].join(', ')} limit ${p.add(size)} offset ${p.add(0)}`;
+      const values = this.bound(p);
+      const choosePage = async (n: number) => (await this.pool.query<Row>(sql, [...values.slice(0, -1), (n - 1) * size])).rows;
+
+      let at = page;
+      let rows = await choosePage(at);
+      if (rows.length === 0 && at > 1) {
+        const { rows: counted } = await this.pool.query<{ n: string }>(`select count(*)::text as n ${chosen}`, counting);
+        const last = Math.max(1, Math.ceil(Number(counted[0]!.n) / size));
+        at = last;
+        if (counted[0]!.n !== '0') rows = await choosePage(at);
+      }
+      const first = rows[0];
+      const total = first ? Number(first._count) : 0;
+      const records = await this.readInOrder(ctx, table, start, rows.map((r) => String(r._rid)));
+      const reads = new Set(start.full.fields.map((f) => f.id));
+      return {
+        kind: 'list',
+        columns: report.columns.filter((id) => reads.has(id)),
+        records,
+        total,
+        page: at,
+        pages: Math.max(1, Math.ceil(total / size)),
+        pageSize: size,
+        groups: null,
+        totals: report.totals.map((t, n): TotalValue => ({
+          fieldId: t.fieldId, fn: t.fn, value: first ? (first[`_t${n}`] as string | null) : t.fn === 'sum' ? '0' : null,
+        })),
+      };
+    });
   }
 
   /**
