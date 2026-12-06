@@ -35,8 +35,8 @@ Items deliberately left for later stages.
 - `Save and add another` on the page that changes a record through a form.
 - In the designer, a collapsed one-line summary per field that opens to edit, and a way to move a field to a chosen position: a 40-field table is about 14,500 px long at 360 px, and moving the last field to the top takes 39 presses.
 - A required checkbox on a table (settable only through the API) shows `Required` on the default form, but an unpressed one saves as unticked.
-- A new field added to a form by a design reload while an entry is open shows without its default until the next entry.
 - A stored form left with no field that takes a value after its last one is deleted from the table still opens as an entry page.
+- Draw the existing-record page (`/tables/:tableId/records/:id`) with `FormEdit` over the table's default form, keeping Delete and the linked lists, so one component edits a saved record. Today the record page keeps its own component, which asks before leaving, holds its inputs during a save and offers the keep-what-was-typed reload as `FormEdit` does.
 
 ## Stage 5 (permission rules)
 
@@ -69,6 +69,7 @@ Items deliberately left for later stages.
 - Graceful shutdown.
 - An advisory lock around migrations.
 - CI running the tests and type checks.
+- A session lasts a fixed 30 days from sign-in and is never renewed. When it ends while a page is open, the sign-in dialog keeps what was typed and the save can be sent again, but renewing an active session (so a person in the middle of a day's entries is never asked) is still to do.
 - A form save whose answer is lost after the server made the record (the connection drops), then tried again, makes the record twice. A key sent with each entry would let the server answer the second with the first.
 - Check on a real iPhone and a real Android phone that the keyboard stays up through `Save and add another` and the cursor lands in the first empty field, that a read-only date field does not open its picker while a save is out, and that the designer's sticky Save bar does not cover the field being typed in with the keyboard up.
 - Later pages of a list sorted by a link label, lookup or rollup run the sort subquery for every row: at 50,000 work orders and 5,000 machines page 2 took 0.6 to 0.7 s, against about 100 ms for page 1. Revisit with reports (stage 4).
@@ -103,3 +104,4 @@ Items deliberately left for later stages.
 - Form names are unique ignoring case by the database's case folding, as table and field names are.
 - Through a custom form, a record change that the form refuses is answered with the form's field messages before the store's not-found, conflict or access answers.
 - Some older buttons (Add field, New record, the field menu, Delete table, New table, Delete app) are 44 px tall where the form pages use 48 px.
+- After a reload that keeps what was typed (offered after a refusal seen twice or a form that changed under the page), a typed value that someone else also changed in the meantime overwrites theirs on the next Save, without a conflict being shown: the reload takes the fresh record's version.
