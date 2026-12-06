@@ -304,3 +304,36 @@ a.grid-files .grid-files-count { text-decoration: underline; }
 /* Says why Save is held while a file uploads; there and empty otherwise, taking no room. */
 .uploads-hold { margin: 8px 0 0; overflow-wrap: anywhere; }
 .uploads-hold:empty { margin: 0; }
+
+/* A part of a design (a report's filter, its sorting, its groups): a box whose legend reads as its heading */
+fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
+.design-part > legend { padding: 0; margin: 0 0 8px; font-size: 1.25rem; font-weight: 700; overflow-wrap: anywhere; }
+.design-part > .field-error { margin: 0 0 8px; }
+
+/* The filter builder: each condition's field, condition and value one under another on a phone, side by side from
+   640 px. Every list, input and button is a full tap tall wherever the builder is drawn; tick boxes are tapped by their
+   whole line, which is as tall. */
+.filter-builder { max-width: 100%; }
+.filter-builder select, .filter-builder input:not([type='checkbox']) {
+  display: block; width: 100%; min-width: 0; max-width: 100%; min-height: var(--tap); padding: 8px 12px;
+  font: inherit; font-size: 16px; color: var(--ink); background: var(--paper); border: 2px solid var(--line); border-radius: 6px;
+}
+.filter-builder button { min-height: var(--tap); max-width: 100%; font-size: 16px; overflow-wrap: anywhere; }
+.filter-builder .link-picker > button { flex: none; }
+.filter-builder .check { min-height: var(--tap); }
+.filter-builder [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
+.filter-builder input[readonly] { background: var(--ground); }
+.filter-builder > .field { margin-bottom: 12px; }
+.filter-builder .design-line legend { float: none; width: auto; padding: 8px 0 4px; }
+.filter-builder .design-line .line-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px 12px; padding-right: 0; }
+.filter-builder .line-body > .field { min-width: 0; margin: 0; }
+.filter-builder .filter-date > label + select, .filter-builder .filter-date > select + label { margin-top: 4px; }
+.filter-builder .filter-choices { margin: 0; padding: 0; border: 0; }
+.filter-builder .filter-choices .check { gap: 10px; font-weight: 400; overflow-wrap: anywhere; }
+.filter-builder .line-remove { display: flex; justify-content: flex-end; }
+.filter-add { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.filter-add .hint { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+@media (min-width: 640px) {
+  .filter-builder .design-line .line-body { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+  .filter-builder .line-body > .line-remove, .filter-builder .line-body > .field-error { grid-column: 1 / -1; }
+}

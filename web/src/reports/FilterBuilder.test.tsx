@@ -1,0 +1,230 @@
+import { useState } from 'react';
+import { fireEvent, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import type { Condition, Filter } from '@shortline/shared';
+import { filterProblems } from '@shortline/shared/filter';
+import { field, machine } from '../tables/fixtures';
+import { mockApi, owner, renderApp } from '../test-utils';
+import { FilterBuilder, NO_FILTER_FIELDS, filterFields, newCondition } from './FilterBuilder';
+import { appTables, workOrders } from './fixtures';
+
+const tables = new Map(appTables.map((t) => [t.id, t]));
+let latest: Filter = { match: 'all', conditions: [] };
+
+/** The builder as the designer holds it: the filter in state, its problems by the shared check. */
+function Holder({ start, held = false }: { start: Filter; held?: boolean }) {
+  const [filter, setFilter] = useState(start);
+  latest = filter;
+  return <FilterBuilder table={workOrders} tables={tables} filter={filter} problems={filterProblems(filter, { fields: workOrders.fields, tables }, 'save')} held={held} onChange={setFilter} />;
+}
+
+const cond = (n: number) => screen.getByRole('group', { name: `Condition ${n}` });
+const optionsOf = (select: HTMLElement) => within(select).getAllByRole('option').map((o) => o.textContent);
+const c = (fieldId: string, op: Condition['op'], value: Condition['value'] = null): Condition => ({ fieldId, op, value });
+
+beforeEach(() => mockApi({ 'GET /api/me': { body: owner },
+  'GET /api/tables/t21/records': { body: { items: [machine('1', 'JD 8245R'), machine('2', 'Kubota M7')], nextCursor: null } } }));
+
+test('a new condition starts on the first field with its first condition, and says what its value needs until it has one', async () => {
+  renderApp(<Holder start={{ match: 'all', conditions: [] }} />);
+  const user = userEvent.setup();
+  expect(await screen.findByText('No conditions: every record is in the report.')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Add condition' }));
+  expect(within(cond(1)).getByLabelText('Field')).toHaveValue('f_title');
+  expect(optionsOf(within(cond(1)).getByLabelText('Field'))).toEqual(['Title', 'Equipment', 'Status', 'Due', 'Cost', 'Done', 'Photos']);
+  expect(optionsOf(within(cond(1)).getByLabelText('Condition'))).toEqual(['is', 'is not', 'contains', 'does not contain', 'starts with', 'is empty', 'is not empty']);
+  expect(cond(1)).toHaveAccessibleDescription('Enter the text to look for');
+  await user.type(within(cond(1)).getByLabelText('Text'), 'leak');
+  expect(cond(1)).not.toHaveAccessibleDescription('Enter the text to look for');
+  expect(latest).toEqual({ match: 'all', conditions: [c('f_title', 'is', 'leak')] });
+  await user.selectOptions(screen.getByLabelText('Records must match'), 'any of the conditions');
+  expect(latest.match).toBe('any');
+});
+
+test('each kind of field offers its own conditions and the value input it needs', async () => {
+  renderApp(<Holder start={{ match: 'all', conditions: [c('f_title', 'is', '')] }} />);
+  const user = userEvent.setup();
+  const field = () => within(cond(1)).getByLabelText('Field');
+  const op = () => within(cond(1)).getByLabelText('Condition');
+  await user.selectOptions(await screen.findByLabelText('Field'), 'Cost');
+  expect(optionsOf(op())).toEqual(['=', '≠', '>', '≥', '<', '≤', 'is empty', 'is not empty']);
+  expect(within(cond(1)).getByLabelText('Number')).toHaveAttribute('inputmode', 'decimal');
+  await user.type(within(cond(1)).getByLabelText('Number'), ' 12.5 ');
+  expect(latest.conditions[0]).toEqual(c('f_cost', 'eq', '12.5'));
+  await user.selectOptions(field(), 'Status');
+  expect(optionsOf(op())).toEqual(['is', 'is not', 'is any of', 'is empty', 'is not empty']);
+  expect(optionsOf(within(cond(1)).getByLabelText('Choice'))).toEqual(['', 'Open', 'Waiting', 'Done']);
+  await user.selectOptions(op(), 'is any of');
+  const choices = within(cond(1)).getByRole('group', { name: 'Choices' });
+  await user.click(within(choices).getByLabelText('Open'));
+  await user.click(within(choices).getByLabelText('Waiting'));
+  expect(latest.conditions[0]).toEqual(c('f_status', 'anyOf', ['Open', 'Waiting']));
+  await user.selectOptions(field(), 'Due');
+  expect(optionsOf(op())).toEqual(['is', 'is before', 'is after', 'is on or before', 'is on or after', 'is empty', 'is not empty']);
+  expect(optionsOf(within(cond(1)).getByLabelText('Date or period'))).toEqual(['A date', 'today', 'yesterday', 'tomorrow', 'this week', 'last week',
+    'this month', 'last month', 'this year', 'last year', 'the last N days', 'the next N days']);
+  expect(latest.conditions[0]).toEqual(c('f_due', 'is', { period: 'today' }));
+  await user.selectOptions(within(cond(1)).getByLabelText('Date or period'), 'the last N days');
+  expect(within(cond(1)).getByLabelText('Number of days')).toHaveValue('7');
+  await user.clear(within(cond(1)).getByLabelText('Number of days'));
+  await user.type(within(cond(1)).getByLabelText('Number of days'), '400');
+  expect(cond(1)).toHaveAccessibleDescription('Enter a number of days from 1 to 366');
+  await user.selectOptions(within(cond(1)).getByLabelText('Date or period'), 'A date');
+  fireEvent.change(within(cond(1)).getByLabelText('Date'), { target: { value: '2026-12-01' } });   // jsdom's date input takes a whole value
+  await user.selectOptions(op(), 'is on or before');
+  expect(latest.conditions[0]).toEqual(c('f_due', 'onOrBefore', { date: '2026-12-01' }));
+  await user.selectOptions(field(), 'Done');
+  expect(optionsOf(op())).toEqual(['is checked', 'is not checked']);
+  expect(within(cond(1)).queryByRole('textbox')).not.toBeInTheDocument();
+  await user.selectOptions(field(), 'Photos');
+  expect(optionsOf(op())).toEqual(['is empty', 'is not empty']);
+  await user.selectOptions(field(), 'Equipment');
+  await user.selectOptions(op(), 'is not');
+  await user.click(within(cond(1)).getByRole('searchbox', { name: 'Search for Record' }));
+  await user.click(await screen.findByRole('button', { name: 'Kubota M7' }));
+  expect(latest.conditions[0]).toEqual(c('f_machine', 'isNot', { id: '2', label: 'Kubota M7' }));
+});
+
+test('a record that no longer exists, a choice no longer on the field, and a condition that no longer fits are each shown so', async () => {
+  renderApp(<Holder start={{ match: 'all', conditions: [c('f_machine', 'is', { id: '9', label: null }), c('f_status', 'is', 'Parts'), c('f_done', 'gt', '1')] }} />);
+  expect(await within(cond(1)).findByText('That record no longer exists')).toBeInTheDocument();
+  expect(within(cond(2)).getByLabelText('Choice')).toHaveValue('Parts');
+  expect(within(within(cond(2)).getByLabelText('Choice')).getByRole('option', { name: 'Parts (no longer a choice)' })).toBeInTheDocument();
+  expect(cond(2)).toHaveAccessibleDescription("That choice is no longer one of this field's choices");
+  expect(within(cond(3)).getByLabelText('Condition')).toHaveValue('');
+  expect(within(within(cond(3)).getByLabelText('Condition')).getByRole('option', { name: '> (no longer fits)' })).toBeInTheDocument();
+  expect(cond(3)).toHaveAccessibleDescription('Choose a condition that fits this field');
+});
+
+test('Remove leaves focus on the next condition, else the one before, else Add condition', async () => {
+  renderApp(<Holder start={{ match: 'all', conditions: [c('f_title', 'is', 'a'), c('f_title', 'is', 'b'), c('f_title', 'is', 'c')] }} />);
+  const user = userEvent.setup();
+  expect(screen.getByRole('list')).toBeInTheDocument();
+  await user.click(await screen.findByRole('button', { name: 'Remove condition 2' }));
+  await vi.waitFor(() => expect(within(cond(2)).getByLabelText('Field')).toHaveFocus());
+  expect(within(cond(2)).getByLabelText('Text')).toHaveValue('c');
+  await user.click(screen.getByRole('button', { name: 'Remove condition 2' }));
+  await vi.waitFor(() => expect(within(cond(1)).getByLabelText('Field')).toHaveFocus());
+  await user.click(screen.getByRole('button', { name: 'Remove condition 1' }));
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Add condition' })).toHaveFocus());
+  expect(latest.conditions).toEqual([]);
+});
+
+test('a filter holds up to 20 conditions', async () => {
+  const nineteen = Array.from({ length: 19 }, () => c('f_done', 'checked'));
+  renderApp(<Holder start={{ match: 'all', conditions: nineteen }} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Add condition' }));
+  expect(screen.getByRole('button', { name: 'Add condition' })).toBeDisabled();
+  expect(screen.getByText('A filter can have up to 20 conditions')).toBeInTheDocument();
+  expect(latest.conditions).toHaveLength(20);
+});
+
+test('while a save is out every control keeps focus and takes no change', async () => {
+  renderApp(<Holder held start={{ match: 'all', conditions: [c('f_title', 'is', 'a'), c('f_status', 'is', 'Open')] }} />);
+  const user = userEvent.setup();
+  const text = await within(cond(1)).findByLabelText('Text');
+  expect(text).toHaveAttribute('readonly');
+  await user.type(text, 'x');
+  for (const el of [within(cond(1)).getByLabelText('Field'), within(cond(2)).getByLabelText('Choice'), screen.getByLabelText('Records must match'),
+    within(cond(1)).getByRole('button', { name: 'Remove condition 1' }), screen.getByRole('button', { name: 'Add condition' })]) {
+    expect(el).toHaveAttribute('aria-disabled', 'true');
+  }
+  await user.click(screen.getByRole('button', { name: 'Remove condition 1' }));
+  await user.click(screen.getByRole('button', { name: 'Add condition' }));
+  expect(latest).toEqual({ match: 'all', conditions: [c('f_title', 'is', 'a'), c('f_status', 'is', 'Open')] });
+});
+
+test('after Add condition focus is on the new condition, the 20th included, as the button turns off', async () => {
+  const eighteen = Array.from({ length: 18 }, () => c('f_done', 'checked'));
+  renderApp(<Holder start={{ match: 'all', conditions: eighteen }} />);
+  const user = userEvent.setup();
+  const add = await screen.findByRole('button', { name: 'Add condition' });
+  // The line that says why Add condition is off is there, empty, before it has anything to say.
+  const limit = screen.getByRole('status');
+  expect(limit).toBeEmptyDOMElement();
+  await user.click(add);
+  await vi.waitFor(() => expect(within(cond(19)).getByLabelText('Field')).toHaveFocus());
+  await user.click(add);
+  await vi.waitFor(() => expect(within(cond(20)).getByLabelText('Field')).toHaveFocus());
+  expect(add).toBeDisabled();
+  expect(limit).toHaveTextContent('A filter can have up to 20 conditions');
+});
+
+test('a table with no field records can be filtered by says so when Add condition is pressed', async () => {
+  const lost = { ...workOrders, fields: [field('f_gone', 't20', 'Serial', 'lookup', { kind: 'lookup', linkFieldId: 'f_missing', targetFieldId: 'f_name' }, 0)] };
+  let changed = 0;
+  renderApp(<FilterBuilder table={lost} tables={tables} filter={{ match: 'all', conditions: [] }} problems={{}} held={false} onChange={() => { changed += 1; }} />);
+  const user = userEvent.setup();
+  expect(filterFields(lost, tables)).toEqual([]);
+  expect(newCondition(lost, tables)).toBeNull();
+  const add = await screen.findByRole('button', { name: 'Add condition' });
+  expect(add).toHaveAttribute('aria-disabled', 'true');
+  expect(add).toHaveAccessibleDescription(NO_FILTER_FIELDS);
+  await user.click(add);
+  expect(add).toHaveFocus();
+  expect(screen.getByRole('status')).toHaveTextContent(NO_FILTER_FIELDS);
+  expect(changed).toBe(0);
+});
+
+test('a field with no kind is not offered, and fields are offered in position order', () => {
+  const mixed = { ...workOrders, fields: [
+    field('f_b', 't20', 'Second', 'number', null, 2),
+    field('f_gone', 't20', 'Serial', 'lookup', { kind: 'lookup', linkFieldId: 'f_missing', targetFieldId: 'f_name' }, 0),
+    field('f_a', 't20', 'First', 'text', null, 1),
+  ] };
+  expect(filterFields(mixed, tables).map(({ field: f, kind }) => [f.name, kind])).toEqual([['First', 'text'], ['Second', 'number']]);
+  expect(newCondition(mixed, tables)).toEqual(c('f_a', 'is', ''));
+});
+
+test('another field starts the condition again; another condition keeps a value of the same shape and clears one that cannot be kept', async () => {
+  renderApp(<Holder start={{ match: 'all', conditions: [c('f_title', 'contains', 'abc'), c('f_status', 'is', 'Open'), c('f_due', 'after', { period: 'thisMonth' })] }} />);
+  const user = userEvent.setup();
+  const op = (n: number) => within(cond(n)).getByLabelText('Condition');
+  await user.selectOptions(await within(cond(1)).findByLabelText('Field'), 'Cost');
+  expect(latest.conditions[0]).toEqual(c('f_cost', 'eq', ''));
+  expect(within(cond(1)).getByLabelText('Number')).toHaveValue('');
+  await user.type(within(cond(1)).getByLabelText('Number'), '1.50');
+  expect(latest.conditions[0]).toEqual(c('f_cost', 'eq', '1.50'));
+  await user.selectOptions(op(1), '≥');
+  expect(latest.conditions[0]).toEqual(c('f_cost', 'gte', '1.50'));
+  await user.selectOptions(op(1), 'is empty');
+  expect(latest.conditions[0]).toEqual(c('f_cost', 'empty'));
+  expect(within(cond(1)).queryByLabelText('Number')).not.toBeInTheDocument();
+  await user.selectOptions(op(1), 'lt');   // by value: user-event matches an option's HTML, where < is written &lt;
+  expect(latest.conditions[0]).toEqual(c('f_cost', 'lt', ''));
+  expect(within(cond(1)).getByLabelText('Number')).toHaveValue('');
+
+  await user.selectOptions(op(2), 'is any of');
+  expect(latest.conditions[1]).toEqual(c('f_status', 'anyOf', ['Open']));
+  expect(within(within(cond(2)).getByRole('group', { name: 'Choices' })).getByLabelText('Open')).toBeChecked();
+  await user.selectOptions(op(2), 'is not');
+  expect(latest.conditions[1]).toEqual(c('f_status', 'isNot', 'Open'));
+
+  expect(within(cond(3)).queryByLabelText('Number of days')).not.toBeInTheDocument();
+  await user.selectOptions(within(cond(3)).getByLabelText('Date or period'), 'the next N days');
+  expect(latest.conditions[2]).toEqual(c('f_due', 'after', { period: 'nextDays', days: 7 }));
+  await user.clear(within(cond(3)).getByLabelText('Number of days'));
+  await user.type(within(cond(3)).getByLabelText('Number of days'), '30');
+  await user.selectOptions(within(cond(3)).getByLabelText('Date or period'), 'the last N days');
+  expect(latest.conditions[2]).toEqual(c('f_due', 'after', { period: 'lastDays', days: 30 }));
+  await user.selectOptions(within(cond(3)).getByLabelText('Date or period'), 'yesterday');
+  expect(latest.conditions[2]).toEqual(c('f_due', 'after', { period: 'yesterday' }));
+  expect(within(cond(3)).queryByLabelText('Number of days')).not.toBeInTheDocument();
+  expect(within(cond(3)).queryByLabelText('Date')).not.toBeInTheDocument();
+});
+
+test('a problem is drawn under its condition and describes its controls; the whole filter\'s sits by the heading', async () => {
+  renderApp(<FilterBuilder table={workOrders} tables={tables} held={false} onChange={() => undefined}
+    filter={{ match: 'all', conditions: [c('f_title', 'is', 'a'), c('f_cost', 'eq', 'x'), c('f_machine', 'is', { id: '9', label: null })] }}
+    problems={{ filter: 'Give the conditions as a list', 'filter.1': 'Enter a number', 'filter.2': 'That record no longer exists' }} />);
+  const builder = await screen.findByRole('group', { name: 'Filter' });
+  expect(builder).toHaveAccessibleDescription('Give the conditions as a list');
+  expect(cond(1)).not.toHaveAccessibleDescription(/./);
+  expect(cond(2)).toHaveAccessibleDescription('Enter a number');
+  expect(within(cond(2)).getByLabelText('Number')).toHaveAccessibleDescription('Enter a number');
+  expect(within(cond(2)).getByLabelText('Number')).toHaveAttribute('aria-invalid', 'true');
+  // The server's word for a record that is gone is the one the builder already shows, said once.
+  expect(within(cond(3)).getAllByText('That record no longer exists')).toHaveLength(1);
+  expect(cond(3)).toHaveAccessibleDescription('That record no longer exists');
+});

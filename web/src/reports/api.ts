@@ -1,0 +1,43 @@
+import type { QueryClient } from '@tanstack/react-query';
+import type { AppReportSummary, ReportBody, ReportDef, ReportInput, ReportResult, ReportSummary, ReportView } from '@shortline/shared';
+import { api } from '../api/client';
+import { tablePath } from '../tables/useRecords';
+
+export const reportsKey = (tableId: string) => ['reports', tableId] as const;
+export const appReportsKey = (appId: string) => ['app-reports', appId] as const;
+/** Every report as read, each under `reportKey`; every run, under `reportRunKey`. */
+const reportViewsKey = ['report'] as const;
+export const reportKey = (reportId: string) => [...reportViewsKey, reportId] as const;
+const reportRunsKey = ['report-run'] as const;
+export const reportRunKey = (reportId: string, page: number) => [...reportRunsKey, reportId, page] as const;
+
+// The request paths for reports. Ids come from the address (decoded by the router), so each is encoded: an id such as
+// `../me` stays one path segment and is answered as a report that does not exist.
+const seg = encodeURIComponent;
+export const reportPath = (reportId: string) => `/api/reports/${seg(reportId)}`;
+export const reportRunPath = (reportId: string, page: number) => `${reportPath(reportId)}/run?page=${page}`;
+export const tableReportsPath = (tableId: string) => `${tablePath(tableId)}/reports`;
+export const previewPath = (tableId: string) => `${tableReportsPath(tableId)}/preview?page=1`;
+const appReportsPath = (appId: string) => `/api/apps/${seg(appId)}/reports`;
+
+export const fetchReport = (reportId: string) => api<ReportView>('GET', reportPath(reportId));
+export const fetchReports = (tableId: string) => api<ReportSummary[]>('GET', tableReportsPath(tableId));
+export const fetchAppReports = (appId: string) => api<AppReportSummary[]>('GET', appReportsPath(appId));
+export const runReport = (reportId: string, page: number) => api<ReportResult>('GET', reportRunPath(reportId, page));
+export const previewReport = (tableId: string, body: ReportBody) => api<ReportResult>('POST', previewPath(tableId), body);
+export const createReport = (tableId: string, input: ReportInput) => api<ReportDef>('POST', tableReportsPath(tableId), input);
+export const updateReport = (reportId: string, input: ReportInput & { version: number }) => api<ReportDef>('PATCH', reportPath(reportId), input);
+export const deleteReport = (reportId: string) => api<void>('DELETE', reportPath(reportId));
+
+/**
+ * After a report is saved or deleted, or its table's design changes: the table's and the app's lists of reports, every
+ * report as read and every run are fetched again where shown.
+ */
+export function refreshReports(queryClient: QueryClient, table: { id: string; appId: string }): Promise<unknown> {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: reportsKey(table.id) }),
+    queryClient.invalidateQueries({ queryKey: appReportsKey(table.appId) }),
+    queryClient.invalidateQueries({ queryKey: reportViewsKey }),
+    queryClient.invalidateQueries({ queryKey: reportRunsKey }),
+  ]);
+}
