@@ -19,6 +19,7 @@ import { fetchAppTables, fetchTable, tableKey, tablesKey } from '../tables/useRe
 import { Page, TextField } from '../ui';
 import { createReport, fetchReport, previewReport, refreshReports, reportKey, updateReport } from './api';
 import { FilterBuilder, filterFields } from './FilterBuilder';
+import { SAVED_ARRIVAL } from './ReportPage';
 import { ReportResultView } from './ReportResult';
 
 export const LEAVE_REPORT = 'Leave this page? The changes to this report will be lost.';
@@ -463,7 +464,7 @@ function Designer({ table, tables, report, save, create, readAgain }: DesignerPr
       const saved = gone && create ? await create(input) : await save(input, overVersion ?? version);
       await refreshReports(queryClient, { id: table.id, appId: table.appId });
       leave.allowLeave();
-      navigate(`/reports/${encodeURIComponent(saved.id)}`);
+      navigate(`/reports/${encodeURIComponent(saved.id)}`, { state: SAVED_ARRIVAL });
     } catch (err) {
       if (gone && err instanceof ApiFailure && err.code === 'not_found') {
         setTableGone(true);

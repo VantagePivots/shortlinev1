@@ -48,6 +48,9 @@ test('the foreman builds Open work orders by machine and saves it; the report pa
   await vi.waitFor(() => expect(sent('POST')).toHaveLength(1));
   expect(sent('POST')[0]).toEqual(openInput);
   expect(await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' })).toBeInTheDocument();
+  // The report page takes focus on its heading once the report has run, so the save's end is heard and the keyboard
+  // starts from the report.
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Open work orders by machine' })).toHaveFocus());
 });
 
 test('the farm manager builds a summary: switching the kind keeps the filter; two groupings and two values', async () => {

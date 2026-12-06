@@ -631,6 +631,13 @@ test('a report kept on screen that now needs changing lists its places, says it 
   expect(screen.getByRole('status')).toBeEmptyDOMElement();
 });
 
+test('a report opened by a plain link leaves focus where the browser puts it; only arriving from Save focuses the heading', async () => {
+  mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage1 } });
+  renderAt('/reports/rp1');
+  expect(await screen.findByRole('link', { name: 'Open Belt' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { level: 1 })).not.toHaveFocus();
+});
+
 test('coming back to a report shows its records as they are now', async () => {
   mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage1 } });
   renderAt('/reports/rp1');

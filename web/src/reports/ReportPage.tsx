@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReportResult } from '@shortline/shared';
 import { REPORT_MESSAGES, describeReport, problemPlace } from '@shortline/shared/reports';
@@ -13,6 +13,10 @@ const LOADING = 'Loading report...';
 /** Said before the failure when a result read earlier is still drawn beneath it. */
 const STALE = "This report couldn't be read again, so what is shown may be out of date.";
 const codeOf = (err: unknown) => (err instanceof ApiFailure ? err.code : null);
+
+/** The navigation state of arriving from the designer's Save: the page then focuses its heading once the report has run. */
+export const SAVED_ARRIVAL = { savedReport: true } as const;
+const arrivedFromSave = (state: unknown) => typeof state === 'object' && state !== null && (state as { savedReport?: unknown }).savedReport === true;
 
 /** `?page=` as the server takes it: 1 to 9 digits with a value of 1 or more. Anything else is the first page. */
 function pageParam(raw: string | null): number {
@@ -34,6 +38,7 @@ export function ReportPage() {
 
 function ReportScreen({ reportId }: { reportId: string }) {
   const [params, setParams] = useSearchParams();
+  const location = useLocation();
   const page = pageParam(params.get('page'));
   const queryClient = useQueryClient();
   const view = useQuery({ queryKey: reportKey(reportId), queryFn: () => fetchReport(reportId) });
@@ -43,8 +48,9 @@ function ReportScreen({ reportId }: { reportId: string }) {
   const heading = useRef<HTMLHeadingElement>(null);
   // Set by Previous, Next and Try again, whose buttons may be gone or unavailable once the run they asked for is
   // answered: focus then goes to the heading, whether the run was drawn or failed. A failure is heard from its alert,
-  // which is a new element for each failure.
-  const focusHeading = useRef(false);
+  // which is a new element for each failure. Set from the start when the designer's Save brought the person here, whose
+  // button is gone with the designer.
+  const focusHeading = useRef(arrivedFromSave(location.state));
   // The last result drawn. A run that met a session that ended leaves it on screen while the person signs in again.
   const lastShown = useRef<ReportResult | null>(null);
   // The failure Try again is running again: it stays on screen, with its button, until the run is answered.
