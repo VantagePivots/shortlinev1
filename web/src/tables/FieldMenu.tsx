@@ -1,16 +1,27 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { FieldDef, TableDef } from '@shortline/shared';
+import type { FieldDef, ReportSummary, TableDef } from '@shortline/shared';
 import { api, ApiFailure, formErrors } from '../api/client';
 import { FormAlert, TextField } from '../ui';
 import { ChoicesField, linesOf } from './ChoicesField';
 import { ConfirmDialog, ConfirmWithFilesDialog, deleteQuestion, Modal } from './Dialogs';
 import { checkFormulaIn, FormulaEditor } from './FormulaEditor';
 import { refreshForms } from '../forms/api';
+import { fetchReports, refreshReports, reportsKey } from '../reports/api';
 import { fetchAppTables, recordsKey, tableKey, tablePath, tablesKey } from './useRecords';
 import { isSimpleValue, offersRequired, recordNameField } from './values';
 
 type View = 'closed' | 'options' | 'rename' | 'choices' | 'formula' | 'delete';
+
+/**
+ * The lists a field's delete takes it off, as the server decides (`reportsWithoutField`): each list that shows the field
+ * among others without filtering, sorting, grouping or totalling by it. A report that uses the field, or a list of that
+ * field alone, stops the delete instead; the server then refuses it and says which reports, so none of those is named.
+ */
+const listsLosing = (reports: readonly ReportSummary[], fieldId: string): string[] =>
+  reports
+    .filter((r) => r.kind === 'list' && r.columns.includes(fieldId) && r.columns.length > 1 && !r.uses.includes(fieldId))
+    .map((r) => r.name);
 
 /** Change a formula's text. Values in other tables can depend on it, so every record list is refreshed on success. */
 function EditFormulaDialog({ field, table, onClose }: { field: FieldDef; table: TableDef; onClose(): void }) {
@@ -33,6 +44,7 @@ function EditFormulaDialog({ field, table, onClose }: { field: FieldDef; table: 
         queryClient.invalidateQueries({ queryKey: tablesKey(appId) }),
         queryClient.invalidateQueries({ queryKey: ['records'] }),
         refreshForms(queryClient, table),
+        refreshReports(queryClient, table),
       ]);
       onClose();
     },
@@ -95,6 +107,13 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
   const [choices, setChoices] = useState('');
   const [choicesError, setChoicesError] = useState<string | undefined>();
   const [general, setGeneral] = useState<string | null>(null);
+  // The table's reports are asked for once the menu opens, so a delete question can name the lists that lose the field.
+  // Only an answer that came after the menu opened counts (one held from before may be out of date): until then, or if
+  // the list cannot be had, the question says nothing about reports and the server's answer to the delete decides.
+  const reports = useQuery({ queryKey: reportsKey(table.id), queryFn: () => fetchReports(table.id), enabled: view !== 'closed' });
+  const [answersAtOpen, setAnswersAtOpen] = useState(0);
+  const answers = queryClient.getQueryState(reportsKey(table.id))?.dataUpdateCount ?? 0;
+  const losing = reports.data && answers > answersAtOpen ? listsLosing(reports.data, field.id) : [];
 
   const close = () => {
     setView('closed');
@@ -110,6 +129,7 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
         queryClient.invalidateQueries({ queryKey: tableKey(field.tableId) }),
         queryClient.invalidateQueries({ queryKey: tablesKey(appId) }),
         refreshForms(queryClient, table),
+        refreshReports(queryClient, table),
       ]);
       close();
     },
@@ -130,6 +150,7 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
         queryClient.invalidateQueries({ queryKey: tableKey(table.id) }),
         queryClient.invalidateQueries({ queryKey: tablesKey(appId) }),
         queryClient.invalidateQueries({ queryKey: ['records'] }),
+        refreshReports(queryClient, table),
       ]);
       close();
     },
@@ -144,6 +165,7 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
         queryClient.invalidateQueries({ queryKey: recordsKey(field.tableId) }),
         queryClient.invalidateQueries({ queryKey: tablesKey(appId) }),
         refreshForms(queryClient, table),
+        refreshReports(queryClient, table),
       ]);
       close();
     },
@@ -151,6 +173,7 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
   });
 
   function open() {
+    setAnswersAtOpen(queryClient.getQueryState(reportsKey(table.id))?.dataUpdateCount ?? 0);
     setName(field.name);
     setGeneral(null);
     setNameError(undefined);
@@ -240,11 +263,11 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
       {view === 'formula' ? <EditFormulaDialog field={field} table={table} onClose={close} /> : null}
 
       {view === 'delete' && holdsFiles ? (
-        <ConfirmWithFilesDialog name={field.name} tableId={table.id} filesOf={(counts) => counts.byField[field.id] ?? 0}
+        <ConfirmWithFilesDialog name={field.name} tableId={table.id} filesOf={(counts) => counts.byField[field.id] ?? 0} reports={losing}
           busy={remove.isPending} error={general} onConfirm={() => remove.mutate()} onCancel={close} />
       ) : null}
       {view === 'delete' && !holdsFiles ? (
-        <ConfirmDialog question={deleteQuestion(field.name)} busy={remove.isPending} error={general} onConfirm={() => remove.mutate()} onCancel={close} />
+        <ConfirmDialog question={deleteQuestion(field.name, 0, losing)} busy={remove.isPending} error={general} onConfirm={() => remove.mutate()} onCancel={close} />
       ) : null}
     </>
   );

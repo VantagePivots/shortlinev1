@@ -5,6 +5,7 @@ import type { FileCounts } from '@shortline/shared';
 import { attachedFilesText } from '@shortline/shared/files';
 import { fetchFileCounts, fileCountsKey, forgetFileCounts } from '../files/api';
 import { FormAlert } from '../ui';
+import { listNames } from './saveFailure';
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
 
@@ -100,6 +101,8 @@ interface ConfirmWithFilesProps extends Omit<ConfirmProps, 'question' | 'countin
   tableId: string;
   /** How many of the table's files go with the delete. */
   filesOf(counts: FileCounts): number;
+  /** The reports the delete takes it off, named in the question (`takenOffReports`). */
+  reports?: readonly string[];
 }
 
 /**
@@ -108,7 +111,7 @@ interface ConfirmWithFilesProps extends Omit<ConfirmProps, 'question' | 'countin
  * afresh, so an earlier answer is never shown. Until the answer only Cancel is offered; a count that cannot be had still
  * warns that files go with it.
  */
-export function ConfirmWithFilesDialog({ name, tableId, filesOf, ...rest }: ConfirmWithFilesProps) {
+export function ConfirmWithFilesDialog({ name, tableId, filesOf, reports = [], ...rest }: ConfirmWithFilesProps) {
   const queryClient = useQueryClient();
   // The count is asked for only once the old ones are dropped. Dropping them in an effect, before any request of this
   // dialog's own, keeps a second pass of the effect (strict mode) from cancelling that request.
@@ -119,12 +122,20 @@ export function ConfirmWithFilesDialog({ name, tableId, filesOf, ...rest }: Conf
   }, [queryClient, tableId]);
   const counts = useQuery({ queryKey: fileCountsKey(tableId), queryFn: () => fetchFileCounts(tableId), enabled: cleared, gcTime: 0 });
   const waiting = !cleared || counts.isPending;
-  const question = !waiting && counts.data ? deleteQuestion(name, filesOf(counts.data)) : deleteWithFilesQuestion(name);
+  const question = !waiting && counts.data ? deleteQuestion(name, filesOf(counts.data), reports) : deleteWithFilesQuestion(name, reports);
   return <ConfirmDialog {...rest} question={question} counting={{ waiting, waitingTitle: `Delete ${name}` }} />;
 }
 
-export const deleteQuestion = (name: string, files = 0) =>
-  files > 0 ? `Delete "${name}" and ${attachedFilesText(files)}? This can't be undone.` : `Delete "${name}"? This can't be undone.`;
+/** What a field delete does to the lists that show it: nothing to say when there are none. */
+export function takenOffReports(names: readonly string[]): string {
+  if (names.length === 0) return '';
+  const quoted = names.map((n) => `"${n}"`);
+  return names.length === 1 ? ` It is also taken off the report ${quoted[0]}.` : ` It is also taken off the reports ${listNames(quoted)}.`;
+}
+
+export const deleteQuestion = (name: string, files = 0, reports: readonly string[] = []) =>
+  `Delete "${name}"${files > 0 ? ` and ${attachedFilesText(files)}` : ''}?${takenOffReports(reports)} This can't be undone.`;
 
 /** The question when the attached files could not be counted. */
-export const deleteWithFilesQuestion = (name: string) => `Delete "${name}" and its attached files? This can't be undone.`;
+export const deleteWithFilesQuestion = (name: string, reports: readonly string[] = []) =>
+  `Delete "${name}" and its attached files?${takenOffReports(reports)} This can't be undone.`;

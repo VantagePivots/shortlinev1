@@ -7,6 +7,8 @@ import { FormAlert, Page, TextField } from '../ui';
 import { AddFieldDialog } from './AddFieldDialog';
 import { formsOfDeletedTable, refreshForms } from '../forms/api';
 import { FormsSection } from '../forms/FormsSection';
+import { reportsOfDeletedTable, refreshReports } from '../reports/api';
+import { ReportsSection } from '../reports/ReportsSection';
 import { ConfirmDialog, ConfirmWithFilesDialog, deleteQuestion } from './Dialogs';
 import { RecordGrid } from './RecordGrid';
 import { fetchTable, recordsKey, tableKey, tablePath, tablesKey } from './useRecords';
@@ -35,6 +37,7 @@ function RenameForm({ table, onDone }: { table: TableDef; onDone(): void }) {
         queryClient.invalidateQueries({ queryKey: tableKey(table.id) }),
         queryClient.invalidateQueries({ queryKey: tablesKey(table.appId) }),
         refreshForms(queryClient, table),
+        refreshReports(queryClient, table),
       ]);
       onDone();
     },
@@ -80,7 +83,8 @@ export function TablePage() {
     onSuccess: async () => {
       const appId = table.data?.appId;
       queryClient.removeQueries({ queryKey: tableKey(tableId) });
-      if (appId) await Promise.all([queryClient.invalidateQueries({ queryKey: tablesKey(appId) }), formsOfDeletedTable(queryClient, { id: tableId, appId })]);
+      if (appId) await Promise.all([queryClient.invalidateQueries({ queryKey: tablesKey(appId) }), formsOfDeletedTable(queryClient, { id: tableId, appId }),
+        reportsOfDeletedTable(queryClient, { id: tableId, appId })]);
       navigate(appId ? `/apps/${appId}` : '/', { replace: true });
       // Its records went with it; dropped once the page that showed them has gone.
       queryClient.removeQueries({ queryKey: recordsKey(tableId) });
@@ -126,6 +130,7 @@ export function TablePage() {
       </div>
       <RecordGrid key={def.id} table={def} />
       <FormsSection key={`forms-${def.id}`} table={def} />
+      <ReportsSection key={`reports-${def.id}`} table={def} />
       <div className="danger-zone">
         <button type="button" className="danger" onClick={askDelete}>Delete table</button>
       </div>

@@ -2,9 +2,10 @@ import { StrictMode } from 'react';
 import { screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
-import type { FieldDef, TableDef } from '@shortline/shared';
+import type { FieldDef, ReportSummary, TableDef } from '@shortline/shared';
 import { FieldMenu } from './FieldMenu';
 import { fileCountsKey } from '../files/api';
+import { reportsKey } from '../reports/api';
 import { SESSION_ENDED_TITLE } from '../auth/session';
 import { equipment, field, jobs, linkTable, machines, orders } from './fixtures';
 import { mockApi, owner, renderApp, typeText } from '../test-utils';
@@ -459,4 +460,120 @@ test('a session that ends during the count leaves the question warning beneath t
   held[1]!(200, { total: 6, byField: { f_photos: 6 } });
   expect(await screen.findByRole('alertdialog')).toHaveTextContent('Delete "Photos" and 6 attached files? This can\'t be undone.');
   expect(screen.queryByRole('dialog', { name: SESSION_ENDED_TITLE })).not.toBeInTheDocument();
+});
+
+// Open jobs shows Title and Photos; Photo check shows both and is sorted by Title; By title groups by Title.
+const jobReports: ReportSummary[] = [
+  { id: 'r1', tableId: 't8', name: 'Open jobs', kind: 'list', columns: ['f_jtitle', 'f_photos'], uses: [] },
+  { id: 'r2', tableId: 't8', name: 'Photo check', kind: 'list', columns: ['f_photos', 'f_jtitle'], uses: ['f_jtitle'] },
+  { id: 'r3', tableId: 't8', name: 'By title', kind: 'summary', columns: [], uses: ['f_jtitle'] },
+];
+
+test('deleting a field that lists show names those reports in the question; files are counted as before', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t8/reports': { body: jobReports }, 'GET /api/tables/t8/files/count': { body: { total: 3, byField: { f_photos: 3 } } } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={jobs.fields[0]!} table={jobs} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Title' }));
+  await user.click(screen.getByRole('button', { name: 'Delete field' }));
+  // Photo check and By title use Title, so they stop the delete rather than lose it: only Open jobs is named.
+  await vi.waitFor(() => expect(screen.getByRole('alertdialog')).toHaveTextContent('Delete "Title"? It is also taken off the report "Open jobs". This can\'t be undone.'));
+  await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  renderApp(<FieldMenu field={photosField} table={jobs} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Photos' }));
+  await user.click(screen.getByRole('button', { name: 'Delete field' }));
+  await vi.waitFor(() => expect(screen.getByRole('alertdialog')).toHaveTextContent(
+    'Delete "Photos" and 3 attached files? It is also taken off the reports "Open jobs" and "Photo check". This can\'t be undone.'));
+});
+
+test('a report that uses the field, or a list of only that field, is never said to lose it; the server refuses and the dialog says why', async () => {
+  const reports: ReportSummary[] = [
+    { id: 'r4', tableId: 't8', name: 'Titles', kind: 'list', columns: ['f_jtitle'], uses: [] },
+    { id: 'r3', tableId: 't8', name: 'By title', kind: 'summary', columns: [], uses: ['f_jtitle'] },
+  ];
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t8/reports': { body: reports },
+    'DELETE /api/fields/f_jtitle': { status: 409, body: { error: { code: 'conflict', message: 'Reports depend on this field: Titles, By title' } } } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={jobs.fields[0]!} table={jobs} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Title' }));
+  await vi.waitFor(() => expect(fetchMock.mock.calls.filter((c) => String(c[0]) === '/api/tables/t8/reports')).toHaveLength(1));
+  await user.click(screen.getByRole('button', { name: 'Delete field' }));
+  const dialog = screen.getByRole('alertdialog');
+  expect(dialog).toHaveTextContent('Delete "Title"? This can\'t be undone.');
+  expect(dialog).not.toHaveTextContent('taken off');
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent('Reports depend on this field: Titles, By title');
+  expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled();
+});
+
+test('a field one list would lose while another report uses it: the list is named, and the refusal shows in the same dialog', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t8/reports': { body: jobReports },
+    'DELETE /api/fields/f_jtitle': { status: 409, body: { error: { code: 'conflict', message: 'Reports depend on this field: Photo check, By title' } } } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={jobs.fields[0]!} table={jobs} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Title' }));
+  await user.click(screen.getByRole('button', { name: 'Delete field' }));
+  await vi.waitFor(() => expect(screen.getByRole('alertdialog')).toHaveTextContent('Delete "Title"? It is also taken off the report "Open jobs". This can\'t be undone.'));
+  const dialog = screen.getByRole('alertdialog');
+  expect(dialog).not.toHaveTextContent(/Photo check|By title/);
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent('Reports depend on this field: Photo check, By title');
+});
+
+test('the question is built only from the list asked for when the menu opened: a list held from before adds nothing', async () => {
+  const held: ((body: unknown) => void)[] = [];
+  fetchMock.mockResponse((req) => {
+    const path = new URL(req.url, 'http://localhost').pathname;
+    if (path === '/api/tables/t8/reports') return new Promise((resolve) => held.push((body) => resolve({ status: 200, body: JSON.stringify(body) })));
+    if (path === '/api/me') return Promise.resolve({ status: 200, body: JSON.stringify(owner) });
+    return Promise.resolve({ status: 404, body: JSON.stringify({ error: { code: 'not_found', message: `unmocked ${path}` } }) });
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(reportsKey('t8'), jobReports);
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={jobs.fields[0]!} table={jobs} />, '/', client);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Title' }));
+  await user.click(screen.getByRole('button', { name: 'Delete field' }));
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  expect(screen.getByRole('alertdialog')).toHaveTextContent('Delete "Title"? This can\'t be undone.');
+  held[0]!([]);
+  await vi.waitFor(() => expect(client.getQueryData(reportsKey('t8'))).toEqual([]));
+  expect(screen.getByRole('alertdialog')).toHaveTextContent('Delete "Title"? This can\'t be undone.');
+});
+
+test('a list that answers while the question is open is named in it', async () => {
+  const held: ((body: unknown) => void)[] = [];
+  fetchMock.mockResponse((req) => {
+    const path = new URL(req.url, 'http://localhost').pathname;
+    if (path === '/api/tables/t8/reports') return new Promise((resolve) => held.push((body) => resolve({ status: 200, body: JSON.stringify(body) })));
+    if (path === '/api/me') return Promise.resolve({ status: 200, body: JSON.stringify(owner) });
+    return Promise.resolve({ status: 404, body: JSON.stringify({ error: { code: 'not_found', message: `unmocked ${path}` } }) });
+  });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={jobs.fields[0]!} table={jobs} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Title' }));
+  await user.click(screen.getByRole('button', { name: 'Delete field' }));
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  expect(screen.getByRole('alertdialog')).toHaveTextContent('Delete "Title"? This can\'t be undone.');
+  held[0]!(jobReports);
+  await vi.waitFor(() => expect(screen.getByRole('alertdialog')).toHaveTextContent('Delete "Title"? It is also taken off the report "Open jobs". This can\'t be undone.'));
+});
+
+test('changing or deleting a field refreshes every report list and view', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'PATCH /api/fields/f_name': { body: name }, 'DELETE /api/fields/f_name': { status: 204 } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const invalidated = vi.spyOn(client, 'invalidateQueries');
+  const refreshed = () => invalidated.mock.calls.filter(([filters]) => JSON.stringify(filters?.queryKey) === '["report-run"]').length;
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={name} table={t1} />, '/', client);
+  const menu = await screen.findByRole('button', { name: 'Field options for Name' });
+  await user.click(menu);
+  await user.click(screen.getByRole('button', { name: 'Required' }));
+  await vi.waitFor(() => expect(refreshed()).toBe(1));
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  await user.click(menu);
+  await user.click(screen.getByRole('button', { name: 'Delete field' }));
+  await user.click(screen.getByRole('button', { name: 'Delete' }));
+  await vi.waitFor(() => expect(refreshed()).toBe(2));
+  expect(invalidated.mock.calls.map(([filters]) => JSON.stringify(filters?.queryKey)))
+    .toEqual(expect.arrayContaining(['["reports","t1"]', '["app-reports","app1"]', '["report"]']));
 });

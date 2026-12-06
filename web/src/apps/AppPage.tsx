@@ -5,6 +5,7 @@ import type { AppDef, TableDef } from '@shortline/shared';
 import { api, ApiFailure } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { appFormsKey, fetchAppForms } from '../forms/api';
+import { appReportsKey, fetchAppReports } from '../reports/api';
 import { FormAlert, TextField } from '../ui';
 import { ConfirmDialog, deleteQuestion } from '../tables/Dialogs';
 import { tablesKey } from '../tables/TablePage';
@@ -102,6 +103,8 @@ export function AppPage() {
   const tables = useQuery({ queryKey: tablesKey(appId), queryFn: () => fetchAppTables(appId) });
   // The forms are a convenience above the tables: while they load, or if they cannot, the page shows only the tables.
   const forms = useQuery({ queryKey: appFormsKey(appId), queryFn: () => fetchAppForms(appId) });
+  // The reports likewise: shown after the forms once they have come, and left out while they load or if they cannot.
+  const reports = useQuery({ queryKey: appReportsKey(appId), queryFn: () => fetchAppReports(appId) });
   const app = apps.data?.find((a) => a.id === appId);
 
   const remove = useMutation({
@@ -137,6 +140,21 @@ export function AppPage() {
                 <Link className="card form-card" to={`/forms/${f.id}`} aria-label={`Fill in ${f.name}`} aria-describedby={`form-table-${f.id}`}>
                   <span>{f.name}</span>
                   <span id={`form-table-${f.id}`} className="form-card-table">{f.tableName}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      {reports.data && reports.data.length > 0 ? (
+        <section aria-labelledby="app-reports-heading">
+          <h2 id="app-reports-heading">Reports</h2>
+          <ul className="cards">
+            {reports.data.map((r) => (
+              <li key={r.id}>
+                <Link className="card form-card" to={`/reports/${r.id}`} aria-label={`Open ${r.name}`} aria-describedby={`report-table-${r.id}`}>
+                  <span>{r.name}</span>
+                  <span id={`report-table-${r.id}`} className="form-card-table">{r.tableName}</span>
                 </Link>
               </li>
             ))}

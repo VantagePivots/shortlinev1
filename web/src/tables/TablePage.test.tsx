@@ -421,3 +421,53 @@ test('a count of the table\'s files already in hand is not shown: the question w
   answer(200, { total: 5, byField: { f_photos: 5 } });
   expect(await screen.findByRole('alertdialog')).toHaveTextContent('Delete "Jobs" and 5 attached files? This can\'t be undone.');
 });
+
+describe('reports on the table page follow changes to the table', () => {
+  const REPORT_KEYS = ['["app-reports","app1"]', '["reports","t1"]', '["report"]', '["report-run"]'];
+  function reportRefreshes(client: QueryClient) {
+    const spy = vi.spyOn(client, 'invalidateQueries');
+    return () => REPORT_KEYS.map((key) => spy.mock.calls.filter(([filters]) => JSON.stringify(filters?.queryKey) === key).length);
+  }
+  const withReports = { ...base, 'GET /api/tables/t1/reports': { body: [{ id: 'rp1', tableId: 't1', name: 'Old tractors', kind: 'list', columns: ['f_year'], uses: [] }] } };
+
+  test('the Reports section comes after Forms and before Delete table', async () => {
+    mockApi(withReports);
+    renderApp(<App />, '/tables/t1');
+    const reports = await screen.findByRole('region', { name: 'Reports' });
+    expect(await within(reports).findByRole('link', { name: 'Open Old tractors' })).toHaveAttribute('href', '/reports/rp1');
+    const forms = screen.getByRole('region', { name: 'Forms' });
+    expect(forms.compareDocumentPosition(reports) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(reports.compareDocumentPosition(screen.getByRole('button', { name: 'Delete table' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  test('renaming the table refreshes every report list and view', async () => {
+    mockApi({ ...withReports, 'PATCH /api/tables/t1': { body: { ...table, name: 'Machines' } } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const refreshes = reportRefreshes(client);
+    renderApp(<App />, '/tables/t1', client);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Rename table Tractors' }));
+    await user.clear(screen.getByLabelText('Table name'));
+    await user.type(screen.getByLabelText('Table name'), 'Machines');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(refreshes()).toEqual([1, 1, 1, 1]));
+  });
+
+  test('deleting the table takes its report cards off the app page as it opens', async () => {
+    mockApi({ ...withReports, 'DELETE /api/tables/t1': { status: 204 }, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop' }] },
+      'GET /api/account/members': { body: [] }, 'GET /api/apps/app1/tables': { body: [] }, 'GET /api/apps/app1/forms': { body: [] },
+      'GET /api/apps/app1/reports': { body: [] } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(['apps'], [{ id: 'app1', name: 'Shop' }]);
+    client.setQueryData(['app-reports', 'app1'], [{ id: 'rp1', tableId: 't1', name: 'Old tractors', kind: 'list', columns: ['f_year'], uses: [], tableName: 'Tractors' }]);
+    const refreshes = reportRefreshes(client);
+    renderApp(<App />, '/tables/t1', client);
+    const user = userEvent.setup();
+    await screen.findByRole('button', { name: 'Rename table Tractors' });
+    await user.click(screen.getByRole('button', { name: 'Delete table' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+    await screen.findByRole('button', { name: 'Rename app Shop' });
+    expect(screen.queryByRole('link', { name: 'Open Old tractors' })).not.toBeInTheDocument();
+    expect(refreshes()).toEqual([1, 1, 1, 1]);
+  });
+});
