@@ -19,7 +19,9 @@ import { AppError, TooLargeError } from '../errors.js';
 import { notFound } from '../lib/common.js';
 import { RecordStore, storeError } from '../records/store.js';
 import { fileKey, thumbKey } from '../tenant/names.js';
-import { abandonUpload, accountFileBytes, addPendingFile, claimUpload, ClaimGone, tableIdOfFile, type FilesLog } from './meta.js';
+import {
+  abandonUpload, accountFileBytes, addPendingFile, claimUpload, ClaimGone, queueRemoval, tableIdOfFile, type FilesLog,
+} from './meta.js';
 import type { FileRow } from './records.js';
 import { SNIFF_BYTES, TextCheck, sniffKind } from './sniff.js';
 import { FileMissing, FileTooLarge, type FileStore, type StoredFile } from './store.js';
@@ -181,18 +183,16 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
   }
 
   /**
-   * The thumbnail, when the part after the file is one: kept only when it is a JPEG within its limit. Anything wrong
-   * with it means no thumbnail and nothing more; only the body being cut off fails the upload. Whether one was kept.
+   * The thumbnail's bytes, when the part after the file is one within its limit; null when there is none or it is too
+   * large, and then nothing more of the body is read. Only the body being cut off fails the upload.
    */
-  async function receiveThumb(
-    wait: ReturnType<typeof waitForSender>, parts: AsyncIterator<Multipart>, accountId: string, fileId: string,
-  ): Promise<boolean> {
+  async function receiveThumb(wait: ReturnType<typeof waitForSender>, parts: AsyncIterator<Multipart>): Promise<Buffer | null> {
     const next = await wait(parts.next());
-    if (next.done) return false;
+    if (next.done) return null;
     const part = next.value;
     if (part.type !== 'file' || part.fieldname !== 'thumb') {
       drop(part);
-      return false;
+      return null;
     }
     const chunks: Buffer[] = [];
     let size = 0;
@@ -200,7 +200,7 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
     try {
       for (let n = await wait(it.next()); !n.done; n = await wait(it.next())) {
         size += n.value.length;
-        if (size > FILE_LIMITS.thumbMaxBytes) return false;
+        if (size > FILE_LIMITS.thumbMaxBytes) return null;
         chunks.push(n.value);
       }
     } finally {
@@ -209,7 +209,11 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
     // The rest of the body is read only to its closing boundary: a body cut off there is still a cut-off upload.
     const after = await wait(parts.next());
     if (!after.done) drop(after.value);
-    const bytes = Buffer.concat(chunks);
+    return Buffer.concat(chunks);
+  }
+
+  /** Keeps the thumbnail only when it is a JPEG; anything wrong with it, or with storing it, means no thumbnail and nothing more. */
+  async function storeThumb(bytes: Buffer, accountId: string, fileId: string): Promise<boolean> {
     if (sniffKind(bytes.subarray(0, SNIFF_BYTES), 'thumb.jpg')?.id !== 'jpeg') return false;
     try {
       await files.put(thumbKey(accountId, fileId), Readable.from([bytes], { objectMode: false }), FILE_LIMITS.thumbMaxBytes);
@@ -217,6 +221,26 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Removes what a refused upload stored, when neither a row nor a claim leads a sweep to it. A blob that cannot be
+   * removed is logged and put on the removal queue, due now, so the next sweep tries again.
+   */
+  async function removeUnclaimed(accountId: string, fileId: string): Promise<void> {
+    let failed: unknown = null;
+    for (const key of [fileKey(accountId, fileId), thumbKey(accountId, fileId)]) {
+      try {
+        await files.delete(key);
+      } catch (err) {
+        failed ??= err;
+      }
+    }
+    if (failed === null) return;
+    const code = (failed as { code?: unknown } | null)?.code;
+    log.error({ fileId, reason: failed instanceof Error ? failed.message : String(failed), ...(typeof code === 'string' ? { code } : {}) },
+      'file blob not removed');
+    await queueRemoval(pool, accountId, fileId, log);
   }
 
   interface Place { accountId: string; userId: string; tableId: string; fieldId: string }
@@ -233,16 +257,18 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
     if (used >= config.accountFileQuotaBytes) throw new AppError('invalid', STORAGE_FULL);
     if (!req.isMultipart()) throw new AppError('invalid', NO_FILE_SENT);
 
-    // Past the deadline the request is ended just as a silent one is, which fails whatever was waiting on it.
+    // Past the deadline the request is ended just as a silent one is, which fails whatever was waiting on it. It ends
+    // once the body is in: what the server does with it after that is not the sender's time.
     const deadline = setTimeout(() => req.raw.destroy(), deadlineMs);
     try {
-      return await receiveBody(req, place);
+      return await receiveBody(req, place, () => clearTimeout(deadline));
     } finally {
       clearTimeout(deadline);
     }
   }
 
-  async function receiveBody(req: FastifyRequest, place: Place): Promise<AttachmentValue> {
+  /** As `receive`, once the body may be read; `received` is called as soon as nothing more of it is waited for. */
+  async function receiveBody(req: FastifyRequest, place: Place, received: () => void): Promise<AttachmentValue> {
     const { accountId } = place;
     const wait = waitForSender(req);
     const parts = req.parts();
@@ -283,17 +309,18 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
         }
         // Cut short by the parser's own limit, should the store not have counted.
         if (part.file.truncated) throw new TooLargeError(FILE_TOO_LARGE);
-        const hasThumb = await receiveThumb(wait, parts, accountId, id);
+        const thumb = await receiveThumb(wait, parts);
+        received();
+        const hasThumb = thumb !== null && await storeThumb(thumb, accountId, id);
         return await addPendingFile(pool, {
           id, accountId, tableId: place.tableId, fieldId: place.fieldId, uploadedBy: place.userId,
           name: nameForKind(cleaned, kind), contentType: kind.contentType, size: stored.size, sha256: stored.sha256, hasThumb,
         }, config.accountFileQuotaBytes, log, { claimed: true });
       } catch (err) {
         await abandonUpload(pool, files, accountId, id, log);
-        // No row was recorded and the claim is gone, so nothing else will remove what this upload stored.
-        if (err instanceof ClaimGone) {
-          for (const key of [fileKey(accountId, id), thumbKey(accountId, id)]) await files.delete(key).catch(() => undefined);
-        }
+        // Refused because the claim was gone, or too near its due time to record. No row was recorded, and there may be
+        // no claim left to lead a sweep to what this upload stored, so it is removed here.
+        if (err instanceof ClaimGone) await removeUnclaimed(accountId, id);
         throw err;
       }
     } finally {

@@ -4,7 +4,9 @@ import type { AddressInfo } from 'node:net';
 import { Readable, Transform } from 'node:stream';
 import pg from 'pg';
 import { FILE_LIMITS } from '@shortline/shared/files';
+import type { FilesLog } from '../src/files/meta.js';
 import type { FileStore } from '../src/files/store.js';
+import { sweepOnce } from '../src/files/sweeper.js';
 import { addField } from '../src/schema/service.js';
 import { fileKey, thumbKey } from '../src/tenant/names.js';
 import { blobNames, bytesOf, fileIds, jpeg, pdf, queuedIds, storedFile, streamedUpload, upload, type UploadFile } from './files.js';
@@ -16,6 +18,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const NOT_FOUND = { error: { code: 'not_found', message: 'Not found' } };
 const UNREADABLE = { error: { code: 'invalid', message: 'That request could not be read' } };
 const refusal = (message: string, code = 'invalid') => ({ error: { code, message } });
+const quiet: FilesLog = { warn: () => undefined, error: () => undefined };
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -432,6 +435,119 @@ test('a file recorded after its claim was taken by the sweep is refused as busy,
   const res = await sent;
   expect([res.statusCode, res.json()]).toEqual([503, refusal("Files can't be stored right now. Try again later.", 'busy')]);
   await nothingLeft();
+});
+
+test('bytes a refused upload cannot remove itself are logged and queued, due now, and the next sweep removes them', async () => {
+  let stuck = true;
+  const sticky = (store: FileStore): FileStore => ({
+    put: (key, bytes, max) => store.put(key, bytes, max),
+    get: (key) => store.get(key),
+    exists: (key) => store.exists(key),
+    delete: async (key) => {
+      if (stuck) throw Object.assign(new Error('EBUSY: resource busy or locked, unlink'), { code: 'EBUSY' });
+      await store.delete(key);
+    },
+  });
+  const { s, stream, nothingLeft } = await setup({ files: sticky });
+  const errors = vi.spyOn(s.h.app.log, 'error');
+  const hold = gate();
+  const sent = stream(streamedUpload({ name: 'ticket.jpg', head: jpeg(4), total: 200_000, hold: hold.held }));
+  await vi.waitFor(async () => expect(await queuedIds(s.h)).toHaveLength(1), { timeout: 5000 });
+  const [id] = await queuedIds(s.h);
+  // The sweep takes the claim while the upload is still arriving, so the upload is refused and removes its own bytes.
+  await s.h.pool.query('delete from core.file_removals');
+  hold.release();
+  const res = await sent;
+  expect([res.statusCode, res.json()]).toEqual([503, refusal("Files can't be stored right now. Try again later.", 'busy')]);
+  expect(errors.mock.calls).toEqual([[{ fileId: id, code: 'EBUSY', reason: 'EBUSY: resource busy or locked, unlink' }, 'file blob not removed']]);
+  // No row and no claim lead to the bytes, but a removal due now does.
+  const { rows } = await s.h.pool.query('select file_id, account_id, not_before <= now() as due from core.file_removals');
+  expect(rows).toEqual([{ file_id: id, account_id: s.ctx.accountId, due: true }]);
+  expect([await fileIds(s.h), await blobNames(s.h)]).toEqual([[], [fileKey(s.ctx.accountId, id!)]]);
+  stuck = false;
+  expect(await sweepOnce(s.h.pool, s.h.files, quiet)).toEqual({ expired: 0, removed: 1, failed: 0 });
+  await nothingLeft();
+});
+
+test('when that removal cannot be queued either, the answer is still busy and the bytes it leaves are logged by file', async () => {
+  const sticky = (store: FileStore): FileStore => ({
+    put: (key, bytes, max) => store.put(key, bytes, max),
+    get: (key) => store.get(key),
+    exists: (key) => store.exists(key),
+    delete: async () => { throw Object.assign(new Error('EBUSY: resource busy or locked, unlink'), { code: 'EBUSY' }); },
+  });
+  const { s, stream } = await setup({ files: sticky });
+  const warnings = vi.spyOn(s.h.app.log, 'warn');
+  const hold = gate();
+  const sent = stream(streamedUpload({ name: 'ticket.jpg', head: jpeg(4), total: 200_000, hold: hold.held }));
+  await vi.waitFor(async () => expect(await queuedIds(s.h)).toHaveLength(1), { timeout: 5000 });
+  const [id] = await queuedIds(s.h);
+  await s.h.pool.query('delete from core.file_removals');
+  const query = pg.Client.prototype.query;
+  vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+    const text = typeof args[0] === 'string' ? args[0] : String((args[0] as { text?: unknown })?.text);
+    if (/on conflict \(file_id\)/.test(text)) {
+      const err = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+      const callback = args[args.length - 1];
+      if (typeof callback === 'function') return void queueMicrotask(() => (callback as (e: Error) => void)(err));
+      return Promise.reject(err);
+    }
+    return (query as (...a: unknown[]) => unknown).apply(this, args);
+  } as typeof query);
+  hold.release();
+  const res = await sent;
+  vi.restoreAllMocks();
+  expect([res.statusCode, res.json()]).toEqual([503, refusal("Files can't be stored right now. Try again later.", 'busy')]);
+  expect(warnings).toHaveBeenCalledWith(
+    { fileId: id, pgCode: '57014', pgMessage: 'canceling statement due to statement timeout' }, 'file removal not queued');
+  expect([await fileIds(s.h), await queuedIds(s.h)]).toEqual([[], []]);
+});
+
+test('the deadline ends with the body: storing the thumbnail and recording the file may take longer', async () => {
+  const thumbStarted = gate();
+  const thumbHeld = gate();
+  const slowThumbs = (store: FileStore): FileStore => ({
+    put: async (key, bytes, max) => {
+      if (key.endsWith('.thumb')) {
+        thumbStarted.release();
+        await thumbHeld.held;
+      }
+      return store.put(key, bytes, max);
+    },
+    get: (key) => store.get(key), delete: (key) => store.delete(key), exists: (key) => store.exists(key),
+  });
+  const { s, send } = await setup({ files: slowThumbs, uploadDeadlineMs: 200 });
+  const sent = send({ name: 'ticket.jpg', bytes: jpeg() }, jpeg(900));
+  try {
+    await thumbStarted.held;
+    // The whole body is in; the server's own work on it runs well past the deadline.
+    await new Promise<void>((resolve) => { setTimeout(resolve, 500); });
+  } finally {
+    thumbHeld.release();
+  }
+  const res = await sent;
+  expect([res.statusCode, res.json().hasThumb]).toEqual([201, true]);
+  expect(await fileIds(s.h)).toEqual([res.json().id]);
+
+  // So does a thumbnail too large to keep: once it is past its limit, nothing more of the body is waited for.
+  const holder = await s.h.pool.connect();
+  let late: ReturnType<typeof send> | undefined;
+  try {
+    await holder.query('begin');
+    await holder.query('select 1 from core.accounts where id = $1 for update', [s.ctx.accountId]);
+    late = send({ name: 'late.jpg', bytes: jpeg() }, jpeg(FILE_LIMITS.thumbMaxBytes + 1));
+    // The file is stored and its record waits for the account's row, past the deadline.
+    await vi.waitFor(async () => expect((await s.h.pool.query<{ n: number }>(
+      `select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rows[0]!.n).toBe(1),
+    { timeout: 5000 });
+    await new Promise<void>((resolve) => { setTimeout(resolve, 500); });
+  } finally {
+    await holder.query('rollback').catch(() => undefined);
+    holder.release();
+  }
+  const answer = await late!;
+  expect([answer.statusCode, answer.json().hasThumb]).toEqual([201, false]);
+  expect(await fileIds(s.h)).toHaveLength(2);
 });
 
 test('a full account\'s answer on a real connection closes it, and the server stops taking the body', async () => {

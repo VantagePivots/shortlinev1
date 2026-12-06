@@ -140,6 +140,27 @@ export async function addPendingFile(
 const reasonOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /**
+ * Puts a file's bytes on the removal queue, due now: for bytes stored under an id that has neither a row nor a claim,
+ * which no sweep would otherwise find. A row already queued for the id is made due now. Never throws; a failure is logged
+ * with the file id, whose bytes are then left behind.
+ */
+export async function queueRemoval(pool: Pool, accountId: string, fileId: string, log: FilesLog): Promise<void> {
+  try {
+    await pool.query(
+      `insert into core.file_removals (file_id, account_id) values ($1, $2)
+       on conflict (file_id) do update set not_before = now()`, [fileId, accountId],
+    );
+  } catch (err) {
+    try {
+      storeError(err, log, 'files');
+      log.warn({ fileId, pgCode: pgCode(err) ?? '', pgMessage: reasonOf(err) }, 'file removal not queued');
+    } catch {
+      // Nothing further can be reported.
+    }
+  }
+}
+
+/**
  * Cleans up after an upload that failed: removes the file's bytes and its preview, then its claim. Only while the
  * claim is there: the claim and the file's row are swapped in one transaction, so a missing claim means the file was
  * recorded and its bytes stay. The claim is read `for update`, so a recording whose commit is still in doubt (its
