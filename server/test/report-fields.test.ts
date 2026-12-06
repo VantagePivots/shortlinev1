@@ -1,6 +1,6 @@
 import { reportFieldUses } from '@shortline/shared/reports';
 import type { ReportBody } from '@shortline/shared';
-import { createReport, listReports, readReport, reorderReports, runReport, updateReport } from '../src/reports/service.js';
+import { createReport, deleteReport, listReports, readReport, reorderReports, updateReport } from '../src/reports/service.js';
 import { addField, deleteField, deleteTable, getTable } from '../src/schema/service.js';
 import { trackHarnesses } from './harness.js';
 import { buildWorkshop, list, summary, type Workshop } from './reporting.js';
@@ -132,22 +132,50 @@ test('a list that loses a shown field is saved again: version up by one, updated
   expect((await listReports(w.h.pool, w.ctx, w.workOrders.id)).find((r) => r.id === shown.id)!.columns).toEqual([w.f.title, w.f.cost]);
 });
 
-test('a list whose only shown field is deleted is kept with no fields: listed, readable, and it says it needs changing', async () => {
+test('a field that is the only one a list shows cannot be deleted while the list exists, and the refusal changes nothing', async () => {
   const w = await buildWorkshop(makeHarness);
   const notes = (await addField(w.h.pool, w.ctx, w.workOrders.id, { name: 'Notes', type: 'text' })).id;
   await w.reload();
   const only = await createReport(w.h.pool, w.store, w.ctx, w.workOrders.id, { name: 'Only notes', ...list({ columns: [notes] }) });
-  await deleteField(w.h.pool, w.ctx, notes);
-  const { report } = await readReport(w.h.pool, w.store, w.ctx, only.id);
-  expect([report.kind === 'list' && report.columns, report.version]).toEqual([[], 2]);
-  expect(await listReports(w.h.pool, w.ctx, w.workOrders.id)).toEqual([
-    { id: only.id, tableId: w.workOrders.id, name: 'Only notes', kind: 'list', columns: [], uses: [] }]);
-  await expect(runReport(w.h.pool, w.store, w.ctx, only.id, 1)).rejects.toMatchObject({
-    code: 'invalid', message: 'This report needs changing before it can run.', fields: { columns: 'Choose the fields to show' } });
-  // Fixed from the designer, it runs again.
-  await updateReport(w.h.pool, w.store, w.ctx, only.id, { name: 'Only notes', ...list({ columns: [w.f.title] }), version: 2 });
-  expect((await runReport(w.h.pool, w.store, w.ctx, only.id, 1)).kind).toBe('list');
+  const before = await stored(w, only.id);
+  await expect(deleteField(w.h.pool, w.ctx, notes))
+    .rejects.toMatchObject({ code: 'conflict', message: 'Reports depend on this field: Only notes' });
+  expect(await stored(w, only.id)).toEqual(before);
+  expect((await getTable(w.h.pool, w.workOrders.id))!.fields.map((f) => f.id)).toContain(notes);
 });
+
+for (const fix of ['deleted', 'given a second field'] as const) {
+  test(`a list showing only the field blocks its delete, a list showing it among others does not; once the first is ${fix}, the delete takes the field off`, async () => {
+    const w = await buildWorkshop(makeHarness);
+    const notes = (await addField(w.h.pool, w.ctx, w.workOrders.id, { name: 'Notes', type: 'text' })).id;
+    await w.reload();
+    const make = (name: string, body: object) => createReport(w.h.pool, w.store, w.ctx, w.workOrders.id, { name, ...body });
+    const among = await make('Among others', list({ columns: [w.f.title, notes] }));
+    const sorted = await make('Sorted', list({ columns: [w.f.title], sort: [{ fieldId: notes, dir: 'asc' }] }));
+    const only = await make('Only notes', list({ columns: [notes] }));
+    // The table's order: the single-field list first, then the sorted one; the list showing it among others is not named.
+    await reorderReports(w.h.pool, w.ctx, w.workOrders.id, { ids: [only.id, among.id, sorted.id] });
+    const before = await Promise.all([among, sorted, only].map((r) => stored(w, r.id)));
+    await expect(deleteField(w.h.pool, w.ctx, notes))
+      .rejects.toMatchObject({ code: 'conflict', message: 'Reports depend on this field: Only notes, Sorted' });
+    expect(await Promise.all([among, sorted, only].map((r) => stored(w, r.id)))).toEqual(before);
+    await deleteReport(w.h.pool, w.ctx, sorted.id);
+    await expect(deleteField(w.h.pool, w.ctx, notes))
+      .rejects.toMatchObject({ code: 'conflict', message: 'Reports depend on this field: Only notes' });
+    expect([await stored(w, among.id), await stored(w, only.id)]).toEqual([before[0], before[2]]);
+    if (fix === 'deleted') await deleteReport(w.h.pool, w.ctx, only.id);
+    else await updateReport(w.h.pool, w.store, w.ctx, only.id, { name: 'Only notes', ...list({ columns: [notes, w.f.title] }), version: 1 });
+    await deleteField(w.h.pool, w.ctx, notes);
+    const columns = async (id: string) => {
+      const r = await stored(w, id);
+      return [r.definition.kind === 'list' && r.definition.columns, r.version];
+    };
+    expect(await columns(among.id)).toEqual([[w.f.title], 2]);
+    if (fix === 'deleted') expect((await w.h.pool.query('select 1 from core.reports where id = $1', [only.id])).rowCount).toBe(0);
+    else expect(await columns(only.id)).toEqual([[w.f.title], 3]);
+    expect((await getTable(w.h.pool, w.workOrders.id))!.fields.map((f) => f.id)).not.toContain(notes);
+  });
+}
 
 test('a field delete neither touches nor waits for another table\'s reports', async () => {
   const w = await buildWorkshop(() => makeHarness({ statementTimeoutMs: 2000 }));
