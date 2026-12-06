@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { fireEvent, screen, within } from '@testing-library/react';
+import { useRef, useState } from 'react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Condition, Filter } from '@shortline/shared';
 import { filterProblems } from '@shortline/shared/filter';
@@ -130,8 +130,13 @@ test('while a save is out every control keeps focus and takes no change', async 
     within(cond(1)).getByRole('button', { name: 'Remove condition 1' }), screen.getByRole('button', { name: 'Add condition' })]) {
     expect(el).toHaveAttribute('aria-disabled', 'true');
   }
-  await user.click(screen.getByRole('button', { name: 'Remove condition 1' }));
-  await user.click(screen.getByRole('button', { name: 'Add condition' }));
+  for (const button of [screen.getByRole('button', { name: 'Remove condition 1' }), screen.getByRole('button', { name: 'Add condition' })]) {
+    act(() => button.focus());
+    await user.click(button);
+    expect(button).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(button).toHaveFocus();
+  }
   expect(latest).toEqual({ match: 'all', conditions: [c('f_title', 'is', 'a'), c('f_status', 'is', 'Open')] });
 });
 
@@ -227,4 +232,54 @@ test('a problem is drawn under its condition and describes its controls; the who
   // The server's word for a record that is gone is the one the builder already shows, said once.
   expect(within(cond(3)).getAllByText('That record no longer exists')).toHaveLength(1);
   expect(cond(3)).toHaveAccessibleDescription('That record no longer exists');
+});
+
+test('the words for a table with no field to filter by', () => {
+  expect(NO_FILTER_FIELDS).toBe('This table has no fields to filter by yet.');
+});
+
+test('a condition whose field changed kind starts its value afresh when a fitting condition is chosen', async () => {
+  // A date field whose saved condition is a number's (`> 12`), as a formula left when it changed from number to date.
+  let sent: Filter | null = null;
+  renderApp(<FilterBuilder table={workOrders} tables={tables} held={false} problems={{}} onChange={(f) => { sent = f; }}
+    filter={{ match: 'all', conditions: [c('f_due', 'gt', '12')] }} />);
+  const user = userEvent.setup();
+  expect(await within(cond(1)).findByLabelText('Condition')).toHaveValue('');
+  await user.selectOptions(within(cond(1)).getByLabelText('Condition'), 'is before');
+  expect(sent).toEqual({ match: 'all', conditions: [c('f_due', 'before', { period: 'today' })] });
+});
+
+test('a choice held twice by a saved condition is shown once', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    renderApp(<Holder start={{ match: 'all', conditions: [c('f_status', 'anyOf', ['Parts', 'Parts', 'Open'])] }} />);
+    const choices = await within(cond(1)).findByRole('group', { name: 'Choices' });
+    expect(within(choices).getAllByRole('checkbox').map((box) => box.parentElement?.textContent))
+      .toEqual(['Open', 'Waiting', 'Done', 'Parts (no longer a choice)']);
+    expect(errors).not.toHaveBeenCalled();
+  } finally {
+    errors.mockRestore();
+  }
+});
+
+test('focus asked for by a change the holder did not take up is dropped, not moved on a later change', async () => {
+  // A holder that lets the first change go by: the Remove below is never drawn.
+  function Skipping({ start }: { start: Filter }) {
+    const [filter, setFilter] = useState(start);
+    const skipped = useRef(false);
+    latest = filter;
+    return <FilterBuilder table={workOrders} tables={tables} filter={filter} problems={{}} held={false}
+      onChange={(next) => { if (skipped.current) setFilter(next); else skipped.current = true; }} />;
+  }
+  renderApp(<Skipping start={{ match: 'all', conditions: [c('f_title', 'is', 'a'), c('f_title', 'is', 'b'), c('f_title', 'is', 'c')] }} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Remove condition 2' }));
+  expect(latest.conditions).toHaveLength(3);
+  const text = within(cond(1)).getByLabelText('Text');
+  await user.type(text, 'x');
+  expect(latest.conditions[0]).toEqual(c('f_title', 'is', 'ax'));
+  expect(text).toHaveFocus();
+  await user.type(text, 'y');
+  expect(text).toHaveFocus();
+  expect(within(cond(3)).getByLabelText('Text')).toHaveValue('c');
 });

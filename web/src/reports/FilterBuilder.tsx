@@ -18,7 +18,7 @@ export interface FilterBuilderProps {
 }
 
 /** Said when `Add condition` is pressed on a table none of whose fields records can be filtered by. */
-export const NO_FILTER_FIELDS = 'This table has no field records can be filtered by';
+export const NO_FILTER_FIELDS = 'This table has no fields to filter by yet.';
 
 const DEFAULT_DAYS = 7;
 
@@ -55,14 +55,20 @@ export function newCondition(table: TableDef, tables: ReadonlyMap<string, TableD
   return { fieldId: first.field.id, op, value: startValue(first.kind, op) };
 }
 
-/** The value carried from one operator to another of the same field: kept within a shape, one choice to a list and back. */
+/**
+ * The value carried from one operator to another of the same field: kept within a shape, one choice to a list and back.
+ * An operator that is not the field's kind's (the field changed kind since it was saved) carries nothing: its value is
+ * of the old kind.
+ */
 function carried(kind: ValueKind | null, from: FilterOp, to: FilterOp, value: ConditionValue): ConditionValue {
+  if (!kind) return null;
+  if (!OPERATORS[kind].includes(from)) return startValue(kind, to);
   const was = shapeOf(kind, from);
   const next = shapeOf(kind, to);
   if (was === next) return value;
   if (was === 'choice' && next === 'choices') return typeof value === 'string' && value !== '' ? [value] : [];
   if (was === 'choices' && next === 'choice') return Array.isArray(value) && value.length === 1 ? value[0]! : '';
-  return kind ? startValue(kind, to) : null;
+  return startValue(kind, to);
 }
 
 type Obj = Record<string, unknown>;
@@ -94,29 +100,43 @@ export function FilterBuilder({ table, tables, filter, problems, held, onChange 
   const list = useRef<HTMLOListElement>(null);
   const add = useRef<HTMLButtonElement>(null);
 
-  // A key for each line, so a line keeps its own controls when one before it is removed. Only keys: never the conditions.
-  const keys = useRef<number[]>([]);
-  const nextKey = useRef(0);
-  while (keys.current.length < conditions.length) keys.current.push(nextKey.current++);
-  if (keys.current.length > conditions.length) keys.current.length = conditions.length;
+  // The Add or Remove last asked of the holder: the conditions it was asked on, how many it leaves, the line it removes,
+  // and where focus goes once it is drawn. The holder may let a change go by; then nothing of it is acted on.
+  const pending = useRef<{ from: Condition[]; length: number; removed: number | null; focus: number | 'add' } | null>(null);
+  // Whether the conditions drawn are the ones that change left: the next conditions drawn, with the length it gives.
+  const taken = (p: NonNullable<typeof pending.current>, prev: Condition[] | null) =>
+    p.from === prev && conditions !== prev && conditions.length === p.length;
 
-  // Where focus goes once the conditions it was worked out for are drawn: a line's Field list, or Add condition.
-  const focusAfter = useRef<{ from: Condition[]; to: number | 'add' } | null>(null);
+  // A key for each line, worked out once per list of conditions, so a line keeps its own controls when one before it is
+  // removed. Only keys: never the conditions.
+  const keys = useRef<{ of: Condition[] | null; keys: number[] }>({ of: null, keys: [] });
+  const nextKey = useRef(0);
+  if (keys.current.of !== conditions) {
+    const next = keys.current.keys.slice();
+    const p = pending.current;
+    if (p && p.removed !== null && taken(p, keys.current.of)) next.splice(p.removed, 1);
+    while (next.length < conditions.length) next.push(nextKey.current++);
+    next.length = conditions.length;
+    keys.current = { of: conditions, keys: next };
+  }
+
+  // Focus moves once the change it was asked for is drawn; a change the holder let go by moves nothing, then or later.
+  const drawn = useRef<Condition[] | null>(null);
   useEffect(() => {
-    const pending = focusAfter.current;
-    if (!pending || pending.from === conditions) return;
-    focusAfter.current = null;
-    if (pending.to === 'add') add.current?.focus();
-    else list.current?.children[pending.to]?.querySelector<HTMLSelectElement>('select[data-first]')?.focus();
+    const prev = drawn.current;
+    drawn.current = conditions;
+    const p = pending.current;
+    if (!p || prev === conditions) return;
+    pending.current = null;
+    if (!taken(p, prev)) return;
+    if (p.focus === 'add') add.current?.focus();
+    else list.current?.children[p.focus]?.querySelector<HTMLSelectElement>('select[data-first]')?.focus();
   });
 
   // What the line beside Add condition last said, numbered so the same words pressed again are said again.
   const [said, setSaid] = useState({ text: '', n: 0 });
 
-  const change = (next: Condition[], focus?: number | 'add') => {
-    if (focus !== undefined) focusAfter.current = { from: conditions, to: focus };
-    onChange({ match: filter.match, conditions: next });
-  };
+  const change = (next: Condition[]) => onChange({ match: filter.match, conditions: next });
 
   function addCondition() {
     if (held || full) return;
@@ -125,15 +145,15 @@ export function FilterBuilder({ table, tables, filter, problems, held, onChange 
       setSaid((last) => ({ text: NO_FILTER_FIELDS, n: last.n + 1 }));
       return;
     }
-    keys.current.push(nextKey.current++);
-    change([...conditions, condition], conditions.length);
+    pending.current = { from: conditions, length: conditions.length + 1, removed: null, focus: conditions.length };
+    change([...conditions, condition]);
   }
 
   function remove(n: number) {
     if (held) return;
-    keys.current.splice(n, 1);
     const left = conditions.length - 1;
-    change(conditions.filter((_, i) => i !== n), left === 0 ? 'add' : Math.min(n, left - 1));
+    pending.current = { from: conditions, length: left, removed: n, focus: left === 0 ? 'add' : Math.min(n, left - 1) };
+    change(conditions.filter((_, i) => i !== n));
   }
 
   const whole = problems.filter;
@@ -156,7 +176,7 @@ export function FilterBuilder({ table, tables, filter, problems, held, onChange 
       {conditions.length === 0 ? <p className="hint">No conditions: every record is in the report.</p> : (
         <ol ref={list} className="design-lines">
           {conditions.map((condition, n) => (
-            <li key={keys.current[n]}>
+            <li key={keys.current.keys[n]}>
               <ConditionLine n={n} condition={condition} table={table} tables={tables} fields={fields} problem={problems[`filter.${n}`]}
                 held={held} onChange={(next) => change(conditions.map((c, i) => (i === n ? next : c)))} onRemove={() => remove(n)} />
             </li>
@@ -291,8 +311,9 @@ function ValueInput({ id, kind, op, field, value, held, describe, recordGone, on
     case 'choice': {
       const options = field.options ?? [];
       if (op === 'anyOf') {
-        const picked = Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
-        const shown = [...options, ...picked.filter((v) => !options.includes(v))];
+        // Each choice once, though a saved value may hold one twice.
+        const picked = Array.isArray(value) ? [...new Set(value.filter((v): v is string => typeof v === 'string'))] : [];
+        const shown = [...new Set([...options, ...picked])];
         const toggle = (choice: string, on: boolean) => {
           if (held) return;
           onValue(on ? shown.filter((c) => c === choice || picked.includes(c)) : picked.filter((c) => c !== choice));
