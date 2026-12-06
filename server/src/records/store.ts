@@ -1,4 +1,7 @@
-import type { FieldDef, Filter, GroupValue, ListGroupHead, ListParts, ListResult, Page, RecordDto, ReportBody, TableDef, TotalValue } from '@shortline/shared';
+import type {
+  FieldDef, Filter, GroupValue, ListGroupHead, ListParts, ListResult, Page, RecordDto, ReportBody, SummaryGroup, SummaryParts, SummaryResult, TableDef,
+  TotalValue,
+} from '@shortline/shared';
 import type { AccessContext, Action, Authorize, Decision } from '../access/authorize.js';
 import { FILTER_MESSAGES, fieldValueKind, isRecordId } from '@shortline/shared/filter';
 import { todayIn } from '@shortline/shared/forms';
@@ -716,6 +719,95 @@ export class RecordStore {
         totals: report.totals.map((t, n): TotalValue => ({
           fieldId: t.fieldId, fn: t.fn, value: first ? (first[`_t${n}`] as string | null) : t.fn === 'sum' ? '0' : null,
         })),
+      };
+    });
+  }
+
+  /**
+   * A summary report: the records that pass the record filter of the caller's `view` decision and the report's filter,
+   * grouped by one or two fields, each group with its count and values, and a grand total of every record. First-level
+   * groups come in their own direction with (empty) last, each followed by its own second-level groups in theirs. At
+   * most `REPORT_LIMITS.maxGroups` group rows of both levels together come back, in that order, and `truncated` says
+   * when there were more; the grand total, and each first-level group's count and values, are always the whole of what
+   * they total, worked out by the database, even when not all of a group's second-level groups came back.
+   *
+   * One statement over the choosing plan. A fenced level (`ValueLevel`) works out each value the filter, the groupings
+   * and the values need once per record; the level above it keeps the records that pass the filter and names each
+   * grouping's key `_g<i>`, order `_go<i>` and a link's name `_gl<i>`, by position, behind a fence of its own so two
+   * groupings with the same key stay two columns; above that, `group by rollup` gives each group, each first-level
+   * group's subtotal and the grand total, told apart from an (empty) group by `grouping()`. The grand total comes first.
+   */
+  async summarise(ctx: AccessContext, table: TableDef, body: { filter: Filter } & SummaryParts): Promise<SummaryResult> {
+    return this.reportGuarded(async () => {
+      const start = await this.reportStart(ctx, table, body);
+      const { report, choose, chooseParams: p, decision } = start;
+      if (report.kind !== 'summary') throw new AppError('invalid', REPORT_MESSAGES.needsFixing, { kind: REPORT_MESSAGES.kind });
+
+      const level = new ValueLevel('q');
+      const refs = new Map<string, string>();
+      for (const c of report.filter.conditions) {
+        const value = choose.value(c.fieldId);
+        if (value) refs.set(c.fieldId, level.add(value.sql));
+      }
+      // `checkReport` keeps a grouping only by a field of this table whose value has a kind.
+      const levels = report.groups.map((g) => {
+        const field = table.fields.find((f) => f.id === g.fieldId)!;
+        const kind = fieldValueKind(field, { fields: table.fields, tables: start.tables })!;
+        return { g, kind, sql: groupSql(g, field, kind, choose, level, p) };
+      });
+      const valueRefs = report.values.map((v) => level.add(choose.value(v.fieldId)!.sql));
+
+      const cond = filterSql(report.filter, refs, p, {
+        accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId,
+      });
+      const fenced = `select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from}`
+        + `${decision.recordFilter ? ` where ${p.fragment(decision.recordFilter)}` : ''} offset 0`;
+      const named = levels.flatMap(({ sql }, i) => [`${sql.key} as _g${i}`, `${sql.order} as _go${i}`, ...(sql.label ? [`${sql.label} as _gl${i}`] : [])]);
+      const kept = `select q.*, ${named.join(', ')} from (${fenced}) as q${cond ? ` where ${cond}` : ''} offset 0`;
+
+      const items = [
+        ...levels.map((_, i) => `grouping(q._g${i}) as _r${i}`),
+        'count(*)::text as _count',
+        ...report.values.map((v, n) => `${totalSql(v, valueRefs[n]!)} as _t${n}`),
+        ...levels.flatMap(({ sql }, i) => [`${sql.text(`q._g${i}`)} as _gv${i}`, ...(sql.label ? [`min(q._gl${i}) as _gl${i}`] : [])]),
+      ];
+      // The grand total first; then each level's groups in its direction, (empty) last, a group's own row before those
+      // of its second-level groups.
+      const order = ['grouping(q._g0) desc'];
+      levels.forEach(({ g }, i) => {
+        if (i > 0) order.push(`grouping(q._g${i}) desc`);
+        order.push(`min(q._go${i}) ${g.dir} nulls last`, `q._g${i} ${g.dir} nulls last`);
+      });
+      const most = REPORT_LIMITS.maxGroups;
+      // The grand total, the groups that may come back, and one more to tell whether any were left out.
+      const limit = p.add(most + 2);
+      const sql = `select ${items.join(', ')} from (${kept}) as q
+         group by rollup(${levels.map((_, i) => `q._g${i}`).join(', ')})
+         order by ${order.join(', ')} limit ${limit}`;
+      const { rows } = await this.pool.query<Row>(sql, this.bound(p));
+
+      const line = (row: Row) => ({ count: Number(row._count), values: report.values.map((_, n) => row[`_t${n}`] as string | null) });
+      const [whole, ...groupRows] = rows;
+      const groups: SummaryGroup[] = [];
+      for (const row of groupRows.slice(0, most)) {
+        // A row is a second-level group when it was grouped by the second key (`grouping()` 0), else a first-level one.
+        const at = levels.length > 1 && row._r1 === 0 ? 1 : 0;
+        const { g, kind, sql: grouping } = levels[at]!;
+        const value = row[`_gv${at}`] as GroupValue;
+        const group: SummaryGroup = {
+          value,
+          label: value === null ? EMPTY_GROUP : grouping.label ? String(row[`_gl${at}`]) : groupLabel(value, kind, g.bucket),
+          ...line(row),
+          groups: at === 0 && levels.length > 1 ? [] : null,
+        };
+        if (at === 0) groups.push(group);
+        else groups[groups.length - 1]!.groups!.push(group);
+      }
+      return {
+        kind: 'summary',
+        groups,
+        total: whole ? line(whole) : { count: 0, values: report.values.map((v) => (v.fn === 'sum' ? '0' : null)) },
+        truncated: groupRows.length > most,
       };
     });
   }
