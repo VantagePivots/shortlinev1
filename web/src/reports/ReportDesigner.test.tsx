@@ -9,7 +9,7 @@ import { App } from '../App';
 import { machine } from '../tables/fixtures';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { appTables, loadsResult, loadsThisMonth, loadsView, openByMachine, openPage1, openView, workOrders } from './fixtures';
-import { FIX_PARTS, NO_ORDER_FIELDS, NO_REPORT_FIELDS, PREVIEW_STALE, REPORT_DELETED, SAVING_REPORT, previewShowsText } from './ReportDesigner';
+import { FIX_PARTS, NO_ORDER_FIELDS, NO_REPORT_FIELDS, PREVIEW_STALE, REPORT_DELETED, SAVING_REPORT, TABLE_DELETED, previewShowsText } from './ReportDesigner';
 
 const base = {
   'GET /api/me': { body: owner }, 'GET /api/tables/t20': { body: workOrders }, 'GET /api/apps/app1/tables': { body: appTables },
@@ -544,22 +544,38 @@ test('a failure with the same words as the last is a fresh alert, and takes focu
   await vi.waitFor(() => expect(second).toHaveFocus());
 });
 
-test('a session that ends on Try again: once signed in, focus is on the new alert, not the page body', async () => {
-  mockApi({ ...base, 'PATCH /api/reports/rp1': BUSY });
-  renderApp(<App />, '/reports/rp1/edit');
-  const user = userEvent.setup();
-  await user.type(await screen.findByLabelText('Report name'), '!');
-  await user.click(screen.getByRole('button', { name: 'Save' }));
-  const first = await screen.findByRole('alert');
-  mockApi({ ...base, 'POST /api/auth/login': { body: {} }, 'PATCH /api/reports/rp1': { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in to continue' } } } });
-  await user.click(within(first).getByRole('button', { name: 'Try again' }));
-  const dialog = await screen.findByRole('dialog', { name: 'Your session ended' });
-  await user.type(within(dialog).getByLabelText('Password'), 'correct horse 1');
-  await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
-  await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-  const alert = screen.getByRole('alert');
-  expect(alert).toHaveTextContent('Not saved. Your session ended. Sign in, then try again.');
-  await vi.waitFor(() => expect(alert).toHaveFocus());
+describe('a session that ends on a button inside the alert: once signed in, focus is on the new alert, not the page body', () => {
+  // The page under the sign-in dialog is inert, as browsers enforce: nothing inside an inert part can take focus.
+  const realFocus = HTMLElement.prototype.focus;
+  beforeEach(() => {
+    HTMLElement.prototype.focus = function focus(this: HTMLElement, options?: FocusOptions) {
+      if (this.closest('[inert]')) return;
+      realFocus.call(this, options);
+    };
+  });
+  afterEach(() => {
+    HTMLElement.prototype.focus = realFocus;
+  });
+
+  test.each([['Try again', BUSY], ['Save over their changes', CHANGED]] as const)('%s', async (button, first) => {
+    mockApi({ ...base, 'PATCH /api/reports/rp1': first });
+    renderApp(<App />, '/reports/rp1/edit');
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Report name'), '!');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    await vi.waitFor(() => expect(alert).toHaveFocus());
+    mockApi({ ...base, 'POST /api/auth/login': { body: {} },
+      'PATCH /api/reports/rp1': { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in to continue' } } } });
+    await user.click(within(alert).getByRole('button', { name: button }));
+    const dialog = await screen.findByRole('dialog', { name: 'Your session ended' });
+    await user.type(within(dialog).getByLabelText('Password'), 'correct horse 1');
+    await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const now = screen.getByRole('alert');
+    expect(now).toHaveTextContent('Not saved. Your session ended. Sign in, then try again.');
+    await vi.waitFor(() => expect(now).toHaveFocus());
+  });
 });
 
 test('two submits in one tick send one save', async () => {
@@ -694,10 +710,48 @@ test('fields no longer in the table are named apart while shown, and leave the l
   const names = () => [...group('Fields shown').querySelectorAll('ol > li legend')].map((l) => l.textContent);
   expect(names().slice(0, 3)).toEqual(['Title', `${FIELD_GONE_NAME} (1)`, `${FIELD_GONE_NAME} (2)`]);
   await user.click(within(group(`${FIELD_GONE_NAME} (1)`)).getByLabelText('Show'));
-  expect(names().slice(0, 2)).toEqual(['Title', FIELD_GONE_NAME]);
-  await vi.waitFor(() => expect(within(group(FIELD_GONE_NAME)).getByLabelText('Show')).toHaveFocus());
-  await user.click(within(group(FIELD_GONE_NAME)).getByLabelText('Show'));
-  expect(names()).not.toContain(FIELD_GONE_NAME);
+  // The other keeps its number while the page is open.
+  expect(names().slice(0, 2)).toEqual(['Title', `${FIELD_GONE_NAME} (2)`]);
+  await vi.waitFor(() => expect(within(group(`${FIELD_GONE_NAME} (2)`)).getByLabelText('Show')).toHaveFocus());
+  await user.click(within(group(`${FIELD_GONE_NAME} (2)`)).getByLabelText('Show'));
+  expect(names().some((n) => n?.startsWith(FIELD_GONE_NAME))).toBe(false);
   await vi.waitFor(() => expect(within(group('Equipment')).getByLabelText('Show')).toHaveFocus());
   expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+});
+
+test('a field no longer in the table keeps its number as it moves, and the announcement names it so', async () => {
+  const stored: ReportDef = { ...(openByMachine as Extract<ReportDef, { kind: 'list' }>), columns: ['f_title', 'f_gone1', 'f_gone2'], totals: [] };
+  mockApi({ ...base, 'GET /api/reports/rp1': { body: { ...openView, report: stored } } });
+  renderApp(<App />, '/reports/rp1/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Edit Open work orders by machine' });
+  await user.click(within(group(`${FIELD_GONE_NAME} (2)`)).getByRole('button', { name: 'Move up' }));
+  const names = [...group('Fields shown').querySelectorAll('ol > li legend')].map((l) => l.textContent);
+  expect(names.slice(0, 3)).toEqual(['Title', `${FIELD_GONE_NAME} (2)`, `${FIELD_GONE_NAME} (1)`]);
+  expect(announced()).toContain(`${FIELD_GONE_NAME} (2) moved to position 2 of`);
+  await vi.waitFor(() => expect(within(group(`${FIELD_GONE_NAME} (2)`)).getByRole('button', { name: 'Move up' })).toHaveFocus());
+});
+
+test('saving as a new report when the table is gone too says so, offers no save, keeps what was typed and leads back to the apps', async () => {
+  mockApi({ ...base, 'PATCH /api/reports/rp1': GONE, 'POST /api/tables/t20/reports': GONE });
+  renderApp(<App />, '/reports/rp1/edit');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Report name'), '!');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const deleted = await screen.findByRole('alert');
+  await user.click(within(deleted).getByRole('button', { name: 'Save as a new report' }));
+  await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(TABLE_DELETED));
+  const alert = screen.getByRole('alert');
+  await vi.waitFor(() => expect(alert).toHaveFocus());
+  expect(within(alert).queryAllByRole('button')).toHaveLength(0);
+  expect(within(alert).getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  const save = screen.getByRole('button', { name: 'Save' });
+  expect(save).toBeDisabled();
+  expect(announced()).toContain(TABLE_DELETED);
+  fireEvent.submit(document.querySelector('.report-design form')!);
+  await user.type(screen.getByLabelText('Report name'), '?');
+  expect(save).toBeDisabled();
+  expect(screen.getByLabelText('Report name')).toHaveValue('Open work orders by machine!?');
+  expect(sent('POST')).toHaveLength(1);
+  expect(sent('PATCH')).toHaveLength(1);
 });

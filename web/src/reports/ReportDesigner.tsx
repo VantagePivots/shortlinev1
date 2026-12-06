@@ -41,6 +41,8 @@ export const COUNT_SHOWN = 'The count of records is always shown.';
 /** Beside Save while a save is out. */
 export const SAVING_REPORT = 'Saving the report...';
 /** After a save or a version fetch answered that the report no longer exists; `Save as a new report` is offered with it. */
+/** After `Save as a new report` answered that the report's table no longer exists either. */
+export const TABLE_DELETED = "This report's table was deleted too, so the report can't be saved. What you made is still shown here.";
 export const REPORT_DELETED = 'This report was deleted while you were changing it. Everything here is kept: save it as a new report to keep it.';
 
 const counted = new Intl.NumberFormat('en-US');
@@ -179,7 +181,11 @@ function EditReportPage({ reportId }: { reportId: string }) {
 const PART_KEY = /^(kind|filter|columns|sort|groupBy|totals|groups|values)(\.\d+)?$/;
 
 /** What the last failed save shows: messages by place, the alert above Save, and what it offers. */
-interface Failure { fields: Record<string, string>; alert: string | null; tryAgain: boolean; overwrite: boolean; saveAsNew: boolean }
+interface Failure {
+  fields: Record<string, string>; alert: string | null; tryAgain: boolean; overwrite: boolean; saveAsNew: boolean;
+  /** The table is gone too: nothing can be saved, and the alert leads back to the list of apps. */
+  tableGone: boolean;
+}
 
 /**
  * Sorts a failed save. One that may go through if sent again says Not saved and offers Try again; another save of the
@@ -188,7 +194,7 @@ interface Failure { fields: Record<string, string>; alert: string | null; tryAga
  * design can be saved as a new report.
  */
 function failureOf(err: unknown, editing: boolean): Failure {
-  const none: Failure = { fields: {}, alert: null, tryAgain: false, overwrite: false, saveAsNew: false };
+  const none: Failure = { fields: {}, alert: null, tryAgain: false, overwrite: false, saveAsNew: false, tableGone: false };
   if (!(err instanceof ApiFailure) || mayGoThroughAgain(err)) return { ...none, alert: notSaved(failureMessage(err)), tryAgain: true };
   if (editing && err.code === 'not_found') return { ...none, alert: REPORT_DELETED, saveAsNew: true };
   if (err.code === 'conflict' && err.message === REPORT_MESSAGES.changed) return { ...none, alert: err.message, overwrite: true };
@@ -244,6 +250,13 @@ function Designer({ table, tables, report, save, create, currentVersion }: Desig
   const [version, setVersion] = useState(report?.version ?? 0);
   // The report being changed was deleted: Save now saves the design as a new report.
   const [gone, setGone] = useState(false);
+  // Saving as a new report found the table gone too: nothing more can be saved from this page.
+  const [tableGone, setTableGone] = useState(false);
+  // Fields no longer in the table, in the order the stored list shows them: each keeps its number while the page is open.
+  const [goneOrder] = useState(() => {
+    const ids = new Set(table.fields.map((f) => f.id));
+    return report?.kind === 'list' ? listOf(report.columns).filter((id) => !ids.has(id)) : [];
+  });
   // While a save is out the page takes no change: what it shows stays what was sent.
   const [saving, setSaving] = useState(false);
   // Set from the press until the answer, so a second press before the page draws again sends nothing.
@@ -264,13 +277,13 @@ function Designer({ table, tables, report, save, create, currentVersion }: Desig
   const numberFields = fitting.filter((f) => f.kind === 'number');
   const noFields = table.fields.length === 0;
   const fieldLines = fieldLinesFor(design.fields, table);
-  // Fields no longer in the table, still shown by a stored list: numbered when there is more than one, so each line has
-  // a name of its own.
+  // Fields no longer in the table, still shown by a stored list: numbered by their order in the stored list when there was
+  // more than one, so each line has a name of its own and keeps it as lines move or leave.
   const goneIds = fieldLines.filter((l) => !table.fields.some((f) => f.id === l.fieldId)).map((l) => l.fieldId);
+  const goneNumbers = [...goneOrder, ...goneIds.filter((id) => !goneOrder.includes(id))];
   const lineName = (fieldId: string) => {
-    const n = goneIds.indexOf(fieldId);
-    if (n < 0) return fieldName(table, fieldId);
-    return goneIds.length > 1 ? `${FIELD_GONE_NAME} (${n + 1})` : FIELD_GONE_NAME;
+    if (!goneIds.includes(fieldId)) return fieldName(table, fieldId);
+    return goneNumbers.length > 1 ? `${FIELD_GONE_NAME} (${goneNumbers.indexOf(fieldId) + 1})` : FIELD_GONE_NAME;
   };
   const body = bodyOf(design);
   const checked = checkReport(body, table, tables, 'save');
@@ -280,8 +293,8 @@ function Designer({ table, tables, report, save, create, currentVersion }: Desig
   const leave = useLeaveGuard(!sameJson({ name: design.name, body }, opened), LEAVE_REPORT);
   const named = design.name.trim() !== '';
   // Save is unavailable for these reasons; while a save is out it is held instead, so it keeps focus.
-  const canSave = named && checked.ok && !noFields;
-  const reasons = (noFields ? [NO_REPORT_FIELDS] : [named ? null : REPORT_NAME_NEEDED, checked.ok ? null : FIX_PARTS])
+  const canSave = named && checked.ok && !noFields && !tableGone;
+  const reasons = (tableGone ? [TABLE_DELETED] : noFields ? [NO_REPORT_FIELDS] : [named ? null : REPORT_NAME_NEEDED, checked.ok ? null : FIX_PARTS])
     .flatMap((r) => (r ? [sentence(r)] : []));
   const serverSaid = Object.entries(failure?.fields ?? {}).map(([key, message]) => sentence(`${placeWords(key)}: ${message}`));
 
@@ -296,21 +309,22 @@ function Designer({ table, tables, report, save, create, currentVersion }: Desig
       const first = Object.keys(failure.fields)[0];
       return (first ? placeControl(first) : null) ?? alertBox.current;
     };
-    const dialogOpen = () => document.querySelector('[aria-modal="true"]') !== null;
-    if (!dialogOpen()) {
+    // The page under a dialog is out of reach (`inert`) until the dialog has gone: focus can only be put on it after that.
+    const blocked = () => document.querySelector('[aria-modal="true"]') !== null || document.querySelector('.report-design')?.closest('[inert]') != null;
+    if (!blocked()) {
       const el = target();
       if (el) bringIntoView(el);
       return;
     }
     const watch = new MutationObserver(() => {
-      if (dialogOpen()) return;
+      if (blocked()) return;
       watch.disconnect();
       const active = document.activeElement;
       if (active && active !== document.body) return;
       const el = target();
       if (el) bringIntoView(el);
     });
-    watch.observe(document.body, { childList: true });
+    watch.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['inert'] });
     return () => watch.disconnect();
   }, [failures]);
 
@@ -435,7 +449,12 @@ function Designer({ table, tables, report, save, create, currentVersion }: Desig
       leave.allowLeave();
       navigate(`/reports/${encodeURIComponent(saved.id)}`);
     } catch (err) {
-      failed(failureOf(err, report !== null && !gone));
+      if (gone && err instanceof ApiFailure && err.code === 'not_found') {
+        setTableGone(true);
+        failed({ ...failureOf(err, false), alert: TABLE_DELETED, tableGone: true });
+      } else {
+        failed(failureOf(err, report !== null && !gone));
+      }
     } finally {
       out.current = false;
     }
@@ -594,6 +613,7 @@ function Designer({ table, tables, report, save, create, currentVersion }: Desig
               {failure?.tryAgain ? <button type="button" {...hold} onClick={() => { if (!saving) void submit(); }}>Try again</button> : null}
               {failure?.overwrite ? <button type="button" {...hold} onClick={() => { if (!saving) void saveOver(); }}>Save over their changes</button> : null}
               {failure?.saveAsNew ? <button type="button" {...hold} onClick={() => { if (!saving) void submit(); }}>Save as a new report</button> : null}
+              {failure?.tableGone ? <Link className="button" to="/">Back to your apps</Link> : null}
             </div>
           ) : null}
           {/* Says why Save is off as the reason appears or changes, and the server's words about a part after a save; an
