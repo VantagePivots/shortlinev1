@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { defaultForm } from '@shortline/shared/forms';
 import type { CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
-import { api, ApiFailure } from '../api/client';
+import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { FormEntry } from '../forms/FormEntry';
 import { Page } from '../ui';
 import { CellEditor } from './CellEditor';
@@ -15,8 +15,7 @@ import { useSaveFailure } from './saveFailure';
 import { fetchTable, recordKey, tableKey, useRecordMutations } from './useRecords';
 import { displayText, isCalculated, isLinkValue, sameValue, toWire } from './values';
 
-const GENERIC = 'Something went wrong. Try again.';
-const failureText = (err: unknown) => (err instanceof ApiFailure ? err.message : GENERIC);
+const failureText = (err: unknown) => (err instanceof ApiFailure ? err.message : UNEXPECTED);
 
 interface FormProps {
   table: TableDef;
@@ -206,7 +205,7 @@ const isNotFound = (err: unknown) => err instanceof ApiFailure && err.code === '
 function tableWait(table: UseQueryResult<TableDef>) {
   if (table.isPending) return <p role="status" className="page">Loading table...</p>;
   if (isNotFound(table.error)) return <NotFound what="table" backTo="/" backLabel="Back to your apps" />;
-  if (!table.data) return <Page title="Record"><p role="alert" className="form-alert">{table.error?.message ?? GENERIC}</p></Page>;
+  if (!table.data) return <Page title="Record"><p role="alert" className="form-alert">{table.error?.message ?? UNEXPECTED}</p></Page>;
   return null;
 }
 

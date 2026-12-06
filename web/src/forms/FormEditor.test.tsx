@@ -5,12 +5,14 @@ import type { TableDef } from '@shortline/shared';
 import { App } from '../App';
 import { field } from '../tables/fixtures';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { entry, everything, kinds, loadEntry, loadView, loads, pickerLists } from './fixtures';
+import { NORTH, entry, everything, kinds, loadEntry, loadView, loads, pickerLists } from './fixtures';
 
 const base = { 'GET /api/me': { body: owner }, 'GET /api/tables/t12': { body: loads }, ...pickerLists };
 const line = (name: string) => screen.getByRole('group', { name });
 const sent = (method: string) => fetchMock.mock.calls.filter((c) => c[1]?.method === method).map((c) => JSON.parse(String(c[1]?.body)));
 const e = (fieldId: string, extra: object = {}) => ({ fieldId, hidden: false, required: false, default: null, keep: false, ...extra });
+/** What the page's polite status lines say now. */
+const announced = () => screen.getAllByRole('status').map((el) => el.textContent).join(' | ');
 const legends = () => screen.getAllByRole('group').filter((g) => g.tagName === 'FIELDSET').map((g) => g.querySelector('legend')?.textContent);
 
 test('a new form starts with every field the table can take, and saves the choices made on each line', async () => {
@@ -57,7 +59,8 @@ test('taking a field the table requires off the form says so and keeps Save off'
   const user = userEvent.setup();
   await user.type(await screen.findByLabelText('Form name'), 'No truck');
   await user.selectOptions(within(line('Truck')).getByLabelText('On the form'), 'Not on the form');
-  expect(screen.getByText('Fields the table requires must be on the form: Truck')).toBeInTheDocument();
+  // A polite status line, so a screen reader hears why Save turned off.
+  expect(screen.getByText('Fields the table requires must be on the form: Truck')).toHaveAttribute('role', 'status');
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
 });
 
@@ -116,18 +119,18 @@ test('Move down moves a line one place, keeps focus on the button pressed and sa
   await user.click(within(line('Ticket')).getByRole('button', { name: 'Move down' }));
   expect(legends()).toEqual(['Date', 'Ticket', 'Farm unit', 'Truck', 'Gross', 'Tare', 'Net weight', 'Notes']);
   expect(within(line('Ticket')).getByRole('button', { name: 'Move down' })).toHaveFocus();
-  expect(screen.getByRole('status')).toHaveTextContent('Ticket moved to position 2 of 8');
+  expect(announced()).toContain('Ticket moved to position 2 of 8');
   // Pressed again and again, the same button keeps moving the same line.
   await user.keyboard('{Enter}');
   await user.keyboard('{Enter}');
-  expect(screen.getByRole('status')).toHaveTextContent('Ticket moved to position 4 of 8');
+  expect(announced()).toContain('Ticket moved to position 4 of 8');
   // At the end Move down is off, and focus goes to Move up on the same line.
   await user.click(within(line('Notes')).getByRole('button', { name: 'Move up' }));
   for (let i = 0; i < 4; i += 1) await user.click(within(line('Ticket')).getByRole('button', { name: 'Move down' }));
   expect(legends()).toEqual(['Date', 'Farm unit', 'Truck', 'Gross', 'Tare', 'Notes', 'Net weight', 'Ticket']);
   expect(within(line('Ticket')).getByRole('button', { name: 'Move down' })).toBeDisabled();
   expect(within(line('Ticket')).getByRole('button', { name: 'Move up' })).toHaveFocus();
-  expect(screen.getByRole('status')).toHaveTextContent('Ticket moved to position 8 of 8');
+  expect(announced()).toContain('Ticket moved to position 8 of 8');
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await vi.waitFor(() => expect(sent('POST')).toHaveLength(1));
   // Net weight is not on the form: it keeps its place among the lines but is not sent.
@@ -296,7 +299,7 @@ test('leaving with a changed design asks first', async () => {
   await screen.findByRole('heading', { name: 'New form' });
   await user.click(within(line('Ticket')).getByRole('button', { name: 'Move down' }));
   await user.click(screen.getByRole('link', { name: 'Back to Loads' }));
-  const ask = await screen.findByRole('alertdialog');
+  const ask = await screen.findByRole('alertdialog', { name: 'Leave this page? The changes to this form will be lost.' });
   await user.click(within(ask).getByRole('button', { name: 'Stay' }));
   expect(screen.getByRole('heading', { name: 'New form' })).toBeInTheDocument();
   await user.click(within(line('Ticket')).getByRole('button', { name: 'Move up' }));
@@ -325,4 +328,136 @@ test('a table that does not exist is not found', async () => {
   renderApp(<App />, '/tables/nope/forms/new');
   expect(await screen.findByRole('heading', { name: 'Not found' })).toBeInTheDocument();
   expect(screen.getByText("This table doesn't exist or you don't have access to it.")).toBeInTheDocument();
+});
+
+/** Answers the Loads table; each POST of a form waits for `gate.release`, then answers with `gate.answer`. */
+function gatedSave() {
+  const gate = { release: () => {}, answer: { status: 422, body: { error: { code: 'invalid', message: 'A table can have up to 50 forms' } } } as { status: number; body: unknown } };
+  fetchMock.mockResponse(async (req) => {
+    const path = new URL(req.url, 'http://localhost').pathname;
+    if (req.method === 'POST' && path === '/api/tables/t12/forms') {
+      await new Promise<void>((resolve) => { gate.release = resolve; });
+      return { status: gate.answer.status, body: JSON.stringify(gate.answer.body) };
+    }
+    if (path === '/api/me') return { body: JSON.stringify(owner) };
+    if (path === '/api/tables/t12') return { body: JSON.stringify(loads) };
+    if (path === '/api/tables/t10/records') return { body: JSON.stringify(pickerLists['GET /api/tables/t10/records'].body) };
+    return { status: 404, body: JSON.stringify({ error: { code: 'not_found', message: 'unmocked' } }) };
+  });
+  return gate;
+}
+
+test('while a save is out the page takes no change, and after a failure it is as it was sent and takes changes again', async () => {
+  const gate = gatedSave();
+  renderApp(<App />, '/tables/t12/forms/new');
+  const user = userEvent.setup();
+  const name = await screen.findByLabelText('Form name');
+  await user.type(name, 'Held');
+  await user.type(within(line('Tare')).getByLabelText('Default'), '30000');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(sent('POST')).toHaveLength(1));
+
+  expect(name).toHaveAttribute('readonly');
+  await user.type(name, 'X');
+  const on = within(line('Gross')).getByLabelText('On the form');
+  expect(on).toHaveAttribute('aria-disabled', 'true');
+  await user.selectOptions(on, 'Not on the form');
+  const required = within(line('Gross')).getByLabelText('Required');
+  expect(required).toHaveAttribute('aria-disabled', 'true');
+  await user.click(required);
+  const tare = within(line('Tare')).getByLabelText('Default');
+  expect(tare).toHaveAttribute('readonly');
+  await user.type(tare, '5');
+  const up = within(line('Gross')).getByRole('button', { name: 'Move up' });
+  expect(up).toHaveAttribute('aria-disabled', 'true');
+  await user.click(up);
+  expect(up).toHaveFocus();
+  expect(within(line('Farm unit')).getByRole('searchbox', { name: 'Search for Default' })).toHaveAttribute('aria-disabled', 'true');
+
+  gate.release();
+  expect(await screen.findByRole('alert')).toHaveTextContent('A table can have up to 50 forms');
+  expect(name).toHaveValue('Held');
+  expect(name).not.toHaveAttribute('readonly');
+  expect(within(line('Gross')).getByLabelText('On the form')).toHaveValue('shown');
+  expect(within(line('Gross')).getByLabelText('Required')).not.toBeChecked();
+  expect(within(line('Tare')).getByLabelText('Default')).toHaveValue('30000');
+  expect(legends()).toEqual(['Ticket', 'Date', 'Farm unit', 'Truck', 'Gross', 'Tare', 'Net weight', 'Notes']);
+
+  await user.click(within(line('Gross')).getByLabelText('Required'));
+  expect(within(line('Gross')).getByLabelText('Required')).toBeChecked();
+  await user.click(within(line('Gross')).getByRole('button', { name: 'Move up' }));
+  expect(legends().indexOf('Gross')).toBe(3);
+  await user.type(name, '!');
+  expect(name).toHaveValue('Held!');
+});
+
+test('number defaults keep every digit: stored ones go back as they came, a typed one as its decimal text', async () => {
+  const exact = { ...loadView, form: { ...loadEntry, fields: [...loadEntry.fields.filter((x) => x.fieldId !== 'f_gross' && x.fieldId !== 'f_tare'),
+    entry('f_gross', { default: '12345678901.123456' }), entry('f_tare', { hidden: true, default: '999999999999999.999999' })] } };
+  mockApi({ ...base, 'GET /api/forms/fm1': { body: exact }, 'PATCH /api/forms/fm1': { body: loadEntry } });
+  renderApp(<App />, '/forms/fm1/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Edit Load entry' });
+  expect(within(line('Gross')).getByLabelText('Default')).toHaveValue('12345678901.123456');
+  expect(within(line('Tare')).getByLabelText('Default')).toHaveValue('999999999999999.999999');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+  const defaults = (body: { fields: { fieldId: string; default: unknown }[] }) => Object.fromEntries(body.fields.map((x) => [x.fieldId, x.default]));
+  expect(defaults(sent('PATCH')[0])).toMatchObject({ f_gross: '12345678901.123456', f_tare: '999999999999999.999999' });
+});
+
+test('a typed number default is sent as its decimal text, every digit kept', async () => {
+  mockApi({ ...base, 'POST /api/tables/t12/forms': { status: 201, body: loadEntry } });
+  renderApp(<App />, '/tables/t12/forms/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Form name'), 'Typed');
+  await user.type(within(line('Gross')).getByLabelText('Default'), '98765432101.654321');
+  await user.type(within(line('Tare')).getByLabelText('Default'), '30000');
+  expect(within(line('Gross')).getByLabelText('Default')).toHaveValue('98765432101.654321');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(sent('POST')).toHaveLength(1));
+  const defaults = Object.fromEntries((sent('POST')[0].fields as { fieldId: string; default: unknown }[]).map((x) => [x.fieldId, x.default]));
+  expect(defaults).toMatchObject({ f_gross: '98765432101.654321', f_tare: '30000' });
+});
+
+test('a form with no field that takes a value says so and keeps Save off', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t13': { body: kinds }, ...pickerLists });
+  renderApp(<App />, '/tables/t13/forms/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Form name'), 'Nothing');
+  for (const name of ['Note', 'Count', 'Day', 'Done', 'Size', 'Colour', 'Unit', 'Due']) {
+    await user.selectOptions(within(line(name)).getByLabelText('On the form'), 'Not on the form');
+  }
+  expect(screen.getByText('Put at least one field on the form that takes a value')).toHaveAttribute('role', 'status');
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  // One field filled with its default is enough.
+  await user.selectOptions(within(line('Done')).getByLabelText('On the form'), 'Not shown, filled with the default');
+  await user.selectOptions(within(line('Done')).getByLabelText('Default'), 'No');
+  expect(screen.queryByText('Put at least one field on the form that takes a value')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+});
+
+test('a server message under a field the page has no line for is shown with Reload the table', async () => {
+  mockApi({ ...base, 'POST /api/tables/t12/forms': { status: 422,
+    body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { f_gone: 'Choose fields of this table' } } } } });
+  renderApp(<App />, '/tables/t12/forms/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Form name'), 'Gone');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('Choose fields of this table');
+  expect(within(alert).getByRole('button', { name: 'Reload the table' })).toBeInTheDocument();
+});
+
+test('a checkbox default of No opens as No and is sent as false', async () => {
+  const no = { ...everything, form: { ...everything.form, fields: everything.form.fields.map((x) => (x.fieldId === 'f_k_check' ? { ...x, default: false } : x)) } };
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/forms/fm2': { body: no }, ...pickerLists, 'PATCH /api/forms/fm2': { body: no.form } });
+  renderApp(<App />, '/forms/fm2/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Edit Everything' });
+  expect(within(line('Done')).getByLabelText('Default')).toHaveValue('no');
+  expect(within(line('Unit')).getByRole('link', { name: NORTH.label })).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+  expect((sent('PATCH')[0].fields as { fieldId: string; default: unknown }[]).find((x) => x.fieldId === 'f_k_check')?.default).toBe(false);
 });

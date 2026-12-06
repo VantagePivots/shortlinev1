@@ -150,3 +150,20 @@ test('date, checkbox and choice cells use their own controls', async () => {
   await user.selectOptions(select, '');
   expect(onCommit).toHaveBeenLastCalledWith(null);
 });
+
+test('with exactNumber a number box commits the decimal text a number field stores, every digit kept', () => {
+  const onCommit = vi.fn();
+  render(<CellEditor live exactNumber field={numberField} value={null} error={undefined} onCommit={onCommit} />);
+  const input = screen.getByRole('textbox');
+  const typed = (text: string) => {
+    fireEvent.change(input, { target: { value: text } });
+    return onCommit.mock.lastCall?.[0];
+  };
+  expect([typed('12345678901.123456'), typed(' 30000 '), typed('-1.5'), typed('1e3'), typed('30000.'), typed('abc'), typed('')])
+    .toEqual(['12345678901.123456', '30000', '-1.5', '1000', '30000', 'abc', null]);
+  // Without it, the same text is committed as the nearest number.
+  onCommit.mockClear();
+  render(<CellEditor live field={{ ...numberField, id: 'f_other', name: 'Other' }} value={null} error={undefined} onCommit={onCommit} />);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Other' }), { target: { value: '12345678901.123456' } });
+  expect(onCommit).toHaveBeenLastCalledWith(12345678901.123455);
+});

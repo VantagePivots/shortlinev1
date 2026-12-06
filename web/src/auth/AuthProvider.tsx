@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { Me } from '@shortline/shared';
-import { api, ApiFailure, onUnauthenticated } from '../api/client';
+import { api, ApiFailure, onUnauthenticated, UNEXPECTED } from '../api/client';
 
 interface Auth {
   me: Me | null;
@@ -20,7 +20,6 @@ interface Auth {
 const AuthContext = createContext<Auth | null>(null);
 
 const SESSION_ENDED = 'Your session ended. Sign in to continue.';
-const UNEXPECTED = 'Something went wrong. Try again.';
 
 /** Null means nobody is signed in (a 401); any other failure throws. */
 async function loadMe(): Promise<Me | null> {

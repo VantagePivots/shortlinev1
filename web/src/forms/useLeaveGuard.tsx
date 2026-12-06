@@ -18,9 +18,9 @@ export function changedSince(inputIds: readonly string[], values: Record<string,
  * Asks before a form with typed values is left. While `dirty`, closing or reloading the tab gets the browser's own prompt,
  * and a move inside the app (a link, `navigate()`, the back button) is held while the returned `prompt` asks: `Leave` goes
  * on, `Stay` (or Escape) stays where it was. `allowLeave` lets the next move through unasked, for a page that leaves on
- * its own once its save went through.
+ * its own once its save went through. `question` is what the prompt asks (`LEAVE_QUESTION` unless given).
  */
-export function useLeaveGuard(dirty: boolean) {
+export function useLeaveGuard(dirty: boolean, question: string = LEAVE_QUESTION) {
   // Read when a move starts, which can be before the page draws again (a save that navigates as soon as it is answered).
   const asking = useRef(dirty);
   asking.current = dirty;
@@ -48,7 +48,7 @@ export function useLeaveGuard(dirty: boolean) {
   }, [dirty]);
 
   const prompt = blocker.state === 'blocked'
-    ? <LeavePrompt onLeave={() => blocker.proceed()} onStay={() => blocker.reset()} />
+    ? <LeavePrompt question={question} onLeave={() => blocker.proceed()} onStay={() => blocker.reset()} />
     : null;
 
   return {
@@ -60,7 +60,7 @@ export function useLeaveGuard(dirty: boolean) {
 }
 
 /** The question asked before a held move; it answers once, whichever way. */
-function LeavePrompt({ onLeave, onStay }: { onLeave(): void; onStay(): void }) {
+function LeavePrompt({ question, onLeave, onStay }: { question: string; onLeave(): void; onStay(): void }) {
   const answered = useRef(false);
   const answer = (choice: () => void) => () => {
     if (answered.current) return;
@@ -69,7 +69,7 @@ function LeavePrompt({ onLeave, onStay }: { onLeave(): void; onStay(): void }) {
   };
   const stay = answer(onStay);
   return (
-    <Modal title={LEAVE_QUESTION} role="alertdialog" onClose={stay}>
+    <Modal title={question} role="alertdialog" onClose={stay}>
       <div className="actions">
         <button type="button" className="danger" onClick={answer(onLeave)}>Leave</button>
         <button type="button" autoFocus onClick={stay}>Stay</button>

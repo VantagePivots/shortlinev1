@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import type { FormFieldInput, TableDef } from '../src/types.js';
 import {
-  DEFAULT_FORM_ID, DEFAULT_FORM_NAME, defaultForm, formDesignProblems, formInputs, formShows, isFormInputField, isRequiredOn, todayIn,
+  DEFAULT_FORM_ID, DEFAULT_FORM_NAME, NOTHING_TO_FILL, defaultForm, formDesignProblems, formInputs, formShows, isFormInputField, isRequiredOn, todayIn,
 } from '../src/forms.js';
 import { field, formula, ref } from './scope.js';
 
@@ -65,6 +65,19 @@ test('a calculated entry that is hidden or kept is refused, and a number default
   });
   expect(formDesignProblems([entry('unit'), entry('truck'), entry('gross', { hidden: true, default: '30000' }),
     entry('tare', { hidden: true, default: 30000 as unknown as string })], loads)).toEqual({});
+});
+
+test('a form needs at least one field that takes a value, shown or filled with a default', () => {
+  const noRequired: TableDef = { ...loads, fields: loads.fields.map((f) => ({ ...f, required: false })) };
+  expect(NOTHING_TO_FILL).toBe('Put at least one field on the form that takes a value');
+  expect(formDesignProblems([], noRequired)).toEqual({ fields: NOTHING_TO_FILL });
+  expect(formDesignProblems([entry('net'), entry('uname')], noRequired)).toEqual({ fields: NOTHING_TO_FILL });
+  expect(formDesignProblems([entry('gross', { hidden: true })], noRequired))
+    .toEqual({ gross: 'A field that is not shown needs a default', fields: NOTHING_TO_FILL });
+  expect(formDesignProblems([entry('date', { hidden: true, default: 'today' }), entry('wet', { hidden: true, default: false })], noRequired)).toEqual({});
+  expect(formDesignProblems([entry('net'), entry('ticket')], noRequired)).toEqual({});
+  // A table that requires fields says which are missing first: putting them on also gives the form a value to take.
+  expect(formDesignProblems([], loads)).toEqual({ fields: 'Fields the table requires must be on the form: Farm unit, Truck' });
 });
 
 test('todayIn gives the date in the zone at that instant, either side of midnight, and UTC for an unknown zone', () => {

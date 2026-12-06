@@ -227,23 +227,29 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 .form-fill [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .form-fill input[readonly] { background: var(--ground); }
 
-/* The form designer: one line per field, each a box whose controls stack */
+/* The form designer: one line per field, each a box whose controls stack, its Move buttons beside its name */
 .form-design { min-width: 0; }
 .form-design input:not([type='checkbox']), .form-design select { min-height: var(--tap); max-width: 100%; min-width: 0; font-size: 16px; }
 .form-design button { min-height: var(--tap); font-size: 16px; }
 .form-design .cell, .form-design .link-cell { min-width: 0; }
-.design-lines { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 12px; }
+.form-design [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
+.form-design input[readonly] { background: var(--ground); }
+.design-lines { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 8px; }
 .design-lines > li { min-width: 0; }
-fieldset.design-line { min-width: 0; margin: 0; padding: 0 12px 12px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
-.design-line legend { float: left; width: 100%; padding: 12px 0 8px; font-weight: 700; overflow-wrap: anywhere; }
-.design-line legend + * { clear: both; }
-.design-line .field { margin-bottom: 8px; }
-.design-line .hint { margin: 0 0 8px 36px; }
-.design-line > .field-error { margin: 0 0 8px; }
-.move-actions { flex-wrap: wrap; margin-top: 8px; }
-.move-actions button { flex: 1; }
-/* Save stays in reach on a long list; focus moved by Tab is scrolled clear of it. */
-html:has(.design-actions) { scroll-padding-bottom: 96px; }
-.design-actions { position: sticky; bottom: 0; z-index: 2; margin: 0 -16px; padding: 12px 16px; background: var(--ground); border-top: 2px solid var(--line); }
-.design-actions .form-alert, .design-actions .field-error { margin: 0 0 8px; }
+fieldset.design-line { min-width: 0; margin: 0; padding: 4px 8px 8px 12px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+/* Floated, the name sits inside the box and wraps beside the two Move buttons. */
+.design-line legend { float: left; width: calc(100% - 2 * var(--tap) - 8px); padding: 12px 0 4px; font-weight: 700; overflow-wrap: anywhere; }
+.move-actions { float: right; display: flex; gap: 4px; }
+.move-actions .move { min-width: var(--tap); width: var(--tap); padding: 0; font-size: 1.25rem; }
+.line-body { clear: both; padding-right: 4px; }
+.design-line .field { margin-bottom: 4px; }
+.design-line .check { gap: 10px; }
+.design-line .field label.check { display: flex; margin: 0; font-weight: 400; }
+.design-line .hint { margin: -8px 0 4px 34px; font-size: 0.9rem; }
+.design-line .line-body > .field-error { margin: 4px 0 0; }
+.form-design > .form-alert { margin-bottom: 12px; }
+/* Save stays in reach on a long list; the page's scroll padding follows the bar's height (set by the page). */
+.design-actions { position: sticky; bottom: 0; z-index: 2; margin: 0 -16px; padding: 8px 16px 12px; background: var(--ground); border-top: 2px solid var(--line); }
+.design-actions .list-problem { margin: 0 0 8px; }
+.design-actions .list-problem:empty { margin: 0; }
 .design-actions button[type='submit'] { width: 100%; }

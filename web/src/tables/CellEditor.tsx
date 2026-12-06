@@ -1,6 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { CellValue, FieldDef, LinkValue } from '@shortline/shared';
+import { NUMBER_TEXT } from '@shortline/shared/formula';
 import { LinkPicker } from './LinkPicker';
+import { holdProps } from './hold';
 import { RetryButton } from './RetryButton';
 import { isLinkValue } from './values';
 
@@ -26,6 +28,11 @@ interface Props {
    */
   readOnly?: boolean;
   /**
+   * A number is committed as the decimal text a number field stores instead of as a number, so no digit is lost to
+   * rounding (a form's default, kept as text).
+   */
+  exactNumber?: boolean;
+  /**
    * Set (as a new object each time) when the last save of this cell failed for a reason other than a field message.
    * With `retry`, the cell may send the same value again; after a conflict it may not, the grid must reload first.
    * With `saving`, a newer save of this cell is still out: Try saving again waits for it, and the cell says so.
@@ -44,11 +51,25 @@ interface Props {
 
 const toDraft = (value: CellValue): string => (value === null || typeof value === 'boolean' || isLinkValue(value) ? '' : String(value));
 
-/** Empty becomes null. A number that parses is sent as a number; anything else goes as typed so the server can say what is wrong. */
-function parse(field: FieldDef, draft: string): CellValue {
+/**
+ * A number typed as the decimal text a number field stores: as typed when it is one already, or the number it means
+ * written that way (`1e3`, `30000.`); otherwise as typed, so the server can say what is wrong.
+ */
+function numberText(text: string): string {
+  if (NUMBER_TEXT.test(text)) return text;
+  const n = Number(text);
+  return Number.isFinite(n) && NUMBER_TEXT.test(String(n)) ? String(n) : text;
+}
+
+/**
+ * Empty becomes null. A number that parses is sent as a number, or with `exact` as its decimal text, which keeps every
+ * digit a number field holds; anything else goes as typed so the server can say what is wrong.
+ */
+function parse(field: FieldDef, draft: string, exact = false): CellValue {
   if (field.type === 'number') {
     const text = draft.trim();
     if (text === '') return null;
+    if (exact) return numberText(text);
     const n = Number(text);
     return Number.isFinite(n) ? n : text;
   }
@@ -57,7 +78,7 @@ function parse(field: FieldDef, draft: string): CellValue {
 
 const sameLink = (a: LinkValue | null, b: CellValue) => (a === null ? b === null : isLinkValue(b) && b.id === a.id);
 
-export function CellEditor({ field, value, error, onCommit, label, id, live = false, required = false, readOnly = false, failure, locked = false, onRetry, onDiscard }: Props) {
+export function CellEditor({ field, value, error, onCommit, label, id, live = false, required = false, readOnly = false, exactNumber = false, failure, locked = false, onRetry, onDiscard }: Props) {
   const generated = useId();
   const inputId = id ?? generated;
   const errorId = `${generated}-error`;
@@ -71,7 +92,7 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
   // already means that value or the box holds typing not yet committed.
   useEffect(() => {
     if (dirty.current) return;
-    setDraft((current) => (parse(field, current) === value ? current : toDraft(value)));
+    setDraft((current) => (parse(field, current, exactNumber) === value ? current : toDraft(value)));
     sent.current = null;
   }, [field, value]);
 
@@ -80,7 +101,7 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
   useLayoutEffect(() => {
     if (!locked || !dirty.current) return;
     dirty.current = false;
-    const next = parse(field, draft);
+    const next = parse(field, draft, exactNumber);
     if (next !== value) onCommit(next);
   }, [locked]); // runs only as the cell locks
 
@@ -98,12 +119,7 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
   };
   // A read-only list or tick box is kept from changing at the press, so it never shows another value even for a moment;
   // Tab still moves on.
-  const hold = readOnly ? {
-    'aria-disabled': true,
-    onMouseDown: (e: { preventDefault(): void }) => e.preventDefault(),
-    onClick: (e: { preventDefault(): void }) => e.preventDefault(),
-    onKeyDown: (e: KeyboardEvent<HTMLElement>) => { if (e.key !== 'Tab') e.preventDefault(); },
-  } : {};
+  const hold = holdProps(readOnly);
   const message = error ? <p id={errorId} className="field-error cell-error">{error}</p> : null;
   const retryButton = onRetry && !locked ? <RetryButton failure={failure} onRetry={onRetry} className="cell-retry" /> : null;
   // Escape in a grid cell goes back to the saved value (the grid keeps the cell's value while a save of it is out).
@@ -148,7 +164,7 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
   function commit(fromEnter: boolean) {
     if (readOnly) return;
     dirty.current = false;
-    const next = parse(field, draft);
+    const next = parse(field, draft, exactNumber);
     if (next === value) {
       // Nothing new typed: leaving a cell whose save failed (or pressing Enter in it) sends its unsaved value again.
       if (failure?.retry) onRetry?.();
@@ -189,7 +205,7 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
           setDraft(e.target.value);
           dirty.current = !live;
           sent.current = null;
-          if (live) onCommit(parse(field, e.target.value));
+          if (live) onCommit(parse(field, e.target.value, exactNumber));
         }}
         onBlur={live ? undefined : () => commit(false)}
         onKeyDown={onKeyDown}

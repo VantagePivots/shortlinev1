@@ -2,11 +2,10 @@ import { useId } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { FieldDef, TableDef } from '@shortline/shared';
-import { ApiFailure } from '../api/client';
+import { ApiFailure, UNEXPECTED } from '../api/client';
 import { fetchAppTables, tablesKey, useLinkedRecords } from './useRecords';
 import { namesWithNumbers } from './values';
 
-const GENERIC = 'Something went wrong. Try again.';
 
 interface Source { child: TableDef; field: FieldDef; heading: string }
 
@@ -39,7 +38,7 @@ function Section({ source, recordId }: { source: Source; recordId: string }) {
       {list.isPending && !list.error ? <p role="status">Loading records...</p> : null}
       {list.error ? (
         <div role="alert" className="form-alert grid-alert">
-          <span>{list.error instanceof ApiFailure ? list.error.message : GENERIC}</span>
+          <span>{list.error instanceof ApiFailure ? list.error.message : UNEXPECTED}</span>
           <button type="button" onClick={list.retry}>Try again</button>
         </div>
       ) : null}
@@ -68,7 +67,7 @@ export function LinkedRecords({ table, recordId }: { table: TableDef; recordId: 
     <div className="linked-records">
       {tables.error ? (
         <div role="alert" className="form-alert grid-alert">
-          <span>{tables.error instanceof ApiFailure ? tables.error.message : GENERIC}</span>
+          <span>{tables.error instanceof ApiFailure ? tables.error.message : UNEXPECTED}</span>
           <button type="button" onClick={() => void tables.refetch()}>Try again</button>
         </div>
       ) : null}

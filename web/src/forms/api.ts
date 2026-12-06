@@ -11,7 +11,7 @@ const seg = encodeURIComponent;
 export const formPath = (formId: string) => `/api/forms/${seg(formId)}`;
 export const formRecordsPath = (formId: string) => `${formPath(formId)}/records`;
 export const formRecordPath = (formId: string, recordId: string) => `${formRecordsPath(formId)}/${seg(recordId)}`;
-export const tableFormsPath = (tableId: string) => `/api/tables/${seg(tableId)}/forms`;
+const tableFormsPath = (tableId: string) => `/api/tables/${seg(tableId)}/forms`;
 const appFormsPath = (appId: string) => `/api/apps/${seg(appId)}/forms`;
 
 /** A form with its table and the account's time zone: everything the page needs to fill it in. */

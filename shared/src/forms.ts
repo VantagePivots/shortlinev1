@@ -52,9 +52,16 @@ export function isRequiredOn(entry: AnyFormField, field: FieldDef): boolean {
   return entry.required || field.required;
 }
 
+/** The list message for a form none of whose fields takes a value. */
+export const NOTHING_TO_FILL = 'Put at least one field on the form that takes a value';
+
+/** An entry that gives its field a value on a new entry: an input field shown, or not shown with a default. */
+const takesValue = (entry: FormFieldInput, field: FieldDef | undefined): boolean =>
+  field !== undefined && isFormInputField(field) && (!entry.hidden || entry.default !== null);
+
 /**
- * What is wrong with a form's design, keyed by field id, or `fields` for the list as a whole. Assumes each entry
- * names a different field of the table.
+ * What is wrong with a form's design, keyed by field id, or `fields` for the list as a whole: fields the table requires
+ * left off, or else no field that takes a value. Assumes each entry names a different field of the table.
  */
 export function formDesignProblems(entries: readonly FormFieldInput[], table: TableDef): Record<string, string> {
   const problems: Record<string, string> = {};
@@ -72,6 +79,7 @@ export function formDesignProblems(entries: readonly FormFieldInput[], table: Ta
   }
   const missing = table.fields.filter((f) => isFormInputField(f) && f.required && !present.has(f.id)).sort(byPosition);
   if (missing.length > 0) problems.fields = `Fields the table requires must be on the form: ${missing.map((f) => f.name).join(', ')}`;
+  else if (!entries.some((e) => takesValue(e, byId.get(e.fieldId)))) problems.fields = NOTHING_TO_FILL;
   return problems;
 }
 

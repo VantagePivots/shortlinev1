@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CellValue, FormDef, RecordDto, TableDef } from '@shortline/shared';
 import { TODAY_DEFAULT, formInputs, todayIn } from '@shortline/shared/forms';
-import { ApiFailure } from '../api/client';
+import { ApiFailure, UNEXPECTED } from '../api/client';
 import { isLinkValue, toWire, type WireValue } from '../tables/values';
 import { FormFields, focusField } from './FormFields';
 import { FormFrame, SaveAlert } from './FormFrame';
 import { useFormSave } from './useFormSave';
 import { changedSince, useLeaveGuard } from './useLeaveGuard';
 
-const GENERIC = 'Something went wrong. Try again.';
 
 export interface FormEntryProps {
   table: TableDef;
@@ -140,7 +139,7 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
       await reloadForm();
       save.reloaded();
     } catch (err) {
-      setReloadError(err instanceof ApiFailure ? err.message : GENERIC);
+      setReloadError(err instanceof ApiFailure ? err.message : UNEXPECTED);
     }
   }
 

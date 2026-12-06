@@ -16,7 +16,8 @@ export class ApiFailure extends Error {
 }
 
 const OFFLINE = "Can't reach Shortline. Check your connection and try again.";
-const UNEXPECTED = 'Something went wrong. Try again.';
+/** The message for a failure the app has nothing more to say about. */
+export const UNEXPECTED = 'Something went wrong. Try again.';
 
 const CODES: readonly ErrorCode[] = ['unauthenticated', 'email_unverified', 'forbidden', 'not_found', 'conflict', 'invalid', 'rate_limited', 'busy'];
 

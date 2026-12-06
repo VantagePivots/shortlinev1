@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { NOT_ON_FORM, UNKNOWN_FIELD } from '@shortline/shared/forms';
-import { ApiFailure } from '../api/client';
+import { ApiFailure, UNEXPECTED } from '../api/client';
 
 /** What a failed save means for whoever made it. */
 export type SaveFailure =
@@ -16,10 +16,17 @@ export interface SavePage { form: boolean; record: boolean }
 /** The record page: every field of the table, for a record that may or may not be saved yet. */
 const RECORD_PAGE: SavePage = { form: false, record: true };
 
-const UNEXPECTED = 'Something went wrong. Try again.';
-
 /** A field message saying the field has left what the page was drawn from: the form, or (for the default form) the table. */
 const leftTheForm = (message: string) => message === NOT_ON_FORM || message === UNKNOWN_FIELD;
+
+/**
+ * True when the same request sent again may go through: the server was busy or not reached, or the failure is not one
+ * the server explained.
+ */
+export function mayGoThroughAgain(err: unknown): boolean {
+  if (!(err instanceof ApiFailure)) return true;
+  return err.code === 'busy' || err.code === 'rate_limited' || err.status === 0 || err.status >= 500;
+}
 
 /**
  * True when a save through a form was answered as if the form had changed under the page: a message says a field is not on
@@ -38,8 +45,7 @@ export function formChangedUnder(err: unknown, inputs: readonly string[]): boole
 export function saveFailure(err: unknown, inputs: readonly string[], previous: SaveFailure | null): Exclude<SaveFailure, { kind: 'formChanged' }>;
 export function saveFailure(err: unknown, inputs: readonly string[], previous: SaveFailure | null, page: SavePage): SaveFailure;
 export function saveFailure(err: unknown, inputs: readonly string[], previous: SaveFailure | null, page: SavePage = RECORD_PAGE): SaveFailure {
-  if (!(err instanceof ApiFailure)) return { kind: 'retry', message: UNEXPECTED };
-  if (err.code === 'busy' || err.code === 'rate_limited' || err.status === 0 || err.status >= 500) return { kind: 'retry', message: err.message };
+  if (!(err instanceof ApiFailure) || mayGoThroughAgain(err)) return { kind: 'retry', message: err instanceof ApiFailure ? err.message : UNEXPECTED };
   if (page.form && formChangedUnder(err, inputs)) {
     // Messages the person can act on stay under their inputs; one saying a field left the form goes with the reload.
     const fields = Object.fromEntries(Object.entries(err.fields ?? {}).filter(([id, message]) => inputs.includes(id) && !leftTheForm(message)));

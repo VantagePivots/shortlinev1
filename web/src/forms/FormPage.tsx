@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import type { FormView, RecordDto } from '@shortline/shared';
-import { api, ApiFailure } from '../api/client';
+import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { Page } from '../ui';
 import { NotFound } from '../tables/TablePage';
 import { recordKey, recordsKey } from '../tables/useRecords';
@@ -11,7 +11,6 @@ import { fetchForm, formKey, formRecordPath, formRecordsPath } from './api';
 import { FormEdit } from './FormEdit';
 import { FormEntry } from './FormEntry';
 
-const GENERIC = 'Something went wrong. Try again.';
 const isNotFound = (err: unknown) => err instanceof ApiFailure && err.code === 'not_found';
 
 /** `/forms/:formId` fills in a new entry; `/forms/:formId/records/:recordId` shows a saved record through the form. */
@@ -33,7 +32,7 @@ function formWait(form: UseQueryResult<FormView>) {
   if (isNotFound(form.error)) return <NotFound what="form" backTo="/" backLabel="Back to your apps" />;
   return (
     <Page title="Form">
-      <p role="alert" className="form-alert">{form.error?.message ?? GENERIC}</p>
+      <p role="alert" className="form-alert">{form.error?.message ?? UNEXPECTED}</p>
       <button type="button" onClick={() => void form.refetch()}>Try again</button>
     </Page>
   );

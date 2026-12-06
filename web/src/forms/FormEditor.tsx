@@ -3,20 +3,21 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import type { CellValue, FieldDef, FormDef, FormField, FormFieldInput, FormInput, TableDef } from '@shortline/shared';
 import { TODAY_DEFAULT, formDesignProblems, isFormInputField } from '@shortline/shared/forms';
-import { ApiFailure, formErrors } from '../api/client';
+import { ApiFailure, formErrors, UNEXPECTED } from '../api/client';
 import { CellEditor } from '../tables/CellEditor';
+import { holdProps } from '../tables/hold';
 import { LinkPicker } from '../tables/LinkPicker';
 import { NotFound } from '../tables/TablePage';
-import { notSaved } from '../tables/saveFailure';
+import { mayGoThroughAgain, notSaved } from '../tables/saveFailure';
 import { fetchTable, tableKey } from '../tables/useRecords';
 import { isLinkValue } from '../tables/values';
 import { Page, TextField } from '../ui';
 import { appFormsKey, createForm, fetchForm, formKey, formsKey, updateForm } from './api';
 import { useLeaveGuard } from './useLeaveGuard';
 
-const GENERIC = 'Something went wrong. Try again.';
 const TABLE_CHANGED = "This table's fields have changed since this page was opened. Reload the table to carry on; the choices made here are kept.";
-const NOTHING_TO_FILL = 'This table has no fields to fill in yet. Add a field on the table page first.';
+const NO_INPUTS = 'This table has no fields to fill in yet. Add a field on the table page first.';
+export const LEAVE_DESIGN = 'Leave this page? The changes to this form will be lost.';
 
 /** Where a field's line puts it: on the form and shown, on it but not shown (filled with its default), or not on it. */
 type OnForm = 'shown' | 'hidden' | 'off';
@@ -34,7 +35,7 @@ const blankLine = (fieldId: string, on: OnForm): Line => ({ fieldId, on, require
 /** A field's line by the starting rule of a new form: an input field shown, a calculated field not. */
 const newFormLine = (field: FieldDef): Line => blankLine(field.id, isFormInputField(field) ? 'shown' : 'off');
 
-/** A stored entry as a line: its default as the input shows it (a number as a number, a link as its record). */
+/** A stored entry as a line: its default as the input shows it (a number as its stored decimal text, a link as its record). */
 function entryLine(entry: FormField, field: FieldDef): Line {
   if (!isFormInputField(field)) return blankLine(field.id, 'shown');
   const given = entry.default;
@@ -42,7 +43,6 @@ function entryLine(entry: FormField, field: FieldDef): Line {
   let value: CellValue = given;
   if (today) value = null;
   else if (field.type === 'link') value = isLinkValue(given) ? given : null;
-  else if (field.type === 'number' && typeof given === 'string' && given.trim() !== '' && Number.isFinite(Number(given))) value = Number(given);
   return { fieldId: field.id, on: entry.hidden ? 'hidden' : 'shown', required: entry.required, keep: entry.keep, value, today };
 }
 
@@ -70,14 +70,16 @@ function linesFor(lines: Line[], table: TableDef, added: (field: FieldDef) => Li
   return [...kept, ...[...table.fields].sort(byPosition).filter((f) => !have.has(f.id)).map(added)];
 }
 
-/** A line's default as stored: 'today', a link's record id, a number's decimal text, or null when blank. */
+/**
+ * A line's default as stored: 'today', a link's record id, or null when blank; any other as the line holds it (a number
+ * default is held as its decimal text, never as a rounded number).
+ */
 function storedDefault(field: FieldDef, line: Line): string | boolean | null {
   if (field.type === 'date' && line.today) return TODAY_DEFAULT;
   const v = line.value;
   if (v === null || v === '') return null;
   if (isLinkValue(v)) return v.id;
-  if (typeof v === 'number') return String(v);
-  return v;
+  return typeof v === 'number' ? String(v) : v;
 }
 
 /** What the page would save: the lines on the form, in their order. The design check and Save both use this list. */
@@ -107,7 +109,7 @@ function waiting(query: UseQueryResult<unknown>, what: 'table' | 'form') {
   if (query.error instanceof ApiFailure && query.error.code === 'not_found') return <NotFound what={what} backTo="/" backLabel="Back to your apps" />;
   return (
     <Page title="Form">
-      <p role="alert" className="form-alert">{query.error?.message ?? GENERIC}</p>
+      <p role="alert" className="form-alert">{query.error?.message ?? UNEXPECTED}</p>
       <button type="button" onClick={() => void query.refetch()}>Try again</button>
     </Page>
   );
@@ -145,10 +147,13 @@ interface Failure { fields: Record<string, string>; alert: string | null; tryAga
  */
 function failureOf(err: unknown, lineIds: readonly string[]): Failure {
   const none: Failure = { fields: {}, alert: null, tryAgain: false, reloadTable: false };
-  if (!(err instanceof ApiFailure)) return { ...none, alert: notSaved(GENERIC), tryAgain: true };
-  if (err.code === 'busy' || err.code === 'rate_limited' || err.status === 0 || err.status >= 500) return { ...none, alert: notSaved(err.message), tryAgain: true };
+  if (!(err instanceof ApiFailure) || mayGoThroughAgain(err)) {
+    return { ...none, alert: notSaved(err instanceof ApiFailure ? err.message : UNEXPECTED), tryAgain: true };
+  }
   if (err.code === 'conflict') return { ...none, fields: { name: err.message } };
   const { fields, general } = formErrors(err, ['name', ...lineIds]);
+  // The page checks the list by the same rules as the server before it sends it, so a list message from the server (or
+  // one under a field the page has no line for) can only come from a table whose fields changed after the page drew it.
   const changed = Object.keys(err.fields ?? {}).some((key) => key !== 'name' && !lineIds.includes(key));
   if (changed) return { ...none, fields, alert: [general, TABLE_CHANGED].filter(Boolean).join(' '), reloadTable: true };
   return { ...none, fields, alert: general };
@@ -163,6 +168,23 @@ interface DesignerProps {
   save(input: FormInput): Promise<FormDef>;
 }
 
+/** Keeps the page's scroll padding at the sticky bar's height, so focus moved by Tab is never scrolled under it. */
+function useBarPadding() {
+  const bar = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = bar.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const root = document.documentElement;
+    const observer = new ResizeObserver(() => root.style.setProperty('scroll-padding-bottom', `${el.offsetHeight + 16}px`));
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty('scroll-padding-bottom');
+    };
+  }, []);
+  return bar;
+}
+
 function Designer({ table, form, reload, save }: DesignerProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -170,6 +192,7 @@ function Designer({ table, form, reload, save }: DesignerProps) {
   const [lines, setLines] = useState(() => startingLines(table, form));
   // What the page opened with; it asks before leaving only while what it would save differs from this.
   const [opened] = useState<FormInput>(() => ({ name: form?.name ?? '', fields: designOf(startingLines(table, form), table) }));
+  // While a save is out the page takes no change: what it shows stays what was sent.
   const [saving, setSaving] = useState(false);
   // Set from the press until the answer, so a second press before the page draws again sends nothing.
   const out = useRef(false);
@@ -178,6 +201,7 @@ function Designer({ table, form, reload, save }: DesignerProps) {
   const [moved, setMoved] = useState('');
   // The button to put focus on once a moved line is drawn in its new place.
   const [focusAfterMove, setFocusAfterMove] = useState<{ fieldId: string; dir: 'up' | 'down' } | null>(null);
+  const bar = useBarPadding();
 
   // The table as fetched again (a reload, or a refresh in the background): lines follow it and keep their choices.
   const [seen, setSeen] = useState(table);
@@ -188,7 +212,7 @@ function Designer({ table, form, reload, save }: DesignerProps) {
 
   const design: FormInput = { name, fields: designOf(lines, table) };
   const problems = formDesignProblems(design.fields, table);
-  const leave = useLeaveGuard(!sameDesign(design, opened));
+  const leave = useLeaveGuard(!sameDesign(design, opened), LEAVE_DESIGN);
   const byId = new Map(table.fields.map((f) => [f.id, f]));
   const shownLines = lines.flatMap((line) => {
     const field = byId.get(line.fieldId);
@@ -205,12 +229,18 @@ function Designer({ table, form, reload, save }: DesignerProps) {
     (wanted && !wanted.disabled ? wanted : other)?.focus();
   }, [focusAfterMove]);
 
+  const withoutMessage = (key: string) => {
+    if (failure?.fields[key]) setFailure({ ...failure, fields: Object.fromEntries(Object.entries(failure.fields).filter(([k]) => k !== key)) });
+  };
+
   function change(fieldId: string, next: Partial<Line>) {
+    if (out.current) return;
     setLines((all) => all.map((l) => (l.fieldId === fieldId ? { ...l, ...next } : l)));
-    if (failure?.fields[fieldId]) setFailure({ ...failure, fields: Object.fromEntries(Object.entries(failure.fields).filter(([k]) => k !== fieldId)) });
+    withoutMessage(fieldId);
   }
 
   function move(index: number, dir: 'up' | 'down') {
+    if (out.current) return;
     const to = dir === 'up' ? index - 1 : index + 1;
     if (to < 0 || to >= shownLines.length) return;
     const fieldId = shownLines[index]!.line.fieldId;
@@ -250,7 +280,7 @@ function Designer({ table, form, reload, save }: DesignerProps) {
       await reload();
       setFailure(null);
     } catch (err) {
-      setReloadError(err instanceof ApiFailure ? err.message : GENERIC);
+      setReloadError(err instanceof ApiFailure ? err.message : UNEXPECTED);
     }
   }
 
@@ -262,33 +292,35 @@ function Designer({ table, form, reload, save }: DesignerProps) {
       <h1>{form ? `Edit ${form.name}` : 'New form'}</h1>
       {form ? <p><Link className="button" to={`/forms/${form.id}`}>Fill in</Link></p> : null}
       {!hasInputs ? (
-        <p className="hint">{NOTHING_TO_FILL}</p>
+        <p className="hint">{NO_INPUTS}</p>
       ) : (
         <form className="form-design" noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-          <TextField label="Form name" value={name} error={failure?.fields.name}
+          <TextField label="Form name" value={name} error={failure?.fields.name} readOnly={saving}
             onChange={(e) => {
+              if (out.current) return;
               setName(e.target.value);
-              if (failure?.fields.name) setFailure({ ...failure, fields: Object.fromEntries(Object.entries(failure.fields).filter(([k]) => k !== 'name')) });
+              withoutMessage('name');
             }} />
           <p role="status" className="sr-only">{moved}</p>
           <ol className="design-lines">
             {shownLines.map(({ line, field }, index) => (
               <li key={line.fieldId} data-line={line.fieldId}>
-                <DesignLine field={field} line={line} message={problems[field.id] ?? failure?.fields[field.id]}
+                <DesignLine field={field} line={line} message={problems[field.id] ?? failure?.fields[field.id]} held={saving}
                   first={index === 0} last={index === shownLines.length - 1} onChange={(next) => change(field.id, next)}
                   onMove={(dir) => move(index, dir)} />
               </li>
             ))}
           </ol>
-          <div className="design-actions">
-            {problems.fields ? <p className="field-error">{problems.fields}</p> : null}
-            {alert ? (
-              <div role="alert" className="form-alert grid-alert">
-                <span>{alert}</span>
-                {failure?.tryAgain && !reloadError ? <button type="button" disabled={saving} onClick={() => void submit()}>Try again</button> : null}
-                {failure?.reloadTable ? <button type="button" onClick={() => void reloadTable()}>Reload the table</button> : null}
-              </div>
-            ) : null}
+          {alert ? (
+            <div role="alert" className="form-alert grid-alert">
+              <span>{alert}</span>
+              {failure?.tryAgain && !reloadError ? <button type="button" disabled={saving} onClick={() => void submit()}>Try again</button> : null}
+              {failure?.reloadTable ? <button type="button" onClick={() => void reloadTable()}>Reload the table</button> : null}
+            </div>
+          ) : null}
+          <div ref={bar} className="design-actions">
+            {/* Says why Save is off as the reason appears or changes; an empty region says nothing. */}
+            <p role="status" className="field-error list-problem">{problems.fields ?? ''}</p>
             <button type="submit" className="primary" disabled={!ready}>Save</button>
           </div>
         </form>
@@ -303,70 +335,82 @@ interface DesignLineProps {
   line: Line;
   /** The design problem or the server's message for this line. */
   message: string | undefined;
+  /** A save is out: every control keeps focus but takes no change. */
+  held: boolean;
   first: boolean;
   last: boolean;
   onChange(next: Partial<Line>): void;
   onMove(dir: 'up' | 'down'): void;
 }
 
-/** One field's line: a group named after the field, its choices for the form, and its place in the order. */
-function DesignLine({ field, line, message, first, last, onChange, onMove }: DesignLineProps) {
+/** One field's line: a group named after the field, with its place in the order beside the name, and its choices for the form. */
+function DesignLine({ field, line, message, held, first, last, onChange, onMove }: DesignLineProps) {
   const id = useId();
   const messageId = `${id}-message`;
   const input = isFormInputField(field);
+  const hold = holdProps(held);
+  const moveButton = (dir: 'up' | 'down', label: string, arrow: string, disabled: boolean) => (
+    <button type="button" className="move" data-move={dir} aria-label={label} title={label} disabled={disabled}
+      aria-disabled={held && !disabled ? true : undefined} onClick={() => { if (!held) onMove(dir); }}>
+      <span aria-hidden="true">{arrow}</span>
+    </button>
+  );
   return (
     <fieldset className="design-line" aria-describedby={message ? messageId : undefined}>
       <legend>{field.name}</legend>
-      {input ? (
-        <>
-          <div className="field">
-            <label htmlFor={`${id}-on`}>On the form</label>
-            <select id={`${id}-on`} value={line.on} onChange={(e) => onChange({ on: e.target.value as OnForm })}>
-              <option value="shown">Shown</option>
-              <option value="hidden">Not shown, filled with the default</option>
-              <option value="off">Not on the form</option>
-            </select>
-          </div>
-          {line.on === 'shown' ? (
-            <>
-              <label className="check">
-                <input type="checkbox" checked={line.required || field.required} disabled={field.required}
-                  aria-describedby={field.required ? `${id}-table-required` : undefined}
-                  onChange={(e) => onChange({ required: e.target.checked })} />
-                Required
-              </label>
-              {field.required ? <p id={`${id}-table-required`} className="hint">The table requires this field</p> : null}
-              <label className="check">
-                <input type="checkbox" checked={line.keep} onChange={(e) => onChange({ keep: e.target.checked })} />
-                Keep for the next entry
-              </label>
-            </>
-          ) : null}
-          {line.on !== 'off' ? <DefaultInput field={field} line={line} onChange={onChange} /> : null}
-        </>
-      ) : (
-        <label className="check">
-          <input type="checkbox" checked={line.on === 'shown'} onChange={(e) => onChange({ on: e.target.checked ? 'shown' : 'off' })} />
-          Show
-        </label>
-      )}
-      {message ? <p id={messageId} className="field-error">{message}</p> : null}
-      <div className="actions move-actions">
-        <button type="button" data-move="up" disabled={first} onClick={() => onMove('up')}>Move up</button>
-        <button type="button" data-move="down" disabled={last} onClick={() => onMove('down')}>Move down</button>
+      <div className="move-actions">
+        {moveButton('up', 'Move up', '↑', first)}
+        {moveButton('down', 'Move down', '↓', last)}
+      </div>
+      <div className="line-body">
+        {input ? (
+          <>
+            <div className="field">
+              <label htmlFor={`${id}-on`}>On the form</label>
+              <select id={`${id}-on`} value={line.on} {...hold} onChange={(e) => { if (!held) onChange({ on: e.target.value as OnForm }); }}>
+                <option value="shown">Shown</option>
+                <option value="hidden">Not shown, filled with the default</option>
+                <option value="off">Not on the form</option>
+              </select>
+            </div>
+            {line.on === 'shown' ? (
+              <>
+                <label className="check">
+                  <input type="checkbox" checked={line.required || field.required} disabled={field.required}
+                    aria-describedby={field.required ? `${id}-table-required` : undefined} {...hold}
+                    onChange={(e) => { if (!held) onChange({ required: e.target.checked }); }} />
+                  Required
+                </label>
+                {field.required ? <p id={`${id}-table-required`} className="hint">The table requires this field</p> : null}
+                <label className="check">
+                  <input type="checkbox" checked={line.keep} {...hold} onChange={(e) => { if (!held) onChange({ keep: e.target.checked }); }} />
+                  Keep for the next entry
+                </label>
+              </>
+            ) : null}
+            {line.on !== 'off' ? <DefaultInput field={field} line={line} held={held} onChange={onChange} /> : null}
+          </>
+        ) : (
+          <label className="check">
+            <input type="checkbox" checked={line.on === 'shown'} {...hold} onChange={(e) => { if (!held) onChange({ on: e.target.checked ? 'shown' : 'off' }); }} />
+            Show
+          </label>
+        )}
+        {message ? <p id={messageId} className="field-error">{message}</p> : null}
       </div>
     </fieldset>
   );
 }
 
 /** The default by the field's kind; number, date, text and choice through the same editor the form itself uses. */
-function DefaultInput({ field, line, onChange }: { field: FieldDef; line: Line; onChange(next: Partial<Line>): void }) {
+function DefaultInput({ field, line, held, onChange }: { field: FieldDef; line: Line; held: boolean; onChange(next: Partial<Line>): void }) {
   const id = useId();
+  const take = (next: Partial<Line>) => { if (!held) onChange(next); };
   if (field.type === 'link') {
     return (
       <div className="field">
         <span className="field-caption">Default</span>
-        <LinkPicker field={field} value={isLinkValue(line.value) ? line.value : null} label="Default" onCommit={(value) => onChange({ value })} />
+        <LinkPicker field={field} value={isLinkValue(line.value) ? line.value : null} label="Default" readOnly={held} onCommit={(value) => take({ value })} />
       </div>
     );
   }
@@ -375,7 +419,8 @@ function DefaultInput({ field, line, onChange }: { field: FieldDef; line: Line; 
     return (
       <div className="field">
         <label htmlFor={id}>Default</label>
-        <select id={id} value={shown} onChange={(e) => onChange({ value: e.target.value === 'yes' ? true : e.target.value === 'no' ? false : null })}>
+        <select id={id} value={shown} {...holdProps(held)}
+          onChange={(e) => take({ value: e.target.value === 'yes' ? true : e.target.value === 'no' ? false : null })}>
           <option value="" />
           <option value="yes">Yes</option>
           <option value="no">No</option>
@@ -386,11 +431,12 @@ function DefaultInput({ field, line, onChange }: { field: FieldDef; line: Line; 
   return (
     <div className="field">
       <label htmlFor={id}>Default</label>
-      <CellEditor live id={id} field={field} value={field.type === 'date' && line.today ? null : line.value} error={undefined}
-        locked={field.type === 'date' && line.today} onCommit={(value) => onChange({ value })} />
+      {/* A number default stays the decimal text it is stored as, so no digit is rounded away. */}
+      <CellEditor live exactNumber id={id} field={field} value={field.type === 'date' && line.today ? null : line.value} error={undefined}
+        readOnly={held} locked={field.type === 'date' && line.today} onCommit={(value) => take({ value })} />
       {field.type === 'date' ? (
         <label className="check">
-          <input type="checkbox" checked={line.today} onChange={(e) => onChange({ today: e.target.checked, value: null })} />
+          <input type="checkbox" checked={line.today} {...holdProps(held)} onChange={(e) => take({ today: e.target.checked, value: null })} />
           Today
         </label>
       ) : null}

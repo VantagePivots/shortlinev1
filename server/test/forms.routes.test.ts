@@ -129,3 +129,17 @@ test('the form list of an app holds only that app\'s forms', async () => {
   expect((await s.call('GET', `/api/apps/${second.app}/forms`)).json()).toEqual([second.summary]);
   expect((await otherCall('GET', `/api/apps/${other.app}/forms`)).json()).toEqual([other.summary]);
 });
+
+test('a form with no field that takes a value is refused on create and on change', async () => {
+  const s = await setup();
+  const trucks = (await s.call('POST', `/api/apps/${s.app}/tables`, { name: 'Trucks' })).json().id as string;
+  const plate = (await s.call('POST', `/api/tables/${trucks}/fields`, { name: 'Plate', type: 'text' })).json().id as string;
+  const nothing = { error: { code: 'invalid', message: 'Some fields need attention', fields: { fields: 'Put at least one field on the form that takes a value' } } };
+  const empty = await s.call('POST', `/api/tables/${trucks}/forms`, { name: 'Empty', fields: [] });
+  expect([empty.statusCode, empty.json()]).toEqual([422, nothing]);
+  const made = await s.call('POST', `/api/tables/${trucks}/forms`, { name: 'Plates', fields: [entry(plate, { hidden: true, default: 'NEW' })] });
+  expect(made.statusCode).toBe(201);
+  const emptied = await s.call('PATCH', `/api/forms/${made.json().id as string}`, { fields: [] });
+  expect([emptied.statusCode, emptied.json()]).toEqual([422, nothing]);
+  expect((await s.call('GET', `/api/forms/${made.json().id as string}`)).json().form.fields).toEqual([entry(plate, { hidden: true, default: 'NEW' })]);
+});
