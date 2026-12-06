@@ -6,7 +6,8 @@ import { Route, Routes, useParams } from 'react-router-dom';
 import type { RecordDto, TableDef } from '@shortline/shared';
 import { RecordGrid } from './RecordGrid';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { linkTable, machine, machines, NAME_ID, order, record, table, workOrder, YEAR_ID } from './fixtures';
+import { fileValue } from '../files/fakeSends';
+import { job, jobs, linkTable, machine, machines, NAME_ID, order, record, table, workOrder, YEAR_ID } from './fixtures';
 
 const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
 /** The grid's alert for records locked by a version conflict, naming them. */
@@ -1477,4 +1478,112 @@ test('Escape in a link cell of a record locked by a conflict moves no focus, the
   await within(await screen.findByRole('group', { name: 'Equipment for record 1' })).findByRole('link', { name: 'Baler' });
   await new Promise((r) => setTimeout(r, 20));
   expect(picker()).not.toContainElement(document.activeElement as HTMLElement);
+});
+
+const jobList = { 'GET /api/me': { body: owner }, 'GET /api/tables/t8/records': { body: { items: [
+  job(1, [fileValue(1), fileValue(2, { name: 'invoice.pdf', contentType: 'application/pdf', hasThumb: false }), fileValue(3)]), job(2), job(3, [fileValue(4)])], nextCursor: null } } };
+
+test('an attachment cell shows the first two files and the count, opens the record, and is neither edited nor sorted by', async () => {
+  mockApi(jobList);
+  renderApp(<RecordGrid table={jobs} />);
+  const cell = await screen.findByRole('link', { name: 'Photos for record 1: 3 files' });
+  expect(cell).toHaveAttribute('href', '/tables/t8/records/j1');
+  expect([...cell.querySelectorAll('img')].map((img) => img.getAttribute('src'))).toEqual(['/api/files/file1/thumb']);
+  expect(cell).toHaveTextContent('PDF');
+  expect(cell).toHaveTextContent('3 files');
+  expect(screen.getByRole('link', { name: 'Photos for record 3: 1 file' })).toHaveAttribute('href', '/tables/t8/records/j3');
+  expect(screen.queryByRole('link', { name: /Photos for record 2/ })).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Photos for record 1')).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Title for record 1')).toHaveValue('Job 1');
+  expect(screen.queryByRole('button', { name: 'Sort by Photos' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Sort by Title' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Field options for Photos' })).toBeInTheDocument();
+  expect(fetchMock.mock.calls.filter((c) => c[1]?.method && c[1].method !== 'GET')).toEqual([]);
+});
+
+test('an attachment cell holds only its link: the third file is not drawn, a file without a thumbnail asks for none, and an empty cell is empty', async () => {
+  mockApi(jobList);
+  renderApp(<RecordGrid table={jobs} />);
+  const cell = (await screen.findByRole('link', { name: 'Photos for record 1: 3 files' })).closest('td')!;
+  // Only the record's link: no editor, no other control and no link to a file.
+  expect(within(cell).getAllByRole('link')).toHaveLength(1);
+  expect(cell.querySelectorAll('input, select, textarea, button')).toHaveLength(0);
+  expect(cell.querySelectorAll('.file-thumb')).toHaveLength(2);
+  const empty = within(screen.getAllByRole('row')[2]!).getAllByRole('cell').at(-1)!;
+  expect(empty).toBeEmptyDOMElement();
+  expect(document.querySelectorAll('img[src="/api/files/file2/thumb"], img[src="/api/files/file3/thumb"]')).toHaveLength(0);
+});
+
+test('keys on an attachment cell do what they do on a calculated cell: typing changes nothing, and Enter follows the link as Open does', async () => {
+  mockApi(jobList);
+  const user = userEvent.setup();
+  renderApp(
+    <Routes>
+      <Route path="/tables/t8" element={<RecordGrid table={jobs} />} />
+      <Route path="/tables/t8/records/:recordId" element={<RecordShown />} />
+    </Routes>,
+    '/tables/t8',
+  );
+  const title = await screen.findByLabelText('Title for record 1');
+  await user.click(title);
+  await user.tab();
+  const cell = screen.getByRole('link', { name: 'Photos for record 1: 3 files' });
+  expect(cell).toHaveFocus();
+  await user.keyboard('abc{ArrowDown}{ArrowRight}{Backspace}{Delete}');
+  expect(cell).toHaveFocus();
+  expect(cell).toHaveTextContent('3 files');
+  expect(screen.queryByRole('textbox', { name: /Photos/ })).not.toBeInTheDocument();
+  await user.keyboard('{Enter}');
+  expect(await screen.findByText('Showing j1')).toBeInTheDocument();
+  expect(fetchMock.mock.calls.filter((c) => c[1]?.method && c[1].method !== 'GET')).toEqual([]);
+});
+
+test('sorting by another field still works beside an attachment field, and its files come with the sorted records', async () => {
+  mockApi(jobList);
+  renderApp(<RecordGrid table={jobs} />);
+  const user = userEvent.setup();
+  await screen.findByRole('link', { name: 'Photos for record 1: 3 files' });
+  await user.click(screen.getByRole('button', { name: 'Sort by Title' }));
+  await vi.waitFor(() => expect(screen.getByRole('columnheader', { name: /Title/ })).toHaveAttribute('aria-sort', 'ascending'));
+  expect(listCalls().at(-1)).toContain('sort=f_jtitle&dir=asc');
+  expect(screen.getByRole('link', { name: 'Photos for record 1: 3 files' })).toBeInTheDocument();
+  expect(screen.getByRole('columnheader', { name: /Photos/ })).not.toHaveAttribute('aria-sort');
+});
+
+describe('attachments on a phone', () => {
+  const original = window.matchMedia;
+  beforeEach(() => {
+    window.matchMedia = ((query: string) => ({
+      matches: query === '(max-width: 639px)', media: query, addEventListener: () => {}, removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+  });
+  afterEach(() => {
+    window.matchMedia = original;
+  });
+
+  test('the cell shows the files and the count with no link of its own: the row opens the record', async () => {
+    mockApi(jobList);
+    renderApp(<RecordGrid table={jobs} />);
+    const row = (await screen.findByRole('link', { name: 'Open record 1' })).closest('tr')!;
+    expect(within(row).getAllByRole('link')).toHaveLength(1);
+    expect(row).toHaveTextContent('3 files');
+    expect(row.querySelectorAll('img')).toHaveLength(1);
+  });
+
+  test('a tap on the files opens the record, and the field\'s head has its menu but no sort', async () => {
+    mockApi(jobList);
+    const user = userEvent.setup();
+    renderApp(
+      <Routes>
+        <Route path="/tables/t8" element={<RecordGrid table={jobs} />} />
+        <Route path="/tables/t8/records/:recordId" element={<RecordShown />} />
+      </Routes>,
+      '/tables/t8',
+    );
+    const row = (await screen.findByRole('link', { name: 'Open record 3' })).closest('tr')!;
+    expect(screen.queryByRole('button', { name: 'Sort by Photos' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Field options for Photos' })).toBeInTheDocument();
+    await user.click(within(row).getByText('1 file'));
+    expect(await screen.findByText('Showing j3')).toBeInTheDocument();
+  });
 });

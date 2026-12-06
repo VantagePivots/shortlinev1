@@ -1,5 +1,9 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { useQuery } from '@tanstack/react-query';
+import type { FileCounts } from '@shortline/shared';
+import { attachedFilesText } from '@shortline/shared/files';
+import { fetchFileCounts, fileCountsKey } from '../files/api';
 import { FormAlert } from '../ui';
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
@@ -62,6 +66,11 @@ export function Modal({ title, role = 'dialog', onClose, children }: ModalProps)
 interface ConfirmProps {
   /** The whole question, e.g. `Delete "Tractors"? This can't be undone.` */
   question: string;
+  /**
+   * Set while the question is not known yet: the dialog has this title, says the files are being counted, and offers
+   * only Cancel. The question then takes over the same dialog, so focus stays in it and goes back to what opened it.
+   */
+  waitingTitle?: string | undefined;
   busy?: boolean;
   error?: string | null;
   onConfirm(): void;
@@ -69,16 +78,41 @@ interface ConfirmProps {
 }
 
 /** Asks before a delete. Focus starts on Cancel so a stray Enter never deletes. */
-export function ConfirmDialog({ question, busy = false, error = null, onConfirm, onCancel }: ConfirmProps) {
+export function ConfirmDialog({ question, waitingTitle, busy = false, error = null, onConfirm, onCancel }: ConfirmProps) {
+  const waiting = waitingTitle !== undefined;
   return (
-    <Modal title={question} role="alertdialog" onClose={onCancel}>
-      <FormAlert message={error} />
+    <Modal title={waiting ? waitingTitle : question} role={waiting ? 'dialog' : 'alertdialog'} onClose={onCancel}>
+      {waiting ? <p role="status">Counting attached files...</p> : <FormAlert message={error} />}
       <div className="actions">
-        <button type="button" className="danger" disabled={busy} onClick={onConfirm}>Delete</button>
+        {waiting ? null : <button type="button" className="danger" disabled={busy} onClick={onConfirm}>Delete</button>}
         <button type="button" autoFocus onClick={onCancel}>Cancel</button>
       </div>
     </Modal>
   );
 }
 
-export const deleteQuestion = (name: string) => `Delete "${name}"? This can't be undone.`;
+interface ConfirmWithFilesProps extends Omit<ConfirmProps, 'question' | 'waitingTitle'> {
+  /** The name of what is deleted: a field or a table. */
+  name: string;
+  /** The table whose files are counted. */
+  tableId: string;
+  /** How many of the table's files go with the delete. */
+  filesOf(counts: FileCounts): number;
+}
+
+/**
+ * Asks before deleting something that holds attached files, saying how many go with it. The files are counted while the
+ * question is open, and whatever opens it calls `forgetFileCounts` first, so an earlier answer is never shown. Until the
+ * answer only Cancel is offered; a count that cannot be had still warns that files go with it.
+ */
+export function ConfirmWithFilesDialog({ name, tableId, filesOf, ...rest }: ConfirmWithFilesProps) {
+  const counts = useQuery({ queryKey: fileCountsKey(tableId), queryFn: () => fetchFileCounts(tableId), gcTime: 0 });
+  const question = counts.data ? deleteQuestion(name, filesOf(counts.data)) : deleteWithFilesQuestion(name);
+  return <ConfirmDialog {...rest} question={question} waitingTitle={counts.isPending ? `Delete ${name}` : undefined} />;
+}
+
+export const deleteQuestion = (name: string, files = 0) =>
+  files > 0 ? `Delete "${name}" and ${attachedFilesText(files)}? This can't be undone.` : `Delete "${name}"? This can't be undone.`;
+
+/** The question when the attached files could not be counted. */
+export const deleteWithFilesQuestion = (name: string) => `Delete "${name}" and its attached files? This can't be undone.`;

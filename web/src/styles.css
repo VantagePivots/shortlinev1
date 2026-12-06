@@ -124,6 +124,8 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .head { display: flex; align-items: center; gap: 4px; }
 .head .sort { flex: 1; justify-content: flex-start; min-height: var(--tap); padding: 4px 8px; border-color: transparent; background: transparent; text-align: left; }
 .head-name { overflow-wrap: anywhere; }
+/* A field records are not sorted by: its name sits where the sort button's text would. */
+.head-plain { flex: 1; padding: 4px 10px; font-size: 16px; font-weight: 600; }
 .icon-button { flex: none; min-width: 44px; padding: 4px; border-color: transparent; background: transparent; font-size: 1.4rem; }
 .cell { min-width: 140px; }
 .cell input[type='text'], .cell input[type='date'], .cell select { min-height: var(--tap); }
@@ -291,6 +293,12 @@ fieldset.design-line { min-width: 0; margin: 0; padding: 4px 8px 8px 12px; backg
 .file-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .attachments button { min-height: var(--tap); max-width: 100%; font-size: 16px; overflow-wrap: anywhere; }
 .attachments [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
+/* An attachment field's cell in the grid: two 40 px thumbnails and the count, wrapping inside the field's width. */
+.grid td.files { vertical-align: middle; }
+.grid-files { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; max-width: 100%; min-height: var(--tap); color: var(--accent); font-weight: 600; }
+.grid-files .file-thumb { width: 40px; height: 40px; }
+.grid-files .file-mark { font-size: 0.6rem; }
+.grid-files-count { white-space: nowrap; }
 /* Says why Save is held while a file uploads; there and empty otherwise, taking no room. */
 .uploads-hold { margin: 8px 0 0; overflow-wrap: anywhere; }
 .uploads-hold:empty { margin: 0; }

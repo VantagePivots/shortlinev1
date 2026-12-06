@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event';
 import { AddFieldDialog } from './AddFieldDialog';
 import { RecordGrid } from './RecordGrid';
 import { mockApi, owner, renderApp, typeText } from '../test-utils';
-import { equipment, machines, orders, visits, workOrder, workOrders } from './fixtures';
+import type { TableDef } from '@shortline/shared';
+import { equipment, field, jobs, machines, orders, visits, workOrder, workOrders } from './fixtures';
 
 const saved = { id: 'f9', tableId: 't1', name: 'Colour', type: 'choice', required: false, position: 2, options: ['Red', 'Green'] };
 
@@ -36,12 +37,12 @@ test('choice list needs at least one option before Save enables', async () => {
   expect(save).toBeEnabled();
 });
 
-test('the kinds are the five named ones and Required is hidden for a checkbox', async () => {
+test('the kinds are the six named ones and Required is hidden for a checkbox', async () => {
   mockApi({ 'GET /api/me': { body: owner } });
   open();
   const user = userEvent.setup();
   const kind = screen.getByLabelText('Kind');
-  expect(Array.from((kind as HTMLSelectElement).options).map((o) => o.text)).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list']);
+  expect(Array.from((kind as HTMLSelectElement).options).map((o) => o.text)).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list', 'Attachment']);
   expect(screen.getByLabelText('Required')).toBeInTheDocument();
   await user.selectOptions(kind, 'Checkbox');
   expect(screen.queryByLabelText('Required')).not.toBeInTheDocument();
@@ -171,9 +172,9 @@ test('changing an earlier select clears the later ones and Save waits for them a
 test('the new kinds are not offered while the tables load or when they fail to load', async () => {
   mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { status: 500, body: { error: { code: 'internal', message: 'Boom' } } } });
   renderApp(<AddFieldDialog tableId="t1" appId="app1" onClose={() => undefined} />);
-  expect(options('Kind')).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list']);
+  expect(options('Kind')).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list', 'Attachment']);
   await screen.findByText("Other tables couldn't be loaded, so links, lookups, rollups and formulas aren't offered.");
-  expect(options('Kind')).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list']);
+  expect(options('Kind')).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list', 'Attachment']);
 });
 
 test('a refused link shows the server message and keeps the dialog open', async () => {
@@ -233,7 +234,7 @@ test('Formula: Save waits for a formula with no problems, and sends the text', a
   const user = userEvent.setup();
   await user.type(screen.getByLabelText('Field name'), 'Total cost');
   await screen.findByRole('option', { name: 'Formula' });
-  expect(options('Kind')).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list', 'Link to another table', 'Lookup', 'Formula']);
+  expect(options('Kind')).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list', 'Attachment', 'Link to another table', 'Lookup', 'Formula']);
   await user.selectOptions(screen.getByLabelText('Kind'), 'Formula');
   const save = screen.getByRole('button', { name: 'Save' });
   expect(save).toBeDisabled();
@@ -302,4 +303,61 @@ test('a simple date formula is offered to Smallest and Largest, not to Sum or Av
   expect(options('Field to total')).toEqual(['', 'Visited', 'Next visit']);
   await user.selectOptions(screen.getByLabelText('Function'), 'Largest');
   expect(options('Field to total')).toEqual(['', 'Visited', 'Next visit']);
+});
+
+test('an attachment field is added by its name alone, and may be required', async () => {
+  const made = { id: 'f9', tableId: 't1', name: 'Photos', type: 'attachment', required: true, position: 2, options: null, config: null };
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { body: [equipment] }, 'POST /api/tables/t1/fields': { status: 201, body: made } });
+  const onClose = open();
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Field name'), 'Photos');
+  await user.selectOptions(screen.getByLabelText('Kind'), 'Attachment');
+  expect(screen.queryByLabelText('Choices (one per line)')).not.toBeInTheDocument();
+  await user.click(screen.getByLabelText('Required'));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(postedBody()).toEqual({ name: 'Photos', type: 'attachment', required: true });
+});
+
+/** Jobs with a link to Equipment and a number beside its Photos, and a table of notes that links to a job. */
+const jobsLinked: TableDef = { ...jobs, fields: [...jobs.fields, field('f_jmachine', 't8', 'Machine', 'link', { kind: 'link', targetTableId: 't1' }, 2),
+  field('f_jhours', 't8', 'Hours', 'number', null, 3)] };
+const jobNotes: TableDef = { id: 't9', appId: 'app1', name: 'Job notes', labelFieldId: null, fields: [field('f_njob', 't9', 'Job', 'link', { kind: 'link', targetTableId: 't8' }, 0)] };
+const withJobs = { 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { body: [equipment, jobsLinked, jobNotes] } };
+
+test('a formula is not offered an attachment field to insert, and one typed in is refused by name', async () => {
+  mockApi(withJobs);
+  renderApp(<AddFieldDialog tableId="t8" appId="app1" onClose={() => undefined} />);
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Field name'), 'Has photos');
+  await user.selectOptions(await screen.findByLabelText('Kind'), 'Formula');
+  expect(within(screen.getByRole('group', { name: 'Fields' })).getAllByRole('button').map((b) => b.textContent)).toEqual(['Title', 'Hours']);
+  const box = screen.getByLabelText('Formula');
+  await typeText(user, box, '[Photos] & ""');
+  expect(box).toHaveAccessibleDescription('"Photos" holds files, so a formula can\'t use it (at character 1)');
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+});
+
+test('a lookup is not offered an attachment field to show', async () => {
+  mockApi(withJobs);
+  renderApp(<AddFieldDialog tableId="t9" appId="app1" onClose={() => undefined} />);
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Field name'), 'Job title');
+  await user.selectOptions(await screen.findByLabelText('Kind'), 'Lookup');
+  await user.selectOptions(screen.getByLabelText('Link field'), 'Job');
+  expect(options('Field to show')).toEqual(['', 'Title', 'Hours']);
+});
+
+test('a rollup is not offered an attachment field to total', async () => {
+  mockApi(withJobs);
+  open();
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Field name'), 'Job hours');
+  await user.selectOptions(await screen.findByLabelText('Kind'), 'Rollup');
+  await user.selectOptions(screen.getByLabelText('Table that links here'), 'Jobs');
+  await user.selectOptions(screen.getByLabelText('Link field'), 'Machine');
+  for (const fn of ['Sum', 'Average', 'Smallest', 'Largest']) {
+    await user.selectOptions(screen.getByLabelText('Function'), fn);
+    expect([fn, options('Field to total')]).toEqual([fn, ['', 'Hours']]);
+  }
 });

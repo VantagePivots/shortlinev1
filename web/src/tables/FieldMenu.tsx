@@ -4,8 +4,9 @@ import type { FieldDef, TableDef } from '@shortline/shared';
 import { api, ApiFailure, formErrors } from '../api/client';
 import { FormAlert, TextField } from '../ui';
 import { ChoicesField, linesOf } from './ChoicesField';
-import { ConfirmDialog, deleteQuestion, Modal } from './Dialogs';
+import { ConfirmDialog, ConfirmWithFilesDialog, deleteQuestion, Modal } from './Dialogs';
 import { checkFormulaIn, FormulaEditor } from './FormulaEditor';
+import { forgetFileCounts } from '../files/api';
 import { refreshForms } from '../forms/api';
 import { fetchAppTables, recordsKey, tableKey, tablePath, tablesKey } from './useRecords';
 import { isSimpleValue, offersRequired, recordNameField } from './values';
@@ -88,6 +89,7 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
   const appId = table.appId;
   const namesRecords = recordNameField(table)?.id === field.id;
   const canNameRecords = isSimpleValue(field, table);
+  const holdsFiles = field.type === 'attachment';
   const [view, setView] = useState<View>('closed');
   const [name, setName] = useState(field.name);
   const [nameError, setNameError] = useState<string | undefined>();
@@ -145,6 +147,8 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
         refreshForms(queryClient, table),
       ]);
       close();
+      // The field's files went with it; a count taken before says otherwise.
+      if (holdsFiles) forgetFileCounts(queryClient, table.id);
     },
     onError: (err) => setGeneral(err instanceof ApiFailure ? err.message : 'Something went wrong. Try again.'),
   });
@@ -154,6 +158,13 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
     setGeneral(null);
     setNameError(undefined);
     setView('options');
+  }
+
+  /** Opens the delete question; for an attachment field the files are counted afresh each time it opens. */
+  function askDelete() {
+    setGeneral(null);
+    if (holdsFiles) forgetFileCounts(queryClient, table.id);
+    setView('delete');
   }
 
   function editChoices() {
@@ -198,7 +209,7 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
             {canNameRecords && !namesRecords ? (
               <button type="button" disabled={nameRecords.isPending} onClick={() => { setGeneral(null); nameRecords.mutate(); }}>Use as record name</button>
             ) : null}
-            <button type="button" className="danger" onClick={() => { setGeneral(null); setView('delete'); }}>Delete field</button>
+            <button type="button" className="danger" onClick={askDelete}>Delete field</button>
           </div>
           <FormAlert message={general} />
           <div className="actions"><button type="button" onClick={close}>Close</button></div>
@@ -233,7 +244,11 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
 
       {view === 'formula' ? <EditFormulaDialog field={field} table={table} onClose={close} /> : null}
 
-      {view === 'delete' ? (
+      {view === 'delete' && holdsFiles ? (
+        <ConfirmWithFilesDialog name={field.name} tableId={table.id} filesOf={(counts) => counts.byField[field.id] ?? 0}
+          busy={remove.isPending} error={general} onConfirm={() => remove.mutate()} onCancel={close} />
+      ) : null}
+      {view === 'delete' && !holdsFiles ? (
         <ConfirmDialog question={deleteQuestion(field.name)} busy={remove.isPending} error={general} onConfirm={() => remove.mutate()} onCancel={close} />
       ) : null}
     </>

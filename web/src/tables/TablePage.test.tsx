@@ -4,7 +4,9 @@ import userEvent from '@testing-library/user-event';
 import { App } from '../App';
 import { appFormsKey } from '../forms/api';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { record, table, YEAR_ID } from './fixtures';
+import { fileCountsKey } from '../files/api';
+import { job, jobs, record, table, YEAR_ID } from './fixtures';
+import { recordsKey } from './useRecords';
 
 const base = {
   'GET /api/me': { body: owner },
@@ -317,4 +319,80 @@ describe('form caches follow changes to the table\'s design', () => {
     await screen.findByRole('button', { name: 'Rename app Shop' });
     expect(screen.queryByRole('link', { name: 'Fill in Quick entry' })).not.toBeInTheDocument();
   });
+});
+
+const jobsPage = {
+  'GET /api/me': { body: owner }, 'GET /api/tables/t8': { body: jobs }, 'GET /api/tables/t8/records': { body: { items: [job(1)], nextCursor: null } },
+  'GET /api/tables/t8/forms': { body: [{ id: 'default', tableId: 't8', name: 'All fields' }] },
+};
+
+test('deleting a table that holds files says how many attached files go with it', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t8': { body: jobs }, 'GET /api/tables/t8/records': { body: { items: [job(1)], nextCursor: null } },
+    'GET /api/tables/t8/forms': { body: [{ id: 'default', tableId: 't8', name: 'All fields' }] },
+    'GET /api/tables/t8/files/count': { body: { total: 14, byField: { f_photos: 14 } } }, 'DELETE /api/tables/t8': { status: 204 } });
+  renderApp(<App />, '/tables/t8');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Delete table' }));
+  const dialog = await screen.findByRole('alertdialog');
+  expect(dialog).toHaveTextContent('Delete "Jobs" and 14 attached files? This can\'t be undone.');
+  expect(calls('DELETE')).toHaveLength(0);
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  await vi.waitFor(() => expect(calls('DELETE')).toHaveLength(1));
+});
+
+test('a table with no attachment field is asked about as before, without counting', async () => {
+  mockApi(base);
+  renderApp(<App />, '/tables/t1');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Delete table' }));
+  expect(screen.getByRole('alertdialog')).toHaveTextContent('Delete "Tractors"? This can\'t be undone.');
+  expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/files/count'))).toBe(false);
+});
+
+test('while a table\'s files are counted only Cancel is offered, Cancel puts focus back on Delete table, and a count that fails still warns', async () => {
+  let answer: (status: number, body: unknown) => void = () => undefined;
+  fetchMock.mockResponse((req) => {
+    const path = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+    if (path === 'GET /api/tables/t8/files/count') return new Promise((resolve) => { answer = (status, body) => resolve({ status, body: JSON.stringify(body) }); });
+    const hit = (jobsPage as Record<string, { body: unknown }>)[path];
+    return Promise.resolve(hit ? { status: 200, body: JSON.stringify(hit.body) } : { status: 404, body: '{}' });
+  });
+  renderApp(<App />, '/tables/t8');
+  const user = userEvent.setup();
+  const button = await screen.findByRole('button', { name: 'Delete table' });
+  await user.click(button);
+  const counting = await screen.findByRole('dialog', { name: 'Delete Jobs' });
+  expect(counting).toHaveTextContent('Counting attached files...');
+  expect(within(counting).getAllByRole('button').map((b) => b.textContent)).toEqual(['Cancel']);
+  await user.click(within(counting).getByRole('button', { name: 'Cancel' }));
+  expect(screen.queryByRole('dialog', { name: 'Delete Jobs' })).not.toBeInTheDocument();
+  expect(button).toHaveFocus();
+  answer(200, { total: 3, byField: { f_photos: 3 } });
+  await new Promise((r) => setTimeout(r, 20));
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+
+  await user.click(button);
+  await screen.findByRole('dialog', { name: 'Delete Jobs' });
+  answer(503, { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } });
+  const question = await screen.findByRole('alertdialog');
+  expect(question).toHaveTextContent('Delete "Jobs" and its attached files? This can\'t be undone.');
+  await user.click(within(question).getByRole('button', { name: 'Cancel' }));
+  expect(button).toHaveFocus();
+  expect(calls('DELETE')).toHaveLength(0);
+});
+
+test('after a table that held files is deleted, neither its records nor a count of its files is kept', async () => {
+  mockApi({ ...jobsPage, 'GET /api/tables/t8/files/count': { body: { total: 1, byField: { f_photos: 1 } } }, 'DELETE /api/tables/t8': { status: 204 },
+    'GET /api/apps': { body: [{ id: 'app1', name: 'Shop' }] }, 'GET /api/account/members': { body: [] }, 'GET /api/apps/app1/tables': { body: [] },
+    'GET /api/apps/app1/forms': { body: [] } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderApp(<App />, '/tables/t8', client);
+  const user = userEvent.setup();
+  await screen.findByLabelText('Title for record 1');
+  expect(client.getQueryCache().findAll({ queryKey: recordsKey('t8') })).not.toEqual([]);
+  await user.click(screen.getByRole('button', { name: 'Delete table' }));
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+  await screen.findByRole('button', { name: 'Rename app Shop' });
+  expect(client.getQueryCache().findAll({ queryKey: fileCountsKey('t8') })).toEqual([]);
+  expect(client.getQueryCache().findAll({ queryKey: recordsKey('t8') })).toEqual([]);
 });

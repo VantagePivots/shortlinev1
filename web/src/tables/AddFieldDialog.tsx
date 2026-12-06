@@ -17,6 +17,7 @@ const KINDS: { type: FieldType; label: string }[] = [
   { type: 'date', label: 'Date' },
   { type: 'checkbox', label: 'Checkbox' },
   { type: 'choice', label: 'Choice list' },
+  { type: 'attachment', label: 'Attachment' },
 ];
 
 const LINK_KINDS: { type: FieldType; label: string }[] = [{ type: 'link', label: 'Link to another table' }];

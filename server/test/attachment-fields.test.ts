@@ -1,3 +1,4 @@
+import type { Authorize } from '../src/access/authorize.js';
 import { deleteApp } from '../src/apps/service.js';
 import { fileCounts } from '../src/files/meta.js';
 import { addField, createTable, deleteField, deleteTable, getTable, setLabelField, updateField } from '../src/schema/service.js';
@@ -5,6 +6,17 @@ import { schemaName, tableName } from '../src/tenant/names.js';
 import { fileIds, queuedIds, storedFile } from './files.js';
 import { trackHarnesses } from './harness.js';
 import { buildHauling, type Hauling } from './hauling.js';
+
+// The routes decide through `authorize`; a test may put rules of its own in its place for a while.
+const rules = vi.hoisted(() => ({ current: null as Authorize | null }));
+vi.mock('../src/access/authorize.js', async (original) => {
+  const real = await original<typeof import('../src/access/authorize.js')>();
+  const authorize: Authorize = (...args) => (rules.current ?? real.authorize)(...args);
+  return { ...real, authorize };
+});
+afterEach(() => {
+  rules.current = null;
+});
 
 const makeHarness = trackHarnesses();
 const refused = (p: Promise<unknown>, fields: Record<string, string>) =>
@@ -72,6 +84,27 @@ test('a table\'s attached files are counted by field, for the people of its own 
   const missing = await get(s.cookie, '00000000-0000-4000-8000-000000000000');
   expect([theirs.statusCode, theirs.json()]).toEqual([404, { error: { code: 'not_found', message: 'Not found' } }]);
   expect([missing.statusCode, missing.json()]).toEqual([theirs.statusCode, theirs.json()]);
+});
+
+test('the count is told only to a person who may design the table, and is refused as a design change is', async () => {
+  const s = await buildHauling(makeHarness);
+  const ticket = await attachment(s, s.loads.id, 'Scale ticket');
+  await file(s, s.loads.id, ticket, '1');
+  const asked: [string, string | null][] = [];
+  rules.current = async (_ctx, action, tableId) => {
+    asked.push([action, tableId]);
+    return { allowed: action === 'view', hiddenFieldIds: new Set(), readOnlyFieldIds: new Set(), recordFilter: null };
+  };
+  const count = await s.h.app.inject({ method: 'GET', url: `/api/tables/${s.loads.id}/files/count`, headers: { cookie: s.cookie } });
+  expect(asked).toEqual([['design', s.loads.id]]);
+  const design = await s.h.app.inject({ method: 'DELETE', url: `/api/tables/${s.loads.id}`, headers: { cookie: s.cookie } });
+  const viewing = await s.h.app.inject({ method: 'GET', url: `/api/tables/${s.loads.id}`, headers: { cookie: s.cookie } });
+  rules.current = null;
+  expect(viewing.statusCode).toBe(200);
+  expect([count.statusCode, count.json()]).toEqual([403, { error: { code: 'forbidden', message: "You don't have access to this app" } }]);
+  expect([count.statusCode, count.json()]).toEqual([design.statusCode, design.json()]);
+  expect((await s.h.app.inject({ method: 'GET', url: `/api/tables/${s.loads.id}/files/count`, headers: { cookie: s.cookie } })).json())
+    .toEqual({ total: 1, byField: { [ticket]: 1 } });
 });
 
 test('a count cut off at the time limit answers busy', async () => {

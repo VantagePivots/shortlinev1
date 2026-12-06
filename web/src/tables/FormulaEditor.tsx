@@ -53,9 +53,10 @@ export function FormulaEditor({ table, tables, fieldId, value, onChange, serverE
     onChange(value.slice(0, start) + text + value.slice(end));
   }
 
-  // A formula being changed is not offered itself, nor any formula built on it, which it could not use.
+  // A formula being changed is not offered itself, nor any formula built on it, which it could not use; nor a link or
+  // an attachment field, which no formula can use.
   const usable = [...table.fields].sort((a, b) => a.position - b.position)
-    .filter((f) => f.type !== 'link' && f.id !== fieldId && !(fieldId !== null && formulaUsesField(f, fieldId, table.fields)));
+    .filter((f) => f.type !== 'link' && f.type !== 'attachment' && f.id !== fieldId && !(fieldId !== null && formulaUsesField(f, fieldId, table.fields)));
 
   return (
     <div className="formula-editor">

@@ -3,7 +3,9 @@ import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import type { FieldDef, TableDef } from '@shortline/shared';
 import { FieldMenu } from './FieldMenu';
-import { equipment, field, linkTable, machines, orders } from './fixtures';
+import { fileCountsKey } from '../files/api';
+import { SESSION_ENDED_TITLE } from '../auth/session';
+import { equipment, field, jobs, linkTable, machines, orders } from './fixtures';
 import { mockApi, owner, renderApp, typeText } from '../test-utils';
 
 const kind: FieldDef = { id: 'f_kind', tableId: 't1', name: 'Kind', type: 'choice', required: false, position: 0, options: ['Red', 'Gold'], config: null };
@@ -253,4 +255,153 @@ test('choosing a formula as the record name sends it and refreshes the record li
   await user.click(screen.getByRole('button', { name: 'Use as record name' }));
   await vi.waitFor(() => expect(patchBodies()).toEqual([{ labelFieldId: 'f_total' }]));
   await vi.waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['records'] }));
+});
+
+const photosField = jobs.fields[1]!;
+async function openDelete(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole('button', { name: 'Field options for Photos' }));
+  await user.click(screen.getByRole('button', { name: 'Delete field' }));
+}
+
+test('deleting an attachment field says how many attached files go with it', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t8/files/count': { body: { total: 17, byField: { f_photos: 14, f_other: 3 } } },
+    'DELETE /api/fields/f_photos': { status: 204 } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={photosField} table={jobs} />);
+  await openDelete(user);
+  const dialog = await screen.findByRole('alertdialog');
+  expect(dialog).toHaveTextContent('Delete "Photos" and 14 attached files? This can\'t be undone.');
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  await vi.waitFor(() => expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'DELETE' && String(c[0]) === '/api/fields/f_photos')).toBe(true));
+});
+
+test('one attached file is said as one; none leaves the question as it was; a count that cannot be had still warns', async () => {
+  const user = userEvent.setup();
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t8/files/count': { body: { total: 1, byField: { f_photos: 1 } } } });
+  const first = renderApp(<FieldMenu field={photosField} table={jobs} />);
+  await openDelete(user);
+  expect(await screen.findByRole('alertdialog')).toHaveTextContent('Delete "Photos" and 1 attached file? This can\'t be undone.');
+  first.unmount();
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t8/files/count': { body: { total: 0, byField: {} } } });
+  const second = renderApp(<FieldMenu field={photosField} table={jobs} />);
+  await openDelete(user);
+  expect(await screen.findByRole('alertdialog')).toHaveTextContent('Delete "Photos"? This can\'t be undone.');
+  second.unmount();
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t8/files/count': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
+  renderApp(<FieldMenu field={photosField} table={jobs} />);
+  await openDelete(user);
+  expect(await screen.findByRole('alertdialog')).toHaveTextContent('Delete "Photos" and its attached files? This can\'t be undone.');
+});
+
+test('an attachment field offers Required, and neither the record name nor a formula takes it', async () => {
+  mockApi({ 'GET /api/me': { body: owner } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={photosField} table={jobs} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Photos' }));
+  expect(screen.getByRole('button', { name: 'Required' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Use as record name' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Edit choices' })).not.toBeInTheDocument();
+});
+
+/** Answers as mockApi does, except that each count waits until the test answers it. */
+function holdCounts(routes: Record<string, { status?: number; body?: unknown }>) {
+  const held: ((status: number, body: unknown) => void)[] = [];
+  fetchMock.mockResponse((req) => {
+    const path = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+    if (path === 'GET /api/tables/t8/files/count') {
+      return new Promise((resolve) => held.push((status, body) => resolve({ status, body: JSON.stringify(body) })));
+    }
+    const hit = routes[path];
+    if (!hit) return Promise.resolve({ status: 404, body: JSON.stringify({ error: { code: 'not_found', message: `unmocked ${path}` } }) });
+    return Promise.resolve({ status: hit.status ?? 200, body: hit.status === 204 ? undefined : JSON.stringify(hit.body ?? {}) });
+  });
+  return held;
+}
+const countCalls = () => fetchMock.mock.calls.filter((c) => String(c[0]) === '/api/tables/t8/files/count');
+
+test('while the files are counted the dialog says so and offers only Cancel; a Cancel then leaves nothing, and the next ask counts again', async () => {
+  const held = holdCounts({ 'GET /api/me': { body: owner } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={photosField} table={jobs} />);
+  await openDelete(user);
+  const counting = await screen.findByRole('dialog', { name: 'Delete Photos' });
+  expect(counting).toHaveTextContent('Counting attached files...');
+  expect(within(counting).getAllByRole('button').map((b) => b.textContent)).toEqual(['Cancel']);
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  await user.click(within(counting).getByRole('button', { name: 'Cancel' }));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  // The answer comes after Cancel: nothing opens, and it is not kept for the next ask.
+  held[0]!(200, { total: 9, byField: { f_photos: 9 } });
+  await new Promise((r) => setTimeout(r, 20));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+
+  await openDelete(user);
+  expect(countCalls()).toHaveLength(2);
+  expect(await screen.findByRole('dialog', { name: 'Delete Photos' })).toHaveTextContent('Counting attached files...');
+  expect(screen.queryByText(/9 attached files/)).not.toBeInTheDocument();
+  held[1]!(200, { total: 4, byField: { f_photos: 4 } });
+  const question = await screen.findByRole('alertdialog');
+  expect(question).toHaveTextContent('Delete "Photos" and 4 attached files? This can\'t be undone.');
+  // The question takes over the same dialog, so focus stays in it, not on Delete: a stray Enter deletes nothing.
+  expect(question).toContainElement(document.activeElement as HTMLElement);
+  expect(within(question).getByRole('button', { name: 'Delete' })).not.toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'DELETE')).toEqual([]);
+});
+
+test('an answer already in hand from an earlier ask is not shown: the question waits for a new count', async () => {
+  const held = holdCounts({ 'GET /api/me': { body: owner } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={photosField} table={jobs} />, '/', client);
+  await openDelete(user);
+  held[0]!(200, { total: 2, byField: { f_photos: 2 } });
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+  // Even an answer kept in the cache, as another page might leave one, is asked again.
+  client.setQueryData(fileCountsKey('t8'), { total: 2, byField: { f_photos: 2 } });
+  await openDelete(user);
+  expect(await screen.findByRole('dialog', { name: 'Delete Photos' })).toHaveTextContent('Counting attached files...');
+  expect(countCalls()).toHaveLength(2);
+  held[1]!(200, { total: 5, byField: { f_photos: 5 } });
+  expect(await screen.findByRole('alertdialog')).toHaveTextContent('Delete "Photos" and 5 attached files? This can\'t be undone.');
+});
+
+test('a count refused because the person may no longer design still warns, and opens no sign-in dialog; a 401 opens it', async () => {
+  const user = userEvent.setup();
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t8/files/count': { status: 403, body: { error: { code: 'forbidden', message: "You don't have access to this app" } } } });
+  const first = renderApp(<FieldMenu field={photosField} table={jobs} />);
+  await openDelete(user);
+  expect(await screen.findByRole('alertdialog')).toHaveTextContent('Delete "Photos" and its attached files? This can\'t be undone.');
+  expect(screen.queryByRole('dialog', { name: SESSION_ENDED_TITLE })).not.toBeInTheDocument();
+  first.unmount();
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t8/files/count': { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in to continue' } } } });
+  renderApp(<FieldMenu field={photosField} table={jobs} />);
+  await openDelete(user);
+  expect(await screen.findByRole('dialog', { name: SESSION_ENDED_TITLE })).toBeInTheDocument();
+});
+
+test('a field of any other type is asked about as before, and nothing is counted', async () => {
+  mockApi({ 'GET /api/me': { body: owner } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={jobs.fields[0]!} table={jobs} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Title' }));
+  await user.click(screen.getByRole('button', { name: 'Delete field' }));
+  expect(screen.getByRole('alertdialog')).toHaveTextContent('Delete "Title"? This can\'t be undone.');
+  await new Promise((r) => setTimeout(r, 20));
+  expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/files/count'))).toBe(false);
+});
+
+test('after an attachment field is deleted its table\'s records are asked for again and no count of its files is kept', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t8/files/count': { body: { total: 3, byField: { f_photos: 3 } } },
+    'DELETE /api/fields/f_photos': { status: 204 } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const invalidated = vi.spyOn(client, 'invalidateQueries');
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={photosField} table={jobs} />, '/', client);
+  await openDelete(user);
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+  await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  expect(invalidated.mock.calls.map(([filters]) => JSON.stringify(filters?.queryKey))).toEqual(expect.arrayContaining(['["records","t8"]']));
+  expect(client.getQueryCache().findAll({ queryKey: fileCountsKey('t8') })).toEqual([]);
 });

@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
+import { AttachmentCell } from '../files/AttachmentCell';
 import { CellEditor } from './CellEditor';
 import { FieldMenu } from './FieldMenu';
 import { listNames, maySendAgain, saveFailure, type SaveFailure } from './saveFailure';
 import { useRecords, type Sort } from './useRecords';
-import { displayText, isCalculated, recordNameField, toWire } from './values';
+import { displayText, filesOf, isCalculated, recordNameField, toWire } from './values';
 
 type CellErrors = Record<string, Record<string, string>>; // record id -> field id -> message
 /**
@@ -364,10 +365,13 @@ export function RecordGrid({ table }: { table: TableDef }) {
                 return (
                   <th key={field.id} scope="col" className={i === 0 ? 'pin' : undefined} aria-sort={active ? (activeSort.dir === 'asc' ? 'ascending' : 'descending') : undefined}>
                     <div className="head">
-                      <button type="button" className="sort" aria-label={`Sort by ${field.name}`} onClick={() => sortBy(field)}>
-                        <span className="head-name">{field.name}</span>
-                        {active ? <span aria-hidden="true">{activeSort.dir === 'asc' ? ' ▲' : ' ▼'}</span> : null}
-                      </button>
+                      {/* Records are not sorted by their files. */}
+                      {field.type === 'attachment' ? <span className="head-name head-plain">{field.name}</span> : (
+                        <button type="button" className="sort" aria-label={`Sort by ${field.name}`} onClick={() => sortBy(field)}>
+                          <span className="head-name">{field.name}</span>
+                          {active ? <span aria-hidden="true">{activeSort.dir === 'asc' ? ' ▲' : ' ▼'}</span> : null}
+                        </button>
+                      )}
                       <FieldMenu field={field} table={table} />
                     </div>
                   </th>
@@ -391,6 +395,14 @@ export function RecordGrid({ table }: { table: TableDef }) {
                         <Link className="record-link" to={recordPath(record)} aria-label={`Open record ${index + 1}`}>
                           <WrapAtSpaces text={displayText(value, field) || 'Open'} />
                         </Link>
+                      </td>
+                    );
+                  }
+                  if (field.type === 'attachment') {
+                    // Shown, never changed here: on a desktop the files are a link to the record, on a phone the row is.
+                    return (
+                      <td key={field.id} className={i === 0 ? 'pin files' : 'files'}>
+                        <AttachmentCell files={filesOf(value)} to={phone ? null : recordPath(record)} label={`${field.name} for record ${index + 1}`} />
                       </td>
                     );
                   }
