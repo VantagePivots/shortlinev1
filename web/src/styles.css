@@ -362,8 +362,10 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .report-table td.open-col a { display: inline-flex; align-items: center; justify-content: center; min-width: 48px; min-height: var(--tap); color: var(--accent); font-weight: 600; }
 .report-table .group-row th { max-width: none; padding-top: 16px; font-weight: 700; background: var(--ground); }
 .report-table .group-count { margin-left: 8px; font-weight: 400; color: var(--muted); }
+.summary-table td, .summary-table thead th:not(:first-child) { text-align: right; white-space: nowrap; overflow-wrap: normal; }
 .summary-table .level-2 th { padding-left: 24px; font-weight: 400; }
-.summary-table .cut-off td { padding-left: 24px; color: var(--muted); }
+.summary-table .cut-off td { padding-left: 24px; color: var(--muted); text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.total-row td { overflow-wrap: normal; }
 .total-row th, .total-row td { font-weight: 700; border-top: 2px solid var(--ink); }
 .report-table tfoot .total-row th, .report-table tfoot .total-row td { border-top-width: 4px; border-bottom: 0; }
 .report-cards { min-width: 0; }

@@ -270,6 +270,31 @@ describe('a summary report', () => {
     expect(screen.getAllByText(message)).toHaveLength(2);
   });
 
+  test('sibling groups never share a key: an empty group beside a group whose value is the text null', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const line = { count: 1, values: ['1', '1'] };
+      summary({ kind: 'summary', truncated: false, total: { count: 2, values: ['2', '2'] }, groups: [
+        { value: '1', label: 'North 40', count: 2, values: ['2', '2'], groups: [
+          { value: null, label: '(empty)', ...line, groups: null }, { value: 'null', label: 'null', ...line, groups: null }] }] });
+      renderApp(<App />, '/reports/rp2');
+      const table = await screen.findByRole('table');
+      expect(rowTexts(table).map((r) => r[0])).toEqual(['Farm unit, then Date', 'North 40', '(empty)', 'null', 'Total']);
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  test('the cut-off note follows the result drawn, not the number of groupings in the report', async () => {
+    const oneGrouping = { ...loadsThisMonth, kind: 'summary' as const, groups: [{ fieldId: 'f_unit', bucket: null, dir: 'asc' as const }], values: [] };
+    mockApi({ 'GET /api/me': { body: owner }, 'GET /api/reports/rp2': { body: { ...loadsView, report: oneGrouping } },
+      'GET /api/reports/rp2/run': { body: { ...loadsResult, truncated: true, groups: [{ ...loadsResult.groups[0]!, groups: [] }] } } });
+    renderApp(<App />, '/reports/rp2');
+    const table = await screen.findByRole('table');
+    expect(within(table).getByText('Showing the first 1,000 groups. Narrow the filter to see the rest.')).toBeInTheDocument();
+  });
+
   test('a cut-off report grouped one level deep has only the line above the table', async () => {
     const oneLevel = { ...loadsThisMonth, kind: 'summary' as const, groups: [{ fieldId: 'f_unit', bucket: null, dir: 'asc' as const }], values: [] };
     mockApi({ 'GET /api/me': { body: owner }, 'GET /api/reports/rp2': { body: { ...loadsView, report: oneLevel } },

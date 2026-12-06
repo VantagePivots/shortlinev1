@@ -196,8 +196,8 @@ export function SummaryResultView({ result, groupNames, valueNames, name }: { re
       {valueNames.map((_, n) => <td key={n}>{valueText(line.values[n] ?? null)}</td>)}
     </>
   );
-  const row = (group: SummaryGroup, parent: SummaryGroup | null) => (
-    <tr key={String(group.value)} className={parent ? 'level-2' : undefined}>
+  const row = (group: SummaryGroup, parent: SummaryGroup | null, n: number) => (
+    <tr key={n} className={parent ? 'level-2' : undefined}>
       <th scope="row" aria-label={parent ? `${group.label}, in ${parent.label}` : undefined}>{group.label}</th>
       {cells(group)}
     </tr>
@@ -214,10 +214,10 @@ export function SummaryResultView({ result, groupNames, valueNames, name }: { re
           </tr>
         </thead>
         {result.groups.map((group, n) => (
-          <tbody key={`${n}:${String(group.value)}`}>
-            {row(group, null)}
-            {(group.groups ?? []).map((inner) => row(inner, group))}
-            {result.truncated && groupNames.length > 1 && n === result.groups.length - 1 ? (
+          <tbody key={n}>
+            {row(group, null, 0)}
+            {(group.groups ?? []).map((inner, i) => row(inner, group, i + 1))}
+            {result.truncated && group.groups !== null && n === result.groups.length - 1 ? (
               <tr className="level-2 cut-off"><td colSpan={width}>{REPORT_MESSAGES.truncated}</td></tr>
             ) : null}
           </tbody>
