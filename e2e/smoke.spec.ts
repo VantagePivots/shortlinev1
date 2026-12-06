@@ -1295,6 +1295,8 @@ test.describe(() => {
     await page.getByRole('dialog', { name: 'Field options for Equipment' }).getByRole('button', { name: 'Delete field' }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
     await expect(page.getByRole('alertdialog')).toContainText('Reports depend on this field: Overdue work orders');
+    for (const button of await page.getByRole('alertdialog').getByRole('button').all()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+    await expectNoSidewaysScroll(page, info);
     await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Field options for Equipment' })).toBeVisible();
