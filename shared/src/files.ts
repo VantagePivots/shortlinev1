@@ -84,7 +84,8 @@ export function mayBeAttached(name: string): boolean {
 
 const FALLBACK_NAME = 'file';
 const REMOVED = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+/** Half of a surrogate pair with no other half, which no encoding can carry; for `replace`, with U+FFFD. */
+export const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const LEADING = /^[\s.]+/;
 const LAST_EXTENSION = /\.[A-Za-z0-9]{1,10}$/;
 

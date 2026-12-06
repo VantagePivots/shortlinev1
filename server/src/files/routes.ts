@@ -9,7 +9,7 @@ import multipart, { type Multipart } from '@fastify/multipart';
 import type { AttachmentValue } from '@shortline/shared';
 import {
   FILE_EMPTY, FILE_KIND_REFUSED, FILE_LIMITS, FILE_TOO_LARGE, FILE_UNREADABLE, NO_FILE_SENT, STORAGE_FULL, STORE_UNAVAILABLE, UPLOADS_BUSY,
-  type FileKind, cleanFileName, fileKind, fileKindOf, isTextKind, nameForKind, textContentType,
+  type FileKind, LONE_SURROGATE, cleanFileName, fileKind, fileKindOf, isTextKind, nameForKind, textContentType,
 } from '@shortline/shared/files';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { authorize } from '../access/authorize.js';
@@ -21,7 +21,7 @@ import { notFound } from '../lib/common.js';
 import { RecordStore, storeError } from '../records/store.js';
 import { fileKey, thumbKey } from '../tenant/names.js';
 import {
-  abandonUpload, accountFileBytes, addPendingFile, claimUpload, ClaimGone, queueRemoval, removeBlobs, reportBlobNotRemoved,
+  abandonUpload, accountFileBytes, addPendingFile, claimUpload, ClaimGone, failureDetails, queueRemoval, removeBlobs, reportBlobNotRemoved,
   tableIdOfFile, type FilesLog,
 } from './meta.js';
 import type { FileRow } from './records.js';
@@ -47,7 +47,6 @@ export const UPLOAD_DEADLINE_MS = 30 * 60_000;
 const PARSER_MARGIN_BYTES = 1024 * 1024;
 
 const NOT_PLAIN = /[^A-Za-z0-9._\- ]/gu;
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 /** Left as they are by encodeURIComponent, but not attr-chars in RFC 5987. */
 const NOT_ATTR_CHAR = /['()*]/g;
 
@@ -194,9 +193,7 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
   function storeFailure(err: unknown, fileId: string): unknown {
     if (err instanceof FileTooLarge) return new TooLargeError(FILE_TOO_LARGE);
     if (err instanceof AppError || err instanceof CutOff) return err;
-    const code = (err as { code?: unknown } | null)?.code;
-    log.error({ fileId, reason: err instanceof Error ? err.message : String(err), ...(typeof code === 'string' ? { code } : {}) },
-      'file not stored');
+    log.error(failureDetails(fileId, err), 'file not stored');
     return new AppError('busy', STORE_UNAVAILABLE);
   }
 
@@ -481,9 +478,7 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
   }
 
   function logUnread(fileId: string, err: unknown): void {
-    const code = (err as { code?: unknown } | null)?.code;
-    log.error({ fileId, reason: err instanceof Error ? err.message : String(err), ...(typeof code === 'string' ? { code } : {}) },
-      'file not read');
+    log.error(failureDetails(fileId, err), 'file not read');
   }
 
   /** What a file that cannot be read answers, before anything of it was sent: logged, and `busy`. */

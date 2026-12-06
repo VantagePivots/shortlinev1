@@ -140,6 +140,12 @@ export async function addPendingFile(
 /** What an error says, for a log line. */
 export const reasonOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+/** A log line's details of a file that something failed on: its id, why, and the system's error code when there is one. */
+export function failureDetails(fileId: string, err: unknown): { fileId: string; reason: string; code?: string } {
+  const code = pgCode(err);
+  return { fileId, reason: reasonOf(err), ...(typeof code === 'string' ? { code } : {}) };
+}
+
 /**
  * Deletes a file's bytes and its preview: the only code that removes bytes. Tries both whatever happens to the first;
  * the first failure, or null when both are gone (a key that held nothing counts as gone). A rejection with no reason
@@ -159,8 +165,7 @@ export async function removeBlobs(files: FileStore, accountId: string, fileId: s
 
 /** Reports bytes that could not be removed: the file id, why, and the system's error code when there is one. */
 export function reportBlobNotRemoved(log: FilesLog, fileId: string, err: unknown): void {
-  const code = pgCode(err);
-  log.error({ fileId, reason: reasonOf(err), ...(typeof code === 'string' ? { code } : {}) }, 'file blob not removed');
+  log.error(failureDetails(fileId, err), 'file blob not removed');
 }
 
 /**
