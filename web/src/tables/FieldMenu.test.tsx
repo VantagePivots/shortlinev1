@@ -526,7 +526,11 @@ test('when another report stops the delete, no list is said to lose the field; t
   const del = within(dialog).getByRole('button', { name: 'Delete' });
   await user.click(del);
   expect(await within(dialog).findByRole('alert')).toHaveTextContent('Reports depend on this field: Photo check');
-  expect(del).toBeEnabled();
+  // Focus stays in the dialog, on Delete, which can be pressed again; Escape closes the dialog.
+  expect(del).toHaveFocus();
+  expect(del).not.toHaveAttribute('aria-disabled');
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
 });
 
 test('an attachment field one list would lose while a list of it alone stops the delete: only the files are named', async () => {
@@ -622,4 +626,34 @@ test('changing or deleting a field refreshes every report list and view', async 
   await vi.waitFor(() => expect(refreshed()).toBe(2));
   expect(invalidated.mock.calls.map(([filters]) => JSON.stringify(filters?.queryKey)))
     .toEqual(expect.arrayContaining(['["reports","t1"]', '["app-reports","app1"]', '["report"]']));
+});
+
+test('while a field delete is out Delete is held, a press sends nothing, and a refusal leaves focus on it: with files counted too', async () => {
+  const releases: (() => void)[] = [];
+  fetchMock.mockResponse((req) => {
+    const path = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+    if (path === 'DELETE /api/fields/f_photos') {
+      return new Promise((resolve) => releases.push(() => resolve({ status: 409, body: JSON.stringify({ error: { code: 'conflict', message: 'Reports depend on this field: Photos only' } }) })));
+    }
+    if (path === 'GET /api/me') return Promise.resolve({ status: 200, body: JSON.stringify(owner) });
+    if (path === 'GET /api/tables/t8/files/count') return Promise.resolve({ status: 200, body: JSON.stringify({ total: 2, byField: { f_photos: 2 } }) });
+    return Promise.resolve({ status: 404, body: JSON.stringify({ error: { code: 'not_found', message: `unmocked ${path}` } }) });
+  });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={photosField} table={jobs} />);
+  await openDelete(user);
+  const dialog = await screen.findByRole('alertdialog');
+  const del = within(dialog).getByRole('button', { name: 'Delete' });
+  await user.click(del);
+  await vi.waitFor(() => expect(releases).toHaveLength(1));
+  expect(del).toHaveAttribute('aria-disabled', 'true');
+  expect(del).toHaveFocus();
+  await user.click(del);
+  expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'DELETE')).toHaveLength(1);
+  releases[0]!();
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent('Reports depend on this field: Photos only');
+  expect(del).not.toHaveAttribute('aria-disabled');
+  expect(del).toHaveFocus();
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
 });

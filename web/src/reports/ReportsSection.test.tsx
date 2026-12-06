@@ -162,6 +162,45 @@ test('a Try again that fails again is a new alert, and Try again is offered agai
   expect(screen.getByRole('status')).toHaveTextContent(/^$/);
 });
 
+test('a refused delete leaves focus in the dialog, on Delete, which is held while the delete is out; Escape still closes it', async () => {
+  const held = gate({ 'GET /api/me': { body: owner }, 'GET /api/tables/t20/reports': { body: two } }, ['DELETE /api/reports/rp3']);
+  renderApp(<ReportsSection table={workOrders} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Delete Overdue work orders' }));
+  const dialog = screen.getByRole('alertdialog');
+  const del = within(dialog).getByRole('button', { name: 'Delete' });
+  await user.click(del);
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  expect(del).toHaveAttribute('aria-disabled', 'true');
+  expect(del).not.toBeDisabled();
+  expect(del).toHaveFocus();
+  await user.click(del);
+  await user.keyboard('{Enter}');
+  expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'DELETE')).toHaveLength(1);
+  held[0]!(503, busy);
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(busy.error.message);
+  expect(del).not.toHaveAttribute('aria-disabled');
+  expect(del).toHaveFocus();
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+});
+
+test('a second refusal of the same words is a new alert, so it is announced again', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t20/reports': { body: two }, 'DELETE /api/reports/rp3': { status: 503, body: busy } });
+  renderApp(<ReportsSection table={workOrders} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Delete Overdue work orders' }));
+  const dialog = screen.getByRole('alertdialog');
+  const del = within(dialog).getByRole('button', { name: 'Delete' });
+  await user.click(del);
+  const first = await within(dialog).findByRole('alert');
+  await user.click(del);
+  await vi.waitFor(() => expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'DELETE')).toHaveLength(2));
+  await vi.waitFor(() => expect(within(dialog).getByRole('alert')).not.toBe(first));
+  expect(within(dialog).getByRole('alert')).toHaveTextContent(busy.error.message);
+  expect(del).toHaveFocus();
+});
+
 test('a deleted report is dropped from what was read of it, so its address says it is gone at once', async () => {
   mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t20/reports': { body: two }, 'DELETE /api/reports/rp3': { status: 204 } });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

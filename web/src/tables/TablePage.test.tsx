@@ -212,7 +212,7 @@ test('a second press of Delete while the delete is out sends nothing more', asyn
   await user.click(confirm);
   await user.click(confirm);
   expect(calls('DELETE')).toHaveLength(1);
-  expect(confirm).toBeDisabled();
+  expect(confirm).toHaveAttribute('aria-disabled', 'true');
   gate.release();
   await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
   expect(calls('DELETE')).toHaveLength(1);

@@ -79,15 +79,18 @@ interface ConfirmProps {
   onCancel(): void;
 }
 
-/** Asks before a delete. Focus starts on Cancel so a stray Enter never deletes. */
+/**
+ * Asks before a delete. Focus starts on Cancel so a stray Enter never deletes. While the delete is out, Delete is held
+ * rather than disabled (a press sends nothing), so focus never leaves the dialog; a refusal is a new alert each time.
+ */
 export function ConfirmDialog({ question, counting, busy = false, error = null, onConfirm, onCancel }: ConfirmProps) {
   const waiting = counting?.waiting === true;
   return (
     <Modal title={waiting ? counting!.waitingTitle : question} role={waiting ? 'dialog' : 'alertdialog'} onClose={onCancel}>
       {counting ? <p role="status" className={waiting ? undefined : 'sr-only'}>{waiting ? 'Counting attached files...' : question}</p> : null}
-      {waiting ? null : <FormAlert message={error} />}
+      {waiting || busy ? null : <FormAlert message={error} />}
       <div className="actions">
-        {waiting ? null : <button type="button" className="danger" disabled={busy} onClick={onConfirm}>Delete</button>}
+        {waiting ? null : <button type="button" className="danger" aria-disabled={busy || undefined} onClick={() => { if (!busy) onConfirm(); }}>Delete</button>}
         <button type="button" autoFocus onClick={onCancel}>Cancel</button>
       </div>
     </Modal>

@@ -108,6 +108,7 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 }
 .modal { width: 100%; max-width: 440px; margin-top: 8vh; padding: 16px; background: var(--paper); border: 2px solid var(--ink); border-radius: 8px; }
 .modal h2 { overflow-wrap: anywhere; }
+.modal [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .menu-list { display: grid; gap: 8px; margin-bottom: 16px; }
 .menu-list button[aria-pressed='true'] { background: var(--ink); color: var(--paper); }
 .menu-list .menu-note { margin: 0; padding: 8px 0; color: var(--muted); overflow-wrap: anywhere; }
