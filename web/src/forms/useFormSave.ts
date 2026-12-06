@@ -7,10 +7,11 @@ import { focusField } from './FormFields';
 /**
  * Saving a whole form: one save at a time (a second press while one is out sends nothing), the messages under inputs
  * (each cleared when its input changes), and what to show and offer after a failure, by the shared `useSaveFailure`. After
- * a failure with messages, the first field with one, in form order, is focused and brought into view.
+ * a failure with messages, the first field with one, in form order, is focused and brought into view. `record` says
+ * whether the form shows a saved record (false for a new entry).
  */
-export function useFormSave(form: FormDef, table: TableDef) {
-  const failed = useSaveFailure();
+export function useFormSave(form: FormDef, table: TableDef, { record }: { record: boolean }) {
+  const failed = useSaveFailure({ form: true, record });
   const out = useRef(false);
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -50,7 +51,13 @@ export function useFormSave(form: FormDef, table: TableDef) {
     failed.edited();
   }
 
-  return { busy, errors, offer: failed.offer, run, edited, reloaded: failed.reloaded };
+  /** The page fetched its form (and record) again: nothing shown, and the count of refusals starts again. */
+  function reloaded() {
+    setErrors({});
+    failed.reloaded();
+  }
+
+  return { busy, errors, offer: failed.offer, run, edited, reloaded };
 }
 
 /** A page's reload as offered after a failed save: its button text and what it does. */

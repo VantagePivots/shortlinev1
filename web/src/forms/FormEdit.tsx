@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { CellValue, FormDef, RecordDto, TableDef } from '@shortline/shared';
 import { formInputs } from '@shortline/shared/forms';
 import { ApiFailure } from '../api/client';
@@ -6,6 +6,7 @@ import { sameValue, toWire, type WireValue } from '../tables/values';
 import { FormFields } from './FormFields';
 import { FormFrame, SaveAlert } from './FormFrame';
 import { useFormSave } from './useFormSave';
+import { changedSince, useLeaveGuard } from './useLeaveGuard';
 
 const GENERIC = 'Something went wrong. Try again.';
 
@@ -18,21 +19,29 @@ export interface FormEditProps {
   update(version: number, values: Record<string, WireValue>): Promise<RecordDto>;
   /** Fetches the record again; the page then shows the fresh copy. */
   reload(): Promise<unknown>;
+  /** Fetches the form and the record again without starting a new edit; resolves with the fresh record. */
+  reloadForm(): Promise<RecordDto>;
 }
 
 /**
  * A saved record through a form. The record shown is the one this page opened with or last saved; a copy of it fetched
  * later is not shown here, so it can never replace what is being typed (Reload starts a new edit from the fresh copy).
+ * Leaving with changes not yet saved asks first.
  */
-export function FormEdit({ table, form, record, justSaved, back, update, reload }: FormEditProps) {
+export function FormEdit({ table, form, record, justSaved, back, update, reload, reloadForm }: FormEditProps) {
   const [saved, setSaved] = useState(record);
   const [values, setValues] = useState<Record<string, CellValue>>(() => ({ ...record.values }));
   const [showSaved, setShowSaved] = useState(justSaved);
   const [reloadError, setReloadError] = useState<string | null>(null);
-  const save = useFormSave(form, table);
+  // Fields a value was typed or picked in since the last save; a fresh copy of the record keeps those and shows the rest.
+  const touched = useRef(new Set<string>());
+  const save = useFormSave(form, table, { record: true });
   const { offer, busy } = save;
+  const inputIds = formInputs(form.fields, table).map(({ field }) => field.id);
+  const leave = useLeaveGuard(changedSince(inputIds, values, saved.values));
 
   function change(fieldId: string, value: CellValue) {
+    touched.current.add(fieldId);
     setValues((all) => ({ ...all, [fieldId]: value }));
     setShowSaved(false);
     save.edited(fieldId);
@@ -41,9 +50,9 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload 
   async function submit() {
     if (offer.lock) return;
     const changed: Record<string, WireValue> = {};
-    for (const { field } of formInputs(form.fields, table)) {
-      const value = values[field.id] ?? null;
-      if (!sameValue(value, saved.values[field.id] ?? null)) changed[field.id] = toWire(value);
+    for (const id of inputIds) {
+      const value = values[id] ?? null;
+      if (!sameValue(value, saved.values[id] ?? null)) changed[id] = toWire(value);
     }
     setShowSaved(false);
     setReloadError(null);
@@ -52,29 +61,46 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload 
       const next = await update(saved.version, changed);
       setSaved(next);
       setValues({ ...next.values });
+      touched.current.clear();
     });
     if (ok) setShowSaved(true);
   }
 
-  async function runReload() {
+  async function runReload(fetchAgain: () => Promise<unknown>) {
     setReloadError(null);
     try {
-      await reload();
+      await fetchAgain();
       save.reloaded();
     } catch (err) {
       setReloadError(err instanceof ApiFailure ? err.message : GENERIC);
     }
   }
 
-  // After a version conflict Reload fetches the saved record and replaces what was typed. A refusal seen twice
-  // (offer.reload 'keep') gets only its message here.
-  const reloadAction = offer.reload === 'replace' ? { label: 'Reload', run: runReload } : null;
+  /** The fresh record becomes what changes are worked out against; what was typed stays over it. */
+  async function keepTyped() {
+    const fresh = await reloadForm();
+    setSaved(fresh);
+    setValues((typed) => {
+      const next: Record<string, CellValue> = { ...fresh.values };
+      for (const id of touched.current) if (id in typed) next[id] = typed[id] ?? null;
+      return next;
+    });
+  }
+
+  // After a version conflict Reload fetches the saved record and replaces what was typed. After a refusal seen twice, or
+  // the form changing under the page, Reload fetches the form and record again and keeps what was typed.
+  const reloadAction = offer.reload === 'replace'
+    ? { label: 'Reload', run: () => runReload(reload) }
+    : offer.reload === 'keep' ? { label: 'Reload', run: () => runReload(keepTyped) } : null;
 
   return (
-    <FormFrame table={table} form={form} back={back} status={showSaved ? 'Saved' : ''} onSubmit={() => void submit()}
-      alert={<SaveAlert offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit()} reload={reloadAction} />}>
-      <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={saved} disabled={offer.lock} readOnly={busy} />
-      <button type="submit" className="primary" disabled={busy || offer.lock}>Save</button>
-    </FormFrame>
+    <>
+      <FormFrame table={table} form={form} back={back} status={showSaved ? 'Saved' : ''} onSubmit={() => void submit()}
+        alert={<SaveAlert offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit()} reload={reloadAction} />}>
+        <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={saved} disabled={offer.lock} readOnly={busy} />
+        <button type="submit" className="primary" disabled={busy || offer.lock}>Save</button>
+      </FormFrame>
+      {leave.prompt}
+    </>
   );
 }

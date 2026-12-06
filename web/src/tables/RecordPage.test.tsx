@@ -141,7 +141,7 @@ test('moving from one record to another fetches the second even when it is cache
   function Nav() { const navigate = useNavigate(); go = navigate; return null; }
   renderApp(<><App /><Nav /></>, '/tables/t1/records/r1', client);
   expect(await screen.findByDisplayValue('Tractor 1')).toBeInTheDocument();
-  act(() => go('/tables/t1/records/r2'));
+  act(() => { go('/tables/t1/records/r2'); });
   expect(await screen.findByDisplayValue('Fresh two')).toBeInTheDocument();
   expect(screen.queryByDisplayValue('Cached two')).not.toBeInTheDocument();
   expect(fetchMock.mock.calls.some((c) => String(c[0] instanceof Request ? c[0].url : c[0]).endsWith('/records/r2'))).toBe(true);

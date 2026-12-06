@@ -55,8 +55,13 @@ function NewEntryPage({ formId }: { formId: string }) {
     return record;
   }
 
+  async function reloadForm() {
+    const fresh = await form.refetch();
+    if (fresh.error) throw fresh.error;
+  }
+
   return (
-    <FormEntry table={view.table} form={view.form} timeZone={view.timeZone} back={backTo(view)} create={create}
+    <FormEntry table={view.table} form={view.form} timeZone={view.timeZone} back={backTo(view)} create={create} reloadForm={reloadForm}
       onSaved={(record) => navigate(`/forms/${formId}/records/${record.id}`, { state: { saved: true } })} />
   );
 }
@@ -121,8 +126,17 @@ function RecordThroughFormPage({ formId, recordId }: { formId: string; recordId:
     setGeneration((g) => g + 1);
   }
 
+  /** Fetches the form and the record again for the open edit, which keeps what was typed. */
+  async function reloadForm(): Promise<RecordDto> {
+    const [freshForm, freshRecord] = await Promise.all([form.refetch(), record.refetch()]);
+    if (freshForm.error) throw freshForm.error;
+    if (freshRecord.error) throw freshRecord.error;
+    if (!freshRecord.data) throw new Error('No record');
+    return freshRecord.data;
+  }
+
   return (
     <FormEdit key={generation} table={view.table} form={view.form} record={record.data} justSaved={justSaved && generation === 0}
-      back={back} update={update} reload={reload} />
+      back={back} update={update} reload={reload} reloadForm={reloadForm} />
   );
 }

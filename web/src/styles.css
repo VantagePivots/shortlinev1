@@ -222,6 +222,7 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 .choice-group button[aria-pressed='true']::before { content: '\2713'; content: '\2713' / ''; margin-right: 6px; }
 .choice-group + .cell-error { margin-top: 4px; }
 .form-fill > button[type='submit'] { margin-top: 8px; }
+.form-fill .form-actions { margin-top: 8px; flex-wrap: wrap; }
 /* While a form's save is out its controls keep focus but take nothing, and look it. */
 .form-fill [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .form-fill input[readonly] { background: var(--ground); }

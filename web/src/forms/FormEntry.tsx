@@ -1,21 +1,27 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CellValue, FormDef, RecordDto, TableDef } from '@shortline/shared';
 import { TODAY_DEFAULT, formInputs, todayIn } from '@shortline/shared/forms';
+import { ApiFailure } from '../api/client';
 import { isLinkValue, toWire, type WireValue } from '../tables/values';
-import { FormFields } from './FormFields';
+import { FormFields, focusField } from './FormFields';
 import { FormFrame, SaveAlert } from './FormFrame';
 import { useFormSave } from './useFormSave';
+import { changedSince, useLeaveGuard } from './useLeaveGuard';
+
+const GENERIC = 'Something went wrong. Try again.';
 
 export interface FormEntryProps {
   table: TableDef;
   form: FormDef;
   timeZone: string;
-  /** What the first entry starts with, over the form's defaults. */
+  /** What every entry starts with, over the form's defaults (and under the values kept from the last entry). */
   initial?: Record<string, CellValue>;
   back: { to: string; label: string };
   create(values: Record<string, WireValue>): Promise<RecordDto>;
   /** After Save. */
   onSaved(record: RecordDto): void;
+  /** Fetches the form again; what was typed is kept for the inputs still on it. */
+  reloadForm?(): Promise<unknown>;
 }
 
 /**
@@ -45,32 +51,114 @@ function entryToSend(form: FormDef, table: TableDef, values: Record<string, Cell
   return sent;
 }
 
-/** A new entry through a form. Nothing typed is changed by a failed save; the inputs take nothing while a save is out. */
-export function FormEntry({ table, form, timeZone, initial, back, create, onSaved }: FormEntryProps) {
-  const [values, setValues] = useState<Record<string, CellValue>>(() => ({ ...startingValues(form, table, timeZone, new Date()), ...initial }));
-  const save = useFormSave(form, table);
+/**
+ * The entry after one is saved with Save and add another: kept inputs as they were sent, every other from `initial` or its
+ * default now.
+ */
+function nextEntry(form: FormDef, table: TableDef, timeZone: string, initial: Record<string, CellValue> | undefined,
+  sent: Record<string, CellValue>): Record<string, CellValue> {
+  const next = { ...startingValues(form, table, timeZone, new Date()), ...initial };
+  for (const { entry, field } of formInputs(form.fields, table)) if (entry.keep) next[field.id] = sent[field.id] ?? null;
+  return next;
+}
+
+/** A saved record's name as the app shows it: its label, or `Record <id>` when it has none (the server's rule for a blank name). */
+const recordName = (record: RecordDto) => record.label || `Record ${record.id}`;
+
+/**
+ * A new entry through a form. Nothing typed is changed by a failed save; the inputs take nothing while a save is out.
+ * Save and add another saves and starts the next entry on the same page; leaving with typed values asks first.
+ */
+export function FormEntry({ table, form, timeZone, initial, back, create, onSaved, reloadForm }: FormEntryProps) {
+  // What this entry started with, and what it holds now; they differ once something is typed.
+  const [start, setStart] = useState<Record<string, CellValue>>(() => ({ ...startingValues(form, table, timeZone, new Date()), ...initial }));
+  const [values, setValues] = useState(start);
+  const [status, setStatus] = useState('');
+  const [reloadError, setReloadError] = useState<string | null>(null);
+  // Increased when a fresh entry is drawn, so the cursor goes to its first empty input once it is.
+  const [fresh, setFresh] = useState(0);
+  const save = useFormSave(form, table, { record: false });
   const { offer, busy } = save;
+  const inputs = formInputs(form.fields, table);
+  const inputIds = inputs.map(({ field }) => field.id);
+  const leave = useLeaveGuard(changedSince(inputIds, values, start));
+
+  // The form and table drawn, and every input this entry has had. When the form is fetched again, an input new to it starts
+  // from its default in the same render, so it is never drawn empty first; one that was on it before keeps what it held.
+  const [seen, setSeen] = useState(() => ({ form, table, ids: new Set(inputIds) }));
+  if (seen.form !== form || seen.table !== table) {
+    const added = inputIds.filter((id) => !seen.ids.has(id));
+    setSeen({ form, table, ids: new Set([...seen.ids, ...inputIds]) });
+    if (added.length > 0) {
+      const defaults = startingValues(form, table, timeZone, new Date());
+      const withDefaults = (all: Record<string, CellValue>) => ({ ...all, ...Object.fromEntries(added.map((id) => [id, defaults[id] ?? null])) });
+      setStart(withDefaults);
+      setValues(withDefaults);
+    }
+  }
+
+  useEffect(() => {
+    if (fresh === 0) return;
+    const empty = inputIds.find((id) => values[id] === undefined || values[id] === null || values[id] === '');
+    if (empty !== undefined) focusField(empty, false);
+  }, [fresh]);
 
   function change(fieldId: string, value: CellValue) {
     setValues((all) => ({ ...all, [fieldId]: value }));
     save.edited(fieldId);
   }
 
-  async function submit() {
-    const sent = entryToSend(form, table, values);
-    await save.run(async () => {
-      const record = await create(sent);
-      onSaved(record);
+  // Which button made the last save, so Try again repeats that save.
+  const lastAnother = useRef(false);
+
+  async function submit(another: boolean) {
+    if (busy) return;
+    lastAnother.current = another;
+    const shown = values;
+    const sent = entryToSend(form, table, shown);
+    setStatus('');
+    setReloadError(null);
+    const saved: { record?: RecordDto } = {};
+    const ok = await save.run(async () => {
+      saved.record = await create(sent);
+      if (another) return;
+      leave.allowLeave();
+      onSaved(saved.record);
     });
+    if (!ok || !another || !saved.record) return;
+    const next = nextEntry(form, table, timeZone, initial, shown);
+    setStart(next);
+    setValues(next);
+    setStatus(`Saved ${recordName(saved.record)}`);
+    setFresh((n) => n + 1);
   }
 
+  async function runReload() {
+    if (!reloadForm) return;
+    setReloadError(null);
+    try {
+      await reloadForm();
+      save.reloaded();
+    } catch (err) {
+      setReloadError(err instanceof ApiFailure ? err.message : GENERIC);
+    }
+  }
+
+  // Every reload offered here keeps what was typed: a new entry has no saved record to go back to, and is never locked.
+  const reloadAction = offer.reload && reloadForm ? { label: 'Reload the form', run: runReload } : null;
+
   return (
-    <FormFrame table={table} form={form} back={back} status="" onSubmit={() => void submit()}
-      // A refusal seen twice (offer.reload 'keep') gets only its message here. A new entry is never locked: a lock waits for
-      // a saved record to be fetched again, and there is none.
-      alert={<SaveAlert offer={offer} busy={busy} onTryAgain={() => void submit()} />}>
-      <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={null} readOnly={busy} />
-      <button type="submit" className="primary" disabled={busy}>Save</button>
-    </FormFrame>
+    <>
+      <FormFrame table={table} form={form} back={back} status={status} onSubmit={() => void submit(false)}
+        alert={<SaveAlert offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit(lastAnother.current)} reload={reloadAction} />}>
+        <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={null} readOnly={busy} />
+        <div className="actions form-actions">
+          <button type="submit" className="primary" disabled={busy}>Save</button>
+          {/* Pressing it leaves focus where it was, so a phone's keyboard stays up for the next entry. */}
+          <button type="button" disabled={busy} onMouseDown={(e) => e.preventDefault()} onClick={() => void submit(true)}>Save and add another</button>
+        </div>
+      </FormFrame>
+      {leave.prompt}
+    </>
   );
 }

@@ -1,6 +1,7 @@
 import { ApiFailure } from '../api/client';
 import { act, renderHook } from '@testing-library/react';
-import { listNames, RECORD_CHANGED, saveFailure, saveOffer, useSaveFailure, type SaveFailure, type SaveOffer } from './saveFailure';
+import { NOT_ON_FORM } from '@shortline/shared/forms';
+import { FORM_CHANGED, formChangedUnder, listNames, RECORD_CHANGED, saveFailure, saveOffer, useSaveFailure, type SaveFailure, type SaveOffer } from './saveFailure';
 
 const BUSY = 'Someone else is changing this app. Try again.';
 const OFFLINE = "Can't reach Shortline. Check your connection and try again.";
@@ -48,6 +49,8 @@ const offers: [string, SaveFailure | null, SaveOffer][] = [
     { alert: FORBIDDEN, fields: {}, tryAgain: false, reload: false, lock: false }],
   ['the same refusal twice', { kind: 'refused', message: FORBIDDEN, stuck: true },
     { alert: FORBIDDEN, fields: {}, tryAgain: false, reload: 'keep', lock: false }],
+  ['the form changing under the page', { kind: 'formChanged', fields: { f_year: 'Enter a number' } },
+    { alert: FORM_CHANGED, fields: { f_year: 'Enter a number' }, tryAgain: false, reload: 'keep', lock: false }],
 ];
 
 test.each(offers)('a form offers, after %s', (_name, failure, expected) => {
@@ -80,4 +83,38 @@ test('useSaveFailure: the same refusal twice is stuck; an edit, a success or a r
   }
   act(() => { result.current.edited(); });
   expect(result.current.failure).not.toBeNull();
+});
+
+const FORM_PAGE = { form: true, record: false };
+
+test('a form page reads a field that is not on the form, or a message under a field it does not show, as the form having changed', () => {
+  const notOnForm = new ApiFailure('invalid', 'Some fields need attention', { f_year: NOT_ON_FORM }, 422);
+  const notShown = new ApiFailure('invalid', 'Some fields need attention', { f_year: 'Enter a number', f_notes: 'Enter text' }, 422);
+  const ordinary = new ApiFailure('invalid', 'Some fields need attention', { f_year: 'Enter a number' }, 422);
+  expect(formChangedUnder(notOnForm, ['f_year'])).toBe(true);
+  expect(formChangedUnder(notShown, ['f_year'])).toBe(true);
+  expect(formChangedUnder(ordinary, ['f_year'])).toBe(false);
+  expect(formChangedUnder(new ApiFailure('forbidden', FORBIDDEN, undefined, 403), ['f_year'])).toBe(false);
+  expect(formChangedUnder(new Error('boom'), ['f_year'])).toBe(false);
+  // A message the person can act on stays under its input; the one saying the field left the form does not.
+  expect(saveFailure(notOnForm, ['f_year'], null, FORM_PAGE)).toEqual({ kind: 'formChanged', fields: {} });
+  expect(saveFailure(notShown, ['f_year'], null, FORM_PAGE)).toEqual({ kind: 'formChanged', fields: { f_year: 'Enter a number' } });
+  expect(saveFailure(ordinary, ['f_year'], null, FORM_PAGE)).toEqual({ kind: 'fields', fields: { f_year: 'Enter a number' }, others: [] });
+  // The record page is not a form: a message under another field is still a refusal there.
+  expect(saveFailure(notShown, ['f_year'], null)).toEqual({ kind: 'fields', fields: { f_year: 'Enter a number' }, others: ['Enter text'] });
+});
+
+test('a version conflict where there is no saved record offers Reload the form, and never the record\'s Reload', () => {
+  const conflict = new ApiFailure('conflict', CONFLICT, undefined, 409);
+  const onNew = saveFailure(conflict, [], null, FORM_PAGE);
+  expect(onNew).toEqual({ kind: 'formChanged', fields: {} });
+  expect(saveOffer(onNew)).toMatchObject({ alert: FORM_CHANGED, reload: 'keep', lock: false });
+  expect(saveOffer(onNew).alert).not.toContain('saved record');
+  expect(saveFailure(conflict, [], null, { form: true, record: true })).toEqual({ kind: 'conflict', message: CONFLICT });
+});
+
+test('useSaveFailure on a form page sorts by the page', () => {
+  const { result } = renderHook(() => useSaveFailure(FORM_PAGE));
+  act(() => { result.current.failed(new ApiFailure('invalid', 'x', { f_gone: NOT_ON_FORM }, 422), ['f_year']); });
+  expect(result.current.offer).toMatchObject({ alert: FORM_CHANGED, reload: 'keep' });
 });

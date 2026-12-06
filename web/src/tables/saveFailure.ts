@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { NOT_ON_FORM } from '@shortline/shared/forms';
 import { ApiFailure } from '../api/client';
 
 /** What a failed save means for whoever made it. */
@@ -6,18 +7,44 @@ export type SaveFailure =
   | { kind: 'fields'; fields: Record<string, string>; others: string[] } // messages for the given inputs; others: the rest
   | { kind: 'retry'; message: string } // trying the same save again may work
   | { kind: 'conflict'; message: string } // a version conflict: nothing more is sent until Reload
-  | { kind: 'refused'; message: string; stuck: boolean }; // trying again is unlikely to help; stuck once seen twice in a row
+  | { kind: 'refused'; message: string; stuck: boolean } // trying again is unlikely to help; stuck once seen twice in a row
+  | { kind: 'formChanged'; fields: Record<string, string> }; // the form changed under the page; fields: messages still under its inputs
+
+/** Where a save was made from: through a form (whose design can change under the page), and for a saved record or a new one. */
+export interface SavePage { form: boolean; record: boolean }
+
+/** The record page: every field of the table, for a record that may or may not be saved yet. */
+const RECORD_PAGE: SavePage = { form: false, record: true };
 
 const UNEXPECTED = 'Something went wrong. Try again.';
 
 /**
- * Sorts a failed save. `inputs` are the ids whose messages the caller shows under its own inputs; `previous` is the
- * caller's last failure (null after a success or a change to what is being saved), which makes a repeated refusal stuck.
+ * True when a save through a form was answered as if the form had changed under the page: a message says a field is not on
+ * the form, or a message is under a field the page does not show as an input.
  */
-export function saveFailure(err: unknown, inputs: readonly string[], previous: SaveFailure | null): SaveFailure {
+export function formChangedUnder(err: unknown, inputs: readonly string[]): boolean {
+  if (!(err instanceof ApiFailure)) return false;
+  return Object.entries(err.fields ?? {}).some(([id, message]) => message === NOT_ON_FORM || !inputs.includes(id));
+}
+
+/**
+ * Sorts a failed save. `inputs` are the ids whose messages the caller shows under its own inputs; `previous` is the
+ * caller's last failure (null after a success or a change to what is being saved), which makes a repeated refusal stuck;
+ * `page` says where the save was made from.
+ */
+export function saveFailure(err: unknown, inputs: readonly string[], previous: SaveFailure | null): Exclude<SaveFailure, { kind: 'formChanged' }>;
+export function saveFailure(err: unknown, inputs: readonly string[], previous: SaveFailure | null, page: SavePage): SaveFailure;
+export function saveFailure(err: unknown, inputs: readonly string[], previous: SaveFailure | null, page: SavePage = RECORD_PAGE): SaveFailure {
   if (!(err instanceof ApiFailure)) return { kind: 'retry', message: UNEXPECTED };
   if (err.code === 'busy' || err.code === 'rate_limited' || err.status === 0 || err.status >= 500) return { kind: 'retry', message: err.message };
-  if (err.code === 'conflict') return { kind: 'conflict', message: err.message };
+  if (page.form && formChangedUnder(err, inputs)) {
+    // Messages the person can act on stay under their inputs; one saying a field left the form goes with the reload.
+    const fields = Object.fromEntries(Object.entries(err.fields ?? {}).filter(([id, message]) => inputs.includes(id) && message !== NOT_ON_FORM));
+    return { kind: 'formChanged', fields };
+  }
+  // A form with no saved record behind it has no version to conflict with: what changed is what the page was drawn from,
+  // so it is offered the way a changed form is, never a Reload of a record there is not.
+  if (err.code === 'conflict') return page.form && !page.record ? { kind: 'formChanged', fields: {} } : { kind: 'conflict', message: err.message };
   const fields: Record<string, string> = {};
   const others: string[] = [];
   for (const [id, message] of Object.entries(err.fields ?? {})) {
@@ -44,6 +71,9 @@ export function offersReload(failure: SaveFailure): boolean {
 /** What a form editing one record says after a version conflict: Reload replaces what was typed. */
 export const RECORD_CHANGED = 'This record was changed by someone else. Reload shows the saved record; what you typed will be replaced.';
 
+/** What a page filled in through a form says when the form changed under it: the reload keeps what was typed. */
+export const FORM_CHANGED = 'This form has changed since you opened it. Reload it to carry on; what you typed is kept.';
+
 /** Names in a sentence: `A`, `A and B`, `A, B and C`, or the first three and how many more. */
 export function listNames(names: readonly string[]): string {
   if (names.length <= 1) return names[0] ?? '';
@@ -62,7 +92,8 @@ export interface SaveOffer {
   /**
    * Offer the page's reload (`Reload` for a record, `Reload the form` where there is no record to fetch), and which:
    * `replace` fetches the saved record and replaces what was typed (after a version conflict); `keep` fetches the form's
-   * table and record again and keeps what was typed (after a refusal seen twice); false offers none.
+   * form or table, and the record where there is one, again and keeps what was typed (after a refusal seen twice, or the
+   * form changing under the page); false offers none.
    */
   reload: 'replace' | 'keep' | false;
   /** The inputs and the form's buttons take nothing until the reload. */
@@ -82,6 +113,8 @@ export function saveOffer(failure: SaveFailure | null): SaveOffer {
       return { ...none, alert: RECORD_CHANGED, reload: 'replace', lock: true };
     case 'refused':
       return { ...none, alert: failure.message, reload: offersReload(failure) ? 'keep' : false };
+    case 'formChanged':
+      return { ...none, alert: FORM_CHANGED, fields: failure.fields, reload: 'keep' };
   }
 }
 
@@ -103,8 +136,11 @@ export interface SaveFailureState {
   reloaded(): void;
 }
 
-/** Keeps a form page's failed save and when a refusal counts as the same one twice; the record page and the form pages share it. */
-export function useSaveFailure(): SaveFailureState {
+/**
+ * Keeps a form page's failed save and when a refusal counts as the same one twice; the record page and the form pages share
+ * it. `page` says where the saves are made from (the record page when not given).
+ */
+export function useSaveFailure(page: SavePage = RECORD_PAGE): SaveFailureState {
   const [failure, setFailure] = useState<SaveFailure | null>(null);
   // Changed by edits without a render, so typing does not redraw the page.
   const last = useRef<SaveFailure | null>(null);
@@ -113,7 +149,7 @@ export function useSaveFailure(): SaveFailureState {
     offer: saveOffer(failure),
     sending: () => setFailure(null),
     failed(err, inputs) {
-      const next = saveFailure(err, inputs, last.current);
+      const next = saveFailure(err, inputs, last.current, page);
       last.current = next;
       setFailure(next);
       return saveOffer(next);

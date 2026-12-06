@@ -1,9 +1,11 @@
 import { fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useLocation } from 'react-router-dom';
 import { App } from '../App';
+import { FormEntry } from './FormEntry';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { RECORD_CHANGED } from '../tables/saveFailure';
-import { everything, loadView, pickerLists, saved1 } from './fixtures';
+import { FORM_CHANGED, RECORD_CHANGED } from '../tables/saveFailure';
+import { NORTH, entry, everything, loadEntry, loads, loadView, pickerLists, saved1 } from './fixtures';
 
 const BUSY = 'Someone else is changing this app. Try again.';
 const base = { 'GET /api/me': { body: owner }, 'GET /api/forms/fm1': { body: loadView }, ...pickerLists };
@@ -249,14 +251,18 @@ test('while an entry is on its way the input being typed in keeps focus and take
   expect(calls('POST')).toHaveLength(1);
 });
 
-test('a conflict on a new entry shows its message and leaves the entry editable', async () => {
+test('a conflict on a new entry offers Reload the form, never a Reload of a record there is not, and leaves the entry editable', async () => {
   mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 409, body: { error: { code: 'conflict', message: 'Changed' } } } });
   renderApp(<App />, '/forms/fm1');
   const user = userEvent.setup();
   await screen.findByRole('heading', { name: 'Load entry' });
   await user.type(screen.getByLabelText('Ticket'), 'T-9');
   await user.click(screen.getByRole('button', { name: 'Save' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent(RECORD_CHANGED);
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(FORM_CHANGED);
+  expect(alert).not.toHaveTextContent(RECORD_CHANGED);
+  expect(within(alert).getByRole('button', { name: 'Reload the form' })).toBeInTheDocument();
+  expect(within(alert).queryByRole('button', { name: 'Reload' })).not.toBeInTheDocument();
   expect(screen.getByLabelText('Ticket')).toBeEnabled();
   expect(screen.getByLabelText('Ticket')).toHaveValue('T-9');
   expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
@@ -339,4 +345,310 @@ test('while the entry is on its way, buttons, the choice list and the link picke
   for (const control of held) expect(control).not.toHaveAttribute('aria-disabled');
   await user.click(within(size).getByRole('button', { name: 'S' }));
   expect(within(size).getByRole('button', { name: 'S' })).toHaveAttribute('aria-pressed', 'true');
+});
+
+function Where() {
+  const location = useLocation();
+  return <output aria-label="Where">{`${location.pathname} ${location.key}`}</output>;
+}
+
+test('Save and add another saves, says so, and opens the next entry with the kept fields filled and the cursor on the first empty one', async () => {
+  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 201, body: saved1 } });
+  renderApp(<><App /><Where /></>, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  const where = screen.getByLabelText('Where').textContent;
+  await fillLoad(user);
+  await user.click(screen.getByRole('button', { name: 'Save and add another' }));
+  expect(await screen.findByText('Saved T-101')).toBeInTheDocument();
+  expect(within(screen.getByRole('group', { name: 'Farm unit' })).getByRole('link', { name: 'North 40' })).toBeInTheDocument();
+  expect(within(screen.getByRole('group', { name: 'Truck' })).getByRole('link', { name: 'Truck 1' })).toBeInTheDocument();
+  for (const name of ['Ticket', 'Gross', 'Tare']) expect(screen.getByLabelText(name)).toHaveValue('');
+  expect(screen.getByLabelText('Ticket')).toHaveFocus();
+  expect(screen.queryByLabelText('Net weight')).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Where').textContent).toBe(where);
+  await user.type(screen.getByLabelText('Ticket'), 'T-102');
+  await user.type(screen.getByLabelText('Gross'), '61000.5');
+  await user.click(screen.getByRole('button', { name: 'Save and add another' }));
+  await vi.waitFor(() => expect(bodies('POST')).toHaveLength(2));
+  expect(bodies('POST')[1]).toEqual({ values: { f_unit: '1', f_truck: '5', f_ticket: 'T-102', f_gross: 61000.5 } });
+  expect(window.localStorage.length + window.sessionStorage.length).toBe(0);
+});
+
+/** Answers the Load entry form; each POST waits for its own `gate.release`, then answers with `saved1`. */
+function gatedLoads() {
+  const gate = { release: () => {} };
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (url.pathname === '/api/forms/fm1') return JSON.stringify(loadView);
+    const listed = pickerLists[`GET ${url.pathname}` as keyof typeof pickerLists];
+    if (req.method === 'GET' && listed) return JSON.stringify(listed.body);
+    if (req.method === 'POST') {
+      await new Promise<void>((resolve) => { gate.release = resolve; });
+      return { status: 201, body: JSON.stringify(saved1) };
+    }
+    return { status: 404, body: '{}' };
+  });
+  return gate;
+}
+
+test('while Save and add another is out, both buttons are disabled and the input that had focus keeps it; then the cursor moves to the first empty input', async () => {
+  const gate = gatedLoads();
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await fillLoad(user);
+  const tare = screen.getByLabelText('Tare');
+  expect(tare).toHaveFocus();
+  await user.click(screen.getByRole('button', { name: 'Save and add another' }));
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save and add another' })).toBeDisabled());
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  expect(tare).toHaveFocus();
+  expect(tare).toHaveAttribute('readonly');
+  gate.release();
+  expect(await screen.findByText('Saved T-101')).toBeInTheDocument();
+  expect(screen.getByLabelText('Ticket')).toHaveFocus();
+  expect(screen.getByRole('button', { name: 'Save and add another' })).toBeEnabled();
+});
+
+test('a double tap on Save and add another sends one entry', async () => {
+  const gate = gatedLoads();
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await fillLoad(user);
+  await user.dblClick(screen.getByRole('button', { name: 'Save and add another' }));
+  await vi.waitFor(() => expect(calls('POST')).toHaveLength(1));
+  // The answer is still held back, so a second entry could only have been sent by the second tap.
+  await user.click(screen.getByRole('button', { name: 'Save and add another' }));
+  expect(calls('POST')).toHaveLength(1);
+  gate.release();
+  expect(await screen.findByText('Saved T-101')).toBeInTheDocument();
+  expect(calls('POST')).toHaveLength(1);
+});
+
+test('the next entry starts with today\'s date as it is then', async () => {
+  const shownDate = { ...loadView, form: { ...loadView.form,
+    fields: loadView.form.fields.map((e) => (e.fieldId === 'f_date' ? { ...e, hidden: false } : e)) } };
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-05T07:59:00Z'));     // 23:59 on the 4th in Los Angeles
+  try {
+    mockApi({ ...base, 'GET /api/forms/fm1': { body: shownDate }, 'POST /api/forms/fm1/records': { status: 201, body: saved1 } });
+    renderApp(<App />, '/forms/fm1');
+    const user = userEvent.setup();
+    expect(await screen.findByLabelText('Date')).toHaveValue('2026-12-04');
+    await fillLoad(user);
+    vi.setSystemTime(new Date('2026-12-05T08:01:00Z'));
+    await user.click(screen.getByRole('button', { name: 'Save and add another' }));
+    await screen.findByText('Saved T-101');
+    expect(screen.getByLabelText('Date')).toHaveValue('2026-12-05');
+    expect(bodies('POST')[0].values.f_date).toBe('2026-12-04');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a kept input cleared before saving starts empty in the next entry, and takes the cursor', async () => {
+  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 201, body: saved1 } });
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await fillLoad(user);
+  await user.click(within(screen.getByRole('group', { name: 'Truck' })).getByRole('button', { name: 'Clear' }));
+  await user.click(screen.getByRole('button', { name: 'Save and add another' }));
+  await screen.findByText('Saved T-101');
+  expect(bodies('POST')[0].values).not.toHaveProperty('f_truck');
+  expect(within(screen.getByRole('group', { name: 'Farm unit' })).getByRole('link', { name: 'North 40' })).toBeInTheDocument();
+  expect(screen.getByRole('searchbox', { name: 'Search for Truck' })).toHaveFocus();
+});
+
+test('a saved record with no name is named as the rest of the app names it', async () => {
+  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 201, body: { ...saved1, label: '' } } });
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await user.type(screen.getByLabelText('Ticket'), 'T-101');
+  await user.click(screen.getByRole('button', { name: 'Save and add another' }));
+  expect(await screen.findByText('Saved Record l1')).toBeInTheDocument();
+});
+
+test('leaving with typed values asks first; Stay keeps them and Leave goes', async () => {
+  mockApi(base);
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await user.type(screen.getByLabelText('Ticket'), 'T-101');
+  const closing = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(closing);
+  expect(closing.defaultPrevented).toBe(true);
+  const back = screen.getByRole('link', { name: 'Back to tables' });
+  await user.click(back);
+  const ask = await screen.findByRole('alertdialog', { name: 'Leave this form? What you typed will be lost.' });
+  // Staying is where a stray Enter lands.
+  expect(within(ask).getByRole('button', { name: 'Stay' })).toHaveFocus();
+  await user.click(within(ask).getByRole('button', { name: 'Stay' }));
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  expect(back).toHaveFocus();
+  expect(screen.getByLabelText('Ticket')).toHaveValue('T-101');
+  await user.click(screen.getByRole('link', { name: 'Back to tables' }));
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Leave' }));
+  expect(await screen.findByRole('button', { name: 'New table' })).toBeInTheDocument();
+});
+
+test('typing a value and taking it back out is no change', async () => {
+  mockApi(base);
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await user.type(screen.getByLabelText('Ticket'), 'T');
+  await user.clear(screen.getByLabelText('Ticket'));
+  const closing = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(closing);
+  expect(closing.defaultPrevented).toBe(false);
+});
+
+test('an untouched entry, or a fresh one holding only kept values, leaves without asking', async () => {
+  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 201, body: saved1 } });
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  const closing = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(closing);
+  expect(closing.defaultPrevented).toBe(false);
+  await fillLoad(user);
+  await user.click(screen.getByRole('button', { name: 'Save and add another' }));
+  await screen.findByText('Saved T-101');
+  const again = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(again);
+  expect(again.defaultPrevented).toBe(false);
+  await user.click(screen.getByRole('link', { name: 'Back to tables' }));
+  expect(await screen.findByRole('button', { name: 'New table' })).toBeInTheDocument();
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+});
+
+test('Save goes to the saved record without asking, and leaves no leave prompt behind', async () => {
+  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 201, body: saved1 }, 'GET /api/tables/t12/records/l1': { body: saved1 } });
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await fillLoad(user);
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText('Saved')).toBeInTheDocument();
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  const closing = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(closing);
+  expect(closing.defaultPrevented).toBe(false);
+});
+
+test('a save refused because the form changed offers Reload the form, which keeps what was typed for the fields still on it', async () => {
+  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention',
+    fields: { f_ticket: 'This field is not on this form' } } } } });
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await fillLoad(user);
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('This form has changed since you opened it. Reload it to carry on; what you typed is kept.');
+  const withoutTicket = { ...loadView, form: { ...loadView.form, fields: loadView.form.fields.filter((e) => e.fieldId !== 'f_ticket') } };
+  mockApi({ ...base, 'GET /api/forms/fm1': { body: withoutTicket }, 'POST /api/forms/fm1/records': { status: 201, body: saved1 },
+    'GET /api/tables/t12/records/l1': { body: saved1 } });
+  await user.click(within(alert).getByRole('button', { name: 'Reload the form' }));
+  await vi.waitFor(() => expect(screen.queryByLabelText('Ticket')).not.toBeInTheDocument());
+  expect(screen.getByLabelText('Gross')).toHaveValue('80000');
+  expect(within(screen.getByRole('group', { name: 'Farm unit' })).getByRole('link', { name: 'North 40' })).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByText('Saved');
+  expect(bodies('POST')[1]).toEqual({ values: { f_unit: '1', f_truck: '5', f_gross: 80000, f_tare: 30000 } });
+  // Ticket was typed, but it left the form, so it is not sent.
+  expect(bodies('POST')[1].values).not.toHaveProperty('f_ticket');
+});
+
+test('a message under a field the page does not show offers Reload the form and keeps every typed value', async () => {
+  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention',
+    fields: { f_notes: 'Enter text' } } } } });
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await fillLoad(user);
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(FORM_CHANGED);
+  expect(alert).not.toHaveTextContent('Enter text');
+  const withNotes = { ...loadView, form: { ...loadView.form, fields: [...loadView.form.fields, entry('f_notes', { default: 'Wet' })] } };
+  mockApi({ ...base, 'GET /api/forms/fm1': { body: withNotes } });
+  await user.click(within(alert).getByRole('button', { name: 'Reload the form' }));
+  // An input newly on the form starts from its default; every typed value is still there.
+  expect(await screen.findByLabelText('Notes')).toHaveValue('Wet');
+  expect(screen.getByLabelText('Ticket')).toHaveValue('T-101');
+  expect(screen.getByLabelText('Gross')).toHaveValue('80000');
+  expect(screen.getByLabelText('Tare')).toHaveValue('30000');
+  expect(within(screen.getByRole('group', { name: 'Farm unit' })).getByRole('link', { name: 'North 40' })).toBeInTheDocument();
+  expect(within(screen.getByRole('group', { name: 'Truck' })).getByRole('link', { name: 'Truck 1' })).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+test('a reload of the form that fails says why and keeps the entry', async () => {
+  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention',
+    fields: { f_ticket: 'This field is not on this form' } } } } });
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await user.type(screen.getByLabelText('Ticket'), 'T-101');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  mockApi({ ...base, 'GET /api/forms/fm1': { status: 503, body: { error: { code: 'busy', message: BUSY } } } });
+  await user.click(within(alert).getByRole('button', { name: 'Reload the form' }));
+  await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(BUSY));
+  expect(screen.getByLabelText('Ticket')).toHaveValue('T-101');
+});
+
+test('a save refused the same way twice offers Reload the form', async () => {
+  const FORBIDDEN = "You don't have access to this table";
+  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 403, body: { error: { code: 'forbidden', message: FORBIDDEN } } } });
+  renderApp(<App />, '/forms/fm1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load entry' });
+  await user.type(screen.getByLabelText('Ticket'), 'T-101');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(FORBIDDEN);
+  expect(screen.queryByRole('button', { name: 'Reload the form' })).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('button', { name: 'Reload the form' })).toBeInTheDocument();
+  expect(screen.getByLabelText('Ticket')).toHaveValue('T-101');
+  const formGets = () => fetchMock.mock.calls.filter((c) => String(c[0]) === '/api/forms/fm1').length;
+  const before = formGets();
+  await user.click(screen.getByRole('button', { name: 'Reload the form' }));
+  await vi.waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  expect(formGets()).toBe(before + 1);
+  expect(screen.getByLabelText('Ticket')).toHaveValue('T-101');
+});
+
+test('every entry after Save and add another starts with the values the page gave it again, and is not a change', async () => {
+  // Farm unit is not kept here: it comes back because the page gives it, as when adding from a farm unit's own page.
+  const notKept = { ...loadEntry, fields: loadEntry.fields.map((e) => (e.fieldId === 'f_unit' ? { ...e, keep: false } : e)) };
+  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 201, body: saved1 } });
+  const create = vi.fn(async (values: Record<string, unknown>) => {
+    await fetch('/api/forms/fm1/records', { method: 'POST', body: JSON.stringify({ values }) });
+    return saved1;
+  });
+  renderApp(<FormEntry table={loads} form={notKept} timeZone="America/Los_Angeles" initial={{ f_unit: NORTH }}
+    back={{ to: '/', label: 'Back' }} create={create} onSaved={() => {}} />);
+  const user = userEvent.setup();
+  expect(within(await screen.findByRole('group', { name: 'Farm unit' })).getByRole('link', { name: 'North 40' })).toBeInTheDocument();
+  await pick(user, 'Truck', 'Truck 1');
+  await user.type(screen.getByLabelText('Ticket'), 'T-101');
+  await user.click(screen.getByRole('button', { name: 'Save and add another' }));
+  await screen.findByText('Saved T-101');
+  expect(within(screen.getByRole('group', { name: 'Farm unit' })).getByRole('link', { name: 'North 40' })).toBeInTheDocument();
+  const closing = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(closing);
+  expect(closing.defaultPrevented).toBe(false);
+  await user.type(screen.getByLabelText('Ticket'), 'T-102');
+  await user.click(screen.getByRole('button', { name: 'Save and add another' }));
+  await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+  expect(create.mock.calls[1]?.[0]).toEqual({ f_unit: '1', f_truck: '5', f_ticket: 'T-102' });
+  expect(bodies('POST')[1]).toEqual({ values: { f_unit: '1', f_truck: '5', f_ticket: 'T-102' } });
 });

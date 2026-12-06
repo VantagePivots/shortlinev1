@@ -12,7 +12,7 @@ type CellErrors = Record<string, Record<string, string>>; // record id -> field 
  * A save that failed for a reason that is not a field message. Each failure is a new object so the cell notices a repeat.
  * `seq` is the commit it was for: only a failure of the cell's latest commit may be retried.
  */
-type Failure = Exclude<SaveFailure, { kind: 'fields' }> & { seq: number };
+type Failure = Exclude<SaveFailure, { kind: 'fields' } | { kind: 'formChanged' }> & { seq: number };
 /**
  * The last value committed from a cell that no save has confirmed yet. `seq` rises with every commit from that cell,
  * so a save that returns for an older commit cannot clear or replace it.

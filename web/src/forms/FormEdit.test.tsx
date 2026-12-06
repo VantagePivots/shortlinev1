@@ -1,4 +1,4 @@
-import { act, screen } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient } from '@tanstack/react-query';
 import { App } from '../App';
@@ -127,4 +127,74 @@ test('a record id that is not a plain id is asked for inside the form\'s table, 
   expect(await screen.findByText("This record doesn't exist or you don't have access to it.")).toBeInTheDocument();
   const asked = fetchMock.mock.calls.map((c) => new URL(String(c[0]), 'http://localhost').pathname).filter((p) => p !== '/api/me');
   expect(asked).toEqual(['/api/forms/fm1', '/api/tables/t12/records/..%2F..%2Fme']);
+});
+
+test('leaving a record with typed changes asks first; once saved it leaves without asking', async () => {
+  const after = { ...load(1, { ...saved1.values, f_gross: 81000, f_net: 51000 }), version: 2 };
+  mockApi({ ...base, 'PATCH /api/forms/fm1/records/l1': { body: after } });
+  renderApp(<App />, '/forms/fm1/records/l1');
+  const user = userEvent.setup();
+  const gross = await screen.findByLabelText('Gross');
+  const untouched = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(untouched);
+  expect(untouched.defaultPrevented).toBe(false);
+  await user.clear(gross);
+  await user.type(gross, '81000');
+  const closing = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(closing);
+  expect(closing.defaultPrevented).toBe(true);
+  await user.click(screen.getByRole('link', { name: 'Back to tables' }));
+  const ask = await screen.findByRole('alertdialog', { name: 'Leave this form? What you typed will be lost.' });
+  await user.click(within(ask).getByRole('button', { name: 'Stay' }));
+  expect(screen.getByLabelText('Gross')).toHaveValue('81000');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText('Saved')).toBeInTheDocument();
+  const saved = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(saved);
+  expect(saved.defaultPrevented).toBe(false);
+  await user.click(screen.getByRole('link', { name: 'Back to tables' }));
+  expect(await screen.findByRole('button', { name: 'New table' })).toBeInTheDocument();
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+});
+
+test('the same value typed back over a change is no change, and leaves without asking', async () => {
+  mockApi(base);
+  renderApp(<App />, '/forms/fm1/records/l1');
+  const user = userEvent.setup();
+  const gross = await screen.findByLabelText('Gross');
+  await user.clear(gross);
+  await user.type(gross, '80000');
+  const closing = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(closing);
+  expect(closing.defaultPrevented).toBe(false);
+});
+
+test('a save refused the same way twice offers Reload, which fetches the form and record again and keeps what was typed', async () => {
+  const FORBIDDEN = "You don't have access to this table";
+  mockApi({ ...base, 'PATCH /api/forms/fm1/records/l1': { status: 403, body: { error: { code: 'forbidden', message: FORBIDDEN } } } });
+  renderApp(<App />, '/forms/fm1/records/l1');
+  const user = userEvent.setup();
+  const gross = await screen.findByLabelText('Gross');
+  await user.clear(gross);
+  await user.type(gross, '81000');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(FORBIDDEN);
+  expect(screen.queryByRole('button', { name: 'Reload' })).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const reload = await screen.findByRole('button', { name: 'Reload' });
+  const fresh = { ...load(1, { ...saved1.values, f_tare: 31000 }), version: 3 };
+  const after = { ...load(1, { ...fresh.values, f_gross: 81000 }), version: 4 };
+  mockApi({ ...base, 'GET /api/tables/t12/records/l1': { body: fresh }, 'PATCH /api/forms/fm1/records/l1': { body: after } });
+  const formsBefore = gets('/api/forms/fm1').length;
+  const recordsBefore = gets('/api/tables/t12/records/l1').length;
+  await user.click(reload);
+  await vi.waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  expect(gets('/api/forms/fm1').length).toBe(formsBefore + 1);
+  expect(gets('/api/tables/t12/records/l1').length).toBe(recordsBefore + 1);
+  // What was typed stays; what was not shows the fresh record.
+  expect(screen.getByLabelText('Gross')).toHaveValue('81000');
+  expect(screen.getByLabelText('Tare')).toHaveValue('31000');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText('Saved')).toBeInTheDocument();
+  expect(patches().at(-1)).toEqual(['/api/forms/fm1/records/l1', { version: 3, values: { f_gross: 81000 } }]);
 });
