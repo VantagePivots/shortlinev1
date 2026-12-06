@@ -1038,7 +1038,7 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
 
   // Its thumbnail was made in the browser from the upright photo: 267 x 400, drawn as a 72 px square.
   const thumb = shown.locator('img');
-  await expect.poll(() => thumb.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(267);
+  await expect.poll(() => thumb.evaluate((img: HTMLImageElement) => img.naturalWidth), { timeout: 15_000 }).toBe(267);
   expect(await thumb.evaluate((img: HTMLImageElement) => [img.naturalHeight, img.getBoundingClientRect().width, img.getBoundingClientRect().height]))
     .toEqual([400, 72, 72]);
   if (isPhone(info)) {
@@ -1103,13 +1103,27 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
     { name: 'invoice.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n') },
   ]);
   // The large picture was redrawn as a JPEG; the small one and the PDF went as they are. They join in the order they finish.
-  for (const name of ['left.jpg', 'right.png', 'invoice.pdf']) await expect(photos.getByRole('link', { name: `Open ${name}` })).toBeVisible();
+  // Decoding and redrawing the large picture is the slowest step, in WebKit most of all.
+  for (const name of ['left.jpg', 'right.png', 'invoice.pdf']) await expect(photos.getByRole('link', { name: `Open ${name}` })).toBeVisible({ timeout: 15_000 });
   await expect(photos.getByRole('link', { name: 'Open invoice.pdf' })).toContainText('PDF');
   await expect(page.getByText('Wait for the uploads to finish')).toHaveCount(0);
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'attachment-record');
   await press(info, page.getByRole('button', { name: 'Save', exact: true }));
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+
+  // The grid draws the first two of the three files and says how many there are.
+  let filesCell: Locator;
+  if (isPhone(info)) {
+    await expect(page.getByRole('link', { name: 'Open record 1' })).toBeVisible();
+    await expect(page.getByRole('row').nth(1)).toContainText('3 files');
+    filesCell = page.getByRole('row').nth(1).locator('.grid-files');
+  } else {
+    await expect(page.getByLabel('Title for record 1')).toHaveValue('Hydraulic leak');
+    filesCell = page.getByRole('link', { name: 'Photos for record 1: 3 files' });
+    await expect(filesCell).toBeVisible();
+  }
+  await expect(filesCell.locator('.file-thumb')).toHaveCount(2);
 
   // Deleting the field would take the three files with it, and says so; it is left alone.
   await page.getByRole('button', { name: 'Field options for Photos' }).click();

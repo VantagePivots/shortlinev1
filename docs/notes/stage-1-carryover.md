@@ -35,7 +35,7 @@ Items deliberately left for later stages.
 - A HEIC photo on a browser that cannot decode it is sent as it is and shows the `Photo` mark in place of a thumbnail.
 - The leave question and the "record was changed" message say "what you typed" about added files too.
 - The record page does not mark a required field before Save (true of every field kind there).
-- From the field menu, a delete question's focus starts on the dialog, not on `Cancel`.
+- Every delete question (field, table, record) puts focus on the dialog box, not on `Cancel`, in a real browser; a test in jsdom puts it on `Cancel`. Enter on the box deletes nothing.
 
 ## Forms, later
 
@@ -94,7 +94,7 @@ Items deliberately left for later stages.
 - One account sending as many slow reads as the pool has connections (ten) delays every account's requests, the health check included, for up to the time limit, and sending them again keeps it so. A per-account limit on concurrent record reads, and a separate connection for the health check, are needed before launch.
 - The read guard drops formulas at a different point on each table, since each read has its own budget: a formula left out on its own table can still show through another table's lookup, and a record-name formula left out there (records read `Record <id>`) still names those records in other tables' links.
 - The read-back after a write is planned under the write's decision (`add` or `change`), and lists under `view`. Once hidden fields differ per action (stage 5), the guard could cut at a different point for the read-back than for a list.
-- Virus scanning of uploads. Today files are served only to members of the same account, kinds are restricted by their bytes, and nothing served can run in the app's origin.
+- Virus scanning of uploads. Today a file is served only to people who may see its record (and, before it is attached, to the person who uploaded it); kinds are decided from the bytes, so no web page, script or SVG can be attached; and everything but a PDF is served sandboxed. A PDF opens in the browser's own viewer without `sandbox` (it carries `default-src 'none'` and `nosniff`), so what a PDF can do rests on that viewer.
 - Check on a real iPhone and a real Android phone that `Take photo` opens the camera, that a HEIC photo from the library uploads and shows, and that progress moves on a weak signal.
 - Check in real Chrome, Safari and Firefox that a PDF opens in its tab. A PDF is served inline with `Content-Security-Policy: default-src 'none'` and without `sandbox`, because a browser's own viewer does not draw a sandboxed document; if a browser's viewer refuses it even so, serve PDFs as downloads.
 - Nothing tells an operator when the files directory's disk is full (uploads then answer "Files can't be stored right now. Try again later.").

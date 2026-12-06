@@ -1,5 +1,5 @@
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { resolve } from 'node:path';
 
 const DEFAULT_ADMIN_URL = 'postgres://shortline:shortline@localhost:5432/shortline';
 
@@ -12,7 +12,10 @@ export function databaseUrls(env: NodeJS.ProcessEnv = process.env): { admin: str
   return { admin, name, url: url.toString() };
 }
 
-/** Where the API started for the browser tests keeps attached files: outside the repository, emptied before each run. */
+/**
+ * Where the API started for the browser tests keeps attached files: outside the repository, emptied before each run.
+ * Absolute whatever `TMPDIR` holds, so the reset script (run in `e2e/`) and the API (run in `server/`) mean one folder.
+ */
 export function filesDir(): string {
-  return join(tmpdir(), 'shortline-e2e-files');
+  return resolve(tmpdir(), 'shortline-e2e-files');
 }
