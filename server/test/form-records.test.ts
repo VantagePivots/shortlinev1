@@ -4,7 +4,8 @@ import { createForm, readForm } from '../src/forms/service.js';
 import { createThroughForm, formValues, updateThroughForm } from '../src/forms/records.js';
 import { RecordStore } from '../src/records/store.js';
 import { authorize } from '../src/access/authorize.js';
-import { deleteField } from '../src/schema/service.js';
+import { addField, deleteField } from '../src/schema/service.js';
+import { storedFile } from './files.js';
 import { trackHarnesses } from './harness.js';
 import { buildHauling, entry, loadEntry, type Hauling } from './hauling.js';
 
@@ -244,4 +245,25 @@ test('the shared todayIn agrees with core.formula_today at the same instant', as
       `select floor(extract(epoch from now()) * 1000)::bigint::text as ms, core.formula_today($1)::text as d`, [zone]);
     expect(todayIn(zone, new Date(Number(row!.ms))), zone).toBe(row!.d);
   }
+});
+
+test('a form that requires an attachment field refuses no files and an empty list, on a new entry and on a change', async () => {
+  const s = await buildHauling(makeHarness);
+  const photos = (await addField(s.h.pool, s.ctx, s.loads.id, { name: 'Photos', type: 'attachment' })).id;
+  await s.reload();
+  const form = await createForm(s.h.pool, s.store, s.ctx, s.loads.id,
+    { name: 'With photos', fields: [entry(s.f.unit), entry(s.f.truck), entry(photos, { required: true })] });
+  const typed = { [s.f.unit]: s.r.north.id, [s.f.truck]: s.r.truck1.id };
+  const required = { [photos]: 'This field is required' };
+  await refused(createThroughForm(s.h.pool, s.store, s.ctx, form.id, typed), required);
+  await refused(createThroughForm(s.h.pool, s.store, s.ctx, form.id, { ...typed, [photos]: [] }), required);
+  await refused(createThroughForm(s.h.pool, s.store, s.ctx, form.id, { ...typed, [photos]: null }), required);
+  await refused(createThroughForm(s.h.pool, s.store, s.ctx, form.id, { ...typed, [photos]: 'x' }), { [photos]: 'Give the files as a list' });
+  expect(await loadCount(s)).toBe(0);
+  const file = await storedFile(s.h, { accountId: s.ctx.accountId, tableId: s.loads.id, fieldId: photos, uploadedBy: s.ctx.userId });
+  const made = await createThroughForm(s.h.pool, s.store, s.ctx, form.id, { ...typed, [photos]: [file] });
+  expect((made.values[photos] as { id: string }[]).map((f) => f.id)).toEqual([file]);
+  await refused(updateThroughForm(s.h.pool, s.store, s.ctx, form.id, made.id, 1, { [photos]: [] }), required);
+  const changed = await updateThroughForm(s.h.pool, s.store, s.ctx, form.id, made.id, 1, { [s.f.unit]: s.r.south.id });
+  expect([changed.version, (changed.values[photos] as { id: string }[]).map((f) => f.id)]).toEqual([2, [file]]);
 });

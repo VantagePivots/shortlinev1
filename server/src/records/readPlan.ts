@@ -17,8 +17,11 @@ export type SortCast = 'text' | 'numeric' | 'date' | 'boolean';
 export interface RelatedTable { table: TableDef; decision: Decision }   // the caller's 'view' decision on that table
 export type Related = ReadonlyMap<string, RelatedTable>;                // keyed by table id
 
-/** What a field's raw value turns into: a number, a link, or the text or boolean Postgres returns (dates as 'YYYY-MM-DD'). */
-export type ReadAs = 'number' | 'link' | 'as-is';
+/**
+ * What a field's raw value turns into: a number, a link, or the text or boolean Postgres returns (dates as 'YYYY-MM-DD');
+ * or, for an attachment field, its files, which are not in the select list and are read apart (`filesOfRecords`).
+ */
+export type ReadAs = 'number' | 'link' | 'as-is' | 'files';
 
 /** What the records are read for: the account's time zone, for today(); and the formula budget, FORMULA_BUDGET when not given. */
 export interface ReadEnv { timeZone: string; budget?: FormulaBudget }
@@ -308,10 +311,12 @@ export function buildReadPlan(
   });
 
   /** How a field other than a formula is read, and what it gives a formula; null when this caller cannot read it. */
-  const readField = (f: FieldDef): { select: string[]; readAs: ReadAs; sort: SortKey; input?: FormulaInput } | null => {
+  const readField = (f: FieldDef): { select: string[]; readAs: ReadAs; sort: SortKey | null; input?: FormulaInput } | null => {
     const c = col(f.id);
     const config = f.config;
 
+    // Files are read apart from the record row, and a record cannot be sorted by them.
+    if (f.type === 'attachment') return { select: [], readAs: 'files', sort: null };
     if (isPlainType(f.type)) {
       return {
         select: [f.type === 'date' ? `r.${c}::text as ${c}` : `r.${c}`],
@@ -429,7 +434,7 @@ export function buildReadPlan(
     if (!read) continue;
     selects.set(f.id, read.select);
     readAs.set(f.id, read.readAs);
-    sorts.set(f.id, read.sort);
+    if (read.sort) sorts.set(f.id, read.sort);
     if (read.input) inputs.set(f.id, read.input);
   }
 
@@ -469,7 +474,9 @@ export function rowToDto(plan: ReadPlan, row: Record<string, unknown>): RecordDt
   for (const f of plan.fields) {
     const raw = row[columnName(f.id)];
     const as = plan.readAs.get(f.id) ?? 'as-is';
-    if (raw === null || raw === undefined) values[f.id] = null;
+    // Filled in by the store from the files statement; a record holding none reads [].
+    if (as === 'files') values[f.id] = [];
+    else if (raw === null || raw === undefined) values[f.id] = null;
     else if (as === 'number') values[f.id] = Number(raw);
     else if (as === 'link') values[f.id] = { id: String(raw), label: String(row[labelAlias(f.id)]) };
     else values[f.id] = raw as string | boolean;

@@ -1,10 +1,13 @@
 import type { FieldDef } from '@shortline/shared';
+import { FILE_LIMITS, FILE_UNAVAILABLE, FILES_NOT_A_LIST, TOO_MANY_FILES } from '@shortline/shared/files';
 import { UNKNOWN_FIELD } from '@shortline/shared/forms';
-import { NUMBER_PATTERN } from '../lib/common.js';
+import { isUuid, NUMBER_PATTERN } from '../lib/common.js';
 import { hasColumn, isCalculatedType } from '../schema/fieldTypes.js';
 
 export type Validated =
-  | { ok: true; values: Record<string, string | boolean | null> } // keyed by field id, ready to bind
+  // values: keyed by field id, ready to bind. files: the file ids wanted for each attachment field that was sent; absent
+  // when none was.
+  | { ok: true; values: Record<string, string | boolean | null>; files?: Record<string, string[]> }
   | { ok: false; fields: Record<string, string> }; // field id -> message
 
 const MAX_TEXT = 10_000;
@@ -75,15 +78,35 @@ export function checkValue(field: FieldDef, v: unknown): Checked {
   }
 }
 
+/**
+ * The file ids an attachment field is to hold, in the order listed: lower case, each once, at most
+ * FILE_LIMITS.maxFilesPerField. An entry that is not an id gets the message an id that names nothing gets, so what was
+ * sent cannot be told apart from outside.
+ */
+export function checkFileIds(raw: unknown): { ids: string[] } | { error: string } {
+  if (!Array.isArray(raw)) return { error: FILES_NOT_A_LIST };
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (!isUuid(entry)) return { error: FILE_UNAVAILABLE };
+    const id = entry.toLowerCase();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids.length > FILE_LIMITS.maxFilesPerField ? { error: TOO_MANY_FILES } : { ids };
+}
+
 /** The message under a required field left without a value. */
 export const FIELD_REQUIRED = 'This field is required';
 
 /**
- * Nothing there for Required: undefined, null, or a value `checkValue` reads as null or as text of only spaces. A value
- * `checkValue` refuses is not missing; its own message says what is wrong with it.
+ * Nothing there for Required: undefined, null, an empty list for an attachment field, or a value `checkValue` reads as
+ * null or as text of only spaces. A value that is refused is not missing; its own message says what is wrong with it.
  */
 export function isMissingInput(field: FieldDef, raw: unknown): boolean {
   if (raw === undefined || raw === null) return true;
+  if (field.type === 'attachment') return Array.isArray(raw) && raw.length === 0;
   const checked = checkValue(field, raw);
   return 'value' in checked && isMissing(checked.value);
 }
@@ -96,6 +119,7 @@ export function validateRecordInput(
 ): Validated {
   const byId = new Map(fields.map((f) => [f.id, f]));
   const values: Record<string, string | boolean | null> = {};
+  const files: Record<string, string[]> = {};
   const problems: Record<string, string> = {};
   const present = (id: string) => Object.hasOwn(input, id) && input[id] !== undefined;
 
@@ -104,8 +128,7 @@ export function validateRecordInput(
     const field = byId.get(id);
     if (!field) problems[id] = UNKNOWN_FIELD;
     else if (isCalculated(field)) problems[id] = 'This field is calculated';
-    // An attachment field has no column; records do not yet take its files, so no value is written for it.
-    else if (readOnlyFieldIds.has(id) || !hasColumn(field.type)) problems[id] = READ_ONLY;
+    else if (readOnlyFieldIds.has(id)) problems[id] = READ_ONLY;
   }
 
   for (const field of fields) {
@@ -123,7 +146,15 @@ export function validateRecordInput(
       problems[id] = FIELD_REQUIRED;
       continue;
     }
-    if (raw === undefined || !hasColumn(field.type)) continue;
+    if (raw === undefined) continue;
+    // An attachment field's files are kept apart from the record's columns: null is an empty list.
+    if (field.type === 'attachment') {
+      const ids = raw === null ? { ids: [] } : checkFileIds(raw);
+      if ('error' in ids) problems[id] = ids.error;
+      else files[id] = ids.ids;
+      continue;
+    }
+    if (!hasColumn(field.type)) continue;
     if (raw === null) {
       values[id] = null;
       continue;
@@ -133,5 +164,6 @@ export function validateRecordInput(
     else values[id] = checked.value;
   }
 
-  return Object.keys(problems).length > 0 ? { ok: false, fields: problems } : { ok: true, values };
+  if (Object.keys(problems).length > 0) return { ok: false, fields: problems };
+  return Object.keys(files).length > 0 ? { ok: true, values, files } : { ok: true, values };
 }

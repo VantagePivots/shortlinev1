@@ -1,5 +1,5 @@
 import type { FieldDef, FieldType } from '@shortline/shared';
-import { isMissingInput, validateRecordInput } from '../src/records/validate.js';
+import { checkFileIds, isMissingInput, validateRecordInput } from '../src/records/validate.js';
 
 const F = (id: string, type: FieldType, extra: Partial<FieldDef> = {}): FieldDef =>
   ({ id, tableId: 't', name: id, type, required: false, position: 0, options: null, config: null, ...extra });
@@ -231,4 +231,40 @@ test('isMissingInput is the one rule for Required: nothing, null, blank text and
   expect([undefined, null, '', '   '].map((v) => isMissingInput(text, v))).toEqual([true, true, true, true]);
   expect([isMissingInput(text, 'x'), isMissingInput(num, 0), isMissingInput(num, ' '), isMissingInput(check, false)]).toEqual([false, false, true, false]);
   expect([isMissingInput(F('l', 'link'), ''), isMissingInput(F('l', 'link'), '7')]).toEqual([true, false]);
+});
+
+test('a list of file ids is a value of its own: a list, of ids, at most 20, each once', () => {
+  const A = '11111111-1111-4111-8111-111111111111';
+  const B = '22222222-2222-4222-8222-222222222222';
+  expect(checkFileIds([A, B.toUpperCase(), A])).toEqual({ ids: [A, B] });
+  expect(checkFileIds([])).toEqual({ ids: [] });
+  expect([checkFileIds('x'), checkFileIds({ 0: A }), checkFileIds(undefined)]).toEqual(Array(3).fill({ error: 'Give the files as a list' }));
+  expect([checkFileIds([A, 'ticket.jpg']), checkFileIds([7]), checkFileIds([null])])
+    .toEqual(Array(3).fill({ error: 'That file is no longer available. Add it again.' }));
+  const many = (n: number) => Array.from({ length: n }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+  expect(checkFileIds(many(20))).toEqual({ ids: many(20) });
+  expect(checkFileIds(many(21))).toEqual({ error: 'A field can hold up to 20 files' });
+  const photos = F('p', 'attachment');
+  const needed = F('q', 'attachment', { required: true });
+  expect(validateRecordInput([photos], { p: [A] }, 'create', new Set())).toEqual({ ok: true, values: {}, files: { p: [A] } });
+  expect(validateRecordInput([photos], { p: null }, 'update', new Set())).toEqual({ ok: true, values: {}, files: { p: [] } });
+  expect(validateRecordInput([photos], {}, 'create', new Set())).toEqual({ ok: true, values: {} });
+  expect(validateRecordInput([photos], { p: [A] }, 'update', new Set(['p']))).toEqual({ ok: false, fields: { p: "You can't change this field" } });
+  expect(validateRecordInput([needed], {}, 'create', new Set())).toEqual({ ok: false, fields: { q: 'This field is required' } });
+  expect(validateRecordInput([needed], { q: [] }, 'update', new Set())).toEqual({ ok: false, fields: { q: 'This field is required' } });
+  expect(validateRecordInput([needed], {}, 'update', new Set())).toEqual({ ok: true, values: {} });
+  expect([isMissingInput(photos, []), isMissingInput(photos, [A]), isMissingInput(photos, null), isMissingInput(photos, undefined)])
+    .toEqual([true, false, true, true]);
+});
+
+test('an attachment field is checked beside the other fields, and a calculated field is still refused', () => {
+  const A = '11111111-1111-4111-8111-111111111111';
+  const both = [F('x', 'text'), F('p', 'attachment'), F('f', 'formula')];
+  expect(validateRecordInput(both, { x: 'a', p: [A] }, 'update', new Set())).toEqual({ ok: true, values: { x: 'a' }, files: { p: [A] } });
+  expect(validateRecordInput(both, { x: 7, p: 'x', f: 1 }, 'create', new Set()))
+    .toEqual({ ok: false, fields: { x: 'Enter text', p: 'Give the files as a list', f: 'This field is calculated' } });
+  // A required attachment field sent with something that is not a list is told what is wrong, not that it is required.
+  expect(validateRecordInput([F('q', 'attachment', { required: true })], { q: 'x' }, 'create', new Set()))
+    .toEqual({ ok: false, fields: { q: 'Give the files as a list' } });
+  expect(isMissingInput(F('p', 'attachment'), 'x')).toBe(false);
 });

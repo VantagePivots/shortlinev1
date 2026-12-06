@@ -3,8 +3,9 @@ import type { AccessContext, Action, Authorize, Decision } from '../access/autho
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
-import { appChanging, isForeignKeyViolation, isQueryCanceled, notFound, pgCode } from '../lib/common.js';
-import { getTables } from '../schema/load.js';
+import { deleteRecordFiles, filesOfRecords, findFile, setRecordFiles, type FileRow } from '../files/records.js';
+import { appChanging, isForeignKeyViolation, isQueryCanceled, isUuid, notFound, pgCode } from '../lib/common.js';
+import { getTables, type Queryable } from '../schema/load.js';
 import { columnName, fieldIdFromConstraint, qualified, quoteIdent } from '../tenant/names.js';
 import { FORMULA_BUDGET, type FormulaBudget } from './formulaSql.js';
 import { Params } from './params.js';
@@ -162,6 +163,20 @@ export class RecordStore {
     return decision;
   }
 
+  /**
+   * Puts into the records the files of every attachment field the plan reads, with one statement for all of them; none
+   * when the plan reads no attachment field or there are no records. Errors are the caller's to answer.
+   */
+  private async fillFiles(q: Queryable, ctx: AccessContext, table: TableDef, plan: ReadPlan, records: RecordDto[]): Promise<RecordDto[]> {
+    const fieldIds = plan.fields.filter((f) => plan.readAs.get(f.id) === 'files').map((f) => f.id);
+    if (fieldIds.length === 0 || records.length === 0) return records;
+    const found = await filesOfRecords(q, ctx.accountId, table.id, fieldIds, records.map((r) => r.id));
+    for (const record of records) {
+      for (const [fieldId, list] of found.get(record.id) ?? []) record.values[fieldId] = list;
+    }
+    return records;
+  }
+
   private visibleFields(table: TableDef, decision: Decision): FieldDef[] {
     return table.fields.filter((f) => !decision.hiddenFieldIds.has(f.id));
   }
@@ -266,7 +281,8 @@ export class RecordStore {
         v: lastValue === null || lastValue === undefined ? null : (lastValue as string | boolean),
       });
     }
-    return { items: pageRows.map((r) => rowToDto(plan, r)), nextCursor };
+    const items = await this.guarded(() => this.fillFiles(this.pool, ctx, table, plan, pageRows.map((r) => rowToDto(plan, r))));
+    return { items, nextCursor };
   }
 
   async get(ctx: AccessContext, table: TableDef, id: string): Promise<RecordDto> {
@@ -279,14 +295,17 @@ export class RecordStore {
     const { rows } = await this.guarded(() => this.pool.query<Row>(
       `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r${plan.from} where ${where.join(' and ')}`, this.bound(p)));
     if (!rows[0]) throw notFound();
-    return rowToDto(plan, rows[0]);
+    const [record] = await this.guarded(() => this.fillFiles(this.pool, ctx, table, plan, [rowToDto(plan, rows[0]!)]));
+    return record!;
   }
 
   /**
    * The records with these ids the caller can see, in id order, in one read whatever the number of ids; ids that are
    * malformed, gone or outside the record filter are left out. The ids are bound as one array, so the bound values do not grow with them.
+   * Their files are read with one statement more; with `files: false` (a caller that needs only the labels) they are
+   * not read, and an attachment field reads [].
    */
-  async getMany(ctx: AccessContext, table: TableDef, ids: readonly string[]): Promise<RecordDto[]> {
+  async getMany(ctx: AccessContext, table: TableDef, ids: readonly string[], opts: { files?: boolean } = {}): Promise<RecordDto[]> {
     const decision = await this.decide(ctx, table, 'view');
     const wanted = [...new Set(ids.filter(isRecordId))];
     if (wanted.length === 0) return [];
@@ -297,13 +316,15 @@ export class RecordStore {
     const { rows } = await this.guarded(() => this.pool.query<Row>(
       `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r${plan.from}
        where ${where.join(' and ')} order by r.id`, this.bound(p)));
-    return rows.map((row) => rowToDto(plan, row));
+    const records = rows.map((row) => rowToDto(plan, row));
+    return opts.files === false ? records : this.guarded(() => this.fillFiles(this.pool, ctx, table, plan, records));
   }
 
   /**
    * Runs a write that returns only the record id, then reads that record back on the same client, so a failed
    * read-back leaves nothing written and a self-link rollup sees the row just written. The read-back is not
    * filtered by the record filter, as stage 1's `returning` was not. Resolves to undefined when the write matched nothing.
+   * The write may change the record's files after its row (see `saveFiles`); the read-back reads them on the same client.
    */
   private async writeAndRead(
     ctx: AccessContext, table: TableDef, decision: Decision, write: (c: PoolClient) => Promise<Row | undefined>,
@@ -320,7 +341,8 @@ export class RecordStore {
         const { rows } = await c.query<Row>(
           `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r${plan.from} where r.id = ${p.add(written.id)}::bigint`,
           this.bound(p));
-        return rowToDto(plan, rows[0]!);
+        const [record] = await this.fillFiles(c, ctx, table, plan, [rowToDto(plan, rows[0]!)]);
+        return record;
       });
     } catch (err) {
       const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
@@ -329,6 +351,16 @@ export class RecordStore {
       }
       throw storeError(err, this.log);
     }
+  }
+
+  /**
+   * After the record's row is written (and locked) in this transaction: makes its sent attachment fields hold the files
+   * wanted. A file that cannot be attached is thrown as its field's message, which rolls the whole save back.
+   */
+  private async saveFiles(c: PoolClient, ctx: AccessContext, table: TableDef, recordId: string, files: Record<string, string[]> | undefined) {
+    if (!files) return;
+    const problems = await setRecordFiles(c, ctx, table.id, recordId, files);
+    if (Object.keys(problems).length > 0) throw new AppError('invalid', 'Some fields need attention', problems);
   }
 
   async create(ctx: AccessContext, table: TableDef, input: Record<string, unknown>): Promise<RecordDto> {
@@ -346,7 +378,11 @@ export class RecordStore {
       vals.push(p.add(value));
     }
     const sql = `insert into ${qualified(ctx.accountId, table.id)} (${cols.join(', ')}) values (${vals.join(', ')}) returning id::text as id`;
-    return (await this.writeAndRead(ctx, table, decision, async (c) => (await c.query<Row>(sql, this.bound(p))).rows[0]))!;
+    return (await this.writeAndRead(ctx, table, decision, async (c) => {
+      const row = (await c.query<Row>(sql, this.bound(p))).rows[0]!;
+      await this.saveFiles(c, ctx, table, String(row.id), checked.files);
+      return row;
+    }))!;
   }
 
   async update(
@@ -365,17 +401,23 @@ export class RecordStore {
     const p = new Params();
     const sets: string[] = [];
     const entries = Object.entries(checked.values);
-    if (entries.length > 0) {
+    // A change of files alone is a change of the record: it bumps the version and meets the version check.
+    const changes = entries.length > 0 || checked.files !== undefined;
+    if (changes) {
       for (const [fieldId, value] of entries) sets.push(`${quoteIdent(columnName(fieldId))} = ${p.add(value)}`);
       sets.push('version = version + 1', 'updated_at = now()', `updated_by = ${p.add(ctx.userId)}`);
     }
     const where = [`r.id = ${p.add(rid)}::bigint`, `r.version = ${p.add(version)}::integer`];
     if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
 
-    const sql = entries.length > 0
+    const sql = changes
       ? `update ${target} as r set ${sets.join(', ')} where ${where.join(' and ')} returning r.id::text as id`
       : `select r.id::text as id from ${target} as r where ${where.join(' and ')}`;
-    const written = await this.writeAndRead(ctx, table, decision, async (c) => (await c.query<Row>(sql, this.bound(p))).rows[0]);
+    const written = await this.writeAndRead(ctx, table, decision, async (c) => {
+      const row = (await c.query<Row>(sql, this.bound(p))).rows[0];
+      if (row) await this.saveFiles(c, ctx, table, rid, checked.files);
+      return row;
+    });
     if (written) return written;
 
     // No match: either the record is gone or outside the filter, or someone else got there first.
@@ -393,15 +435,48 @@ export class RecordStore {
     const p = new Params();
     const where = [`id = ${p.add(rid)}::bigint`];
     if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
+    const sql = `delete from ${qualified(ctx.accountId, table.id)} where ${where.join(' and ')}`;
     let deleted: number | null;
     try {
-      deleted = (await this.pool.query(`delete from ${qualified(ctx.accountId, table.id)} where ${where.join(' and ')}`, this.bound(p))).rowCount;
+      // A table with an attachment field removes the record's files in the same transaction; one without deletes with
+      // the one statement. A delete refused because records link here rolls both back.
+      deleted = table.fields.some((f) => f.type === 'attachment')
+        ? await withTransaction(this.pool, async (c) => {
+          const count = (await c.query(sql, this.bound(p))).rowCount;
+          if (count) await deleteRecordFiles(c, ctx.accountId, table.id, rid);
+          return count;
+        })
+        : (await this.pool.query(sql, this.bound(p))).rowCount;
     } catch (err) {
       const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
       if (fieldId !== null) throw await this.linkedFrom(ctx, fieldId, rid);
       throw storeError(err, this.log);
     }
     if (!deleted) throw notFound();
+  }
+
+  /**
+   * The file, when this person may read it: the `view` decision for the table; the file must be one of this account's
+   * table, in a field the decision does not hide, and either pending and uploaded by this person, or attached to a
+   * record that exists and passes the decision's record filter. Anything else is `not_found`, alike whatever the reason.
+   */
+  async readableFile(ctx: AccessContext, table: TableDef, fileId: string): Promise<FileRow> {
+    const decision = await this.decide(ctx, table, 'view');
+    if (!isUuid(fileId)) throw notFound();
+    const file = await this.guarded(() => findFile(this.pool, ctx.accountId, table.id, fileId));
+    const field = file ? table.fields.find((f) => f.id === file.fieldId && f.type === 'attachment') : undefined;
+    if (!file || !field || decision.hiddenFieldIds.has(field.id)) throw notFound();
+    if (file.recordId === null) {
+      if (file.uploadedBy !== null && file.uploadedBy === ctx.userId) return file;
+      throw notFound();
+    }
+    const p = new Params();
+    const where = [`id = ${p.add(file.recordId)}::bigint`];
+    if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
+    const found = await this.guarded(() =>
+      this.pool.query(`select 1 from ${qualified(ctx.accountId, table.id)} where ${where.join(' and ')}`, this.bound(p)));
+    if (!found.rowCount) throw notFound();
+    return file;
   }
 
   /**

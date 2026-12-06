@@ -129,7 +129,7 @@ async function recordNames(pool: Queryable, store: RecordStore, ctx: AccessConte
     out.set(targetId, names);
     if (!target || target.appId !== ctx.appId) continue;
     try {
-      for (const record of await store.getMany(ctx, target, [...ids])) names.set(record.id, record.label);
+      for (const record of await store.getMany(ctx, target, [...ids], { files: false })) names.set(record.id, record.label);
     } catch (err) {
       if (err instanceof AppError && (err.code === 'not_found' || err.code === 'forbidden')) continue;
       throw err;

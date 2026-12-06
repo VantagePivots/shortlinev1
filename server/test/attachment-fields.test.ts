@@ -132,21 +132,22 @@ test('a table with an attachment field lists, adds, changes and deletes its reco
   const base = { [f.unit]: s.r.north.id, [f.truck]: s.r.truck1.id };
   const made = await store.create(ctx, loads, { ...base, [f.ticket]: 'T-1', [f.gross]: 30 });
   expect(made.values).toMatchObject({ [f.ticket]: 'T-1', [f.gross]: 30 });
-  // Until records carry their files, a read leaves the attachment field out.
-  expect(made.values).not.toHaveProperty(ticket);
+  // A record holding no file reads the attachment field as an empty list.
+  expect(made.values[ticket]).toEqual([]);
   const changed = await store.update(ctx, loads, made.id, made.version, { [f.ticket]: 'T-2' });
   expect([changed.version, changed.values[f.ticket]]).toEqual([2, 'T-2']);
-  expect((await store.get(ctx, loads, made.id)).values).not.toHaveProperty(ticket);
+  expect((await store.get(ctx, loads, made.id)).values[ticket]).toEqual([]);
   await store.create(ctx, loads, { ...base, [f.ticket]: 'T-3' });
   const page = await store.list(ctx, loads, { sort: f.ticket, dir: 'desc', search: 'T-' });
   expect(page.items.map((r) => r.values[f.ticket])).toEqual(['T-3', 'T-2']);
   expect((await store.getMany(ctx, loads, [made.id])).map((r) => r.id)).toEqual([made.id]);
   await expect(store.list(ctx, loads, { sort: ticket })).rejects.toMatchObject({ code: 'invalid', message: "Can't sort by that field" });
-  // A value sent for it is refused, never written to the record table.
-  await refused(store.create(ctx, loads, { ...base, [ticket]: [] }), { [ticket]: "You can't change this field" });
-  await refused(store.update(ctx, loads, made.id, changed.version, { [ticket]: null }), { [ticket]: "You can't change this field" });
+  // An empty list, or null, is a value it takes: no files. A change of files alone is a change of the record.
+  expect((await store.create(ctx, loads, { ...base, [ticket]: [] })).values[ticket]).toEqual([]);
+  const cleared = await store.update(ctx, loads, made.id, changed.version, { [ticket]: null });
+  expect([cleared.version, cleared.values[ticket]]).toEqual([3, []]);
   const listed = await s.h.app.inject({ method: 'GET', url: `/api/tables/${loads.id}/records`, headers: { cookie: s.cookie } });
-  expect([listed.statusCode, listed.json().items.length]).toEqual([200, 2]);
+  expect([listed.statusCode, listed.json().items.length]).toEqual([200, 3]);
   await store.delete(ctx, loads, made.id);
-  expect((await store.list(ctx, loads, {})).items.map((r) => r.values[f.ticket])).toEqual(['T-3']);
+  expect((await store.list(ctx, loads, {})).items.map((r) => r.values[f.ticket])).toEqual(['T-3', null]);
 });
