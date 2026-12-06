@@ -22,6 +22,8 @@ export interface AppDeps {
   files: FileStore;
   /** How long an upload may wait for more of its body (UPLOAD_IDLE_MS in files/routes.ts unless given). */
   uploadIdleMs?: number;
+  /** How long an upload may take in all (UPLOAD_DEADLINE_MS in files/routes.ts unless given). */
+  uploadDeadlineMs?: number;
 }
 
 declare module 'fastify' {

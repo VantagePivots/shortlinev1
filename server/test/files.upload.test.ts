@@ -34,7 +34,10 @@ async function setup(opts: HarnessOptions = {}) {
     s.h.app.inject({ method: 'POST', url, headers: { cookie: s.cookie, 'content-type': `multipart/form-data; boundary=${boundary}` }, payload });
   /** Nothing of an upload is left: no row, no blob (an unfinished write included) and no claim. */
   const nothingLeft = async () => expect([await fileIds(s.h), await blobNames(s.h), await queuedIds(s.h)]).toEqual([[], [], []]);
-  return { s, ticket, url, send, stream, raw, nothingLeft };
+  /** The person may start an upload: a body with no file in it gets past the per-person count and is told so. */
+  const slotFree = async () => expect((await s.h.app.inject({ method: 'POST', url, headers: { cookie: s.cookie }, payload: {} })).json())
+    .toEqual(refusal('Choose a file to attach'));
+  return { s, ticket, url, send, stream, raw, nothingLeft, slotFree };
 }
 /** A promise the test resolves when it chooses. */
 function gate() {
@@ -165,16 +168,27 @@ test('only a first part that is a file named file is taken; a second file part i
 test('a body that ends before its closing boundary is a cut-off upload, never a short file', async () => {
   const { raw, send, nothingLeft } = await setup();
   const whole = multipart([filePart('ticket.jpg', jpeg(100_000))]);
-  // Ended in the middle of the file, and ended after the file's own boundary but before the closing one.
-  const midFile = whole.subarray(0, 60_000);
-  const afterFile = multipart([filePart('ticket.jpg', jpeg(100_000))], false);
-  const afterThumb = multipart([filePart('ticket.jpg', jpeg(100_000)), filePart('thumb.jpg', jpeg(900), 'thumb')], false);
-  for (const body of [midFile, afterFile, afterThumb]) {
+  const withThumb = multipart([filePart('ticket.jpg', jpeg(100_000)), filePart('thumb.jpg', jpeg(5000), 'thumb')]);
+  const thumbStart = withThumb.indexOf(`--${BOUNDARY}`, 100_000);
+  const cuts: [string, Buffer][] = [
+    // Before the file is known at all.
+    ['in the first part\'s headers', whole.subarray(0, 40)],
+    ['in the middle of the file', whole.subarray(0, 60_000)],
+    ['after the file\'s own boundary', multipart([filePart('ticket.jpg', jpeg(100_000))], false)],
+    // The file's bytes arrived whole, but the body stops before its closing boundary: that is a cut-off upload, not a
+    // thumbnail that is wrong, so the file is not kept either.
+    ['in the thumbnail\'s headers', withThumb.subarray(0, thumbStart + 40)],
+    ['in the middle of the thumbnail', withThumb.subarray(0, thumbStart + 2500)],
+    ['after the thumbnail\'s own boundary', multipart([filePart('ticket.jpg', jpeg(100_000)), filePart('thumb.jpg', jpeg(900), 'thumb')], false)],
+  ];
+  for (const [where, body] of cuts) {
     const res = await raw(body);
-    expect([res.statusCode, res.json()]).toEqual([400, UNREADABLE]);
+    expect([where, res.statusCode, res.json()]).toEqual([where, 400, UNREADABLE]);
     await nothingLeft();
   }
-  // Three cut-off uploads hold nothing back from the fourth.
+  // The whole body is taken.
+  expect((await raw(withThumb)).json()).toMatchObject({ size: 100_000, hasThumb: true });
+  // Six cut-off uploads hold nothing back from the next.
   expect((await send({ name: 'ticket.jpg', bytes: jpeg() })).statusCode).toBe(201);
 });
 
@@ -224,9 +238,11 @@ test('the parser\'s own size limit, should the store not count, is answered as t
     get: (key) => store.get(key), delete: (key) => store.delete(key), exists: (key) => store.exists(key),
   });
   const { stream, nothingLeft } = await setup({ files: uncounted });
-  const big = streamedUpload({ name: 'harvest.jpg', head: jpeg(4), total: 40 * 1024 * 1024 });
+  const big = streamedUpload({ name: 'harvest.jpg', head: jpeg(4), total: 200 * 1024 * 1024 });
   const res = await stream(big);
-  expect([res.statusCode, res.json()]).toEqual([413, refusal('That file is larger than 25 MB')]);
+  expect([res.statusCode, res.json(), res.headers.connection]).toEqual([413, refusal('That file is larger than 25 MB'), 'close']);
+  // Stopped at the parser's limit, not read on to the end of the body.
+  expect(big.pulled()).toBeLessThanOrEqual(FILE_LIMITS.maxFileBytes + 3 * 1024 * 1024);
   await nothingLeft();
 }, 60_000);
 
@@ -279,7 +295,7 @@ test('an upload cut off part way leaves no row and no blob', async () => {
 });
 
 test('an upload whose sender goes quiet is ended after the idle time, and leaves nothing', async () => {
-  const { s, send, stream, nothingLeft } = await setup({ uploadIdleMs: 300 });
+  const { s, send, stream, nothingLeft, slotFree } = await setup({ uploadIdleMs: 300 });
   const hold = gate();
   try {
     // Three senders stop after their first piece and never send the rest.
@@ -288,11 +304,37 @@ test('an upload whose sender goes quiet is ended after the idle time, and leaves
     for (const ended of await Promise.all(quiet)) expect([[400, UNREADABLE], 'closed']).toContainEqual(ended);
     // The server cleans up after the request it ended: no row, no blob, no unfinished write, no claim.
     await vi.waitFor(nothingLeft, { timeout: 5000 });
-    // None of them is still counted: a fourth upload goes through.
-    await vi.waitFor(async () => expect((await send({ name: 'ticket.jpg', bytes: jpeg() })).statusCode).toBe(201), { timeout: 5000 });
+    // None of them is still counted: once the person may start an upload again, a fourth goes through.
+    await vi.waitFor(slotFree, { timeout: 5000 });
+    expect((await send({ name: 'ticket.jpg', bytes: jpeg() })).statusCode).toBe(201);
   } finally {
     hold.release();
   }
+});
+
+test('an upload that keeps trickling is ended at its deadline, and leaves nothing', async () => {
+  // The idle limit is far longer than the test, so only the deadline can end these uploads.
+  const { send, url, s, nothingLeft, slotFree } = await setup({ uploadIdleMs: 60_000, uploadDeadlineMs: 400 });
+  /** A sender that never goes quiet: one byte of its file at every turn of the event loop, without end. */
+  const trickling = () => {
+    async function* pieces() {
+      yield Buffer.from(`--${BOUNDARY}\r\nContent-Disposition: form-data; name="file"; filename="t.jpg"\r\n\r\n`);
+      yield Buffer.from(jpeg(4));
+      for (;;) {
+        await new Promise<void>((resolve) => { setImmediate(resolve); });
+        yield Buffer.from(' ');
+      }
+    }
+    return s.h.app.inject({ method: 'POST', url, payload: Readable.from(pieces(), { objectMode: false }),
+      headers: { cookie: s.cookie, 'content-type': `multipart/form-data; boundary=${BOUNDARY}`, 'transfer-encoding': 'chunked' } })
+      .then((res) => [res.statusCode, res.json()], () => 'closed');
+  };
+  const ends = await Promise.all([trickling(), trickling(), trickling()]);
+  for (const ended of ends) expect([[400, UNREADABLE], 'closed']).toContainEqual(ended);
+  // The server cleans up after the requests it ended, and none of them is still counted.
+  await vi.waitFor(nothingLeft, { timeout: 5000 });
+  await vi.waitFor(slotFree, { timeout: 5000 });
+  expect((await send({ name: 'ticket.jpg', bytes: jpeg() })).statusCode).toBe(201);
 });
 
 test('when the store cannot write, the upload is answered in plain words, logged, and nothing is left', async () => {
@@ -426,6 +468,18 @@ test('a full account\'s answer on a real connection closes it, and the server st
   // The server ended the connection: the sender could not go on to send the whole body.
   await vi.waitFor(() => expect(written).toBeLessThan(total), { timeout: 5000 });
   expect(written).toBeLessThan(total / 4);
+});
+
+test('a member of the account without access to the app is answered as the table routes answer them, before the body is read', async () => {
+  const { s, url, nothingLeft } = await setup();
+  const member = await s.h.invitedMember(s.cookie, 'driver@example.com');
+  const table = await s.h.app.inject({ method: 'GET', url: `/api/tables/${s.loads.id}`, headers: { cookie: member.cookie } });
+  const unread = streamedUpload({ name: 'ticket.jpg', head: jpeg(4), total: 5 * 1024 * 1024 });
+  const res = await s.h.app.inject({ method: 'POST', url, headers: { cookie: member.cookie, ...unread.headers }, payload: unread.payload });
+  expect([res.statusCode, res.json()]).toEqual([table.statusCode, table.json()]);
+  expect([res.statusCode, res.json().error.code, res.headers.connection]).toEqual([403, 'forbidden', 'close']);
+  expect(unread.pulled()).toBeLessThanOrEqual(1024 * 1024);
+  await nothingLeft();
 });
 
 test('uploads need a signed-in person of the account and an attachment field of that table', async () => {

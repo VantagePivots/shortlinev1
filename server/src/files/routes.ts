@@ -29,6 +29,14 @@ import { FileTooLarge, type FileStore, type StoredFile } from './store.js';
  */
 export const UPLOAD_IDLE_MS = 60_000;
 
+/**
+ * How long an upload may take in all, from when its body starts to be read. The idle limit alone does not bound it: a
+ * sender giving a byte inside every idle window would hold its temporary file, its claim and one of the person's
+ * uploads without end. 25 MB in 30 minutes is about 14 KB/s, slower than any connection that can send a photo at all,
+ * and 30 minutes is far below FILE_LIMITS.pendingHours, so an upload never outlives its claim.
+ */
+export const UPLOAD_DEADLINE_MS = 30 * 60_000;
+
 /** How far past the cap the parser's own per-file limit is; far more than it ever reads ahead of the store. */
 const PARSER_MARGIN_BYTES = 1024 * 1024;
 
@@ -38,9 +46,11 @@ export interface FileRouteDeps {
   config: Config;
   /** UPLOAD_IDLE_MS unless given (tests give a short one). */
   uploadIdleMs?: number;
+  /** UPLOAD_DEADLINE_MS unless given (tests give a short one). */
+  uploadDeadlineMs?: number;
 }
 
-/** The request body stopped before it was whole: the connection dropped, the sender gave up, or it went quiet too long. */
+/** The request body stopped before it was whole: the connection dropped, the sender gave up, or it took too long. */
 class CutOff extends Error {
   readonly statusCode = 400;
   constructor(readonly reason: unknown) {
@@ -84,6 +94,7 @@ function fileSource(head: readonly Buffer[], next: () => Promise<IteratorResult<
 export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): void {
   const { pool, files, config } = deps;
   const idleMs = deps.uploadIdleMs ?? UPLOAD_IDLE_MS;
+  const deadlineMs = deps.uploadDeadlineMs ?? UPLOAD_DEADLINE_MS;
   const log: FilesLog = app.log;
   /** Uploads inside the route, by person. */
   const inFlight = new Map<string, number>();
@@ -180,6 +191,17 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
     if (used >= config.accountFileQuotaBytes) throw new AppError('invalid', STORAGE_FULL);
     if (!req.isMultipart()) throw new AppError('invalid', NO_FILE_SENT);
 
+    // Past the deadline the request is ended just as a silent one is, which fails whatever was waiting on it.
+    const deadline = setTimeout(() => req.raw.destroy(), deadlineMs);
+    try {
+      return await receiveBody(req, place);
+    } finally {
+      clearTimeout(deadline);
+    }
+  }
+
+  async function receiveBody(req: FastifyRequest, place: Place): Promise<AttachmentValue> {
+    const { accountId } = place;
     const wait = waitForSender(req);
     const parts = req.parts();
     const first = await wait(parts.next());
@@ -188,6 +210,8 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
       throw new AppError('invalid', NO_FILE_SENT);
     }
     const part = first.value;
+    // Should the parser's own limit be reached, it would read and throw away the rest of the body: stop at once instead.
+    part.file.once('limit', () => part.file.destroy(new TooLargeError(FILE_TOO_LARGE)));
     try {
       const chunks = part.file[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
       const nextChunk = () => wait(chunks.next());

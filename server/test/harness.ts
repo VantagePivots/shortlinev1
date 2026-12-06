@@ -63,7 +63,7 @@ async function dropDatabase(adminUrl: string, dbName: string): Promise<void> {
  * `statementTimeoutMs` gives one (migrations never run under it). The timeout is set on the pool only, so a test may
  * use one far shorter than a server may be started with. `accountFileQuotaBytes` sets ACCOUNT_FILE_QUOTA_BYTES, and
  * `files` wraps the harness's disk store, so a test can watch or break what the app does with it. `uploadIdleMs` is how
- * long an upload may wait for more of its body.
+ * long an upload may wait for more of its body, and `uploadDeadlineMs` how long it may take in all.
  */
 export interface HarnessOptions {
   devMode?: boolean;
@@ -71,6 +71,7 @@ export interface HarnessOptions {
   accountFileQuotaBytes?: number;
   files?: (store: FileStore) => FileStore;
   uploadIdleMs?: number;
+  uploadDeadlineMs?: number;
 }
 
 export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
@@ -117,7 +118,11 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
     });
     const disk = await DiskFileStore.open(filesDir);
     const files = opts.files ? opts.files(disk) : disk;
-    app = buildApp({ pool, mailer, config, files, ...(opts.uploadIdleMs === undefined ? {} : { uploadIdleMs: opts.uploadIdleMs }) });
+    app = buildApp({
+      pool, mailer, config, files,
+      ...(opts.uploadIdleMs === undefined ? {} : { uploadIdleMs: opts.uploadIdleMs }),
+      ...(opts.uploadDeadlineMs === undefined ? {} : { uploadDeadlineMs: opts.uploadDeadlineMs }),
+    });
     const openPool = pool;
     const openEndPool = endPool;
     const openApp = app;
