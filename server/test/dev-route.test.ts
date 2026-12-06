@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { trackHarnesses } from './harness.js';
 import { loadConfig } from '../src/config.js';
 
@@ -53,7 +54,7 @@ test('NODE_ENV=production without SHORTLINE_DEV leaves the route absent', async 
 });
 
 test('dev mode is on only when SHORTLINE_DEV is exactly 1', () => {
-  const base = { DATABASE_URL: 'postgres://x/y', PUBLIC_URL: 'https://example.com' };
+  const base = { DATABASE_URL: 'postgres://x/y', PUBLIC_URL: 'https://example.com', FILES_DIR: '/srv/shortline/files' };
   for (const value of [undefined, '', '0', 'true', 'yes']) {
     const config = loadConfig({ ...base, ...(value === undefined ? {} : { SHORTLINE_DEV: value }) });
     expect(config.devMode, String(value)).toBe(false);
@@ -69,8 +70,23 @@ test('PUBLIC_URL is required unless SHORTLINE_DEV=1', () => {
   expect(() => loadConfig(base)).toThrowError('PUBLIC_URL is required unless SHORTLINE_DEV=1');
   expect(() => loadConfig({ ...base, PUBLIC_URL: '' })).toThrowError('PUBLIC_URL is required unless SHORTLINE_DEV=1');
   expect(() => loadConfig({ ...base, SHORTLINE_DEV: '0' })).toThrowError('PUBLIC_URL is required unless SHORTLINE_DEV=1');
-  expect(loadConfig({ ...base, PUBLIC_URL: 'https://shortline.example.com' }).publicUrl).toBe('https://shortline.example.com');
+  expect(loadConfig({ ...base, PUBLIC_URL: 'https://shortline.example.com', FILES_DIR: '/srv/shortline/files' }).publicUrl).toBe('https://shortline.example.com');
   expect(loadConfig({ ...base, SHORTLINE_DEV: '1' }).publicUrl).toBe('http://localhost:5173');
   expect(loadConfig({ ...base, SHORTLINE_DEV: '1', PUBLIC_URL: '' }).publicUrl).toBe('http://localhost:5173');
   expect(loadConfig({ ...base, SHORTLINE_DEV: '1', PUBLIC_URL: 'http://10.0.0.5:5173' }).publicUrl).toBe('http://10.0.0.5:5173');
+});
+
+test('FILES_DIR is required unless SHORTLINE_DEV=1, and the account quota is a whole number of bytes', () => {
+  const base = { DATABASE_URL: 'postgres://x/y', PUBLIC_URL: 'https://example.com' };
+  expect(() => loadConfig(base)).toThrowError('FILES_DIR is required unless SHORTLINE_DEV=1');
+  expect(() => loadConfig({ ...base, FILES_DIR: '' })).toThrowError('FILES_DIR is required unless SHORTLINE_DEV=1');
+  expect(loadConfig({ ...base, FILES_DIR: '/srv/shortline/files' }).filesDir).toBe('/srv/shortline/files');
+  expect(loadConfig({ ...base, SHORTLINE_DEV: '1' }).filesDir).toBe(resolve('data/files'));
+  expect(loadConfig({ ...base, SHORTLINE_DEV: '1', FILES_DIR: 'kept/here' }).filesDir).toBe(resolve('kept/here'));
+  expect(loadConfig({ ...base, SHORTLINE_DEV: '1' }).accountFileQuotaBytes).toBe(5_368_709_120);
+  expect(loadConfig({ ...base, SHORTLINE_DEV: '1', ACCOUNT_FILE_QUOTA_BYTES: '1048576' }).accountFileQuotaBytes).toBe(1_048_576);
+  for (const bad of ['0', '-1', '1.5', 'lots', '5GB', ' 10']) {
+    expect(() => loadConfig({ ...base, SHORTLINE_DEV: '1', ACCOUNT_FILE_QUOTA_BYTES: bad }), bad)
+      .toThrowError('ACCOUNT_FILE_QUOTA_BYTES must be a whole number of bytes, 1 or more');
+  }
 });

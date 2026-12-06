@@ -14,6 +14,22 @@ export const schemaName = (accountId: string): string => `acct_${hex(accountId)}
 export const tableName = (tableId: string): string => `t_${hex(tableId)}`;
 export const columnName = (fieldId: string): string => `f_${hex(fieldId)}`;
 
+/** Where a file's bytes are kept: '<account schema>/<file id, lower case>'. Only an id the server made goes in. */
+export function fileKey(accountId: string, fileId: string): string {
+  if (!isUuid(fileId)) throw new Error('not a uuid');
+  return `${schemaName(accountId)}/${fileId.toLowerCase()}`;
+}
+/** Where a picture's small preview is kept, beside the file itself. */
+export const thumbKey = (accountId: string, fileId: string): string => `${fileKey(accountId, fileId)}.thumb`;
+
+const FILE_KEY_RE = /^acct_[0-9a-f]{32}\/([^/]+?)(?:\.thumb)?$/;
+
+/** True for a key fileKey or thumbKey could have made, and for nothing else. */
+export function isFileKey(key: unknown): key is string {
+  const m = typeof key === 'string' ? FILE_KEY_RE.exec(key) : null;
+  return m !== null && isUuid(m[1]) && m[1] === m[1]!.toLowerCase();
+}
+
 export const linkConstraintName = (fieldId: string): string => `k_${hex(fieldId)}`;
 export const linkIndexName = (fieldId: string): string => `i_${hex(fieldId)}`;
 export const labelAlias = (fieldId: string): string => `l_${hex(fieldId)}`;

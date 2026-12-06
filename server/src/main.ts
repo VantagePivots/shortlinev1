@@ -3,6 +3,7 @@ import { loadConfig } from './config.js';
 import { createPool, encodingProblem } from './db.js';
 import { runMigrations } from './migrate.js';
 import { ConsoleMailer } from './mail/mailer.js';
+import { DiskFileStore } from './files/store.js';
 
 const config = loadConfig(process.env);
 let app: ReturnType<typeof buildApp> | undefined;
@@ -21,10 +22,18 @@ if (encoding) {
   await startup.end();
   process.exit(1);
 }
+let files: DiskFileStore;
+try {
+  files = await DiskFileStore.open(config.filesDir);
+} catch (err) {
+  console.error(err instanceof Error ? err.message : String(err));
+  await startup.end();
+  process.exit(1);
+}
 await runMigrations(startup);
 await startup.end();
 
 const pool = createPool(config.databaseUrl, onError, { statementTimeoutMs: config.statementTimeoutMs });
-app = buildApp({ pool, mailer: new ConsoleMailer(), config }, { logger: true });
+app = buildApp({ pool, mailer: new ConsoleMailer(), config, files }, { logger: true });
 
 await app.listen({ port: config.port, host: '0.0.0.0' });

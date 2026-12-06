@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 export interface Config {
   databaseUrl: string;
   port: number;
@@ -7,11 +9,16 @@ export interface Config {
   devMode: boolean;
   /** The longest one database statement of the app may run, in milliseconds (STATEMENT_TIMEOUT_MS, 15000 when not set). */
   statementTimeoutMs: number;
+  /** Where attached files are kept, as an absolute path (FILES_DIR; ./data/files with SHORTLINE_DEV=1). */
+  filesDir: string;
+  /** The most bytes of files one account may hold (ACCOUNT_FILE_QUOTA_BYTES, 5 GB when not set). */
+  accountFileQuotaBytes: number;
 }
 
 const MIN_TIMEOUT_MS = 1000;
 const MAX_TIMEOUT_MS = 120000;
 const DEFAULT_TIMEOUT_MS = 15000;
+const DEFAULT_ACCOUNT_FILE_QUOTA_BYTES = 5 * 1024 ** 3;
 
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const databaseUrl = env.DATABASE_URL;
@@ -27,6 +34,14 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   if (!(statementTimeoutMs >= MIN_TIMEOUT_MS && statementTimeoutMs <= MAX_TIMEOUT_MS)) {
     throw new Error(`STATEMENT_TIMEOUT_MS must be a whole number of milliseconds from ${MIN_TIMEOUT_MS} to ${MAX_TIMEOUT_MS}`);
   }
+  // A real server must say where files are kept: they are backed up together with the database.
+  const rawFilesDir = env.FILES_DIR || (devMode ? './data/files' : undefined);
+  if (!rawFilesDir) throw new Error('FILES_DIR is required unless SHORTLINE_DEV=1');
+  const rawQuota = env.ACCOUNT_FILE_QUOTA_BYTES;
+  const accountFileQuotaBytes = !rawQuota ? DEFAULT_ACCOUNT_FILE_QUOTA_BYTES : (/^\d+$/.test(rawQuota) ? Number(rawQuota) : NaN);
+  if (!(Number.isSafeInteger(accountFileQuotaBytes) && accountFileQuotaBytes >= 1)) {
+    throw new Error('ACCOUNT_FILE_QUOTA_BYTES must be a whole number of bytes, 1 or more');
+  }
   return {
     databaseUrl,
     port,
@@ -34,5 +49,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     cookieSecure: !devMode,
     devMode,
     statementTimeoutMs,
+    filesDir: resolve(rawFilesDir),
+    accountFileQuotaBytes,
   };
 }

@@ -1,10 +1,14 @@
 import { randomBytes } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { createPool, type Pool } from '../src/db.js';
 import { runMigrations } from '../src/migrate.js';
 import { MemoryMailer } from '../src/mail/mailer.js';
+import { DiskFileStore, type FileStore } from '../src/files/store.js';
 
 const DEFAULT_TEST_DATABASE_URL = 'postgres://shortline:shortline@localhost:5432/shortline';
 
@@ -12,8 +16,13 @@ export interface Harness {
   pool: Pool;
   app: FastifyInstance;
   mailer: MemoryMailer;
+  /** The store the app was built with (wrapped by `files` when the options gave it). */
+  files: FileStore;
+  /** The harness's own files directory, removed when it closes. */
+  filesDir: string;
   signUpVerified(email?: string, accountName?: string): Promise<{ userId: string; accountId: string; cookie: string }>;
   invitedMember(ownerCookie: string, email: string): Promise<{ userId: string; cookie: string }>;
+  /** Closes the app, drops the database and removes the files directory. Closing again does nothing more. */
   close(): Promise<void>;
 }
 
@@ -52,18 +61,29 @@ async function dropDatabase(adminUrl: string, dbName: string): Promise<void> {
 /**
  * What a harness is made with: dev mode is on unless `devMode` is false; the app's pool has no statement timeout unless
  * `statementTimeoutMs` gives one (migrations never run under it). The timeout is set on the pool only, so a test may
- * use one far shorter than a server may be started with.
+ * use one far shorter than a server may be started with. `accountFileQuotaBytes` sets ACCOUNT_FILE_QUOTA_BYTES, and
+ * `files` wraps the harness's disk store, so a test can watch or break what the app does with it.
  */
-export interface HarnessOptions { devMode?: boolean; statementTimeoutMs?: number }
+export interface HarnessOptions {
+  devMode?: boolean;
+  statementTimeoutMs?: number;
+  accountFileQuotaBytes?: number;
+  files?: (store: FileStore) => FileStore;
+}
 
 export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
   const adminUrl = process.env.TEST_DATABASE_URL ?? DEFAULT_TEST_DATABASE_URL;
   const dbName = `shortline_test_${randomBytes(6).toString('hex')}`;
+  const filesDir = await mkdtemp(join(tmpdir(), 'shortline-files-'));
+  const removeFiles = () => rm(filesDir, { recursive: true, force: true });
 
   const admin = createPool(adminUrl);
   const endAdmin = endWhenClosed(admin);
   try {
     await admin.query(`create database ${dbName}`);
+  } catch (err) {
+    await removeFiles();
+    throw err;
   } finally {
     await endAdmin();
   }
@@ -87,15 +107,22 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
     const mailer = new MemoryMailer();
     const config = loadConfig({
       DATABASE_URL: url.toString(), PUBLIC_URL: 'http://localhost:5173', SHORTLINE_DEV: opts.devMode === false ? '' : '1',
+      FILES_DIR: filesDir,
+      ...(opts.accountFileQuotaBytes === undefined ? {} : { ACCOUNT_FILE_QUOTA_BYTES: String(opts.accountFileQuotaBytes) }),
     });
-    app = buildApp({ pool, mailer, config });
+    const disk = await DiskFileStore.open(filesDir);
+    const files = opts.files ? opts.files(disk) : disk;
+    app = buildApp({ pool, mailer, config, files });
     const openPool = pool;
     const openEndPool = endPool;
     const openApp = app;
+    let closing: Promise<void> | undefined;
     return {
       pool: openPool,
       app: openApp,
       mailer,
+      files,
+      filesDir,
       async signUpVerified(email = `owner-${randomBytes(4).toString('hex')}@example.com`, accountName = 'Test Farm') {
         const password = 'correct horse 1';
         const signup = await openApp.inject({ method: 'POST', url: '/api/auth/signup', payload: { email, password, accountName } });
@@ -122,16 +149,27 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
         const me = await openApp.inject({ method: 'GET', url: '/api/me', headers: { cookie } });
         return { userId: me.json().userId as string, cookie };
       },
-      async close() {
-        await openApp.close();
-        await openEndPool();
-        await dropDatabase(adminUrl, dbName);
+      close() {
+        closing ??= (async () => {
+          try {
+            await openApp.close();
+            await openEndPool();
+            await dropDatabase(adminUrl, dbName);
+          } finally {
+            await removeFiles();
+          }
+        })();
+        return closing;
       },
     };
   } catch (err) {
     await app?.close().catch(() => undefined);
     await endPool?.().catch(() => undefined);
-    await dropDatabase(adminUrl, dbName);
+    try {
+      await dropDatabase(adminUrl, dbName);
+    } finally {
+      await removeFiles();
+    }
     throw err;
   }
 }

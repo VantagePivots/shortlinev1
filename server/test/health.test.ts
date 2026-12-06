@@ -1,5 +1,9 @@
+import { stat } from 'node:fs/promises';
+import { Readable } from 'node:stream';
 import { trackHarnesses } from './harness.js';
 import { AppError } from '../src/errors.js';
+import { fileKey } from '../src/tenant/names.js';
+import { blobNames, jpeg } from './files.js';
 
 const makeHarness = trackHarnesses();
 
@@ -22,4 +26,19 @@ test('busy answers 503 so a client knows trying again may work', async () => {
   h.app.get('/busy', async () => { throw new AppError('busy', 'Someone else is changing this app. Try again.'); });
   const res = await h.app.inject({ method: 'GET', url: '/busy' });
   expect([res.statusCode, res.json()]).toEqual([503, { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } }]);
+});
+
+test('each harness has a files directory of its own, which goes when the harness closes', async () => {
+  const a = await makeHarness();
+  const b = await makeHarness();
+  expect(a.filesDir).not.toBe(b.filesDir);
+  const key = fileKey('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222');
+  await a.files.put(key, Readable.from([Buffer.from(jpeg())], { objectMode: false }), 10_000);
+  expect(await blobNames(a)).toEqual([key]);
+  expect(await blobNames(b)).toEqual([]);
+  // Closed here to see the directory go; the tracker's close afterwards does nothing more.
+  await a.close();
+  await b.close();
+  await expect(stat(a.filesDir)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(stat(b.filesDir)).rejects.toMatchObject({ code: 'ENOENT' });
 });

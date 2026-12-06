@@ -11,11 +11,14 @@ import { registerRecordRoutes } from './records/routes.js';
 import { registerFormRoutes } from './forms/routes.js';
 import { registerAccountRoutes } from './accounts/routes.js';
 import type { Mailer } from './mail/mailer.js';
+import type { FileStore } from './files/store.js';
 
 export interface AppDeps {
   pool: Pool;
   mailer: Mailer;
   config: Config;
+  /** Where attached files' bytes are kept. */
+  files: FileStore;
 }
 
 declare module 'fastify' {
