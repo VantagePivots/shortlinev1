@@ -61,3 +61,62 @@ export interface AppFormSummary extends FormSummary { tableName: string }
 export interface FormDef extends FormSummary { fields: FormField[] }          // entries in form order
 export interface FormView { form: FormDef; table: TableDef; timeZone: string }
 export interface FormInput { name: string; fields: FormFieldInput[] }        // POST body; PATCH takes either key
+
+/** What a field holds, for filtering, grouping and totals: a lookup, rollup or formula takes the kind of its result. */
+export type ValueKind = 'text' | 'number' | 'date' | 'checkbox' | 'choice' | 'link' | 'attachment';
+export type FilterOp =
+  | 'is' | 'isNot' | 'contains' | 'notContains' | 'startsWith' | 'empty' | 'notEmpty'
+  | 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte'
+  | 'before' | 'after' | 'onOrBefore' | 'onOrAfter'
+  | 'checked' | 'notChecked' | 'anyOf';
+export type PeriodName = 'today' | 'yesterday' | 'tomorrow' | 'thisWeek' | 'lastWeek' | 'thisMonth' | 'lastMonth'
+  | 'thisYear' | 'lastYear' | 'lastDays' | 'nextDays';
+/** A date condition's value: one day, or a named period worked out when the report runs (`days` only for lastDays and nextDays). */
+export type DateValue = { date: string } | { period: PeriodName; days?: number };
+/** A link condition's record. As read, `label` is the record's name, or null when it no longer exists or can't be seen. */
+export interface LinkRef { id: string; label: string | null }
+export type ConditionValue = string | string[] | DateValue | LinkRef | null;
+export interface Condition { fieldId: string; op: FilterOp; value: ConditionValue }
+export interface Filter { match: 'all' | 'any'; conditions: Condition[] }
+
+export type SortDir = 'asc' | 'desc';
+export type DateBucket = 'day' | 'week' | 'month' | 'quarter' | 'year';
+export interface SortLevel { fieldId: string; dir: SortDir }
+/** A grouping level: `bucket` for a date field (day when not given), null for any other. */
+export interface ReportGroup { fieldId: string; bucket: DateBucket | null; dir: SortDir }
+export type TotalFn = 'sum' | 'avg' | 'min' | 'max';
+export interface ReportTotal { fieldId: string; fn: TotalFn }
+export type ReportKind = 'list' | 'summary';
+export interface ListParts { kind: 'list'; columns: string[]; sort: SortLevel[]; groupBy: ReportGroup | null; totals: ReportTotal[] }
+export interface SummaryParts { kind: 'summary'; groups: ReportGroup[]; values: ReportTotal[] }
+/** What a report shows, without its name: what the store runs and the designer previews. */
+export type ReportBody = { filter: Filter } & (ListParts | SummaryParts);
+/** A report as written (POST body; PATCH adds `version`). */
+export type ReportInput = { name: string } & ReportBody;
+export type ReportDef = { id: string; tableId: string; version: number } & ReportInput;
+export interface ReportSummary { id: string; tableId: string; name: string; kind: ReportKind; columns: string[]; uses: string[] }   // columns: [] for a summary; uses: the ids of the fields it filters, sorts, groups or totals by
+export interface AppReportSummary extends ReportSummary { tableName: string }
+export interface ReportView { report: ReportDef; table: TableDef; timeZone: string }
+
+/** A group's value: text, a number as decimal text, a date bucket's first day, yes/no, a linked record's id; null for (empty). */
+export type GroupValue = string | boolean | null;
+/** A total as decimal text; null when there was nothing to total. */
+export interface TotalValue { fieldId: string; fn: TotalFn; value: string | null }
+export interface ListGroupHead {
+  value: GroupValue; label: string; count: number; totals: TotalValue[];
+  start: number; size: number;   // which of the page's records are in it
+  continued: boolean;            // it began on an earlier page
+}
+export interface ListResult {
+  kind: 'list';
+  columns: string[];             // the fields shown, in order: the report's columns that can be read
+  records: RecordDto[];
+  total: number;                 // records that match
+  page: number; pages: number; pageSize: number;
+  groups: ListGroupHead[] | null;   // null when the report is not grouped
+  totals: TotalValue[];          // for the whole report
+}
+export interface SummaryLine { count: number; values: (string | null)[] }   // values in the report's order
+export interface SummaryGroup extends SummaryLine { value: GroupValue; label: string; groups: SummaryGroup[] | null }
+export interface SummaryResult { kind: 'summary'; groups: SummaryGroup[]; total: SummaryLine; truncated: boolean }
+export type ReportResult = ListResult | SummaryResult;

@@ -8,7 +8,10 @@
     ".": "./src/types.ts",
     "./formula": "./src/formula/index.ts",
     "./forms": "./src/forms.ts",
-    "./files": "./src/files.ts"
+    "./files": "./src/files.ts",
+    "./dates": "./src/dates.ts",
+    "./filter": "./src/filter.ts",
+    "./reports": "./src/reports.ts"
   },
   "scripts": {
     "test": "vitest run",
