@@ -129,8 +129,10 @@ function ReportScreen({ reportId }: { reportId: string }) {
   const rerunning = retrying !== null && fetching;
   const failure = failedNow ? { error: run.error, at: run.errorUpdatedAt } : rerunning ? retrying : null;
   const failed = failure !== null;
-  // A result held from an earlier run stays drawn under a failure, said to be out of date.
-  const result = run.data ?? (runCode === 'unauthenticated' ? lastShown.current : null);
+  // This page's own result held from an earlier run stays drawn under a failure, said to be out of date. The page shown
+  // before, kept only while this one loads, is not: under a failure it would be another page's records.
+  const held = failed && run.isPlaceholderData ? undefined : run.data;
+  const result = held ?? (runCode === 'unauthenticated' ? lastShown.current : null);
   const places = failure ? placesOf(failure.error) : null;
   const failureText = failure ? (result ? `${STALE} ${failure.error.message}` : failure.error.message) : '';
   const status = rerunning ? LOADING : failed ? '' : !result ? LOADING : result.kind === 'list' ? rangeText(result) : result.truncated ? REPORT_MESSAGES.truncated : '';

@@ -493,6 +493,30 @@ describe('a press answered with a failure leaves focus on the heading, with the 
     expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
   });
 
+  test('Try again after a failed Next draws no records while it runs, and the alert keeps its plain words', async () => {
+    const gate = gatedRun('2');
+    gate.answer = BUSY;
+    renderAt('/reports/rp1');
+    const user = userEvent.setup();
+    await screen.findByRole('table');
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await vi.waitFor(() => expect(runsAsked()).toHaveLength(2));
+    gate.release();
+    expect(await screen.findByRole('alert')).toHaveTextContent(BUSY.body.error.message);
+    await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(runsAsked()).toHaveLength(3));
+    // Page 1 was only the placeholder for page 2: none of its records are drawn and the words do not claim a stale reading.
+    expect(screen.queryByRole('link', { name: 'Open Belt' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.getByRole('alert').textContent).toBe(BUSY.body.error.message);
+    expect(screen.getByRole('status')).toHaveTextContent('Loading report...');
+    gate.answer = null;
+    gate.release();
+    expect(await screen.findByRole('link', { name: 'Open Kubota job 98' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   test('Next answered with a report that needs changing: the places are listed and focus is on the heading', async () => {
     const gate = gatedRun('2');
     gate.answer = { status: 422, body: { error: { code: 'invalid', message: 'This report needs changing before it can run.',
