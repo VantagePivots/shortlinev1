@@ -8,6 +8,8 @@ import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { Page } from '../ui';
 import { arrivedWith, fetchImport, importDonePage, importKey, type ImportViewWithSeparator } from './api';
+import { ImportMatch } from './ImportMatch';
+import { ImportSource } from './ImportSource';
 
 export const LOADING_IMPORT = 'Loading the import...';
 
@@ -58,17 +60,24 @@ export function ImportPage() {
   return <ImportRead key={importId} importId={importId} />;
 }
 
-function ImportRead({ importId }: { importId: string }) {
+/**
+ * Whether the page was reached from the step before (with `ARRIVED`), as it was when first drawn: its heading takes focus
+ * once. The marker is dropped from the address's state, so Back or a reload is an ordinary arrival.
+ */
+export function useArrived(): boolean {
   const location = useLocation();
   const navigate = useNavigate();
-  const query = useQuery({ queryKey: importKey(importId), queryFn: () => fetchImport(importId) });
-  const read = useReadAgain(query);
-  // Reached from the step before: the heading takes focus once, and the marker is dropped so Back or a reload is an
-  // ordinary arrival.
   const [arrived] = useState(() => arrivedWith(location.state));
   useEffect(() => {
     if (arrivedWith(location.state)) navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });
   }, [location.state, location.pathname, location.search, navigate]);
+  return arrived;
+}
+
+function ImportRead({ importId }: { importId: string }) {
+  const query = useQuery({ queryKey: importKey(importId), queryFn: () => fetchImport(importId) });
+  const read = useReadAgain(query);
+  const arrived = useArrived();
 
   const view = query.data;
   if (view?.state === 'imported') return <Navigate to={importDonePage(importId)} replace />;
@@ -86,7 +95,10 @@ function ImportRead({ importId }: { importId: string }) {
   return <p role="status" className="page">{LOADING_IMPORT}</p>;
 }
 
-/** The part every step of an import shares: the way back, the heading, and the file's name and lines. */
+/**
+ * The part every step of an import shares: the way back, the heading, and the file's name and lines; then, for a table,
+ * matching the file's columns to its fields, and for a new table how the file is read.
+ */
 function ImportShell({ view, focusHeading }: { view: ImportViewWithSeparator; focusHeading: boolean }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useFocusOnce(heading, focusHeading);
@@ -99,6 +111,7 @@ function ImportShell({ view, focusHeading }: { view: ImportViewWithSeparator; fo
       <Link className="back" to={back.to}>{back.label}</Link>
       <h1 ref={heading} tabIndex={-1}>{target.kind === 'table' ? 'Match columns' : 'New table from a file'}</h1>
       <p className="import-file">{`${view.source.fileName}, ${linesText(view.source.lines)}`}</p>
+      {target.kind === 'table' ? <ImportMatch view={view} /> : <ImportSource view={view} held={false} onRead={() => undefined} />}
     </section>
   );
 }

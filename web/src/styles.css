@@ -782,3 +782,15 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .import-start input[type='file'] { display: block; width: 100%; min-height: var(--tap); }
 .import-start h1, .import-page h1, .import-start .back, .import-page .back, .import-file, .import-alert { overflow-wrap: anywhere; }
 .import-start .actions { flex-wrap: wrap; }
+/* Matching a file's columns: every list a full tap tall and the page's width, one under the other; long names wrap */
+.import-page select, .import-page input[type='text'] { display: block; width: 100%; max-width: 100%; min-width: 0; min-height: var(--tap); font-size: 16px; }
+fieldset.import-source { min-width: 0; margin: 0 0 16px; padding: 4px 12px 8px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+.import-page legend { font-weight: 700; overflow-wrap: anywhere; }
+.import-page .design-line legend { float: none; width: auto; padding: 8px 0 4px; }
+.import-page .design-line .hint { margin: 0 0 8px; overflow-wrap: anywhere; }
+.import-source .hint:empty, .import-match > [role='status']:empty { margin: 0; }
+.import-cannot { margin: 0 0 16px; padding-left: 20px; overflow-wrap: anywhere; }
+.import-lines { margin-bottom: 16px; }
+.import-lines td { overflow-wrap: anywhere; }
+.import-match .design-actions .actions { flex-direction: column; gap: 8px; }
+.import-match .design-actions button { width: 100%; }

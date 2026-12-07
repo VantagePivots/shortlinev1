@@ -15,7 +15,7 @@ import { failureMessage, mayGoThroughAgain } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
 import { fetchTable, tableKey } from '../tables/useRecords';
 import { ARRIVED, importKey, importPage, importUploadPath, type ImportPlace, type ImportViewWithSeparator } from './api';
-import { ReadFailure, useFocusOnce, useReadAgain } from './ImportPage';
+import { ReadFailure, useArrived, useFocusOnce, useReadAgain } from './ImportPage';
 
 export const IMPORT_HINT = `Choose a .csv or .xlsx file of up to ${IMPORT_LIMITS.maxFileBytes / 1_048_576} MB and ${
   IMPORT_LIMITS.maxLines.toLocaleString('en-US')} lines. Nothing is added until you have checked it.`;
@@ -42,18 +42,20 @@ export function fileProblem(file: File): string | null {
 /** Choosing a file to import: into a table (`/tables/:tableId/import`) or as a new table of an app (`/apps/:appId/import`). */
 export function ImportStart() {
   const { tableId, appId = '' } = useParams();
-  return tableId !== undefined ? <TableStart key={tableId} tableId={tableId} /> : <AppStart key={appId} appId={appId} />;
+  // Reached from an import let go (`Choose another file`): the heading takes focus once it is drawn.
+  const arrived = useArrived();
+  return tableId !== undefined ? <TableStart key={tableId} tableId={tableId} arrived={arrived} /> : <AppStart key={appId} appId={appId} arrived={arrived} />;
 }
 
 /** Into a table: for someone whose role may add its records. */
-function TableStart({ tableId }: { tableId: string }) {
+function TableStart({ tableId, arrived }: { tableId: string; arrived: boolean }) {
   const table = useQuery({ queryKey: tableKey(tableId), queryFn: () => fetchTable(tableId) });
   const read = useReadAgain(table);
   if (table.data) {
     const def = table.data;
     const back = { to: `/tables/${seg(def.id)}`, label: `Back to ${def.name}` };
     return (
-      <StartPage back={back} title={`Import records into ${def.name}`} focusHeading={read.retried}>
+      <StartPage back={back} title={`Import records into ${def.name}`} focusHeading={arrived || read.retried}>
         {rightsOf(def).add ? <UploadForm place={{ tableId: def.id }} /> : <p>{ROLE_MESSAGES.cantAdd}</p>}
       </StartPage>
     );
@@ -64,7 +66,7 @@ function TableStart({ tableId }: { tableId: string }) {
 }
 
 /** A new table of an app: for someone who may design it, judged from the apps list as every design page is. */
-function AppStart({ appId }: { appId: string }) {
+function AppStart({ appId, arrived }: { appId: string; arrived: boolean }) {
   const apps = useQuery({ queryKey: APPS_KEY, queryFn: () => api<AppDef[]>('GET', '/api/apps') });
   const read = useReadAgain(apps);
   if (apps.data) {
@@ -76,7 +78,7 @@ function AppStart({ appId }: { appId: string }) {
     const app = apps.data.find((a) => a.id === appId);
     const back = { to: `/apps/${seg(appId)}`, label: app ? `Back to ${app.name}` : 'Back to the app' };
     return (
-      <StartPage back={back} title="New table from a file" focusHeading={read.retried}>
+      <StartPage back={back} title="New table from a file" focusHeading={arrived || read.retried}>
         <UploadForm place={{ appId }} />
       </StartPage>
     );
