@@ -13,7 +13,7 @@ import {
   type FileKind, LONE_SURROGATE, cleanFileName, fileKind, fileKindOf, isTextKind, nameForKind, textContentType,
 } from '@shortline/shared/files';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { authorize, type Decision } from '../access/authorize.js';
+import { authorize, isSeeingAs, seeingAsRefusal, type Decision } from '../access/authorize.js';
 import { resolveTableContext } from '../access/context.js';
 import type { Config } from '../config.js';
 import type { Pool } from '../db.js';
@@ -372,7 +372,7 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
         // A file is uploaded for a new record or for a change: either right lets the person upload to a field that
         // right lets them write. Without either they are refused before the file is read.
         const ways = [await authorize(ctx, 'add', table.id), await authorize(ctx, 'change', table.id)].filter((d) => d.allowed);
-        if (ways.length === 0) throw new AppError('forbidden', ROLE_MESSAGES.cantChange);
+        if (ways.length === 0) throw isSeeingAs(ctx) ? seeingAsRefusal() : new AppError('forbidden', ROLE_MESSAGES.cantChange);
         const field = table.fields.find((f) => f.id === req.params.fieldId);
         const writes = (d: Decision) => !!field && !d.hiddenFieldIds.has(field.id) && !d.readOnlyFieldIds.has(field.id);
         if (!field || field.type !== 'attachment' || !ways.some(writes)) throw notFound();

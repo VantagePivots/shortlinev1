@@ -108,7 +108,7 @@ export async function appIdOfRole(pool: Pool, roleId: string, log: StoreLog = NO
 /** The app's roles, each with how many people hold it, by name ignoring case, then id. */
 export async function listRoles(pool: Pool, ctx: AccessContext, log: StoreLog = NO_LOG): Promise<RoleSummary[]> {
   return plainlyRoles(log, 'read', async () => {
-    await requireDesign(ctx, null);
+    await requireDesign(ctx, null, 'read');
     const { rows } = await pool.query<RoleSummary>(
       `select r.id, r.name, (select count(*) from core.app_members m where m.role_id = r.id)::int as people
          from core.roles r where r.app_id = $1 order by lower(r.name), r.id`, [ctx.appId],
@@ -125,7 +125,7 @@ export async function listRoles(pool: Pool, ctx: AccessContext, log: StoreLog = 
  */
 export async function readRole(pool: Pool, ctx: AccessContext, roleId: string, log: StoreLog = NO_LOG): Promise<RoleDef> {
   return plainlyRoles(log, 'read', async () => {
-    await requireDesign(ctx, null);
+    await requireDesign(ctx, null, 'read');
     const row = await ownRole(pool, ctx, roleId);
     const fieldsOf = new Map<string, Set<string>>();
     const { rows } = await pool.query<{ table_id: string; field_id: string | null }>(

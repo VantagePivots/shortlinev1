@@ -1,3 +1,5 @@
+import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { AppError } from '../errors.js';
 import type { AccessContext } from './context.js';
 
 export type { AccessContext, Role } from './context.js';
@@ -20,7 +22,8 @@ const decision = (allowed: boolean): Decision =>
  * everything, with nothing hidden. A role holder never designs; with no table, may only view (open the app); on a table
  * the role does not name, may do nothing; on one it names, may view, and add, change, delete or export as the role says.
  * Every decision on a named table carries what the role hides and makes read-only there and its record rule, whatever
- * the action, and an `add` carries the person fields a new record is given its maker in.
+ * the action, and an `add` carries the person fields a new record is given its maker in. A designer seeing the app as a
+ * role (`seeingAs`) may view and export as the role may, and never add, change or delete.
  */
 export const authorize: Authorize = async (ctx, action, tableId) => {
   const member = ctx.member;
@@ -30,9 +33,15 @@ export const authorize: Authorize = async (ctx, action, tableId) => {
   const table = member.tables.get(tableId);
   if (!table) return decision(false);
   const out: Decision = {
-    allowed: action === 'view' ? true : table[action],
+    allowed: action === 'view' ? true : action === 'export' ? table.export : !member.seeingAs && table[action],
     hiddenFieldIds: table.hidden, readOnlyFieldIds: table.readOnly, recordFilter: table.recordFilter,
   };
   if (action === 'add' && table.fills.length > 0) out.fill = { fieldIds: table.fills, userId: member.me };
   return out;
 };
+
+/** Whether the context is a designer's seeing the app as a role, where nothing at all may be changed. */
+export const isSeeingAs = (ctx: AccessContext): boolean => ctx.member?.seeingAs === true;
+
+/** The refusal of every change asked for while seeing the app as a role. */
+export const seeingAsRefusal = (): AppError => new AppError('forbidden', ROLE_MESSAGES.seeingAs);

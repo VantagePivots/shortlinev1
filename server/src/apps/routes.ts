@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Me } from '@shortline/shared';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
-import { authorize } from '../access/authorize.js';
+import { authorize, isSeeingAs, seeingAsRefusal } from '../access/authorize.js';
 import { resolveAppContext } from '../access/context.js';
 import { appMembers, appPeople, setMemberRole } from '../accounts/people.js';
 import { isUuid, notFound, validateName } from '../lib/common.js';
@@ -41,6 +41,7 @@ export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool }): v
 
   app.delete<{ Params: { appId: string } }>('/api/apps/:appId', guard, async (req, reply) => {
     const ctx = await resolveAppContext(pool, req.me, req.params.appId);
+    if (isSeeingAs(ctx)) throw seeingAsRefusal();
     if (ctx.role !== 'owner') throw new AppError('forbidden', 'Only the account owner can delete apps');
     await deleteApp(pool, ctx.appId);
     return reply.status(204).send();
@@ -92,6 +93,7 @@ export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool }): v
 
   async function ownerAdminTarget(req: { me: Me; params: { appId: string; userId: string } }) {
     const ctx = await resolveAppContext(pool, req.me, req.params.appId);
+    if (isSeeingAs(ctx)) throw seeingAsRefusal();
     if (ctx.role !== 'owner') throw new AppError('forbidden', 'Only the account owner can change app admins');
     const { userId } = req.params;
     if (!isUuid(userId)) throw notFound();

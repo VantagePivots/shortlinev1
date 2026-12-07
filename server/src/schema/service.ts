@@ -24,7 +24,7 @@ import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
 import { ATTACHMENT_CANT } from '@shortline/shared/files';
 import { PERSON_CANT } from '@shortline/shared/roles';
 import { checkFormula, formulaErrorText, recordNameField } from '@shortline/shared/formula';
-import { authorize, type AccessContext } from '../access/authorize.js';
+import { authorize, isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { formsLacking } from '../forms/lacking.js';
@@ -67,9 +67,16 @@ export async function designTransaction<T>(pool: Pool, fn: (client: PoolClient) 
   }
 }
 
-export async function requireDesign(ctx: AccessContext, tableId: string | null): Promise<void> {
+/**
+ * Refuses anyone who may not design the app (or the table): `You don't have access to this app`. A design change asked
+ * for while seeing the app as a role is refused for that (`ROLE_MESSAGES.seeingAs`); a design read (`use: 'read'`, a
+ * route that changes nothing) is refused then as it is to the role's own people.
+ */
+export async function requireDesign(ctx: AccessContext, tableId: string | null, use: 'read' | 'write' = 'write'): Promise<void> {
   const decision = await authorize(ctx, 'design', tableId);
-  if (!decision.allowed) throw new AppError('forbidden', "You don't have access to this app");
+  if (decision.allowed) return;
+  if (use === 'write' && isSeeingAs(ctx)) throw seeingAsRefusal();
+  throw new AppError('forbidden', "You don't have access to this app");
 }
 
 /** Locks the table's metadata row for the rest of the transaction; refuses a table outside the context's app. */

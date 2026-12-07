@@ -1,13 +1,15 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Me } from '@shortline/shared';
+import { SEE_AS_HEADER } from '@shortline/shared/roles';
 import { z } from 'zod';
+import { seeAsOf, type Caller } from '../access/context.js';
 import { AppError } from '../errors.js';
 import { checkName } from '../lib/common.js';
 import { getSessionUser, logIn, logOut, signUp, verifyEmail, SESSION_DAYS, type AuthDeps } from './service.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
-    me: Me;
+    me: Caller;
   }
 }
 
@@ -94,7 +96,9 @@ export function parse<S extends z.ZodType>(schema: S, body: unknown): z.infer<S>
 export async function requireUser(request: FastifyRequest, _reply: FastifyReply, pool: AuthDeps['pool']): Promise<void> {
   const me = await getSessionUser(pool, request.cookies[SESSION_COOKIE]);
   if (!me) throw new AppError('unauthenticated', 'Sign in to continue');
-  request.me = me;
+  // What the request asks to see an app as; only the app it names reads it, and only for its designers.
+  const seeAs = seeAsOf(request.headers[SEE_AS_HEADER]);
+  request.me = seeAs ? { ...me, seeAs } : me;
 }
 
 export function setSessionCookie(reply: FastifyReply, config: AuthDeps['config'], token: string): void {
@@ -132,5 +136,8 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
     return reply.status(204).send();
   });
 
-  app.get('/api/me', { preHandler: app.requireUser }, async (req) => req.me);
+  app.get('/api/me', { preHandler: app.requireUser }, async (req): Promise<Me> => {
+    const { userId, email, accountId, accountName, isOwner } = req.me;
+    return { userId, email, accountId, accountName, isOwner };
+  });
 }

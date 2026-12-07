@@ -74,7 +74,7 @@ const memberColumns = `u.id as "userId", ${personNameSql('u')} as name, u.email:
  * ignoring case, then id. `pending` is an invitation not yet accepted, as the account's members list says it.
  */
 export async function appMembers(pool: Pool, ctx: AccessContext): Promise<AppMember[]> {
-  await requireDesign(ctx, null);
+  await requireDesign(ctx, null, 'read');
   const { rows } = await pool.query<AppMember>(
     `select ${memberColumns} from core.users u where u.account_id = $1
      order by u.is_owner desc, lower(${personNameSql('u')}), u.id`,

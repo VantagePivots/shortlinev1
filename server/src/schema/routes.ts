@@ -48,7 +48,7 @@ export function registerSchemaRoutes(app: FastifyInstance, deps: { pool: Pool })
   // questions, so it is authorized as those deletes are ('design'); a person who may only view is not told.
   app.get<{ Params: { tableId: string } }>('/api/tables/:tableId/files/count', guard, async (req) => {
     const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
-    await requireDesign(ctx, table.id);
+    await requireDesign(ctx, table.id, 'read');
     try {
       return await fileCounts(pool, ctx.accountId, table.id);
     } catch (err) {

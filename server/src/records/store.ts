@@ -2,7 +2,7 @@ import type {
   FieldDef, Filter, GroupValue, LinkConfig, ListGroupHead, ListParts, ListResult, Page, RecordDto, ReportBody, ReportGroup, SummaryGroup, SummaryParts, SummaryResult,
   TableDef, TotalValue, ValueKind,
 } from '@shortline/shared';
-import type { AccessContext, Action, Authorize, Decision } from '../access/authorize.js';
+import { isSeeingAs, seeingAsRefusal, type AccessContext, type Action, type Authorize, type Decision } from '../access/authorize.js';
 import { meOf } from '../access/context.js';
 import { FILTER_MESSAGES, fieldValueKind, isRecordId } from '@shortline/shared/filter';
 import { GIVEN_VALUE_BROKEN, UNKNOWN_FIELD, todayIn } from '@shortline/shared/forms';
@@ -311,7 +311,11 @@ export class RecordStore {
    */
   async decide(ctx: AccessContext, table: TableDef, action: Action): Promise<Decision> {
     const decision = await this.authorize(ctx, action, table.id);
-    if (!decision.allowed) throw new AppError('forbidden', REFUSED[action]);
+    if (!decision.allowed) {
+      // Seeing the app as a role, a change is refused for that; a read or an export is refused as the role's would be.
+      if (isSeeingAs(ctx) && (action === 'add' || action === 'change' || action === 'delete')) throw seeingAsRefusal();
+      throw new AppError('forbidden', REFUSED[action]);
+    }
     if (table.appId !== ctx.appId) throw notFound();
     return decision;
   }

@@ -491,7 +491,7 @@ export async function previewReport(
 ): Promise<ReportResult> {
   return plainlyReports(store.log, 'read', async () => {
     const table = await ownTable(pool, ctx, tableId);
-    await requireDesign(ctx, table.id);
+    await requireDesign(ctx, table.id, 'read');
     const { report } = await prepare(pool, store, ctx, table, raw, PREVIEW);
     return runBody(store, ctx, table, report, page);
   });
