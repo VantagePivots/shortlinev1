@@ -519,6 +519,8 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 
 /* The print view of a list, and paper. On screen the print view is the page as it will print. */
 .print-only { display: none; }
+/* A line of a table that is printed only (a line of totals' heading, a summary's cut-off note): hidden on screen. */
+.print-row { display: none; }
 .print-view { min-width: 0; }
 .print-view h1, .print-view .back, .print-view .report-of { overflow-wrap: anywhere; }
 .print-view .back { max-width: 100%; }
@@ -527,7 +529,7 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .print-view .form-alert p { margin: 0 0 8px; overflow-wrap: anywhere; }
 .print-view .form-alert ul { margin: 0 0 8px; }
 .print-stamp { margin: 0 0 12px; color: var(--muted); overflow-wrap: anywhere; }
-.print-cut { margin: 0 0 12px; font-weight: 700; }
+.print-cut, .print-part { margin: 0 0 12px; font-weight: 700; }
 .print-group { margin: 0 0 16px; }
 .print-group-head h2 { margin: 0; font-size: 1.1rem; overflow-wrap: anywhere; }
 .print-group-head p { margin: 0; color: var(--muted); }
@@ -555,7 +557,14 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
   main, main:has(.page.wide) { max-width: none; padding: 0; }
   .topbar, .banner, .back, .report-actions, .report-range, .export-status, .report-paging, .design-actions, .modal-backdrop, button, .button { display: none !important; }
   .print-only { display: block; }
+  .print-row { display: table-row; }
   .print-pending { display: none !important; }
+  /* Paper has nothing to open: the `Open` cells are not printed, nor the heading cell of a line of totals that sits under
+     them; that heading is printed on its own line above the totals. */
+  .report-table .open-col, .report-table .total-head { display: none; }
+  .report-table .total-head-row td { font-weight: 700; border-top: 2px solid var(--ink); border-bottom: 0; break-after: avoid; }
+  .report-table tfoot .total-head-row td { border-top-width: 4px; }
+  .report-table .total-head-row + .total-row td { border-top: 0; }
   a { color: inherit; text-decoration: none; }
   .report-scroll { overflow: visible; border: 0; }
   .report-table th, .report-table td { min-width: 0; max-width: none; overflow-wrap: anywhere; }

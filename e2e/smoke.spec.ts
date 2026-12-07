@@ -1732,4 +1732,69 @@ test.describe(() => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     await page.emulateMedia({ media: null });
   });
+
+  test('the report page on paper: a list says which part of it the page holds, and a summary cut at 1,000 groups says so', async ({ page, request }, info) => {
+    test.skip(info.project.name === 'phone-webkit', 'Chromium prints here');
+    // It makes 1,001 records through the API, the fewest that cut a summary off.
+    test.setTimeout(90_000);
+    await signUpAndOpenShop(page, request, info);
+    await page.waitForURL(/\/apps\/[^/?#]+$/);
+    const app = /\/apps\/([^/?#]+)/.exec(page.url())![1]!;
+    const crops = (await api<Made>(page, 'POST', `/api/apps/${app}/tables`, { name: 'Crops' })).id;
+    const field = async (body: object) => (await api<Made>(page, 'POST', `/api/tables/${crops}/fields`, body)).id;
+    const crop = await field({ name: 'Crop', type: 'text' });
+    const unit = await field({ name: 'Unit', type: 'text' });
+    const net = await field({ name: 'Net', type: 'number' });
+    for (let i = 0; i < 1001; i += 25) {
+      await Promise.all(Array.from({ length: Math.min(25, 1001 - i) }, (_, k) => api(page, 'POST', `/api/tables/${crops}/records`,
+        { values: { [crop]: `Crop ${String(i + k + 1).padStart(4, '0')}`, [unit]: ['North', 'South', 'East'][(i + k) % 3], [net]: '2' } })));
+    }
+    const report = async (body: object) => (await api<Made>(page, 'POST', `/api/tables/${crops}/reports`, body)).id;
+    const list = { kind: 'list', columns: [crop, unit, net], sort: [{ fieldId: crop, dir: 'asc' }], groupBy: { fieldId: unit, bucket: null, dir: 'asc' }, totals: [{ fieldId: net, fn: 'sum' }] };
+    const every = await report({ ...list, name: 'Every crop', filter: noFilter });
+    const few = await report({ ...list, name: 'The first crops', filter: { match: 'all', conditions: [{ fieldId: crop, op: 'startsWith', value: 'Crop 000' }] } });
+    const byCrop = await report({ name: 'Net by crop', kind: 'summary', filter: noFilter, groups: [{ fieldId: crop, bucket: null, dir: 'asc' }], values: [{ fieldId: net, fn: 'sum' }] });
+    const byCropAndUnit = await report({ name: 'Net by crop and unit', kind: 'summary', filter: noFilter,
+      groups: [{ fieldId: crop, bucket: null, dir: 'asc' }, { fieldId: unit, bucket: null, dir: 'asc' }], values: [{ fieldId: net, fn: 'sum' }] });
+    const shown = (cells: Locator) => cells.evaluateAll((all) => all.filter((cell) => cell.getClientRects().length > 0).length);
+
+    // The browser's own print of a list's page: the paper says which records it holds and how to print them all, and has nothing to open.
+    await page.goto(`/reports/${every}`);
+    await expect(page.locator('.report-totals-block')).toContainText('1,001 records');
+    const part = page.locator('.print-part');
+    await expect(part).toBeHidden();
+    if (!isPhone(info)) expect(await shown(page.locator('.report-table .open-col'))).toBe(101);
+    await page.emulateMedia({ media: 'print' });
+    await expect(part).toBeVisible();
+    await expect(part).toHaveText('Records 1–100 of 1,001, page 1 of 11. Use Print on the report to print every record.');
+    await expect(page.locator('.print-stamp')).toBeVisible();
+    expect(await shown(page.locator('.report-table .open-col, .report-table .total-head'))).toBe(0);
+    if (!isPhone(info)) {
+      // A line of totals is headed on its own line across the fields, not in the cell under Open.
+      await expect(page.locator('.total-head-row').first()).toBeVisible();
+      await expect(page.locator('.total-head-row').first()).toHaveText('Total for East');
+    }
+    await page.emulateMedia({ media: null });
+    await expect(part).toBeHidden();
+
+    // A list whose page holds every record has no such line.
+    await page.goto(`/reports/${few}`);
+    await expect(page.locator('.report-totals-block')).toContainText('9 records');
+    await page.emulateMedia({ media: 'print' });
+    await expect(page.locator('.print-stamp')).toBeVisible();
+    await expect(part).toHaveCount(0);
+    await page.emulateMedia({ media: null });
+
+    // A summary cut off at 1,000 groups, by one field and by two: the paper says so under its last group.
+    const cut = 'Showing the first 1,000 groups. Narrow the filter to see the rest.';
+    for (const id of [byCrop, byCropAndUnit]) {
+      await page.goto(`/reports/${id}`);
+      await expect(page.locator('.report-page > .report-range')).toHaveText(cut);
+      await page.emulateMedia({ media: 'print' });
+      await expect(page.locator('.report-page > .report-range')).toBeHidden();
+      await expect(page.locator('.summary-table .cut-off')).toBeVisible();
+      await expect(page.locator('.summary-table .cut-off')).toHaveText(cut);
+      await page.emulateMedia({ media: null });
+    }
+  });
 });

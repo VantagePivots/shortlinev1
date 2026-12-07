@@ -10,7 +10,7 @@ import { Page } from '../ui';
 import { fetchReport, placesOf, reportKey, reportPrintPath, reportRunKey, runReport } from './api';
 import { usePrintedText } from './print';
 import { ReportExport } from './ReportExport';
-import { ReportResultView, ReportTotals, pageText, rangeText } from './ReportResult';
+import { ReportResultView, ReportTotals, listPartText, pageText, rangeText } from './ReportResult';
 
 const LOADING = 'Loading report...';
 /** Said before the failure when a result read earlier is still drawn beneath it. */
@@ -134,6 +134,8 @@ function ReportScreen({ reportId }: { reportId: string }) {
   const result = held ?? (runCode === 'unauthenticated' ? lastShown.current : null);
   const places = failure ? placesOf(failure.error) : null;
   const failureText = failure ? (result ? `${STALE} ${failure.error.message}` : failure.error.message) : '';
+  // On paper, a page of a list that is not the whole report says which part it is (the range and paging lines are not printed).
+  const part = result?.kind === 'list' ? listPartText(result) : '';
   const status = rerunning ? LOADING : failed ? '' : !result ? LOADING : result.kind === 'list' ? rangeText(result) : result.truncated ? REPORT_MESSAGES.truncated : '';
 
   return (
@@ -143,6 +145,7 @@ function ReportScreen({ reportId }: { reportId: string }) {
       <h1 ref={heading} tabIndex={-1}>{report.name}</h1>
       <p className="report-words">{describeReport(report, table)}</p>
       <p className="print-only print-stamp">{[me?.accountName, printed].filter(Boolean).join(' · ')}</p>
+      {part ? <p className="print-only print-part">{part}</p> : null}
       {/* Shown to everyone who can open the report until roles decide who may change it. */}
       <div className="report-actions">
         <Link className="button" to={`/reports/${encodeURIComponent(reportId)}/edit`}>Edit report</Link>

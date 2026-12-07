@@ -9,7 +9,7 @@ import { mockApi, owner, renderApp } from '../test-utils';
 import { loadsByUnit, loadsByUnitResult, loadsByUnitView, loadsResult, loadsThisMonth, loadsView, openPage1, openPage2, openView, order } from './fixtures';
 import { reportRunKey, reportRunPath } from './api';
 import { SAVED_ARRIVAL } from './ReportPage';
-import { ReportResultView, pageText, rangeText } from './ReportResult';
+import { ReportResultView, listPartText, pageText, rangeText } from './ReportResult';
 
 const base = { 'GET /api/me': { body: owner }, 'GET /api/reports/rp1': { body: openView } };
 const rowTexts = (table: HTMLElement) => within(table).getAllByRole('row').map((r) => Array.from(r.querySelectorAll('th, td')).map((c) => c.textContent));
@@ -304,13 +304,38 @@ describe('a summary report', () => {
     expect(within(table).getByText('Showing the first 1,000 groups. Narrow the filter to see the rest.')).toBeInTheDocument();
   });
 
-  test('a cut-off report grouped one level deep has only the line above the table', async () => {
+  test('a cut-off report grouped one level deep says so above the table on screen, and as the table\'s last line only on paper', async () => {
     const oneLevel = { ...loadsThisMonth, kind: 'summary' as const, groups: [{ fieldId: 'f_unit', bucket: null, dir: 'asc' as const }], values: [] };
     mockApi({ 'GET /api/me': { body: owner }, 'GET /api/reports/rp2': { body: { ...loadsView, report: oneLevel } },
       'GET /api/reports/rp2/run': { body: { ...loadsResult, truncated: true, groups: loadsResult.groups.map((g) => ({ ...g, groups: null })) } } });
     renderApp(<App />, '/reports/rp2');
+    const table = await screen.findByRole('table');
+    const message = 'Showing the first 1,000 groups. Narrow the filter to see the rest.';
+    expect(screen.getAllByRole('status').some((s) => s.textContent === message)).toBe(true);
+    const lines = within(table).getAllByText(message);
+    expect(lines).toHaveLength(1);
+    const line = lines[0]!.closest('tr')!;
+    expect(line).toHaveClass('cut-off', 'print-row');
+    expect(line).not.toHaveClass('level-2');
+    // After the last group, before the total.
+    expect(line.closest('tbody')).toBe(within(table).getByRole('rowheader', { name: 'South 80' }).closest('tbody'));
+  });
+
+  test('a cut-off report grouped two levels deep has its in-table line on screen as well as on paper', async () => {
+    mockApi({ 'GET /api/me': { body: owner }, 'GET /api/reports/rp2': { body: loadsView },
+      'GET /api/reports/rp2/run': { body: { ...loadsResult, truncated: true } } });
+    renderApp(<App />, '/reports/rp2');
+    const table = await screen.findByRole('table');
+    const line = within(table).getByText('Showing the first 1,000 groups. Narrow the filter to see the rest.').closest('tr')!;
+    expect(line).toHaveClass('level-2', 'cut-off');
+    expect(line).not.toHaveClass('print-row');
+  });
+
+  test('a summary not cut off has no cut-off line, on screen or on paper', async () => {
+    mockApi({ 'GET /api/me': { body: owner }, 'GET /api/reports/rp2': { body: loadsView }, 'GET /api/reports/rp2/run': { body: loadsResult } });
+    renderApp(<App />, '/reports/rp2');
     await screen.findByRole('table');
-    expect(screen.getAllByText('Showing the first 1,000 groups. Narrow the filter to see the rest.')).toHaveLength(1);
+    expect(document.querySelector('.cut-off')).toBeNull();
   });
 
   test('a field gone from the table is named, not thrown on', () => {
@@ -374,6 +399,48 @@ test('the range and page lines count from the page and show thousands with comma
   expect(pageText(big)).toBe('Page 3 of 24');
   expect(rangeText({ ...big, page: 24, records: big.records.slice(0, 40) })).toBe('2,301–2,340 of 2,340');
   expect(rangeText({ ...big, records: [], total: 0 })).toBe('');
+});
+
+test('the words a list\'s page prints about which part it holds are the range and page lines\' own, and none for a whole report', () => {
+  const big: ListResult = { ...openPage1, total: 2100, page: 1, pages: 21 };
+  expect(listPartText(big)).toBe('Records 1–100 of 2,100, page 1 of 21. Use Print on the report to print every record.');
+  expect(listPartText({ ...big, page: 21, records: big.records.slice(0, 40), total: 2040 })).toBe('Records 2,001–2,040 of 2,040, page 21 of 21. Use Print on the report to print every record.');
+  expect(listPartText({ ...openPage1, total: 100, pages: 1 })).toBe('');
+  expect(listPartText({ ...openPage1, records: openPage1.records.slice(0, 40), total: 40, pages: 1 })).toBe('');
+  expect(listPartText({ ...openPage1, records: [], total: 0, pages: 1 })).toBe('');
+});
+
+describe('a list\'s page on paper', () => {
+  test('a page that is not the whole report carries, beside the stamp, a printed line saying which part it holds', async () => {
+    mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage1 } });
+    renderApp(<App />, '/reports/rp1');
+    await screen.findByRole('table');
+    const part = document.querySelector('.report-page .print-part') as HTMLElement;
+    expect(part).toHaveClass('print-only');
+    expect(part).toHaveTextContent('Records 1–100 of 104, page 1 of 2. Use Print on the report to print every record.');
+    expect(part.previousElementSibling).toHaveClass('print-stamp');
+  });
+
+  test('a page that holds every record has no such line', async () => {
+    mockApi({ ...base, 'GET /api/reports/rp1/run': { body: { ...openPage1, total: 100, pages: 1, groups: [openPage1.groups![0]!, { ...openPage1.groups![1]!, count: 97 }] } } });
+    renderApp(<App />, '/reports/rp1');
+    await screen.findByRole('table');
+    expect(document.querySelector('.print-part')).toBeNull();
+  });
+
+  test('the Open cells are marked to stay off paper, and each line of totals has its heading on a printed line of its own', async () => {
+    mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage1 } });
+    renderApp(<App />, '/reports/rp1');
+    const table = await screen.findByRole('table');
+    // The head cell and every record's cell.
+    expect(table.querySelectorAll('thead .open-col')).toHaveLength(1);
+    expect(table.querySelectorAll('tbody td.open-col')).toHaveLength(openPage1.records.length);
+    const heads = Array.from(table.querySelectorAll('.total-row')).map((row) => row.querySelector('th')!);
+    expect(heads.map((h) => [h.textContent, h.className])).toEqual([['Total for JD 8245R', 'total-head'], ['Total for Kubota M7', 'total-head'], ['Total', 'total-head']]);
+    const printed = Array.from(table.querySelectorAll('tr.print-row.total-head-row'));
+    expect(printed.map((row) => [row.textContent, row.getAttribute('aria-hidden'), row.querySelector('td')!.colSpan, row.nextElementSibling?.className]))
+      .toEqual([['Total for JD 8245R', 'true', 3, 'total-row'], ['Total for Kubota M7', 'true', 3, 'total-row'], ['Total', 'true', 3, 'total-row']]);
+  });
 });
 
 test('a report that needs changing says which part, with Edit report; nothing else is offered', async () => {

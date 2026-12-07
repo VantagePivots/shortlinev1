@@ -18,8 +18,18 @@ export function rangeText(result: ListResult): string {
   return `${count(first)}–${count(first + result.records.length - 1)} of ${count(result.total)}`;
 }
 
+const pageOf = (result: ListResult) => `${count(result.page)} of ${count(result.pages)}`;
 /** Which page this is of how many: `Page 3 of 24`. */
-export const pageText = (result: ListResult): string => `Page ${count(result.page)} of ${count(result.pages)}`;
+export const pageText = (result: ListResult): string => `Page ${pageOf(result)}`;
+/**
+ * What a page of a list holds when it is not the whole report, for the paper a browser prints of it:
+ * `Records 1–100 of 2,100, page 1 of 21. Use Print on the report to print every record.` Empty when the page holds every
+ * record. The figures are the server's, in the words of the range and page lines.
+ */
+export function listPartText(result: ListResult): string {
+  if (result.records.length === 0 || result.records.length >= result.total) return '';
+  return `Records ${rangeText(result)}, page ${pageOf(result)}. Use Print on the report to print every record.`;
+}
 
 /** A count of records in words: `1 record`, `2,340 records`. */
 export const recordsText = (n: number) => `${count(n)} ${n === 1 ? 'record' : 'records'}`;
@@ -114,17 +124,25 @@ function ReportTable({ table, fields, nameOf, parts, totals, name }: ViewProps &
   );
 }
 
-/** A line of totals: its heading in the first cell, then each field's totals under that field's heading. */
+/**
+ * A line of totals: its heading in the first cell, then each field's totals under that field's heading. On paper the
+ * heading is a line of its own above it (hidden from a screen reader, which hears the heading cell on screen).
+ */
 function TotalRow({ heading, fields, totals }: { heading: string; fields: FieldDef[]; totals: TotalValue[] }) {
   return (
-    <tr className="total-row">
-      <th scope="row">{heading}</th>
-      {fields.map((f) => (
-        <td key={f.id}>
-          {totals.filter((t) => t.fieldId === f.id).map((t) => <div key={t.fn}>{totalText(t)}</div>)}
-        </td>
-      ))}
-    </tr>
+    <>
+      <tr className="print-row total-head-row" aria-hidden="true">
+        <td colSpan={Math.max(1, fields.length)}>{heading}</td>
+      </tr>
+      <tr className="total-row">
+        <th scope="row" className="total-head">{heading}</th>
+        {fields.map((f) => (
+          <td key={f.id}>
+            {totals.filter((t) => t.fieldId === f.id).map((t) => <div key={t.fn}>{totalText(t)}</div>)}
+          </td>
+        ))}
+      </tr>
+    </>
   );
 }
 
@@ -198,8 +216,9 @@ export const valueText = (v: string | null): string => v ?? '—';
 /**
  * A summary report's result, read-only, as one table on every screen: each first-level group a line with its count and
  * values, its second-level groups after it (indented, and named for their group to a screen reader), the grand total
- * last. `groupNames` and `valueNames` are the headings, as the report as run names them. A first-level group cut off by
- * the group limit says its groups are not all shown. `name` names the table for a screen reader.
+ * last. `groupNames` and `valueNames` are the headings, as the report as run names them. A result cut off by the group
+ * limit says so after its last group: on screen and on paper with two groupings, on paper only with one (the page's
+ * status line says it on screen). `name` names the table for a screen reader.
  */
 export function SummaryResultView({ result, groupNames, valueNames, name }: { result: SummaryResult; groupNames: string[]; valueNames: string[]; name?: string }) {
   if (result.groups.length === 0) return <p className="report-empty">{REPORT_MESSAGES.noRecords}</p>;
@@ -231,8 +250,10 @@ export function SummaryResultView({ result, groupNames, valueNames, name }: { re
           <tbody key={n}>
             {row(group, null, 0)}
             {(group.groups ?? []).map((inner, i) => row(inner, group, i + 1))}
-            {result.truncated && group.groups !== null && n === result.groups.length - 1 ? (
-              <tr className="level-2 cut-off"><td colSpan={width}>{REPORT_MESSAGES.truncated}</td></tr>
+            {/* With two groupings the last group says on screen and on paper that its groups are not all shown. With one,
+                the page's status line says so on screen, and this line says it on paper. */}
+            {result.truncated && n === result.groups.length - 1 ? (
+              <tr className={group.groups !== null ? 'level-2 cut-off' : 'cut-off print-row'}><td colSpan={width}>{REPORT_MESSAGES.truncated}</td></tr>
             ) : null}
           </tbody>
         ))}
