@@ -49,6 +49,13 @@ export function HomeChooser() {
 /** What the page shows until the home list and the app's reports have both come: loading, not found, or a failure. */
 function ChooserPage({ appId }: { appId: string }) {
   const apps = useQuery({ queryKey: APPS_KEY, queryFn: () => api<AppDef[]>('GET', '/api/apps') });
+  const queryClient = useQueryClient();
+  // How many times each list had been read when this page first drew, the reads kept from earlier pages included. A
+  // read counts as this visit's only once its data lands after that: a failed read never does.
+  const [readBefore] = useState(() => ({
+    home: queryClient.getQueryState(homeKey(appId))?.dataUpdateCount ?? 0,
+    reports: queryClient.getQueryState(appReportsKey(appId))?.dataUpdateCount ?? 0,
+  }));
   const home = useQuery({ queryKey: homeKey(appId), queryFn: () => fetchHome(appId) });
   const reports = useQuery({ queryKey: appReportsKey(appId), queryFn: () => fetchAppReports(appId) });
   // Set by Try again: once the page can be drawn, focus goes to its heading (the button is gone with the failure).
@@ -56,9 +63,14 @@ function ChooserPage({ appId }: { appId: string }) {
   const appName = apps.data?.find((a) => a.id === appId)?.name ?? null;
 
   // The starting choice and its version come from reads made for this visit, never from a list kept from an earlier one
-  // (it may be older than another person's save). Once drawn the page stays drawn: a later read in the background never
-  // takes away what is being chosen.
-  if (home.data && reports.data && home.isFetchedAfterMount && reports.isFetchedAfterMount) {
+  // (it may be older than another person's save). Until both have come, a failed read is shown as a failure, never the
+  // kept list. Once drawn the page stays drawn: a later read in the background never takes away what is being chosen.
+  // `dataUpdatedAt` is read so the page draws again when a read lands with the same list as before (the same data object).
+  const readNow = (key: readonly unknown[], at: number) => (at > 0 ? queryClient.getQueryState(key)?.dataUpdateCount ?? 0 : 0);
+  const homeFresh = readNow(homeKey(appId), home.dataUpdatedAt) > readBefore.home;
+  const reportsFresh = readNow(appReportsKey(appId), reports.dataUpdatedAt) > readBefore.reports;
+  // A data count never falls, so once drawn the page stays drawn through a later failed read in the background.
+  if (home.data && reports.data && homeFresh && reportsFresh) {
     return <Chooser appId={appId} appName={appName} start={home.data} reports={reports.data} focusHeading={retried} />;
   }
   const codes = [codeOf(home.error), codeOf(reports.error)];

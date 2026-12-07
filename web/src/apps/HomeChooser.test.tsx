@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
@@ -290,4 +291,71 @@ test('the words of an addition, a removal and reports found gone', () => {
   expect(takenOffText('Loads by day')).toBe('Loads by day taken off.');
   expect(goneText(['Loads by day'])).toBe('Loads by day no longer exists, so it was taken off the list.');
   expect(goneText(['Loads by day', 'Overdue work orders'])).toBe('Loads by day, Overdue work orders no longer exist, so they were taken off the list.');
+});
+
+describe('a home list kept from an earlier visit is never drawn when this visit\'s read fails', () => {
+  const older = { reportIds: ['rp1'], version: 2 };
+  const newer = { reportIds: ['rp4', 'rp2'], version: 5 };
+  const BUSY = { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } };
+  function cached() {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(['app-home', 'app1'], older);
+    client.setQueryData(['app-reports', 'app1'], reports);
+    return client;
+  }
+
+  async function failsThenOpensNewer(failing: Record<string, unknown>) {
+    mockApi({ ...base, 'GET /api/apps/app1/home': { body: newer }, ...failing });
+    renderApp(<App />, '/apps/app1/home', cached());
+    const user = userEvent.setup();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Someone else is changing this app. Try again.');
+    expect(screen.queryByRole('group', { name: 'On the home page' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 1, name: 'Choose reports' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+    // Try again is held while its read is out, and opens on the list it read.
+    const gate = mockApiHolding({ ...base, 'GET /api/apps/app1/home': { body: newer }, 'PUT /api/apps/app1/home': { body: { ...newer, version: 6 } } },
+      Object.keys(failing)[0]!);
+    const again = screen.getByRole('button', { name: 'Try again' });
+    await user.click(again);
+    expect(again).toHaveAttribute('aria-disabled', 'true');
+    expect(again).toHaveFocus();
+    await act(async () => { gate.release(); });
+    const heading = await screen.findByRole('heading', { level: 1, name: 'Choose reports' });
+    await vi.waitFor(() => expect(heading).toHaveFocus());
+    expect(places()).toEqual(['Overdue work orders, place 1 of 2', 'Loads by day, place 2 of 2']);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('button', { name: 'Rename app Shop' })).toBeInTheDocument();
+    expect(puts()).toEqual([{ reportIds: ['rp4', 'rp2'], version: 5 }]);
+  }
+
+  test('the home list\'s read fails: the failure and Try again, not the kept list; Try again opens on the newer list and Save sends its version', async () => {
+    await failsThenOpensNewer({ 'GET /api/apps/app1/home': BUSY });
+  });
+
+  test('the reports\' read fails and the home list\'s does not: the same', async () => {
+    await failsThenOpensNewer({ 'GET /api/apps/app1/reports': BUSY });
+  });
+
+  test('the home list\'s read meets a session that ended: the sign-in dialog, and once signed in the page opens on the list then read', async () => {
+    mockApi({ ...base, 'GET /api/apps/app1/home': { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in to continue' } } } });
+    renderApp(<App />, '/apps/app1/home', cached());
+    const user = userEvent.setup();
+    const dialog = await screen.findByRole('dialog', { name: 'Your session ended' });
+    expect(screen.getByText('Loading reports...')).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'On the home page' })).not.toBeInTheDocument();
+    mockApi({ ...base, 'POST /api/auth/login': { body: {} }, 'GET /api/apps/app1/home': { body: newer } });
+    await user.type(within(dialog).getByLabelText('Password'), 'correct horse 1');
+    await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
+    await screen.findByRole('heading', { level: 1, name: 'Choose reports' });
+    expect(places()).toEqual(['Overdue work orders, place 1 of 2', 'Loads by day, place 2 of 2']);
+  });
+
+  test('under StrictMode the read the page\'s own mount asks for counts as this visit\'s: it opens on the newer list once that read lands', async () => {
+    const gate = mockApiHolding({ ...base, 'GET /api/apps/app1/home': { body: newer } }, 'GET /api/apps/app1/home');
+    renderApp(<StrictMode><App /></StrictMode>, '/apps/app1/home', cached());
+    expect(await screen.findByText('Loading reports...')).toBeInTheDocument();
+    await act(async () => { gate.release(); });
+    await screen.findByRole('heading', { level: 1, name: 'Choose reports' });
+    expect(places()).toEqual(['Overdue work orders, place 1 of 2', 'Loads by day, place 2 of 2']);
+  });
 });
