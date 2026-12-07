@@ -301,8 +301,8 @@ test('a text takes at least the room it takes in the app\'s font: digits, capita
     ['44000000530810539.62', true, 148.42], ['60,000,000,000,000,000', false, 142.81],
   ];
   for (const [text, bold, width] of measured) expect([text, bold, textWidth(text, bold) >= width]).toEqual([text, bold, true]);
-  expect([textWidth('0'), textWidth('A'), textWidth('a'), textWidth('北'), textWidth('🚜'), textWidth('e\u0301'), textWidth('10', true)])
-    .toEqual([7.6, 8.4, 7, 12, 15, 7, 7.6 * 2 * 1.1]);
+  expect([textWidth('0'), textWidth('A'), textWidth('a'), textWidth('北'), textWidth('🚜'), textWidth('e\u0301'), textWidth('é'), textWidth('10', true)])
+    .toEqual([7.6, 8.5, 6.8, 12, 15, 7.1, 7.1, (5 + 7.6) * 1.1]);
 });
 
 test('the wide Latin glyphs take their own room, so a name made mostly of them never starts past the left edge', () => {
@@ -312,9 +312,32 @@ test('the wide Latin glyphs take their own room, so a name made mostly of them n
     expect([glyph, textWidth(glyph) >= width]).toEqual([glyph, true]);
     expect([glyph, textWidth(glyph.repeat(10)) >= width * 10]).toEqual([glyph, true]);
   }
-  expect(textWidth('WWW Mmm @ 100%') >= 3 * 12.09 + 10.84 + 2 * 10.51 + 11.59 + 11.78 + 3 * 7.6 + 2 * 3.5).toBe(true);
+  expect(textWidth('WWW Mmm @ 100%') >= 3 * 12.09 + 10.84 + 2 * 10.51 + 11.59 + 11.78 + 4.89 + 2 * 7.58 + 3 * 3.38).toBe(true);
   // A name of them is cut to its room by that width.
   expect(textWidth(fitText('WMWMWMWMWMWMWMWMWMWM', 104)) <= 104).toBe(true);
+});
+
+test('ordinary names are measured as the browser draws them, never under and at most 8 % over, so those that fit a room are whole in it', () => {
+  // Each drawn at 12 px in Chromium and WebKit with the app's font (system-ui, Inter on the machine measured), in units:
+  // the larger of the two.
+  const measured: [string, number][] = [
+    ['January 2026', 78.99], ['February 2026', 83.79], ['March 2026', 68.88], ['April 2026', 59.18], ['May 2026', 57.18], ['June 2026', 61.07],
+    ['July 2026', 56.69], ['August 2026', 73.13], ['September 2026', 95.25], ['October 2026', 78.93], ['November 2026', 91.91],
+    ['December 2026', 91.91], ['Emma Williams', 85.40], ['Williams Farm', 79.16], ['Wahluke Slope', 83.90], ['Ben Calaway', 73.60],
+    ['Maria Gonzalez', 88.27], ['José Martínez', 80.41], ['Phil Pruneda', 71.41], ['Tim Little', 51.71], ['Jill Smith', 51.10],
+    ['North 40', 50.68], ['South 80', 51.40], ['Home Place', 68.16], ['West Meadow', 80.69], ['Lower Crab Creek', 102.68],
+    ['Royal Slope', 66.36], ['Mattawa', 48.50], ['Othello', 40.21], ['Field 12', 42.83], ['Pivot 7 East', 65.96], ['JD 8245R', 56.22],
+    ['Case IH Magnum', 97.36], ['Kubota M7', 61.04], ['Valley 8000 pivot', 98.50], ['Massey Ferguson', 100.13], ['New Holland T7', 89.10],
+    ['Fill truck #2', 66.46], ['Open', 30.61], ['Done', 29.96], ['Waiting', 42.15], ['In progress', 63.90], ['On hold', 44.19],
+    ['Ready to bill', 69.38], ['WWW Farm', 68.19], ['Mimi Mowww', 77.83], ['Winter wheat', 75.22], ['Alfalfa', 36.08], ['Timothy hay', 69.74],
+    ['Week of 2026-11-29', 114.99], ['100% Moisture @ dock', 131.13], ['Mom & Pop Warehouse', 132.54], ['www.example.com', 107.85],
+    ['william.m@example.com', 140.07], ['Little Field (left)', 87.77],
+  ];
+  for (const [name, width] of measured) {
+    expect([name, textWidth(name) >= width, textWidth(name) <= width * 1.08]).toEqual([name, true, true]);
+  }
+  // A narrow chart's names have 96 units: each of these is drawn whole there.
+  for (const name of ['December 2026', 'November 2026', 'Williams Farm', 'Emma Williams', 'Wahluke Slope']) expect(fitText(name, 96)).toBe(name);
 });
 
 test('black is the last of the chart colours, after the seven that are told apart by colour', () => {
@@ -329,25 +352,29 @@ test('a long East Asian name is cut to its room by its real width, so it is neve
 });
 
 test('a name too long for its room is cut with an ellipsis', () => {
-  expect([fitText('North 40', 70), fitText('North 40 and the lower meadow', 70), fitText('North 40', 10), fitText('🚜🚜🚜🚜', 45)]).toEqual(['North 40', 'North 40…', '', '🚜🚜…']);
+  expect([fitText('North 40', 64), fitText('North 40 and the lower meadow', 64), fitText('North 40', 10), fitText('🚜🚜🚜🚜', 45)]).toEqual(['North 40', 'North 40…', '', '🚜🚜…']);
 });
 
 test('a name exactly as wide as its room is kept whole, however its widths add up', () => {
-  // 8.4 + 7 + 7 + 7 + 7 + 7 + 7.6 + 7.6 is 58.6, and (58.6 + 8) - 8 is a hair under it in floating point.
-  for (const name of ['North 40', 'South 80']) expect(fitText(name, textWidth(name) + 8 - 8)).toBe(name);
+  // Each name's widths add up to a hair over its tenths in floating point (`Open`: 9.3 + 7.4 + 7.1 + 7.2 is
+  // 31.000000000000004), and (width + 8) - 8 is a hair under that.
+  for (const name of ['Open', 'Kubota M7', 'Grain']) {
+    expect(textWidth(name) + 8 - 8).toBeLessThan(textWidth(name));
+    expect(fitText(name, textWidth(name) + 8 - 8)).toBe(name);
+  }
 });
 
 test('a name is cut between whole characters as a reader sees them, never inside one', () => {
   const family = '👨‍👩‍👧';
   // The family is five code points drawn as one emoji, so it takes the room of one emoji (15); the ellipsis takes 10.5.
-  expect([fitText(`${family} farm`, 70), fitText(`${family} farm`, 35), fitText(`${family} farm`, 28), fitText(`${family} farm`, 20)])
+  expect([fitText(`${family} farm`, 70), fitText(`${family} farm`, 33), fitText(`${family} farm`, 28), fitText(`${family} farm`, 20)])
     .toEqual([`${family} farm`, `${family} …`, `${family}…`, '']);
-  expect(fitText('Cafe\u0301 du nord', 42)).toBe('Cafe\u0301…');
+  expect(fitText('Cafe\u0301 du nord', 40)).toBe('Cafe\u0301…');
   // Without Intl.Segmenter the cut is between code points.
   const segmenter = Intl.Segmenter;
   try {
     (Intl as { Segmenter?: unknown }).Segmenter = undefined;
-    expect([fitText('🚜🚜🚜🚜', 45), fitText('North 40 and the lower meadow', 70)]).toEqual(['🚜🚜…', 'North 40…']);
+    expect([fitText('🚜🚜🚜🚜', 45), fitText('North 40 and the lower meadow', 64)]).toEqual(['🚜🚜…', 'North 40…']);
   } finally {
     (Intl as { Segmenter?: unknown }).Segmenter = segmenter;
   }

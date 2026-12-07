@@ -45,22 +45,34 @@ const WIDE = /[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF
 /** Code points that take no room of their own: joiners, variation selectors and combining marks. */
 const NO_ROOM = /[\u200B-\u200D\uFE00-\uFE0F\p{Mn}\p{Me}]/u;
 const ELLIPSIS_WIDTH = 10.5;
-/** Latin glyphs wider than a capital or another character, at their own width in the app's font (measured at 12 px). */
-const WIDE_LATIN: Readonly<Record<string, number>> = { W: 12.1, M: 10.9, m: 10.6, w: 9.9, '@': 11.6, '%': 11.8 };
+/**
+ * Each printable ASCII character's room at the chart's 12 units, by the width it is drawn at in the app's font (the
+ * advance `getComputedTextLength` gives in Chromium and WebKit, the larger of the two, alone and in a run, at weight 400
+ * and at the value labels' 600 over 1.1), rounded up to the next tenth with a little to spare. Characters of one width
+ * are listed together.
+ */
+const ASCII_WIDTHS: Readonly<Record<string, number>> = Object.fromEntries(([
+  [3, 'ijl'], [3.3, 'I'], [3.4, ' '], [3.6, '!,.:'], [3.7, "';"], [3.9, '`'], [4, 't'], [4.1, '|'], [4.4, '/\\'],
+  [4.5, '()[]f'], [4.8, 'r'], [5, '1'], [5.2, '{}'], [5.6, '-_'], [5.7, '^'], [5.8, '"'], [6.1, '*'], [6.2, '?'], [6.4, 's'],
+  [6.6, 'x'], [6.7, 'kz'], [6.8, 'avy'], [6.9, 'JLc'], [7.1, '7e'], [7.2, 'Fhnu'], [7.3, 'Eo'], [7.4, '25bdgpq'],
+  [7.5, '3689'], [7.6, '0Z'], [7.7, '#P'], [7.8, '4$&RST'], [7.9, 'B'], [8, '+<=>~'], [8.1, 'K'], [8.2, 'Y'], [8.3, 'X'],
+  [8.5, 'AV'], [8.7, 'D'], [8.8, 'C'], [9, 'GHU'], [9.1, 'N'], [9.3, 'OQ'], [9.9, 'w'], [10.6, 'm'], [10.9, 'M'],
+  [11.7, '@'], [11.9, '%'], [12.2, 'W'],
+] as const).flatMap(([width, chars]) => Array.from(chars, (c) => [c, width])));
 
 /**
  * The room one code point takes at the chart's 12 units, at least what it takes in the app's font: a full width East
- * Asian character 12, the wide Latin glyphs their own width (`W` 12.1), a capital 8.4, a digit 7.6, the ellipsis 10.5,
- * a joiner or a combining mark nothing, any other character 7.
+ * Asian character 12, a printable ASCII character its own width (`ASCII_WIDTHS`), a letter with an accent its letter's
+ * width, the ellipsis 10.5, a joiner or a combining mark nothing, any other character 7.
  */
 function charWidth(c: string): number {
   if (NO_ROOM.test(c)) return 0;
   if (WIDE.test(c)) return 12;
-  const latin = WIDE_LATIN[c];
-  if (latin !== undefined) return latin;
-  if (/[A-Z]/.test(c)) return 8.4;
-  if (/[0-9]/.test(c)) return 7.6;
-  return c === '…' ? ELLIPSIS_WIDTH : 7;
+  const ascii = ASCII_WIDTHS[c];
+  if (ascii !== undefined) return ascii;
+  if (c === '…') return ELLIPSIS_WIDTH;
+  const [letter = '', ...marks] = c.normalize('NFD');
+  return marks.length > 0 ? (ASCII_WIDTHS[letter] ?? 7) : 7;
 }
 
 /** The room a character as a reader sees it takes: an emoji, however many code points it joins, 15. */

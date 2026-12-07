@@ -42,7 +42,7 @@ test('on a phone the bars lie down in 296 units: each name beside its bar, cut w
   const root = draw(chartModel(long, { type: 'bar', value: 1 }, names), true);
   const img = screen.getByRole('img', { name: 'Loads this month by farm unit, bar chart' });
   expect([img.getAttribute('data-orient'), img.getAttribute('viewBox'), img.getAttribute('width')]).toEqual(['horizontal', '0 0 296 84', '296']);
-  expect(texts(root, '.chart-name')).toEqual(['North 40 an…', 'South 80']);
+  expect(texts(root, '.chart-name')).toEqual(['North 40 and t…', 'South 80']);
   expect(texts(root, '.chart-value')).toEqual(['150000.3', '30999.5']);
   const bars = Array.from(root.querySelectorAll('.chart-bar'));
   expect(num(bars[0]!, 'width') / num(bars[1]!, 'width')).toBeCloseTo(150000.3 / 30999.5, 1);
@@ -79,10 +79,10 @@ test('two groupings: each unit\'s bar is stacked by day, each day its own colour
 test('a value of seventeen digits draws: plain grouped ticks, no number that could not be worked out, and the value itself where it has room', () => {
   const huge = result([group('North 40', 1, ['44000000530810539.62']), group('South 80', 1, ['0.000001'])]);
   const wide = draw(chartModel(huge, { type: 'bar', value: 1 }, names));
-  // Ticks this wide would take the left of a standing chart, so the bars lie down.
-  expect(wide.querySelector('svg')!.getAttribute('data-orient')).toBe('horizontal');
+  // Its widest tick and the gap after it take 158.7 units, under a quarter of the drawing's 640, so the bars stand.
+  expect(wide.querySelector('svg')!.getAttribute('data-orient')).toBe('vertical');
   expect(texts(wide, '.chart-value')).toEqual(['44000000530810539.62', '0.000001']);
-  expect(texts(wide, '.chart-tick')).toEqual(['0', '60,000,000,000,000,000']);
+  expect(texts(wide, '.chart-tick')).toEqual(['0', '20,000,000,000,000,000', '40,000,000,000,000,000', '60,000,000,000,000,000']);
   sound(wide);
   const phone = draw(chartModel(huge, { type: 'bar', value: 1 }, names), true);
   // On a phone the values have no room beside the bars: they are left out, never cut or rounded.
