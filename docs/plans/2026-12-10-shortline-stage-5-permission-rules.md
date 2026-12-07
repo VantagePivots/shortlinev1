@@ -320,7 +320,8 @@ Two lines elsewhere in the notes are settled with these: "Filtering by 'me' (nee
 | `PERSON_CANT.beDefaulted` | `A person field can't be hidden or given a default` | form save: under the field |
 | `personInFormula(name)` | `"Assigned To" holds a person, so a formula can't use it` | formula check |
 | `MSG_NAME` (`server/src/auth/routes.ts`) | `Keep the name under 80 characters` | sign-up, invite, accept: `name` |
-| `SEEN_AS_TEXT` (`web/src/roles/SeeAsBanner.tsx`) | `Seeing Shop as Shop crew, as Miguel Ortiz. Nothing can be changed.` (without `, as …` when no person is chosen) | the banner, on every page |
+| `SEEN_AS_TEXT` (`web/src/roles/SeeAsBanner.tsx`) | `Seeing Shop as Shop crew, as Miguel Ortiz. Nothing in Shop can be changed until you stop.` (without `, as …` when no person is chosen) | the banner, on every page; said once in the status `Seeing as a role` after a start or a person change |
+| `SEEN_AS_SHORT(role)` (`web/src/roles/SeeAsBanner.tsx`) | `Seeing as Shop crew` | the banner below 640 px, in place of the sentence (hidden from screen readers, which hear the sentence) |
 | `SEE_AS_ENDED` | `The role or person you were seeing this app as is no longer there, so you are back to designing.` | said once after the banner ends itself |
 | `PEOPLE_LOADING`, `peopleUnreadText(message)` (`web/src/people/PersonPicker.tsx`) | `Loading people...`; `The people of this app couldn't be read. <message>` | under a person picker while its list is read; its alert, with `Try again` |
 | `ADMIN_LINE` (`web/src/roles/RolesPage.tsx`) | `Can change everything in this app. Given on the People page.` | the Roles page, under `App admin` |
@@ -337,11 +338,34 @@ Two lines elsewhere in the notes are settled with these: "Filtering by 'me' (nee
 | `RULE_NONE` | `No conditions: every record of this table.` | the rule builder with no conditions |
 | `fillsText(name)` | `A new record is given its maker in Assigned To when they set no one.` | under a rule that `fillsOf` |
 | `NO_TABLES` | `This app has no tables yet. Make a table first, then say what this role may do with it.` | the editor of an app without tables |
-| `roleSavedText(name)` (`web/src/roles/PeoplePage.tsx`) | `Miguel Ortiz now has the role Shop crew.`; `Miguel Ortiz now has no role in this app.`; `Miguel Ortiz is now an App admin.` | the People page's status line after each save |
+| `roleSavedText(person, place)` (`web/src/roles/PeoplePage.tsx`) | `Miguel Ortiz now has the role Shop crew.`; `Miguel Ortiz now has no role in this app.`; `Miguel Ortiz is now an App admin.`; `Miguel Ortiz now has a role in this app.` (a role the page has not read) | the People page's status line after each save |
 | `PEOPLE_HINT` | `The owner and App admins can change everything in this app. Everyone else needs a role to open it.` | the top of the People page |
 | `NO_ROLES_YET` | `Make a role first, then give it to people here.` | the People page of an app with no roles (with a link to New role) |
 | `NO_APPS_MEMBER` (`web/src/apps/AppListPage.tsx`) | `You don't have a role in any app yet. Ask the account owner or an app's admin to give you one.` | the app list of a member with no apps (replaces `… to add you as an admin.`) |
 | `READ_ONLY_NOTE` (`web/src/tables/RecordPage.tsx`) | `Your role can view this record but not change it.` | the record page without the change right |
+| `GIVEN_VALUE_BROKEN` (`shared/src/forms.ts`) | `A value this app fills in for you no longer works. Ask the person who set up the app to fix it.` | record create through a form: 422 `invalid`, no field (a hidden default that no longer works) |
+| `checkName(…, 'Your')` (`server/src/lib/common.ts`) | `Your name contains a character that can't be used` | sign-up, invite, accept: `name` |
+| `NO_TABLES_MEMBER` (`web/src/apps/AppPage.tsx`) | `Your role doesn't open any table of this app yet. Ask the account owner or an app's admin.` | the app page of a member whose role opens no table |
+| `APPS_UNREAD` (`web/src/apps/AppPage.tsx`) | `Your apps couldn't be read, so the ways to change this app are not shown.` (then the failure's words, with `Try again`) | the app page; the design pages' gate (`web/src/designGate.tsx`) under the page's title |
+| `NO_FIELDS_SEEN` (`web/src/tables/RecordGrid.tsx`) | `This table has no fields yet.` | the grid, the record page and the new-record page, for someone who may not design |
+| `NONE_TO_FILL` (`web/src/forms/FormEntry.tsx`) | `This table has no fields to fill in yet.` | the new-record page and a form's new entry, for someone who may not design, when every field is calculated or read-only for them |
+| `NO_RECORDS_ADD` (`web/src/tables/RecordGrid.tsx`) | `No records yet. Use New record to add one.` | the grid, for someone who may add but not design |
+| `NO_RECORDS_SEEN` (`web/src/tables/RecordGrid.tsx`) | `No records.` | the grid, without the right to add and without a record rule |
+| `NO_RECORDS_RULED` (`web/src/tables/RecordGrid.tsx`) | `No records you can see.` | the grid, when the reader's role has a record rule on the table (`access.ruled`) |
+| `ROLES_STALE` (`web/src/roles/RolesPage.tsx`) | `The roles couldn't be read again, so this list may be out of date.` (then the failure's words) | the Roles page, over a list already shown |
+| `Loading roles...`, `Loading role...` (`RolesPage.tsx`, `RoleEditor.tsx`) | as written | the Roles page and the role editor while they read |
+| `SAVE_OVER_HINT` (`web/src/roles/RoleEditor.tsx`) | `Save over their changes keeps what you chose here and replaces what they saved.` | the role editor's conflict alert, beside `Save over their changes` |
+| `ROLE_GONE` (`web/src/roles/RoleEditor.tsx`) | `Not saved. This role was deleted while you were changing it. Your choices are still here: copy what you need, then go back to the roles.` (with the link `Back to roles`) | the role editor, a save or `Save over` answered `not_found` |
+| `fieldsChangedText(tables)` | `The fields of Work Orders have changed since this page was opened. Reload to carry on; your choices are kept.` (after `Not saved. `) | the role editor's alert, with `Reload` |
+| `fieldsReadText(tables)` | `The fields of Work Orders were read again. Choices for fields no longer there are left out.` | the editor bar's status line after `Reload` |
+| `ruleFieldGoneText(table)` | `The rule for Work Orders names a field that is no longer there. Change it before saving.` | the role editor after `Reload`, for a rule that names a field that is gone |
+| `fieldsSummaryText(readOnly, hidden, attention)` (`web/src/roles/TablePart.tsx`) | `Fields: all shown`, `Fields: 2 read-only`, `Fields: 1 hidden`, `Fields: 2 read-only, 1 hidden`; with `. 1 needs attention` / `. 2 need attention` (accessible name `<table>, Fields: …`) | the button that folds a ticked table's fields in the role editor |
+| `PEOPLE_STALE` (`web/src/roles/PeoplePage.tsx`) | `The people couldn't be read again, so this list may be out of date.` (then the failure's words) | the People page, over a list already shown |
+| `PEOPLE_ROLES_STALE` | `The roles couldn't be read again, so the roles offered may be out of date.` | the People page, when the roles' read fails over roles already shown |
+| `ROLE_BEING_READ` | `Role being read...` | the People page: the selected, held option of a role the page has not read yet |
+| `personLeftText(person)` | `Miguel Ortiz is no longer in this account.` | the People page, a save for someone who has left the account |
+| `Loading people...` | as written | the People page's status line while it reads (the picker's `PEOPLE_LOADING` has the same words) |
+| `People of <app>` (`web/src/apps/MembersPanel.tsx`) | `People of Shop` | the account's people panel: a link to each app's People page (replaces `Admin of <app>`) |
 
 Words used exactly so: the links and buttons `Roles`, `People`, `New role`, `Edit`, `Delete`, `Save`, `Save over their changes`, `Try again`, `See the app as this role`, `Stop`, `Back to <app>`, `Back to roles`; the labels `Role name`, `Can open this table`, `Add records`, `Change records`, `Delete records`, `Export and print`, `Shown`, `Read-only`, `Hidden`, `Records must match`, `Person`, `Role of <name>` (options `No role`, the app's roles by name, `App admin`), `Seeing as` (options `Yourself`, then the role's people), `Your name`, `Name`; the editor's parts `What people may do`, `Fields`, `Which records`; the field kind `Person` and its picker's empty option `No one`; the badges `Owner`, `App admin`, `Invited`. Messages that already exist and are used as they are: `Not found`, `Some fields need attention`, `You don't have access to this app`, `Unknown field`, `You can't change this field`, `That record no longer exists`, `Not saved. <message>` (`notSaved`), `Someone else is changing this app. Try again.`, `This <what> doesn't exist or you don't have access to it.` (`NotFound`), `Your session ended. Sign in, then try again.`.
 

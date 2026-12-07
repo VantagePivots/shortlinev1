@@ -92,10 +92,11 @@ async function signUpAndOpenShop(page: Page, request: APIRequestContext, info: T
   await page.getByRole('button', { name: 'New app' }).click();
   await page.getByLabel('App name').fill('Shop');
   await page.getByRole('button', { name: 'Create' }).click();
-  await expect(page.getByRole('link', { name: 'Shop' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Shop', exact: true })).toBeVisible();
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'app-list');
-  await page.getByRole('link', { name: 'Shop' }).click();
+  await page.getByRole('link', { name: 'Shop', exact: true }).click();
+  return email;
 }
 
 /** Creates a table from the app page and opens it. */
@@ -308,7 +309,7 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
 
   // A third work order picks the machine by searching.
   await page.goto('/');
-  await page.getByRole('link', { name: 'Shop' }).click();
+  await page.getByRole('link', { name: 'Shop', exact: true }).click();
   await page.getByRole('link', { name: 'Work Orders', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
   await page.getByRole('button', { name: 'New record' }).click();
@@ -409,7 +410,7 @@ test('loads named by their ticket: choosing the field records are named by', asy
 
   // Name the loads by their ticket from the Ticket field's menu.
   await page.goto('/');
-  await page.getByRole('link', { name: 'Shop' }).click();
+  await page.getByRole('link', { name: 'Shop', exact: true }).click();
   await page.getByRole('link', { name: 'Loads', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
   await page.getByRole('button', { name: 'Field options for Ticket' }).click();
@@ -599,7 +600,7 @@ test('formulas: service due dates, work order totals, and loads named by date an
 
   // Loads: net weight, and a name from date and ticket that links show.
   await page.goto('/');
-  await page.getByRole('link', { name: 'Shop' }).click();
+  await page.getByRole('link', { name: 'Shop', exact: true }).click();
   await newTable(page, info, 'Loads');
   await addField(page, info, { name: 'Date', kind: 'Date' });
   await addField(page, info, { name: 'Ticket', kind: 'Text' });
@@ -680,29 +681,30 @@ test('forms: a load entry form filled on a phone, with the farm unit and truck k
   await signUpAndOpenShop(page, request, info);
   const localDay = () => page.evaluate(() => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()));
 
-  // Farm Units and Trucks, two of each.
-  for (const [table, names] of [['Farm Units', ['North 40', 'South 80']], ['Trucks', ['Truck 1', 'Truck 2']]] as const) {
-    await newTable(page, info, table);
-    await addField(page, info, { name: 'Name', kind: 'Text', required: true });
-    for (const name of names) {
-      await page.getByRole('button', { name: 'New record' }).click();
-      await page.getByLabel('Name', { exact: true }).fill(name);
-      await page.getByRole('button', { name: 'Save', exact: true }).click();
-      await expect(page).toHaveURL(/\/tables\/[^/]+$/);
-    }
-    await page.getByRole('link', { name: 'Back to tables' }).click();
+  // Farm Units and Trucks, two of each, and Loads, named by their ticket: through the API, since the pages that make
+  // tables, fields and records have tests of their own and this one is about the form.
+  await page.waitForURL(/\/apps\/[^/?#]+$/);
+  const app = /\/apps\/([^/?#]+)/.exec(page.url())![1]!;
+  const table = async (name: string) => (await api<Made>(page, 'POST', `/api/apps/${app}/tables`, { name })).id;
+  const field = async (tableId: string, body: object) => (await api<Made>(page, 'POST', `/api/tables/${tableId}/fields`, body)).id;
+  const targets: Record<string, string> = {};
+  for (const [name, records] of [['Farm Units', ['North 40', 'South 80']], ['Trucks', ['Truck 1', 'Truck 2']]] as const) {
+    const id = await table(name);
+    const nameField = await field(id, { name: 'Name', type: 'text', required: true });
+    for (const value of records) await api(page, 'POST', `/api/tables/${id}/records`, { values: { [nameField]: value } });
+    targets[name] = id;
   }
-
-  // Loads, named by their ticket.
-  await newTable(page, info, 'Loads');
-  await addField(page, info, { name: 'Ticket', kind: 'Text' });
-  await addField(page, info, { name: 'Date', kind: 'Date' });
-  await addField(page, info, { name: 'Farm unit', kind: 'Link to another table', selects: { 'Table to link to': 'Farm Units' } });
-  await addField(page, info, { name: 'Truck', kind: 'Link to another table', selects: { 'Table to link to': 'Trucks' } });
-  await addField(page, info, { name: 'Gross', kind: 'Number' });
-  await addField(page, info, { name: 'Tare', kind: 'Number' });
-  await addField(page, info, { name: 'Net weight', kind: 'Formula', formula: '[Gross] - [Tare]', result: 'number' });
-  await addField(page, info, { name: 'Notes', kind: 'Text' });
+  const loads = await table('Loads');
+  await field(loads, { name: 'Ticket', type: 'text' });
+  await field(loads, { name: 'Date', type: 'date' });
+  await field(loads, { name: 'Farm unit', type: 'link', config: { targetTableId: targets['Farm Units'] } });
+  await field(loads, { name: 'Truck', type: 'link', config: { targetTableId: targets['Trucks'] } });
+  await field(loads, { name: 'Gross', type: 'number' });
+  await field(loads, { name: 'Tare', type: 'number' });
+  await field(loads, { name: 'Net weight', type: 'formula', config: { expression: '[Gross] - [Tare]' } });
+  await field(loads, { name: 'Notes', type: 'text' });
+  await page.goto(`/tables/${loads}`);
+  await expect(page.getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
 
   // The Load entry form: Farm unit, Truck, Ticket, Gross (required), Tare; Date today and not shown; unit and truck kept.
   await page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'New form' }).click();
@@ -1855,18 +1857,29 @@ test('a person field: work orders assigned from the grid and the record page, an
   for (const t of ['Hydraulic leak', 'Replace filter']) await api(page, 'POST', `/api/tables/${tableId}/records`, { values: { [title!]: t } });
   await page.reload();
 
-  // Assigned on the record page, which is how a phone changes a record; the list has the app's people after No one.
-  await openRecord(page, info, 1);
-  const picker = page.getByLabel('Assigned To', { exact: true });
-  await expect(picker.locator('option')).toHaveText(['No one', me.name]);
-  if (isPhone(info)) expect((await picker.boundingBox())!.height).toBeGreaterThanOrEqual(48);
-  await picker.selectOption({ label: me.name });
-  await expectNoSidewaysScroll(page, info);
-  await press(info, page.getByRole('button', { name: 'Save', exact: true }));
-  await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
-  // On a desktop the grid's own cell is the same list.
-  if (!isPhone(info)) await expect(page.getByLabel('Assigned To for record 1', { exact: true })).toHaveValue(me.userId);
-  else await expect(page.getByRole('row').nth(1)).toContainText(me.name);
+  // The app has one person here, the owner, so `is me` is proved only against records assigned to no one; against
+  // another person's records it is proved in the end-to-end test of roles.
+  if (isPhone(info)) {
+    // Assigned on the record page, which is how a phone changes a record; the list has the app's people after No one.
+    await openRecord(page, info, 1);
+    const picker = page.getByLabel('Assigned To', { exact: true });
+    await expect(picker.locator('option')).toHaveText(['No one', me.name]);
+    expect((await picker.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+    await picker.selectOption({ label: me.name });
+    await expectNoSidewaysScroll(page, info);
+    await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+    await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
+    await expect(page.getByRole('row').nth(1)).toContainText(me.name);
+  } else {
+    // On a desktop the grid's own cell is the same list, and a pick there is saved at once.
+    const cell = page.getByLabel('Assigned To for record 1', { exact: true });
+    await expect(cell.locator('option')).toHaveText(['No one', me.name]);
+    const saved = page.waitForResponse((res) => res.request().method() === 'PATCH' && res.url().includes(`/api/tables/${tableId}/records/`));
+    await cell.selectOption({ label: me.name });
+    expect((await saved).ok()).toBe(true);
+    await page.reload();
+    await expect(page.getByLabel('Assigned To for record 1', { exact: true })).toHaveValue(me.userId);
+  }
   await shot(page, info, 'person-field-grid');
 
   // A report of the work orders assigned to whoever runs it.
@@ -1876,8 +1889,11 @@ test('a person field: work orders assigned from the grid and the record page, an
   await expect(page.getByRole('heading', { level: 1, name: 'My work orders' })).toBeVisible();
   await expect(page.locator('.report-words')).toHaveText('Work Orders where Assigned To is me');
   await expect(page.locator('.report-totals-block')).toContainText('1 record');
-  // A phone's card names the record and lists its Title too.
-  await expect(page.getByText('Hydraulic leak').first()).toBeVisible();
+  // One record drawn, a card on a phone and a line of the table on a desktop, with the person's name under Assigned To.
+  const drawn = isPhone(info) ? page.locator('.record-cards > li') : page.getByRole('table').locator('tbody tr');
+  await expect(drawn).toHaveCount(1);
+  await expect(drawn).toContainText('Hydraulic leak');
+  await expect(drawn).toContainText(me.name);
   await expect(page.getByText('Replace filter')).toHaveCount(0);
   // The designer's filter offers the person conditions.
   await page.goto(`/reports/${report.id}/edit`);
@@ -1887,4 +1903,198 @@ test('a person field: work orders assigned from the grid and the record page, an
   await expect(line.getByLabel('Person', { exact: true }).locator('option')).toHaveText(['', me.name]);
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'person-field-filter');
+});
+
+/** Signs the person on the page out through the header, then in as `email`, and waits for their apps. */
+async function signInAs(page: Page, email: string) {
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await page.goto('/signin');
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Your apps' })).toBeVisible();
+}
+
+/**
+ * The owner signs up through the pages and opens Shop; then, through the API as the owner: Equipment and Work Orders
+ * (Title, Equipment, Status, Due, Cost, Assigned To), the reports Open work orders by machine and Work orders on the home
+ * page and Costs off it, Miguel Ortiz and Rosa Lind invited and joined, and four work orders. Answers the ids and emails.
+ */
+async function shopWithPeople(page: Page, request: APIRequestContext, info: TestInfo) {
+  const ownerEmail = await signUpAndOpenShop(page, request, info);
+  await page.waitForURL(/\/apps\/[^/?#]+$/);
+  const app = /\/apps\/([^/?#]+)/.exec(page.url())![1]!;
+  const today = await page.evaluate(() => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()));
+  const table = async (name: string) => (await api<Made>(page, 'POST', `/api/apps/${app}/tables`, { name })).id;
+  const field = async (tableId: string, body: object) => (await api<Made>(page, 'POST', `/api/tables/${tableId}/fields`, body)).id;
+  const record = async (tableId: string, values: object) => (await api<Made>(page, 'POST', `/api/tables/${tableId}/records`, { values })).id;
+  const report = async (tableId: string, body: object) => (await api<Made>(page, 'POST', `/api/tables/${tableId}/reports`, body)).id;
+
+  const equipment = await table('Equipment');
+  const machineName = await field(equipment, { name: 'Name', type: 'text', required: true });
+  const jd = await record(equipment, { [machineName]: 'JD 8245R' });
+  const kubota = await record(equipment, { [machineName]: 'Kubota M7' });
+  const orders = await table('Work Orders');
+  const f = {
+    title: await field(orders, { name: 'Title', type: 'text', required: true }),
+    machine: await field(orders, { name: 'Equipment', type: 'link', config: { targetTableId: equipment } }),
+    status: await field(orders, { name: 'Status', type: 'choice', options: ['Open', 'Waiting', 'Done'] }),
+    due: await field(orders, { name: 'Due', type: 'date' }),
+    cost: await field(orders, { name: 'Cost', type: 'number' }),
+    assigned: await field(orders, { name: 'Assigned To', type: 'user' }),
+  };
+  const byMachine = await report(orders, { name: 'Open work orders by machine', kind: 'summary',
+    filter: { match: 'all', conditions: [{ fieldId: f.status, op: 'isNot', value: 'Done' }] }, groups: [{ fieldId: f.machine, bucket: null, dir: 'asc' }], values: [] });
+  const list = await report(orders, { name: 'Work orders', kind: 'list', filter: noFilter, columns: [f.title, f.status, f.due, f.cost],
+    sort: [{ fieldId: f.title, dir: 'asc' }], groupBy: null, totals: [] });
+  const costs = await report(orders, { name: 'Costs', kind: 'list', filter: noFilter, columns: [f.title, f.cost], sort: [], groupBy: null, totals: [{ fieldId: f.cost, fn: 'sum' }] });
+  const home = await (await page.request.get(`/api/apps/${app}/home`)).json() as { version: number };
+  await api(page, 'PUT', `/api/apps/${app}/home`, { reportIds: [byMachine, list], version: home.version });
+
+  // Each person is invited by the owner and joins through a request of their own, so the page stays the owner's.
+  const tag = `${info.project.name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const join = async (first: string, name: string) => {
+    const email = `${first}+${tag}@example.com`;
+    await api(page, 'POST', '/api/account/invites', { email, name });
+    const mail = (await (await request.get(`/api/dev/last-email?to=${encodeURIComponent(email)}`)).json()) as { text: string };
+    const token = new URL(mail.text.match(/https?:\S+/)![0]).searchParams.get('token');
+    expect((await request.post('/api/auth/accept-invite', { data: { token, password: PASSWORD } })).ok()).toBe(true);
+    return email;
+  };
+  const miguel = await join('miguel', 'Miguel Ortiz');
+  const rosa = await join('rosa', 'Rosa Lind');
+  const members = await (await page.request.get('/api/account/members')).json() as { userId: string; email: string }[];
+  const idOf = (email: string) => members.find((m) => m.email === email)!.userId;
+  const [miguelId, rosaId] = [idOf(miguel), idOf(rosa)];
+
+  // Only a person of the app can be assigned, and nobody has a role yet: each is an App admin while the work orders are made.
+  for (const id of [miguelId, rosaId]) expect((await page.request.put(`/api/apps/${app}/admins/${id}`)).status()).toBe(204);
+  const order = (t: string, m: string, s: string, d: number, c: string, who: string | null) =>
+    record(orders, { [f.title]: t, [f.machine]: m, [f.status]: s, [f.due]: addDays(today, d), [f.cost]: c, [f.assigned]: who });
+  const leak = await order('Hydraulic leak', jd, 'Open', -3, '1250.50', miguelId);
+  await order('Replace filter', jd, 'Waiting', 5, '300', miguelId);
+  const seat = await order('Seat cushion', kubota, 'Open', -1, '0.10', rosaId);
+  await order('Tyres', kubota, 'Done', -10, '400', null);
+  for (const id of [miguelId, rosaId]) expect((await page.request.delete(`/api/apps/${app}/admins/${id}`)).status()).toBe(204);
+  return { app, orders, equipment, f, leak, seat, byMachine, list, costs, ownerEmail, miguel, rosa, miguelId, rosaId };
+}
+
+test.describe(() => {
+  test.use({ timezoneId: middayZone() });
+
+  test('roles: Shop crew sees its own work orders without Cost and changes only Status; Office sees them all', async ({ page, request }, info) => {
+    // It signs three people in, one after another, and builds two roles in the editor; WebKit has taken over 20 s for less.
+    test.setTimeout(150_000);
+    const made = await shopWithPeople(page, request, info);
+
+    // The owner makes Shop crew: Work Orders opened and changed, Cost hidden, Due read-only, only where Assigned To is me; Equipment opened.
+    await page.goto(`/apps/${made.app}`);
+    await press(info, page.getByRole('link', { name: 'Roles', exact: true }));
+    await expect(page.getByText('No roles yet. People who are not the owner or an App admin need a role to open this app.')).toBeVisible();
+    await press(info, page.getByRole('link', { name: 'New role', exact: true }));
+    await page.getByLabel('Role name', { exact: true }).fill('Shop crew');
+    const wo = page.getByRole('group', { name: 'Work Orders', exact: true });
+    await wo.getByLabel('Can open this table', { exact: true }).check();
+    await wo.getByLabel('Change records', { exact: true }).check();
+    await wo.getByLabel('Cost', { exact: true }).selectOption({ label: 'Hidden' });
+    await wo.getByLabel('Due', { exact: true }).selectOption({ label: 'Read-only' });
+    await press(info, wo.getByRole('button', { name: 'Add condition', exact: true }));
+    const rule = wo.getByRole('group', { name: 'Condition 1', exact: true });
+    await rule.getByLabel('Field', { exact: true }).selectOption({ label: 'Assigned To' });
+    await expect(rule.getByLabel('Condition', { exact: true })).toHaveValue('isMe');
+    await page.getByRole('group', { name: 'Equipment', exact: true }).getByLabel('Can open this table', { exact: true }).check();
+    // Each ticked table's fields fold behind a summary; a table whose role limits a field stays open.
+    await expect(wo.getByRole('button', { name: 'Work Orders, Fields: 1 read-only, 1 hidden', exact: true })).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByRole('button', { name: 'Equipment, Fields: all shown', exact: true })).toHaveAttribute('aria-expanded', 'false');
+    if (isPhone(info)) {
+      // The editor's ticks are `label.check`; expectTall also fails if it finds none.
+      await expectTall(wo.locator('select'));
+      await expectTall(wo.locator('label.check'));
+    }
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'role-editor');
+    await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+    await expect(page.getByRole('heading', { level: 1, name: 'Roles' })).toBeFocused();
+
+    // Office: everything on both tables.
+    await press(info, page.getByRole('link', { name: 'New role', exact: true }));
+    await page.getByLabel('Role name', { exact: true }).fill('Office');
+    for (const table of ['Work Orders', 'Equipment']) {
+      const part = page.getByRole('group', { name: table, exact: true });
+      await part.getByLabel('Can open this table', { exact: true }).check();
+      for (const right of ['Add records', 'Change records', 'Delete records']) await part.getByLabel(right, { exact: true }).check();
+    }
+    await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+    await expect(page.getByRole('listitem').filter({ hasText: 'Shop crew' })).toContainText('No people');
+
+    // The People page gives each their role.
+    await press(info, page.getByRole('link', { name: 'People', exact: true }));
+    await page.getByLabel('Role of Miguel Ortiz', { exact: true }).selectOption({ label: 'Shop crew' });
+    await expect(page.getByRole('status')).toHaveText('Miguel Ortiz now has the role Shop crew.');
+    await page.getByLabel('Role of Rosa Lind', { exact: true }).selectOption({ label: 'Office' });
+    await expect(page.getByRole('status')).toHaveText('Rosa Lind now has the role Office.');
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'role-people');
+
+    // The mechanic: one app, no way to change it, and the home tiles count his two open work orders.
+    await signInAs(page, made.miguel);
+    await press(info, page.getByRole('link', { name: 'Shop', exact: true }));
+    await expect(page.getByRole('heading', { level: 1, name: 'Shop' })).toBeVisible();
+    for (const name of ['New table', 'Rename app Shop']) await expect(page.getByRole('button', { name })).toHaveCount(0);
+    for (const name of ['Choose reports', 'Roles', 'People']) await expect(page.getByRole('link', { name, exact: true })).toHaveCount(0);
+    const tile = page.getByRole('article', { name: 'Open work orders by machine' });
+    await expect(tile).toContainText('JD 8245R');
+    await expect(tile).not.toContainText('Kubota M7');
+    await expect(page.getByRole('article', { name: 'Work orders', exact: true })).toContainText('2 records');
+    await expect(page.locator('body')).not.toContainText('Cost');
+    await shot(page, info, 'role-crew-home');
+
+    // The report: his two, in a group of his machine; no Edit report; nothing of Cost.
+    await press(info, tile.getByRole('link', { name: 'Open work orders by machine', exact: true }));
+    await expect(page.getByRole('table').getByRole('row')).toHaveText([/Equipment\s*Count/, /JD 8245R\s*2/, /Total\s*2/]);
+    await expect(page.getByRole('link', { name: 'Edit report' })).toHaveCount(0);
+    await expect(page.getByRole('group', { name: 'Export', exact: true })).toBeVisible();
+
+    // The table: two records, no design control, Status changed on the record page and Due only shown.
+    await page.goto(`/tables/${made.orders}`);
+    await expect(page.getByRole('heading', { level: 1, name: 'Work Orders' })).toBeVisible();
+    for (const name of ['Add field', 'New record', 'Delete table']) await expect(page.getByRole('button', { name })).toHaveCount(0);
+    await expect(page.locator('.grid tbody tr')).toHaveCount(2);
+    await expect(page.locator('.grid thead')).not.toContainText('Cost');
+    await expect(page.getByRole('link', { name: 'New report' })).toHaveCount(0);
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'role-crew-grid');
+    await openRecord(page, info, 1);
+    await expect(page.getByLabel('Title', { exact: true })).toHaveValue('Hydraulic leak');
+    expect(await page.getByLabel('Due', { exact: true }).evaluate((el) => el.tagName)).toBe('OUTPUT');
+    await expect(page.getByLabel('Cost', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0);
+    await page.getByLabel('Status', { exact: true }).selectOption({ label: 'Waiting' });
+    await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+    await expect(page.getByRole('heading', { level: 1, name: 'Work Orders' })).toBeVisible();
+    // A work order that is not his, a report that totals Cost and a design page are not there for him; the server says the same to his session.
+    await page.goto(`/tables/${made.orders}/records/${made.seat}`);
+    await expect(page.getByText("This record doesn't exist or you don't have access to it.")).toBeVisible();
+    await page.goto(`/reports/${made.costs}`);
+    await expect(page.getByText("This report doesn't exist or you don't have access to it.")).toBeVisible();
+    await page.goto(`/tables/${made.orders}/reports/new`);
+    await expect(page.getByText("This page doesn't exist or you don't have access to it.")).toBeVisible();
+    for (const path of [`/api/tables/${made.orders}/records/${made.seat}`, `/api/apps/${made.app}/roles`]) {
+      expect([path, (await page.request.get(path)).status()]).toEqual([path, path.endsWith('/roles') ? 403 : 404]);
+    }
+    const all = await (await page.request.get(`/api/tables/${made.orders}`)).text();
+    expect(all).not.toContain('Cost');
+
+    // Office: every work order, Cost and its sum, and the same report with both machines.
+    await signInAs(page, made.rosa);
+    await page.goto(`/reports/${made.byMachine}`);
+    await expect(page.getByRole('table').getByRole('row')).toHaveText([/Equipment\s*Count/, /JD 8245R\s*2/, /Kubota M7\s*1/, /Total\s*3/]);
+    await page.goto(`/reports/${made.costs}`);
+    await expect(page.locator('.report-totals-block')).toContainText('4 records');
+    await expect(page.locator('.report-totals-block')).toContainText('Sum of Cost 1950.6');
+    await page.goto(`/tables/${made.orders}`);
+    await expect(page.getByRole('button', { name: 'New record' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Add field' })).toHaveCount(0);
+    await expectNoSidewaysScroll(page, info);
+  });
 });

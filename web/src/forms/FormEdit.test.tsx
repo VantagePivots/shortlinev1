@@ -460,6 +460,25 @@ describe('a person who holds a role', () => {
     expect([...document.querySelectorAll('.form-fill [data-field-id]')].map((el) => el.getAttribute('data-field-id'))).toEqual(['f_unit', 'f_truck', 'f_gross', 'f_tare']);
   });
 
+  test('a field the table requires and the role makes read-only is shown without Required, and a save does not ask it', async () => {
+    // A field made required after the role was saved still reads `required: true`; the form's entry may too.
+    const view = asCrew(CREW);
+    const required = { ...view, form: { ...view.form, fields: view.form.fields.map((e) => (e.fieldId === 'f_ticket' ? { ...e, required: true } : e)) },
+      table: { ...view.table, fields: view.table.fields.map((f) => (f.id === 'f_ticket' ? { ...f, required: true } : f)) } };
+    const after = { ...load(1, { ...saved1.values, f_gross: 81000, f_net: 51000 }), version: 2 };
+    mockApi({ ...base, 'GET /api/forms/fm1': { body: required }, 'PATCH /api/forms/fm1/records/l1': { body: after } });
+    renderApp(<App />, '/forms/fm1/records/l1');
+    const user = userEvent.setup();
+    const gross = await screen.findByLabelText('Gross');
+    const line = document.querySelector('[data-field-id="f_ticket"]')!;
+    expect([screen.getByLabelText('Ticket').tagName, line.textContent]).toEqual(['OUTPUT', 'TicketT-101']);
+    await user.clear(gross);
+    await user.type(gross, '81000');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Saved')).toBeInTheDocument();
+    expect(patches()).toEqual([['/api/forms/fm1/records/l1', { version: 1, values: { f_gross: 81000 } }]]);
+  });
+
   test('a read-only attachment line still opens each of its files, and nothing can be added or removed', async () => {
     const withFiles = { ...saved1, values: { ...saved1.values, f_scale: [fileValue(1), fileValue(2, { name: 'back.jpg' })] } };
     mockApi({ ...base, 'GET /api/forms/fm3': { body: asCrew({ ...CREW, readOnly: ['f_scale'] }, ticketView) }, 'GET /api/tables/t12/records/l1': { body: withFiles } });
