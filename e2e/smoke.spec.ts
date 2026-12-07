@@ -1837,3 +1837,54 @@ test.describe(() => {
     await page.emulateMedia({ media: null });
   });
 });
+
+test('a person field: work orders assigned from the grid and the record page, and a report of the ones assigned to me', async ({ page, request }, info) => {
+  await signUpAndOpenShop(page, request, info);
+  await page.waitForURL(/\/apps\/[^/?#]+$/);
+  const app = /\/apps\/([^/?#]+)/.exec(page.url())![1]!;
+  await newTable(page, info, 'Work Orders');
+  await addField(page, info, { name: 'Title', kind: 'Text', required: true });
+  await addField(page, info, { name: 'Assigned To', kind: 'Person' });
+  const tableId = /\/tables\/([^/?#]+)/.exec(page.url())![1]!;
+  // The owner has given no name, so the app's people are one person shown by their email.
+  const people = await (await page.request.get(`/api/apps/${app}/people`)).json() as { userId: string; name: string }[];
+  expect(people).toHaveLength(1);
+  const me = people[0]!;
+  const table = await (await page.request.get(`/api/tables/${tableId}`)).json() as { fields: { id: string; name: string }[] };
+  const [title, assigned] = ['Title', 'Assigned To'].map((name) => table.fields.find((f) => f.name === name)!.id);
+  for (const t of ['Hydraulic leak', 'Replace filter']) await api(page, 'POST', `/api/tables/${tableId}/records`, { values: { [title!]: t } });
+  await page.reload();
+
+  // Assigned on the record page, which is how a phone changes a record; the list has the app's people after No one.
+  await openRecord(page, info, 1);
+  const picker = page.getByLabel('Assigned To', { exact: true });
+  await expect(picker.locator('option')).toHaveText(['No one', me.name]);
+  if (isPhone(info)) expect((await picker.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+  await picker.selectOption({ label: me.name });
+  await expectNoSidewaysScroll(page, info);
+  await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+  await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
+  // On a desktop the grid's own cell is the same list.
+  if (!isPhone(info)) await expect(page.getByLabel('Assigned To for record 1', { exact: true })).toHaveValue(me.userId);
+  else await expect(page.getByRole('row').nth(1)).toContainText(me.name);
+  await shot(page, info, 'person-field-grid');
+
+  // A report of the work orders assigned to whoever runs it.
+  const report = await api<{ id: string }>(page, 'POST', `/api/tables/${tableId}/reports`, { name: 'My work orders', kind: 'list',
+    filter: { match: 'all', conditions: [{ fieldId: assigned, op: 'isMe', value: null }] }, columns: [title, assigned], sort: [], groupBy: null, totals: [] });
+  await page.goto(`/reports/${report.id}`);
+  await expect(page.getByRole('heading', { level: 1, name: 'My work orders' })).toBeVisible();
+  await expect(page.locator('.report-words')).toHaveText('Work Orders where Assigned To is me');
+  await expect(page.locator('.report-totals-block')).toContainText('1 record');
+  // A phone's card names the record and lists its Title too.
+  await expect(page.getByText('Hydraulic leak').first()).toBeVisible();
+  await expect(page.getByText('Replace filter')).toHaveCount(0);
+  // The designer's filter offers the person conditions.
+  await page.goto(`/reports/${report.id}/edit`);
+  const line = page.getByRole('group', { name: 'Condition 1', exact: true });
+  await expect(line.getByLabel('Condition', { exact: true }).locator('option')).toHaveText(['is me', 'is not me', 'is', 'is not', 'is empty', 'is not empty']);
+  await line.getByLabel('Condition', { exact: true }).selectOption({ label: 'is' });
+  await expect(line.getByLabel('Person', { exact: true }).locator('option')).toHaveText(['', me.name]);
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'person-field-filter');
+});
