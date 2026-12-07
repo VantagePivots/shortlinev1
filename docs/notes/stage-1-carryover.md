@@ -11,6 +11,8 @@ Items deliberately left for later stages.
 - Files are served with `Cross-Origin-Resource-Policy: same-origin`, which assumes the web app and the API share one origin. A proxy in front of the API must pass request bodies of 25 MB plus the thumbnail, must not buffer request bodies (or the early refusals and the upload progress mean nothing), and must allow a request to last 30 minutes.
 - Each thumbnail read costs 7 statements, a 304 answer as well (measured), so a grid page of 50 records with a picture each can cost about 700.
 - The limit of three uploads at once per person is counted in one server process's memory, and each process runs its own sweeper (harmless: removals can be repeated), so both need a look before there is more than one process. Opening the disk store also clears its temporary folder, so two server processes sharing one `FILES_DIR` would cut off each other's unfinished uploads.
+- The export folder is the system's temporary folder (`AppDeps.exportDir` in tests). Each export is one file in a folder of its own there (`shortline-export-…`) for as long as it takes to make and send, removed when its answer ends. A start removes only export folders last changed more than an hour ago, each on its own, logging any it cannot remove and starting regardless, so two server processes sharing a temporary folder do not clear each other's files, and a folder left by a crash stays until a start more than an hour later.
+- The page saves nothing from an export answer that lacks `X-File-Size` or whose bytes do not match it (`The file didn't arrive whole, so it was not saved. Try again.`), so a proxy in front of the API must pass `X-File-Size` and must not hold an export's answer back until it is whole.
 
 ## Formulas, later
 
@@ -77,10 +79,9 @@ Items deliberately left for later stages.
 - A deleted report that is being changed in an open designer can be saved as a new report (`Save as a new report`), which brings it back under a new id.
 - An `is any of` condition on a field with 50 choices is a long list of tick boxes on a phone.
 - A field's delete question can change its words while the dialog is open (the table's report list answers after it opens, and the lists the field is taken off are then named) without the change being announced.
-- The app page lists every report as a card, after the forms and before the tables. With many reports the tables sit far down the page on a phone; a limit or a fold belongs with stage 4b's home page.
 - The `Try again` shown when a whole page could not be read (the report page, the report designer, the form designer, the record page) still lets focus drop: asking again redraws the page as loading, so the button goes. Holding it needs each page to keep the last failure on screen while it asks again, as `ReportsSection` and `FormsSection` do for their lists.
 - Focus lands on the page body in three places older than reports: after a field is deleted (the menu button that opened the dialog is gone; the grid should move focus to the next field's menu button), after `Cancel` on a field delete the server refused, and on arriving at any page by a plain link. The report page after the designer's `Save`, and the record page after a new entry is saved through a form, put focus on their headings.
-- A report's totals are shown as the exact text they arrive as, with no thousands separators, while counts have them (`Count 2,340` beside `Sum 1234567.5`). Grouping the digits of the text would keep it exact; the owner's call.
+- Grouping the digits of totals. A report's totals are shown as the exact text they arrive as, with no thousands separators, while counts have them (`Count 2,340` beside `Sum 1234567.5`); a chart's ticks have them, its value labels and the tables do not. Grouping the digits of the text would keep it exact; the owner's call.
 - A group cut by the end of a page shows its whole count and totals under the records on that page; the next page says `(continued)`, but the page the group starts on does not say it goes on.
 - A list's preview in the designer shows up to 100 records, which makes the designer very long on a phone; a preview of the first 10 records would do.
 - A number condition refuses `.5` and `1,250` with `Enter a number`, as a record's number does; the words could say how (`Enter a number like 1250.5`).
@@ -88,6 +89,21 @@ Items deliberately left for later stages.
 - A field the designer finds gone when it reads its table again is numbered from the lines present, so unticking `(1)` of two leaves the other without its `(2)`. Keeping the newly found ids in `goneOrder` would hold the numbers.
 - `Save over their changes` with a blank name does nothing and says nothing new; the reason is beside `Save`.
 - When the designer's re-read of its table fails nothing says so; the earlier words stay and the next `Save` reads again.
+- Clustered bars, so a summary with two groupings can draw an average, a smallest or a largest value as bars. Today such a chart is refused (`With two groupings a bar chart can show the count or a sum`); a line chart or one grouping draws it.
+- Value labels inside a stacked bar's parts (today a stacked bar carries its group's own value only).
+- A stacked bar with a part below zero is not drawn (the table has every value), and a pie of a value below zero is not drawn either.
+- Two lines or parts whose groups have the same name (two linked records both named `Deere`) share a legend name and differ only by colour and marker.
+- Text in a chart is fitted by a count of characters (7 units each, a capital 8.4, a digit 7.6, a full-width East Asian character 12), so names in scripts wider than that can run past their space.
+- A pie slice under about a thousandth of the whole is hidden by the gap between slices; its legend entry and value stay.
+- Lying-down bars on a phone often name only the first and last tick.
+- A line chart draws only the groups the summary has, evenly spaced: a month with no records is left out, not drawn at zero, so the line runs straight from the month before it to the month after.
+- A chart's choice of colours (the eight colours are fixed, `CHART_COLOURS`).
+- A chart in an exported workbook (the `.xlsx` file holds the summary's table only).
+- A print of more than 2,000 records (the print view prints the first 2,000 and says to export the report for the rest).
+- A list's print read under one snapshot. Today it reads the run's pages one after another, as paging does, so records added or removed meanwhile can be missed or repeated, and its figures can come from different moments (the report's totals are the first page's). An export is of one instant.
+- A summary's export works out its groups' kinds (a date or a number written as one) just after the summary is read, not under the same snapshot, so a design change in between can write a cell as text.
+- `Select all` and a search on the page that chooses the home reports; an app with 100 or more reports makes that page very long on a phone.
+- Reordering the home reports by dragging (today `Move up` and `Move down`).
 
 ## Stage 5 (permission rules)
 
@@ -113,6 +129,10 @@ Items deliberately left for later stages.
 - Personal reports (a report only its maker sees).
 - A report's description (`describeReport`) names its fields whatever the caller's hidden fields.
 - The delete question of a field names the lists it is taken off from the table's report list, whatever the caller may see.
+- An export right. Until roles exist anyone who can view a report can export and print it.
+- `Choose reports` shows for everyone who can open the app, and the route that saves the home page's reports (`PUT /api/apps/:appId/home`) needs `design`.
+- `GET /api/apps/:appId/home` checks view rights on the app only and lists every chosen report whatever the caller may view; once roles exist it must leave out reports of tables the reader may not view. A tile whose report answers `forbidden` (or `not_found`) is not drawn.
+- A tile names its report's table and fields whatever the caller's hidden fields.
 
 ## Before real users
 
@@ -145,14 +165,8 @@ Items deliberately left for later stages.
 - The iPhone's decimal keypad has no minus key, so a negative number can't be typed in the grid's number editor, a form's number input or the filter builder's number value. A sign toggle beside the box is the fix.
 - `api()` (web/src/api/client.ts) has no request timeout, so a request the server never answers waits until the browser gives up; delete dialogs hold their buttons until the answer. Add a timeout that answers like a lost connection.
 - `SPACE` (server/src/records/filterSql.ts) writes `\u` escapes inside ordinary string literals, which Postgres reads as a regular expression's escapes only while `standard_conforming_strings` is on (the default since 9.1). Check the host's setting.
-
-## Stage 4b (charts, home page, export, print)
-
-- Charts (bar, line, pie) drawn from a summary's answer as it is (`SummaryResult`).
-- The app home page that shows chosen reports side by side.
-- Export of any report to CSV and `.xlsx`, every record of it. The store's report read pages by offset, so an export reads page after page, or a read without the page limit is added. Attachments are exported as file names, and a value starting with `=`, `+`, `-` or `@` is guarded against spreadsheet formula injection.
-- Print.
-- A report's own total is drawn at the end of a page (a 100-record page is about 23,000 px tall on a phone). A block of the report's totals beside its range, at the top, belongs with the home page, which wants the same block.
+- Exports and the home page, measured on the development machine (two cores) against a server started with `tsx`, over a list of 50,000 records and 30 fields (12 text, 8 number, 3 date, 2 checkbox, 2 choice, a link, a formula and a lookup), sorted by a date and a number, each from request to last byte: the CSV export (27.0 MB) took 2.6 to 3.6 s and the `.xlsx` export (6.8 MB) 3.9 to 4.9 s. On a freshly started server the peak resident memory went from 109 MB idle to 309 MB after the first export and 344 MB after the eighth (four of each). With the heap held to 64 MB (`--max-old-space-size=64`) the exports still finished (CSV 5.7 to 7.0 s, `.xlsx` 14.9 to 15.7 s, peak 251 to 261 MB), so the memory is the runtime's own room and does not grow with the report. Page 1 of the same report took 63 to 72 ms. An export holds one database connection for as long as its records take to read; a limit on how many exports one account runs at once belongs with the limit on concurrent record reads. Eight tiles opening at once (sixteen requests sent together from another process on the same machine, four lists and four summaries over one table) were all answered in 95 to 144 ms over 5,000 records, where the eight runs took 13 to 28 ms each alone, and in 405 to 553 ms over 50,000 records, where they took 33 to 170 ms each alone (639 ms one after another). LibreOffice 24.2 reads the 50,000-record workbook as written: all 1,500,030 cells equal the CSV's (once the CSV's byte-order mark and guarding apostrophes are set aside), and `unzip -t` finds no fault in it; a CSV's guarded text opens there as text with its apostrophe, never worked out.
+- Still to check in real programs and on real devices: an exported `.xlsx` and CSV opened in Excel (Windows and Mac), Numbers and Google Sheets (both files; the text that looks like a formula; a number of 16 or more digits; dates); that an iPhone's Safari saves the file from `Export` and offers to open it (Playwright's WebKit downloads it, with the name's spaces as underscores); printing to a real printer and through AirPrint from an iPhone, and whether Safari repeats a group's `(continued)` head on paper (where a browser does not, a group that runs over a sheet is not named again); a chart with VoiceOver and TalkBack.
 
 ## Stage 7 (import)
 
@@ -191,3 +205,13 @@ Items deliberately left for later stages.
 - A database error while a table route looks up its table (`resolveTableContext` in server/src/access/context.ts) answers 500 "Something went wrong" rather than `busy`. This is true of every table route since stage 1, and now of the upload, file read and file count routes too; the fix is in one place but changes what every route calls. On the routes under `/api/reports/:reportId`, the lookup of the report itself answers `busy`; the table lookup that follows it is the one above.
 - Delete dialogs (a record, a field, a table, an app, a form, a report) hold Delete and Cancel and ignore Escape until the server answers, so a delete request that never answers holds the dialog until the browser gives up on it; the person can still reload the page.
 - Three rare deadlocks answer `busy` and are simply tried again: a record save that changes files while its attachment field or table is being deleted; the sweep expiring pending files while a field or table delete removes the same files; and two saves listing the same two pending files in opposite orders.
+- A chart draws at most 50 groups and 8 lines, slices or parts of a stacked bar, and none for a summary cut off at 1,000 groups. A chart's value with no room beside its bar is not drawn. On a line chart of more groups than there is room to name, only every few are named.
+- The narrowest screen the app is built for is 360 px. At 320 px a chart's text is about 10.5 px in a home tile and 11.7 px on the report page.
+- A home tile shows its last result until a new read arrives.
+- An export holds at most 50,000 records, and a summary of at most 1,000 groups. In a CSV file text is guarded by its first character only: text that starts with a space and then `=` is written as it is (LibreOffice shows it as text). In an `.xlsx` file a day before 1900-03-01 is text. A file's name is the report's name with each of `\ / : * ? " < > |` made a space, then a space and the day; a name with nothing left is `Report`. On Safari the saved file's name has `_` for each space (the browser's doing).
+- An export's download stops when the page is left.
+- A design change to a table waits for an export of it that is running, and while it waits, reads and saves of that table wait too (up to the export's length, a few seconds at 50,000 records).
+- A list's print started from the browser's own menu before the print view has read every page prints one line, `This report was still being read when it was printed. Print it again once it says it is ready.`, and no records.
+- A print taken while the report's records change can show figures from different moments: the pages are read one after another, and the report's totals are the first page's.
+- A summary printed from a phone prints the narrow chart it was drawn with.
+- In a saved PDF of a list's print, the text `<group> (continued)` lies under each group's heading: unseen on paper, but copied or read aloud from the file.

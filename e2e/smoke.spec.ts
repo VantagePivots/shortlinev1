@@ -1,5 +1,6 @@
 import { expect, test as base, type APIRequestContext, type Locator, type Page, type TestInfo } from '@playwright/test';
-import { crc32, deflateSync } from 'node:zlib';
+import { readFile } from 'node:fs/promises';
+import { crc32, deflateSync, inflateRawSync } from 'node:zlib';
 import { letThrough } from './guard.ts';
 
 /** See guard.ts for what a page may log without failing a test. */
@@ -451,6 +452,8 @@ test('loads named by their ticket: choosing the field records are named by', asy
 });
 
 test('formulas: service due dates, work order totals, and loads named by date and ticket', async ({ page, request }, info) => {
+  // It builds four tables and their formulas through the pages; WebKit on a loaded machine has run past 30 s.
+  test.setTimeout(90_000);
   await signUpAndOpenShop(page, request, info);
 
   // Equipment: when service is due, and whether that is past. Dates come from today's date, since "today" depends on the account's time zone.
@@ -1368,5 +1371,365 @@ test.describe(() => {
     }
     await expectNoSidewaysScroll(page, info);
     await shot(page, info, 'report-summary');
+  });
+});
+
+/** Calls the API as the person signed in on the page, for what a test needs in place before it starts: the pages that make tables, fields, records and reports have tests of their own. */
+async function api<T>(page: Page, method: 'POST' | 'PUT' | 'PATCH', path: string, data?: unknown): Promise<T> {
+  const res = await page.request.fetch(path, { method, ...(data === undefined ? {} : { data }) });
+  expect(res.ok(), `${method} ${path} answered ${res.status()}`).toBe(true);
+  return (await res.json()) as T;
+}
+
+type Made = { id: string };
+const noFilter = { match: 'all', conditions: [] };
+
+/**
+ * Through the API, in the app the page is on: Farm Units and Loads (three loads today and one 40 days ago), Equipment
+ * and Work Orders (four orders), and the foreman's and the farm manager's reports. Answers the ids a test needs.
+ */
+async function farmApp(page: Page, today: string) {
+  await page.waitForURL(/\/apps\/[^/?#]+$/);
+  const app = /\/apps\/([^/?#]+)/.exec(page.url())![1]!;
+  const table = async (name: string) => (await api<Made>(page, 'POST', `/api/apps/${app}/tables`, { name })).id;
+  const field = async (tableId: string, body: object) => (await api<Made>(page, 'POST', `/api/tables/${tableId}/fields`, body)).id;
+  const record = async (tableId: string, values: object) => (await api<Made>(page, 'POST', `/api/tables/${tableId}/records`, { values })).id;
+  const report = async (tableId: string, body: object) => (await api<Made>(page, 'POST', `/api/tables/${tableId}/reports`, body)).id;
+
+  const units = await table('Farm Units');
+  const unitName = await field(units, { name: 'Name', type: 'text', required: true });
+  const north = await record(units, { [unitName]: 'North 40' });
+  const south = await record(units, { [unitName]: 'South 80' });
+  const loads = await table('Loads');
+  const ticket = await field(loads, { name: 'Ticket', type: 'text' });
+  const unit = await field(loads, { name: 'Farm unit', type: 'link', config: { targetTableId: units } });
+  const date = await field(loads, { name: 'Date', type: 'date' });
+  const gross = await field(loads, { name: 'Gross', type: 'number' });
+  const tare = await field(loads, { name: 'Tare', type: 'number' });
+  const net = await field(loads, { name: 'Net', type: 'formula', config: { expression: '[Gross] - [Tare]' } });
+  const notes = await field(loads, { name: 'Notes', type: 'text' });
+  const photo = await field(loads, { name: 'Ticket photo', type: 'attachment' });
+  const upload = await page.request.post(`/api/tables/${loads}/fields/${photo}/files`, { multipart: { file: { name: 'ticket 1.png', mimeType: 'image/png', buffer: png(8, 8) } } });
+  expect(upload.ok()).toBe(true);
+  const fileId = ((await upload.json()) as Made).id;
+  await record(loads, { [ticket]: 'T-1', [unit]: north, [date]: today, [gross]: '80000.1', [tare]: '30000', [notes]: '=HYPERLINK("http://example.com","Click")', [photo]: [fileId] });
+  await record(loads, { [ticket]: 'T-2', [unit]: north, [date]: today, [gross]: '79000.2', [tare]: '30000' });
+  await record(loads, { [ticket]: 'T-3', [unit]: south, [date]: today, [gross]: '60000', [tare]: '29000.5' });
+  await record(loads, { [ticket]: 'T-0', [unit]: south, [date]: addDays(today, -40), [gross]: '50000', [tare]: '30000' });
+
+  const equipment = await table('Equipment');
+  const machineName = await field(equipment, { name: 'Name', type: 'text', required: true });
+  const jd = await record(equipment, { [machineName]: 'JD 8245R' });
+  const kubota = await record(equipment, { [machineName]: 'Kubota M7' });
+  const orders = await table('Work Orders');
+  const title = await field(orders, { name: 'Title', type: 'text', required: true });
+  const machine = await field(orders, { name: 'Equipment', type: 'link', config: { targetTableId: equipment } });
+  const status = await field(orders, { name: 'Status', type: 'choice', options: ['Open', 'Waiting', 'Done'] });
+  const due = await field(orders, { name: 'Due', type: 'date' });
+  const cost = await field(orders, { name: 'Cost', type: 'number' });
+  for (const [t, m, s, d, c] of [['Hydraulic leak', jd, 'Open', -3, '1250.50'], ['Replace filter', jd, 'Waiting', 5, '300'], ['Seat cushion', kubota, 'Open', -1, '0.1'], ['Tyres', kubota, 'Done', -10, '400']] as const) {
+    await record(orders, { [title]: t, [machine]: m, [status]: s, [due]: addDays(today, d), [cost]: c });
+  }
+
+  const thisMonth = { match: 'all', conditions: [{ fieldId: date, op: 'is', value: { period: 'thisMonth' } }] };
+  const byUnitBody = { name: 'Loads this month by farm unit', kind: 'summary', filter: thisMonth, groups: [{ fieldId: unit, bucket: null, dir: 'asc' }],
+    values: [{ fieldId: net, fn: 'sum' }, { fieldId: net, fn: 'avg' }] };
+  const byUnit = await report(loads, byUnitBody);
+  const byMonth = await report(loads, { name: 'Loads by month', kind: 'summary', filter: noFilter, groups: [{ fieldId: date, bucket: 'month', dir: 'asc' }],
+    values: [{ fieldId: net, fn: 'sum' }], chart: { type: 'line', value: 1 } });
+  const byStatus = await report(orders, { name: 'Open work orders by status', kind: 'summary', filter: { match: 'all', conditions: [{ fieldId: status, op: 'isNot', value: 'Done' }] },
+    groups: [{ fieldId: status, bucket: null, dir: 'asc' }], values: [], chart: { type: 'pie', value: 0 } });
+  const overdue = await report(orders, { name: 'Overdue work orders', kind: 'list',
+    filter: { match: 'all', conditions: [{ fieldId: status, op: 'isNot', value: 'Done' }, { fieldId: due, op: 'onOrBefore', value: { period: 'today' } }] },
+    columns: [title, due, cost], sort: [{ fieldId: due, dir: 'asc' }], groupBy: { fieldId: machine, bucket: null, dir: 'asc' }, totals: [{ fieldId: cost, fn: 'sum' }] });
+  const loadsList = await report(loads, { name: 'Loads this month', kind: 'list', filter: thisMonth, columns: [ticket, unit, date, gross, tare, net, notes, photo],
+    sort: [{ fieldId: ticket, dir: 'asc' }], groupBy: null, totals: [{ fieldId: net, fn: 'sum' }] });
+  return { app, loads, orders, f: { ticket, date, notes, title, machine, status, due, cost }, m: { jd }, byUnitBody, reports: { byUnit, byMonth, byStatus, overdue, loadsList } };
+}
+
+/** A drawing must sit inside the screen: nothing of it past the right edge. */
+async function expectInsideScreen(page: Page, target: Locator) {
+  const box = (await target.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+}
+
+/** A chart's names, ticks and values must read at 12 CSS px or more: the font size of each times the drawing's scale on the screen. */
+async function expectChartTextReadable(chart: Locator) {
+  const sizes = await chart.evaluate((svg) => {
+    const scale = (svg as SVGSVGElement).getScreenCTM()!.a;
+    return [...svg.querySelectorAll('.chart-name, .chart-tick, .chart-value')].map((t) => parseFloat(getComputedStyle(t).fontSize) * scale);
+  });
+  expect(sizes.length).toBeGreaterThan(0);
+  expect(Math.min(...sizes)).toBeGreaterThanOrEqual(12);
+}
+
+/** Every control a locator finds is a full tap target, and it finds some. */
+async function expectTall(controls: Locator) {
+  expect(await controls.count()).toBeGreaterThan(0);
+  for (const control of await controls.all()) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+}
+
+/** The text of one entry of a zip file, read by its directory. */
+function zipEntry(zip: Buffer, name: string): string {
+  let at = zip.readUInt32LE(zip.length - 22 + 16);
+  for (let i = 0; i < zip.readUInt16LE(zip.length - 22 + 10); i++) {
+    const nameLength = zip.readUInt16LE(at + 28);
+    const offset = zip.readUInt32LE(at + 42);
+    if (zip.toString('utf8', at + 46, at + 46 + nameLength) === name) {
+      const dataAt = offset + 30 + zip.readUInt16LE(offset + 26) + zip.readUInt16LE(offset + 28);
+      return inflateRawSync(zip.subarray(dataAt, dataAt + zip.readUInt32LE(at + 20))).toString('utf8');
+    }
+    at += 46 + nameLength + zip.readUInt16LE(at + 30) + zip.readUInt16LE(at + 32);
+  }
+  throw new Error(`no ${name} in the file`);
+}
+
+test.describe(() => {
+  test.use({ timezoneId: middayZone() });
+  const localDay = (page: Page) => page.evaluate(() => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()));
+
+  test('charts: loads this month by farm unit as bars, loads by month as a line, open work orders by status as a pie', async ({ page, request }, info) => {
+    // It builds two apps' worth of tables and reports through the API and opens several pages; WebKit has taken over 20 s.
+    test.setTimeout(90_000);
+    await signUpAndOpenShop(page, request, info);
+    const made = await farmApp(page, await localDay(page));
+
+    // The farm manager turns Loads this month by farm unit into a bar chart of the sum of Net.
+    await page.goto(`/reports/${made.reports.byUnit}/edit`);
+    const chartPart = page.getByRole('group', { name: 'Chart', exact: true });
+    await chartPart.getByLabel('Show as', { exact: true }).selectOption({ label: 'Bar chart' });
+    await chartPart.getByLabel('Chart shows', { exact: true }).selectOption({ label: 'Sum of Net' });
+    if (isPhone(info)) await expectTall(chartPart.locator('select'));
+    const preview = page.getByRole('region', { name: 'Preview' });
+    await press(info, preview.getByRole('button', { name: 'Preview' }));
+    await expect(preview.getByRole('img', { name: 'Loads, bar chart' })).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
+    await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Loads this month by farm unit' })).toBeVisible();
+    const bars = page.getByRole('img', { name: 'Loads this month by farm unit, bar chart' });
+    await expect(bars).toBeVisible();
+    await expect(bars).toHaveAccessibleDescription('Sum of Net by Farm unit. 2 groups. Largest: North 40, 99000.3.');
+    await expect(bars).toHaveAttribute('data-orient', isPhone(info) ? 'horizontal' : 'vertical');
+    await expect(bars.locator('.chart-bar')).toHaveCount(2);
+    await expect(bars.locator('.chart-value')).toHaveText(['99000.3', '30999.5']);
+    await expect(bars.locator('.chart-name')).toHaveText(['North 40', 'South 80']);
+    await expectInsideScreen(page, bars);
+    await expectChartTextReadable(bars);
+    // The table is still there beneath the chart, with every number.
+    await expect(page.getByRole('table').getByRole('row')).toHaveText([
+      /Farm unit\s*Count\s*Sum of Net\s*Average of Net/, /North 40\s*2\s*99000\.3\s*49500\.15/, /South 80\s*1\s*30999\.5\s*30999\.5/, /Total\s*3\s*129999\.8\s*43333\.2667/]);
+    expect(await bars.evaluate((svg, table) => (svg.compareDocumentPosition(table!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0, await page.getByRole('table').elementHandle())).toBe(true);
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'report-chart-bar');
+
+    // Loads by month: one point for each month, joined by a line.
+    await page.goto(`/reports/${made.reports.byMonth}`);
+    const line = page.getByRole('img', { name: 'Loads by month, line chart' });
+    await expect(line).toBeVisible();
+    await expect(line.locator('.chart-line')).toHaveCount(1);
+    await expect(line.locator('.chart-marker')).toHaveCount(2);
+    await expectInsideScreen(page, line);
+    await expectChartTextReadable(line);
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'report-chart-line');
+
+    // Open work orders by status: a slice for each status that has orders, each named with its count.
+    await page.goto(`/reports/${made.reports.byStatus}`);
+    const pie = page.getByRole('img', { name: 'Open work orders by status, pie chart' });
+    await expect(pie).toBeVisible();
+    await expect(pie).toHaveAccessibleDescription('Count of records by Status. 2 groups. Largest: Open, 2.');
+    await expect(pie.locator('.chart-slice')).toHaveCount(2);
+    await expect(page.locator('.chart-legend li')).toHaveText(['Open: 2', 'Waiting: 1']);
+    await expectInsideScreen(page, pie);
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'report-chart-pie');
+  });
+
+  test('the app home page: chosen reports as tiles, side by side on a desktop and one under another on a phone, each opening its report', async ({ page, request }, info) => {
+    // It builds two apps' worth of tables and reports through the API and opens several pages; WebKit has taken over 20 s.
+    test.setTimeout(90_000);
+    await signUpAndOpenShop(page, request, info);
+    const made = await farmApp(page, await localDay(page));
+    // The bar chart the charts test makes through the designer is set here through the API.
+    await api(page, 'PATCH', `/api/reports/${made.reports.byUnit}`, { ...made.byUnitBody, chart: { type: 'bar', value: 1 }, version: 1 });
+    await page.reload();
+
+    // Nothing is chosen yet: one line invites choosing.
+    await expect(page.getByText('Choose reports to show here.')).toBeVisible();
+    await press(info, page.getByRole('link', { name: 'Choose reports' }));
+    await expect(page.getByRole('heading', { level: 1, name: 'Choose reports' })).toBeVisible();
+    const tick = (name: string) => page.getByRole('group', { name, exact: true }).getByLabel('Show on home page', { exact: true });
+    for (const name of ['Loads this month by farm unit', 'Loads by month', 'Open work orders by status', 'Overdue work orders']) await tick(name).check();
+    // The overdue list goes first.
+    for (let place = 4; place > 1; place--) {
+      await press(info, page.getByRole('group', { name: `Overdue work orders, place ${place} of 4`, exact: true }).getByRole('button', { name: 'Move up', exact: true }));
+    }
+    await expect(page.getByRole('group', { name: 'Overdue work orders, place 1 of 4', exact: true })).toBeVisible();
+    if (isPhone(info)) {
+      await expectTall(page.locator('.home-chooser').getByRole('button'));
+      await expectTall(page.locator('.home-chooser .check'));
+    }
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'home-choose');
+    await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+
+    // The home page: four tiles in the order chosen.
+    await expect(page.getByRole('button', { name: 'Rename app Shop' })).toBeVisible();
+    const tiles = page.getByRole('article');
+    await expect(tiles).toHaveCount(4);
+    await expect(tiles.getByRole('heading', { level: 3 })).toHaveText(['Overdue work orders', 'Loads this month by farm unit', 'Loads by month', 'Open work orders by status']);
+    const list = page.getByRole('article', { name: 'Overdue work orders' });
+    await expect(list.getByRole('listitem').filter({ has: page.getByRole('link') })).toHaveText([/Hydraulic leak · /, /Seat cushion · /]);
+    await expect(list).toContainText('2 records');
+    await expect(list).toContainText('Sum of Cost 1250.6');
+    const tileBars = page.getByRole('img', { name: 'Loads this month by farm unit, bar chart' });
+    await expect(tileBars).toBeVisible();
+    await expect(page.getByRole('img', { name: 'Loads by month, line chart' })).toBeVisible();
+    await expect(page.getByRole('img', { name: 'Open work orders by status, pie chart' })).toBeVisible();
+    await expect(page.getByRole('article', { name: 'Loads this month by farm unit' })).toContainText('Sum of Net by Farm unit. 2 groups. Largest: North 40, 99000.3.');
+    await expect(tileBars.locator('.chart-name')).toHaveText(['North 40', 'South 80']);
+    await expectChartTextReadable(tileBars);
+    await expectInsideScreen(page, tileBars);
+    const boxes = await tiles.evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => ({ x: Math.round(r.x), y: Math.round(r.y), right: Math.round(r.right) })));
+    if (isPhone(info)) {
+      // One under another, each the width of the screen's column.
+      expect(new Set(boxes.map((b) => b.x)).size).toBe(1);
+      expect(boxes.map((b) => b.y)).toEqual([...boxes.map((b) => b.y)].sort((a, b) => a - b));
+      expect(new Set(boxes.map((b) => b.y)).size).toBe(4);
+      for (const b of boxes) expect(b.right).toBeLessThanOrEqual(page.viewportSize()!.width);
+      await expectTall(tiles.getByRole('link'));
+    } else {
+      // Side by side: the first two tiles share a row.
+      expect(boxes[0]!.y).toBe(boxes[1]!.y);
+      expect(boxes[1]!.x).toBeGreaterThan(boxes[0]!.x);
+    }
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'home-tiles');
+
+    // The app's own lists are still below, and a tile's name opens its report, a tile's record its record.
+    await expect(page.getByRole('region', { name: 'Reports' }).getByRole('link', { name: 'Open Loads by month' })).toBeVisible();
+    await press(info, list.getByRole('link', { name: /Seat cushion/ }));
+    await expect(page.getByLabel('Title', { exact: true })).toHaveValue('Seat cushion');
+    await page.goBack();
+    await press(info, page.getByRole('article', { name: 'Loads by month' }).getByRole('link', { name: 'Loads by month', exact: true }));
+    await expect(page.getByRole('heading', { level: 1, name: 'Loads by month' })).toBeVisible();
+  });
+
+  test('export and print: a list as a CSV file and an Excel file, a summary printed with its chart, and a list printed whole', async ({ page, request }, info) => {
+    // It makes 250 records through the API, downloads two files and reads three pages for the print; WebKit has taken over 20 s.
+    test.setTimeout(120_000);
+    // Printing is counted, never shown: a print dialog would hold the page.
+    await page.addInitScript(() => {
+      const w = window as unknown as { printed: number };
+      w.printed = 0;
+      window.print = () => { w.printed += 1; };
+    });
+    await signUpAndOpenShop(page, request, info);
+    const today = await localDay(page);
+    const made = await farmApp(page, today);
+
+    // The manager exports Loads this month: every record, numbers as numbers, the photo by its name, and a note that looks like a formula as text.
+    await page.goto(`/reports/${made.reports.loadsList}`);
+    await expect(page.getByRole('heading', { level: 1, name: 'Loads this month' })).toBeVisible();
+    await expect(page.locator('.report-totals-block')).toContainText('3 records');
+    await expect(page.locator('.report-totals-block')).toContainText('Sum of Net 129999.8');
+    const exportGroup = page.getByRole('group', { name: 'Export', exact: true });
+    const webkit = info.project.name === 'phone-webkit';
+    const fetched = async (label: string) => {
+      const [download] = await Promise.all([page.waitForEvent('download'), press(info, exportGroup.getByRole('button', { name: label, exact: true }))]);
+      await expect(page.locator('.export-status')).toHaveText('The download has started.');
+      // WebKit's downloads take the name with its spaces written as underscores; Chromium keeps the name as sent.
+      const name = download.suggestedFilename();
+      return { name: webkit ? name.replaceAll('_', ' ') : name, bytes: await readFile((await download.path())!) };
+    };
+    const csv = await fetched('CSV file');
+    expect(csv.name).toBe(`Loads this month ${today}.csv`);
+    expect(csv.bytes.toString('utf8')).toBe(
+      '﻿Ticket,Farm unit,Date,Gross,Tare,Net,Notes,Ticket photo\r\n'
+      + `T-1,North 40,${today},80000.1,30000,50000.1,"'=HYPERLINK(""http://example.com"",""Click"")",ticket 1.png\r\n`
+      + `T-2,North 40,${today},79000.2,30000,49000.2,,\r\n`
+      + `T-3,South 80,${today},60000,29000.5,30999.5,,\r\n`);
+    const xlsx = await fetched('Excel file (.xlsx)');
+    expect(xlsx.name).toBe(`Loads this month ${today}.xlsx`);
+    const sheet = zipEntry(xlsx.bytes, 'xl/worksheets/sheet1.xml');
+    expect(sheet).toContain('<c r="A1" s="1" t="inlineStr"><is><t xml:space="preserve">Ticket</t></is></c>');
+    expect(sheet).toContain('<c r="D2"><v>80000.1</v></c>');
+    expect(sheet).toMatch(/<c r="C2" s="2"><v>\d{5}<\/v><\/c>/);
+    expect(sheet).toContain('<c r="G2" t="inlineStr"><is><t xml:space="preserve">=HYPERLINK("http://example.com","Click")</t></is></c>');
+    expect(sheet).toContain('<c r="H2" t="inlineStr"><is><t xml:space="preserve">ticket 1.png</t></is></c>');
+    expect([(sheet.match(/<row /g) ?? []).length, /<f[ >]/.test(sheet)]).toEqual([4, false]);
+    if (isPhone(info)) await expectTall(exportGroup.getByRole('button'));
+    await expectNoSidewaysScroll(page, info);
+
+    // He prints Loads by month with its chart: on paper there is the report, its chart and its table, and none of the page's controls.
+    await page.goto(`/reports/${made.reports.byMonth}`);
+    const chart = page.getByRole('img', { name: 'Loads by month, line chart' });
+    await expect(chart).toBeVisible();
+    await press(info, page.getByRole('button', { name: 'Print', exact: true }));
+    expect(await page.evaluate(() => (window as unknown as { printed: number }).printed)).toBe(1);
+    await page.emulateMedia({ media: 'print' });
+    for (const gone of [page.locator('.topbar'), page.getByRole('link', { name: 'Edit report' }), exportGroup, page.getByRole('button', { name: 'Print', exact: true }), page.getByRole('link', { name: 'Back to Loads' })]) {
+      await expect(gone).toBeHidden();
+    }
+    await expect(chart).toBeVisible();
+    await expect(page.getByRole('table')).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Loads by month' })).toBeVisible();
+    await expect(page.locator('.print-stamp')).toHaveText(/^Calaway Farms · Printed \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+    if (info.project.name === 'desktop') expect(((await page.pdf()).toString('latin1').match(/\/Type\s*\/Page\b/g) ?? []).length).toBe(1);
+    await page.emulateMedia({ media: null });
+
+    // The foreman prints a list of 250 work orders: every one of them, not the first page.
+    for (let i = 1; i <= 246; i++) {
+      await api(page, 'POST', `/api/tables/${made.orders}/records`, { values: { [made.f.title]: `Job ${i}`, [made.f.machine]: made.m.jd, [made.f.status]: 'Open', [made.f.due]: addDays(today, -1), [made.f.cost]: '1' } });
+    }
+    const all = await api<Made>(page, 'POST', `/api/tables/${made.orders}/reports`, { name: 'Every work order', kind: 'list', filter: noFilter,
+      columns: [made.f.title, made.f.due, made.f.cost], sort: [{ fieldId: made.f.title, dir: 'asc' }], groupBy: { fieldId: made.f.machine, bucket: null, dir: 'asc' },
+      totals: [{ fieldId: made.f.cost, fn: 'sum' }] });
+    await page.goto(`/reports/${all.id}`);
+    await expect(page.locator('.report-totals-block')).toContainText('250 records');
+    await press(info, page.getByRole('link', { name: 'Print', exact: true }));
+    await expect(page.locator('.print-view .report-range')).toHaveText('All 250 records are ready to print.');
+    expect(await page.evaluate(() => (window as unknown as { printed: number }).printed)).toBe(1);
+    await expectNoSidewaysScroll(page, info);
+    await page.emulateMedia({ media: 'print' });
+    await expect(page.locator('.print-view tbody tr:not(.total-row)')).toHaveCount(250);
+    await expect(page.getByRole('link', { name: 'Back to the report' })).toBeHidden();
+    await expect(page.locator('.print-group-head h2')).toHaveText(['JD 8245R', 'Kubota M7']);
+    // Where a group starts, its own heading covers the row that names it again for later sheets.
+    const covered = await page.locator('.print-group').evaluateAll((groups) => groups.map((g) => {
+      const head = g.querySelector('.print-group-head')!.getBoundingClientRect();
+      const again = g.querySelector('.print-continued')!.getBoundingClientRect();
+      return head.top <= again.top && Math.abs(head.bottom - again.bottom) < 1;
+    }));
+    expect(covered).toEqual([true, true]);
+    if (info.project.name === 'desktop') expect(((await page.pdf({ format: 'Letter' })).toString('latin1').match(/\/Type\s*\/Page\b/g) ?? []).length).toBeGreaterThanOrEqual(4);
+    await page.emulateMedia({ media: null });
+    // The top of the view only: 250 records on a phone are taller than the tallest picture WebKit takes.
+    await page.screenshot({ path: `screenshots/${info.project.name}-report-print-view.png` });
+
+    // A group whose name is one word of over 200 characters never pushes the fields off the sheet (Chromium prints here).
+    if (webkit) return;
+    const longName = `Section-${'NorthwestQuarterOfTheHomePlace'.repeat(7)}`;
+    expect(longName.length).toBeGreaterThanOrEqual(200);
+    await api(page, 'POST', `/api/tables/${made.loads}/records`, { values: { [made.f.ticket]: 'T-9', [made.f.date]: today, [made.f.notes]: longName } });
+    const byNote = await api<Made>(page, 'POST', `/api/tables/${made.loads}/reports`, { name: 'Loads by note', kind: 'list', filter: noFilter,
+      columns: [made.f.ticket, made.f.date], sort: [{ fieldId: made.f.ticket, dir: 'asc' }], groupBy: { fieldId: made.f.notes, bucket: null, dir: 'asc' }, totals: [] });
+    await page.goto(`/reports/${byNote.id}/print`);
+    await expect(page.locator('.print-view .report-range')).toHaveText('All 5 records are ready to print.');
+    await page.emulateMedia({ media: 'print' });
+    await expect(page.locator('.print-group-head h2').filter({ hasText: longName })).toHaveCount(1);
+    const tables = await page.locator('table.print-table').evaluateAll((all) => all.map((table) => {
+      const section = table.closest('section')!;
+      return { table: Math.round(table.getBoundingClientRect().width), section: section.clientWidth, scroll: table.parentElement!.scrollWidth <= table.parentElement!.clientWidth };
+    }));
+    expect(tables.length).toBeGreaterThan(1);
+    for (const t of tables) {
+      expect(t.table).toBeLessThanOrEqual(t.section);
+      expect(t.scroll).toBe(true);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    await page.emulateMedia({ media: null });
   });
 });
