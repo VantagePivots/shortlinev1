@@ -520,7 +520,7 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 /* The print view of a list, and paper. On screen the print view is the page as it will print. */
 .print-only { display: none; }
 .print-view { min-width: 0; }
-.print-view h1, .print-view .back, .report-of { overflow-wrap: anywhere; }
+.print-view h1, .print-view .back, .print-view .report-of { overflow-wrap: anywhere; }
 .print-view .back { max-width: 100%; }
 .print-view .button, .print-view button { min-height: var(--tap); }
 .print-view [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
@@ -538,9 +538,14 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .print-table { width: 100%; background: var(--paper); }
 .print-table th, .print-table td { min-width: 0; max-width: none; overflow-wrap: break-word; }
 .report-table td.print-whole { white-space: nowrap; overflow-wrap: normal; }
+/* A total may wrap between its name and its value (`Sum` over `68780.5`), never inside the value. */
+.report-table td.print-words { overflow-wrap: normal; }
 /* The row that names a group again is as tall as the overlap below, and sits under the group's own heading where the
    group starts: it shows only on a later sheet, where the browser repeats the table's head. */
-.print-continued th { box-sizing: border-box; height: 24px; line-height: 24px; padding: 0 8px; border: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.print-continued th { box-sizing: border-box; height: 24px; line-height: 24px; padding: 0 8px; border: 0; overflow: hidden; }
+/* No width of its own (it fills the cell, whose width the fields decide), so a long group name never widens its table:
+   it is cut short with an ellipsis on its one 24 px line. */
+.print-continued-name { display: block; width: 0; min-width: 100%; height: 24px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .print-group-head { position: relative; z-index: 1; min-height: 24px; margin-bottom: -24px; background: var(--ground); }
 .print-view .report-table thead th { background: var(--ground); }
 
@@ -550,18 +555,26 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
   main, main:has(.page.wide) { max-width: none; padding: 0; }
   .topbar, .banner, .back, .report-actions, .report-range, .export-status, .report-paging, .design-actions, .modal-backdrop, button, .button { display: none !important; }
   .print-only { display: block; }
-  .print-keep, .print-keep .form-alert { display: block; }
+  .print-pending { display: none !important; }
   a { color: inherit; text-decoration: none; }
   .report-scroll { overflow: visible; border: 0; }
   .report-table th, .report-table td { min-width: 0; max-width: none; overflow-wrap: anywhere; }
+  /* A field's name breaks only between its words; a long value gives way first. */
+  .print-table thead th { overflow-wrap: break-word; }
   .report-table thead { display: table-header-group; }
-  /* With few enough fields each has room for a short word, so a long value elsewhere does not squeeze it apart. */
-  .print-roomy .print-table th, .print-roomy .print-table td { min-width: 4.5em; }
+  /* A value whose words are short for the number of fields keeps them whole; a long value elsewhere gives way first. */
+  .report-table td.print-short { overflow-wrap: normal; }
+  .print-dense .print-table { font-size: 11px; }
   .report-table tr, .print-group-head, .chart, .report-totals-block { break-inside: avoid; }
   /* Its own white is kept even where a browser leaves out backgrounds, so it still covers the row it lies over. */
   .print-group-head { break-after: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .chart { border: 0; padding: 0; }
   .chart-svg, .chart-legend svg { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .print-landscape { page: wide; }
+}
+/* A small sheet (A6, say): smaller type, and any value may break, so a group's table is never wider than the sheet. */
+@media print and (max-width: 5in) {
+  .print-table { font-size: 11px; }
+  .report-table td.print-short { overflow-wrap: anywhere; }
 }
 @page wide { size: landscape; }

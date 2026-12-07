@@ -6,6 +6,7 @@ import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { JD, KUBOTA, loadsByUnitResult, loadsByUnitView, openView, order } from './fixtures';
 import { printedText } from './print';
+import { PRINT_UNREAD_TEXT, wholeWordLength } from './PrintView';
 
 const BUSY = { status: 503, body: { error: { code: 'busy', message: 'This report took too long to run. Narrow its filter and try again.' } } };
 /**
@@ -318,4 +319,57 @@ test('a summary\'s Print stamps the page with the moment it is pressed', async (
     vi.useRealTimers();
   }
   expect(seen).toEqual(['Vantage · Printed 2026-07-01 00:05']);
+});
+
+test('a print taken before the reading is done holds no records, only a line saying so; once read, or after a failure, the records print', async () => {
+  const { next } = reading(250, { 3: [BUSY] });
+  renderApp(<App />, '/reports/rp1/print');
+  await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' });
+  const records = () => document.querySelector('.print-view .print-records')!;
+  const unread = () => document.querySelector('.print-view .print-unread');
+  expect(unread()).toHaveTextContent(PRINT_UNREAD_TEXT);
+  expect(unread()).toHaveClass('print-only');
+  await next();
+  // Page 2 is out: the first hundred records are on screen, but hidden on paper.
+  await vi.waitFor(() => expect(bodyRows()).toBe(100));
+  expect(records()).toHaveClass('print-pending');
+  expect(unread()).toHaveTextContent(PRINT_UNREAD_TEXT);
+  await next();
+  await next();
+  // A failed read: its alert says what was read, and the records under it print.
+  expect(await screen.findByRole('alert')).toHaveTextContent('Only the first 200 of 250 records were read.');
+  expect([unread(), records().classList.contains('print-pending')]).toEqual([null, false]);
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }));
+  await next();
+  await vi.waitFor(() => expect(statusLine()).toHaveTextContent('All 250 records are ready to print.'));
+  expect([unread(), records().classList.contains('print-pending'), print.mock.calls.length]).toEqual([null, false, 1]);
+});
+
+test('a report that grew while it was read is read to the last page its latest answer gives', async () => {
+  // Page 1 says there are two pages; by page 2 the report holds 250 records, three pages.
+  const { asked, next } = reading(150, { 2: [{ status: 200, body: page(2, 250) }] });
+  renderApp(<App />, '/reports/rp1/print');
+  await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' });
+  await next();
+  await next();
+  await next();
+  await vi.waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+  expect(asked).toEqual([1, 2, 3]);
+});
+
+test('on paper a group\'s name in its continued line cannot widen its table, and short words are kept whole for the number of fields', async () => {
+  const { next } = reading(150);
+  renderApp(<App />, '/reports/rp1/print');
+  await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' });
+  await next();
+  await next();
+  await vi.waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+  // The name is drawn in a box of no width of its own (styles.css, `.print-continued-name`); the browser tests measure it.
+  for (const cell of document.querySelectorAll('.print-continued th')) {
+    expect(Array.from(cell.childNodes).map((n) => (n as Element).className)).toEqual(['print-continued-name']);
+  }
+  const first = document.querySelector('.print-group tbody tr')!;
+  // `Job 1` is short words (kept whole); `2026-12-04` and `1` are a date and a number (whole on one line).
+  expect(Array.from(first.querySelectorAll('td')).map((td) => td.className)).toEqual(['print-short', 'print-whole', 'print-whole']);
+  expect([3, 6, 7, 12, 16].map(wholeWordLength)).toEqual([25, 11, 14, 7, 7]);
 });

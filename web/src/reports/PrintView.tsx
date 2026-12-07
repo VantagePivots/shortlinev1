@@ -20,8 +20,22 @@ const LOADING = 'Loading report...';
 const LAST_PAGE = REPORT_LIMITS.maxPrintRecords / REPORT_LIMITS.pageSize;
 /** A list showing more fields than this is printed on a landscape sheet. */
 const PORTRAIT_FIELDS = 6;
-/** Up to this many fields, each field on paper has room for a short word (`Open`, `Machine`) without breaking it. */
-const ROOMY_FIELDS = 10;
+/** Up to this many fields (as many as a landscape sheet holds) a list prints in the page's type; past it, in smaller type. */
+const FULL_TYPE_FIELDS = 12;
+/**
+ * The longest word a value of a list with `n` fields keeps whole on paper. Every field gets an equal share of the sheet's
+ * width (Letter or A4 with the usual margins: 717 px portrait, 979 px landscape) less its cell's padding, counted in
+ * characters of the type (a character taken at 0.55 of its size), so whole words alone can never make a table wider than
+ * the sheet. A longer word may break, so long text gives way before short values do.
+ */
+export function wholeWordLength(n: number): number {
+  const sheet = n > PORTRAIT_FIELDS ? 979 : 717;
+  const type = n > FULL_TYPE_FIELDS ? 11 : 16;
+  return Math.max(3, Math.floor((sheet - 16 * n) / (n * 0.55 * type)));
+}
+const longestWord = (text: string) => text.split(/\s+/).reduce((most, word) => Math.max(most, word.length), 0);
+/** Printed in place of the records when a print is taken before every page is read. */
+export const PRINT_UNREAD_TEXT = 'This report was still being read when it was printed. Print it again once it says it is ready.';
 const codeOf = (err: unknown) => (err instanceof ApiFailure ? err.code : null);
 const ofTotal = (read: number, total: number) => `${countText(read)} of ${countText(total)} ${total === 1 ? 'record' : 'records'}`;
 
@@ -168,9 +182,10 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
   const places = failure ? placesOf(failure.error) : null;
   const failureText = failure ? `${printPartText(failure.read, failure.total)} ${failureMessage(failure.error)}` : '';
   const landscape = fields.length > PORTRAIT_FIELDS;
+  const unread = phase === 'reading' && failure === null;
 
   return (
-    <section className={`page wide print-view${landscape ? ' print-landscape' : ''}${fields.length <= ROOMY_FIELDS ? ' print-roomy' : ''}`}>
+    <section className={`page wide print-view${landscape ? ' print-landscape' : ''}${fields.length > FULL_TYPE_FIELDS ? ' print-dense' : ''}`}>
       <Link className="back" to={`/reports/${encodeURIComponent(reportId)}`}>Back to the report</Link>
       <p className="report-of">{table.name}</p>
       <h1 ref={heading} tabIndex={-1}>{report.name}</h1>
@@ -190,14 +205,19 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
           <button type="button" onClick={tryAgain} {...holdProps(phase === 'reading')}>Try again</button>
         </div>
       ) : null}
-      {phase === 'done' && readCount < total ? <p className="print-cut">{printCutText(readCount, total)}</p> : null}
-      {phase === 'done' && readCount === 0 ? <p className="report-empty">{REPORT_MESSAGES.noRecords}</p> : null}
-      {first && readCount > 0 ? (
-        <>
-          <PrintRecords fields={fields} pages={pages} name={report.name} />
-          <ReportTotals table={table} result={first} />
-        </>
-      ) : null}
+      {unread ? <p className="print-only print-unread">{PRINT_UNREAD_TEXT}</p> : null}
+      {/* While the pages are read (and none has failed) the records show on screen as they arrive but are not printed:
+          a list part read would pass on paper for the whole of it. After a failure its alert says what was read. */}
+      <div className={unread ? 'print-records print-pending' : 'print-records'}>
+        {phase === 'done' && readCount < total ? <p className="print-cut">{printCutText(readCount, total)}</p> : null}
+        {phase === 'done' && readCount === 0 ? <p className="report-empty">{REPORT_MESSAGES.noRecords}</p> : null}
+        {first && readCount > 0 ? (
+          <>
+            <PrintRecords fields={fields} pages={pages} name={report.name} />
+            <ReportTotals table={table} result={first} />
+          </>
+        ) : null}
+      </div>
     </section>
   );
 }
@@ -259,7 +279,8 @@ function PrintGroupSection({ fields, group }: { fields: FieldDef[]; group: Print
           <thead>
             {/* Covered by the heading on screen, which names the group already. */}
             <tr className="print-continued" aria-hidden="true">
-              <th colSpan={Math.max(1, fields.length)}>{`${head.label} (continued)`}</th>
+              {/* The name sits in a box of no width of its own, so however long it is it never widens the table. */}
+              <th colSpan={Math.max(1, fields.length)}><span className="print-continued-name">{`${head.label} (continued)`}</span></th>
             </tr>
             <FieldNames fields={fields} />
           </thead>
@@ -271,7 +292,7 @@ function PrintGroupSection({ fields, group }: { fields: FieldDef[]; group: Print
                   const totals = head.totals.filter((t) => t.fieldId === f.id).map((t) => <div key={t.fn}>{totalText(t)}</div>);
                   return n === 0
                     ? <th key={f.id} scope="row">{`Total for ${head.label}`}{totals}</th>
-                    : <td key={f.id} className={cellClass(f)}>{totals}</td>;
+                    : <td key={f.id} className="print-words">{totals}</td>;
                 })}
               </tr>
             ) : null}
@@ -285,7 +306,11 @@ function PrintGroupSection({ fields, group }: { fields: FieldDef[]; group: Print
 /** A number, a date or yes/no reads wrongly broken across lines, so its cell keeps it whole; other values wrap. */
 const keptWhole = (f: FieldDef) => f.type === 'number' || f.type === 'date' || f.type === 'checkbox' || f.type === 'rollup'
   || (f.config?.kind === 'formula' && f.config.resultType !== 'text');
-const cellClass = (f: FieldDef) => (keptWhole(f) ? 'print-whole' : undefined);
+/** How a value's cell may wrap on paper: kept whole, broken only between words when its words are short, or anywhere. */
+function cellClass(f: FieldDef, text: string, wordLength: number) {
+  if (keptWhole(f)) return 'print-whole';
+  return longestWord(text) <= wordLength ? 'print-short' : undefined;
+}
 
 function FieldNames({ fields }: { fields: FieldDef[] }) {
   return <tr>{fields.map((f) => <th key={f.id} scope="col">{f.name}</th>)}</tr>;
@@ -293,5 +318,13 @@ function FieldNames({ fields }: { fields: FieldDef[] }) {
 
 /** A record's values as the grid shows them, with no link: on paper there is nothing to open. */
 function RecordRow({ fields, record }: { fields: FieldDef[]; record: RecordDto }) {
-  return <tr>{fields.map((f) => <td key={f.id} className={cellClass(f)}>{displayText(record.values[f.id] ?? null, f)}</td>)}</tr>;
+  const wordLength = wholeWordLength(fields.length);
+  return (
+    <tr>
+      {fields.map((f) => {
+        const text = displayText(record.values[f.id] ?? null, f);
+        return <td key={f.id} className={cellClass(f, text, wordLength)}>{text}</td>;
+      })}
+    </tr>
+  );
 }
