@@ -425,3 +425,21 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
   .report-design .line-body > .field-error, .report-design .line-body > .line-remove { grid-column: 1 / -1; }
   .report-design .report-line .totals-fns { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+
+/* A chart: one drawing in a paper box, never wider than its own units or than the box it is in, so it fits a phone
+   without scrolling sideways; its legend and what it left out beneath it. Grid lines and the zero line are thin and in
+   the line colour, never a chart colour, so a black line or part is not taken for an axis. */
+.chart { margin: 0 0 16px; padding: 12px; min-width: 0; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+.chart-svg { display: block; max-width: 100%; height: auto; font-family: inherit; }
+.chart-svg text { fill: var(--ink); }
+.chart-svg .chart-tick { fill: var(--muted); }
+.chart-svg .chart-value { font-weight: 600; }
+.chart-grid { stroke: var(--line); stroke-width: 1; opacity: 0.4; }
+.chart-zero { stroke: var(--line); stroke-width: 1; }
+.chart-slice { stroke: var(--paper); stroke-width: 1.5; }
+.chart-hollow { fill: var(--paper); }
+.chart-legend { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.chart-legend li { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.chart-legend svg { flex: none; }
+.chart-note, .chart-none, .chart-words { margin: 8px 0 0; color: var(--muted); overflow-wrap: anywhere; }
+.chart-none { margin: 0 0 16px; padding: 12px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }

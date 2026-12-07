@@ -1,0 +1,281 @@
+import { useId, type ReactNode } from 'react';
+import { REPORT_LIMITS } from '@shortline/shared/reports';
+import { CHART_COLOURS, CHART_FONT, fitText, scaleFor, textWidth, type ChartModel, type Scale, type Tick } from './chartModel';
+
+// A chart of a summary drawn as SVG from its model (chartModel.ts): bars standing or lying down, lines with a marker at
+// each value, or a pie, with the legend and notes beneath as text. The drawing is one image to a screen reader, named and
+// described in words; nothing in it takes focus. Only the geometry is worked out here: every text a person reads is a
+// value's text as it arrived, a tick's text, or a name.
+
+/** The shape of each series' marker on a line chart, by its place: lines are told apart without their colours. */
+export const MARKERS = ['circle', 'square', 'triangle', 'diamond', 'triangle-down', 'plus', 'ring', 'box'] as const;
+type Marker = (typeof MARKERS)[number];
+
+const WIDE = 640;
+const NARROW = 328;
+const KIND_NAMES = { bar: 'bar chart', line: 'line chart', pie: 'pie chart' } as const;
+
+/** A coordinate as the drawing writes it: rounded to two decimals, never -0, never anything but a finite number. */
+const at = (v: number): number => {
+  const rounded = Math.round(v * 100) / 100;
+  return Number.isFinite(rounded) && rounded !== 0 ? rounded : 0;
+};
+const colourOf = (series: number) => CHART_COLOURS[series % CHART_COLOURS.length]!;
+const widest = (texts: string[]) => Math.max(0, ...texts.map(textWidth));
+/** Where `n` falls between `from` (at the scale's low end) and `to` (at its high end). */
+const place = (scale: Scale, n: number, from: number, to: number) => from + ((n - scale.lo) / (scale.hi - scale.lo)) * (to - from);
+
+type Anchor = 'start' | 'middle' | 'end';
+/** Where a text of width `w` at `x` begins and ends, by its anchor. */
+const spanOf = (x: number, w: number, anchor: Anchor): [number, number] =>
+  anchor === 'start' ? [x, x + w] : anchor === 'end' ? [x - w, x] : [x - w / 2, x + w / 2];
+function Text({ x, y, anchor = 'start', className, children }: { x: number; y: number; anchor?: Anchor; className: string; children: string }) {
+  return <text x={at(x)} y={at(y)} textAnchor={anchor} className={className}>{children}</text>;
+}
+
+/** A rule across or down the drawing at one tick: the zero line, or a grid line. Both are drawn thin in the line colour. */
+function Rule({ n, x1, y1, x2, y2 }: { n: number; x1: number; y1: number; x2: number; y2: number }) {
+  return <line className={n === 0 ? 'chart-zero' : 'chart-grid'} x1={at(x1)} y1={at(y1)} x2={at(x2)} y2={at(y2)} />;
+}
+
+/** A line chart's marker of `shape`, centred on `x`, `y`. The ring and the box are hollow; the others are filled. */
+function MarkerShape({ shape, x, y, colour, series }: { shape: Marker; x: number; y: number; colour: string; series?: number }) {
+  const common = { className: shape === 'ring' || shape === 'box' ? 'chart-marker chart-hollow' : 'chart-marker', 'data-shape': shape, 'data-series': series };
+  const hollow = { fill: 'none', stroke: colour, strokeWidth: 2 };
+  const path = (points: [number, number][]) => `M${points.map(([dx, dy]) => `${at(x + dx)} ${at(y + dy)}`).join(' L')} Z`;
+  switch (shape) {
+    case 'circle': return <circle {...common} cx={at(x)} cy={at(y)} r={4.5} fill={colour} />;
+    case 'ring': return <circle {...common} cx={at(x)} cy={at(y)} r={4} {...hollow} />;
+    case 'square': return <rect {...common} x={at(x - 4)} y={at(y - 4)} width={8} height={8} fill={colour} />;
+    case 'box': return <rect {...common} x={at(x - 3.5)} y={at(y - 3.5)} width={7} height={7} {...hollow} />;
+    case 'triangle': return <path {...common} d={path([[0, -5.5], [5.5, 4], [-5.5, 4]])} fill={colour} />;
+    case 'triangle-down': return <path {...common} d={path([[0, 5.5], [-5.5, -4], [5.5, -4]])} fill={colour} />;
+    case 'diamond': return <path {...common} d={path([[0, -6], [6, 0], [0, 6], [-6, 0]])} fill={colour} />;
+    case 'plus': return <path {...common} fill={colour}
+      d={path([[-1.75, -5.5], [1.75, -5.5], [1.75, -1.75], [5.5, -1.75], [5.5, 1.75], [1.75, 1.75], [1.75, 5.5], [-1.75, 5.5], [-1.75, 1.75], [-5.5, 1.75], [-5.5, -1.75], [-1.75, -1.75]])} />;
+  }
+}
+
+/** What a drawing gives the frame: its size, its parts, and for bars which way they run. */
+interface Drawing { width: number; height: number; body: ReactNode; orient?: 'horizontal' | 'vertical' }
+interface LegendItem { name: string; colour: string; marker?: Marker }
+
+/** A bar or a line chart's model: its groups and its series. */
+type SeriesModel = Extract<ChartModel, { kind: 'bar' | 'line' }>;
+type PieModel = Extract<ChartModel, { kind: 'pie' }>;
+
+/** One part of a bar's stack: from `from` to `to` on the scale. */
+interface Part { series: number; from: number; to: number }
+
+/** Each group's stack: values above zero one after another from zero, values below zero the other way. */
+function stacksOf(model: SeriesModel) {
+  return model.groups.map((_, g) => {
+    let above = 0;
+    let below = 0;
+    const parts: Part[] = [];
+    model.series.forEach((series, s) => {
+      const value = series.values[g];
+      if (!value) return;
+      if (value.n >= 0) { parts.push({ series: s, from: above, to: above + value.n }); above += value.n; }
+      else { parts.push({ series: s, from: below, to: below + value.n }); below += value.n; }
+    });
+    return { parts, above, below };
+  });
+}
+
+function barDrawing(model: SeriesModel, width: number, narrow: boolean): Drawing {
+  const stacks = stacksOf(model);
+  const scale = scaleFor(stacks.flatMap((s) => [s.below, s.above]), model.whole);
+  const tickWidth = widest(scale.ticks.map((t) => t.text));
+  const lying = narrow || model.groups.length > REPORT_LIMITS.chartAcross || tickWidth + 8 > width / 4;
+  const values = model.groups.map((g) => g.value?.text ?? null);
+  const bar = (g: number, part: Part, x: number, y: number, w: number, h: number) => (
+    <rect key={`${g}-${part.series}`} className="chart-bar" data-group={g} data-series={part.series} fill={colourOf(part.series)}
+      x={at(x)} y={at(y)} width={at(w)} height={at(h)} />
+  );
+
+  if (lying) {
+    const rows = model.groups.length;
+    const bottom = 4 + 28 * rows;
+    const namesRoom = Math.min(widest(model.groups.map((g) => g.name)) + 8, narrow ? 112 : 200);
+    const valueWidth = widest(values.flatMap((v) => (v === null ? [] : [v])));
+    const valuesRoom = valueWidth > 0 && valueWidth + 8 <= (width * 2) / 5 ? valueWidth + 8 : 0;
+    const left = namesRoom;
+    const right = width - valuesRoom - 4;
+    const xOf = (n: number) => place(scale, n, left, right);
+    const ticks = scale.ticks;
+    const first = ticks[0]!;
+    const last = ticks.at(-1)!;
+    const anchorOf = (t: Tick): Anchor => (t === first ? 'start' : t === last ? 'end' : 'middle');
+    // Every tick's text when each stays 8 clear of the next (the first runs right from its tick, the last left), else the
+    // first and the last, else the last alone.
+    const apart = (some: Tick[]) => some.every((t, i) => {
+      if (i === 0) return true;
+      const before = some[i - 1]!;
+      return spanOf(xOf(t.n), textWidth(t.text), anchorOf(t))[0] - spanOf(xOf(before.n), textWidth(before.text), anchorOf(before))[1] >= 8;
+    });
+    const shown = apart(ticks) ? ticks : apart([first, last]) ? [first, last] : [last];
+    const body = (
+      <>
+        {ticks.map((t) => <Rule key={`r${t.text}`} n={t.n} x1={xOf(t.n)} y1={4} x2={xOf(t.n)} y2={bottom} />)}
+        {stacks.flatMap((stack, g) => stack.parts.map((part) => {
+          const [a, b] = [xOf(part.from), xOf(part.to)];
+          return bar(g, part, Math.min(a, b), 4 + 28 * g + 5, Math.abs(b - a), 18);
+        }))}
+        {model.groups.map((group, g) => (
+          <Text key={`n${g}`} className="chart-name" x={namesRoom - 6} y={4 + 28 * g + 18} anchor="end">{fitText(group.name, namesRoom - 8)}</Text>
+        ))}
+        {valuesRoom > 0 ? values.map((v, g) => (v === null ? null
+          : <Text key={`v${g}`} className="chart-value" x={width - 2} y={4 + 28 * g + 18} anchor="end">{v}</Text>)) : null}
+        {shown.map((t) => <Text key={`t${t.text}`} className="chart-tick" x={xOf(t.n)} y={bottom + 16} anchor={anchorOf(t)}>{t.text}</Text>)}
+      </>
+    );
+    return { width, height: bottom + 24, body, orient: 'horizontal' };
+  }
+
+  const height = 320;
+  const [top, bottom] = [18, height - 28];
+  const room = tickWidth + 8;
+  const yOf = (n: number) => place(scale, n, bottom, top);
+  const band = (width - room) / model.groups.length;
+  const barWidth = Math.min(band * 0.7, 72);
+  const body = (
+    <>
+      {scale.ticks.map((t) => <Rule key={`r${t.text}`} n={t.n} x1={room} y1={yOf(t.n)} x2={width} y2={yOf(t.n)} />)}
+      {scale.ticks.map((t) => <Text key={`t${t.text}`} className="chart-tick" x={room - 6} y={yOf(t.n) + 4} anchor="end">{t.text}</Text>)}
+      {stacks.flatMap((stack, g) => stack.parts.map((part) => {
+        const [a, b] = [yOf(part.from), yOf(part.to)];
+        return bar(g, part, room + band * g + (band - barWidth) / 2, Math.min(a, b), barWidth, Math.abs(b - a));
+      }))}
+      {values.map((v, g) => {
+        if (v === null || textWidth(v) > band - 4) return null;
+        const { above, below } = stacks[g]!;
+        // A stack only below zero has its value under it, unless that would run into the names: then it sits on the zero line.
+        const onlyBelow = above === 0 && below < 0;
+        const y = !onlyBelow ? yOf(above) - 4 : yOf(below) + 14 <= bottom + 6 ? yOf(below) + 14 : yOf(0) - 4;
+        return <Text key={`v${g}`} className="chart-value" x={room + band * (g + 0.5)} y={y} anchor="middle">{v}</Text>;
+      })}
+      {model.groups.map((group, g) => (
+        <Text key={`n${g}`} className="chart-name" x={room + band * (g + 0.5)} y={height - 8} anchor="middle">{fitText(group.name, band - 6)}</Text>
+      ))}
+    </>
+  );
+  return { width, height, body, orient: 'vertical' };
+}
+
+/**
+ * Which groups of a line chart are named: every `k`th from the first, `k` the smallest that keeps each name 8 apart from
+ * the next and inside the drawing. The first is anchored at its start and the last group at its end; a name that would
+ * still pass an edge is left out.
+ */
+function lineNames(names: string[], xs: number[], width: number) {
+  const fitted = names.map((name) => fitText(name, 98));
+  for (let k = 1; k <= names.length; k++) {
+    const shown: { g: number; anchor: Anchor; from: number; to: number }[] = [];
+    for (let g = 0; g < names.length; g += k) {
+      const [x, w] = [xs[g]!, textWidth(fitted[g]!)];
+      const anchor: Anchor = names.length === 1 ? 'middle' : g === 0 ? 'start' : g === names.length - 1 ? 'end' : 'middle';
+      const [from, to] = spanOf(x, w, anchor);
+      if (from >= 0 && to <= width) shown.push({ g, anchor, from, to });
+    }
+    if (shown.every((s, i) => i === 0 || s.from - shown[i - 1]!.to >= 8)) return shown.map((s) => ({ g: s.g, anchor: s.anchor, text: fitted[s.g]! }));
+  }
+  return [];
+}
+
+function lineDrawing(model: SeriesModel, width: number, narrow: boolean): Drawing {
+  const height = narrow ? 240 : 320;
+  const [top, bottom] = [18, height - 28];
+  const scale = scaleFor(model.series.flatMap((s) => s.values.flatMap((v) => (v ? [v.n] : []))), model.whole, true);
+  const tickWidth = widest(scale.ticks.map((t) => t.text));
+  // Ticks too wide for a room of their own are written inside the drawing, over their lines.
+  const within = tickWidth + 8 > (width * 2) / 5;
+  const room = within ? 0 : tickWidth + 8;
+  const yOf = (n: number) => place(scale, n, bottom, top);
+  const [left, right] = [room + 8, width - 12];
+  const count = model.groups.length;
+  const xs = model.groups.map((_, g) => (count === 1 ? (left + right) / 2 : left + (g * (right - left)) / (count - 1)));
+  const names = lineNames(model.groups.map((g) => g.name), xs, width);
+  const body = (
+    <>
+      {scale.ticks.map((t) => <Rule key={`r${t.text}`} n={t.n} x1={room} y1={yOf(t.n)} x2={width} y2={yOf(t.n)} />)}
+      {scale.ticks.map((t) => (within
+        ? <Text key={`t${t.text}`} className="chart-tick" x={4} y={yOf(t.n) - 4}>{t.text}</Text>
+        : <Text key={`t${t.text}`} className="chart-tick" x={room - 6} y={yOf(t.n) + 4} anchor="end">{t.text}</Text>))}
+      {model.series.map((series, s) => {
+        let joined = false;
+        const strokes: string[] = [];
+        series.values.forEach((v, g) => {
+          if (v) strokes.push(`${joined ? 'L' : 'M'}${at(xs[g]!)} ${at(yOf(v.n))}`);
+          joined = v !== null;
+        });
+        return strokes.length === 0 ? null : <path key={`l${s}`} className="chart-line" data-series={s} d={strokes.join(' ')} fill="none" stroke={colourOf(s)} strokeWidth={2} strokeLinejoin="round" />;
+      })}
+      {model.series.map((series, s) => series.values.map((v, g) => (v
+        ? <MarkerShape key={`m${s}-${g}`} shape={MARKERS[s % MARKERS.length]!} x={xs[g]!} y={yOf(v.n)} colour={colourOf(s)} series={s} /> : null)))}
+      {names.map((n) => <Text key={`n${n.g}`} className="chart-name" x={xs[n.g]!} y={height - 8} anchor={n.anchor}>{n.text}</Text>)}
+    </>
+  );
+  return { width, height, body };
+}
+
+function pieDrawing(model: PieModel, width: number, narrow: boolean): Drawing {
+  const r = narrow ? 100 : 120;
+  const [cx, cy] = [width / 2, 4 + r];
+  const total = model.slices.reduce((sum, s) => sum + s.value.n, 0);
+  const drawn = model.slices.map((slice, s) => ({ s, n: slice.value.n })).filter((d) => d.n > 0);
+  let angle = 0;
+  const point = (a: number) => `${at(cx + r * Math.sin(a))} ${at(cy - r * Math.cos(a))}`;
+  const body = drawn.length === 1
+    ? <circle className="chart-slice" data-series={drawn[0]!.s} cx={at(cx)} cy={at(cy)} r={r} fill={colourOf(drawn[0]!.s)} />
+    : drawn.map(({ s, n }) => {
+      const from = angle;
+      angle += (n / total) * 2 * Math.PI;
+      const large = angle - from > Math.PI ? 1 : 0;
+      return <path key={s} className="chart-slice" data-series={s} fill={colourOf(s)} d={`M${at(cx)} ${at(cy)} L${point(from)} A${r} ${r} 0 ${large} 1 ${point(angle)} Z`} />;
+    });
+  return { width, height: 2 * r + 8, body };
+}
+
+function Legend({ items }: { items: LegendItem[] }) {
+  return (
+    <ul className="chart-legend">
+      {items.map((item, i) => (
+        <li key={i}>
+          <svg width={14} height={14} viewBox="0 0 14 14" aria-hidden="true" focusable="false">
+            {item.marker
+              ? <MarkerShape shape={item.marker} x={7} y={7} colour={item.colour} />
+              : <rect x={1} y={1} width={12} height={12} fill={item.colour} />}
+          </svg>
+          <span>{item.name}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** `narrow` draws for a phone or a tile: 328 units wide, bars lying down. */
+export function ChartView({ model, name, narrow }: { model: ChartModel; name: string; narrow: boolean }) {
+  const id = useId();
+  if (model.kind === 'none') return model.reason === null ? null : <p className="chart-none">{model.reason}</p>;
+  const width = narrow ? NARROW : WIDE;
+  const drawing = model.kind === 'pie' ? pieDrawing(model, width, narrow)
+    : model.kind === 'bar' ? barDrawing(model, width, narrow) : lineDrawing(model, width, narrow);
+  const legend: LegendItem[] | null = model.kind === 'pie'
+    ? model.slices.map((slice, s) => ({ name: slice.value.text === null ? slice.name : `${slice.name}: ${slice.value.text}`, colour: colourOf(s) }))
+    : model.legend ? model.series.map((series, s) => ({ name: series.name, colour: colourOf(s), marker: model.kind === 'line' ? MARKERS[s % MARKERS.length] : undefined }))
+      : null;
+  return (
+    <figure className="chart">
+      <svg role="img" aria-labelledby={`${id}-title`} aria-describedby={`${id}-desc`} className="chart-svg" data-chart={model.kind}
+        data-orient={drawing.orient} viewBox={`0 0 ${drawing.width} ${drawing.height}`} width={drawing.width} height={drawing.height}
+        fontSize={CHART_FONT}>
+        <title id={`${id}-title`}>{`${name}, ${KIND_NAMES[model.kind]}`}</title>
+        <desc id={`${id}-desc`}>{model.description}</desc>
+        <g aria-hidden="true">{drawing.body}</g>
+      </svg>
+      {legend ? <Legend items={legend} /> : null}
+      {model.notes.map((note, i) => <p key={i} className="chart-note">{note}</p>)}
+    </figure>
+  );
+}
