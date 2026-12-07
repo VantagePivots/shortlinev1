@@ -29,8 +29,11 @@ const invalid = (fields: Record<string, string>) => new AppError('invalid', 'Som
 const nameTaken = (name: string) => new AppError('conflict', `A form named "${name}" already exists`);
 const NO_LOG: StoreLog = { warn: () => undefined };
 
-/** Whose words `plainly` answers in: the log line's source, and what a write the database cannot read answers. */
-export interface PlainWords { source: string; refused: () => AppError }
+/**
+ * Whose words `plainly` answers in: the log line's source, what a write the database cannot read answers, and what a
+ * statement cut off at the time limit answers (the record store's words when not given).
+ */
+export interface PlainWords { source: string; refused: () => AppError; slow?: () => AppError }
 
 const FORM_WORDS: PlainWords = { source: 'forms', refused: () => invalid({ fields: NOT_A_LIST }) };
 
@@ -49,7 +52,7 @@ export async function plainly<T>(log: StoreLog, mode: 'read' | 'write', run: () 
       log.warn({ pgCode: code, pgMessage: String((err as { message?: unknown }).message ?? '') }, `${words.source} answered invalid`);
       throw words.refused();
     }
-    throw storeError(err, log, words.source);
+    throw words.slow ? storeError(err, log, words.source, words.slow) : storeError(err, log, words.source);
   }
 }
 

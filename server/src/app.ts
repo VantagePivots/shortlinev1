@@ -12,6 +12,7 @@ import { registerFormRoutes } from './forms/routes.js';
 import { registerAccountRoutes } from './accounts/routes.js';
 import { registerFileRoutes } from './files/routes.js';
 import { registerReportRoutes } from './reports/routes.js';
+import { registerRoleRoutes } from './roles/routes.js';
 import type { Mailer } from './mail/mailer.js';
 import type { FileStore } from './files/store.js';
 
@@ -104,6 +105,7 @@ export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstanc
   app.register(async (instance) => registerFormRoutes(instance, deps));
   app.register(async (instance) => registerFileRoutes(instance, deps));
   app.register(async (instance) => registerReportRoutes(instance, deps));
+  app.register(async (instance) => registerRoleRoutes(instance, deps));
 
   return app;
 }

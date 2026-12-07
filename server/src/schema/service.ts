@@ -1,15 +1,22 @@
 // Lock order for design changes, everywhere: app row, then table row, then form row, then field row, then report rows
-// in id order (core.apps, core.tables, core.forms, core.fields, core.reports), then core.app_home_reports rows. A save
-// of an app's home list takes the app's row, then the chosen reports' rows in id order, then its home rows; a report,
-// table or app delete reaches home rows last, through the foreign key. Report writes take the table's row and
-// then their own; no call takes a report row and then a table or field row. Deleting a field takes its table's row and
-// the field's row (lockField) and then every report row of that table (reportsWithoutField); deleting a table removes
-// its reports through the foreign key while holding the table's row. A call that touches two tables locks both
-// core.tables rows in id order; changing a formula's text locks every core.tables row of its app in id order, since
-// what depends on a formula can be on any table. A record table's own lock is only taken while holding its core.tables
-// row; a link's target record table is locked before the linking table is altered, the same order a record delete takes
-// them in. Taking them in any other order lets two design calls deadlock. Each call re-checks, after taking its locks,
-// that the table or field still belongs to the caller's app; one that finds its app or table gone answers not_found.
+// in id order (core.apps, core.tables, core.forms, core.fields, core.reports), then core.app_home_reports rows. Role
+// rows (core.roles) come after report rows and before home rows, in id order, and member rows (core.app_members,
+// core.app_admins) after them: a role save takes every core.tables row of its app in id order and then its own row; a
+// field delete takes its app's role rows after its reports' rows, a table delete before it drops the table; a change of
+// a person's role takes the role's row and then the member rows. No call takes a role row and then a table, form, field
+// or report row. Every call that writes core.roles or core.app_members takes the app's row first (`for key share`), as
+// their foreign keys would take it anyway; a field or table delete, whose role writes change no key, does not (taking
+// it there, after its table rows, would break the order). A save of an app's home list takes the app's row, then the
+// chosen reports' rows in id order, then its home rows; a report, table or app delete reaches home rows last, through
+// the foreign key. Report writes take the table's row and then their own; no call takes a report row and then a table
+// or field row. Deleting a field takes its table's row and the field's row (lockField) and then every report row of
+// that table (reportsWithoutField); deleting a table removes its reports through the foreign key while holding the
+// table's row. A call that touches two tables locks both core.tables rows in id order; changing a formula's text locks
+// every core.tables row of its app in id order, since what depends on a formula can be on any table. A record table's
+// own lock is only taken while holding its core.tables row; a link's target record table is locked before the linking
+// table is altered, the same order a record delete takes them in. Taking them in any other order lets two design calls
+// deadlock. Each call re-checks, after taking its locks, that the table or field still belongs to the caller's app; one
+// that finds its app or table gone answers not_found.
 import { randomUUID } from 'node:crypto';
 import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
 import { ATTACHMENT_CANT } from '@shortline/shared/files';
@@ -20,6 +27,7 @@ import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { formsLacking } from '../forms/lacking.js';
 import { reportsWithoutField } from '../reports/fields.js';
+import { rolesWithoutField, rolesWithoutTable } from '../roles/fields.js';
 import {
   appChanging, fieldColumns, isDeadlock, isForeignKeyViolation, isQueryCanceled, isUniqueViolation, isUuid, notFound, toFieldDef,
   validateName, type FieldRow,
@@ -227,6 +235,7 @@ export async function deleteTable(pool: Pool, ctx: AccessContext, tableId: strin
     for (const target of targets) {
       if (locked.has(target)) await client.query(`lock table ${qualified(ctx.accountId, target)} in share row exclusive mode`);
     }
+    await rolesWithoutTable(client, ctx.appId, id);
     await dropTableInTransaction(client, ctx.accountId, id, { cascade: false });
   });
 }
@@ -488,6 +497,7 @@ export async function deleteField(pool: Pool, ctx: AccessContext, fieldId: strin
     const dependents = await dependentsOfField(client, current.id);
     if (dependents.length > 0) throw new AppError('conflict', `Other fields depend on this field: ${dependents.join(', ')}`);
     await reportsWithoutField(client, current.table_id, current.id);
+    await rolesWithoutField(client, ctx.appId, current.table_id, current.id);
     if (hasColumn(current.type)) {
       // Dropping a link or person column drops its index (and a link's constraint) with it; a link's target table is
       // locked first, as for a link add.
