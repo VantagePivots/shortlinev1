@@ -10,6 +10,7 @@ import { FIELD_GONE_NAME } from '@shortline/shared/filter';
 import {
   CHART_NAMES, CHART_TYPES, COUNT_NAME, REPORT_LIMITS, REPORT_MESSAGES, TOTAL_FNS, TOTAL_NAMES, checkReport, problemPlace,
 } from '@shortline/shared/reports';
+import { rightsOf } from '../access';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { useBarPadding } from '../forms/FormEditor';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
@@ -164,7 +165,8 @@ function waiting(query: UseQueryResult<unknown>, what: 'table' | 'report'): Reac
 /** The app's tables, which give lookups and rollups their kinds; the page's own table as it was read stands for itself. */
 function useTables(table: TableDef | undefined) {
   const appId = table?.appId ?? '';
-  const query = useQuery({ queryKey: tablesKey(appId), queryFn: () => fetchAppTables(appId), enabled: table !== undefined });
+  // Read only for someone who may design the table: nobody else is drawn the designer.
+  const query = useQuery({ queryKey: tablesKey(appId), queryFn: () => fetchAppTables(appId), enabled: table !== undefined && rightsOf(table).design });
   return query;
 }
 
@@ -172,11 +174,19 @@ function tablesMap(table: TableDef, all: TableDef[]): ReadonlyMap<string, TableD
   return new Map([...all.map((t) => [t.id, t] as const), [table.id, table]]);
 }
 
+/** The designer for someone who may not design the table: as far as they are concerned there is no such page. */
+function NoDesign() {
+  return <NotFound what="page" backTo="/" backLabel="Back to your apps" />;
+}
+
 function NewReportPage({ tableId }: { tableId: string }) {
   const table = useQuery({ queryKey: tableKey(tableId), queryFn: () => fetchTable(tableId) });
   const tables = useTables(table.data);
-  const wait = waiting(table, 'table') ?? waiting(tables, 'table');
-  if (wait || !table.data || !tables.data) return wait;
+  const wait = waiting(table, 'table');
+  if (wait || !table.data) return wait;
+  if (!rightsOf(table.data).design) return <NoDesign />;
+  const waitTables = waiting(tables, 'table');
+  if (waitTables || !tables.data) return waitTables;
   return <Designer table={table.data} tables={tablesMap(table.data, tables.data)} report={null}
     save={(input) => createReport(tableId, input)} />;
 }
@@ -185,8 +195,11 @@ function EditReportPage({ reportId }: { reportId: string }) {
   const queryClient = useQueryClient();
   const view = useQuery({ queryKey: reportKey(reportId), queryFn: () => fetchReport(reportId) });
   const tables = useTables(view.data?.table);
-  const wait = waiting(view, 'report') ?? waiting(tables, 'table');
-  if (wait || !view.data || !tables.data) return wait;
+  const wait = waiting(view, 'report');
+  if (wait || !view.data) return wait;
+  if (!rightsOf(view.data.table).design) return <NoDesign />;
+  const waitTables = waiting(tables, 'table');
+  if (waitTables || !tables.data) return waitTables;
   const { report, table } = view.data;
   return <Designer table={table} tables={tablesMap(table, tables.data)} report={report}
     save={(input, version) => updateReport(reportId, { ...input, version })} create={(input) => createReport(table.id, input)}

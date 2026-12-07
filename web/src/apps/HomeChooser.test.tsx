@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { App } from '../App';
 import { appTables } from '../reports/fixtures';
 import { QueryClient } from '@tanstack/react-query';
-import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
+import { mockApi, mockApiGated, mockApiHolding, owner, renderApp } from '../test-utils';
 import { APP_GONE, LEAVE_HOME, SAVING_HOME, addedText, goneText, takenOffText } from './HomeChooser';
 
 const report = (id: string, name: string, tableId: string, tableName: string) => ({ id, tableId, name, kind: 'list', columns: [], uses: [], tableName });
@@ -358,4 +358,34 @@ describe('a home list kept from an earlier visit is never drawn when this visit\
     await screen.findByRole('heading', { level: 1, name: 'Choose reports' });
     expect(places()).toEqual(['Overdue work orders, place 1 of 2', 'Loads by day, place 2 of 2']);
   });
+});
+
+test('a designer page drawn for someone who may not design says the page does not exist, and no save can be sent', async () => {
+  mockApi({ ...base, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'member' }] } });
+  renderApp(<App />, '/apps/app1/home');
+  expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect([screen.queryByRole('heading', { name: 'Choose reports' }), screen.queryByRole('button', { name: 'Save' })]).toEqual([null, null]);
+  expect(puts()).toEqual([]);
+});
+
+test('the choice is drawn only once the apps are read; apps that could not be read say so with Try again', async () => {
+  const gate = mockApiGated(base, ['GET /api/apps']);
+  const first = renderApp(<App />, '/apps/app1/home');
+  await vi.waitFor(() => expect(fetchMock.mock.calls.map((c) => String(c[0]))).toEqual(expect.arrayContaining(['/api/apps/app1/home', '/api/apps/app1/reports'])));
+  expect(await screen.findByText('Loading reports...')).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: 'Choose reports' })).toBeNull();
+  gate('GET /api/apps').release();
+  expect(await screen.findByRole('heading', { level: 1, name: 'Choose reports' })).toBeInTheDocument();
+  first.unmount();
+
+  mockApi({ ...base, 'GET /api/apps': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
+  renderApp(<App />, '/apps/app1/home');
+  const user = userEvent.setup();
+  expect(await screen.findByRole('alert')).toHaveTextContent('Someone else is changing this app. Try again.');
+  expect(screen.queryByRole('heading', { name: 'Choose reports' })).toBeNull();
+  mockApi(base);
+  await user.click(screen.getByRole('button', { name: 'Try again' }));
+  const heading = await screen.findByRole('heading', { level: 1, name: 'Choose reports' });
+  await vi.waitFor(() => expect(heading).toHaveFocus());
 });

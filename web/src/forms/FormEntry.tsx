@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AttachmentValue, CellValue, FormDef, RecordDto, TableDef } from '@shortline/shared';
-import { TODAY_DEFAULT, formInputs, todayIn } from '@shortline/shared/forms';
+import { TODAY_DEFAULT, todayIn } from '@shortline/shared/forms';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { UploadsHold } from '../files/UploadsHold';
 import { useUploads, withUploadedFile } from '../files/useUploads';
 import { isFilesValue, isLinkValue, toWire, type WireValue } from '../tables/values';
-import { FormFields, focusField } from './FormFields';
+import { FormFields, focusField, writableInputs } from './FormFields';
 import { holdProps } from '../tables/hold';
 import { SaveAlert } from '../tables/SaveAlert';
 import { FormFrame } from './FormFrame';
@@ -27,12 +27,12 @@ export interface FormEntryProps {
 }
 
 /**
- * Each input's starting value from its default as read: a date's 'today' is today in the account's time zone, a number
+ * Each input's starting value from its default as read (an input the reader's role makes read-only has none): a date's 'today' is today in the account's time zone, a number
  * (stored as a decimal string) is a number, a link is its record's id and name.
  */
 export function startingValues(form: FormDef, table: TableDef, timeZone: string, now: Date): Record<string, CellValue> {
   const values: Record<string, CellValue> = {};
-  for (const { entry, field } of formInputs(form.fields, table)) {
+  for (const { entry, field } of writableInputs(form, table)) {
     const given = entry.default;
     if (given === null) continue;
     if (field.type === 'date' && given === TODAY_DEFAULT) values[field.id] = todayIn(timeZone, now);
@@ -46,7 +46,7 @@ export function startingValues(form: FormDef, table: TableDef, timeZone: string,
 /** The inputs that hold a value, as the request carries them; an empty input (an attachment field with no file) is left out. */
 function entryToSend(form: FormDef, table: TableDef, values: Record<string, CellValue>): Record<string, WireValue> {
   const sent: Record<string, WireValue> = {};
-  for (const { field } of formInputs(form.fields, table)) {
+  for (const { field } of writableInputs(form, table)) {
     const value = values[field.id] ?? null;
     if (value !== null && value !== '' && !(isFilesValue(value) && value.length === 0)) sent[field.id] = toWire(value);
   }
@@ -60,7 +60,7 @@ function entryToSend(form: FormDef, table: TableDef, values: Record<string, Cell
 function nextEntry(form: FormDef, table: TableDef, timeZone: string, initial: Record<string, CellValue> | undefined,
   sent: Record<string, CellValue>): Record<string, CellValue> {
   const next = { ...startingValues(form, table, timeZone, new Date()), ...initial };
-  for (const { entry, field } of formInputs(form.fields, table)) if (entry.keep && field.type !== 'attachment') next[field.id] = sent[field.id] ?? null;
+  for (const { entry, field } of writableInputs(form, table)) if (entry.keep && field.type !== 'attachment') next[field.id] = sent[field.id] ?? null;
   return next;
 }
 
@@ -81,7 +81,7 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
   const [fresh, setFresh] = useState(0);
   const save = useFormSave(form, table, { record: false });
   const { offer, busy } = save;
-  const inputs = formInputs(form.fields, table);
+  const inputs = writableInputs(form, table);
   const inputIds = inputs.map(({ field }) => field.id);
   // A finished upload joins its field's files as they are then, so two finishing together both land.
   const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue, laterIds: readonly string[]) => {

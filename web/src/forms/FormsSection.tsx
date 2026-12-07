@@ -3,12 +3,16 @@ import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { FormSummary, TableDef } from '@shortline/shared';
 import { DEFAULT_FORM_ID } from '@shortline/shared/forms';
+import { rightsOf } from '../access';
 import { api, ApiFailure } from '../api/client';
 import { ConfirmDialog, deleteQuestion } from '../tables/Dialogs';
 import { failureMessage } from '../tables/saveFailure';
 import { appFormsKey, fetchForms, formPath, formsKey } from './api';
 
-/** A table's forms: the default form and the custom ones, each to fill in, and the ways to make, change and delete them. */
+/**
+ * A table's forms: the default form and the custom ones, each to fill in for someone who may add records, and for someone
+ * who may design the table, the ways to make, change and delete them.
+ */
 export function FormsSection({ table }: { table: TableDef }) {
   const queryClient = useQueryClient();
   const headingId = useId();
@@ -17,6 +21,7 @@ export function FormsSection({ table }: { table: TableDef }) {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [refocus, setRefocus] = useState(0);
   const forms = useQuery({ queryKey: formsKey(table.id), queryFn: () => fetchForms(table.id) });
+  const { add, design } = rightsOf(table);
   // The failure Try again is asking about again: it stays on screen, with its button held, until the list is answered.
   const [retrying, setRetrying] = useState<{ error: Error; at: number } | null>(null);
   const fetching = forms.isFetching;
@@ -91,8 +96,8 @@ export function FormsSection({ table }: { table: TableDef }) {
               <li key={form.id}>
                 <span className="form-name">{form.name}</span>
                 <span className="form-row-actions">
-                  <Link className="button" to={isDefault ? `/tables/${table.id}/records/new` : `/forms/${form.id}`} aria-label={`Fill in ${form.name}`}>Fill in</Link>
-                  {isDefault ? null : (
+                  {add ? <Link className="button" to={isDefault ? `/tables/${table.id}/records/new` : `/forms/${form.id}`} aria-label={`Fill in ${form.name}`}>Fill in</Link> : null}
+                  {isDefault || !design ? null : (
                     <>
                       <Link className="button" to={`/forms/${form.id}/edit`} aria-label={`Edit ${form.name}`}>Edit</Link>
                       <button type="button" className="danger" aria-label={`Delete ${form.name}`} onClick={() => { setDeleteError(null); setDeleting(form); }}>Delete</button>
@@ -104,9 +109,9 @@ export function FormsSection({ table }: { table: TableDef }) {
           })}
         </ul>
       ) : null}
-      <Link className="button" to={`/tables/${table.id}/forms/new`}>New form</Link>
+      {design ? <Link className="button" to={`/tables/${table.id}/forms/new`}>New form</Link> : null}
 
-      {deleting ? (
+      {design && deleting ? (
         <ConfirmDialog question={deleteQuestion(deleting.name)} busy={remove.isPending} error={deleteError} onConfirm={confirm} onCancel={() => setDeleting(null)} />
       ) : null}
     </section>

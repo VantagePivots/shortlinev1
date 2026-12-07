@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReportResult } from '@shortline/shared';
 import { REPORT_MESSAGES, describeReport, problemPlace } from '@shortline/shared/reports';
+import { rightsOf } from '../access';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { NotFound } from '../tables/TablePage';
@@ -105,6 +106,8 @@ function ReportScreen({ reportId }: { reportId: string }) {
     );
   }
   const { report, table } = view.data;
+  // Changing the report is offered to someone who may design its table; printing and export, to someone who may export.
+  const rights = rightsOf(table);
 
   /** Shows another page: the address changes, so Back returns to this one. A press while a page loads waits for it. */
   function goTo(n: number) {
@@ -146,15 +149,16 @@ function ReportScreen({ reportId }: { reportId: string }) {
       <p className="report-words">{describeReport(report, table)}</p>
       <p className="print-only print-stamp">{[me?.accountName, printed].filter(Boolean).join(' · ')}</p>
       {part ? <p className="print-only print-part">{part}</p> : null}
-      {/* Shown to everyone who can open the report until roles decide who may change it. */}
-      <div className="report-actions">
-        <Link className="button" to={`/reports/${encodeURIComponent(reportId)}/edit`}>Edit report</Link>
-        {/* A list prints whole from its print view; a summary, with its chart, prints as this page draws it. */}
-        {report.kind === 'list'
-          ? <Link className="button" to={reportPrintPath(reportId)}>Print</Link>
-          : <button type="button" onClick={() => window.print()}>Print</button>}
-        <ReportExport reportId={reportId} />
-      </div>
+      {rights.design || rights.export ? (
+        <div className="report-actions">
+          {rights.design ? <Link className="button" to={`/reports/${encodeURIComponent(reportId)}/edit`}>Edit report</Link> : null}
+          {/* A list prints whole from its print view; a summary, with its chart, prints as this page draws it. */}
+          {!rights.export ? null : report.kind === 'list'
+            ? <Link className="button" to={reportPrintPath(reportId)}>Print</Link>
+            : <button type="button" onClick={() => window.print()}>Print</button>}
+          {rights.export ? <ReportExport reportId={reportId} /> : null}
+        </div>
+      ) : null}
       <p role="status" className="report-range">{status}</p>
       {failure && places ? (
         <div key={failure.at} role="alert" className="form-alert report-problems">

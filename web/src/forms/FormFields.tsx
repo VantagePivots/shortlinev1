@@ -1,7 +1,8 @@
 import { useId } from 'react';
 import type { CellValue, FieldDef, FormDef, FormField, RecordDto, TableDef } from '@shortline/shared';
 import { formInputs, formShows, isRequiredOn } from '@shortline/shared/forms';
-import { AttachmentInput } from '../files/AttachmentInput';
+import { rightsOf } from '../access';
+import { AttachmentFiles, AttachmentInput } from '../files/AttachmentInput';
 import type { Uploads } from '../files/useUploads';
 import { CellEditor } from '../tables/CellEditor';
 import { LinkPicker } from '../tables/LinkPicker';
@@ -31,10 +32,23 @@ export interface FormFieldsProps {
 
 type Line = { entry: FormField; field: FieldDef; input: boolean };
 
-/** The form's inputs and, for a saved record, its calculated lines, in form order. */
+/**
+ * The form's inputs the reader may set: those their role does not make read-only. Whether they may add or change records
+ * at all is the page's to say.
+ */
+export function writableInputs(form: FormDef, table: TableDef): { entry: FormField; field: FieldDef }[] {
+  const { readOnly } = rightsOf(table);
+  return formInputs(form.fields, table).filter(({ field }) => !readOnly.includes(field.id));
+}
+
+/**
+ * The inputs the reader may set and, for a saved record, its calculated lines and the fields their role makes read-only
+ * (shown as calculated ones are), in form order. A new entry leaves read-only fields out.
+ */
 function linesOf(form: FormDef, table: TableDef, withCalculated: boolean): Line[] {
   const byId = new Map<string, Line>();
-  for (const { entry, field } of formInputs(form.fields, table)) byId.set(field.id, { entry, field, input: true });
+  if (withCalculated) for (const { entry, field } of formInputs(form.fields, table)) byId.set(field.id, { entry, field, input: false });
+  for (const { entry, field } of writableInputs(form, table)) byId.set(field.id, { entry, field, input: true });
   if (withCalculated) for (const { entry, field } of formShows(form.fields, table)) byId.set(field.id, { entry, field, input: false });
   return form.fields.flatMap((entry) => byId.get(entry.fieldId) ?? []);
 }
@@ -52,7 +66,7 @@ export function FormFields({ table, form, values, errors, onChange, saved, disab
             <InputLine field={field} required={isRequiredOn(entry, field)} value={values[field.id] ?? null} error={errors[field.id]}
               readOnly={readOnly} quiet={field.id !== speaker} uploads={uploads} onChange={(v) => { if (!readOnly) onChange(field.id, v); }} />
           ) : (
-            <CalculatedLine field={field} value={saved?.values[field.id] ?? null} />
+            <ShownLine field={field} value={saved?.values[field.id] ?? null} />
           )}
         </div>
       ))}
@@ -67,6 +81,18 @@ function Head({ field, required, htmlFor, requiredId }: { field: FieldDef; requi
       {htmlFor ? <label className="field-label" htmlFor={htmlFor}>{field.name}</label> : <span className="field-label">{field.name}</span>}
       {required ? <span id={requiredId} className="required-mark">Required</span> : null}
     </div>
+  );
+}
+
+/** A value the reader cannot change: as text, or for files, each one to open. */
+function ShownLine({ field, value }: { field: FieldDef; value: CellValue }) {
+  const files = field.type === 'attachment' ? filesOf(value) : [];
+  if (files.length === 0) return <CalculatedLine field={field} value={value} />;
+  return (
+    <>
+      <Head field={field} required={false} />
+      <AttachmentFiles files={files} label={field.name} />
+    </>
   );
 }
 

@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import type { CellValue, FieldDef, FormDef, FormField, FormFieldInput, FormInput, TableDef } from '@shortline/shared';
 import { TODAY_DEFAULT, formDesignProblems, isFormInputField } from '@shortline/shared/forms';
+import { rightsOf } from '../access';
 import { ApiFailure, formErrors, UNEXPECTED } from '../api/client';
 import { CellEditor } from '../tables/CellEditor';
 import { holdProps } from '../tables/hold';
@@ -125,10 +126,16 @@ function waiting(query: UseQueryResult<unknown>, what: 'table' | 'form') {
   );
 }
 
+/** The designer for someone who may not design the table: as far as they are concerned there is no such page. */
+function NoDesign() {
+  return <NotFound what="page" backTo="/" backLabel="Back to your apps" />;
+}
+
 function NewFormPage({ tableId }: { tableId: string }) {
   const table = useQuery({ queryKey: tableKey(tableId), queryFn: () => fetchTable(tableId) });
   const wait = waiting(table, 'table');
   if (wait || !table.data) return wait;
+  if (!rightsOf(table.data).design) return <NoDesign />;
   async function reload() {
     const fresh = await table.refetch();
     if (fresh.error) throw fresh.error;
@@ -140,6 +147,7 @@ function EditFormPage({ formId }: { formId: string }) {
   const form = useQuery({ queryKey: formKey(formId), queryFn: () => fetchForm(formId) });
   const wait = waiting(form, 'form');
   if (wait || !form.data) return wait;
+  if (!rightsOf(form.data.table).design) return <NoDesign />;
   async function reload() {
     const fresh = await form.refetch();
     if (fresh.error) throw fresh.error;

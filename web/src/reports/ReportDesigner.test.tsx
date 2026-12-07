@@ -947,3 +947,21 @@ describe('a summary shown as a chart', () => {
     expect(showAs()).not.toHaveAttribute('aria-disabled');
   });
 });
+
+test('a designer page drawn for someone who may not design says the page does not exist, and no save can be sent', async () => {
+  const crew = { design: false, add: true, change: true, delete: true, export: true, readOnly: [] };
+  mockApi({ ...base, 'GET /api/tables/t20': { body: { ...workOrders, access: crew } } });
+  const first = renderApp(<App />, '/tables/t20/reports/new');
+  expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect([screen.queryByRole('button', { name: 'Save' }), screen.queryByLabelText('Report name')]).toEqual([null, null]);
+  first.unmount();
+  fetchMock.mockClear();
+
+  mockApi({ ...base, 'GET /api/reports/rp1': { body: { ...openView, table: { ...workOrders, access: crew } } } });
+  renderApp(<App />, '/reports/rp1/edit');
+  expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  // Nothing a designer would need is read for it either: no app tables, no preview.
+  expect(fetchMock.mock.calls.map((c) => [c[1]?.method ?? 'GET', String(c[0])]).filter(([, u]) => u !== '/api/me')).toEqual([['GET', '/api/reports/rp1']]);
+});

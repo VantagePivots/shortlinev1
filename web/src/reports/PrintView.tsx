@@ -4,6 +4,8 @@ import { Link, Navigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { FieldDef, ListGroupHead, ListResult, RecordDto, ReportResult, ReportView } from '@shortline/shared';
 import { REPORT_LIMITS, REPORT_MESSAGES, describeReport, problemPlace } from '@shortline/shared/reports';
+import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { rightsOf } from '../access';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { holdProps } from '../tables/hold';
@@ -84,8 +86,22 @@ function PrintScreen({ reportId }: { reportId: string }) {
       </Page>
     );
   }
+  // Printing is a way of taking the records away, as export is: without that right nothing is read for it.
+  if (!rightsOf(view.data.table).export) return <CantPrint reportId={reportId} view={view.data} />;
   if (view.data.report.kind !== 'list') return <Navigate to={`/reports/${encodeURIComponent(reportId)}`} replace />;
   return <PrintList reportId={reportId} view={view.data} />;
+}
+
+/** The print view for someone whose role may not export the report's table: it says so, and reads and prints nothing. */
+function CantPrint({ reportId, view }: { reportId: string; view: ReportView }) {
+  return (
+    <section className="page wide print-view">
+      <Link className="back" to={`/reports/${encodeURIComponent(reportId)}`}>Back to the report</Link>
+      <p className="report-of">{view.table.name}</p>
+      <h1>{view.report.name}</h1>
+      <p role="alert" className="form-alert">{ROLE_MESSAGES.cantExport}</p>
+    </section>
+  );
 }
 
 /** Where the reading is: still reading (Try again reads on too), stopped by a failure, or done and printed. */
@@ -205,7 +221,8 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
         <div key={failure.key} role="alert" className="form-alert report-problems print-keep">
           <p>{failureText}</p>
           <ul>{places.map(([place, message]) => <li key={place}>{`${problemPlace(place)}: ${message}`}</li>)}</ul>
-          <Link className="button" to={`/reports/${encodeURIComponent(reportId)}/edit`}>Edit report</Link>
+          {/* Changing it is offered only to someone who may design its table. */}
+          {rightsOf(table).design ? <Link className="button" to={`/reports/${encodeURIComponent(reportId)}/edit`}>Edit report</Link> : null}
         </div>
       ) : null}
       {failure && !places ? (

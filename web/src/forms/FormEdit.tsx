@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AttachmentValue, CellValue, FormDef, RecordDto, TableDef } from '@shortline/shared';
-import { formInputs } from '@shortline/shared/forms';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { UploadsHold } from '../files/UploadsHold';
 import { useUploads, withUploadedFile } from '../files/useUploads';
 import { sameValue, toWire, type WireValue } from '../tables/values';
-import { FormFields } from './FormFields';
+import { FormFields, writableInputs } from './FormFields';
 import { holdProps } from '../tables/hold';
+import { READ_ONLY_NOTE } from '../tables/RecordPage';
 import { SaveAlert } from '../tables/SaveAlert';
 import { FormFrame } from './FormFrame';
 import { useFormSave } from './useFormSave';
@@ -44,7 +44,9 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload,
   const save = useFormSave(form, table, { record: true });
   const statusLine = useRef<HTMLParagraphElement>(null);
   const { offer, busy } = save;
-  const inputIds = formInputs(form.fields, table).map(({ field }) => field.id);
+  const inputIds = writableInputs(form, table).map(({ field }) => field.id);
+  // Every field on the form that takes a value is read-only for the reader: there is nothing to save.
+  const viewOnly = inputIds.length === 0;
   // A finished upload joins its field's files as they are then, so two finishing together both land.
   const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue, laterIds: readonly string[]) => {
     touched.current.add(fieldId);
@@ -64,7 +66,7 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload,
 
   async function submit() {
     // While a file of the page is uploading nothing is sent (an Enter in a text box included); the status line says why.
-    if (busy || offer.lock || uploads.running) return;
+    if (busy || offer.lock || uploads.running || viewOnly) return;
     const changed: Record<string, WireValue> = {};
     for (const id of inputIds) {
       const value = values[id] ?? null;
@@ -115,10 +117,11 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload,
         alert={<SaveAlert landing={statusLine} offer={offer} message={reloadError} busy={busy} onTryAgain={() => void submit()} reload={reloadAction} />}
         actions={<>
           {/* Held while a save is out, so it keeps focus; off only while it can't be pressed for another reason. */}
-          <button type="submit" className="primary" disabled={offer.lock || uploads.running} {...holdProps(busy)}>Save</button>
+          {viewOnly ? null : <button type="submit" className="primary" disabled={offer.lock || uploads.running} {...holdProps(busy)}>Save</button>}
           {/* After Save, which stays right after the alert. */}
           <UploadsHold uploads={uploads} />
         </>}>
+        {viewOnly ? <p className="hint">{READ_ONLY_NOTE}</p> : null}
         <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={saved} disabled={offer.lock} readOnly={busy}
           uploads={uploads} />
       </FormFrame>

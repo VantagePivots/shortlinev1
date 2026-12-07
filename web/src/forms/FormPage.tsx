@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import type { FormView, RecordDto } from '@shortline/shared';
+import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { rightsOf } from '../access';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { AppScope } from '../people/api';
 import { Page } from '../ui';
@@ -41,6 +43,31 @@ function formWait(form: UseQueryResult<FormView>) {
 
 const backTo = (view: FormView) => ({ to: `/apps/${view.table.appId}`, label: 'Back to tables' });
 
+/**
+ * The form's page for someone whose role does not allow what it is for: the form's name and what the role can't do, in
+ * place of the form. Reached after a save that made a record its writer may not change, it says Saved first.
+ */
+function NotForRole({ view, message, justSaved = false }: { view: FormView; message: string; justSaved?: boolean }) {
+  const back = backTo(view);
+  const heading = useRef<HTMLHeadingElement>(null);
+  // Put in after the page is drawn, so the status region is there before its text and the text is announced.
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    if (!justSaved) return;
+    setSaved(true);
+    heading.current?.focus();
+  }, []); // once, as the page opens
+  return (
+    <section className="page form-page">
+      <Link className="back" to={back.to}>{back.label}</Link>
+      <p className="form-table">{view.table.name}</p>
+      <h1 ref={heading} tabIndex={-1}>{view.form.name}</h1>
+      <p role="status" className="saved">{saved ? 'Saved' : ''}</p>
+      <p>{message}</p>
+    </section>
+  );
+}
+
 function NewEntryPage({ formId }: { formId: string }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -48,6 +75,7 @@ function NewEntryPage({ formId }: { formId: string }) {
   const wait = formWait(form);
   if (wait || !form.data) return wait;
   const view = form.data;
+  if (!rightsOf(view.table).add) return <NotForRole view={view} message={ROLE_MESSAGES.cantAdd} />;
 
   async function create(values: Record<string, WireValue>): Promise<RecordDto> {
     const record = await api<RecordDto>('POST', formRecordsPath(formId), { values });
@@ -87,7 +115,8 @@ function RecordThroughFormPage({ formId, recordId }: { formId: string; recordId:
   const record = useQuery({
     queryKey: recordKey(tableId, recordId),
     queryFn: () => api<RecordDto>('GET', recordPath(tableId, recordId)),
-    enabled: form.data !== undefined,
+    // Not read for someone whose role may not change it: the form is not drawn for them.
+    enabled: form.data !== undefined && rightsOf(form.data.table).change,
     // Every open fetches the record again; once open, the edit keeps its own copy and only Reload starts from a new one.
     refetchOnMount: 'always',
     staleTime: Infinity,
@@ -104,6 +133,7 @@ function RecordThroughFormPage({ formId, recordId }: { formId: string; recordId:
   if (wait || !form.data) return wait;
   const view = form.data;
   const back = backTo(view);
+  if (!rightsOf(view.table).change) return <NotForRole view={view} message={ROLE_MESSAGES.cantChange} justSaved={justSaved} />;
 
   if (!opened.current || !record.data) {
     if (isNotFound(record.error)) return <NotFound what="record" backTo={back.to} backLabel={back.label} />;

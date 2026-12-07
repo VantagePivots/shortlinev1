@@ -894,3 +894,40 @@ test('a run is asked for by page, and by size only when one is given; each size 
     .toEqual(['/api/reports/rp1/run?page=2', '/api/reports/rp1/run?page=1&size=5', '/api/reports/..%2Fme/run?page=1']);
   expect([reportRunKey('rp1', 2), reportRunKey('rp1', 1, 5)]).toEqual([['report-run', 'rp1', 2, 100], ['report-run', 'rp1', 1, 5]]);
 });
+
+test('a role holder runs a report and cannot change it; Export and Print are there only with the right to export', async () => {
+  const crew = { design: false, add: false, change: false, delete: false, export: false, readOnly: [] };
+  mockApi({ ...base, 'GET /api/reports/rp1': { body: { ...openView, table: { ...openView.table, access: crew } } }, 'GET /api/reports/rp1/run': { body: openPage1 } });
+  const first = renderApp(<App />, '/reports/rp1');
+  expect(await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' })).toBeInTheDocument();
+  expect(await screen.findByRole('table')).toBeInTheDocument();
+  expect([screen.queryByRole('link', { name: 'Edit report' }), screen.queryByRole('group', { name: 'Export' }), screen.queryByRole('link', { name: 'Print' }),
+    screen.queryByRole('button', { name: 'Print' })]).toEqual([null, null, null, null]);
+  // Nothing is left of the actions line with nothing in it.
+  expect(document.querySelector('.report-actions')).toBeNull();
+  first.unmount();
+
+  mockApi({ ...base, 'GET /api/reports/rp1': { body: { ...openView, table: { ...openView.table, access: { ...crew, export: true } } } }, 'GET /api/reports/rp1/run': { body: openPage1 } });
+  const second = renderApp(<App />, '/reports/rp1');
+  expect(await screen.findByRole('link', { name: 'Print' })).toHaveAttribute('href', '/reports/rp1/print');
+  expect(within(screen.getByRole('group', { name: 'Export' })).getByRole('button', { name: 'CSV file' })).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'Edit report' })).toBeNull();
+  second.unmount();
+
+  // A summary prints from its own page: its Print button needs the right too.
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/reports/rp3': { body: { ...loadsByUnitView, table: { ...loadsByUnitView.table, access: crew } } },
+    'GET /api/reports/rp3/run': { body: loadsByUnitResult } });
+  renderApp(<App />, '/reports/rp3');
+  expect(await screen.findByRole('heading', { level: 1, name: loadsByUnitView.report.name })).toBeInTheDocument();
+  expect([screen.queryByRole('button', { name: 'Print' }), screen.queryByRole('group', { name: 'Export' })]).toEqual([null, null]);
+});
+
+test('a report that needs changing offers Edit report only to someone who may design its table', async () => {
+  mockApi({ ...base, 'GET /api/reports/rp1': { body: { ...openView, table: { ...openView.table, access: { design: false, add: true, change: true, delete: true, export: true, readOnly: [] } } } },
+    'GET /api/reports/rp1/run': { status: 422, body: { error: { code: 'invalid', message: 'This report needs changing before it can run.', fields: { 'sort.0': "Records can't be sorted by this field" } } } } });
+  renderApp(<App />, '/reports/rp1');
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('This report needs changing before it can run.');
+  expect(screen.queryByRole('link', { name: 'Edit report' })).toBeNull();
+  expect(screen.getByRole('link', { name: 'Print' })).toBeInTheDocument();
+});

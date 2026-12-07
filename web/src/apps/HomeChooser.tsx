@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AppDef, AppHome, AppReportSummary } from '@shortline/shared';
 import { HOME_MESSAGES, REPORT_LIMITS } from '@shortline/shared/reports';
+import { designsApp } from '../access';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { useBarPadding } from '../forms/FormEditor';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
@@ -69,21 +70,29 @@ function ChooserPage({ appId }: { appId: string }) {
   const readNow = (key: readonly unknown[], at: number) => (at > 0 ? queryClient.getQueryState(key)?.dataUpdateCount ?? 0 : 0);
   const homeFresh = readNow(homeKey(appId), home.dataUpdatedAt) > readBefore.home;
   const reportsFresh = readNow(appReportsKey(appId), reports.dataUpdatedAt) > readBefore.reports;
+  // The choice is drawn, and so can be saved, only once the apps say the reader may design this one.
+  const design = designsApp(apps.data, appId);
   // A data count never falls, so once drawn the page stays drawn through a later failed read in the background.
-  if (home.data && reports.data && homeFresh && reportsFresh) {
+  if (design && home.data && reports.data && homeFresh && reportsFresh) {
     return <Chooser appId={appId} appName={appName} start={home.data} reports={reports.data} focusHeading={retried} />;
   }
   const codes = [codeOf(home.error), codeOf(reports.error)];
   if (codes.includes('not_found')) return <NotFound what="app" backTo="/" backLabel="Back to your apps" />;
-  const failed = [home, reports].find((q) => q.isError && codeOf(q.error) !== 'unauthenticated');
+  if (apps.data && !design) {
+    // An app the reader holds no place in is not there for them; in one they hold a role in, this page is not.
+    const held = apps.data.some((a) => a.id === appId);
+    return <NotFound what={held ? 'page' : 'app'} backTo="/" backLabel="Back to your apps" />;
+  }
+  const failed = [apps, home, reports].find((q) => q.isError && codeOf(q.error) !== 'unauthenticated');
   // Still coming, or a session that ended (the sign-in dialog is over the page, and the reads go again once it closes).
   if (!failed) return <p role="status" className="page">{LOADING}</p>;
-  const fetching = home.isFetching || reports.isFetching;
+  const fetching = apps.isFetching || home.isFetching || reports.isFetching;
 
   /** Reads what failed again; while it is out, the button is held (focus stays on it) and a press sends nothing. */
   function tryAgain() {
     if (fetching) return;
     setRetried(true);
+    if (apps.isError) void apps.refetch();
     if (home.isError) void home.refetch();
     if (reports.isError) void reports.refetch();
   }

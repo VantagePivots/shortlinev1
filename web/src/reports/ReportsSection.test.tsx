@@ -356,3 +356,13 @@ test('the app page leaves its Reports out when there are none or they cannot be 
   expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Tables']);
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
+
+test('only Open is offered to someone who may not design', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t20/reports': { body: two } });
+  const crew = { design: false, add: true, change: true, delete: true, export: true, readOnly: [] };
+  renderApp(<ReportsSection table={{ ...workOrders, access: crew }} />);
+  const section = await screen.findByRole('region', { name: 'Reports' });
+  expect(await within(section).findByRole('link', { name: 'Open Overdue work orders' })).toHaveAttribute('href', '/reports/rp3');
+  expect(within(section).getAllByRole('link').map((l) => l.getAttribute('aria-label'))).toEqual(['Open Open work orders by machine', 'Open Overdue work orders']);
+  expect(within(section).queryAllByRole('button')).toEqual([]);
+});

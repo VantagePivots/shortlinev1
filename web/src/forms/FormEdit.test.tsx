@@ -433,3 +433,59 @@ test('Try again on a failed save, pressed while a file uploads, sends nothing; o
   await vi.waitFor(() => expect(patches()).toHaveLength(2));
   expect(patches()[1]).toEqual(['/api/forms/fm3/records/l1', { version: 1, values: { f_gross: 81000, f_scale: ['file1'] } }]);
 });
+
+describe('a person who holds a role', () => {
+  const CREW = { design: false, add: true, change: true, delete: false, export: true, readOnly: ['f_ticket'] };
+  const asCrew = (access: typeof CREW, view = loadView) => ({ ...view, table: { ...view.table, access } });
+
+  test('a field the role may not change is a line on a saved record\'s form and is left out of a new entry', async () => {
+    const after = { ...load(1, { ...saved1.values, f_gross: 81000, f_net: 51000 }), version: 2 };
+    mockApi({ ...base, 'GET /api/forms/fm1': { body: asCrew(CREW) }, 'PATCH /api/forms/fm1/records/l1': { body: after } });
+    const first = renderApp(<App />, '/forms/fm1/records/l1');
+    const user = userEvent.setup();
+    const gross = await screen.findByLabelText('Gross');
+    const ticket = screen.getByLabelText('Ticket');
+    expect([ticket.tagName, ticket.textContent]).toEqual(['OUTPUT', 'T-101']);
+    await user.clear(gross);
+    await user.type(gross, '81000');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Saved')).toBeInTheDocument();
+    expect(patches()).toEqual([['/api/forms/fm1/records/l1', { version: 1, values: { f_gross: 81000 } }]]);
+    first.unmount();
+
+    mockApi({ ...base, 'GET /api/forms/fm1': { body: asCrew(CREW) } });
+    renderApp(<App />, '/forms/fm1');
+    expect(await screen.findByLabelText('Gross')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Ticket')).toBeNull();
+    expect([...document.querySelectorAll('.form-fill [data-field-id]')].map((el) => el.getAttribute('data-field-id'))).toEqual(['f_unit', 'f_truck', 'f_gross', 'f_tare']);
+  });
+
+  test('a read-only attachment line still opens each of its files, and nothing can be added or removed', async () => {
+    const withFiles = { ...saved1, values: { ...saved1.values, f_scale: [fileValue(1), fileValue(2, { name: 'back.jpg' })] } };
+    mockApi({ ...base, 'GET /api/forms/fm3': { body: asCrew({ ...CREW, readOnly: ['f_scale'] }, ticketView) }, 'GET /api/tables/t12/records/l1': { body: withFiles } });
+    renderApp(<App />, '/forms/fm3/records/l1');
+    const scale = await screen.findByRole('group', { name: 'Scale ticket' });
+    expect(within(scale).getByRole('link', { name: 'Open photo1.jpg' })).toHaveAttribute('href', '/api/files/file1');
+    expect(within(scale).getByRole('link', { name: 'Open back.jpg' })).toHaveAttribute('href', '/api/files/file2');
+    expect(within(scale).queryAllByRole('button')).toEqual([]);
+    expect(screen.getByLabelText('Gross')).toHaveValue('80000');
+  });
+
+  test('with every field on the form read-only, there is nothing to save and the page says so', async () => {
+    mockApi({ ...base, 'GET /api/forms/fm1': { body: asCrew({ ...CREW, readOnly: ['f_unit', 'f_truck', 'f_ticket', 'f_gross', 'f_tare'] }) } });
+    renderApp(<App />, '/forms/fm1/records/l1');
+    expect(await screen.findByText('Your role can view this record but not change it.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Gross').tagName).toBe('OUTPUT');
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  });
+
+  test('without the right to change, a record opened through a form says so instead of the form, and reads nothing more', async () => {
+    mockApi({ ...base, 'GET /api/forms/fm1': { body: asCrew({ ...CREW, change: false }) } });
+    renderApp(<App />, '/forms/fm1/records/l1');
+    expect(await screen.findByText("Your role can't change records in this table.")).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Load entry' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to tables' })).toHaveAttribute('href', '/apps/app1');
+    expect([screen.queryByRole('button', { name: 'Save' }), screen.queryByLabelText('Gross')]).toEqual([null, null]);
+    expect(gets('/api/tables/t12/records/l1')).toEqual([]);
+  });
+});

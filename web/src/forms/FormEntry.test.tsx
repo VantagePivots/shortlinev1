@@ -1081,3 +1081,35 @@ test('a form with two person fields says once that the people could not be read'
   expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1);
   expect(screen.getByLabelText('Helper')).toHaveAttribute('aria-disabled', 'true');
 });
+
+describe('a person who holds a role', () => {
+  const CREW = { design: false, add: true, change: false, delete: false, export: true, readOnly: ['f_k_text'] };
+  const crewEverything = { ...everything, table: { ...everything.table, access: CREW } };
+
+  test('a field the role may not change is left out of a new entry, and its default is not sent', async () => {
+    mockApi({ ...base, 'GET /api/forms/fm2': { body: crewEverything }, 'POST /api/forms/fm2/records': { status: 201, body: saved1 } });
+    renderApp(<App />, '/forms/fm2');
+    const user = userEvent.setup();
+    expect(await screen.findByLabelText('Count')).toHaveValue('12.5');
+    expect(screen.queryByLabelText('Note')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(bodies('POST')).toHaveLength(1));
+    expect(Object.keys(bodies('POST')[0].values)).not.toContain('f_k_text');
+    expect(bodies('POST')[0].values).toMatchObject({ f_k_num: 12.5, f_k_small: 'M' });
+    // The record saved is one this role may not change: its page says it was saved, and what the role can't do.
+    expect(await screen.findByText("Your role can't change records in this table.")).toBeInTheDocument();
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved');
+    await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Everything' })).toHaveFocus());
+    expect(fetchMock.mock.calls.map((c) => String(c[0]))).not.toContain('/api/tables/t13/records/l1');
+  });
+
+  test('a new entry without the right to add says so instead of the form and sends nothing', async () => {
+    mockApi({ ...base, 'GET /api/forms/fm2': { body: { ...crewEverything, table: { ...everything.table, access: { ...CREW, add: false, change: true } } } } });
+    renderApp(<App />, '/forms/fm2');
+    expect(await screen.findByText("Your role can't add records to this table.")).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Everything' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to tables' })).toHaveAttribute('href', '/apps/app1');
+    expect([screen.queryByRole('button', { name: 'Save' }), screen.queryByLabelText('Count')]).toEqual([null, null]);
+    expect(calls('POST')).toEqual([]);
+  });
+});

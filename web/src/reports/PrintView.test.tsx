@@ -430,3 +430,27 @@ test('on paper a field\'s name breaks only between words, unless one word is lon
   const names = Array.from(document.querySelectorAll('.print-group thead tr:not(.print-continued)')[0]!.querySelectorAll('th'));
   expect(names.map((th) => [th.textContent, th.className])).toEqual([[longWord, 'print-long'], ['Due on the day the work was promised', ''], ['Cost', '']]);
 });
+
+test('without the right to export, the print view says so and reads no page', async () => {
+  const crew = { design: false, add: true, change: true, delete: true, export: false, readOnly: [] };
+  const { asked } = reading(250, {}, { ...openView, table: { ...openView.table, access: crew } });
+  renderApp(<App />, '/reports/rp1/print');
+  expect(await screen.findByRole('alert')).toHaveTextContent("Your role can't export or print this table's reports.");
+  expect(screen.getByRole('heading', { level: 1, name: 'Open work orders by machine' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Back to the report' })).toHaveAttribute('href', '/reports/rp1');
+  expect(fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/run'))).toEqual([]);
+  expect([asked, print.mock.calls.length]).toEqual([[], 0]);
+});
+
+test('a print that meets a report needing changes offers Edit report only to someone who may design its table', async () => {
+  const crew = { design: false, add: true, change: true, delete: true, export: true, readOnly: [] };
+  const second = reading(250, { 1: [{ status: 422, body: { error: { code: 'invalid', message: 'This report needs changing before it can run.', fields: { 'sort.0': "Records can't be sorted by this field" } } } }] },
+    { ...openView, table: { ...openView.table, access: crew } });
+  renderApp(<App />, '/reports/rp1/print');
+  await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' });
+  await second.next();
+  const alert = await screen.findByRole('alert');
+  expect(within(alert).getAllByRole('listitem').map((li) => li.textContent)).toEqual(["Sort 1: Records can't be sorted by this field"]);
+  expect(within(alert).queryByRole('link', { name: 'Edit report' })).toBeNull();
+  expect(print).not.toHaveBeenCalled();
+});

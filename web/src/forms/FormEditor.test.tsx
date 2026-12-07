@@ -625,3 +625,20 @@ test('a stored person entry opens as shown, required and kept, never as filled w
   await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
   expect((sent('PATCH')[0].fields as { fieldId: string }[]).at(-1)).toEqual({ fieldId: 'f_driver', hidden: false, required: true, default: null, keep: true });
 });
+
+test('a designer page drawn for someone who may not design says the page does not exist, and no save can be sent', async () => {
+  const crew = { design: false, add: true, change: true, delete: true, export: true, readOnly: [] };
+  mockApi({ ...base, 'GET /api/tables/t12': { body: { ...loads, access: crew } } });
+  const first = renderApp(<App />, '/tables/t12/forms/new');
+  expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect([screen.queryByRole('button', { name: 'Save' }), screen.queryByLabelText('Form name')]).toEqual([null, null]);
+  first.unmount();
+  fetchMock.mockClear();
+
+  mockApi({ ...base, 'GET /api/forms/fm1': { body: { ...loadView, table: { ...loads, access: crew } } } });
+  renderApp(<App />, '/forms/fm1/edit');
+  expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  expect(fetchMock.mock.calls.filter((c) => c[1]?.method !== undefined && c[1].method !== 'GET')).toEqual([]);
+});

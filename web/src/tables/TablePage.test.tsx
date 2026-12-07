@@ -579,6 +579,26 @@ describe('a person who holds a role', () => {
     expect(screen.queryByText(/the first one/)).toBeNull();
   });
 
+  test('only Fill in is offered to someone who may not design', async () => {
+    mockApi({ ...withQuick, 'GET /api/tables/t1': { body: { ...table, access: { ...CREW, add: true } } } });
+    renderApp(<App />, '/tables/t1');
+    const forms = await screen.findByRole('region', { name: 'Forms' });
+    expect(await within(forms).findByRole('link', { name: 'Fill in Quick entry' })).toHaveAttribute('href', '/forms/fm1');
+    expect(within(forms).getByRole('link', { name: 'Fill in All fields' })).toHaveAttribute('href', '/tables/t1/records/new');
+    expect([within(forms).queryByRole('link', { name: 'Edit Quick entry' }), within(forms).queryByRole('button', { name: 'Delete Quick entry' }),
+      within(forms).queryByRole('link', { name: 'New form' })]).toEqual([null, null, null]);
+  });
+
+  test('Fill in is offered only with the right to add', async () => {
+    mockApi({ ...withQuick, 'GET /api/tables/t1': { body: { ...table, access: { ...CREW, design: true, readOnly: [] } } } });
+    renderApp(<App />, '/tables/t1');
+    const forms = await screen.findByRole('region', { name: 'Forms' });
+    expect(await within(forms).findByRole('link', { name: 'Edit Quick entry' })).toHaveAttribute('href', '/forms/fm1/edit');
+    expect(within(forms).getByRole('button', { name: 'Delete Quick entry' })).toBeInTheDocument();
+    expect(within(forms).getByRole('link', { name: 'New form' })).toBeInTheDocument();
+    expect([within(forms).queryByRole('link', { name: 'Fill in Quick entry' }), within(forms).queryByRole('link', { name: 'Fill in All fields' })]).toEqual([null, null]);
+  });
+
   test('a designer is still told how to make the first record and the first field', async () => {
     mockApi({ ...base, 'GET /api/tables/t1/records': { body: { items: [], nextCursor: null } } });
     const first = renderApp(<App />, '/tables/t1');

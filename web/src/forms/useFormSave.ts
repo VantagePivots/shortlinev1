@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormDef, TableDef } from '@shortline/shared';
-import { formInputs } from '@shortline/shared/forms';
 import { useSaveFailure } from '../tables/saveFailure';
-import { focusField } from './FormFields';
+import { focusField, writableInputs } from './FormFields';
 
 /**
  * Saving a whole form: one save at a time (a second press while one is out sends nothing), the messages under inputs
@@ -17,7 +16,7 @@ export function useFormSave(form: FormDef, table: TableDef, { record }: { record
   const [errors, setErrors] = useState<Record<string, string>>({});
   // A field to focus once the page has drawn the failure and its inputs take typing again.
   const [focusOn, setFocusOn] = useState<{ fieldId: string } | null>(null);
-  const inputIds = formInputs(form.fields, table).map(({ field }) => field.id);
+  const inputIds = writableInputs(form, table).map(({ field }) => field.id);
 
   useEffect(() => {
     if (focusOn) focusField(focusOn.fieldId, true);
