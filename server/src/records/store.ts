@@ -605,10 +605,12 @@ export class RecordStore {
    *
    * Two statements. The first chooses the page's record ids, counts and totals over the choosing plan: a level that
    * works out each value the filter, grouping, sorts and totals need once per record behind an `offset 0` fence
-   * (`ValueLevel`); above it, for a grouped report, a level that names the grouping's key `_g`, its order `_go` and a
-   * link's name `_gl` (`groupSql`); and above that the filter, the order, the totals and each group's count and totals
-   * (windows partitioned by `_g`) over those aliases. The second reads the chosen records with the full plan. When the
-   * page asked for is past the last, a count over the same records finds the last page, which is then chosen.
+   * (`ValueLevel`); above it, for a grouped report, a level that names the grouping's key `_g`, its order `_go`, a
+   * link's name `_gl` and a text's spelling `_gs` (`groupSql`); and above that the filter, the order, the totals and each
+   * group's count and totals (windows partitioned by `_g`) over those aliases. For text, the kept records are wrapped
+   * once more to count each spelling in its group (`_gn`), and a group is named by its most used spelling. The second
+   * reads the chosen records with the full plan. When the page asked for is past the last, a count over the same records
+   * finds the last page, which is then chosen.
    */
   async reportPage(ctx: AccessContext, table: TableDef, body: { filter: Filter } & ListParts, page: number): Promise<ListResult> {
     if (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1) throw new AppError('invalid', REPORT_MESSAGES.page);
@@ -644,18 +646,25 @@ export class RecordStore {
           `(row_number() over (partition by q._g order by ${order.join(', ')}) > 1) as _gcont`,
           ...report.totals.map((t, n) => `${totalSql(t, totalRefs[n]!, whole)} as _gt${n}`),
         );
-        if (grouping.label) items.push('q._gl as _gl');
+        // A text group is named by the spelling most of its kept records use, among equally common ones the first.
+        if (grouping.spelling) items.push('first_value(q._gs) over (partition by q._g order by q._gn desc, q._gs) as _gl');
+        else if (grouping.label) items.push('q._gl as _gl');
       }
 
       let from = `select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from}`
         + `${decision.recordFilter ? ` where ${p.fragment(decision.recordFilter)}` : ''} offset 0`;
       if (grouping) {
-        from = `select q.*, ${grouping.key} as _g, ${grouping.order} as _go${grouping.label ? `, ${grouping.label} as _gl` : ''} from (${from}) as q`;
+        const named = [`${grouping.key} as _g`, `${grouping.order} as _go`];
+        if (grouping.label) named.push(`${grouping.label} as _gl`);
+        if (grouping.spelling) named.push(`${grouping.spelling} as _gs`);
+        from = `select q.*, ${named.join(', ')} from (${from}) as q`;
       }
       const cond = filterSql(report.filter, refs, p, {
         accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId,
       });
-      const chosen = `from (${from}) as q${cond ? ` where ${cond}` : ''}`;
+      let chosen = `from (${from}) as q${cond ? ` where ${cond}` : ''}`;
+      // How many of the kept records of each group share each spelling, so the page can name the group.
+      if (grouping?.spelling) chosen = `from (select q.*, count(*) over (partition by q._g, q._gs) as _gn ${chosen}) as q`;
       // The count of the same records binds exactly what `chosen` does; the page binds its size and offset as well.
       const counting = [...p.values];
       const limit = p.add(size);
@@ -697,7 +706,7 @@ export class RecordStore {
           }
           heads.push({
             value,
-            label: value === null ? EMPTY_GROUP : grouping.label ? String(row._gl) : groupLabel(value, kind, g.bucket),
+            label: value === null ? EMPTY_GROUP : grouping.label || grouping.spelling ? String(row._gl) : groupLabel(value, kind, g.bucket),
             count: Number(row._gcount),
             totals: report.totals.map((t, n): TotalValue => ({ fieldId: t.fieldId, fn: t.fn, value: row[`_gt${n}`] as string | null })),
             start: i,
@@ -733,9 +742,10 @@ export class RecordStore {
    *
    * One statement over the choosing plan. A fenced level (`ValueLevel`) works out each value the filter, the groupings
    * and the values need once per record; the level above it keeps the records that pass the filter and names each
-   * grouping's key `_g<i>`, order `_go<i>` and a link's name `_gl<i>`, by position, behind a fence of its own so two
-   * groupings with the same key stay two columns; above that, `group by rollup` gives each group, each first-level
-   * group's subtotal and the grand total, told apart from an (empty) group by `grouping()`. The grand total comes first.
+   * grouping's key `_g<i>`, order `_go<i>`, a link's name `_gl<i>` and a text's spelling `_gs<i>`, by position, behind
+   * a fence of its own so two groupings with the same key stay two columns; above that, `group by rollup` gives each group, each first-level
+   * group's subtotal and the grand total, told apart from an (empty) group by `grouping()`; a text group is named by
+   * `mode()` of its spellings. The grand total comes first.
    */
   async summarise(ctx: AccessContext, table: TableDef, body: { filter: Filter } & SummaryParts): Promise<SummaryResult> {
     return this.reportGuarded(async () => {
@@ -762,7 +772,10 @@ export class RecordStore {
       });
       const fenced = `select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from}`
         + `${decision.recordFilter ? ` where ${p.fragment(decision.recordFilter)}` : ''} offset 0`;
-      const named = levels.flatMap(({ sql }, i) => [`${sql.key} as _g${i}`, `${sql.order} as _go${i}`, ...(sql.label ? [`${sql.label} as _gl${i}`] : [])]);
+      const named = levels.flatMap(({ sql }, i) => [
+        `${sql.key} as _g${i}`, `${sql.order} as _go${i}`,
+        ...(sql.label ? [`${sql.label} as _gl${i}`] : []), ...(sql.spelling ? [`${sql.spelling} as _gs${i}`] : []),
+      ]);
       // Fenced so the same field grouped at both levels keeps two keys: flattened, the planner merges the two identical
       // keys and second-level groups come back under the wrong parent.
       const kept = `select q.*, ${named.join(', ')} from (${fenced}) as q${cond ? ` where ${cond}` : ''} offset 0`;
@@ -771,7 +784,11 @@ export class RecordStore {
         ...levels.map((_, i) => `grouping(q._g${i}) as _r${i}`),
         'count(*)::text as _count',
         ...report.values.map((v, n) => `${totalSql(v, valueRefs[n]!)} as _t${n}`),
-        ...levels.flatMap(({ sql }, i) => [`${sql.text(`q._g${i}`)} as _gv${i}`, ...(sql.label ? [`min(q._gl${i}) as _gl${i}`] : [])]),
+        // A text group is named by the spelling most of its records use, among equally common ones the first.
+        ...levels.flatMap(({ sql }, i) => [
+          `${sql.text(`q._g${i}`)} as _gv${i}`,
+          ...(sql.label ? [`min(q._gl${i}) as _gl${i}`] : sql.spelling ? [`mode() within group (order by q._gs${i}) as _gl${i}`] : []),
+        ]),
       ];
       // The grand total first; then each level's groups in its direction, (empty) last, a group's own row before those
       // of its second-level groups.
@@ -798,7 +815,7 @@ export class RecordStore {
         const value = row[`_gv${at}`] as GroupValue;
         const group: SummaryGroup = {
           value,
-          label: value === null ? EMPTY_GROUP : grouping.label ? String(row[`_gl${at}`]) : groupLabel(value, kind, g.bucket),
+          label: value === null ? EMPTY_GROUP : grouping.label || grouping.spelling ? String(row[`_gl${at}`]) : groupLabel(value, kind, g.bucket),
           ...line(row),
           groups: at === 0 && levels.length > 1 ? [] : null,
         };

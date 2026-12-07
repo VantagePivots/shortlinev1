@@ -1,4 +1,4 @@
-import type { Condition, Filter } from '@shortline/shared';
+import type { Condition, Filter, SummaryGroup } from '@shortline/shared';
 import { addField } from '../src/schema/service.js';
 import { trackHarnesses } from './harness.js';
 import { buildWorkshop, list, summary, type Workshop } from './reporting.js';
@@ -135,4 +135,57 @@ test('a choice removed from the field still finds the records that hold it, and 
   await w.reload();
   expect(await titles(w, [c(w.f.status, 'is', 'Waiting')])).toEqual(['C belt\\guard "x"']);
   expect(await titles(w, [c(w.f.machine, 'is', { id: '999999', label: null })])).toEqual([]);
+});
+
+test('text groups ignore capitals: a group is named by the spelling most of its records use, and is finds exactly its records, in a list and at both levels of a summary', async () => {
+  const w = await buildWorkshop(makeHarness);
+  const crop = (await addField(w.h.pool, w.ctx, w.workOrders.id, { name: 'Crop', type: 'formula', config: { expression: '[Title] & ""' } })).id;
+  await w.reload();
+  const second = await w.store.create(w.ctx, w.equipment, { [w.f.name]: 'JD 6R', [w.f.make]: 'DEERE' });
+  const orders: [string | null, string, string][] = [
+    ['Corn', w.m.jd.id, '1'], ['corn', w.m.jd.id, '2'], ['CORN ', second.id, '4'], [' corn', w.m.kubota.id, '8'],
+    ['Wheat', second.id, '16'], ['wheat', w.m.jd.id, '32'], [null, w.m.jd.id, '64'],
+  ];
+  for (const [title, machine, cost] of orders) await w.order({ title, machine, cost });
+  // Among spellings used equally often the group takes the first in the database's own order, which the database is asked for.
+  const firstOf = async (...spellings: string[]) =>
+    (await w.h.pool.query<{ x: string }>('select x from unnest($1::text[]) as x order by x limit 1', [spellings])).rows[0]!.x;
+  const wheat = await firstOf('Wheat', 'wheat');
+  const deere = await firstOf('Deere', 'DEERE');
+  const t = w.f.title;
+  const sum = [{ fieldId: w.f.cost, fn: 'sum' as const }];
+
+  // A list grouped by the text field, by the formula that holds the same text, and by the lookup.
+  const heads = async (fieldId: string, conditions: Condition[] = []) => (await w.store.reportPage(w.ctx, w.workOrders, list({
+    filter: { match: 'all', conditions }, columns: [t, w.f.cost], groupBy: { fieldId, bucket: null, dir: 'asc' }, totals: sum }), 1))
+    .groups!.map((g) => [g.label, g.value, g.count, g.totals[0]!.value]);
+  expect(await heads(t)).toEqual([['corn', 'corn', 4, '15'], [wheat, 'wheat', 2, '48'], ['(empty)', null, 1, '64']]);
+  expect(await heads(crop)).toEqual([['corn', 'corn', 4, '15'], [wheat, 'wheat', 2, '48'], ['(empty)', null, 1, '64']]);
+  expect(await heads(w.f.machineMake)).toEqual([['Deere', 'deere', 6, '119'], ['Kubota', 'kubota', 1, '8']]);
+
+  // A summary by the text and then the lookup: both levels fold, and each group is named from its own records.
+  const rows = (groups: SummaryGroup[]): unknown[] => groups.map((g) => [g.label, g.value, g.count, g.values[0], ...(g.groups ? [rows(g.groups)] : [])]);
+  const summed = async (groups: string[], conditions: Condition[] = []) => rows((await w.store.summarise(w.ctx, w.workOrders, summary({
+    filter: { match: 'all', conditions }, groups: groups.map((fieldId) => ({ fieldId, bucket: null, dir: 'asc' as const })), values: sum }))).groups);
+  expect(await summed([t, w.f.machineMake])).toEqual([
+    ['corn', 'corn', 4, '15', [['Deere', 'deere', 3, '7'], ['Kubota', 'kubota', 1, '8']]],
+    [wheat, 'wheat', 2, '48', [[deere, 'deere', 2, '48']]],
+    ['(empty)', null, 1, '64', [['Deere', 'deere', 1, '64']]],
+  ]);
+  expect(await summed([w.f.machineMake, crop])).toEqual([
+    ['Deere', 'deere', 6, '119', [[await firstOf('Corn', 'corn', 'CORN'), 'corn', 3, '7'], [wheat, 'wheat', 2, '48'], ['(empty)', null, 1, '64']]],
+    ['Kubota', 'kubota', 1, '8', [['corn', 'corn', 1, '8']]],
+  ]);
+
+  // `is`, with any spelling of the group's name, finds exactly the group's records: the same count and the same total.
+  for (const spelling of ['corn', 'Corn', ' CORN']) {
+    expect((await titles(w, [c(t, 'is', spelling)])).sort()).toEqual([' corn', 'CORN ', 'Corn', 'corn'].sort());
+    expect(await heads(t, [c(t, 'is', spelling)])).toEqual([['corn', 'corn', 4, '15']]);
+    expect(await summed([t], [c(t, 'is', spelling)])).toEqual([['corn', 'corn', 4, '15']]);
+  }
+  expect(await summed([w.f.machineMake], [c(w.f.machineMake, 'is', 'deere')])).toEqual([['Deere', 'deere', 6, '119']]);
+  expect(await heads(t, [c(t, 'isNot', 'CORN')])).toEqual([[wheat, 'wheat', 2, '48'], ['(empty)', null, 1, '64']]);
+  // A group is named from the records the filter keeps: without the machine JD 8245R the only wheat record left is spelled Wheat.
+  expect(await heads(t, [c(w.f.machine, 'isNot', { id: w.m.jd.id, label: null })]))
+    .toEqual([[await firstOf('CORN', 'corn'), 'corn', 2, '12'], ['Wheat', 'wheat', 1, '16']]);
 });

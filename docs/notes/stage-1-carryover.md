@@ -153,7 +153,6 @@ Items deliberately left for later stages.
 - Export of any report to CSV and `.xlsx`, every record of it. The store's report read pages by offset, so an export reads page after page, or a read without the page limit is added. Attachments are exported as file names, and a value starting with `=`, `+`, `-` or `@` is guarded against spreadsheet formula injection.
 - Print.
 - A report's own total is drawn at the end of a page (a 100-record page is about 23,000 px tall on a phone). A block of the report's totals beside its range, at the top, belongs with the home page, which wants the same block.
-- Text conditions and text groups today: both ignore white space around a record's text (the `SPACE` class in `server/src/records/filterSql.ts`), so `is Corn` finds the records of the group `Corn` whatever spaces they were typed with. `is` ignores case and a group keeps it, so `Corn` and `corn` are two groups while `is Corn` finds both, and a filtered total can differ from a group's total by spelling. The first task of this stage is to fold case in text group keys and name each group by one of its spellings, before charts draw two bars for one crop.
 
 ## Stage 7 (import)
 
@@ -170,6 +169,7 @@ Items deliberately left for later stages.
 - A list page past the last answers the last page (the address then names that page), so a link to page 9 of a report that shrank still shows records.
 - A summary returns at most 1,000 groups of its two levels together.
 - The group of a date outside years 1 to 9999 (only import could store one) is (empty).
+- A text group ignores case as text `is` does (the database's `lower()`), and is named by the spelling most of its records use, among equally common ones the first in the database's ordering. The name is worked out from the records the report's filter keeps, so a filter can change it. Measured at 50,000 work orders in nine spellings of four crops (the 50,000-record data of `server/test/report-summary.test.ts` with its titles replaced, six runs): a list grouped by the text field took 297 to 305 ms for page 1 and 318 to 382 ms for page 498, against 186 to 228 ms and 219 to 288 ms with case kept; a summary by the text field and then month took 164 to 266 ms against 103 to 117 ms.
 - Deleting a record does not check its version.
 - A record read or write racing a design change that drops its table answers 404; one that loses a field it was reading, or is rolled back by a deadlock, answers 503 (busy) "Someone else is changing this app. Try again." Neither is retried by the server.
 - The Add field dialog shows a message about a link, lookup or rollup setting in its general alert, not beside the select it is about.

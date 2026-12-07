@@ -135,7 +135,7 @@ test('dates by day, quarter and year, a stored date outside years 1 to 9999 as e
   expect(await groupsBy({ fieldId: ownedHere, bucket: null, dir: 'asc' })).toEqual([['No', false, 2], ['Yes', true, 2], ['(empty)', null, 1]]);
   expect(await groupsBy({ fieldId: ownedHere, bucket: null, dir: 'desc' })).toEqual([['Yes', true, 2], ['No', false, 2], ['(empty)', null, 1]]);
   // A lookup of text and a formula of numbers.
-  expect(await groupsBy({ fieldId: w.f.machineMake, bucket: null, dir: 'asc' })).toEqual([['Case', 'Case', 1], ['Deere', 'Deere', 2], ['Kubota', 'Kubota', 1], ['(empty)', null, 1]]);
+  expect(await groupsBy({ fieldId: w.f.machineMake, bucket: null, dir: 'asc' })).toEqual([['Case', 'case', 1], ['Deere', 'deere', 2], ['Kubota', 'kubota', 1], ['(empty)', null, 1]]);
   expect(await groupsBy({ fieldId: w.f.doubled, bucket: null, dir: 'desc' })).toEqual([['4', '4', 1], ['2', '2', 2], ['(empty)', null, 2]]);
 });
 
@@ -259,7 +259,7 @@ test('a record deleted between choosing the page and reading it is in none of th
   }
 });
 
-test('a text group is its value without white space at either end, case kept; white space is what trim() removes, and only that is (empty)', async () => {
+test('a text group is its value without white space at either end and whatever its capitals; white space is what trim() removes, and only that is (empty)', async () => {
   const w = await buildWorkshop(makeHarness);
   for (const [title, cost] of [['a', '1'], ['a ', '2'], ['a\u00a0', '4'], [' a', '8'], ['A', '16'], ['b', '32'], ['\u00a0', '64'], [' \t', '128'], ['\u3000\ufeff', '256']] as const) {
     await w.order({ title, cost });
@@ -267,8 +267,8 @@ test('a text group is its value without white space at either end, case kept; wh
   const r = await w.store.reportPage(w.ctx, w.workOrders, list({
     columns: [w.f.title, w.f.cost], groupBy: { fieldId: w.f.title, bucket: null, dir: 'asc' }, totals: [{ fieldId: w.f.cost, fn: 'sum' }] }), 1);
   const found = r.groups!.map((g) => [g.label, g.value, g.count, g.totals[0]!.value]);
-  // `a` and `A` stay two groups; which comes first is the database's text order, so only the set is compared.
-  expect(found.slice(0, -1).sort()).toEqual([['A', 'A', 1, '16'], ['a', 'a', 4, '15'], ['b', 'b', 1, '32']].sort());
+  // `a` and `A` are one group, named by the spelling four of its five records use.
+  expect(found.slice(0, -1)).toEqual([['a', 'a', 5, '31'], ['b', 'b', 1, '32']]);
   // Only a no-break space, only a space and a tab, only an ideographic and a zero-width no-break space: all empty.
   expect(found.at(-1)).toEqual(['(empty)', null, 3, '448']);
   // The filter's empty agrees with the (empty) group.

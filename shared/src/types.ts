@@ -98,7 +98,7 @@ export interface ReportSummary { id: string; tableId: string; name: string; kind
 export interface AppReportSummary extends ReportSummary { tableName: string }
 export interface ReportView { report: ReportDef; table: TableDef; timeZone: string }
 
-/** A group's value: text, a number as decimal text, a date bucket's first day, yes/no, a linked record's id; null for (empty). */
+/** A group's value: text in lower case without the white space around it, a number as decimal text, a date bucket's first day, yes/no, a linked record's id; null for (empty). */
 export type GroupValue = string | boolean | null;
 /** A total as decimal text; null when there was nothing to total. */
 export interface TotalValue { fieldId: string; fn: TotalFn; value: string | null }
