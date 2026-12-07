@@ -7,7 +7,7 @@ import { Page } from '../ui';
 import { fetchImport, importDonePage, importKey, type ImportViewWithSeparator } from './api';
 import { ImportFields } from './ImportFields';
 import { ImportMatch } from './ImportMatch';
-import { ReadFailure, useArrived, useFocusOnce, useReadAgain, useSaid } from './reading';
+import { ReadFailure, unreadOver, useArrived, useDataNow, useFocusOnce, useReadAgain, useSaid, type Unread } from './reading';
 
 export const LOADING_IMPORT = 'Loading the import...';
 
@@ -23,11 +23,12 @@ function ImportRead({ importId }: { importId: string }) {
   const said = useSaid();
   const arrived = useArrived();
 
-  const view = query.data;
+  // The import as it now is: a page that read the file again is drawn with that answer at once.
+  const view = useDataNow<ImportViewWithSeparator>(importKey(importId));
   if (view?.state === 'imported') return <Navigate to={importDonePage(importId)} replace />;
-  if (view) return <ImportShell view={view} focusHeading={arrived || read.retried} said={said} />;
   if (query.error instanceof ApiFailure && query.error.code === 'not_found') {
-    // An import that is not there is no longer kept: older than a day, discarded, or pushed out by newer ones.
+    // An import that is not there is no longer kept: older than a day, discarded, or pushed out by newer ones. One read
+    // before and still remembered is not drawn over that.
     return (
       <Page title="Import">
         <p>{IMPORT_MESSAGES.gone}</p>
@@ -35,6 +36,8 @@ function ImportRead({ importId }: { importId: string }) {
       </Page>
     );
   }
+  // A read that failed over an import read before is said over what is still drawn, by the part that can read it again.
+  if (view) return <ImportShell view={view} focusHeading={arrived || read.retried} said={said} unread={unreadOver(query)} />;
   if (read.failure) return <ReadFailure title="Import" failure={read.failure} onRetry={read.readAgain} />;
   return <p role="status" className="page">{LOADING_IMPORT}</p>;
 }
@@ -42,9 +45,9 @@ function ImportRead({ importId }: { importId: string }) {
 /**
  * The part every step of an import shares: the way back, the heading, the file's name and lines, and what the check page
  * said when it sent the person back here (`said`); then, for a table, matching the file's columns to its fields, and for
- * a new table the fields its columns become.
+ * a new table the fields its columns become. `unread` is a read of the import that failed over the view drawn.
  */
-function ImportShell({ view, focusHeading, said }: { view: ImportViewWithSeparator; focusHeading: boolean; said: string | null }) {
+function ImportShell({ view, focusHeading, said, unread }: { view: ImportViewWithSeparator; focusHeading: boolean; said: string | null; unread: Unread | null }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useFocusOnce(heading, focusHeading);
   const { target } = view;
@@ -57,7 +60,7 @@ function ImportShell({ view, focusHeading, said }: { view: ImportViewWithSeparat
       <h1 ref={heading} tabIndex={-1}>{target.kind === 'table' ? 'Match columns' : 'New table from a file'}</h1>
       <p className="import-file">{`${view.source.fileName}, ${linesText(view.source.lines)}`}</p>
       {said ? <p role="alert" className="form-alert import-alert">{said}</p> : null}
-      {target.kind === 'table' ? <ImportMatch view={view} /> : <ImportFields view={view} />}
+      {target.kind === 'table' ? <ImportMatch view={view} unread={unread} /> : <ImportFields view={view} unread={unread} />}
     </section>
   );
 }

@@ -13,10 +13,10 @@ import { failureMessage, mayGoThroughAgain } from '../tables/saveFailure';
 import { Page } from '../ui';
 import {
   ARRIVED, arrivedSaying, checkImport, downloadProblems, fetchImport, importDonePage, importKey, importPage, readImportAgain, runImport, SOURCE_CHANGED,
-  type ImportViewWithSeparator,
+  versionOf, type ImportViewWithSeparator,
 } from './api';
 import { LOADING_IMPORT } from './ImportPage';
-import { CHECKING, versionOf } from './ImportMatch';
+import { CHECKING } from './ImportMatch';
 import { ReadFailure, useArrived, useFocusOnce, useReadAgain } from './reading';
 
 export const IMPORTING = 'Importing...';

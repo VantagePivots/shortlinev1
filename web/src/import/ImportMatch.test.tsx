@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
@@ -6,7 +6,7 @@ import { App } from '../App';
 import { loads } from '../forms/fixtures';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
 import { SESSION_ENDED_TITLE } from '../auth/session';
-import { importKey, SOURCE_CHANGED, SOURCE_UNSURE, type ImportViewWithSeparator } from './api';
+import { IMPORT_UNREAD, importKey, SOURCE_CHANGED, SOURCE_UNSURE, type ImportViewWithSeparator } from './api';
 import { loadsImport, newImport } from './fixtures';
 import { examplesText, KEPT, LEAVE_MATCH } from './ImportMatch';
 import { REMATCHED } from './ImportSource';
@@ -626,4 +626,287 @@ test('the source part\'s words about its own read go when another source arrives
   client.setQueryData(importKey('imp1'), otherSheet);
   await vi.waitFor(() => expect(listStatus()).toHaveTextContent(REMATCHED));
   expect(within(part).getByRole('status').textContent).toBe('');
+});
+
+const filePart = () => screen.getByRole('group', { name: 'The file' });
+const barAlert = () => within(document.querySelector<HTMLElement>('.design-actions')!).queryByRole('alert');
+const NOTES_AT_NETS_NEW_PLACE = expect.arrayContaining([{ column: 1, fieldId: 'f_notes', by: null }]);
+
+test('while the source is unsure and a new read of the file is out, Try again is held and reads nothing; when that read\'s answer is lost too, Check stays held until the import has been read', async () => {
+  const routes: Parameters<typeof mockApi>[0] = { ...base, 'PUT /api/imports/imp1/source': failing500 };
+  const gate = mockApiGated(routes, ['PUT /api/imports/imp1/source', 'GET /api/imports/imp1']);
+  // The page's first read, the first read of the file again, and the read of the import after it, go through at once.
+  gate('GET /api/imports/imp1').release();
+  gate('PUT /api/imports/imp1/source').release();
+  renderApp(<App />, '/imports/imp1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.selectOptions(goesInto('Net'), 'Notes');
+  routes['GET /api/imports/imp1'] = failing500;
+  gate('GET /api/imports/imp1').release();
+  await user.selectOptions(within(filePart()).getByLabelText('Sheet'), 'Notes');
+  await within(filePart()).findByText(SOURCE_UNSURE);
+  const again = within(filePart()).getByRole('button', { name: 'Try again' });
+  await vi.waitFor(() => expect(again).not.toHaveAttribute('aria-disabled'));
+  // Another read of the file goes out, and stays out.
+  await user.click(within(filePart()).getByLabelText('The first line holds the names of the columns'));
+  await vi.waitFor(() => expect(sent('PUT', '/source')).toHaveLength(2));
+  routes['GET /api/imports/imp1'] = { body: otherSheet };
+  expect(again).toHaveAttribute('aria-disabled', 'true');
+  const check = screen.getByRole('button', { name: 'Check' });
+  await user.click(again);
+  await user.click(check);
+  expect([getCount(), check.getAttribute('aria-disabled'), sent('POST', '/check')]).toEqual([2, 'true', []]);
+  // Its answer is lost as well: the import is read, and Check waits for that read.
+  gate('PUT /api/imports/imp1/source').release();
+  await vi.waitFor(() => expect(getCount()).toBe(3));
+  await user.click(check);
+  expect([check.getAttribute('aria-disabled'), sent('POST', '/check')]).toEqual(['true', []]);
+  gate('GET /api/imports/imp1').release();
+  await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
+  expect(within(filePart()).queryByText(SOURCE_UNSURE)).toBeNull();
+  await user.click(check);
+  await vi.waitFor(() => expect(sent('POST', '/check')).toHaveLength(1));
+  expect(sent('POST', '/check')[0]).toMatchObject({ sourceVersion: 2, match: NOTES_AT_NETS_NEW_PLACE });
+});
+
+test('leaving while the source is unsure and coming back does not free Check: the import is read first, and when that read fails the page says so with Try again', async () => {
+  const routes: Parameters<typeof mockApi>[0] = { ...base, 'PUT /api/imports/imp1/source': failing500 };
+  mockApi(routes);
+  const client = testClient();
+  const first = renderApp(<App />, '/imports/imp1', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  routes['GET /api/imports/imp1'] = failing500;
+  await user.selectOptions(within(filePart()).getByLabelText('Sheet'), 'Notes');
+  await within(filePart()).findByText(SOURCE_UNSURE);
+  first.unmount();
+  renderApp(<App />, '/imports/imp1', client);
+  // Drawn from what was read before the answer was lost.
+  await screen.findByRole('heading', { name: 'Match columns' });
+  const check = screen.getByRole('button', { name: 'Check' });
+  expect(check).toHaveAttribute('aria-disabled', 'true');
+  await vi.waitFor(() => expect(getCount()).toBe(3));
+  await within(filePart()).findByText(SOURCE_UNSURE);
+  const again = within(filePart()).getByRole('button', { name: 'Try again' });
+  await vi.waitFor(() => expect(again).not.toHaveAttribute('aria-disabled'));
+  await user.click(check);
+  expect([check.getAttribute('aria-disabled'), sent('POST', '/check')]).toEqual(['true', []]);
+  routes['GET /api/imports/imp1'] = { body: otherSheet };
+  await user.click(again);
+  await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
+  await vi.waitFor(() => expect(within(filePart()).getByLabelText('The first line holds the names of the columns')).toHaveFocus());
+  await user.click(check);
+  await vi.waitFor(() => expect(sent('POST', '/check')).toHaveLength(1));
+  expect(sent('POST', '/check')[0]).toMatchObject({ sourceVersion: 2 });
+});
+
+test('coming back while the source is unsure reads the import, and once it is read Check goes out for the source the server holds', async () => {
+  const routes: Parameters<typeof mockApi>[0] = { ...base, 'PUT /api/imports/imp1/source': failing500 };
+  mockApi(routes);
+  const client = testClient();
+  const first = renderApp(<App />, '/imports/imp1', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  routes['GET /api/imports/imp1'] = failing500;
+  await user.selectOptions(within(filePart()).getByLabelText('Sheet'), 'Notes');
+  await within(filePart()).findByText(SOURCE_UNSURE);
+  first.unmount();
+  routes['GET /api/imports/imp1'] = { body: otherSheet };
+  renderApp(<App />, '/imports/imp1', client);
+  await screen.findByRole('heading', { name: 'Match columns' });
+  const check = screen.getByRole('button', { name: 'Check' });
+  await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
+  expect(within(filePart()).queryByText(SOURCE_UNSURE)).toBeNull();
+  expect(within(screen.getByRole('table', { name: 'First lines of the file' })).getAllByRole('columnheader')[0]).toHaveTextContent('Unit');
+  await user.click(check);
+  await vi.waitFor(() => expect(sent('POST', '/check')).toHaveLength(1));
+  expect(sent('POST', '/check')[0]).toMatchObject({ sourceVersion: 2 });
+});
+
+test('leaving while the file is read again and coming back holds Check until that read is answered, and shows what was asked for', async () => {
+  const gate = mockApiGated({ ...base, 'PUT /api/imports/imp1/source': { body: otherSheet } }, ['PUT /api/imports/imp1/source']);
+  const client = testClient();
+  const first = renderApp(<App />, '/imports/imp1', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.selectOptions(within(filePart()).getByLabelText('Sheet'), 'Notes');
+  first.unmount();
+  renderApp(<App />, '/imports/imp1', client);
+  await screen.findByRole('heading', { name: 'Match columns' });
+  const check = screen.getByRole('button', { name: 'Check' });
+  const sheet = within(filePart()).getByLabelText('Sheet') as HTMLSelectElement;
+  expect([check.getAttribute('aria-disabled'), sheet.getAttribute('aria-disabled'), chosen(sheet)]).toEqual(['true', 'true', 'Notes']);
+  await user.click(check);
+  expect(sent('POST', '/check')).toEqual([]);
+  gate('PUT /api/imports/imp1/source').release();
+  await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
+  expect(within(screen.getByRole('table', { name: 'First lines of the file' })).getAllByRole('columnheader')[0]).toHaveTextContent('Unit');
+  await user.click(check);
+  await vi.waitFor(() => expect(sent('POST', '/check')).toHaveLength(1));
+  expect(sent('POST', '/check')[0]).toMatchObject({ sourceVersion: 2 });
+});
+
+test('an import drawn from memory whose read fails says so over what it shows, with Try again; Check is not held, as nothing says the file was read again', async () => {
+  const routes: Parameters<typeof mockApi>[0] = { ...base };
+  mockApi(routes);
+  const client = testClient();
+  const first = renderApp(<App />, '/imports/imp1', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  first.unmount();
+  routes['GET /api/imports/imp1'] = failing500;
+  renderApp(<App />, '/imports/imp1', client);
+  await screen.findByRole('heading', { name: 'Match columns' });
+  const said = await within(filePart()).findByRole('alert');
+  expect(said).toHaveTextContent(`${IMPORT_UNREAD} Something went wrong. Try again.`);
+  expect(screen.getByRole('button', { name: 'Check' })).not.toHaveAttribute('aria-disabled');
+  // A failure again is said again, and the button keeps focus.
+  const again = within(filePart()).getByRole('button', { name: 'Try again' });
+  await user.click(again);
+  await vi.waitFor(() => expect(within(filePart()).getByRole('alert')).not.toBe(said));
+  expect(again).toHaveFocus();
+  routes['GET /api/imports/imp1'] = { body: loadsImport };
+  await user.click(again);
+  await vi.waitFor(() => expect(within(filePart()).queryByRole('alert')).toBeNull());
+  expect(within(filePart()).getByLabelText('The first line holds the names of the columns')).toHaveFocus();
+});
+
+test('an import drawn from memory that is no longer kept says so', async () => {
+  const routes: Parameters<typeof mockApi>[0] = { ...base };
+  mockApi(routes);
+  const client = testClient();
+  const first = renderApp(<App />, '/imports/imp1', client);
+  await screen.findByRole('heading', { name: 'Match columns' });
+  first.unmount();
+  routes['GET /api/imports/imp1'] = { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } };
+  renderApp(<App />, '/imports/imp1', client);
+  expect(await screen.findByText(IMPORT_MESSAGES.gone)).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: 'Match columns' })).toBeNull();
+});
+
+test('a check answered as passed after another source arrived is not put over the newer import: the page stays, reads the import again and says the check was for the file as read before', async () => {
+  const checked: ImportViewWithSeparator = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
+  const routes: Parameters<typeof mockApi>[0] = { ...base, 'POST /api/imports/imp1/check': { body: checked } };
+  const gate = mockApiGated(routes, ['POST /api/imports/imp1/check']);
+  const client = testClient();
+  renderApp(<App />, '/imports/imp1', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.selectOptions(goesInto('Net'), 'Notes');
+  const check = screen.getByRole('button', { name: 'Check' });
+  await user.click(check);
+  routes['GET /api/imports/imp1'] = { body: otherSheet };
+  // The answer is dealt with before the page has drawn the source that arrived.
+  client.setQueryData(importKey('imp1'), otherSheet);
+  gate('POST /api/imports/imp1/check').release();
+  await vi.waitFor(() => expect(barAlert()).toHaveTextContent(SOURCE_CHANGED));
+  expect(screen.getByRole('heading', { name: 'Match columns' })).toBeInTheDocument();
+  expect(getCount()).toBe(2);
+  expect(client.getQueryData<ImportViewWithSeparator>(importKey('imp1'))).toMatchObject({ state: 'uploaded', sourceVersion: 2 });
+  await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
+  expect(chosen(goesInto('Net'))).toBe('Notes');
+  await user.click(check);
+  await vi.waitFor(() => expect(sent('POST', '/check')).toHaveLength(2));
+  expect(sent('POST', '/check').map((body) => body.sourceVersion)).toEqual([1, 2]);
+});
+
+test('a check that passes after its page was left is kept, and moves nobody from where they went', async () => {
+  const checked: ImportViewWithSeparator = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
+  const gate = mockApiGated({ ...base, 'POST /api/imports/imp1/check': { body: checked } }, ['POST /api/imports/imp1/check']);
+  const client = testClient();
+  renderApp(<App />, '/imports/imp1', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  await user.click(screen.getByRole('link', { name: 'Shortline' }));
+  expect(await screen.findByRole('heading', { name: 'Your apps' })).toBeInTheDocument();
+  gate('POST /api/imports/imp1/check').release();
+  await vi.waitFor(() => expect(client.getQueryData<ImportViewWithSeparator>(importKey('imp1'))?.state).toBe('checked'));
+  expect(screen.getByRole('heading', { name: 'Your apps' })).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: 'Check' })).toBeNull();
+});
+
+test('a check that passes after its page was left and come back to does not move the person from the page they came back to, and Check is free again', async () => {
+  const checked: ImportViewWithSeparator = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
+  const gate = mockApiGated({ ...base, 'POST /api/imports/imp1/check': { body: checked } }, ['POST /api/imports/imp1/check']);
+  const client = testClient();
+  const first = renderApp(<App />, '/imports/imp1', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  first.unmount();
+  renderApp(<App />, '/imports/imp1', client);
+  await screen.findByRole('heading', { name: 'Match columns' });
+  // The check sent before is still out: another cannot go out beside it.
+  const check = screen.getByRole('button', { name: 'Check' });
+  expect(check).toHaveAttribute('aria-disabled', 'true');
+  await user.click(check);
+  gate('POST /api/imports/imp1/check').release();
+  await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
+  expect(client.getQueryData<ImportViewWithSeparator>(importKey('imp1'))?.state).toBe('checked');
+  expect(screen.getByRole('heading', { name: 'Match columns' })).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: 'Check' })).toBeNull();
+  expect(sent('POST', '/check')).toHaveLength(1);
+});
+
+test('when the import cannot be read after a check was answered that the file was read again, Check is held and the part offers to read it again', async () => {
+  const routes: Parameters<typeof mockApi>[0] = { ...base,
+    'POST /api/imports/imp1/check': { status: 409, body: { error: { code: 'conflict', message: SOURCE_CHANGED } } } };
+  mockApi(routes);
+  renderApp(<App />, '/imports/imp1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.selectOptions(goesInto('Net'), 'Notes');
+  routes['GET /api/imports/imp1'] = failing500;
+  const check = screen.getByRole('button', { name: 'Check' });
+  await user.click(check);
+  await within(filePart()).findByText(SOURCE_UNSURE);
+  await vi.waitFor(() => expect(barAlert()).toHaveTextContent(SOURCE_CHANGED));
+  await user.click(check);
+  expect([check.getAttribute('aria-disabled'), sent('POST', '/check')]).toEqual(['true', [expect.objectContaining({ sourceVersion: 1 })]]);
+  routes['GET /api/imports/imp1'] = { body: otherSheet };
+  await user.click(within(filePart()).getByRole('button', { name: 'Try again' }));
+  await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
+  await user.click(check);
+  await vi.waitFor(() => expect(sent('POST', '/check')).toHaveLength(2));
+  expect(sent('POST', '/check')[1]).toMatchObject({ sourceVersion: 2, match: NOTES_AT_NETS_NEW_PLACE });
+});
+
+test('Check pressed before the page has drawn a source that arrived sends nothing: the press was for the columns then shown', async () => {
+  mockApi({ ...base, 'POST /api/imports/imp1/check': { status: 503, body: { error: { code: 'busy', message: IMPORT_MESSAGES.busy } } } });
+  const client = testClient();
+  renderApp(<App />, '/imports/imp1', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  const check = screen.getByRole('button', { name: 'Check' });
+  client.setQueryData(importKey('imp1'), otherSheet);
+  fireEvent.click(check);
+  await vi.waitFor(() => expect(within(screen.getByRole('table', { name: 'First lines of the file' })).getAllByRole('columnheader')[0]).toHaveTextContent('Unit'));
+  expect(sent('POST', '/check')).toEqual([]);
+  await user.click(check);
+  await vi.waitFor(() => expect(sent('POST', '/check')).toHaveLength(1));
+  expect(sent('POST', '/check')[0]).toMatchObject({ sourceVersion: 2 });
+});
+
+test('when another source arrives, an alert that is not of a check then out goes: a failed Choose another file, and a check that failed before', async () => {
+  const busy = { status: 503, body: { error: { code: 'busy', message: IMPORT_MESSAGES.busy } } };
+  mockApi({ ...base, 'DELETE /api/imports/imp1': busy, 'POST /api/imports/imp1/check': busy,
+    'PUT /api/imports/imp1/source': { body: { ...loadsImport, sourceVersion: 2, source: { ...loadsImport.source, sheet: 1 } } } });
+  const client = testClient();
+  renderApp(<App />, '/imports/imp1', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.click(screen.getByRole('button', { name: 'Choose another file' }));
+  await vi.waitFor(() => expect(barAlert()).toHaveTextContent(IMPORT_MESSAGES.busy));
+  // The page's own read of the file brings another source.
+  await user.selectOptions(within(filePart()).getByLabelText('Sheet'), 'Notes');
+  await vi.waitFor(() => expect(within(filePart()).getByRole('status')).toHaveTextContent(REMATCHED));
+  expect(barAlert()).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  await vi.waitFor(() => expect(barAlert()).toHaveTextContent(IMPORT_MESSAGES.busy));
+  // So does a source from elsewhere.
+  client.setQueryData(importKey('imp1'), otherSheet);
+  await vi.waitFor(() => expect(listStatus()).toHaveTextContent(REMATCHED));
+  expect(barAlert()).toBeNull();
 });

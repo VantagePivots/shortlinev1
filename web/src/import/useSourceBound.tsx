@@ -1,0 +1,154 @@
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import type { ImportCheckInput } from '@shortline/shared/import';
+import { ApiFailure } from '../api/client';
+import { useAuth } from '../auth/AuthProvider';
+import { useLeaveGuard } from '../forms/useLeaveGuard';
+import { failureMessage } from '../tables/saveFailure';
+import { ARRIVED, importCheckPage, importStartPage, type ImportPlace, type ImportViewWithSeparator } from './api';
+import { REMATCHED } from './ImportSource';
+import type { Unread } from './reading';
+import { sourceControl, sourceKey, type SourcePage } from './sourceControl';
+import { mayCheck, type Asked } from './sourceState';
+
+/** Said when the file was read again and some of the person's own choices were kept. */
+export const KEPT = 'The file was read again. Your choices are kept for columns with the same name; check the others.';
+
+/** Where `Choose another file` goes: choosing a file again for the same table, or the same app's new table. */
+export const placeOf = (view: ImportViewWithSeparator): ImportPlace =>
+  (view.target.kind === 'table' ? { tableId: view.target.tableId } : { appId: view.appId });
+
+/** A refusal's words: the messages it gives for the request's own values when it gives any, else its message. */
+function refusalText(err: unknown): string {
+  const fields = err instanceof ApiFailure ? Object.values(err.fields ?? {}) : [];
+  return fields.length > 0 ? fields.join(' ') : failureMessage(err);
+}
+
+/** What a page made for one source of the file holds about it: the source's key and version, and its columns' names. */
+export interface SourceBound { source: string; version: number | undefined; columns: readonly string[] }
+
+/** How a page's own state is made for a source, made again for another, and judged; what it asks before it is left. */
+export interface SourceBoundWays<S extends SourceBound> {
+  /** The view's own proposal, for its source. */
+  make(view: ImportViewWithSeparator): S;
+  /** The state for the view's source, made from one for another; `kept` says whether any of the person's own changes was kept. */
+  remake(previous: S, view: ImportViewWithSeparator): { made: S; kept: boolean };
+  /** The state was made again for another source: what the page said about the old one (messages, its alert) goes. */
+  onAdopt(): void;
+  /** Whether the person changed anything, so leaving asks `leaveQuestion` first. */
+  dirty(state: S): boolean;
+  leaveQuestion: string;
+}
+
+/**
+ * A page's state tied to the source of the file it was made for, as both an import's pages hold it. What the page may do
+ * about the source is the import's source state (`sourceState.ts`, held by its control); this wires the page to it.
+ * - However another source came under the import's key (the page's own read of the file, or anywhere else), the state is
+ *   made again for it (`remake`), once, and said: in the line under the list (`notice`) for a source from elsewhere, in
+ *   the source part for the page's own read.
+ * - `put` changes the state ahead of the draw, so an answer dealt with before the page draws again is made from the latest.
+ * - `check` sends a check of the state as it now stands with its source's version, when the source state lets one out.
+ *   Passed, its answer is put under the import's key and the page goes to the check. A failure is given to the page's
+ *   handler with whether the state is still the one the check was made for, so messages about its places are put only then.
+ * - `chooseAnother` lets the import go and goes back to choosing a file.
+ * - Leaving after a change asks first (`prompt`); the two moves above go through unasked.
+ * `unread` is a read of the import that failed over the view drawn, which the source part says with Try again.
+ */
+export function useSourceBound<S extends SourceBound>(view: ImportViewWithSeparator, ways: SourceBoundWays<S>, unread: Unread | null) {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { sessionEnded } = useAuth();
+  const control = sourceControl(queryClient, view);
+  const source = useSyncExternalStore(control.subscribe, control.state);
+  const [state, setState] = useState(() => ways.make(view));
+  // The state as last made, ahead of the draw when an answer is dealt with before the page draws again.
+  const current = useRef(state);
+  const put = (change: (all: S) => S) => {
+    current.current = change(current.current);
+    setState(current.current);
+  };
+  // What the last change of source said.
+  const lastRead = useRef(REMATCHED);
+  // The line under the list. Each is a new piece of text, so the same words are said again.
+  const [notice, setNotice] = useState<{ text: string; n: number } | null>(null);
+  const say = (text: string) => setNotice((last) => ({ text, n: (last?.n ?? 0) + 1 }));
+  // The source part: what its own last read of the file came to, and the words of one that failed.
+  const [said, setSaid] = useState('');
+  const [refusal, setRefusal] = useState<{ message: string; n: number } | null>(null);
+  const refusals = useRef(0);
+  const tick = useRef<HTMLInputElement>(null);
+  const leave = useLeaveGuard(ways.dirty(state), ways.leaveQuestion);
+
+  // The page as the control acts on it: always as last drawn.
+  const page = useRef<SourcePage>(null);
+  page.current = {
+    adopt(next, announce) {
+      if (current.current.source !== sourceKey(next)) {
+        const { made, kept } = ways.remake(current.current, next);
+        put(() => made);
+        lastRead.current = kept ? KEPT : REMATCHED;
+        ways.onAdopt();
+        if (announce) say(lastRead.current);
+        else setNotice(null);
+      }
+      // Said once: under the list for a source from elsewhere, by the source part for its own read.
+      setSaid(announce ? '' : lastRead.current);
+    },
+    fileFailed(err) {
+      refusals.current += 1;
+      setRefusal({ message: refusalText(err), n: refusals.current });
+    },
+    go(to) {
+      leave.allowLeave();
+      navigate(to === 'check' ? importCheckPage(view.id) : importStartPage(placeOf(view)), { state: ARRIVED });
+    },
+    focus() {
+      tick.current?.focus();
+    },
+  };
+
+  // However another source came under the import's key, the state follows it, before the page is painted.
+  useLayoutEffect(() => control.seen(view), [control, view]);
+  // With the page's other effects, so a read of the import that a page drawn in doubt calls for is the one its own
+  // first read of the import sends, not a second.
+  useEffect(() => control.attach({
+    adopt: (next, announce) => page.current?.adopt(next, announce),
+    fileFailed: (err) => page.current?.fileFailed(err),
+    go: (to) => page.current?.go(to),
+    focus: () => page.current?.focus(),
+  }, { source: current.current.source, version: current.current.version }), [control]);
+
+  // A read that waits for the person to sign in again goes once they have: the session was seen ended, then not.
+  const ended = useRef(false);
+  useEffect(() => {
+    if (sessionEnded) ended.current = true;
+    else if (ended.current) {
+      ended.current = false;
+      control.sessionBack();
+    }
+  }, [sessionEnded, control]);
+
+  function ask(asked: Asked) {
+    if (!control.ask(asked)) return;
+    setRefusal(null);
+    setSaid('');
+  }
+
+  return {
+    state, put, notice, say,
+    sending: source.out?.what ?? null,
+    /** The source is not known, or something is out: the page's controls keep focus but take no change. */
+    locked: !mayCheck(source),
+    /** What the source part is given. */
+    sourceProps: { source, said, refusal, unread, tick, onAsk: ask, onTryAgain: control.tryAgain },
+    check(body: (made: S) => ImportCheckInput, failed: (err: unknown, stillCurrent: boolean) => void) {
+      control.check(state.source, () => body(current.current), failed);
+    },
+    /** Lets the import go and goes back to choosing a file for its place; one already gone counts as let go. */
+    chooseAnother(failed: (err: unknown) => void) {
+      control.discard(failed);
+    },
+    prompt: leave.prompt,
+  };
+}

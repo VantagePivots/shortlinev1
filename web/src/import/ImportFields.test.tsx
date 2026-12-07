@@ -438,3 +438,89 @@ test('a failed check answered just before another source is drawn keeps its aler
   expect(await screen.findByRole('alert')).toHaveTextContent(SOURCE_CHANGED);
   expect(document.querySelectorAll('[aria-invalid="true"]')).toHaveLength(0);
 });
+
+test('while the source is unsure and a new read of the file is out, Try again is held and reads nothing; when that read\'s answer is lost too, Check stays held until the import has been read', async () => {
+  const failing500 = { status: 500, body: { error: { code: 'internal', message: 'Something went wrong' } } };
+  const routes: Parameters<typeof mockApi>[0] = { ...base, 'PUT /api/imports/imp2/source': failing500 };
+  const gate = mockApiGated(routes, ['PUT /api/imports/imp2/source', 'GET /api/imports/imp2']);
+  // The page's first read, the first read of the file again, and the read of the import after it, go through at once.
+  gate('GET /api/imports/imp2').release();
+  gate('PUT /api/imports/imp2/source').release();
+  renderApp(<App />, '/imports/imp2');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  await renameCrop(user);
+  routes['GET /api/imports/imp2'] = failing500;
+  gate('GET /api/imports/imp2').release();
+  const part = screen.getByRole('group', { name: 'The file' });
+  await user.selectOptions(within(part).getByLabelText('Separated by'), 'Semicolons');
+  await within(part).findByText(SOURCE_UNSURE);
+  const again = within(part).getByRole('button', { name: 'Try again' });
+  await vi.waitFor(() => expect(again).not.toHaveAttribute('aria-disabled'));
+  // Another read of the file goes out, and stays out.
+  await user.click(within(part).getByLabelText('The first line holds the names of the columns'));
+  const puts = () => fetchMock.mock.calls.filter((c) => c[1]?.method === 'PUT').length;
+  await vi.waitFor(() => expect(puts()).toBe(2));
+  routes['GET /api/imports/imp2'] = { body: otherRead };
+  expect(again).toHaveAttribute('aria-disabled', 'true');
+  const check = screen.getByRole('button', { name: 'Check' });
+  await user.click(again);
+  await user.click(check);
+  expect([getCount(), check.getAttribute('aria-disabled'), checks()]).toEqual([2, 'true', []]);
+  // Its answer is lost as well: the import is read, and Check waits for that read.
+  gate('PUT /api/imports/imp2/source').release();
+  await vi.waitFor(() => expect(getCount()).toBe(3));
+  await user.click(check);
+  expect([check.getAttribute('aria-disabled'), checks()]).toEqual(['true', []]);
+  gate('GET /api/imports/imp2').release();
+  await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
+  await user.click(check);
+  await vi.waitFor(() => expect(checks()).toHaveLength(1));
+  expect(checks()[0]).toEqual({ sourceVersion: 2, newTable: { name: 'Deliveries 2025', fields: FLIPPED_FIELDS } });
+});
+
+test('leaving while the source is unsure and coming back does not free Check until the import has been read', async () => {
+  const failing500 = { status: 500, body: { error: { code: 'internal', message: 'Something went wrong' } } };
+  const routes: Parameters<typeof mockApi>[0] = { ...base, 'PUT /api/imports/imp2/source': failing500 };
+  mockApi(routes);
+  const client = testClient();
+  const first = renderApp(<App />, '/imports/imp2', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  routes['GET /api/imports/imp2'] = failing500;
+  await user.selectOptions(within(screen.getByRole('group', { name: 'The file' })).getByLabelText('Separated by'), 'Semicolons');
+  await within(screen.getByRole('group', { name: 'The file' })).findByText(SOURCE_UNSURE);
+  first.unmount();
+  renderApp(<App />, '/imports/imp2', client);
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  const check = screen.getByRole('button', { name: 'Check' });
+  const part = screen.getByRole('group', { name: 'The file' });
+  expect(check).toHaveAttribute('aria-disabled', 'true');
+  const again = await within(part).findByRole('button', { name: 'Try again' });
+  await vi.waitFor(() => expect(again).not.toHaveAttribute('aria-disabled'));
+  await user.click(check);
+  expect([check.getAttribute('aria-disabled'), checks()]).toEqual(['true', []]);
+  routes['GET /api/imports/imp2'] = { body: otherRead };
+  await user.click(again);
+  await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
+  await user.click(check);
+  await vi.waitFor(() => expect(checks()).toHaveLength(1));
+  expect(checks()[0]).toMatchObject({ sourceVersion: 2 });
+});
+
+test('while the first kept field has no name the line names the next kept field that has one, and says records go by number when none has', async () => {
+  mockApi(base);
+  renderApp(<App />, '/imports/imp2');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  const line = () => document.querySelector('.import-record-name')!;
+  const ticket = within(column('Ticket')).getByLabelText('Field name');
+  await user.clear(ticket);
+  expect(line().textContent).toBe(recordNamedByText('Hauled'));
+  await user.type(ticket, '   ');
+  expect(line().textContent).toBe(recordNamedByText('Hauled'));
+  for (const col of ['Hauled', 'Crop', 'Tons', 'Paid']) await user.clear(within(column(col)).getByLabelText('Field name'));
+  expect(line().textContent).toBe(NAMED_BY_NUMBER);
+  await user.type(within(column('Tons')).getByLabelText('Field name'), 'Weight');
+  expect(line().textContent).toBe(recordNamedByText('Weight'));
+});

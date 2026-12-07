@@ -17,6 +17,14 @@ export type ImportRunInputWithVersion = ImportRunInput & { sourceVersion?: numbe
 export const SOURCE_CHANGED = 'The file was read again since this page was opened. Look over the matches and press Check again.';
 /** Said when a read of the file again went unanswered and the import could not be read since: Check waits for it. */
 export const SOURCE_UNSURE = 'The file may have been read again. Read the import again before you check.';
+/** Said before the failure when an import read earlier is still drawn beneath it. */
+export const IMPORT_UNREAD = "The import couldn't be read again, so what is shown may be out of date.";
+
+/** The separator a CSV file was read with; null for a workbook, and for an answer that leaves it out. */
+export const separatorOf = (view: ImportViewWithSeparator): CsvSeparator | null =>
+  (view.source.format === 'csv' ? view.source.separator ?? null : null);
+/** What a check sends of the source its match or fields were made for: its version, when the import gives one. */
+export const versionOf = (version: number | undefined) => (version === undefined ? {} : { sourceVersion: version });
 
 /** Where a file is imported: into a table, or into a new table of an app. */
 export type ImportPlace = { tableId: string } | { appId: string };

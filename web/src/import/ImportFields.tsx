@@ -9,10 +9,11 @@ import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { TextField } from '../ui';
 import { SOURCE_CHANGED, type ImportViewWithSeparator } from './api';
-import {
-  CHECKING, checkedForAnother, columnValues, examplesText, FirstLines, keptByName, sourceKey, useSourceBound, type SourceBound,
-} from './ImportMatch';
+import { CHECKING, columnValues, examplesText, FirstLines, keptByName } from './ImportMatch';
 import { ImportSource } from './ImportSource';
+import type { Unread } from './reading';
+import { sourceKey } from './sourceControl';
+import { useSourceBound, type SourceBound } from './useSourceBound';
 
 /** The longest a choice may be: the designer's limit (its `MAX_OPTION_LENGTH`), until one shared limit says it. */
 const MAX_OPTION_LENGTH = 80;
@@ -82,10 +83,11 @@ export function sameNames(entries: readonly Entry[]): Set<number> {
 
 /**
  * The line saying which field names the records: the one the table will name them by (the first kept field of a kind that
- * can, as the designer chooses when none is chosen), as it now stands.
+ * can, as the designer chooses when none is chosen), as it now stands. A kept field whose name is still blank cannot be
+ * named in words, and Check will refuse it: the line passes over it.
  */
 function recordNameText(entries: readonly NewField[]): string {
-  const fields: FieldDef[] = entries.filter((e) => !e.skip).map((e, position) => (
+  const fields: FieldDef[] = entries.filter((e) => !e.skip && e.name.trim() !== '').map((e, position) => (
     { id: String(e.column), tableId: '', name: e.name.trim(), type: e.kind, required: false, position, options: null, config: null }));
   const field = recordNameField(fields, null);
   return field ? recordNamedByText(field.name) : NAMED_BY_NUMBER;
@@ -100,7 +102,7 @@ const NO_MESSAGES: Messages = { columns: {} };
  * name and kind, or skipped), which field will name the records, the file's first lines, and Check. The fields belong to
  * the source they were made for (`useSourceBound`). Two kept fields may not share a name.
  */
-export function ImportFields({ view }: { view: ImportViewWithSeparator }) {
+export function ImportFields({ view, unread }: { view: ImportViewWithSeparator; unread: Unread | null }) {
   const statusId = useId();
   const bar = useBarPadding();
   const form = useRef<HTMLFormElement>(null);
@@ -111,9 +113,10 @@ export function ImportFields({ view }: { view: ImportViewWithSeparator }) {
   const [refused, setRefused] = useState(0);
   const bound = useSourceBound(view, {
     make: madeFor, remake: remade,
-    onAdopt: () => { setMessages(NO_MESSAGES); setFailure(checkedForAnother); },
+    // What was said of the old columns goes; a check then out says what became of it when it is answered.
+    onAdopt: () => { setMessages(NO_MESSAGES); setFailure(null); },
     dirty: (made) => made.nameOwn || made.entries.some((e) => e.own), leaveQuestion: LEAVE_FIELDS,
-  });
+  }, unread);
   const { state: made, put, notice, locked } = bound;
 
   useEffect(() => {
