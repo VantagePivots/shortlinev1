@@ -16,7 +16,7 @@ import { columnName, fieldIdFromConstraint, qualified, quoteIdent } from '../ten
 import { FORMULA_BUDGET, type FormulaBudget } from './formulaSql.js';
 import { filterSql } from './filterSql.js';
 import { Params } from './params.js';
-import { ValueLevel, groupSql, totalSql } from './reportSql.js';
+import { ValueLevel, foldText, groupSql, totalSql } from './reportSql.js';
 import { buildReadPlan, relatedTableIds, rowToDto, type ReadPlan, type Related, type RelatedTable, type SortCast } from './readPlan.js';
 import { validateRecordInput } from './validate.js';
 
@@ -607,8 +607,9 @@ export class RecordStore {
    * works out each value the filter, grouping, sorts and totals need once per record behind an `offset 0` fence
    * (`ValueLevel`); above it, for a grouped report, a level that names the grouping's key `_g`, its order `_go`, a
    * link's name `_gl` and a text's spelling `_gs` (`groupSql`); and above that the filter, the order, the totals and each
-   * group's count and totals (windows partitioned by `_g`) over those aliases. For text, the kept records are wrapped
-   * once more to count each spelling in its group (`_gn`), and a group is named by its most used spelling. The second
+   * group's count and totals (windows partitioned by `_g`) over those aliases. For text, the spelling is named once,
+   * behind a fence of its own, and folded by its alias into the key; the kept records are wrapped once more to count
+   * each spelling in its group (`_gn`), and a group is named by its most used spelling. The second
    * reads the chosen records with the full plan. When the page asked for is past the last, a count over the same records
    * finds the last page, which is then chosen.
    */
@@ -654,18 +655,23 @@ export class RecordStore {
       let from = `select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from}`
         + `${decision.recordFilter ? ` where ${p.fragment(decision.recordFilter)}` : ''} offset 0`;
       if (grouping) {
-        const named = [`${grouping.key} as _g`, `${grouping.order} as _go`];
+        let { key, order: groupOrder } = grouping;
+        if (grouping.spelling) {
+          // A text's spelling is worked out once, behind a fence of its own, and its key and order fold it by alias.
+          from = `select q.*, ${grouping.spelling} as _gs from (${from}) as q offset 0`;
+          key = groupOrder = foldText('q._gs');
+        }
+        const named = [`${key} as _g`, `${groupOrder} as _go`];
         if (grouping.label) named.push(`${grouping.label} as _gl`);
-        if (grouping.spelling) named.push(`${grouping.spelling} as _gs`);
         from = `select q.*, ${named.join(', ')} from (${from}) as q`;
       }
       const cond = filterSql(report.filter, refs, p, {
         accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId,
       });
-      let chosen = `from (${from}) as q${cond ? ` where ${cond}` : ''}`;
+      const kept = `from (${from}) as q${cond ? ` where ${cond}` : ''}`;
       // How many of the kept records of each group share each spelling, so the page can name the group.
-      if (grouping?.spelling) chosen = `from (select q.*, count(*) over (partition by q._g, q._gs) as _gn ${chosen}) as q`;
-      // The count of the same records binds exactly what `chosen` does; the page binds its size and offset as well.
+      const chosen = grouping?.spelling ? `from (select q.*, count(*) over (partition by q._g, q._gs) as _gn ${kept}) as q` : kept;
+      // The count of the same records binds exactly what `kept` and `chosen` do; the page binds its size and offset as well.
       const counting = [...p.values];
       const limit = p.add(size);
       const offsetAt = p.values.length;
@@ -682,7 +688,7 @@ export class RecordStore {
       let at = page;
       let rows = await choosePage(at);
       if (rows.length === 0 && at > 1) {
-        const { rows: counted } = await this.pool.query<{ n: string }>(`select count(*)::text as n ${chosen}`, counting);
+        const { rows: counted } = await this.pool.query<{ n: string }>(`select count(*)::text as n ${kept}`, counting);
         const last = Math.max(1, Math.ceil(Number(counted[0]!.n) / size));
         at = last;
         if (counted[0]!.n !== '0') rows = await choosePage(at);
@@ -744,8 +750,9 @@ export class RecordStore {
    * and the values need once per record; the level above it keeps the records that pass the filter and names each
    * grouping's key `_g<i>`, order `_go<i>`, a link's name `_gl<i>` and a text's spelling `_gs<i>`, by position, behind
    * a fence of its own so two groupings with the same key stay two columns; above that, `group by rollup` gives each group, each first-level
-   * group's subtotal and the grand total, told apart from an (empty) group by `grouping()`; a text group is named by
-   * `mode()` of its spellings. The grand total comes first.
+   * group's subtotal and the grand total, told apart from an (empty) group by `grouping()`; a text's spelling is named
+   * once, behind a fence of its own below the keeping level, and a text group is named by `mode()` of its spellings.
+   * The grand total comes first.
    */
   async summarise(ctx: AccessContext, table: TableDef, body: { filter: Filter } & SummaryParts): Promise<SummaryResult> {
     return this.reportGuarded(async () => {
@@ -772,13 +779,16 @@ export class RecordStore {
       });
       const fenced = `select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from}`
         + `${decision.recordFilter ? ` where ${p.fragment(decision.recordFilter)}` : ''} offset 0`;
-      const named = levels.flatMap(({ sql }, i) => [
-        `${sql.key} as _g${i}`, `${sql.order} as _go${i}`,
-        ...(sql.label ? [`${sql.label} as _gl${i}`] : []), ...(sql.spelling ? [`${sql.spelling} as _gs${i}`] : []),
-      ]);
+      // A text's spelling is worked out once, behind a fence of its own, and its key and order fold it by alias.
+      const spelled = levels.flatMap(({ sql }, i) => (sql.spelling ? [`${sql.spelling} as _gs${i}`] : []));
+      const below = spelled.length > 0 ? `select q.*, ${spelled.join(', ')} from (${fenced}) as q offset 0` : fenced;
+      const named = levels.flatMap(({ sql }, i) => {
+        const [key, order] = sql.spelling ? [foldText(`q._gs${i}`), foldText(`q._gs${i}`)] : [sql.key, sql.order];
+        return [`${key} as _g${i}`, `${order} as _go${i}`, ...(sql.label ? [`${sql.label} as _gl${i}`] : [])];
+      });
       // Fenced so the same field grouped at both levels keeps two keys: flattened, the planner merges the two identical
       // keys and second-level groups come back under the wrong parent.
-      const kept = `select q.*, ${named.join(', ')} from (${fenced}) as q${cond ? ` where ${cond}` : ''} offset 0`;
+      const kept = `select q.*, ${named.join(', ')} from (${below}) as q${cond ? ` where ${cond}` : ''} offset 0`;
 
       const items = [
         ...levels.map((_, i) => `grouping(q._g${i}) as _r${i}`),

@@ -189,3 +189,20 @@ test('text groups ignore capitals: a group is named by the spelling most of its 
   expect(await heads(t, [c(w.f.machine, 'isNot', { id: w.m.jd.id, label: null })]))
     .toEqual([[await firstOf('CORN', 'corn'), 'corn', 2, '12'], ['Wheat', 'wheat', 1, '16']]);
 });
+
+test('a text group is named by the spelling most of its records use even when another spelling comes first in the database\'s order', async () => {
+  const w = await buildWorkshop(makeHarness);
+  // The database is asked which spelling it puts first; the records are built so that one is used least.
+  const first = (await w.h.pool.query<{ x: string }>('select x from unnest($1::text[]) as x order by x limit 1', [['Corn', 'corn']])).rows[0]!.x;
+  const most = first === 'Corn' ? 'corn' : 'Corn';
+  for (const [title, cost] of [[most, '1'], [first, '2'], [most, '4']] as const) await w.order({ title, machine: w.m.jd.id, cost });
+  const t = w.f.title;
+  const sum = [{ fieldId: w.f.cost, fn: 'sum' as const }];
+  const page = await w.store.reportPage(w.ctx, w.workOrders, list({ columns: [t, w.f.cost], groupBy: { fieldId: t, bucket: null, dir: 'asc' }, totals: sum }), 1);
+  expect(page.groups!.map((g) => [g.label, g.value, g.count, g.totals[0]!.value])).toEqual([[most, 'corn', 3, '7']]);
+  const rows = (groups: SummaryGroup[]): unknown[] => groups.map((g) => [g.label, g.value, g.count, g.values[0], ...(g.groups ? [rows(g.groups)] : [])]);
+  const summed = async (groups: string[]) => rows((await w.store.summarise(w.ctx, w.workOrders, summary({
+    groups: groups.map((fieldId) => ({ fieldId, bucket: null, dir: 'asc' as const })), values: sum }))).groups);
+  expect(await summed([t])).toEqual([[most, 'corn', 3, '7']]);
+  expect(await summed([w.f.machineMake, t])).toEqual([['Deere', 'deere', 3, '7', [[most, 'corn', 3, '7']]]]);
+});

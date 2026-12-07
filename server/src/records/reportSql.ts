@@ -76,12 +76,17 @@ export function bucketSql(date: string, bucket: DateBucket): string {
   }
 }
 
+/** Text as a group's key: in lower case, the folding text `is` uses. */
+export const foldText = (spelling: string): string => `lower(${spelling})`;
+
 /**
  * A grouping as SQL over the level above a `ValueLevel`: `key` is what records are grouped by (null for (empty)),
  * `order` what the groups are put in order by before the key itself, `text(key)` the group's value as it travels
  * (`GroupValue`: lower-case text, decimal text, a day, a record id; true or false for a checkbox) given SQL that refers
  * to the key, `label` a linked record's name (null for any other kind, which is named by `groupLabel`), and `spelling`
  * is, for text, the SQL of the value as it is written, without white space at either end; null for every other kind.
+ * For text, `key` and `order` are both `foldText(spelling)`, so a statement that names the spelling once may fold it by
+ * its alias instead.
  */
 export interface GroupSql { key: string; order: string; text: (key: string) => string; label: string | null; spelling: string | null }
 
@@ -104,7 +109,7 @@ export function groupSql(g: ReportGroup, field: FieldDef, kind: ValueKind, plan:
   switch (kind) {
     case 'text': {
       const spelling = `nullif(regexp_replace(${v}, '^${SPACE}+|${SPACE}+$', '', 'g'), '')`;
-      const key = `lower(${spelling})`;
+      const key = foldText(spelling);
       return { key, order: key, text: (k) => k, label: null, spelling };
     }
     case 'choice': {
