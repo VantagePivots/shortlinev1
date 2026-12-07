@@ -760,3 +760,18 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .automation-design input[type='time'][aria-invalid='true'] { border-color: var(--danger); }
 .automation-design [data-place='trigger'] > .field { margin: 0 0 12px; }
 .automation-design [data-place='trigger'] .field > .hint, .automation-design [data-place='trigger'] fieldset:not(.design-part) > .hint { margin: 4px 0 0; overflow-wrap: anywhere; }
+
+/* Automations: what an action that changes or adds a record sets. Each field set is a line inside the action's line, its
+   controls one under another; every list, box and button is a full tap tall and wraps or narrows inside the page. */
+.automation-design .action-line select, .automation-design .action-line input:not([type='checkbox']) { min-height: var(--tap); min-width: 0; max-width: 100%; }
+.automation-design .action-line button { max-width: 100%; overflow-wrap: anywhere; }
+.automation-design .action-line .field > .hint, .automation-design .action-line .field > .field-error { margin: 4px 0 0; overflow-wrap: anywhere; }
+.automation-design .action-line .design-part { margin: 8px 0 0; }
+.automation-design .action-line .design-part > legend { font-size: 1rem; }
+.automation-design .action-line .design-lines { margin: 0 0 8px; }
+.automation-design .action-line .filter-add .hint { margin: 0; overflow-wrap: anywhere; }
+.automation-design .setting-line legend { float: none; width: auto; padding: 8px 0 4px; }
+.automation-design .setting-line .line-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding-right: 0; }
+.automation-design .setting-line .line-body > .field { min-width: 0; margin: 0; }
+.automation-design .setting-line .line-remove { display: flex; justify-content: flex-end; }
+.automation-design .setting-line .cell, .automation-design .setting-line .link-picker { min-width: 0; max-width: 100%; }

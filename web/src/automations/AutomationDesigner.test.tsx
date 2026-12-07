@@ -258,7 +258,7 @@ test('what the check says of a part not yet drawn is shown in that part: a trigg
   await user.selectOptions(within(group('Trigger')).getByLabelText('Runs when'), 'A date in a record arrives');
   expect(within(group('Trigger')).getByText(AUTOMATION_MESSAGES.dateField)).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Add action' }));
-  expect(within(group('Action 1')).getByText(`Action 1, Fields: ${AUTOMATION_MESSAGES.valuesNeeded}.`)).toBeInTheDocument();
+  expect(within(group('Action 1')).getByText(AUTOMATION_MESSAGES.valuesNeeded)).toBeInTheDocument();
   await user.selectOptions(within(group('Action 1')).getByLabelText('Does'), 'Send an email');
   expect(within(group('Action 1')).getByText(`Action 1, To: ${AUTOMATION_MESSAGES.toNeeded}.`)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
@@ -370,8 +370,10 @@ test('a refusal about an action reads the tables again and puts focus on that ac
   await user.type(await screen.findByLabelText('Automation name'), '!');
   const before = tablesRead();
   await user.click(screen.getByRole('button', { name: 'Save' }));
-  await vi.waitFor(() => expect(within(group('Action 2')).getByLabelText('Does')).toHaveFocus());
-  expect(within(group('Action 2')).getByText('Action 2, field 1: That record no longer exists.')).toBeInTheDocument();
+  // To the control of the setting the message is about, which says it.
+  const from = within(within(group('Action 2')).getByRole('group', { name: 'Field 1' })).getByLabelText('From field');
+  await vi.waitFor(() => expect(from).toHaveFocus());
+  expect(from).toHaveAccessibleDescription('That record no longer exists');
   await vi.waitFor(() => expect(tablesRead()).toBe(before + 1));
 });
 

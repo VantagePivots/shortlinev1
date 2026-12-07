@@ -17,7 +17,7 @@ import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailu
 import { NotFound } from '../tables/TablePage';
 import { fetchAppTables, tablesKey } from '../tables/useRecords';
 import { Page, TextField } from '../ui';
-import { ActionsPart, keyed, unkeyed, type Keyed } from './ActionsPart';
+import { actionControl, ActionsPart, keyed, unkeyed, type Keyed } from './ActionsPart';
 import { automationKey, createAutomation, fetchAutomation, refreshAutomations, updateAutomation } from './api';
 import { SAVED_AUTOMATION } from './AutomationsSection';
 import { draftForTable, draftOf, holdTick, TriggerPart, triggerOf, type TriggerDraft } from './TriggerPart';
@@ -321,7 +321,7 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
     }
   }
 
-  /** The control to bring into view for a place: the trigger's option it names, or the first control of its part, or of its action's line. */
+  /** The control to bring into view for a place: the trigger's option it names, or the first control of its part, or the control of an action it is about. */
   function placeControl(key: string): HTMLElement | null {
     const first = (el: Element | null | undefined) => el?.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), button:not(:disabled)') ?? null;
     const [part, at] = key.split('.');
@@ -336,8 +336,10 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
     }
     if (part === 'actions' && at !== undefined) {
       const line = design.actions[Number(at)];
-      // The line's `Does` until the action's editor draws the control a message is about.
-      return line ? document.querySelector<HTMLElement>(`[data-line="actions-${line.key}"] select[data-does]`) : null;
+      if (!line) return null;
+      const box = document.querySelector(`[data-line="actions-${line.key}"]`);
+      // The control of the action's editor the message is drawn at, else the line's `Does`.
+      return actionControl(box, line.key, key.split('.').slice(2)) ?? box?.querySelector<HTMLElement>('select[data-does]') ?? null;
     }
     return first(document.querySelector(`.automation-design [data-place="${part}"]`));
   }
