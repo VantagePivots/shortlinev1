@@ -18,7 +18,8 @@ const SILENT = ['not_found', 'forbidden', 'unauthenticated'];
  * choose them; with none chosen, one line inviting the choice when the app has reports to choose from (`reports`, how
  * many the app has: nothing is drawn while that is not known, or when there are none). Nothing until the list has come,
  * or for an app that is gone. A list that could not be read says so, over the app's own lists, with Try again; if Try
- * again finds the app gone, focus goes to `landing` (the page's heading).
+ * again finds the app gone, focus goes to `landing` (the page's heading), as it does when a tile that held focus goes
+ * away on a read in the background.
  */
 export function HomeTiles({ appId, reports, landing }: { appId: string; reports?: number; landing?: RefObject<HTMLElement | null> }) {
   const headingId = useId();
@@ -29,7 +30,16 @@ export function HomeTiles({ appId, reports, landing }: { appId: string; reports?
   const focusChoose = useRef(false);
   const retryButton = useRef<HTMLButtonElement>(null);
   const choose = useRef<HTMLAnchorElement>(null);
+  // Whether focus is inside the tiles: a tile that goes away with it (a report deleted elsewhere, found on a read in the
+  // background) takes it nowhere, and it then goes to the page's heading.
+  const focusInside = useRef(false);
   const fetching = home.isFetching;
+  const landIfLost = () => {
+    const active = document.activeElement;
+    if (!focusInside.current || (active !== null && active !== document.body)) return;
+    focusInside.current = false;
+    landing?.current?.focus();
+  };
 
   // Only when the retry worked and focus is still where the press left it (the button, or the page once the button has
   // gone): a failure again keeps focus on Try again, and a person who has moved on keeps their place.
@@ -44,6 +54,8 @@ export function HomeTiles({ appId, reports, landing }: { appId: string; reports?
     }
     focusChoose.current = false;
   });
+  // A tile left out of the list read again, after Try again has put focus where it goes.
+  useLayoutEffect(landIfLost);
 
   /** Asks for the list again; while it is asked for, the button is held (focus stays on it) and a press sends nothing. */
   function tryAgain() {
@@ -64,7 +76,9 @@ export function HomeTiles({ appId, reports, landing }: { appId: string; reports?
   const chooseLink = <Link ref={choose} className="button home-choose" to={chooseHomePath(appId)}>Choose reports</Link>;
 
   return (
-    <section className="home-tiles" aria-labelledby={ids && ids.length > 0 ? headingId : undefined}>
+    <section className="home-tiles" aria-labelledby={ids && ids.length > 0 ? headingId : undefined}
+      onFocus={() => { focusInside.current = true; }}
+      onBlur={(e) => { focusInside.current = e.currentTarget.contains(e.relatedTarget as Node | null); }}>
       {failure ? (
         <>
           <p key={failure.at} role="alert" className="form-alert">{`${HOME_UNREAD} ${failureMessage(failure.error)}`}</p>
@@ -81,7 +95,7 @@ export function HomeTiles({ appId, reports, landing }: { appId: string; reports?
         <>
           <h2 id={headingId} className="sr-only">Chosen reports</h2>
           <ul className="tiles">
-            {ids.map((id) => <ReportTile key={id} reportId={id} />)}
+            {ids.map((id) => <ReportTile key={id} reportId={id} onGone={landIfLost} />)}
           </ul>
           {chooseLink}
         </>

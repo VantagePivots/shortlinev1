@@ -407,8 +407,12 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 
 /* The report designer. Every list, input and button is a full tap tall, as in the form designer, and looks held while a
    save is out. Its parts stack one under another; a line's controls stack on a phone and sit side by side from 640 px.
-   The preview's result sits in the report page's own box (.report-scroll), which scrolls sideways by itself. */
+   The page is as wide as a report's page, so the preview draws a result, a chart included, as the report's page draws
+   it; everything else keeps an ordinary page's width (640 px less the page's padding). The preview's result sits in the
+   report page's own box (.report-scroll), which scrolls sideways by itself. */
 .report-design { min-width: 0; }
+.report-design > :not(form), .report-design form > :not(.report-preview):not(.design-actions) { max-width: 608px; }
+.report-design .design-actions { max-width: 640px; }
 .report-design h1, .report-design .back { overflow-wrap: anywhere; }
 .report-design .back { max-width: 100%; }
 .report-design input:not([type='checkbox']), .report-design select { min-height: var(--tap); max-width: 100%; min-width: 0; font-size: 16px; }

@@ -1504,6 +1504,8 @@ test.describe(() => {
     const preview = page.getByRole('region', { name: 'Preview' });
     await press(info, preview.getByRole('button', { name: 'Preview' }));
     await expect(preview.getByRole('img', { name: 'Loads, bar chart' })).toBeVisible();
+    // The preview draws the chart as the report's page does: the wide drawing on a desktop, the narrow one on a phone.
+    await expect(preview.getByRole('img', { name: 'Loads, bar chart' })).toHaveAttribute('data-orient', isPhone(info) ? 'horizontal' : 'vertical');
     await expectNoSidewaysScroll(page, info);
     await press(info, page.getByRole('button', { name: 'Save', exact: true }));
 

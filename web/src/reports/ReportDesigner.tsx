@@ -562,7 +562,9 @@ function Designer({ table, tables, report, save, create, readAgain }: DesignerPr
   const held = saving;
 
   return (
-    <section className="page report-design">
+    // A wide page, so the preview has the room the report page gives a result; the parts that are designed keep the
+    // width of an ordinary page (styles.css).
+    <section className="page wide report-design">
       <Link className="back" to={`/tables/${table.id}`}>{`Back to ${table.name}`}</Link>
       <h1>{report ? `Edit ${report.name}` : 'New report'}</h1>
       <form noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>

@@ -22,7 +22,7 @@ export const tileGroupsText = (total: number): string => `Showing the first ${RE
  * not known): `Showing the first 8 groups. This report has more than it can show; narrow its filter to see the rest.`
  */
 export const tileCutText = (shown: number): string =>
-  `Showing the first ${countText(shown)} ${shown === 1 ? 'group' : 'groups'}. This report has more than it can show; narrow its filter to see the rest.`;
+  `${shown === 1 ? 'Showing the first group.' : `Showing the first ${countText(shown)} groups.`} This report has more than it can show; narrow its filter to see the rest.`;
 
 const codeOf = (err: unknown) => (err instanceof ApiFailure ? err.code : null);
 /** A report that is gone, or that this person may not see: the home page leaves it out. */
@@ -35,9 +35,9 @@ const needsChanging = (err: unknown) => codeOf(err) === 'invalid' && (err as Api
  * start of its result: a list's first records and its count and totals, a summary's chart with its words, or a summary's
  * first groups. It reads the report and its run, a page of five records, for itself, so one slow or failing report never
  * holds the others; while either is out it keeps its space and says it is loading. A report that is gone, or that this
- * person may not see, is not drawn at all. Everything it shows is text as it arrived.
+ * person may not see, is not drawn at all, and then calls `onGone`. Everything it shows is text as it arrived.
  */
-export function ReportTile({ reportId }: { reportId: string }) {
+export function ReportTile({ reportId, onGone }: { reportId: string; onGone?: () => void }) {
   const headingId = useId();
   const tableId = useId();
   const alertId = useId();
@@ -74,6 +74,10 @@ export function ReportTile({ reportId }: { reportId: string }) {
     focusName.current = false;
     place.current = null;
   });
+  // Gone on a read in the background, focus inside it lands where the home page says.
+  useLayoutEffect(() => {
+    if (gone) onGone?.();
+  }, [gone, onGone]);
 
   if (gone) return null;
 

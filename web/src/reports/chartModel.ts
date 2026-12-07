@@ -45,15 +45,19 @@ const WIDE = /[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF
 /** Code points that take no room of their own: joiners, variation selectors and combining marks. */
 const NO_ROOM = /[\u200B-\u200D\uFE00-\uFE0F\p{Mn}\p{Me}]/u;
 const ELLIPSIS_WIDTH = 10.5;
+/** Latin glyphs wider than a capital or another character, at their own width in the app's font (measured at 12 px). */
+const WIDE_LATIN: Readonly<Record<string, number>> = { W: 12.1, M: 10.9, m: 10.6, w: 9.9, '@': 11.6, '%': 11.8 };
 
 /**
  * The room one code point takes at the chart's 12 units, at least what it takes in the app's font: a full width East
- * Asian character 12, a capital 8.4, a digit 7.6, the ellipsis 10.5, a joiner or a combining mark nothing, any other
- * character 7.
+ * Asian character 12, the wide Latin glyphs their own width (`W` 12.1), a capital 8.4, a digit 7.6, the ellipsis 10.5,
+ * a joiner or a combining mark nothing, any other character 7.
  */
 function charWidth(c: string): number {
   if (NO_ROOM.test(c)) return 0;
   if (WIDE.test(c)) return 12;
+  const latin = WIDE_LATIN[c];
+  if (latin !== undefined) return latin;
   if (/[A-Z]/.test(c)) return 8.4;
   if (/[0-9]/.test(c)) return 7.6;
   return c === '…' ? ELLIPSIS_WIDTH : 7;

@@ -207,6 +207,43 @@ test('a report saved or deleted elsewhere in the app reads the home list and eve
   expect(asked('/api/reports/rp1/run')).toHaveLength(2);
 });
 
+test('a tile that goes away on a read in the background while focus is inside it puts focus on the page\'s heading', async () => {
+  const gone = { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } };
+  mockApi(base);
+  const shared = client();
+  renderApp(<App />, '/apps/app1', shared);
+  const user = userEvent.setup();
+  // The report is deleted elsewhere: its tile is read again and found gone.
+  const name = within(await tile('Loads this month by farm unit')).getByRole('link', { name: 'Loads this month by farm unit' });
+  await user.click(screen.getByRole('heading', { level: 1 }));
+  name.focus();
+  expect(name).toHaveFocus();
+  mockApi({ ...base, 'GET /api/reports/rp3': gone, 'GET /api/reports/rp3/run': gone });
+  await act(async () => { await shared.invalidateQueries({ queryKey: ['report'] }); await shared.invalidateQueries(); });
+  await vi.waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(2));
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+
+  // The home list read again without a tile that holds focus.
+  within(await tile('Loads by day')).getByRole('link', { name: 'Loads by day' }).focus();
+  mockApi({ ...base, 'GET /api/apps/app1/home': { body: { reportIds: ['rp1'], version: 4 } } });
+  await act(async () => { await refreshReports(shared, { id: 't12', appId: 'app1' }); });
+  await vi.waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1));
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+});
+
+test('a tile that goes away while focus is elsewhere leaves focus where it is', async () => {
+  mockApi(base);
+  const shared = client();
+  renderApp(<App />, '/apps/app1', shared);
+  const other = within(await tile('Open work orders by machine')).getByRole('link', { name: 'Open work orders by machine' });
+  await tile('Loads by day');
+  other.focus();
+  mockApi({ ...base, 'GET /api/apps/app1/home': { body: { reportIds: ['rp1'], version: 4 } } });
+  await act(async () => { await refreshReports(shared, { id: 't12', appId: 'app1' }); });
+  await vi.waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1));
+  expect(other).toHaveFocus();
+});
+
 test('the app\'s reports are a compact list under their tables\' names: the first 10, then Show all, which puts focus on the first report it brings in', async () => {
   const many = [
     ...Array.from({ length: 4 }, (_, i) => ({ id: `l${i}`, tableId: 't12', name: `Loads report ${i + 1}`, kind: 'list', columns: [], uses: [], tableName: 'Loads' })),
@@ -242,6 +279,7 @@ test('a cut-off summary\'s tile shows its first groups and says there are more w
   expect(rowTexts(within(summary).getByRole('table')).at(-1)).toEqual(['Total', '1,500', '999999.5']);
   expect(within(summary).getByText(tileCutText(2))).toBeInTheDocument();
   expect(tileCutText(2)).toBe('Showing the first 2 groups. This report has more than it can show; narrow its filter to see the rest.');
+  expect(tileCutText(1)).toBe('Showing the first group. This report has more than it can show; narrow its filter to see the rest.');
   expect(summary).not.toHaveTextContent(/ of \d/);
   const charted = await tile('Loads this month by farm unit');
   expect(await within(charted).findByText(CHART_MESSAGES.truncated)).toBeInTheDocument();

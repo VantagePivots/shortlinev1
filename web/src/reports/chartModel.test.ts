@@ -265,7 +265,7 @@ test('a line\'s scale spans its values with round ticks, and holds zero when the
   // Ends that fall on a step get no tick past them, though dividing by the step rounds below (1.2 / 0.1) or above (1.12 / 0.01).
   expect([texts([1.2, 1.5]), texts([1.09, 1.12])]).toEqual([['1.2', '1.3', '1.4', '1.5'], ['1.09', '1.1', '1.11', '1.12']]);
   // Values whose difference is lost against their size are drawn as equal: from zero to the one farthest from zero.
-  for (const values of [[1e15, 1e15 + 0.125], [4e15, 4e15 + 1], [-4e15, -4e15 - 1], [1e15 + 0.125, 1e15]]) {
+  for (const values of [[1e15, 1e15 + 0.125], [4e15, 4e15 + 1], [-4e15, -4e15 - 1], [1e15 + 0.125, 1e15], [1e14, 1e14 + 3, 1e14 + 1], [1e14 + 5, 1e14]]) {
     const s = scaleFor(values, false, true);
     expect([values, s.lo <= Math.min(...values), s.hi >= Math.max(...values), plain(s)]).toEqual([values, true, true, true]);
   }
@@ -303,6 +303,23 @@ test('a text takes at least the room it takes in the app\'s font: digits, capita
   for (const [text, bold, width] of measured) expect([text, bold, textWidth(text, bold) >= width]).toEqual([text, bold, true]);
   expect([textWidth('0'), textWidth('A'), textWidth('a'), textWidth('北'), textWidth('🚜'), textWidth('e\u0301'), textWidth('10', true)])
     .toEqual([7.6, 8.4, 7, 12, 15, 7, 7.6 * 2 * 1.1]);
+});
+
+test('the wide Latin glyphs take their own room, so a name made mostly of them never starts past the left edge', () => {
+  // Measured at 12 px in Chromium and WebKit with the app's font, in units, each the width of one glyph of ten in a row.
+  const measured: [string, number][] = [['W', 12.09], ['M', 10.84], ['m', 10.51], ['w', 9.82], ['@', 11.59], ['%', 11.78]];
+  for (const [glyph, width] of measured) {
+    expect([glyph, textWidth(glyph) >= width]).toEqual([glyph, true]);
+    expect([glyph, textWidth(glyph.repeat(10)) >= width * 10]).toEqual([glyph, true]);
+  }
+  expect(textWidth('WWW Mmm @ 100%') >= 3 * 12.09 + 10.84 + 2 * 10.51 + 11.59 + 11.78 + 3 * 7.6 + 2 * 3.5).toBe(true);
+  // A name of them is cut to its room by that width.
+  expect(textWidth(fitText('WMWMWMWMWMWMWMWMWMWM', 104)) <= 104).toBe(true);
+});
+
+test('black is the last of the chart colours, after the seven that are told apart by colour', () => {
+  expect(CHART_COLOURS.at(-1)).toBe('#000000');
+  expect(CHART_COLOURS.slice(0, -1)).not.toContain('#000000');
 });
 
 test('a long East Asian name is cut to its room by its real width, so it is never wider than the room', () => {
