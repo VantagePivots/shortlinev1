@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from 'react';
+import { useEffect, useId, type ReactNode } from 'react';
 import { REPORT_LIMITS } from '@shortline/shared/reports';
 import { CHART_COLOURS, CHART_FONT, fitText, scaleFor, textWidth, type ChartModel, type Scale, type Tick } from './chartModel';
 
@@ -12,16 +12,24 @@ export const MARKERS = ['circle', 'square', 'triangle', 'diamond', 'triangle-dow
 type Marker = (typeof MARKERS)[number];
 
 const WIDE = 640;
-const NARROW = 328;
+const NARROW = 296;
+/** The most room a line chart's group name takes: the longest month with its year, `September 2026`. */
+const NAME_ROOM = 102;
 const KIND_NAMES = { bar: 'bar chart', line: 'line chart', pie: 'pie chart' } as const;
 
-/** A coordinate as the drawing writes it: rounded to two decimals, never -0, never anything but a finite number. */
+/** How many places of the chart being drawn could not be worked out (were not finite numbers); `ChartView` says so. */
+let unplaced = 0;
+/**
+ * A coordinate as the drawing writes it: rounded to two decimals, never -0. A place that is not a finite number is drawn
+ * at 0 and counted, so the chart reports it rather than writing NaN into the drawing.
+ */
 const at = (v: number): number => {
   const rounded = Math.round(v * 100) / 100;
-  return Number.isFinite(rounded) && rounded !== 0 ? rounded : 0;
+  if (!Number.isFinite(rounded)) { unplaced += 1; return 0; }
+  return rounded === 0 ? 0 : rounded;
 };
 const colourOf = (series: number) => CHART_COLOURS[series % CHART_COLOURS.length]!;
-const widest = (texts: string[]) => Math.max(0, ...texts.map(textWidth));
+const widest = (texts: string[], bold = false) => Math.max(0, ...texts.map((t) => textWidth(t, bold)));
 /** Where `n` falls between `from` (at the scale's low end) and `to` (at its high end). */
 const place = (scale: Scale, n: number, from: number, to: number) => from + ((n - scale.lo) / (scale.hi - scale.lo)) * (to - from);
 
@@ -29,29 +37,31 @@ type Anchor = 'start' | 'middle' | 'end';
 /** Where a text of width `w` at `x` begins and ends, by its anchor. */
 const spanOf = (x: number, w: number, anchor: Anchor): [number, number] =>
   anchor === 'start' ? [x, x + w] : anchor === 'end' ? [x - w, x] : [x - w / 2, x + w / 2];
-function Text({ x, y, anchor = 'start', className, children }: { x: number; y: number; anchor?: Anchor; className: string; children: string }) {
-  return <text x={at(x)} y={at(y)} textAnchor={anchor} className={className}>{children}</text>;
+// The parts below are drawn by plain functions, not components, so every place is worked out while the chart is drawn
+// and `ChartView` knows whether each was found.
+function text(key: string, className: string, x: number, y: number, words: string, anchor: Anchor = 'start') {
+  return <text key={key} x={at(x)} y={at(y)} textAnchor={anchor} className={className}>{words}</text>;
 }
 
 /** A rule across or down the drawing at one tick: the zero line, or a grid line. Both are drawn thin in the line colour. */
-function Rule({ n, x1, y1, x2, y2 }: { n: number; x1: number; y1: number; x2: number; y2: number }) {
-  return <line className={n === 0 ? 'chart-zero' : 'chart-grid'} x1={at(x1)} y1={at(y1)} x2={at(x2)} y2={at(y2)} />;
+function rule(key: string, n: number, x1: number, y1: number, x2: number, y2: number) {
+  return <line key={key} className={n === 0 ? 'chart-zero' : 'chart-grid'} x1={at(x1)} y1={at(y1)} x2={at(x2)} y2={at(y2)} />;
 }
 
 /** A line chart's marker of `shape`, centred on `x`, `y`. The ring and the box are hollow; the others are filled. */
-function MarkerShape({ shape, x, y, colour, series }: { shape: Marker; x: number; y: number; colour: string; series?: number }) {
+function marker(key: string, shape: Marker, x: number, y: number, colour: string, series?: number) {
   const common = { className: shape === 'ring' || shape === 'box' ? 'chart-marker chart-hollow' : 'chart-marker', 'data-shape': shape, 'data-series': series };
   const hollow = { fill: 'none', stroke: colour, strokeWidth: 2 };
   const path = (points: [number, number][]) => `M${points.map(([dx, dy]) => `${at(x + dx)} ${at(y + dy)}`).join(' L')} Z`;
   switch (shape) {
-    case 'circle': return <circle {...common} cx={at(x)} cy={at(y)} r={4.5} fill={colour} />;
-    case 'ring': return <circle {...common} cx={at(x)} cy={at(y)} r={4} {...hollow} />;
-    case 'square': return <rect {...common} x={at(x - 4)} y={at(y - 4)} width={8} height={8} fill={colour} />;
-    case 'box': return <rect {...common} x={at(x - 3.5)} y={at(y - 3.5)} width={7} height={7} {...hollow} />;
-    case 'triangle': return <path {...common} d={path([[0, -5.5], [5.5, 4], [-5.5, 4]])} fill={colour} />;
-    case 'triangle-down': return <path {...common} d={path([[0, 5.5], [-5.5, -4], [5.5, -4]])} fill={colour} />;
-    case 'diamond': return <path {...common} d={path([[0, -6], [6, 0], [0, 6], [-6, 0]])} fill={colour} />;
-    case 'plus': return <path {...common} fill={colour}
+    case 'circle': return <circle key={key} {...common} cx={at(x)} cy={at(y)} r={4.5} fill={colour} />;
+    case 'ring': return <circle key={key} {...common} cx={at(x)} cy={at(y)} r={4} {...hollow} />;
+    case 'square': return <rect key={key} {...common} x={at(x - 4)} y={at(y - 4)} width={8} height={8} fill={colour} />;
+    case 'box': return <rect key={key} {...common} x={at(x - 3.5)} y={at(y - 3.5)} width={7} height={7} {...hollow} />;
+    case 'triangle': return <path key={key} {...common} d={path([[0, -5.5], [5.5, 4], [-5.5, 4]])} fill={colour} />;
+    case 'triangle-down': return <path key={key} {...common} d={path([[0, 5.5], [-5.5, -4], [5.5, -4]])} fill={colour} />;
+    case 'diamond': return <path key={key} {...common} d={path([[0, -6], [6, 0], [0, 6], [-6, 0]])} fill={colour} />;
+    case 'plus': return <path key={key} {...common} fill={colour}
       d={path([[-1.75, -5.5], [1.75, -5.5], [1.75, -1.75], [5.5, -1.75], [5.5, 1.75], [1.75, 1.75], [1.75, 5.5], [-1.75, 5.5], [-1.75, 1.75], [-5.5, 1.75], [-5.5, -1.75], [-1.75, -1.75]])} />;
   }
 }
@@ -97,8 +107,8 @@ function barDrawing(model: SeriesModel, width: number, narrow: boolean): Drawing
   if (lying) {
     const rows = model.groups.length;
     const bottom = 4 + 28 * rows;
-    const namesRoom = Math.min(widest(model.groups.map((g) => g.name)) + 8, narrow ? 112 : 200);
-    const valueWidth = widest(values.flatMap((v) => (v === null ? [] : [v])));
+    const namesRoom = Math.min(widest(model.groups.map((g) => g.name)) + 8, narrow ? 104 : 200);
+    const valueWidth = widest(values.flatMap((v) => (v === null ? [] : [v])), true);
     const valuesRoom = valueWidth > 0 && valueWidth + 8 <= (width * 2) / 5 ? valueWidth + 8 : 0;
     const left = namesRoom;
     const right = width - valuesRoom - 4;
@@ -117,17 +127,17 @@ function barDrawing(model: SeriesModel, width: number, narrow: boolean): Drawing
     const shown = apart(ticks) ? ticks : apart([first, last]) ? [first, last] : [last];
     const body = (
       <>
-        {ticks.map((t) => <Rule key={`r${t.text}`} n={t.n} x1={xOf(t.n)} y1={4} x2={xOf(t.n)} y2={bottom} />)}
+        {ticks.map((t) => rule(`r${t.text}`, t.n, xOf(t.n), 4, xOf(t.n), bottom))}
         {stacks.flatMap((stack, g) => stack.parts.map((part) => {
           const [a, b] = [xOf(part.from), xOf(part.to)];
           return bar(g, part, Math.min(a, b), 4 + 28 * g + 5, Math.abs(b - a), 18);
         }))}
         {model.groups.map((group, g) => (
-          <Text key={`n${g}`} className="chart-name" x={namesRoom - 6} y={4 + 28 * g + 18} anchor="end">{fitText(group.name, namesRoom - 8)}</Text>
+          text(`n${g}`, 'chart-name', namesRoom - 6, 4 + 28 * g + 18, fitText(group.name, namesRoom - 8), 'end')
         ))}
         {valuesRoom > 0 ? values.map((v, g) => (v === null ? null
-          : <Text key={`v${g}`} className="chart-value" x={width - 2} y={4 + 28 * g + 18} anchor="end">{v}</Text>)) : null}
-        {shown.map((t) => <Text key={`t${t.text}`} className="chart-tick" x={xOf(t.n)} y={bottom + 16} anchor={anchorOf(t)}>{t.text}</Text>)}
+          : text(`v${g}`, 'chart-value', width - 2, 4 + 28 * g + 18, v, 'end'))) : null}
+        {shown.map((t) => text(`t${t.text}`, 'chart-tick', xOf(t.n), bottom + 16, t.text, anchorOf(t)))}
       </>
     );
     return { width, height: bottom + 24, body, orient: 'horizontal' };
@@ -141,22 +151,22 @@ function barDrawing(model: SeriesModel, width: number, narrow: boolean): Drawing
   const barWidth = Math.min(band * 0.7, 72);
   const body = (
     <>
-      {scale.ticks.map((t) => <Rule key={`r${t.text}`} n={t.n} x1={room} y1={yOf(t.n)} x2={width} y2={yOf(t.n)} />)}
-      {scale.ticks.map((t) => <Text key={`t${t.text}`} className="chart-tick" x={room - 6} y={yOf(t.n) + 4} anchor="end">{t.text}</Text>)}
+      {scale.ticks.map((t) => rule(`r${t.text}`, t.n, room, yOf(t.n), width, yOf(t.n)))}
+      {scale.ticks.map((t) => text(`t${t.text}`, 'chart-tick', room - 6, yOf(t.n) + 4, t.text, 'end'))}
       {stacks.flatMap((stack, g) => stack.parts.map((part) => {
         const [a, b] = [yOf(part.from), yOf(part.to)];
         return bar(g, part, room + band * g + (band - barWidth) / 2, Math.min(a, b), barWidth, Math.abs(b - a));
       }))}
       {values.map((v, g) => {
-        if (v === null || textWidth(v) > band - 4) return null;
+        if (v === null || textWidth(v, true) > band - 4) return null;
         const { above, below } = stacks[g]!;
         // A stack only below zero has its value under it, unless that would run into the names: then it sits on the zero line.
         const onlyBelow = above === 0 && below < 0;
         const y = !onlyBelow ? yOf(above) - 4 : yOf(below) + 14 <= bottom + 6 ? yOf(below) + 14 : yOf(0) - 4;
-        return <Text key={`v${g}`} className="chart-value" x={room + band * (g + 0.5)} y={y} anchor="middle">{v}</Text>;
+        return text(`v${g}`, 'chart-value', room + band * (g + 0.5), y, v, 'middle');
       })}
       {model.groups.map((group, g) => (
-        <Text key={`n${g}`} className="chart-name" x={room + band * (g + 0.5)} y={height - 8} anchor="middle">{fitText(group.name, band - 6)}</Text>
+        text(`n${g}`, 'chart-name', room + band * (g + 0.5), height - 8, fitText(group.name, band - 6), 'middle')
       ))}
     </>
   );
@@ -164,23 +174,30 @@ function barDrawing(model: SeriesModel, width: number, narrow: boolean): Drawing
 }
 
 /**
- * Which groups of a line chart are named: every `k`th from the first, `k` the smallest that keeps each name 8 apart from
- * the next and inside the drawing. The first is anchored at its start and the last group at its end; a name that would
- * still pass an edge is left out.
+ * Which groups of a line chart are named: the last always, anchored at its end; before it every `k`th from the first (the
+ * first anchored at its start, the others at their middle), `k` the smallest that keeps each name 8 clear of the next.
+ * A name that would run into the last is left out. Each is fitted to `NAME_ROOM`.
  */
 function lineNames(names: string[], xs: number[], width: number) {
-  const fitted = names.map((name) => fitText(name, 98));
-  for (let k = 1; k <= names.length; k++) {
-    const shown: { g: number; anchor: Anchor; from: number; to: number }[] = [];
-    for (let g = 0; g < names.length; g += k) {
-      const [x, w] = [xs[g]!, textWidth(fitted[g]!)];
-      const anchor: Anchor = names.length === 1 ? 'middle' : g === 0 ? 'start' : g === names.length - 1 ? 'end' : 'middle';
-      const [from, to] = spanOf(x, w, anchor);
-      if (from >= 0 && to <= width) shown.push({ g, anchor, from, to });
+  const fitted = names.map((name) => fitText(name, NAME_ROOM));
+  const count = names.length;
+  type Shown = { g: number; anchor: Anchor; from: number; to: number };
+  const shownAt = (g: number, anchor: Anchor): Shown => {
+    const [from, to] = spanOf(xs[g]!, textWidth(fitted[g]!), anchor);
+    return { g, anchor, from, to };
+  };
+  const named = (shown: Shown[]) => shown.map((s) => ({ g: s.g, anchor: s.anchor, text: fitted[s.g]! }));
+  if (count === 1) return named([shownAt(0, 'middle')]);
+  const last = shownAt(count - 1, 'end');
+  for (let k = 1; k < count; k++) {
+    const shown: Shown[] = [];
+    for (let g = 0; g < count - 1; g += k) {
+      const one = shownAt(g, g === 0 ? 'start' : 'middle');
+      if (one.from >= 0 && one.to + 8 <= last.from) shown.push(one);
     }
-    if (shown.every((s, i) => i === 0 || s.from - shown[i - 1]!.to >= 8)) return shown.map((s) => ({ g: s.g, anchor: s.anchor, text: fitted[s.g]! }));
+    if (shown.every((s, i) => i === 0 || s.from - shown[i - 1]!.to >= 8)) return named([...shown, last]);
   }
-  return [];
+  return named([last]);
 }
 
 function lineDrawing(model: SeriesModel, width: number, narrow: boolean): Drawing {
@@ -198,10 +215,8 @@ function lineDrawing(model: SeriesModel, width: number, narrow: boolean): Drawin
   const names = lineNames(model.groups.map((g) => g.name), xs, width);
   const body = (
     <>
-      {scale.ticks.map((t) => <Rule key={`r${t.text}`} n={t.n} x1={room} y1={yOf(t.n)} x2={width} y2={yOf(t.n)} />)}
-      {scale.ticks.map((t) => (within
-        ? <Text key={`t${t.text}`} className="chart-tick" x={4} y={yOf(t.n) - 4}>{t.text}</Text>
-        : <Text key={`t${t.text}`} className="chart-tick" x={room - 6} y={yOf(t.n) + 4} anchor="end">{t.text}</Text>))}
+      {scale.ticks.map((t) => rule(`r${t.text}`, t.n, room, yOf(t.n), width, yOf(t.n)))}
+      {within ? null : scale.ticks.map((t) => text(`t${t.text}`, 'chart-tick', room - 6, yOf(t.n) + 4, t.text, 'end'))}
       {model.series.map((series, s) => {
         let joined = false;
         const strokes: string[] = [];
@@ -212,8 +227,10 @@ function lineDrawing(model: SeriesModel, width: number, narrow: boolean): Drawin
         return strokes.length === 0 ? null : <path key={`l${s}`} className="chart-line" data-series={s} d={strokes.join(' ')} fill="none" stroke={colourOf(s)} strokeWidth={2} strokeLinejoin="round" />;
       })}
       {model.series.map((series, s) => series.values.map((v, g) => (v
-        ? <MarkerShape key={`m${s}-${g}`} shape={MARKERS[s % MARKERS.length]!} x={xs[g]!} y={yOf(v.n)} colour={colourOf(s)} series={s} /> : null)))}
-      {names.map((n) => <Text key={`n${n.g}`} className="chart-name" x={xs[n.g]!} y={height - 8} anchor={n.anchor}>{n.text}</Text>)}
+        ? marker(`m${s}-${g}`, MARKERS[s % MARKERS.length]!, xs[g]!, yOf(v.n), colourOf(s), s) : null)))}
+      {names.map((n) => text(`n${n.g}`, 'chart-name', xs[n.g]!, height - 8, n.text, n.anchor))}
+      {/* Ticks inside the drawing go over the lines and markers, with a halo of the paper, so no mark hides a digit. */}
+      {within ? scale.ticks.map((t) => text(`t${t.text}`, 'chart-tick chart-halo', 4, yOf(t.n) - 4, t.text)) : null}
     </>
   );
   return { width, height, body };
@@ -244,7 +261,7 @@ function Legend({ items }: { items: LegendItem[] }) {
         <li key={i}>
           <svg width={14} height={14} viewBox="0 0 14 14" aria-hidden="true" focusable="false">
             {item.marker
-              ? <MarkerShape shape={item.marker} x={7} y={7} colour={item.colour} />
+              ? marker('m', item.marker, 7, 7, item.colour)
               : <rect x={1} y={1} width={12} height={12} fill={item.colour} />}
           </svg>
           <span>{item.name}</span>
@@ -254,13 +271,25 @@ function Legend({ items }: { items: LegendItem[] }) {
   );
 }
 
-/** `narrow` draws for a phone or a tile: 328 units wide, bars lying down. */
-export function ChartView({ model, name, narrow }: { model: ChartModel; name: string; narrow: boolean }) {
-  const id = useId();
-  if (model.kind === 'none') return model.reason === null ? null : <p className="chart-none">{model.reason}</p>;
+/** The drawing of a chart that is drawn, and how many of its places could not be worked out. */
+function drawingOf(model: Exclude<ChartModel, { kind: 'none' }>, narrow: boolean) {
   const width = narrow ? NARROW : WIDE;
+  unplaced = 0;
   const drawing = model.kind === 'pie' ? pieDrawing(model, width, narrow)
     : model.kind === 'bar' ? barDrawing(model, width, narrow) : lineDrawing(model, width, narrow);
+  return { drawing, unplaced };
+}
+
+/** `narrow` draws for a phone or a tile: 296 units wide, bars lying down. */
+export function ChartView({ model, name, narrow }: { model: ChartModel; name: string; narrow: boolean }) {
+  const id = useId();
+  const drawn = model.kind === 'none' ? null : drawingOf(model, narrow);
+  const lost = drawn?.unplaced ?? 0;
+  useEffect(() => {
+    if (lost > 0) console.error(`The chart "${name}" has ${lost} ${lost === 1 ? 'place' : 'places'} that could not be worked out, drawn at 0.`);
+  }, [lost, name]);
+  if (model.kind === 'none') return model.reason === null ? null : <p className="chart-none">{model.reason}</p>;
+  const { drawing } = drawn!;
   const legend: LegendItem[] | null = model.kind === 'pie'
     ? model.slices.map((slice, s) => ({ name: slice.value.text === null ? slice.name : `${slice.name}: ${slice.value.text}`, colour: colourOf(s) }))
     : model.legend ? model.series.map((series, s) => ({ name: series.name, colour: colourOf(s), marker: model.kind === 'line' ? MARKERS[s % MARKERS.length] : undefined }))

@@ -1,7 +1,7 @@
 import type { SummaryGroup, SummaryResult } from '@shortline/shared';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CHART_COLOURS, CHART_MESSAGES, chartModel, chartNumber, compareDecimal, fitText, otherText, scaleFor, tickText } from './chartModel';
+import { CHART_COLOURS, CHART_MESSAGES, chartModel, chartNumber, compareDecimal, fitText, otherText, scaleFor, textWidth, tickText } from './chartModel';
 import { loadsByUnitResult, loadsResult, manyGroups } from './fixtures';
 
 const names = { groups: ['Farm unit'], values: ['Sum of Net weight', 'Average of Net weight'] };
@@ -257,7 +257,11 @@ test('a line\'s scale spans its values with round ticks, and holds zero when the
   expect(texts([61, 99], true)).toEqual(['60', '70', '80', '90', '100']);
   // Ends that fall on a step get no tick past them, though dividing by the step rounds below (1.2 / 0.1) or above (1.12 / 0.01).
   expect([texts([1.2, 1.5]), texts([1.09, 1.12])]).toEqual([['1.2', '1.3', '1.4', '1.5'], ['1.09', '1.1', '1.11', '1.12']]);
-  // Values whose difference is lost against their size are drawn as equal.
+  // Values whose difference is lost against their size are drawn as equal: from zero to the one farthest from zero.
+  for (const values of [[1e15, 1e15 + 0.125], [4e15, 4e15 + 1], [-4e15, -4e15 - 1], [1e15 + 0.125, 1e15]]) {
+    const s = scaleFor(values, false, true);
+    expect([values, s.lo <= Math.min(...values), s.hi >= Math.max(...values), plain(s)]).toEqual([values, true, true, true]);
+  }
   expect(texts([999999999999999.9, 999999999999999.8])).toEqual(['0', '500,000,000,000,000', '1,000,000,000,000,000']);
   expect(texts([1000.5, 1001], true)).toEqual(['1,000', '1,001']);
   // All equal, or one group: from zero to the value, as a bar would be.
@@ -281,21 +285,40 @@ test('a line\'s scale spans its values with round ticks, and holds zero when the
   }
 });
 
+test('a text takes at least the room it takes in the app\'s font: digits, capitals, East Asian characters, emoji and bold values', () => {
+  // Measured at 12 px in Chromium and WebKit with the app's font (system-ui, Inter on the machine measured), in units.
+  const measured: [string, boolean, number][] = [
+    ['0123456789', false, 71.16], ['0123456789', true, 73.42], ['ABCDEFGHIJKLMNOPQRSTUVWXYZ', false, 212.63],
+    ['abcdefghijklmnopqrstuvwxyz', false, 167], ['北農場の第一区画トウモロコシ', false, 168], ['북쪽농장', false, 44.16],
+    ['ＡＢＣ１２３', false, 72], ['🚜🌽🐄', false, 45], ['👨‍👩‍👧', false, 15], ['…', false, 10.38],
+    ['44000000530810539.62', true, 148.42], ['60,000,000,000,000,000', false, 142.81],
+  ];
+  for (const [text, bold, width] of measured) expect([text, bold, textWidth(text, bold) >= width]).toEqual([text, bold, true]);
+  expect([textWidth('0'), textWidth('A'), textWidth('a'), textWidth('北'), textWidth('🚜'), textWidth('e\u0301'), textWidth('10', true)])
+    .toEqual([7.6, 8.4, 7, 12, 15, 7, 7.6 * 2 * 1.1]);
+});
+
+test('a long East Asian name is cut to its room by its real width, so it is never wider than the room', () => {
+  const name = '北農場の第一区画トウモロコシ畑';
+  for (const room of [96, 104, 192]) expect(textWidth(fitText(name, room))).toBeLessThanOrEqual(room);
+  expect(fitText(name, 96)).toBe('北農場の第一区…');
+});
+
 test('a name too long for its room is cut with an ellipsis', () => {
-  expect([fitText('North 40', 70), fitText('North 40 and the lower meadow', 70), fitText('North 40', 10), fitText('🚜🚜🚜🚜', 21)]).toEqual(['North 40', 'North 40 …', '', '🚜🚜…']);
+  expect([fitText('North 40', 70), fitText('North 40 and the lower meadow', 70), fitText('North 40', 10), fitText('🚜🚜🚜🚜', 45)]).toEqual(['North 40', 'North 40…', '', '🚜🚜…']);
 });
 
 test('a name is cut between whole characters as a reader sees them, never inside one', () => {
   const family = '👨‍👩‍👧';
-  // The family is five code points, so it takes the room of five.
-  expect([fitText(`${family} farm`, 70), fitText(`${family} farm`, 49), fitText(`${family} farm`, 42), fitText(`${family} farm`, 28)])
+  // The family is five code points drawn as one emoji, so it takes the room of one emoji (15); the ellipsis takes 10.5.
+  expect([fitText(`${family} farm`, 70), fitText(`${family} farm`, 35), fitText(`${family} farm`, 28), fitText(`${family} farm`, 20)])
     .toEqual([`${family} farm`, `${family} …`, `${family}…`, '']);
   expect(fitText('Cafe\u0301 du nord', 42)).toBe('Cafe\u0301…');
   // Without Intl.Segmenter the cut is between code points.
   const segmenter = Intl.Segmenter;
   try {
     (Intl as { Segmenter?: unknown }).Segmenter = undefined;
-    expect([fitText('🚜🚜🚜🚜', 21), fitText('North 40 and the lower meadow', 70)]).toEqual(['🚜🚜…', 'North 40 …']);
+    expect([fitText('🚜🚜🚜🚜', 45), fitText('North 40 and the lower meadow', 70)]).toEqual(['🚜🚜…', 'North 40…']);
   } finally {
     (Intl as { Segmenter?: unknown }).Segmenter = segmenter;
   }
@@ -335,6 +358,12 @@ const MACHADO_2009: Record<string, number[][] | null> = {
 };
 /** The least CIE76 difference every pair of the colours keeps, as each kind of vision sees them. */
 const LEAST_DIFFERENCE: Record<string, number> = { unsimulated: 8, deuteranopia: 8, protanopia: 8, tritanopia: 8 };
+/**
+ * The least difference of the first four as measured (blue, vermillion, wine, pink: of every four of the seven colours
+ * before black, the four whose least difference under the worst kind of vision is the largest, 22.38 against 16.97 for
+ * blue, vermillion, green and wine).
+ */
+const LEAST_FIRST_FOUR: Record<string, number> = { unsimulated: 28.57, deuteranopia: 26.16, protanopia: 22.38, tritanopia: 30.63 };
 
 /** A colour in CIELAB (D65) as seen with `matrix` (none: as it is). */
 const seenLab = (hex: string, matrix: number[][] | null) => {
@@ -356,7 +385,7 @@ test('the eight series colours stay apart as people with each kind of colour bli
   };
   for (const [kind, matrix] of Object.entries(MACHADO_2009)) {
     expect(least(CHART_COLOURS, matrix), kind).toBeGreaterThanOrEqual(LEAST_DIFFERENCE[kind]!);
-    // The first four are the colours most charts use: they keep three times the distance.
-    expect(least(CHART_COLOURS.slice(0, 4), matrix), `${kind}, the first four`).toBeGreaterThanOrEqual(3 * LEAST_DIFFERENCE[kind]!);
+    // The first four are the colours most charts use: they keep the distance they were chosen for.
+    expect(least(CHART_COLOURS.slice(0, 4), matrix), `${kind}, the first four`).toBeGreaterThanOrEqual(LEAST_FIRST_FOUR[kind]!);
   }
 });

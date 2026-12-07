@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react';
+import { vi } from 'vitest';
 import type { SummaryGroup, SummaryResult } from '@shortline/shared';
 import { ChartView, MARKERS } from './Charts';
 import { CHART_COLOURS, chartModel, textWidth, type ChartModel } from './chartModel';
@@ -36,18 +37,18 @@ test('a bar chart on a desktop: one image with a name and a description in words
   sound(root);
 });
 
-test('on a phone the bars lie down in 328 units: each name beside its bar, cut with an ellipsis when long, each value in its own place at the right', () => {
+test('on a phone the bars lie down in 296 units: each name beside its bar, cut with an ellipsis when long, each value in its own place at the right', () => {
   const long = result([group('North 40 and the lower meadow', 3, ['150000.3']), group('South 80', 1, ['30999.5'])]);
   const root = draw(chartModel(long, { type: 'bar', value: 1 }, names), true);
   const img = screen.getByRole('img', { name: 'Loads this month by farm unit, bar chart' });
-  expect([img.getAttribute('data-orient'), img.getAttribute('viewBox'), img.getAttribute('width')]).toEqual(['horizontal', '0 0 328 84', '328']);
-  expect(texts(root, '.chart-name')).toEqual(['North 40 and …', 'South 80']);
+  expect([img.getAttribute('data-orient'), img.getAttribute('viewBox'), img.getAttribute('width')]).toEqual(['horizontal', '0 0 296 84', '296']);
+  expect(texts(root, '.chart-name')).toEqual(['North 40 an…', 'South 80']);
   expect(texts(root, '.chart-value')).toEqual(['150000.3', '30999.5']);
   const bars = Array.from(root.querySelectorAll('.chart-bar'));
   expect(num(bars[0]!, 'width') / num(bars[1]!, 'width')).toBeCloseTo(150000.3 / 30999.5, 1);
   // Nothing is drawn past the drawing's edge, and no bar runs under the values.
-  for (const bar of bars) expect(num(bar, 'x') + num(bar, 'width')).toBeLessThanOrEqual(328 - 64);
-  for (const t of root.querySelectorAll('text')) expect(num(t, 'x')).toBeLessThanOrEqual(328);
+  for (const bar of bars) expect(num(bar, 'x') + num(bar, 'width')).toBeLessThanOrEqual(296 - 74);
+  for (const t of root.querySelectorAll('text')) expect(num(t, 'x')).toBeLessThanOrEqual(296);
   sound(root);
 });
 
@@ -82,7 +83,7 @@ test('a value of seventeen digits draws: plain grouped ticks, no number that cou
   // On a phone the values have no room beside the bars: they are left out, never cut or rounded.
   expect(texts(phone, '.chart-value')).toEqual([]);
   expect(texts(phone, '.chart-tick')).toEqual(['0', '60,000,000,000,000,000']);
-  for (const bar of phone.querySelectorAll('.chart-bar')) expect(num(bar, 'x') + num(bar, 'width')).toBeLessThanOrEqual(328);
+  for (const bar of phone.querySelectorAll('.chart-bar')) expect(num(bar, 'x') + num(bar, 'width')).toBeLessThanOrEqual(296);
   sound(phone);
   const line = draw(chartModel(huge, { type: 'line', value: 1 }, names), true);
   expect(texts(line, '.chart-tick')).toEqual(['0', '20,000,000,000,000,000', '40,000,000,000,000,000', '60,000,000,000,000,000']);
@@ -186,7 +187,7 @@ function inside(root: Element) {
     if (d !== null) for (const token of d.split(/[\s,]+|(?=[MLAZ])|(?<=[MLAZ])/).filter((t) => t !== '' && !/^[MLAZ]$/.test(t))) expect(token, d).toMatch(plainNumber);
   }
   for (const t of svg.querySelectorAll('text')) {
-    const [x, y, w] = [num(t, 'x'), num(t, 'y'), textWidth(t.textContent ?? '')];
+    const [x, y, w] = [num(t, 'x'), num(t, 'y'), textWidth(t.textContent ?? '', t.classList.contains('chart-value'))];
     const anchor = t.getAttribute('text-anchor') ?? 'start';
     const start = anchor === 'end' ? x - w : anchor === 'middle' ? x - w / 2 : x;
     expect([t.textContent, start >= 0, start + w <= width, y - 9 >= 0, y + 3 <= height]).toEqual([t.textContent, true, true, true, true]);
@@ -213,7 +214,7 @@ const stacked = (units: number, crops: number): SummaryResult => result(Array.fr
   group(`Farm unit ${u + 1}`, crops, [String(((u + 1) * crops * (crops + 1) * 1000) / 2)],
     Array.from({ length: crops }, (_, c) => group(`Crop ${c + 1}`, 1, [String((u + 1) * (c + 1) * 1000)])))));
 
-test('hard cases draw inside the drawing at 640 and at 328, every coordinate plain and every value whole or left out', () => {
+test('hard cases draw inside the drawing at 640 and at 296, every coordinate plain and every value whole or left out', () => {
   const huge = result([group('North 40', 1, ['44000000530810539.62']), group('South 80', 1, ['0.000001'])]);
   const longNames = result([group('The far north pivot beside the river road', 1, ['12.5']), group('South', 1, ['7'])]);
   const months = result(['January 2026', 'February 2026', 'March 2026', 'April 2026', 'May 2026', 'June 2026', 'July 2026', 'August 2026',
@@ -241,7 +242,12 @@ test('hard cases draw inside the drawing at 640 and at 328, every coordinate pla
     ['pie of one', result([group('Only', 1, ['5'])]), 'pie', names],
     ['pie with nothing', result([group('A', 1, ['5']), group('B', 1, ['0']), group('C', 1, ['2'])]), 'pie', names],
     ['pie with Other', manyGroups(12), 'pie', names],
+    ['East Asian names', result([group('北農場の第一区画トウモロコシ畑', 1, ['1200']), group('남쪽 농장 두 번째 구역', 1, ['800']), group('🚜🌽 Feld', 1, ['5'])]), 'bar', names],
+    ['East Asian line', result(['北農場の第一区画トウモロコシ畑', '남쪽 농장 두 번째 구역', '東'].map((name, i) => group(name, 1, [String(i + 1)]))), 'line', names],
   ];
+  // A place that could not be worked out is drawn at 0 and said with console.error: none of these has one.
+  const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
   for (const [what, r, type, n] of cases) {
     const model = chartModel(r, { type, value: 1 }, n);
     expect([what, model.kind]).toEqual([what, type]);
@@ -250,11 +256,61 @@ test('hard cases draw inside the drawing at 640 and at 328, every coordinate pla
       const root = draw(model, narrow);
       inside(root);
       for (const value of texts(root, '.chart-value')) expect(arrived.has(value), `${what}: ${value}`).toBe(true);
-      if (narrow && type !== 'pie') expect(root.querySelector('svg')!.getAttribute('width')).toBe('328');
+      if (narrow && type !== 'pie') expect(root.querySelector('svg')!.getAttribute('width')).toBe('296');
       if (narrow && type === 'bar') expect(root.querySelector('svg')!.getAttribute('data-orient')).toBe('horizontal');
       root.remove();
     }
   }
+  expect(error).not.toHaveBeenCalled();
+  } finally {
+    error.mockRestore();
+  }
+});
+
+test('a place that cannot be worked out is drawn at 0 and said once, in words, for the chart', () => {
+  const broken: ChartModel = { kind: 'bar', legend: false, whole: false, notes: [], description: 'Broken.',
+    groups: [{ name: 'A', value: { n: Number.NaN, text: '1' } }], series: [{ name: 'Sum', values: [{ n: Number.NaN, text: '1' }] }] };
+  const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    const root = draw(broken);
+    sound(root);
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(String(error.mock.calls[0]![0])).toMatch(/^The chart "Loads this month by farm unit" has \d+ places? that could not be worked out, drawn at 0\.$/);
+  } finally {
+    error.mockRestore();
+  }
+});
+
+test('a line chart of twelve months names the first and the last month, at 640 and at 296', () => {
+  const months = result(['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+    .map((m, i) => group(`${m} 2026`, 1, [String(i * 3 + 1)])));
+  for (const narrow of [false, true]) {
+    const root = draw(chartModel(months, { type: 'line', value: 1 }, names), narrow);
+    const shown = texts(root, '.chart-name');
+    expect([shown[0], shown.at(-1)]).toEqual(['January 2026', 'December 2026']);
+    expect(root.querySelectorAll('.chart-name')[shown.length - 1]!.getAttribute('text-anchor')).toBe('end');
+    inside(root);
+    root.remove();
+  }
+  // Two groups whose names cannot both fit: the last is named.
+  const two = draw(chartModel(result([group('A very long name of a group', 1, ['1']), group('Another long group name here', 1, ['2'])]), { type: 'line', value: 1 }, names), true);
+  expect(texts(two, '.chart-name').at(-1)).toMatch(/^Another/);
+  inside(two);
+});
+
+test('tick texts inside a line chart are drawn over its lines and markers, with a halo of the paper', () => {
+  const huge = result([group('North 40', 1, ['44000000530810539.62']), group('South 80', 1, ['0.000001'])]);
+  const root = draw(chartModel(huge, { type: 'line', value: 1 }, names), true);
+  const ticks = Array.from(root.querySelectorAll('.chart-tick'));
+  expect(ticks.length).toBe(4);
+  const marks = Array.from(root.querySelectorAll('svg[role="img"] .chart-line, svg[role="img"] .chart-marker'));
+  for (const tick of ticks) {
+    expect(tick.classList.contains('chart-halo')).toBe(true);
+    for (const mark of marks) expect(mark.compareDocumentPosition(tick) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+  // Ticks with a room of their own sit beside the drawing and need no halo.
+  const small = draw(chartModel(huge, { type: 'line', value: 1 }, names));
+  expect([small.querySelectorAll('.chart-tick').length, small.querySelectorAll('.chart-halo').length]).toEqual([4, 0]);
 });
 
 test('the names of a line chart\'s groups never run into each other, and a line of near-equal large values is not drawn flat', () => {

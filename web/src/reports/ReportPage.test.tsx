@@ -753,11 +753,11 @@ describe('a summary shown as a chart', () => {
       window.matchMedia = original;
     });
 
-    test('the bars lie down in a drawing 328 units wide, and the table is still beneath', async () => {
+    test('the bars lie down in a drawing 296 units wide, and the table is still beneath', async () => {
       charted(loadsByUnitResult);
       renderApp(<App />, '/reports/rp3');
       const chart = await screen.findByRole('img', { name: 'Loads this month by farm unit, bar chart' });
-      expect([chart.getAttribute('data-orient'), chart.getAttribute('width')]).toEqual(['horizontal', '328']);
+      expect([chart.getAttribute('data-orient'), chart.getAttribute('width')]).toEqual(['horizontal', '296']);
       expect(screen.getByRole('table', { name: 'Loads this month by farm unit' })).toBeInTheDocument();
     });
   });

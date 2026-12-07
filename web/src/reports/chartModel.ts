@@ -34,14 +34,45 @@ export const OTHER = 'Other';
 /**
  * The eight series colours, each 3:1 against the page and a tile, and apart from each other as people with each kind of
  * colour blindness see them: the Okabe-Ito set, four of them darkened, with Tol's wine in place of the orange (which,
- * darkened, matched the vermillion for a red-green colour-blind reader). The first four, which most charts use, are
- * the furthest apart.
+ * darkened, matched the vermillion for a red-green colour-blind reader). The first four, which most charts use, are the
+ * four of the seven that stay furthest apart; black is last, since a part of a stacked bar in solid black reads as a hole.
  */
-export const CHART_COLOURS = ['#0072B2', '#D55E00', '#882255', '#000000', '#C2739F', '#009E73', '#97902A', '#4795C1'] as const;
+export const CHART_COLOURS = ['#0072B2', '#D55E00', '#882255', '#C2739F', '#009E73', '#97902A', '#4795C1', '#000000'] as const;
 
 export const CHART_FONT = 12;
-/** The room a drawing allows a text: 7 units for each character (a code point). */
-export const textWidth = (text: string): number => Array.from(text).length * 7;
+/** Characters an East Asian script writes full width: Hangul, kana, CJK ideographs and their marks, full-width forms. */
+const WIDE = /[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uA000-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{20000}-\u{3FFFD}]/u;
+/** Code points that take no room of their own: joiners, variation selectors and combining marks. */
+const NO_ROOM = /[\u200B-\u200D\uFE00-\uFE0F\p{Mn}\p{Me}]/u;
+const ELLIPSIS_WIDTH = 10.5;
+
+/**
+ * The room one code point takes at the chart's 12 units, at least what it takes in the app's font: a full width East
+ * Asian character 12, a capital 8.4, a digit 7.6, the ellipsis 10.5, a joiner or a combining mark nothing, any other
+ * character 7.
+ */
+function charWidth(c: string): number {
+  if (NO_ROOM.test(c)) return 0;
+  if (WIDE.test(c)) return 12;
+  if (/[A-Z]/.test(c)) return 8.4;
+  if (/[0-9]/.test(c)) return 7.6;
+  return c === '…' ? ELLIPSIS_WIDTH : 7;
+}
+
+/** The room a character as a reader sees it takes: an emoji, however many code points it joins, 15. */
+function clusterWidth(cluster: string): number {
+  if (/\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(cluster)) return 15;
+  let width = 0;
+  for (const c of cluster) width += charWidth(c);
+  return width;
+}
+
+/** The room a drawing allows a text, by its characters as a reader sees them; a bold text takes a tenth more. */
+export const textWidth = (text: string, bold = false): number => {
+  let width = 0;
+  for (const cluster of clusters(text)) width += clusterWidth(cluster);
+  return bold ? width * 1.1 : width;
+};
 
 /** Whole digits with commas between each three: `2340` is `2,340`. */
 function groupDigits(digits: string): string {
@@ -227,9 +258,10 @@ export function scaleFor(values: number[], whole: boolean, line = false): Scale 
   if (m === undefined) { m = 1; e += 1; }
   if (whole && e < 0) { m = 1; e = 0; }
   const step = times(m, e);
-  // Values whose difference is lost against their size (a million millionth of it) are drawn as equal: from zero. So a
-  // tick's multiple of the step stays a whole number a JavaScript number holds exactly.
-  if (Math.max(Math.abs(low), Math.abs(high)) / step > 1e12) return scaleFor([least], whole, true);
+  // Values whose difference is lost against their size (a million millionth of it) are drawn as equal: from zero to
+  // the one farthest from zero, so every value is inside the scale. So a tick's multiple of the step stays a whole number
+  // a JavaScript number holds exactly.
+  if (Math.max(Math.abs(low), Math.abs(high)) / step > 1e12) return scaleFor([Math.abs(most) >= Math.abs(least) ? most : least], whole, true);
   const at = (k: number) => (k === 0 ? 0 : times(k * m, e));
   // The division may round across a multiple, by one at most; the ends are set right against the values themselves.
   let first = Math.floor(low / step);
@@ -250,18 +282,17 @@ function clusters(text: string): string[] {
 }
 
 /**
- * `text` as it fits `width` at `textWidth`'s 7 units a code point: whole when it does, else as many whole characters as
- * leave room for `…` after them, never cut inside a character a reader sees as one; nothing when none fits.
+ * `text` as it fits `width` by `textWidth`: whole when it does, else as many whole characters as leave room for `…` after
+ * them, never cut inside a character a reader sees as one; nothing when none fits.
  */
 export function fitText(text: string, width: number): string {
-  const room = Math.floor(width / 7);
-  if (Array.from(text).length <= room) return text;
-  if (!(room >= 2)) return '';
+  if (!(width > 0)) return '';
+  if (textWidth(text) <= width) return text;
   let kept = '';
   let used = 0;
   for (const cluster of clusters(text)) {
-    used += Array.from(cluster).length;
-    if (used > room - 1) break;
+    used += clusterWidth(cluster);
+    if (used + ELLIPSIS_WIDTH > width) break;
     kept += cluster;
   }
   return kept === '' ? '' : `${kept}…`;
