@@ -77,6 +77,8 @@ test('up to 8 reports of this app, each once: anything else is refused under rep
     const sent = typeof body === 'object' && body !== null ? { ...body, version: 2 } : body;
     await refused(saveHome(w.h.pool, w.ctx, sent), { reportIds: REPORTS });
   }
+  // One report twice is refused before anything is read, so even from an older version it is told as the list's fault.
+  await refused(saveHome(w.h.pool, w.ctx, { reportIds: [nine[0], nine[0]!.toUpperCase()], version: 1 }), { reportIds: REPORTS });
   for (const version of [undefined, 0, 1.5, '2', null]) await refused(saveHome(w.h.pool, w.ctx, { reportIds: [nine[0]], version }), { version: CHANGED });
   expect(await readHome(w.h.pool, w.ctx)).toEqual({ reportIds: nine.slice(0, 8), version: 2 });
   // The other app's own home takes its own report, and never this app's.
