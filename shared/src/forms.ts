@@ -1,6 +1,6 @@
 import { ATTACHMENT_CANT } from './files.js';
 import { isCalculatedFieldType, isPlainFieldType } from './formula/fields.js';
-import { PERSON_CANT } from './roles.js';
+import { PERSON_CANT } from './people.js';
 import type { FieldDef, FormDef, FormField, FormFieldInput, TableDef } from './types.js';
 
 export const DEFAULT_FORM_ID = 'default';

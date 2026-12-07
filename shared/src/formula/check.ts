@@ -2,7 +2,7 @@ import type {
   FieldDef, FormulaConfig, FormulaFn, FormulaNode, FormulaOp, FormulaType, RollupFn, TableDef,
 } from '../types.js';
 import { ATTACHMENT_CANT, attachmentInFormula } from '../files.js';
-import { PERSON_CANT, personInFormula } from '../roles.js';
+import { PERSON_CANT, personInFormula } from '../people.js';
 import { isPlainFieldType, plainFieldKind } from './fields.js';
 import { FORMULA_FUNCTIONS, isFormulaFn } from './functions.js';
 import { FORMULA_LIMITS, NUMBER_LITERAL, echoText, type FormulaError } from './limits.js';

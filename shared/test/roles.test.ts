@@ -92,6 +92,16 @@ test('a role nobody could use is refused, each problem at its part', () => {
   const forPerson = (records: Filter | null) => checkRole({ tables: { wo: { ...open, add: true, fields: { assigned: 'readOnly' }, records } } }, [person, equipment]);
   expect(forPerson(rule(c('assigned', 'isMe'))).ok).toBe(true);
   expect(forPerson(null)).toEqual({ ok: false, problems: { 'tables.wo.fields.assigned': ROLE_MESSAGES.requiredField } });
+  // A required field hidden by what follows counts as hidden: a required link to a table the role does not name.
+  const needsMachine = { ...orders, fields: orders.fields.map((f) => (f.id === 'machine' ? { ...f, required: true } : f)) };
+  const machineRole = (add: boolean) => checkRole({ tables: { wo: { ...open, add } } }, [needsMachine, equipment]);
+  expect(machineRole(true)).toEqual({ ok: false, problems: { 'tables.wo.fields.machine': ROLE_MESSAGES.requiredField } });
+  expect(machineRole(false).ok).toBe(true);
+  // What the rule fills is known only once the rule is sound: until then only the rule's own problem is given.
+  const broken = rule(c('status', 'is', 'Lost'), c('assigned', 'isMe'));
+  expect(problems(t({ add: true, fields: { title: 'readOnly' }, records: broken }))).toEqual({ 'tables.wo.records.0': "That choice is no longer one of this field's choices" });
+  expect(problems(t({ add: true, fields: { title: 'readOnly' }, records: rule(c('status', 'is', 'Done'), c('assigned', 'isMe')) })))
+    .toEqual({ 'tables.wo.fields.title': ROLE_MESSAGES.requiredField });
   // The rule: the filter model's own problems, then a field a rule cannot use, then one the role hides (itself or by what follows).
   expect(problems(t({ records: { match: 'some', conditions: [] } }))).toEqual({ 'tables.wo.records': 'Choose whether all or any of the conditions must match' });
   expect(problems(t({ records: rule(c('status', 'is', 'Lost'), c('assigned', 'is', { id: 'x' })) }))).toEqual({

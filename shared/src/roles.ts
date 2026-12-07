@@ -37,20 +37,7 @@ export const ROLE_MESSAGES = {
   seeAsGone: 'The role or person you were seeing this app as is no longer there.',
 } as const;
 
-export const PERSON_MESSAGES = {
-  pick: 'Pick a person from the list',
-  gone: 'That person is no longer in this app',
-} as const;
-
-/** What a person field can't be used for. */
-export const PERSON_CANT = {
-  nameRecords: "A person field can't name records",
-  beLookedUp: "A person field can't be shown by a lookup",
-  beRolledUp: "A person field can't be totalled by a rollup",
-  beDefaulted: "A person field can't be hidden or given a default",
-} as const;
-
-export const personInFormula = (name: string): string => `"${name}" holds a person, so a formula can't use it`;
+export { PERSON_CANT, PERSON_MESSAGES, personInFormula } from './people.js';
 
 /** Why a field can't be deleted while roles' rules use it: the roles, by name. */
 export const rolesUseField = (names: readonly string[]): string => `Roles depend on this field: ${names.join(', ')}`;
