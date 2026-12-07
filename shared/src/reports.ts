@@ -221,8 +221,9 @@ export function checkReport(
     else if (!Array.isArray(rawGroups) || rawGroups.length < 1 || rawGroups.length > REPORT_LIMITS.maxGroupLevels) problems.groups = REPORT_MESSAGES.groupsNeeded;
     else groups = checkList(rawGroups, 'groups', REPORT_LIMITS.maxGroupLevels, REPORT_MESSAGES.groupsNeeded, (g) => grouping(g, scope), problems);
     const values = checkList(own(raw, 'values'), 'values', REPORT_LIMITS.maxValues, REPORT_MESSAGES.valuesTooMany, (v) => totalOf(v, scope), problems);
-    if (values && hasRepeat(values)) problems.values = REPORT_MESSAGES.totalOnce;
-    const chart = checkChart(own(raw, 'chart'), groups, values);
+    const repeated = values !== null && hasRepeat(values);
+    if (repeated) problems.values = REPORT_MESSAGES.totalOnce;
+    const chart = checkChart(own(raw, 'chart'), groups, repeated ? null : values);
     if (chart.problem !== null) problems.chart = chart.problem;
     if (groups && values && chart.problem === null && Object.keys(problems).length === 0) {
       body = chart.value ? { kind: 'summary', groups, values, chart: chart.value } : { kind: 'summary', groups, values };

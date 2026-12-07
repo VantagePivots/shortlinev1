@@ -478,7 +478,6 @@ function failFirst(match: RegExp, error: object) {
   } as never);
 }
 
-
 test('a summary keeps its chart: stored as checked, read back, and run as the summary it is; a chart that does not fit is refused under chart', async () => {
   const w = await buildWorkshop(makeHarness);
   await w.order({ title: 'a', status: 'Open', cost: '0.1' });

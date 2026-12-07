@@ -247,4 +247,9 @@ test('a chart is judged against its groupings and values only where those are so
     .toEqual({ ok: false, problems: { 'values.0': REPORT_MESSAGES.totalField, chart: REPORT_MESSAGES.chartType } });
   expect(check({ ...byMachine, groups: [], chart: { type: 'pie', value: 7 } }))
     .toEqual({ ok: false, problems: { groups: REPORT_MESSAGES.groupsNeeded, chart: REPORT_MESSAGES.chartValue } });
+  // A values list with a problem of its own (here a repeat) is not judged against, and nor are unsound groups.
+  expect(check({ ...byMachine, values: [{ fieldId: 'total', fn: 'sum' }, { fieldId: 'total', fn: 'sum' }], chart: { type: 'bar', value: 3 } }))
+    .toEqual({ ok: false, problems: { values: REPORT_MESSAGES.totalOnce } });
+  expect(check({ ...byMachine, groups: [{ fieldId: 'nope', bucket: null, dir: 'asc' }], chart: { type: 'pie', value: 1 } }))
+    .toEqual({ ok: false, problems: { 'groups.0': REPORT_MESSAGES.groupField } });
 });
