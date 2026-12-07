@@ -21,6 +21,8 @@ export const CHART_MESSAGES = {
   negativePie: "A pie chart can't show a value below zero, so the chart is not drawn. The table has every value.",
   emptyPie: 'Every value is zero, so there is no pie to draw.',
   nothing: 'None of the groups has a value to draw.',
+  nothingDrawn: `None of the first ${REPORT_LIMITS.chartGroups} groups has a value to draw.`,
+  negativeStack: "A stacked bar chart can't show a value below zero, so the chart is not drawn. The table has every value.",
   groupsCut: `Showing the first ${REPORT_LIMITS.chartGroups} groups in the chart. The table has them all.`,
   linesCut: `Showing the first ${REPORT_LIMITS.chartSeries} lines in the chart. The table has them all.`,
 };
@@ -29,8 +31,13 @@ export const otherText = (rest: number): string =>
   `The ${REPORT_LIMITS.chartSeries - 1} largest are drawn as themselves and the other ${groupDigits(String(rest))} together as Other. The table has them all.`;
 export const OTHER = 'Other';
 
-/** The eight series colours: the Okabe-Ito set, four of them darkened to stand 3:1 against the page. */
-export const CHART_COLOURS = ['#0072B2', '#D55E00', '#009E73', '#BA8100', '#4795C1', '#C2739F', '#97902A', '#000000'] as const;
+/**
+ * The eight series colours, each 3:1 against the page and a tile, and apart from each other as people with each kind of
+ * colour blindness see them: the Okabe-Ito set, four of them darkened, with Tol's wine in place of the orange (which,
+ * darkened, matched the vermillion for a red-green colour-blind reader). The first four, which most charts use, are
+ * the furthest apart.
+ */
+export const CHART_COLOURS = ['#0072B2', '#D55E00', '#882255', '#000000', '#C2739F', '#009E73', '#97902A', '#4795C1'] as const;
 
 export const CHART_FONT = 12;
 /** The room a drawing allows a text: 7 units for each character (a code point). */
@@ -41,7 +48,11 @@ function groupDigits(digits: string): string {
   return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
-/** Beyond these sizes a drawing can't place a number (its scale would pass the largest JavaScript number, or reach zero). */
+/**
+ * Beyond these sizes a drawing can't place a number (its scale would pass the largest JavaScript number, or reach zero).
+ * No number Shortline stores or works out comes near them: a number field is `numeric(21,6)`, and a formula's numbers
+ * stay inside ±10^15.
+ */
 const LARGEST = 1e300;
 const SMALLEST = 1e-300;
 
@@ -52,6 +63,23 @@ export function chartNumber(text: string | null): number | null {
   if (n === 0) return 0;
   const size = Math.abs(n);
   return Number.isFinite(n) && size < LARGEST && size > SMALLEST ? n : null;
+}
+
+/** The parts of plain decimal text: its sign, its whole digits with no leading zeros, its fraction with no trailing ones. */
+function decimalParts(text: string): { negative: boolean; whole: string; fraction: string } {
+  const [whole = '', fraction = ''] = text.replace(/^-/, '').split('.');
+  const parts = { whole: whole.replace(/^0+/, ''), fraction: fraction.replace(/0+$/, '') };
+  return { negative: text.startsWith('-') && (parts.whole !== '' || parts.fraction !== ''), ...parts };
+}
+
+/** Which of two plain decimal texts is the larger, exactly: below zero when `a` is less, zero when equal, above when more. */
+export function compareDecimal(a: string, b: string): number {
+  const x = decimalParts(a);
+  const y = decimalParts(b);
+  if (x.negative !== y.negative) return x.negative ? -1 : 1;
+  const size = x.whole.length - y.whole.length || (x.whole < y.whole ? -1 : x.whole > y.whole ? 1 : 0)
+    || (x.fraction < y.fraction ? -1 : x.fraction > y.fraction ? 1 : 0);
+  return Math.sign(x.negative ? -size : size);
 }
 
 const countValue = (count: number): ChartValue => ({ n: count, text: groupDigits(String(count)) });
@@ -80,7 +108,9 @@ export function chartModel(result: SummaryResult, chart: ReportChart, names: { g
 
   const all = result.groups.map((group) => ({ name: group.label, value: valueOf(group) }));
   let top: ChartGroup | null = null;
-  for (const group of all) if (group.value && (top === null || group.value.n > top.value!.n)) top = group;
+  // The largest is told from the decimal text exactly (two values can share their nearest number); a count is exact.
+  const larger = (a: ChartValue, b: ChartValue) => (whole ? a.n > b.n : compareDecimal(a.text!, b.text!) > 0);
+  for (const group of all) if (group.value && (top === null || larger(group.value, top.value!))) top = group;
   const count = result.groups.length;
   const description = `${what} by ${names.groups.join(' and ')}. ${groupDigits(String(count))} ${count === 1 ? 'group' : 'groups'}.`
     + (top ? ` Largest: ${top.name}, ${top.value!.text}.` : '');
@@ -103,10 +133,16 @@ export function chartModel(result: SummaryResult, chart: ReportChart, names: { g
   const groups = all.slice(0, REPORT_LIMITS.chartGroups);
   const notes = result.groups.length > drawn.length ? [CHART_MESSAGES.groupsCut] : [];
   const nothing = (series: ChartSeries[]) => series.every((s) => s.values.every((v) => v === null));
+  const twoLevels = result.groups.some((group) => group.groups !== null);
+  /** Why nothing is drawn: the first 50 groups have no value, though a group after them may. */
+  const noneDrawn = (): ChartModel => {
+    const later = result.groups.slice(drawn.length).flatMap((group) => (twoLevels ? group.groups ?? [] : [group]));
+    return { kind: 'none', reason: later.some((group) => valueOf(group) !== null) ? CHART_MESSAGES.nothingDrawn : CHART_MESSAGES.nothing };
+  };
 
-  if (!result.groups.some((group) => group.groups !== null)) {
+  if (!twoLevels) {
     const series = [{ name: what, values: groups.map((g) => g.value) }];
-    if (nothing(series)) return { kind: 'none', reason: CHART_MESSAGES.nothing };
+    if (nothing(series)) return noneDrawn();
     return { kind: chart.type, groups, series, legend: false, whole, notes, description };
   }
 
@@ -125,12 +161,14 @@ export function chartModel(result: SummaryResult, chart: ReportChart, names: { g
       return inner ? valueOf(inner) : null;
     }),
   }));
-  if (nothing(series)) return { kind: 'none', reason: CHART_MESSAGES.nothing };
+  if (nothing(series)) return noneDrawn();
+  // A stack holds its parts on one side of zero; parts below zero would not add up to what the stack shows.
+  if (chart.type === 'bar' && series.some((s) => s.values.some((v) => v !== null && v.n < 0))) return { kind: 'none', reason: CHART_MESSAGES.negativeStack };
   if (series.length > limit && chart.type === 'line') {
     series = series.slice(0, limit);
     notes.push(CHART_MESSAGES.linesCut);
   } else if (series.length > limit) {
-    const kept = largest(series, limit - 1, (s) => s.values.reduce((sum, v) => sum + (v ? Math.abs(v.n) : 0), 0));
+    const kept = largest(series, limit - 1, (s) => s.values.reduce((sum, v) => sum + (v ? v.n : 0), 0));
     const rest = series.filter((_, i) => !kept.has(i));
     const other: ChartSeries = {
       name: OTHER,
@@ -165,15 +203,23 @@ const power = (e: number) => (e >= 0 ? 10 ** e : 1 / 10 ** -e);
 const times = (k: number, e: number) => (e >= 0 ? k * 10 ** e : k / 10 ** -e);
 
 /**
- * The scale that holds every value and zero: its step the smallest of 1, 2 or 5 times a power of ten that is at least a
- * quarter of the span (at least 1 when `whole`), its ticks the step's multiples from at or below the low end to at or
- * above the high end, so there are at most seven, each written exactly by `tickText`.
+ * The scale of a drawing: its step the smallest of 1, 2 or 5 times a power of ten that is at least a quarter of the
+ * span (at least 1 when `whole`), its ticks the step's multiples from at or below the lowest value to at or above the
+ * highest, so there are at most six, each written exactly by `tickText`.
+ *
+ * A bar's scale always holds zero, because a bar's length is its value. A `line`'s spans its values and holds zero only
+ * when they cross it or when the one nearest zero is no more than half as far from it as the farthest, so values close
+ * together far from zero are not drawn flat. All values equal (one group, say) give a line's scale from zero to the
+ * value, as a bar's; all zero gives 0 to 1.
  */
-export function scaleFor(values: number[], whole: boolean): Scale {
+export function scaleFor(values: number[], whole: boolean, line = false): Scale {
   const finite = values.filter((v) => Number.isFinite(v));
-  const low = Math.min(0, ...finite);
-  const top = Math.max(0, ...finite);
-  const high = top === low ? low + 1 : top;
+  const least = finite.length > 0 ? Math.min(...finite) : 0;
+  const most = finite.length > 0 ? Math.max(...finite) : 0;
+  const zero = !line || least === most || (least <= 0 && most >= 0) || (most > 0 ? least <= most / 2 : most >= least / 2);
+  const low = zero ? Math.min(0, least) : least;
+  let high = zero ? Math.max(0, most) : most;
+  if (high === low) high = low + 1;
   const span = high - low;
   let e = Math.floor(Math.log10(span / 4));
   if (power(e) > span / 4) e -= 1;
@@ -181,20 +227,42 @@ export function scaleFor(values: number[], whole: boolean): Scale {
   if (m === undefined) { m = 1; e += 1; }
   if (whole && e < 0) { m = 1; e = 0; }
   const step = times(m, e);
-  const first = Math.floor(low / step);
-  const last = Math.ceil(high / step);
+  // Values whose difference is lost against their size (a million millionth of it) are drawn as equal: from zero. So a
+  // tick's multiple of the step stays a whole number a JavaScript number holds exactly.
+  if (Math.max(Math.abs(low), Math.abs(high)) / step > 1e12) return scaleFor([least], whole, true);
+  const at = (k: number) => (k === 0 ? 0 : times(k * m, e));
+  // The division may round across a multiple, by one at most; the ends are set right against the values themselves.
+  let first = Math.floor(low / step);
+  if (at(first) > low) first -= 1;
+  else if (at(first + 1) <= low) first += 1;
+  let last = Math.ceil(high / step);
+  if (at(last) < high) last += 1;
+  else if (at(last - 1) >= high) last -= 1;
   const ticks: Tick[] = [];
-  for (let k = first; k <= last; k++) {
-    ticks.push({ n: k === 0 ? 0 : times(k * m, e), text: tickText(k * m, e) });
-  }
+  for (let k = first; k <= last && ticks.length < 7; k++) ticks.push({ n: at(k), text: tickText(k * m, e) });
   return { lo: ticks[0]!.n, hi: ticks.at(-1)!.n, ticks };
 }
 
-/** `text` as it fits `width`: whole when it does, else cut with `…`; nothing when fewer than two characters fit. */
+/** The characters of `text` as a reader sees them (an emoji of several code points is one), or its code points. */
+function clusters(text: string): string[] {
+  if (typeof Intl.Segmenter !== 'function') return Array.from(text);
+  return Array.from(new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(text), (s) => s.segment);
+}
+
+/**
+ * `text` as it fits `width` at `textWidth`'s 7 units a code point: whole when it does, else as many whole characters as
+ * leave room for `…` after them, never cut inside a character a reader sees as one; nothing when none fits.
+ */
 export function fitText(text: string, width: number): string {
   const room = Math.floor(width / 7);
-  const chars = Array.from(text);
-  if (chars.length <= room) return text;
+  if (Array.from(text).length <= room) return text;
   if (!(room >= 2)) return '';
-  return `${chars.slice(0, room - 1).join('')}…`;
+  let kept = '';
+  let used = 0;
+  for (const cluster of clusters(text)) {
+    used += Array.from(cluster).length;
+    if (used > room - 1) break;
+    kept += cluster;
+  }
+  return kept === '' ? '' : `${kept}…`;
 }

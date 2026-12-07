@@ -1,7 +1,7 @@
 import type { SummaryGroup, SummaryResult } from '@shortline/shared';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CHART_COLOURS, CHART_MESSAGES, chartModel, chartNumber, fitText, otherText, scaleFor, tickText } from './chartModel';
+import { CHART_COLOURS, CHART_MESSAGES, chartModel, chartNumber, compareDecimal, fitText, otherText, scaleFor, tickText } from './chartModel';
 import { loadsByUnitResult, loadsResult, manyGroups } from './fixtures';
 
 const names = { groups: ['Farm unit'], values: ['Sum of Net weight', 'Average of Net weight'] };
@@ -66,6 +66,16 @@ test('a cut-off summary draws no chart and says to narrow the filter; a summary 
   expect(chartModel(result([group('A', 1, [null])]), { type: 'bar', value: 1 }, names)).toEqual({ kind: 'none', reason: CHART_MESSAGES.nothing });
 });
 
+test('when only groups past the first 50 have values, the reason says the first 50 have none', () => {
+  const blanks = manyGroups(50, () => null);
+  const later = { ...blanks, groups: [...blanks.groups, group('G51', 1, ['5'])] };
+  expect(chartModel(later, { type: 'bar', value: 1 }, names)).toEqual({ kind: 'none', reason: 'None of the first 50 groups has a value to draw.' });
+  expect(CHART_MESSAGES.nothingDrawn).toBe('None of the first 50 groups has a value to draw.');
+  const nested = result([...blanks.groups.map((g) => ({ ...g, groups: [group('Corn', 1, [null])] })), group('G51', 1, ['5'], [group('Corn', 1, ['5'])])]);
+  expect(chartModel(nested, { type: 'line', value: 1 }, twoNames)).toEqual({ kind: 'none', reason: CHART_MESSAGES.nothingDrawn });
+  expect(chartModel(blanks, { type: 'bar', value: 1 }, names)).toEqual({ kind: 'none', reason: CHART_MESSAGES.nothing });
+});
+
 test('at most 50 groups are drawn, the first 50 in the summary\'s order, and the chart says so; the description counts them all', () => {
   const fifty = chartModel(manyGroups(50), { type: 'bar', value: 1 }, names);
   expect(fifty.kind === 'bar' && [fifty.groups.length, fifty.notes]).toEqual([50, []]);
@@ -105,11 +115,11 @@ test('more than 8 series: a bar keeps the 7 largest and stacks the rest as Other
   expect(eight.kind === 'bar' && [eight.series.length, eight.notes]).toEqual([8, []]);
 });
 
-test('a stacked bar ranks its parts by their sizes, so a part below zero counts; Other is blank where none of the rest has a value', () => {
-  // Nine days under one unit and one more under a second: day 1 is -100, the rest 1 to 8, the tenth only on U2.
+test('a stacked bar keeps its 7 largest parts by value; Other is blank where none of the rest has a value', () => {
+  // Nine days under one unit and one more under a second: day 1 is 100, the rest 1 to 8, the tenth only on U2.
   const days = (values: [string, string][]) => values.map(([label, v]) => group(label, 1, [v]));
   const r = result([
-    group('U1', 9, ['-64'], days([['D1', '-100'], ['D2', '1'], ['D3', '2'], ['D4', '3'], ['D5', '4'], ['D6', '5'], ['D7', '6'], ['D8', '7'], ['D9', '8']])),
+    group('U1', 9, ['136'], days([['D1', '100'], ['D2', '1'], ['D3', '2'], ['D4', '3'], ['D5', '4'], ['D6', '5'], ['D7', '6'], ['D8', '7'], ['D9', '8']])),
     group('U2', 1, ['0.5'], days([['D10', '0.5']])),
   ]);
   const m = chartModel(r, { type: 'bar', value: 1 }, twoNames);
@@ -118,6 +128,45 @@ test('a stacked bar ranks its parts by their sizes, so a part below zero counts;
   const gap = chartModel(result([group('U1', 9, ['45'], days(Array.from({ length: 9 }, (_, i) => [`D${i + 1}`, String(i + 1)] as [string, string]))), group('U2', 0, ['1'], [])]),
     { type: 'bar', value: 1 }, twoNames);
   expect(gap.kind === 'bar' && gap.series.at(-1)!.values).toEqual([{ n: 3, text: null }, null]);
+});
+
+test('a stacked bar with a part below zero is not drawn and says why; a line of the same parts and a bar of one grouping draw below zero', () => {
+  const parts = result([group('U1', 2, ['0'], [group('Corn', 1, ['5']), group('Wheat', 1, ['-5'])]), group('U2', 1, [null], [group('Corn', 1, [null])])]);
+  expect(chartModel(parts, { type: 'bar', value: 1 }, twoNames))
+    .toEqual({ kind: 'none', reason: "A stacked bar chart can't show a value below zero, so the chart is not drawn. The table has every value." });
+  expect(CHART_MESSAGES.negativeStack).toBe("A stacked bar chart can't show a value below zero, so the chart is not drawn. The table has every value.");
+  expect(chartModel(parts, { type: 'line', value: 1 }, twoNames)).toMatchObject({ kind: 'line', series: [
+    { name: 'Corn', values: [{ n: 5, text: '5' }, null] }, { name: 'Wheat', values: [{ n: -5, text: '-5' }, null] }] });
+  expect(chartModel(result([group('U1', 1, ['5']), group('U2', 1, ['-5'])]), { type: 'bar', value: 1 }, names))
+    .toMatchObject({ kind: 'bar', series: [{ values: [{ n: 5, text: '5' }, { n: -5, text: '-5' }] }] });
+  // Past the first 50 groups nothing is drawn, so a part below zero there is not judged; zero written `-0` is zero.
+  const later = result([...manyGroups(50).groups.map((g) => ({ ...g, groups: [group('Corn', 1, ['-0'])] })), group('G51', 1, ['-1'], [group('Corn', 1, ['-1'])])]);
+  expect(chartModel(later, { type: 'bar', value: 1 }, twoNames)).toMatchObject({ kind: 'bar', notes: [CHART_MESSAGES.groupsCut] });
+});
+
+test('the largest group is told by its decimal text, exactly; the first of equals is named', () => {
+  const describe = (values: string[], value = 1) => {
+    const m = chartModel(result(values.map((v, i) => group(String.fromCharCode(65 + i), 1, [v]))), { type: 'line', value }, names);
+    return m.kind === 'line' ? m.description.replace(/^.*Largest: /, '') : m.kind;
+  };
+  expect(describe(['1234567890123.456789', '1234567890123.456790'])).toBe('B, 1234567890123.456790.');
+  expect(describe(['5', '5'])).toBe('A, 5.');
+  expect(describe(['5', '5.0', '4.99'])).toBe('A, 5.');
+  expect(describe(['-3', '-0.5', '-2'])).toBe('B, -0.5.');
+  expect(describe(['-0', '0'])).toBe('A, -0.');
+});
+
+test('decimal texts compare exactly: equal values written differently, below zero, -0, different lengths and 25 digits', () => {
+  const pairs: [string, string, number][] = [
+    ['5', '5.0', 0], ['5.10', '5.1', 0], ['007', '7', 0], ['-0', '0', 0], ['-0.000', '0', 0],
+    ['1', '2', -1], ['10', '9', 1], ['-10', '-9', -1], ['-1', '1', -1], ['0.5', '-0.5', 1],
+    ['1234567890123.456789', '1234567890123.456790', -1], ['0.0000004', '0.00000039', 1], ['100.001', '99.999', 1],
+    ['1234567890123456789012345', '1234567890123456789012344', 1], ['-1234567890123456789012345', '-1234567890123456789012344', -1],
+  ];
+  for (const [a, b, sign] of pairs) {
+    expect([a, b, compareDecimal(a, b)]).toEqual([a, b, sign]);
+    expect([b, a, compareDecimal(b, a)]).toEqual([b, a, -sign || 0]);
+  }
 });
 
 test('second-level groups with the same name under two units are one series; an empty one and one named null are two', () => {
@@ -148,12 +197,15 @@ test('hard values: huge, tiny, below zero, 25 digits and blank give plain number
   const hard = ['44000000530810539.621927', '0.0000004', '-0', '1234567890123456789012345', null, '-0.0000004'];
   const flat = result(hard.map((v, i) => group(`G${i + 1}`, 1, [v])));
   const nested = result([group('U1', 6, ['1'], hard.map((v, i) => group(`D${i + 1}`, 1, [v]))), group('U2', 1, ['2'], [group('D1', 1, ['-0'])])]);
+  const unsigned = result(nested.groups.map((g) => ({ ...g, groups: g.groups!.filter((d) => !d.values[0]?.startsWith('-0.')) })));
+  expect(chartModel(nested, { type: 'bar', value: 1 }, twoNames)).toEqual({ kind: 'none', reason: CHART_MESSAGES.negativeStack });
   const models = [
     chartModel(flat, { type: 'bar', value: 1 }, names), chartModel(flat, { type: 'line', value: 1 }, names),
-    chartModel(nested, { type: 'bar', value: 1 }, twoNames), chartModel(nested, { type: 'line', value: 1 }, twoNames),
+    chartModel(unsigned, { type: 'bar', value: 1 }, twoNames), chartModel(nested, { type: 'line', value: 1 }, twoNames),
     chartModel(result(hard.filter((v) => !v?.startsWith('-')).map((v, i) => group(`G${i + 1}`, 1, [v]))), { type: 'pie', value: 1 }, names),
   ];
-  for (const m of models) expect(m.kind === 'none' ? m : plain(m), JSON.stringify(m)).toBe(true);
+  expect(models.map((m) => m.kind)).toEqual(['bar', 'line', 'bar', 'line', 'pie']);
+  for (const m of models) expect(plain(m), JSON.stringify(m)).toBe(true);
   const bar = models[0]!;
   expect(bar.kind === 'bar' && [bar.series[0]!.values.map((v) => v?.text ?? null), bar.description]).toEqual([hard,
     'Sum of Net weight by Farm unit. 6 groups. Largest: G4, 1234567890123456789012345.']);
@@ -161,6 +213,8 @@ test('hard values: huge, tiny, below zero, 25 digits and blank give plain number
   for (const values of [numbers, [4e-7], [-4e-7], [1.234567890123457e24], [-9.99e299, 9.99e299], [1.1e-300]]) {
     const s = scaleFor(values, false);
     expect([plain(s), s.ticks.length <= 7, s.lo <= Math.min(0, ...values), s.hi >= Math.max(0, ...values)], JSON.stringify([values, s])).toEqual([true, true, true, true]);
+    const line = scaleFor(values, false, true);
+    expect([plain(line), line.ticks.length <= 6, line.lo <= Math.min(...values), line.hi >= Math.max(...values)], JSON.stringify([values, line])).toEqual([true, true, true, true]);
   }
   expect(scaleFor([4e-7], false).ticks.map((t) => t.text)).toEqual(['0', '0.0000001', '0.0000002', '0.0000003', '0.0000004']);
   expect(scaleFor([1.234567890123457e24], false).ticks.map((t) => t.text).at(-1)).toBe('1,500,000,000,000,000,000,000,000');
@@ -188,8 +242,63 @@ test('ticks are 1, 2 or 5 times a power of ten apart, start from zero, hold ever
   expect([tickText(5, 3), tickText(-25, -1), tickText(12, -4), tickText(0, 9), tickText(1, 20)]).toEqual(['5,000', '-2.5', '0.0012', '0', '100,000,000,000,000,000,000']);
 });
 
+test('a line\'s scale spans its values with round ticks, and holds zero when they cross it or the nearest is no more than half the farthest', () => {
+  const texts = (values: number[], whole = false) => scaleFor(values, whole, true).ticks.map((t) => t.text);
+  // Near-equal large weights are not drawn flat. (Their difference as nearest numbers is a little over 0.2, so the step is 0.1.)
+  expect(texts([1000000.1, 1000000.3, 1000000.2])).toEqual(['1,000,000.1', '1,000,000.2', '1,000,000.3']);
+  expect(texts([1000000.12, 1000000.31])).toEqual(['1,000,000.1', '1,000,000.15', '1,000,000.2', '1,000,000.25', '1,000,000.3', '1,000,000.35']);
+  expect(texts([0, 10])).toEqual(['0', '5', '10']);
+  expect(texts([40, 100])).toEqual(['0', '50', '100']);
+  expect(texts([50, 100])).toEqual(['0', '50', '100']);
+  expect(texts([60, 100])).toEqual(['60', '70', '80', '90', '100']);
+  expect(texts([-100, -60])).toEqual(['-100', '-90', '-80', '-70', '-60']);
+  expect(texts([-100, -50])).toEqual(['-100', '-50', '0']);
+  expect(texts([-30, 50])).toEqual(['-40', '-20', '0', '20', '40', '60']);
+  expect(texts([61, 99], true)).toEqual(['60', '70', '80', '90', '100']);
+  // Ends that fall on a step get no tick past them, though dividing by the step rounds below (1.2 / 0.1) or above (1.12 / 0.01).
+  expect([texts([1.2, 1.5]), texts([1.09, 1.12])]).toEqual([['1.2', '1.3', '1.4', '1.5'], ['1.09', '1.1', '1.11', '1.12']]);
+  // Values whose difference is lost against their size are drawn as equal.
+  expect(texts([999999999999999.9, 999999999999999.8])).toEqual(['0', '500,000,000,000,000', '1,000,000,000,000,000']);
+  expect(texts([1000.5, 1001], true)).toEqual(['1,000', '1,001']);
+  // All equal, or one group: from zero to the value, as a bar would be.
+  expect([texts([7, 7]), texts([7]), texts([-7]), texts([0, 0])]).toEqual([['0', '2', '4', '6', '8'], ['0', '2', '4', '6', '8'], ['-8', '-6', '-4', '-2', '0'], ['0', '0.5', '1']]);
+  // A bar's scale always holds zero.
+  expect(scaleFor([60, 100], false).ticks.map((t) => t.text)).toEqual(['0', '50', '100']);
+  // Fuzz: every line scale holds its values within at most 6 exact ticks a round step apart.
+  let seed = 7;
+  const random = () => ((seed = (seed * 48271) % 2147483647) / 2147483647);
+  for (let i = 0; i < 2000; i++) {
+    const size = 10 ** Math.floor(random() * 24 - 12);
+    const base = (random() - 0.3) * size * 10 ** Math.floor(random() * 8);
+    const values = Array.from({ length: 1 + Math.floor(random() * 5) }, () => base + (random() - 0.5) * size);
+    const s = scaleFor(values, i % 5 === 0, true);
+    const [low, high] = [Math.min(...values), Math.max(...values)];
+    // A tick past the first or before the last that still holds every value would be one too many, unless it is zero.
+    const spareLow = s.ticks.length > 2 && s.ticks[1]!.n <= low && s.lo !== 0;
+    const spareHigh = s.ticks.length > 2 && s.ticks.at(-2)!.n >= high && s.hi !== 0;
+    expect([plain(s), s.ticks.length >= 2 && s.ticks.length <= 6, s.lo <= low, s.hi >= high, spareLow, spareHigh], JSON.stringify([values, s]))
+      .toEqual([true, true, true, true, false, false]);
+  }
+});
+
 test('a name too long for its room is cut with an ellipsis', () => {
   expect([fitText('North 40', 70), fitText('North 40 and the lower meadow', 70), fitText('North 40', 10), fitText('🚜🚜🚜🚜', 21)]).toEqual(['North 40', 'North 40 …', '', '🚜🚜…']);
+});
+
+test('a name is cut between whole characters as a reader sees them, never inside one', () => {
+  const family = '👨‍👩‍👧';
+  // The family is five code points, so it takes the room of five.
+  expect([fitText(`${family} farm`, 70), fitText(`${family} farm`, 49), fitText(`${family} farm`, 42), fitText(`${family} farm`, 28)])
+    .toEqual([`${family} farm`, `${family} …`, `${family}…`, '']);
+  expect(fitText('Cafe\u0301 du nord', 42)).toBe('Cafe\u0301…');
+  // Without Intl.Segmenter the cut is between code points.
+  const segmenter = Intl.Segmenter;
+  try {
+    (Intl as { Segmenter?: unknown }).Segmenter = undefined;
+    expect([fitText('🚜🚜🚜🚜', 21), fitText('North 40 and the lower meadow', 70)]).toEqual(['🚜🚜…', 'North 40 …']);
+  } finally {
+    (Intl as { Segmenter?: unknown }).Segmenter = segmenter;
+  }
 });
 
 const luminance = (hex: string) => {
@@ -213,5 +322,41 @@ test('the eight series colours each stand at least 3:1 against the page and agai
   for (const colour of CHART_COLOURS) {
     expect(contrast(colour, page!), `${colour} on ${page}`).toBeGreaterThanOrEqual(3);
     expect(contrast(colour, paper!), `${colour} on ${paper}`).toBeGreaterThanOrEqual(3);
+  }
+});
+
+// Colour vision deficiency simulation: Machado, Oliveira and Fernandes (2009), "A Physiologically-based Model for
+// Simulation of Color Vision Deficiency", at severity 1.0, applied to linear RGB.
+const MACHADO_2009: Record<string, number[][] | null> = {
+  unsimulated: null,
+  deuteranopia: [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]],
+  protanopia: [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]],
+  tritanopia: [[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.303900]],
+};
+/** The least CIE76 difference every pair of the colours keeps, as each kind of vision sees them. */
+const LEAST_DIFFERENCE: Record<string, number> = { unsimulated: 8, deuteranopia: 8, protanopia: 8, tritanopia: 8 };
+
+/** A colour in CIELAB (D65) as seen with `matrix` (none: as it is). */
+const seenLab = (hex: string, matrix: number[][] | null) => {
+  const linear = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  const [r, g, b] = matrix ? matrix.map((row) => Math.min(1, Math.max(0, row[0]! * linear[0]! + row[1]! * linear[1]! + row[2]! * linear[2]!))) : linear;
+  const f = (t: number) => (t > 216 / 24389 ? Math.cbrt(t) : ((24389 / 27) * t + 16) / 116);
+  const x = f((0.4124564 * r! + 0.3575761 * g! + 0.1804375 * b!) / 0.95047);
+  const y = f(0.2126729 * r! + 0.7151522 * g! + 0.072175 * b!);
+  const z = f((0.0193339 * r! + 0.119192 * g! + 0.9503041 * b!) / 1.08883);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+};
+const difference = (a: number[], b: number[]) => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
+
+test('the eight series colours stay apart as people with each kind of colour blindness see them, the first four furthest', () => {
+  const least = (colours: readonly string[], matrix: number[][] | null) => {
+    let min = Infinity;
+    colours.forEach((a, i) => colours.slice(i + 1).forEach((b) => { min = Math.min(min, difference(seenLab(a, matrix), seenLab(b, matrix))); }));
+    return min;
+  };
+  for (const [kind, matrix] of Object.entries(MACHADO_2009)) {
+    expect(least(CHART_COLOURS, matrix), kind).toBeGreaterThanOrEqual(LEAST_DIFFERENCE[kind]!);
+    // The first four are the colours most charts use: they keep three times the distance.
+    expect(least(CHART_COLOURS.slice(0, 4), matrix), `${kind}, the first four`).toBeGreaterThanOrEqual(3 * LEAST_DIFFERENCE[kind]!);
   }
 });
