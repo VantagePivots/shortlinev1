@@ -1743,7 +1743,6 @@ test.describe(() => {
   });
 
   test('the report page on paper: a list says which part of it the page holds, and a summary cut at 1,000 groups says so', async ({ page, request }, info) => {
-    test.skip(info.project.name === 'phone-webkit', 'Chromium prints here');
     // It makes 1,001 records through the API, the fewest that cut a summary off.
     test.setTimeout(90_000);
     await signUpAndOpenShop(page, request, info);
@@ -1807,7 +1806,6 @@ test.describe(() => {
     }
   });
   test('a print on Letter: a field named by one long word does not make a table wider than the sheet', async ({ page, request }, info) => {
-    test.skip(info.project.name === 'phone-webkit', 'Chromium prints here');
     await page.addInitScript(() => { window.print = () => {}; });
     await signUpAndOpenShop(page, request, info);
     await page.waitForURL(/\/apps\/[^/?#]+$/);

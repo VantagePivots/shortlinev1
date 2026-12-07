@@ -22,12 +22,15 @@ export function e2ePorts(env: NodeJS.ProcessEnv = process.env): { api: number; w
 
 /**
  * The server the e2e database lives on, and the database's own name (`E2E_DATABASE`, `shortline_e2e` when not set) and
- * URL. The name is a plain lower-case identifier, since it is written into the statements that drop and create it.
+ * URL. The name starts with `shortline_e2e`, so no other database can be named, and is a plain lower-case identifier,
+ * since it is written into the statements that drop and create it. Any other name is refused before anything is dropped.
  */
 export function databaseUrls(env: NodeJS.ProcessEnv = process.env): { admin: string; name: string; url: string } {
   const admin = env.TEST_DATABASE_URL ?? DEFAULT_ADMIN_URL;
   const name = env.E2E_DATABASE || DEFAULT_DATABASE;
-  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(name)) throw new Error('E2E_DATABASE must be lower-case letters, digits and underscores');
+  if (!/^shortline_e2e[a-z0-9_]{0,50}$/.test(name)) {
+    throw new Error('E2E_DATABASE must start with shortline_e2e and hold only lower-case letters, digits and underscores');
+  }
   const url = new URL(admin);
   url.pathname = `/${name}`;
   return { admin, name, url: url.toString() };
