@@ -536,3 +536,20 @@ export function rowToDto(plan: ReadPlan, row: Record<string, unknown>): RecordDt
     updatedAt: (row.updated_at as Date).toISOString(),
   };
 }
+
+/** A row with every value as the database gave it: a number is its decimal text (`rowToDto` makes it a JavaScript number). Files are filled in by the store. */
+export function rowToExport(
+  plan: ReadPlan, row: Record<string, unknown>,
+): { id: string; values: Record<string, string | boolean | { id: string; label: string } | [] | null> } {
+  const values: Record<string, string | boolean | { id: string; label: string } | [] | null> = {};
+  for (const f of plan.fields) {
+    const raw = row[columnName(f.id)];
+    const as = plan.readAs.get(f.id) ?? 'as-is';
+    if (as === 'files') values[f.id] = [];
+    else if (raw === null || raw === undefined) values[f.id] = null;
+    else if (as === 'link') values[f.id] = { id: String(raw), label: String(row[labelAlias(f.id)]) };
+    else if (as === 'number') values[f.id] = String(raw);
+    else values[f.id] = raw as string | boolean;
+  }
+  return { id: row.id as string, values };
+}

@@ -1,6 +1,6 @@
 import type {
-  FieldDef, Filter, GroupValue, ListGroupHead, ListParts, ListResult, Page, RecordDto, ReportBody, SummaryGroup, SummaryParts, SummaryResult, TableDef,
-  TotalValue,
+  FieldDef, Filter, GroupValue, ListGroupHead, ListParts, ListResult, Page, RecordDto, ReportBody, ReportGroup, SummaryGroup, SummaryParts, SummaryResult,
+  TableDef, TotalValue, ValueKind,
 } from '@shortline/shared';
 import type { AccessContext, Action, Authorize, Decision } from '../access/authorize.js';
 import { FILTER_MESSAGES, fieldValueKind, isRecordId } from '@shortline/shared/filter';
@@ -16,8 +16,9 @@ import { columnName, fieldIdFromConstraint, qualified, quoteIdent } from '../ten
 import { FORMULA_BUDGET, type FormulaBudget } from './formulaSql.js';
 import { filterSql } from './filterSql.js';
 import { Params } from './params.js';
-import { ValueLevel, foldText, groupSql, totalSql } from './reportSql.js';
-import { buildReadPlan, relatedTableIds, rowToDto, type ReadPlan, type Related, type RelatedTable, type SortCast } from './readPlan.js';
+import type { ExportRecord } from '../export/rows.js';
+import { ValueLevel, foldText, groupSql, totalSql, type GroupSql } from './reportSql.js';
+import { buildReadPlan, relatedTableIds, rowToDto, rowToExport, type ReadPlan, type Related, type RelatedTable, type SortCast } from './readPlan.js';
 import { validateRecordInput } from './validate.js';
 
 export interface ListOptions {
@@ -110,6 +111,24 @@ interface ReportStart {
   choose: ReadPlan; chooseParams: Params;
 }
 
+/**
+ * The part of a list report's choosing statement a page and a file share: the grouping (`g`, the kind of its field and
+ * its SQL), the order (the grouping's order and key in its direction with (empty) last, each sort with blanks last, then
+ * record id), the level's references to each total, and `kept`, the `from` clause of the records that pass the record
+ * filter and the report's filter, over which every one of those refers by alias. What they bind is in the start's
+ * `chooseParams`, in the order the statement refers to them.
+ */
+interface ListChoice {
+  g: ReportGroup | null; kind: ValueKind | null; grouping: GroupSql | null; order: string[]; totalRefs: string[]; kept: string;
+}
+
+/**
+ * Every record of a list report for a file: the fields shown, in order (the grouped field first when the list does not
+ * show it), the kind of value each holds, how many records there are, and the records in the report's order, a batch
+ * at a time, all as they were at one instant.
+ */
+export interface ReportRecords { fields: FieldDef[]; kinds: ValueKind[]; total: number; batches(): AsyncGenerator<ExportRecord[]> }
+
 interface Cursor { s: string; d: 'asc' | 'desc'; v: string | boolean | null; i: string }
 
 function recordId(id: string): string {
@@ -200,12 +219,14 @@ export class RecordStore {
    * Puts into the records the files of every attachment field the plan reads, with one statement for all of them; none
    * when the plan reads no attachment field or there are no records. Errors are the caller's to answer.
    */
-  private async fillFiles(q: Queryable, ctx: AccessContext, table: TableDef, plan: ReadPlan, records: RecordDto[]): Promise<RecordDto[]> {
+  private async fillFiles<R extends { id: string; values: Record<string, unknown> }>(
+    q: Queryable, ctx: AccessContext, table: TableDef, plan: ReadPlan, records: R[],
+  ): Promise<R[]> {
     const fieldIds = plan.fields.filter((f) => plan.readAs.get(f.id) === 'files').map((f) => f.id);
     if (fieldIds.length === 0 || records.length === 0) return records;
     const found = await filesOfRecords(q, ctx.accountId, table.id, fieldIds, records.map((r) => r.id));
     for (const record of records) {
-      for (const [fieldId, list] of found.get(record.id) ?? []) record.values[fieldId] = list;
+      for (const [fieldId, list] of found.get(record.id) ?? []) (record.values as Record<string, unknown>)[fieldId] = list;
     }
     return records;
   }
@@ -581,7 +602,15 @@ export class RecordStore {
    * The records with these ids, read with the full plan under the record filter, in the order of `ids`, with their
    * files. A record deleted since its id was chosen is left out.
    */
-  private async readInOrder(ctx: AccessContext, table: TableDef, start: ReportStart, ids: readonly string[]): Promise<RecordDto[]> {
+  private readInOrder(ctx: AccessContext, table: TableDef, start: ReportStart, ids: readonly string[]): Promise<RecordDto[]> {
+    return this.readIdsOn(this.pool, ctx, table, start, ids, rowToDto);
+  }
+
+  /** As `readInOrder`, read on `q`, each record made by `make` from its row. */
+  private async readIdsOn<R extends { id: string; values: Record<string, unknown> }>(
+    q: Queryable, ctx: AccessContext, table: TableDef, start: ReportStart, ids: readonly string[],
+    make: (plan: ReadPlan, row: Row) => R,
+  ): Promise<R[]> {
     if (ids.length === 0) return [];
     const { full, decision } = start;
     // A statement of its own each call: the full plan's values, then this read's.
@@ -589,11 +618,56 @@ export class RecordStore {
     p.values.push(...start.fullParams.values);
     const where = [`r.id = any(${p.add(ids)}::bigint[])`];
     if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
-    const { rows } = await this.pool.query<Row>(
+    const { rows } = await q.query<Row>(
       `select ${full.select} from ${qualified(ctx.accountId, table.id)} as r${full.from} where ${where.join(' and ')}`, this.bound(p));
-    const byId = new Map(rows.map((row) => [String(row.id), rowToDto(full, row)]));
-    const records = ids.map((id) => byId.get(id)).filter((r): r is RecordDto => r !== undefined);
-    return this.fillFiles(this.pool, ctx, table, full, records);
+    const byId = new Map(rows.map((row) => [String(row.id), make(full, row)]));
+    const records = ids.map((id) => byId.get(id)).filter((r): r is R => r !== undefined);
+    return this.fillFiles(q, ctx, table, full, records);
+  }
+
+  /**
+   * What a list report's choosing statement is built from, for a page and for a file alike (`ListChoice`): a level that
+   * works out each value the filter, grouping, sorts and totals need once per record behind an `offset 0` fence
+   * (`ValueLevel`); above it, for a grouped report, a level that names the grouping's key `_g`, its order `_go`, a link's
+   * name `_gl` and a text's spelling `_gs` (`groupSql`); and the report's filter over those aliases. For text, the
+   * spelling is named once, behind a fence of its own, and folded by its alias into the key, so records of one group
+   * written in several spellings are one group, in the order of the sorts and then record id whatever their spelling.
+   */
+  private listChoice(ctx: AccessContext, table: TableDef, start: ReportStart, report: { filter: Filter } & ListParts): ListChoice {
+    const { choose, chooseParams: p, decision } = start;
+    const level = new ValueLevel('q');
+    const refs = new Map<string, string>();
+    for (const c of report.filter.conditions) {
+      const value = choose.value(c.fieldId);
+      if (value) refs.set(c.fieldId, level.add(value.sql));
+    }
+    // `checkReport` keeps a grouping only by a field of this table whose value has a kind.
+    const g = report.groupBy;
+    const gField = g ? table.fields.find((f) => f.id === g.fieldId)! : null;
+    const kind = gField ? fieldValueKind(gField, { fields: table.fields, tables: start.tables })! : null;
+    const grouping = g && gField && kind ? groupSql(g, gField, kind, choose, level, p) : null;
+    const order = report.sort.map((s) => `${level.add(choose.sort(s.fieldId)!.sql)} ${s.dir} nulls last`);
+    if (g && grouping) order.unshift(`q._go ${g.dir} nulls last`, `q._g ${g.dir} nulls last`);
+    order.push('q._rid asc');
+    const totalRefs = report.totals.map((t) => level.add(choose.value(t.fieldId)!.sql));
+
+    let from = `select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from}`
+      + `${decision.recordFilter ? ` where ${p.fragment(decision.recordFilter)}` : ''} offset 0`;
+    if (grouping) {
+      let { key, order: groupOrder } = grouping;
+      if (grouping.spelling) {
+        // A text's spelling is worked out once, behind a fence of its own, and its key and order fold it by alias.
+        from = `select q.*, ${grouping.spelling} as _gs from (${from}) as q offset 0`;
+        key = groupOrder = foldText('q._gs');
+      }
+      const named = [`${key} as _g`, `${groupOrder} as _go`];
+      if (grouping.label) named.push(`${grouping.label} as _gl`);
+      from = `select q.*, ${named.join(', ')} from (${from}) as q`;
+    }
+    const cond = filterSql(report.filter, refs, p, {
+      accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId,
+    });
+    return { g, kind, grouping, order, totalRefs, kept: `from (${from}) as q${cond ? ` where ${cond}` : ''}` };
   }
 
   /**
@@ -604,15 +678,12 @@ export class RecordStore {
    * totals of the whole group, wherever its records fall, and whether it began on an earlier page. A page past the last
    * answers the last.
    *
-   * Two statements. The first chooses the page's record ids, counts and totals over the choosing plan: a level that
-   * works out each value the filter, grouping, sorts and totals need once per record behind an `offset 0` fence
-   * (`ValueLevel`); above it, for a grouped report, a level that names the grouping's key `_g`, its order `_go`, a
-   * link's name `_gl` and a text's spelling `_gs` (`groupSql`); and above that the filter, the order, the totals and each
-   * group's count and totals (windows partitioned by `_g`) over those aliases. For text, the spelling is named once,
-   * behind a fence of its own, and folded by its alias into the key; the kept records are wrapped once more to count
-   * each spelling in its group (`_gn`), and a group is named by its most used spelling. The second
-   * reads the chosen records with the full plan. When the page asked for is past the last, a count over the same records
-   * finds the last page, which is then chosen.
+   * Two statements. The first chooses the page's record ids, counts and totals over the choosing plan: the records
+   * `listChoice` keeps, the same a file is made from, in its order, with the totals and each group's count and totals
+   * (windows partitioned by `_g`) over its aliases. For text, the kept records are wrapped once more to count each
+   * spelling in its group (`_gn`), and a group is named by its most used spelling. The second reads the chosen records
+   * with the full plan. When the page asked for is past the last, a count over the same records finds the last page,
+   * which is then chosen.
    */
   async reportPage(
     ctx: AccessContext, table: TableDef, body: { filter: Filter } & ListParts, page: number, size: number = REPORT_LIMITS.pageSize,
@@ -623,24 +694,10 @@ export class RecordStore {
     }
     return this.reportGuarded(async () => {
       const start = await this.reportStart(ctx, table, body);
-      const { report, choose, chooseParams: p, decision } = start;
+      const { report, chooseParams: p } = start;
       if (report.kind !== 'list') throw new AppError('invalid', REPORT_MESSAGES.needsFixing, { kind: REPORT_MESSAGES.kind });
 
-      const level = new ValueLevel('q');
-      const refs = new Map<string, string>();
-      for (const c of report.filter.conditions) {
-        const value = choose.value(c.fieldId);
-        if (value) refs.set(c.fieldId, level.add(value.sql));
-      }
-      // `checkReport` keeps a grouping only by a field of this table whose value has a kind.
-      const g = report.groupBy;
-      const gField = g ? table.fields.find((f) => f.id === g.fieldId)! : null;
-      const kind = gField ? fieldValueKind(gField, { fields: table.fields, tables: start.tables })! : null;
-      const grouping = g && gField && kind ? groupSql(g, gField, kind, choose, level, p) : null;
-      const order = report.sort.map((s) => `${level.add(choose.sort(s.fieldId)!.sql)} ${s.dir} nulls last`);
-      if (g && grouping) order.unshift(`q._go ${g.dir} nulls last`, `q._g ${g.dir} nulls last`);
-      order.push('q._rid asc');
-      const totalRefs = report.totals.map((t) => level.add(choose.value(t.fieldId)!.sql));
+      const { g, kind, grouping, order, totalRefs, kept } = this.listChoice(ctx, table, start, report);
       const items = [
         'q._rid::text as _rid', 'count(*) over ()::text as _count',
         ...report.totals.map((t, n) => `${totalSql(t, totalRefs[n]!, 'over ()')} as _t${n}`),
@@ -656,24 +713,6 @@ export class RecordStore {
         if (grouping.spelling) items.push('first_value(q._gs) over (partition by q._g order by q._gn desc, q._gs) as _gl');
         else if (grouping.label) items.push('q._gl as _gl');
       }
-
-      let from = `select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from}`
-        + `${decision.recordFilter ? ` where ${p.fragment(decision.recordFilter)}` : ''} offset 0`;
-      if (grouping) {
-        let { key, order: groupOrder } = grouping;
-        if (grouping.spelling) {
-          // A text's spelling is worked out once, behind a fence of its own, and its key and order fold it by alias.
-          from = `select q.*, ${grouping.spelling} as _gs from (${from}) as q offset 0`;
-          key = groupOrder = foldText('q._gs');
-        }
-        const named = [`${key} as _g`, `${groupOrder} as _go`];
-        if (grouping.label) named.push(`${grouping.label} as _gl`);
-        from = `select q.*, ${named.join(', ')} from (${from}) as q`;
-      }
-      const cond = filterSql(report.filter, refs, p, {
-        accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId,
-      });
-      const kept = `from (${from}) as q${cond ? ` where ${cond}` : ''}`;
       // How many of the kept records of each group share each spelling, so the page can name the group.
       const chosen = grouping?.spelling ? `from (select q.*, count(*) over (partition by q._g, q._gs) as _gn ${kept}) as q` : kept;
       // The count of the same records binds exactly what `kept` and `chosen` do; the page binds its size and offset as well.
@@ -740,6 +779,67 @@ export class RecordStore {
           fieldId: t.fieldId, fn: t.fn, value: first ? (first[`_t${n}`] as string | null) : t.fn === 'sum' ? '0' : null,
         })),
       };
+    });
+  }
+
+  /**
+   * Every record of a list report, for a file, given to `use` as `ReportRecords`; what `use` gives back is the answer.
+   * It starts as a page does (`reportStart`), so a report that no longer fits its table, a hidden field and the record
+   * filter are judged and applied exactly as for a run, and chooses the records with the statement a page's are chosen
+   * by (`listChoice`), in the same order, selecting only their ids.
+   *
+   * Everything is read on one connection, in one read-only transaction at `repeatable read`: the ids once, then the
+   * records `REPORT_LIMITS.exportBatch` at a time as `use` asks for them (`batches`), each batch with the full plan, in
+   * the ids' order, with their files. So the file is the report at one instant however long it takes to write, and what
+   * is held at once is the ids and one batch. A report of more than `REPORT_LIMITS.maxExportRecords` records is refused
+   * before `use` is called. The transaction is committed once `use` returns and rolled back when anything throws; the
+   * connection is given back either way. Each statement runs under the pool's time limit, and errors are answered as a
+   * run's are (`reportGuarded`).
+   */
+  async reportRecords<T>(
+    ctx: AccessContext, table: TableDef, body: { filter: Filter } & ListParts, use: (records: ReportRecords) => Promise<T>,
+  ): Promise<T> {
+    return this.reportGuarded(async () => {
+      const start = await this.reportStart(ctx, table, body);
+      const { report, chooseParams: p } = start;
+      if (report.kind !== 'list') throw new AppError('invalid', REPORT_MESSAGES.needsFixing, { kind: REPORT_MESSAGES.kind });
+
+      const { order, kept } = this.listChoice(ctx, table, start, report);
+      const most = REPORT_LIMITS.maxExportRecords;
+      // One more than a file holds, to tell whether there are more.
+      const limit = p.add(most + 1);
+      const sql = `select q._rid::text as _rid ${kept} order by ${order.join(', ')} limit ${limit}`;
+      const values = this.bound(p);
+
+      const reads = new Set(start.full.fields.map((f) => f.id));
+      const shown = report.columns.filter((id) => reads.has(id));
+      const grouped = report.groupBy?.fieldId;
+      const ids = grouped !== undefined && !shown.includes(grouped) ? [grouped, ...shown] : shown;
+      const fields = ids.map((id) => table.fields.find((f) => f.id === id)!);
+      const scope = { fields: table.fields, tables: start.tables };
+      const kinds = fields.map((f) => fieldValueKind(f, scope) ?? 'text');
+
+      const client = await this.pool.connect();
+      try {
+        await client.query('begin transaction isolation level repeatable read read only');
+        const chosen = (await client.query<{ _rid: string }>(sql, values)).rows.map((r) => r._rid);
+        if (chosen.length > most) throw new AppError('invalid', REPORT_MESSAGES.exportTooMany);
+        const size = REPORT_LIMITS.exportBatch;
+        const read = (batch: readonly string[]) => this.readIdsOn(client, ctx, table, start, batch, rowToExport);
+        const result = await use({
+          fields, kinds, total: chosen.length,
+          async* batches() {
+            for (let at = 0; at < chosen.length; at += size) yield await read(chosen.slice(at, at + size));
+          },
+        });
+        await client.query('commit');
+        return result;
+      } catch (err) {
+        await client.query('rollback').catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
+      }
     });
   }
 
