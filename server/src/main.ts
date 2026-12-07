@@ -1,9 +1,11 @@
+import { tmpdir } from 'node:os';
 import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
 import { createPool, encodingProblem } from './db.js';
 import { runMigrations } from './migrate.js';
 import { ConsoleMailer } from './mail/mailer.js';
 import { DiskFileStore } from './files/store.js';
+import { clearExports } from './reports/export.js';
 import { SWEEP_EVERY_MS, startSweeper, sweepOnce } from './files/sweeper.js';
 import { stopOnSignals } from './shutdown.js';
 
@@ -34,6 +36,8 @@ try {
 }
 await runMigrations(startup);
 await startup.end();
+// Files an export was making when the server last stopped are left in the temporary directory; none is wanted now.
+await clearExports(tmpdir());
 
 const pool = createPool(config.databaseUrl, onError, { statementTimeoutMs: config.statementTimeoutMs });
 const server = buildApp({ pool, mailer: new ConsoleMailer(), config, files }, { logger: true });

@@ -20,6 +20,8 @@ export interface Harness {
   files: FileStore;
   /** The harness's own files directory, removed when it closes. */
   filesDir: string;
+  /** Where the app makes reports' files (`<filesDir>-exports`, made by the first export), removed with the files directory. */
+  exportDir: string;
   signUpVerified(email?: string, accountName?: string): Promise<{ userId: string; accountId: string; cookie: string }>;
   invitedMember(ownerCookie: string, email: string): Promise<{ userId: string; cookie: string }>;
   /** Closes the app, drops the database and removes the files directory. Closing again does nothing more. */
@@ -92,7 +94,11 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
     await endAdmin();
   }
   const filesDir = made;
-  const removeFiles = () => rm(filesDir, { recursive: true, force: true });
+  const exportDir = `${filesDir}-exports`;
+  const removeFiles = async () => {
+    await rm(filesDir, { recursive: true, force: true });
+    await rm(exportDir, { recursive: true, force: true });
+  };
 
   let pool: Pool | undefined;
   let endPool: (() => Promise<void>) | undefined;
@@ -119,7 +125,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
     const disk = await DiskFileStore.open(filesDir);
     const files = opts.files ? opts.files(disk) : disk;
     app = buildApp({
-      pool, mailer, config, files,
+      pool, mailer, config, files, exportDir,
       ...(opts.uploadIdleMs === undefined ? {} : { uploadIdleMs: opts.uploadIdleMs }),
       ...(opts.uploadDeadlineMs === undefined ? {} : { uploadDeadlineMs: opts.uploadDeadlineMs }),
     });
@@ -133,6 +139,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
       mailer,
       files,
       filesDir,
+      exportDir,
       async signUpVerified(email = `owner-${randomBytes(4).toString('hex')}@example.com`, accountName = 'Test Farm') {
         const password = 'correct horse 1';
         const signup = await openApp.inject({ method: 'POST', url: '/api/auth/signup', payload: { email, password, accountName } });

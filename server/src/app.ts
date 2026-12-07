@@ -25,6 +25,8 @@ export interface AppDeps {
   uploadIdleMs?: number;
   /** How long an upload may take in all (UPLOAD_DEADLINE_MS in files/routes.ts unless given). */
   uploadDeadlineMs?: number;
+  /** Where a report's file is made before it is sent (the system's temporary directory unless given). */
+  exportDir?: string;
 }
 
 declare module 'fastify' {

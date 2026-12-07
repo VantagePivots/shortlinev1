@@ -1,13 +1,17 @@
+import { createReadStream } from 'node:fs';
+import { tmpdir } from 'node:os';
 import type { FastifyInstance } from 'fastify';
-import type { Me, ReportView } from '@shortline/shared';
+import type { ExportFormat, Me, ReportView } from '@shortline/shared';
 import { REPORT_LIMITS, REPORT_MESSAGES } from '@shortline/shared/reports';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { authorize } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext } from '../access/context.js';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
+import { contentDisposition } from '../files/routes.js';
 import { notFound } from '../lib/common.js';
 import { RecordStore } from '../records/store.js';
+import { EXPORT_FORMATS, exportReport } from './export.js';
 import {
   createReport, deleteReport, listAppReports, listReports, previewReport, readReport, reorderReports, runReport,
   tableIdOfReport, updateReport,
@@ -35,8 +39,20 @@ function sizeOf(query: unknown): number | undefined {
   return Number(raw);
 }
 
-export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool }): void {
+/** `?format=`: one text that is `csv` or `xlsx`. Checked before any query runs. */
+function formatOf(query: unknown): ExportFormat {
+  const raw = bodyOf(query)['format'];
+  const format = EXPORT_FORMATS.find((f) => f === raw);
+  if (!format) throw new AppError('invalid', REPORT_MESSAGES.exportFormat);
+  return format;
+}
+
+/** The header that carries an exported file's size, which a browser can read where it may not read `content-length`. */
+export const FILE_SIZE_HEADER = 'x-file-size';
+
+export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; exportDir?: string }): void {
   const { pool } = deps;
+  const exportDir = deps.exportDir ?? tmpdir();
   const store = new RecordStore(pool, authorize, { log: app.log });
   const guard = { preHandler: app.requireUser };
 
@@ -86,6 +102,29 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool })
     const size = sizeOf(req.query);
     const ctx = await reportContext(req.me, req.params.reportId);
     return runReport(pool, store, ctx, req.params.reportId, page, size);
+  });
+
+  // The whole file is made before any of it is sent, so every failure is the usual JSON answer, with no file headers.
+  // Once the file is sent, or its answer abandoned, the file is removed.
+  app.get<{ Params: { reportId: string } }>('/api/reports/:reportId/export', guard, async (req, reply) => {
+    const format = formatOf(req.query);
+    const ctx = await reportContext(req.me, req.params.reportId);
+    const file = await exportReport(pool, store, ctx, req.params.reportId, format, { dir: exportDir });
+    const body = createReadStream(file.path);
+    body.once('close', () => {
+      file.remove().catch((err: unknown) => {
+        app.log.warn({ code: (err as { code?: unknown }).code }, 'reports export file not removed');
+      });
+    });
+    const size = String(file.size);
+    return reply.headers({
+      'content-type': file.contentType,
+      'content-length': size,
+      [FILE_SIZE_HEADER]: size,
+      'content-disposition': contentDisposition(null, file.name),
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    }).send(body);
   });
 
   app.patch<{ Params: { reportId: string } }>('/api/reports/:reportId', guard, async (req) => {

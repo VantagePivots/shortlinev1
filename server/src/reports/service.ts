@@ -31,7 +31,8 @@ const NO_LOG: StoreLog = { warn: () => undefined };
  */
 const REPORT_WORDS: PlainWords = { source: 'reports', refused: () => invalid({ filter: FILTER_MESSAGES.textChar }) };
 
-const plainlyReports = <T>(log: StoreLog, mode: 'read' | 'write', run: () => Promise<T>): Promise<T> => plainly(log, mode, run, REPORT_WORDS);
+/** Runs a report read or write with database errors answered plainly in the reports' words (`plainly`). */
+export const plainlyReports = <T>(log: StoreLog, mode: 'read' | 'write', run: () => Promise<T>): Promise<T> => plainly(log, mode, run, REPORT_WORDS);
 
 type Obj = Record<string, unknown>;
 const isObject = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -41,7 +42,7 @@ interface ReportRow { id: string; table_id: string; name: string; kind: ReportKi
 const REPORT_COLUMNS = 'r.id, r.table_id, r.name, r.kind, r.definition, r.version';
 
 /** The tables a table's links, lookups and rollups read from, those of its own app only, as the record store reads them. */
-async function scopeOf(q: Queryable, table: TableDef): Promise<Map<string, TableDef>> {
+export async function scopeOf(q: Queryable, table: TableDef): Promise<Map<string, TableDef>> {
   const tables = await getTables(q, relatedTableIds(table));
   return new Map([...tables].filter(([, t]) => t.appId === table.appId));
 }
@@ -401,12 +402,23 @@ export async function runReport(
   pool: Pool, store: RecordStore, ctx: AccessContext, reportId: string, page: number, size?: number,
 ): Promise<ReportResult> {
   return plainlyReports(store.log, 'read', async () => {
-    const row = await ownReport(pool, ctx, reportId);
-    await requireView(ctx, row.table_id);
-    const table = await getTable(pool, row.table_id);
-    if (!table) throw notFound();
-    return runBody(store, ctx, table, row.definition, page, size);
+    const { body, table } = await storedReport(pool, ctx, reportId);
+    return runBody(store, ctx, table, body, page, size);
   });
+}
+
+/**
+ * A saved report as it is run: its name, its stored definition and its table, once the caller is known to be allowed to
+ * view it. Another app's or account's report, a malformed id and one that names nothing are not found; a caller without
+ * `view` on the table is forbidden. The definition is as stored: the record store checks it against the table as it
+ * runs. The caller answers database errors (`plainlyReports`).
+ */
+export async function storedReport(pool: Pool, ctx: AccessContext, reportId: string): Promise<{ name: string; body: ReportBody; table: TableDef }> {
+  const row = await ownReport(pool, ctx, reportId);
+  await requireView(ctx, row.table_id);
+  const table = await getTable(pool, row.table_id);
+  if (!table) throw notFound();
+  return { name: row.name, body: row.definition, table };
 }
 
 /** Runs a body as it stands in the designer, checked as a save is but for its name; nothing is stored. */

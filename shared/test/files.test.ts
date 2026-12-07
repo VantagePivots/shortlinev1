@@ -71,7 +71,7 @@ test('a file name is cleaned for display: no folders, no control or direction-ov
   expect(cleanFileName('photo\u202Egpj.exe')).toBe('photogpj.exe');
   expect(cleanFileName('a\u0000b\tc\r\n.txt')).toBe('abc.txt');
   expect(cleanFileName('  ..hidden.txt  ')).toBe('hidden.txt');
-  expect(['', '   ', '..', '/', 7, null, undefined].map(cleanFileName)).toEqual(['file', 'file', 'file', 'file', 'file', 'file', 'file']);
+  expect(['', '   ', '..', '/', 7, null, undefined].map((raw) => cleanFileName(raw))).toEqual(['file', 'file', 'file', 'file', 'file', 'file', 'file']);
   const long = cleanFileName(`${'a'.repeat(300)}.jpg`);
   expect([long.length, long.endsWith('.jpg'), long.startsWith('aaa')]).toEqual([200, true, true]);
   expect(cleanFileName('b'.repeat(300))).toBe('b'.repeat(200));
@@ -85,6 +85,11 @@ test('a name made only of removed characters, and every direction character, lea
   expect(cleanFileName('...')).toBe('file');
   expect(cleanFileName('dir/\u0000')).toBe('file');
   expect(cleanFileName('a\u007Fb\u0085c')).toBe('abc');
+});
+
+test('a caller may name its own fallback, given in place of `file` when nothing is left or the value is not text', () => {
+  expect(['', '...', '/', '\u0007', 7, null].map((raw) => cleanFileName(raw, 'Report'))).toEqual(['Report', 'Report', 'Report', 'Report', 'Report', 'Report']);
+  expect(cleanFileName('  ..Loads  ', 'Report')).toBe('Loads');
 });
 
 test('a cut never splits a surrogate pair and never drops the last extension', () => {

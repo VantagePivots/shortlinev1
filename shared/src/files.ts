@@ -92,10 +92,10 @@ const LAST_EXTENSION = /\.[A-Za-z0-9]{1,10}$/;
 /**
  * A file name as it is kept and shown: the part after the last `/` or `\`, without control or direction characters,
  * made well-formed (a lone surrogate becomes U+FFFD), leading dots and white space dropped, trailing white space trimmed, cut to 200 characters (counted as code points) with a last extension of 1 to
- * 10 letters or digits kept. `file` when nothing is left or the value is not text.
+ * 10 letters or digits kept. `fallback` (`file` when not given) when nothing is left or the value is not text.
  */
-export function cleanFileName(raw: unknown): string {
-  if (typeof raw !== 'string') return FALLBACK_NAME;
+export function cleanFileName(raw: unknown, fallback: string = FALLBACK_NAME): string {
+  if (typeof raw !== 'string') return fallback;
   const base = raw.slice(Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\')) + 1);
   const name = base.replace(LONE_SURROGATE, '\uFFFD').replace(REMOVED, '').replace(LEADING, '').trim();
   const points = Array.from(name);
@@ -104,7 +104,7 @@ export function cleanFileName(raw: unknown): string {
     const room = FILE_LIMITS.maxNameLength - Array.from(ext).length;
     return `${points.slice(0, room).join('').trimEnd()}${ext}`;
   }
-  return name === '' ? FALLBACK_NAME : name;
+  return name === '' ? fallback : name;
 }
 
 /**

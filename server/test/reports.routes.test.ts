@@ -259,3 +259,92 @@ test('?size= gives a list page of 1 to 100 records, 100 when absent; anything el
   const summed = await s.call('GET', `/api/reports/${sid}/run?size=1`);
   expect([summed.statusCode, (summed.json() as SummaryResult).groups.map((g) => [g.label, g.count])]).toEqual([200, [['Open', 4], ['Done', 1]]]);
 });
+
+test('a report is exported as a file: the whole of it as a download with its name and size, never cached; the file made for it is removed once it is sent', async () => {
+  const s = await setup();
+  const id = (await s.call('POST', `/api/tables/${s.orders}/reports`, { ...s.body, name: 'Open work orders' })).json().id as string;
+  const { readdir } = await import('node:fs/promises');
+  const csv = await s.call('GET', `/api/reports/${id}/export?format=csv`);
+  expect(csv.statusCode).toBe(200);
+  expect(csv.body).toBe('﻿Title,Cost\r\nLeak,0.1\r\n');
+  expect(csv.headers).toMatchObject({ 'content-type': 'text/csv; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+    'content-length': String(csv.rawPayload.length), 'x-file-size': String(csv.rawPayload.length) });
+  expect(csv.headers['content-disposition']).toMatch(/^attachment; filename="Open work orders \d{4}-\d{2}-\d{2}\.csv"; filename\*=UTF-8''Open%20work%20orders%20\d{4}-\d{2}-\d{2}\.csv$/);
+  const xlsx = await s.call('GET', `/api/reports/${id}/export?format=xlsx`);
+  expect([xlsx.statusCode, xlsx.headers['content-type'], xlsx.rawPayload.subarray(0, 4)])
+    .toEqual([200, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', Buffer.from('PK\u0003\u0004', 'latin1')]);
+  expect(xlsx.headers['x-file-size']).toBe(String(xlsx.rawPayload.length));
+  await vi.waitFor(async () => expect(await readdir(s.h.exportDir)).toEqual([]));
+});
+
+test('an export that cannot be made answers as JSON, never as a file: a format that is not one, a report that needs changing, another account\'s report, no session, a member who is not an app admin', async () => {
+  const s = await setup();
+  const id = (await s.call('POST', `/api/tables/${s.orders}/reports`, s.body)).json().id as string;
+  const { readdir } = await import('node:fs/promises');
+  const query = vi.spyOn(s.h.pool, 'query');
+  try {
+    for (const format of ['', '?format=', '?format=pdf', '?format=CSV', '?format=csv&format=xlsx']) {
+      query.mockClear();
+      const res = await s.call('GET', `/api/reports/${id}/export${format}`);
+      expect([format, res.statusCode, res.json()]).toEqual([format, 422, { error: { code: 'invalid', message: 'Choose a CSV file or an Excel file' } }]);
+      expect([format, query.mock.calls.map((c) => String(c[0])).filter((q) => !q.includes('core.sessions'))]).toEqual([format, []]);
+    }
+  } finally {
+    query.mockRestore();
+  }
+  const notFound = { error: { code: 'not_found', message: 'Not found' } };
+  const stranger = s.as((await s.h.signUpVerified()).cookie);
+  const member = s.as((await s.h.invitedMember(s.o.cookie, 'member@example.com')).cookie);
+  for (const url of [`/api/reports/${id}/export?format=csv`, `/api/reports/${id}/export?format=xlsx`]) {
+    const other = await stranger('GET', url);
+    expect([other.statusCode, other.json(), other.headers['content-disposition']]).toEqual([404, notFound, undefined]);
+    expect([(await member('GET', url)).statusCode, (await s.h.app.inject({ method: 'GET', url })).statusCode]).toEqual([403, 401]);
+  }
+  for (const bad of ['not-a-uuid', '00000000-0000-4000-8000-000000000000']) {
+    const res = await s.call('GET', `/api/reports/${bad}/export?format=csv`);
+    expect([res.statusCode, res.json()]).toEqual([404, notFound]);
+  }
+  // The Cost field becomes a formula that holds text: the report's total no longer fits it.
+  expect((await s.call('DELETE', `/api/reports/${id}`)).statusCode).toBe(204);
+  const total = (await s.call('POST', `/api/tables/${s.orders}/fields`, { name: 'Twice', type: 'formula', config: { expression: '[Cost] * 2' } })).json().id as string;
+  const made = await s.call('POST', `/api/tables/${s.orders}/reports`, { ...s.body, columns: [s.title, total], totals: [{ fieldId: total, fn: 'sum' }] });
+  expect(made.statusCode).toBe(201);
+  expect((await s.call('PATCH', `/api/fields/${total}`, { config: { expression: '"x"' } })).statusCode).toBe(200);
+  const broken = await s.call('GET', `/api/reports/${made.json().id as string}/export?format=xlsx`);
+  expect([broken.statusCode, broken.headers['content-type'], broken.headers['content-disposition'], broken.json()]).toEqual([422, 'application/json; charset=utf-8', undefined,
+    { error: { code: 'invalid', message: 'This report needs changing before it can run.', fields: { 'totals.0': 'Only a field that holds numbers can be totalled' } } }]);
+  expect(await readdir(s.h.exportDir).catch(() => [])).toEqual([]);
+});
+
+test('an export whose answer is abandoned after its first part removes its file all the same', async () => {
+  const s = await setup();
+  const { qualified, columnName, quoteIdent } = await import('../src/tenant/names.js');
+  const { readdir } = await import('node:fs/promises');
+  const { request } = await import('node:http');
+  // 20,000 more open work orders with long titles: a file of several megabytes, more than one part of an answer.
+  await s.h.pool.query(
+    `insert into ${qualified(s.o.accountId, s.orders)} (created_by, updated_by, ${quoteIdent(columnName(s.title))}, ${quoteIdent(columnName(s.status))})
+     select $1, $1, 'Work order ' || i || ' ' || repeat('x', 200), 'Open' from generate_series(1, 20000) as i`, [s.o.userId]);
+  const id = (await s.call('POST', `/api/tables/${s.orders}/reports`, s.body)).json().id as string;
+  await s.h.app.listen({ port: 0, host: '127.0.0.1' });
+  const { port } = s.h.app.server.address() as { port: number };
+  const first = await new Promise<{ status: number | undefined; size: string; held: string[]; got: number }>((resolve, reject) => {
+    const req = request({ port, host: '127.0.0.1', path: `/api/reports/${id}/export?format=csv`, headers: { cookie: s.o.cookie } }, (res) => {
+      res.once('data', (chunk: Buffer) => {
+        // The reader takes no more. The file is there while it is being sent; then the reader goes.
+        res.pause();
+        void readdir(s.h.exportDir).then((held) => {
+          req.destroy();
+          resolve({ status: res.statusCode, size: String(res.headers['x-file-size']), held, got: chunk.length });
+        }, reject);
+      });
+    });
+    req.on('error', () => undefined);
+    req.end();
+  });
+  expect(first.status).toBe(200);
+  expect(Number(first.size)).toBeGreaterThan(4_000_000);
+  expect(first.held).toHaveLength(1);
+  expect(first.got).toBeLessThan(Number(first.size));
+  await vi.waitFor(async () => expect(await readdir(s.h.exportDir)).toEqual([]));
+});
