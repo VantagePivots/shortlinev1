@@ -3,9 +3,10 @@
 // in the deleting transaction, so the list never names a report that is gone. A save takes the app's row, then the
 // chosen reports' rows in id order, then the app's home rows (the design lock order). Database errors a person can
 // meet are answered plainly (`busy`, `not_found`, or a field message) and logged as the home page's.
-import type { AppHome } from '@shortline/shared';
+import type { AppHome, ReportBody } from '@shortline/shared';
 import { HOME_MESSAGES, REPORT_LIMITS } from '@shortline/shared/reports';
 import { authorize, type AccessContext } from '../access/authorize.js';
+import { mayRun } from '../access/seen.js';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { plainly, type PlainWords } from '../forms/service.js';
@@ -42,21 +43,28 @@ function sentVersion(raw: unknown): number {
   return version;
 }
 
-/** The reports the app's home page shows, in order, and the list's version. */
+/**
+ * The reports the app's home page shows that this person may run (`mayRun`), in order, and the list's version. The
+ * version is the stored one whatever is left out, so a designer who chooses from the whole list saves over it.
+ */
 export async function readHome(pool: Pool, ctx: AccessContext, log: StoreLog = NO_LOG): Promise<AppHome> {
   return plainlyHome(log, 'read', async () => {
     const decision = await authorize(ctx, 'view', null);
     if (!decision.allowed) throw new AppError('forbidden', "You don't have access to this app");
-    const { rows } = await pool.query<{ home_version: number; report_ids: string[] }>(
+    const { rows } = await pool.query<{ home_version: number; reports: { id: string; tableId: string; definition: ReportBody }[] }>(
       `select a.home_version,
-              array(select h.report_id::text from core.app_home_reports h
-                     where h.app_id = a.id order by h.position, h.report_id) as report_ids
+              coalesce((select json_agg(json_build_object('id', h.report_id::text, 'tableId', r.table_id::text, 'definition', r.definition)
+                                        order by h.position, h.report_id)
+                          from core.app_home_reports h join core.reports r on r.id = h.report_id
+                         where h.app_id = a.id), '[]'::json) as reports
          from core.apps a where a.id = $1`,
       [ctx.appId],
     );
     const row = rows[0];
     if (!row) throw notFound();
-    return { reportIds: row.report_ids, version: row.home_version };
+    const reportIds: string[] = [];
+    for (const report of row.reports) if (await mayRun(ctx, report.tableId, report.definition)) reportIds.push(report.id);
+    return { reportIds, version: row.home_version };
   });
 }
 

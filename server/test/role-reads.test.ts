@@ -1,5 +1,6 @@
-import type { TableDef } from '@shortline/shared';
+import type { Filter, ReportDef, TableDef } from '@shortline/shared';
 import { GIVEN_VALUE_BROKEN, NOT_ON_FORM } from '@shortline/shared/forms';
+import { reportFieldUses } from '@shortline/shared/reports';
 import { PERSON_MESSAGES } from '@shortline/shared/roles';
 import { addAdmin } from '../src/apps/service.js';
 import { saveHome } from '../src/apps/home.js';
@@ -13,7 +14,7 @@ import { blobNames, jpeg, upload } from './files.js';
 import { entry } from './hauling.js';
 import { trackHarnesses } from './harness.js';
 import { qualified as qualifiedName } from '../src/tenant/names.js';
-import { list, summary } from './reporting.js';
+import { list, summary, watchConnections } from './reporting.js';
 
 const makeHarness = trackHarnesses();
 const NOT_FOUND = { error: { code: 'not_found', message: 'Not found' } };
@@ -25,7 +26,8 @@ async function setup() {
   const { w } = k;
   const { f } = w;
   const wo = w.workOrders.id;
-  const make = (body: object) => createReport(w.h.pool, w.store, w.ctx, wo, body).then((r) => r.id);
+  const defs: ReportDef[] = [];
+  const make = (body: object) => createReport(w.h.pool, w.store, w.ctx, wo, body).then((r) => { defs.push(r); return r.id; });
   const byMachine = await make({ name: 'Open work orders by machine', ...summary({ filter: { match: 'all', conditions: [{ fieldId: f.status, op: 'isNot', value: 'Done' }] },
     groups: [{ fieldId: f.machine, bucket: null, dir: 'asc' }], values: [] }) });
   const shows = await make({ name: 'Work orders', ...list({ columns: [f.title, f.cost, f.due], sort: [{ fieldId: f.title, dir: 'asc' }] }) });
@@ -35,15 +37,17 @@ async function setup() {
   await saveHome(w.h.pool, w.ctx, { reportIds: [costs, byMachine, shows], version: 1 });
   const form = (await createForm(w.h.pool, w.store, w.ctx, wo, { name: 'New job', fields: [entry(f.title, { required: true }), entry(f.cost), entry(f.due),
     entry(f.status, { hidden: true, default: 'Open' })] })).id;
-  return { k, w, f, wo, r: { byMachine, shows, byCost, costs, onlyCost }, form };
+  return { k, w, f, wo, r: { byMachine, shows, byCost, costs, onlyCost }, defs, form };
 }
 
-test('a hidden field is in no answer: records, table definitions, forms or a message', async () => {
-  const { k, w, f, wo, form } = await setup();
+test('a hidden field is in no answer: records, table definitions, forms, reports, the home list, an exported file, or a message', async () => {
+  const { k, w, f, wo, r, form } = await setup();
   const miguel = k.as(k.people.miguel);
   const secret = [f.cost, f.doubled, k.totalCost, 'Cost', 'Doubled', '1250.5'];   // ids, names and a value; none is text an id could hold by chance
   const urls = [`/api/apps/${w.appId}/tables`, `/api/tables/${wo}`, `/api/tables/${w.equipment.id}`, `/api/tables/${wo}/records?limit=200`, `/api/tables/${wo}/records/${k.o.leak.id}`,
-    `/api/tables/${w.equipment.id}/records`, `/api/apps/${w.appId}/forms`, `/api/tables/${wo}/forms`, `/api/forms/${form}`, `/api/apps/${w.appId}/people`];
+    `/api/tables/${w.equipment.id}/records`, `/api/apps/${w.appId}/forms`, `/api/tables/${wo}/forms`, `/api/forms/${form}`, `/api/apps/${w.appId}/reports`, `/api/tables/${wo}/reports`,
+    `/api/apps/${w.appId}/home`, `/api/reports/${r.byMachine}`, `/api/reports/${r.byMachine}/run`, `/api/reports/${r.shows}`, `/api/reports/${r.shows}/run`,
+    `/api/reports/${r.shows}/export?format=csv`, `/api/reports/${r.byMachine}/export?format=csv`, `/api/apps/${w.appId}/people`];
   for (const url of urls) {
     const res = await miguel('GET', url);
     expect([url, res.statusCode]).toEqual([url, 200]);
@@ -59,6 +63,19 @@ test('a hidden field is in no answer: records, table definitions, forms or a mes
   const view = (await miguel('GET', `/api/forms/${form}`)).json();
   expect(view.form.fields.map((e: { fieldId: string }) => e.fieldId)).toEqual([f.title, f.due, f.status]);
   expect(view.table).toEqual(table);
+  // The report that showed Cost, without it; its table as he receives it.
+  const report = (await miguel('GET', `/api/reports/${r.shows}`)).json();
+  expect([report.report.columns, report.table]).toEqual([[f.title, f.due], table]);
+  expect((await miguel('GET', `/api/reports/${r.shows}/run`)).json().columns).toEqual([f.title, f.due]);
+  // A report that sorts or totals by Cost, or shows nothing else, does not exist for him: not in a list, on the home page or at its address.
+  const listed = (await miguel('GET', `/api/apps/${w.appId}/reports`)).json();
+  expect(listed.map((x: { name: string }) => x.name)).toEqual(['Open work orders by machine', 'Work orders']);
+  expect(listed[1].columns).toEqual([f.title, f.due]);
+  expect((await miguel('GET', `/api/tables/${wo}/reports`)).json()).toEqual(listed.map(({ tableName: _, ...x }: { tableName: string }) => x));
+  expect((await miguel('GET', `/api/apps/${w.appId}/home`)).json()).toEqual({ reportIds: [r.byMachine, r.shows], version: 2 });
+  for (const id of [r.byCost, r.costs, r.onlyCost]) {
+    for (const tail of ['', '/run', '/export?format=csv']) expect([tail, (await miguel('GET', `/api/reports/${id}${tail}`)).json()]).toEqual([tail, NOT_FOUND]);
+  }
   // A value sent for a hidden field is answered as one for a field that does not exist.
   const sent = async (fieldId: string) => (await miguel('PATCH', `/api/tables/${wo}/records/${k.o.leak.id}`, { version: 1, values: { [fieldId]: 5 } })).json();
   expect(await sent(f.cost)).toEqual({ error: { code: 'invalid', message: 'Some fields need attention', fields: { [f.cost]: 'Unknown field' } } });
@@ -66,6 +83,35 @@ test('a hidden field is in no answer: records, table definitions, forms or a mes
   // Office sees all of it.
   expect((await k.as(k.people.rosa)('GET', `/api/apps/${w.appId}/reports`)).json()).toHaveLength(5);
   expect((await k.as(k.people.rosa)('GET', `/api/tables/${wo}`)).json().fields.map((x: { name: string }) => x.name)).toContain('Cost');
+});
+
+test('the same report gives each person the totals of the records they may see, in a run, a page, an export and a rollup', async () => {
+  const { k, w, f, r } = await setup();
+  const run = async (who: Parameters<typeof k.as>[0], id: string) => (await k.as(who)('GET', `/api/reports/${id}/run`)).json();
+  const groups = async (who: Parameters<typeof k.as>[0], id: string) => {
+    const res = await run(who, id);
+    return [res.total.count, ...res.groups.map((g: { label: string; count: number; values: string[] }) => [g.label, g.count, ...g.values])];
+  };
+  // Open work orders by machine: Miguel has two on the JD, Dana one on the Kubota, Rosa and the owner all three.
+  expect(await groups(k.people.miguel, r.byMachine)).toEqual([2, ['JD 8245R', 2]]);
+  expect(await groups(k.people.dana, r.byMachine)).toEqual([1, ['Kubota M7', 1]]);
+  for (const who of [k.people.rosa, w]) expect(await groups(who, r.byMachine)).toEqual([3, ['JD 8245R', 2], ['Kubota M7', 1]]);
+  // Costs by machine, which only Office and the owner may run: every record's cost.
+  expect(await groups(k.people.rosa, r.costs)).toEqual([4, ['JD 8245R', 2, '1550.5'], ['Kubota M7', 2, '400.1']]);
+  // A list: his two, and a file of exactly those.
+  const page = await run(k.people.miguel, r.shows);
+  expect([page.total, page.records.map((x: { values: Record<string, unknown> }) => x.values[f.title])]).toEqual([2, ['Hydraulic leak', 'Replace filter']]);
+  const csv = (await k.as(k.people.miguel)('GET', `/api/reports/${r.shows}/export?format=csv`)).body;
+  expect(csv).toBe('\uFEFFTitle,Due\r\nHydraulic leak,2026-12-10\r\nReplace filter,2026-12-20\r\n');
+  expect((await k.as(k.people.rosa)('GET', `/api/reports/${r.shows}/export?format=csv`)).body.split('\r\n')).toHaveLength(6);
+  // A rollup is worked out over the records its reader may see: a count of work orders on each machine.
+  const count = (await k.as(w)('POST', `/api/tables/${w.equipment.id}/fields`, { name: 'Jobs', type: 'rollup',
+    config: { childTableId: w.workOrders.id, linkFieldId: f.machine, fn: 'count', targetFieldId: null } })).json().id as string;
+  const jobs = async (who: Parameters<typeof k.as>[0]) => Object.fromEntries((await k.as(who)('GET', `/api/tables/${w.equipment.id}/records`)).json().items
+    .map((x: { label: string; values: Record<string, unknown> }) => [x.label, x.values[count]]));
+  expect(await jobs(k.people.miguel)).toEqual({ 'JD 8245R': 2, 'Kubota M7': 0, 'Case 340': 0 });
+  expect(await jobs(k.people.dana)).toEqual({ 'JD 8245R': 0, 'Kubota M7': 1, 'Case 340': 0 });
+  expect(await jobs(k.people.rosa)).toEqual({ 'JD 8245R': 2, 'Kubota M7': 2, 'Case 340': 0 });
 });
 
 test('the owner and an App admin are told what they were told before, with every right', async () => {
@@ -159,6 +205,11 @@ test('forms and files under a role: a form saves its hidden defaults whatever it
   await k.as(w)('PATCH', `/api/roles/${crew.id}`, { ...crew, version: 2, tables: { ...crew.tables, [wo]: { ...crew.tables[wo]!, add: false, change: false } } });
   const closed = await upload(w.h, k.people.miguel.cookie, wo, photos, { name: 'belt.jpg', bytes: jpeg() });
   expect([closed.statusCode, closed.json().error.message]).toEqual([403, "Your role can't change records in this table."]);
+  // Equipment is view only for him: no upload there, and no export of its reports.
+  const eqReport = await createReport(w.h.pool, w.store, w.ctx, w.equipment.id, { name: 'Machines', ...list({ columns: [f.name] }) });
+  expect((await miguel('GET', `/api/reports/${eqReport.id}/run`)).statusCode).toBe(200);
+  const noExport = await miguel('GET', `/api/reports/${eqReport.id}/export?format=csv`);
+  expect([noExport.statusCode, noExport.json(), noExport.headers['content-disposition']]).toEqual([403, { error: { code: 'forbidden', message: "Your role can't export or print this table's reports." } }, undefined]);
 });
 
 test('a form asks its writer only for what they may write: a read-only field is not required of them, and the role fills its person field', async () => {
@@ -322,6 +373,173 @@ test('a form of a table the role does not name answers as one that does not exis
   expect([made.statusCode, made.json()]).toEqual([403, { error: { code: 'forbidden', message: "Your role can't add records to this table." } }]);
   const changed = await counter('PATCH', `/api/forms/${form}/records/${k.o.leak.id}`, { version: 1, values });
   expect([changed.statusCode, changed.json()]).toEqual([403, { error: { code: 'forbidden', message: "Your role can't change records in this table." } }]);
+});
+
+test('the owner and an App admin are told of reports what they were told before: the lists, the home list, each report, its run and its file', async () => {
+  const { k, w, wo, r, defs } = await setup();
+  await addAdmin(w.h.pool, w.appId, k.people.nobody.userId);
+  const whole = { ...(await getTable(w.h.pool, wo))!, access: FULL };
+  const summaryOf = (d: ReportDef) => ({ id: d.id, tableId: d.tableId, name: d.name, kind: d.kind, columns: d.kind === 'list' ? d.columns : [], uses: [...reportFieldUses(d).uses] });
+  const before = {
+    app: JSON.stringify(defs.map((d) => ({ ...summaryOf(d), tableName: 'Work Orders' }))),
+    table: JSON.stringify(defs.map(summaryOf)),
+    home: JSON.stringify({ reportIds: [r.costs, r.byMachine, r.shows], version: 2 }),
+  };
+  const owner = k.as(w);
+  const runs = new Map<string, string>();
+  for (const d of defs) runs.set(d.id, (await owner('GET', `/api/reports/${d.id}/run`)).body);
+  for (const who of [w, k.people.nobody]) {
+    const as = k.as(who);
+    expect((await as('GET', `/api/apps/${w.appId}/reports`)).body).toBe(before.app);
+    expect((await as('GET', `/api/tables/${wo}/reports`)).body).toBe(before.table);
+    expect((await as('GET', `/api/apps/${w.appId}/home`)).body).toBe(before.home);
+    for (const d of defs) {
+      // The definition as it is stored, which is how it was always answered.
+      const stored = (await w.h.pool.query('select definition from core.reports where id = $1', [d.id])).rows[0].definition as object;
+      const report = { ...stored, id: d.id, tableId: d.tableId, version: d.version, name: d.name };
+      const view = await as('GET', `/api/reports/${d.id}`);
+      expect(view.body).toBe(JSON.stringify({ report, table: whole, timeZone: view.json().timeZone }));
+      const run = await as('GET', `/api/reports/${d.id}/run`);
+      expect([d.name, run.statusCode, run.body]).toEqual([d.name, 200, runs.get(d.id)]);
+      const file = await as('GET', `/api/reports/${d.id}/export?format=csv`);
+      expect([d.name, file.statusCode, file.headers['content-disposition'] !== undefined]).toEqual([d.name, 200, true]);
+    }
+    const file = (await as('GET', `/api/reports/${r.shows}/export?format=csv`)).body.split('\r\n');
+    expect([file[0], file.length]).toEqual(['\uFEFFTitle,Cost,Due', 6]);
+  }
+});
+
+test('a report that uses a hidden field anywhere does not exist for that reader: its filter, sort, grouping, totals or chart, through a lookup, a rollup or a link to a table the role does not name', async () => {
+  const { k, w, f, wo } = await setup();
+  const eq = w.equipment.id;
+  const make = async (tableId: string, name: string, body: object) => (await createReport(w.h.pool, w.store, w.ctx, tableId, { name, ...body })).id;
+  const cond = (fieldId: string, op: string, value: unknown) => ({ match: 'all', conditions: [{ fieldId, op, value }] }) as unknown as Filter;
+  // Shop crew hides Cost, so also Doubled (a formula of it) and Equipment's Total cost (a rollup of it).
+  const closed = {
+    'Filter by cost': await make(wo, 'Filter by cost', list({ columns: [f.title], filter: cond(f.cost, 'gt', '0') })),
+    'Filter by doubled': await make(wo, 'Filter by doubled', list({ columns: [f.title], filter: cond(f.doubled, 'gt', '0') })),
+    'Grouped by cost': await make(wo, 'Grouped by cost', list({ columns: [f.title], groupBy: { fieldId: f.cost, bucket: null, dir: 'asc' } })),
+    'Total of cost': await make(wo, 'Total of cost', list({ columns: [f.title, f.cost], totals: [{ fieldId: f.cost, fn: 'sum' }] })),
+    'Summary by cost': await make(wo, 'Summary by cost', summary({ groups: [{ fieldId: f.cost, bucket: null, dir: 'asc' }], values: [] })),
+    'Chart of cost': await make(wo, 'Chart of cost', summary({ groups: [{ fieldId: f.status, bucket: null, dir: 'asc' }], values: [{ fieldId: f.cost, fn: 'sum' }],
+      chart: { type: 'bar', value: 1 } })),
+    'Machines by total cost': await make(eq, 'Machines by total cost', list({ columns: [f.name], sort: [{ fieldId: k.totalCost, dir: 'desc' }] })),
+    'Costly machines': await make(eq, 'Costly machines', list({ columns: [f.name], filter: cond(k.totalCost, 'gt', '100') })),
+    'Only doubled': await make(wo, 'Only doubled', list({ columns: [f.doubled, f.cost] })),
+  };
+  const open = await make(eq, 'Machines', list({ columns: [f.name, k.totalCost] }));
+  const miguel = k.as(k.people.miguel);
+  const names = async (who: ReturnType<typeof k.as>) => (await who('GET', `/api/apps/${w.appId}/reports`)).json().map((x: { name: string }) => x.name);
+  expect(await names(miguel)).toEqual(['Machines', 'Open work orders by machine', 'Work orders']);
+  expect((await miguel('GET', `/api/tables/${eq}/reports`)).json().map((x: { name: string; columns: string[] }) => [x.name, x.columns])).toEqual([['Machines', [f.name]]]);
+  expect((await miguel('GET', `/api/reports/${open}/run`)).json().columns).toEqual([f.name]);
+  for (const [name, id] of Object.entries(closed)) {
+    for (const tail of ['', '/run', '/export?format=csv']) expect([name, tail, (await miguel('GET', `/api/reports/${id}${tail}`)).json()]).toEqual([name, tail, NOT_FOUND]);
+  }
+  // The owner sees and runs each of them.
+  expect(await names(k.as(w))).toHaveLength(15);
+  for (const id of Object.values(closed)) expect((await k.as(w)('GET', `/api/reports/${id}/run`)).statusCode).toBe(200);
+
+  // A role that hides Equipment's Make, and so Work Orders' lookup of it.
+  const nobody = k.as(k.people.nobody);
+  const all = { add: false, change: false, delete: false, export: true, fields: {}, records: null };
+  const noMake = await createRole(w.h.pool, w.ctx, { name: 'No make', tables: { [wo]: all, [eq]: { ...all, fields: { [f.make]: 'hidden' } } } });
+  await setMemberRole(w.h.pool, w.ctx, k.people.nobody.userId, { role: noMake.id });
+  const byMake = await make(wo, 'By make', summary({ groups: [{ fieldId: f.machineMake, bucket: null, dir: 'asc' }], values: [] }));
+  const deere = await make(wo, 'Deere jobs', list({ columns: [f.title], filter: cond(f.machineMake, 'is', 'Deere') }));
+  const withMake = await make(wo, 'Jobs and makes', list({ columns: [f.title, f.machineMake] }));
+  const onlyMake = await make(wo, 'Makes', list({ columns: [f.machineMake] }));
+  for (const id of [byMake, deere, onlyMake]) expect((await nobody('GET', `/api/reports/${id}`)).json()).toEqual(NOT_FOUND);
+  expect((await nobody('GET', `/api/reports/${withMake}`)).json().report.columns).toEqual([f.title]);
+  expect((await nobody('GET', `/api/reports/${withMake}/run`)).json().columns).toEqual([f.title]);
+
+  // A role that does not name Equipment: a filter on a machine, a grouping by it, or a lookup through it, does not exist.
+  const counter = await createRole(w.h.pool, w.ctx, { name: 'Counter', tables: { [wo]: all } });
+  await setMemberRole(w.h.pool, w.ctx, k.people.nobody.userId, { role: counter.id });
+  const onJd = await make(wo, 'On the JD', list({ columns: [f.title], filter: cond(f.machine, 'is', { id: w.m.jd.id, label: null }) }));
+  const withMachine = await make(wo, 'Jobs and machines', list({ columns: [f.title, f.machine] }));
+  const seen = await names(nobody);
+  for (const name of ['On the JD', 'Open work orders by machine', 'By make', 'Deere jobs', 'Makes', 'Machines']) expect([name, seen.includes(name)]).toEqual([name, false]);
+  expect(seen).toContain('Jobs and machines');
+  for (const id of [onJd, byMake, deere]) expect((await nobody('GET', `/api/reports/${id}/run`)).json()).toEqual(NOT_FOUND);
+  expect((await nobody('GET', `/api/reports/${open}`)).json()).toEqual(NOT_FOUND);
+  expect((await nobody('GET', `/api/reports/${withMachine}`)).json().report.columns).toEqual([f.title]);
+  const file = (await nobody('GET', `/api/reports/${withMachine}/export?format=csv`)).body;
+  expect(file.split('\r\n')[0]).toBe('\uFEFFTitle');
+});
+
+test('a report whose table\'s rule no longer fits is closed: absent from every list and the home page, not found at its address', async () => {
+  const { k, w, r } = await setup();
+  const eq = w.equipment.id;
+  const machines = (await createReport(w.h.pool, w.store, w.ctx, eq, { name: 'Machines', ...list({ columns: [w.f.name] }) })).id;
+  const dearest = (await createReport(w.h.pool, w.store, w.ctx, eq, { name: 'Dearest machines', ...list({ columns: [w.f.name], sort: [{ fieldId: k.totalCost, dir: 'desc' }] }) })).id;
+  // Office sees every field; its Work Orders rule is damaged to name a field the rule may not use.
+  await w.h.pool.query(`update core.roles set definition = jsonb_set(definition, $2::text[], $3::jsonb) where id = $1`,
+    [k.roles.office.id, ['tables', w.workOrders.id, 'records'], JSON.stringify({ match: 'all', conditions: [{ fieldId: w.f.doubled, op: 'gt', value: '1' }] })]);
+  const rosa = k.as(k.people.rosa);
+  expect((await rosa('GET', `/api/apps/${w.appId}/reports`)).json().map((x: { name: string }) => x.name)).toEqual(['Machines']);
+  expect((await rosa('GET', `/api/apps/${w.appId}/home`)).json()).toEqual({ reportIds: [], version: 2 });
+  for (const id of [r.byMachine, r.shows, r.costs, dearest]) {
+    for (const tail of ['', '/run', '/export?format=csv']) expect([tail, (await rosa('GET', `/api/reports/${id}${tail}`)).json()]).toEqual([tail, NOT_FOUND]);
+  }
+  expect((await rosa('GET', `/api/reports/${machines}/run`)).json().total).toBe(3);
+});
+
+test('the home list keeps its stored version whatever a reader is shown, so the designer\'s next save neither conflicts nor loses a report', async () => {
+  const { k, w, r } = await setup();
+  const miguel = k.as(k.people.miguel);
+  const owner = k.as(w);
+  expect((await miguel('GET', `/api/apps/${w.appId}/home`)).json()).toEqual({ reportIds: [r.byMachine, r.shows], version: 2 });
+  const home = (await owner('GET', `/api/apps/${w.appId}/home`)).json();
+  expect(home).toEqual({ reportIds: [r.costs, r.byMachine, r.shows], version: 2 });
+  const saved = await owner('PUT', `/api/apps/${w.appId}/home`, { reportIds: [...home.reportIds, r.onlyCost], version: home.version });
+  expect([saved.statusCode, saved.json()]).toEqual([200, { reportIds: [r.costs, r.byMachine, r.shows, r.onlyCost], version: 3 }]);
+  expect((await miguel('GET', `/api/apps/${w.appId}/home`)).json()).toEqual({ reportIds: [r.byMachine, r.shows], version: 3 });
+  // He may not choose them, whatever version he read.
+  const his = await miguel('PUT', `/api/apps/${w.appId}/home`, { reportIds: [r.shows], version: 3 });
+  expect([his.statusCode, his.json().error.code]).toEqual([403, 'forbidden']);
+  expect((await owner('GET', `/api/apps/${w.appId}/home`)).json().reportIds).toHaveLength(4);
+});
+
+test('a report its reader may not run answers exactly as one that does not exist, at every address and while files are being made', async () => {
+  const { k, w, f, r } = await setup();
+  const miguel = k.as(k.people.miguel);
+  const missing = '00000000-0000-4000-8000-000000000000';
+  const plain = (res: Awaited<ReturnType<typeof miguel>>) => {
+    const headers = Object.fromEntries(Object.entries(res.headers).filter(([name]) => name !== 'date' && !name.includes('request-id')));
+    return [res.statusCode, headers, res.body];
+  };
+  const calls: [Parameters<typeof miguel>[0], string, object | undefined][] = [
+    ['GET', '', undefined], ['GET', '/run', undefined], ['GET', '/run?page=2&size=5', undefined], ['GET', '/export?format=csv', undefined],
+    ['GET', '/export?format=xlsx', undefined], ['PATCH', '', { name: 'X', version: 1, ...list({ columns: [f.title] }) }], ['DELETE', '', undefined],
+  ];
+  for (const [method, tail, body] of calls) {
+    const theirs = plain(await miguel(method, `/api/reports/${r.costs}${tail}`, body));
+    expect([method, tail, theirs]).toEqual([method, tail, plain(await miguel(method, `/api/reports/${missing}${tail}`, body))]);
+    expect([method, tail, theirs[0]]).toEqual([method, tail, 404]);
+  }
+  // A report he may run is refused its change in the design's words, as before.
+  expect((await miguel('PATCH', `/api/reports/${r.shows}`, { name: 'X', version: 1, ...list({ columns: [f.title] }) })).json().error.code).toBe('forbidden');
+  // While three files are being made, his request for a file of a report he may not run is still not found, and one he
+  // may not export is still refused for that; neither waits for a place.
+  const eqReport = (await createReport(w.h.pool, w.store, w.ctx, w.equipment.id, { name: 'Machines', ...list({ columns: [f.name] }) })).id;
+  const waiting: (() => void)[] = [];
+  const watch = watchConnections(w, async (sql) => {
+    if (sql.startsWith('begin transaction isolation level repeatable read')) await new Promise<void>((resolve) => { waiting.push(resolve); });
+  });
+  try {
+    const three = [1, 2, 3].map(() => k.as(w)('GET', `/api/reports/${r.shows}/export?format=csv`));
+    await vi.waitFor(() => expect(waiting.length).toBe(3));
+    expect((await k.as(w)('GET', `/api/reports/${r.shows}/export?format=csv`)).json().error.code).toBe('busy');
+    expect((await miguel('GET', `/api/reports/${r.costs}/export?format=csv`)).json()).toEqual(NOT_FOUND);
+    expect((await miguel('GET', `/api/reports/${eqReport}/export?format=csv`)).json()).toEqual(
+      { error: { code: 'forbidden', message: "Your role can't export or print this table's reports." } });
+    for (const go of waiting.splice(0)) go();
+    expect((await Promise.all(three)).map((x) => x.statusCode)).toEqual([200, 200, 200]);
+  } finally {
+    for (const go of waiting.splice(0)) go();
+    watch.restore();
+  }
 });
 
 const qualifiedWo = (w: { ctx: { accountId: string }; workOrders: { id: string } }) => `${qualifiedName(w.ctx.accountId, w.workOrders.id)}`;

@@ -14,6 +14,7 @@ import { FILTER_MESSAGES, filterLinks, filterPeople } from '@shortline/shared/fi
 import { REPORT_LIMITS, REPORT_MESSAGES, checkReport, reportFieldUses, reportNameTaken } from '@shortline/shared/reports';
 import { PERSON_MESSAGES } from '@shortline/shared/roles';
 import { authorize, type AccessContext } from '../access/authorize.js';
+import { mayRun, seenReport, seenTable } from '../access/seen.js';
 import { namesInApp } from '../accounts/people.js';
 import type { Pool, PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
@@ -217,6 +218,17 @@ async function requireView(ctx: AccessContext, tableId: string): Promise<void> {
   if (!decision.allowed) throw new AppError('forbidden', "You don't have access to this table");
 }
 
+/**
+ * The report, once found in the caller's app and its table is theirs to view, when they may run it (`mayRun`);
+ * otherwise not found, exactly as a report that does not exist, before anything else of it is read.
+ */
+async function runnable(pool: Pool, ctx: AccessContext, reportId: string): Promise<ReportRow> {
+  const row = await ownReport(pool, ctx, reportId);
+  await requireView(ctx, row.table_id);
+  if (!(await mayRun(ctx, row.table_id, row.definition))) throw notFound();
+  return row;
+}
+
 /** The report as answered: its stored body (named records filled in by the caller), its name, table and version. */
 const toDef = (row: { id: string; table_id: string; name: string; version: number }, body: ReportBody): ReportDef =>
   ({ ...body, id: row.id, tableId: row.table_id, version: row.version, name: row.name });
@@ -227,10 +239,23 @@ function toSummary(row: Pick<ReportRow, 'id' | 'table_id' | 'name' | 'kind' | 'd
   return { id: row.id, tableId: row.table_id, name: row.name, kind: row.kind, columns, uses: [...reportFieldUses(row.definition).uses] };
 }
 
-async function summaries(q: Queryable, tableId: string): Promise<ReportSummary[]> {
+async function reportRows(q: Queryable, tableId: string): Promise<ReportRow[]> {
   const { rows } = await q.query<ReportRow>(
     `select ${REPORT_COLUMNS} from core.reports r where r.table_id = $1 order by r.position, r.id`, [tableId]);
-  return rows.map(toSummary);
+  return rows;
+}
+
+async function summaries(q: Queryable, tableId: string): Promise<ReportSummary[]> {
+  return (await reportRows(q, tableId)).map(toSummary);
+}
+
+/** The rows this person may run (`mayRun`), in their order, each with the definition they are told of (`seenReport`). */
+async function seenRows<R extends Pick<ReportRow, 'table_id' | 'definition'>>(ctx: AccessContext, rows: readonly R[]): Promise<R[]> {
+  const out: R[] = [];
+  for (const row of rows) {
+    if (await mayRun(ctx, row.table_id, row.definition)) out.push({ ...row, definition: await seenReport(ctx, row.table_id, row.definition) });
+  }
+  return out;
 }
 
 /** Runs a body through the record store, which checks it again against the table as it is now. */
@@ -259,16 +284,19 @@ export async function tableIdOfReport(pool: Pool, reportId: string, log: StoreLo
   });
 }
 
-/** The table's reports by position, then id. */
+/** The table's reports this person may run, by position, then id, each as they are told of it. */
 export async function listReports(pool: Pool, ctx: AccessContext, tableId: string, log: StoreLog = NO_LOG): Promise<ReportSummary[]> {
   return plainlyReports(log, 'read', async () => {
     const id = await ownTableId(pool, ctx, tableId);
     await requireView(ctx, id);
-    return summaries(pool, id);
+    return (await seenRows(ctx, await reportRows(pool, id))).map(toSummary);
   });
 }
 
-/** The reports of every table of the app, in one query: tables by lower(name), then id; each table's reports by position, then id. */
+/**
+ * The reports of every table of the app this person may run, each as they are told of it, in one query: tables by
+ * lower(name), then id; each table's reports by position, then id.
+ */
 export async function listAppReports(pool: Pool, ctx: AccessContext, log: StoreLog = NO_LOG): Promise<AppReportSummary[]> {
   return plainlyReports(log, 'read', async () => {
     const decision = await authorize(ctx, 'view', null);
@@ -279,26 +307,28 @@ export async function listAppReports(pool: Pool, ctx: AccessContext, log: StoreL
         where t.app_id = $1
         order by lower(t.name), t.id, r.position, r.id`, [ctx.appId],
     );
-    return rows.map((r) => ({ ...toSummary(r), tableName: r.table_name }));
+    return (await seenRows(ctx, rows)).map((r) => ({ ...toSummary(r), tableName: r.table_name }));
   });
 }
 
 /**
- * A report with its table. The definition is answered as it is stored, even when it no longer fits the table (the
- * designer opens it to fix it); each link condition's record is named, or null when it is gone or out of sight.
+ * A report with its table, as this person is told of them (`seenReport`, `seenTable`); a report they may not run
+ * (`mayRun`) is not found, as one that does not exist. The definition is answered as it is stored, even when it no
+ * longer fits the table (the designer opens it to fix it); each link condition's record is named, or null when it is
+ * gone or out of sight.
  */
 export async function readReport(
   pool: Pool, store: RecordStore, ctx: AccessContext, reportId: string,
 ): Promise<{ report: ReportDef; table: TableDef }> {
   return plainlyReports(store.log, 'read', async () => {
-    const row = await ownReport(pool, ctx, reportId);
-    await requireView(ctx, row.table_id);
+    const row = await runnable(pool, ctx, reportId);
     const table = await getTable(pool, row.table_id);
     if (!table) throw notFound();
     const tables = await scopeOf(pool, table);
     const names = await recordNames(pool, store, ctx, wantedOf(row.definition, table, tables));
     const people = await peopleNames(pool, ctx, row.definition, table, tables);
-    return { report: toDef(row, labelled(row.definition, table, tables, names, people)), table };
+    const body = await seenReport(ctx, table.id, labelled(row.definition, table, tables, names, people));
+    return { report: toDef(row, body), table: await seenTable(ctx, table) };
   });
 }
 
@@ -443,13 +473,13 @@ export async function runReport(
 
 /**
  * A saved report as it is run: its name, its stored definition and its table, once the caller is known to be allowed to
- * view it. Another app's or account's report, a malformed id and one that names nothing are not found; a caller without
- * `view` on the table is forbidden. The definition is as stored: the record store checks it against the table as it
- * runs. The caller answers database errors (`plainlyReports`).
+ * view it and to run it. Another app's or account's report, a malformed id, one that names nothing and one the caller
+ * may not run (`mayRun`) are not found; a caller without `view` on the table is forbidden. The definition is as stored:
+ * the record store checks it against the table as it runs, and reads only what the caller may see. The caller answers
+ * database errors (`plainlyReports`).
  */
 export async function storedReport(pool: Pool, ctx: AccessContext, reportId: string): Promise<{ name: string; body: ReportBody; table: TableDef }> {
-  const row = await ownReport(pool, ctx, reportId);
-  await requireView(ctx, row.table_id);
+  const row = await runnable(pool, ctx, reportId);
   const table = await getTable(pool, row.table_id);
   if (!table) throw notFound();
   return { name: row.name, body: row.definition, table };

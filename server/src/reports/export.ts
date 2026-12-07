@@ -7,7 +7,7 @@ import { createWriteStream, promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import type { Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
-import type { ExportFormat, ValueKind } from '@shortline/shared';
+import type { ExportFormat, ReportBody, TableDef, ValueKind } from '@shortline/shared';
 import { cleanFileName, fileKind } from '@shortline/shared/files';
 import { fieldValueKind } from '@shortline/shared/filter';
 import { todayIn } from '@shortline/shared/forms';
@@ -137,11 +137,21 @@ async function removeAfterFailure(folder: string, log: StoreLog): Promise<void> 
 }
 
 /**
- * Makes a saved report's file. The report is found and judged as a run is (`storedReport`: another app's report is not
- * found, a reader without `view` is forbidden), and the day in its name is today in the account's time zone. A list is
- * written as its records are read, inside the record store's one read of them (`reportRecords`); a summary is run
- * (`summarise`) and refused when it was cut short, then written from its groups with each grouping's kind worked out as
- * the store works it out. The file is `report.<format>` in a folder of its own made in `opts.dir`.
+ * The report a file is made of: found and judged as a run is (`storedReport`: another app's report, and one the caller
+ * may not run, is not found; a reader without `view` is forbidden), and then refused `ROLE_MESSAGES.cantExport` when the
+ * caller's role may not export the table's reports. The caller answers database errors (`plainlyReports`).
+ */
+export async function exportable(pool: Pool, store: RecordStore, ctx: AccessContext, reportId: string): Promise<{ name: string; body: ReportBody; table: TableDef }> {
+  const found = await storedReport(pool, ctx, reportId);
+  await store.decide(ctx, found.table, 'export');
+  return found;
+}
+
+/**
+ * Makes a saved report's file. The report is found and judged as `exportable` says, and the day in its name is today
+ * in the account's time zone. A list is written as its records are read, inside the record store's one read of them
+ * (`reportRecords`); a summary is run (`summarise`) and refused when it was cut short, then written from its groups
+ * with each grouping's kind worked out as the store works it out. The file is `report.<format>` in a folder of its own made in `opts.dir`.
  *
  * Once `opts.signal` is aborted (its request was abandoned) the export stops at the next step it can: a list before
  * its next batch of records, a summary once it has been run; it then throws the signal's reason, its read is rolled
@@ -154,7 +164,7 @@ export async function exportReport(
   const now = opts.now ?? (() => new Date());
   const { signal } = opts;
   return plainlyReports(store.log, 'read', async () => {
-    const { name, body, table } = await storedReport(pool, ctx, reportId);
+    const { name, body, table } = await exportable(pool, store, ctx, reportId);
     const day = todayIn(await accountTimeZone(pool, ctx.accountId), now());
     let folder: string | null = null;
     try {

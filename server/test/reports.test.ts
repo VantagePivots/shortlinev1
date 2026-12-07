@@ -13,6 +13,8 @@ import { trackHarnesses } from './harness.js';
 import { buildWorkshop, checkBoundValues, list, summary, type Workshop } from './reporting.js';
 
 const makeHarness = trackHarnesses();
+/** What the owner may do with a table, as the table sent with a report says. */
+const FULL = { design: true, add: true, change: true, delete: true, export: true, readOnly: [], ruled: false };
 const refused = (p: Promise<unknown>, fields: Record<string, string>) =>
   expect(p).rejects.toMatchObject({ code: 'invalid', message: 'Some fields need attention', fields });
 
@@ -60,7 +62,7 @@ test('a report is made, read with its table, listed, changed with its version, a
   const made = await createReport(w.h.pool, w.store, w.ctx, w.workOrders.id, openOrders(w));
   const { name, ...body } = openOrders(w);
   expect(made).toEqual({ id: made.id, tableId: w.workOrders.id, version: 1, name, ...body });
-  expect(await readReport(w.h.pool, w.store, w.ctx, made.id)).toEqual({ report: made, table: w.workOrders });
+  expect(await readReport(w.h.pool, w.store, w.ctx, made.id)).toEqual({ report: made, table: { ...w.workOrders, access: FULL } });
   expect(await listReports(w.h.pool, w.ctx, w.workOrders.id)).toEqual([
     { id: made.id, tableId: w.workOrders.id, name: 'Open work orders', kind: 'list', columns: [w.f.title, w.f.due, w.f.cost],
       uses: [w.f.status, w.f.due, w.f.machine, w.f.cost] }]);
@@ -323,7 +325,7 @@ test('a stored report that no longer fits its table is still read as stored, and
   await w.h.pool.query('delete from core.fields where id = $1', [w.f.due]);
   await w.reload();
   const { report, table } = await readReport(w.h.pool, w.store, w.ctx, made.id);
-  expect(table).toEqual(w.workOrders);
+  expect(table).toEqual({ ...w.workOrders, access: FULL });
   expect(report).toEqual(made);
   await expect(runReport(w.h.pool, w.store, w.ctx, made.id, 1)).rejects.toMatchObject({
     code: 'invalid', message: 'This report needs changing before it can run.',

@@ -11,10 +11,10 @@ import { AppError } from '../errors.js';
 import { contentDisposition } from '../files/routes.js';
 import { notFound } from '../lib/common.js';
 import { RecordStore } from '../records/store.js';
-import { EXPORT_FORMATS, exportReport, exportUnmade, type ExportFile } from './export.js';
+import { EXPORT_FORMATS, exportReport, exportUnmade, exportable, type ExportFile } from './export.js';
 import {
-  createReport, deleteReport, listAppReports, listReports, previewReport, readReport, reorderReports, runReport,
-  tableIdOfReport, updateReport,
+  createReport, deleteReport, listAppReports, listReports, plainlyReports, previewReport, readReport, reorderReports, runReport,
+  storedReport, tableIdOfReport, updateReport,
 } from './service.js';
 
 // A body that is not an object is treated as an empty one; the service answers what is missing.
@@ -63,6 +63,16 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
     const tableId = await tableIdOfReport(pool, reportId, app.log);
     if (!tableId) throw notFound();
     return (await resolveTableContext(pool, me, tableId)).ctx;
+  }
+
+  /**
+   * As `reportContext`, for a report the caller is to change: one they may not run answers not found, exactly as one
+   * that does not exist, before the design's own refusal could tell them it is there.
+   */
+  async function changeContext(me: Me, reportId: string) {
+    const ctx = await reportContext(me, reportId);
+    await plainlyReports(app.log, 'read', () => storedReport(pool, ctx, reportId));
+    return ctx;
   }
 
   app.get<{ Params: { tableId: string } }>('/api/tables/:tableId/reports', guard, async (req) => {
@@ -116,6 +126,9 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
   app.get<{ Params: { reportId: string } }>('/api/reports/:reportId/export', guard, async (req, reply) => {
     const format = formatOf(req.query);
     const ctx = await reportContext(req.me, req.params.reportId);
+    // A report the caller may not run, or not export, is answered so before any place is asked for, so a busy server
+    // never tells them it is there.
+    await plainlyReports(store.log, 'read', () => exportable(pool, store, ctx, req.params.reportId));
     if (exporting >= REPORT_LIMITS.exportsAtOnce) throw new AppError('busy', REPORT_MESSAGES.exportBusy);
     exporting += 1;
     let placeHeld = true;
@@ -181,12 +194,12 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
   });
 
   app.patch<{ Params: { reportId: string } }>('/api/reports/:reportId', guard, async (req) => {
-    const ctx = await reportContext(req.me, req.params.reportId);
+    const ctx = await changeContext(req.me, req.params.reportId);
     return updateReport(pool, store, ctx, req.params.reportId, bodyOf(req.body));
   });
 
   app.delete<{ Params: { reportId: string } }>('/api/reports/:reportId', guard, async (req, reply) => {
-    const ctx = await reportContext(req.me, req.params.reportId);
+    const ctx = await changeContext(req.me, req.params.reportId);
     await deleteReport(pool, ctx, req.params.reportId, app.log);
     return reply.status(204).send();
   });
