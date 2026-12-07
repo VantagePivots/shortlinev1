@@ -1,5 +1,6 @@
-import { addDays, monthLength, weekdayOf } from './dates.js';
+import { DATE_LIMITS, addDays, monthLength, weekdayOf } from './dates.js';
 import { FIELD_GONE_NAME } from './filter.js';
+import { echoText } from './formula/limits.js';
 import { EMPTY_GROUP } from './reports.js';
 import type { AutomationTrigger, FieldDef, RunStatus, ScheduleRepeat, TriggerKind } from './types.js';
 
@@ -8,7 +9,7 @@ import type { AutomationTrigger, FieldDef, RunStatus, ScheduleRepeat, TriggerKin
 // due. Nothing here reads the clock: every function that needs a time is given it.
 
 export const AUTOMATION_LIMITS = {
-  maxAutomations: 50, maxActions: 5, maxRecipients: 10, maxSettings: 50, maxSubject: 200, maxBody: 10_000, maxDays: 366,
+  maxAutomations: 50, maxActions: 5, maxRecipients: 10, maxSettings: 50, maxSubject: 200, maxBody: 10_000, maxDays: DATE_LIMITS.maxDays,
   maxDepth: 3, failuresToOff: 20, scheduleRecords: 1_000, mailsPerDay: 200,
   logDays: 90, logRuns: 10_000, logPage: 50,
   catchUpHours: 24, claimMinutes: 10, busyTries: 3, busyWaitSeconds: 30, mailTimeoutSeconds: 30,
@@ -31,7 +32,7 @@ export const AUTOMATION_MESSAGES = {
   trigger: 'Choose what sets the automation off',
   changedFields: 'Choose fields of this table that a person fills in, each once',
   dateField: 'Choose a field of this table that holds a date',
-  days: `Enter a whole number of days, up to ${L.maxDays}`,
+  days: `Enter a whole number of days, up to ${count(L.maxDays)}`,
   at: 'Choose a time of day',
   repeat: 'Choose every day, days of the week or a day of the month',
   weekdays: 'Choose at least one day of the week',
@@ -41,10 +42,10 @@ export const AUTOMATION_MESSAGES = {
   noRecordFilter: 'Conditions are judged on a record. Run it for each record, or remove them.',
   noRecord: "This runs with no record, so it can't use a record's fields",
   actionsNeeded: 'Add at least one action',
-  actionsTooMany: `An automation can have up to ${L.maxActions} actions`,
+  actionsTooMany: `An automation can have up to ${count(L.maxActions)} actions`,
   actionKind: 'Choose what the action does',
   toNeeded: 'Add at least one address to send to',
-  toTooMany: `Send to up to ${L.maxRecipients} addresses`,
+  toTooMany: `Send to up to ${count(L.maxRecipients)} addresses`,
   address: 'Enter an email address',
   toField: 'Choose a field that holds text',
   subject: 'Give the email a subject',
@@ -54,7 +55,7 @@ export const AUTOMATION_MESSAGES = {
   addTable: 'Choose a table of this app',
   linkField: 'Choose a link field of this table',
   valuesNeeded: 'Set at least one field',
-  valuesTooMany: `Set up to ${L.maxSettings} fields`,
+  valuesTooMany: `Set up to ${count(L.maxSettings)} fields`,
   valueField: 'Choose a field that can be given a value',
   valueOnce: 'A field can be set only once',
   source: 'Choose where the value comes from',
@@ -67,9 +68,12 @@ export const AUTOMATION_MESSAGES = {
   enabled: 'Choose on or off',
   needsFixing: 'This automation needs changing before it can run.',
   changed: 'Someone else saved this automation while you were changing it.',
-  tooMany: `An app can have up to ${L.maxAutomations} automations`,
+  tooMany: `An app can have up to ${count(L.maxAutomations)} automations`,
   order: "Give every one of this app's automations, each once",
   tooSlow: 'Finding the records took too long. Narrow the conditions.',
+  toPerson: 'Choose a field that holds a person',
+  noMe: 'An automation is not a person, so it has no "me". Choose a person, or is empty.',
+  templateField: "A field of files can't be put in an email",
 } as const;
 
 const NUMBER_WORDS = ['none', 'one', 'two', 'three', 'four', 'five'];
@@ -86,7 +90,7 @@ export const RUN_MESSAGES = {
   notFailed: 'Only a failed run can be run again.',
   turnOnFirst: 'Turn the automation on to run this again.',
   filter: 'Choose an automation of this app and a result',
-  turnedOff: `Turned off after ${L.failuresToOff} failed runs in a row. The run log says what failed; fix it, then turn the automation on again.`,
+  turnedOff: `Turned off after ${count(L.failuresToOff)} failed runs in a row. The run log says what failed; fix it, then turn the automation on again.`,
 } as const;
 
 export const noSuchField = (name: string): string => `There is no field named "${name}" in this table`;
@@ -117,6 +121,8 @@ export const runWords = {
   mailRefused: (address: string): string => `The email to ${address} could not be sent.`,
   noAddress: (field: string): string => `${field} is empty on this record, so there was no address to send to.`,
   badAddress: (field: string, value: string): string => `${field} holds "${value}", which is not an email address.`,
+  noPerson: (field: string): string => `${field} is empty on this record, so there was no one to send to.`,
+  personGone: (field: string): string => `${field} names someone who is no longer in this account.`,
   matched: (n: number): string => {
     if (n === 0) return 'No records matched.';
     if (n === 1) return '1 record matched. It has a run of its own.';
@@ -136,6 +142,8 @@ const TIME_OF_DAY = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
  * not every mail server takes them.
  */
 const ADDRESS = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+/** The longest text `roundPlaces` reads as a number. */
+const MAX_NUMBER_TEXT = 40;
 /** A decimal number: the digits stop at the point, which is not a digit. */
 const DECIMAL = /^(-?)(\d+)(?:\.(\d+))?$/;
 /** A pair of braces on one line with no brace inside: the quantifier stops at the next brace or line break. */
@@ -160,9 +168,13 @@ export function isEmailAddress(v: unknown): v is string {
   return v.slice(at + 1).split('.').every((label) => !label.startsWith('-') && !label.endsWith('-'));
 }
 
-/** Decimal text rounded to `places` (a whole number from 0 up) decimal places, halves away from zero, as the database rounds a number it stores; text that is not a decimal number is returned as it is. */
+/**
+ * Decimal text rounded to `places` (a whole number from 0 up) decimal places, halves away from zero, as the database
+ * rounds a number it stores; text that is not a decimal number is returned as it is, and so is text longer than 40
+ * characters, which no number field holds (the store refuses it as too large).
+ */
 export function roundPlaces(text: string, places = 6): string {
-  const m = Number.isInteger(places) && places >= 0 ? DECIMAL.exec(text) : null;
+  const m = Number.isInteger(places) && places >= 0 && text.length <= MAX_NUMBER_TEXT ? DECIMAL.exec(text) : null;
   if (!m) return text;
   const [, sign, whole, frac = ''] = m;
   const kept = frac.slice(0, places).padEnd(places, '0');
@@ -209,7 +221,7 @@ export function parseTemplate(text: string, fields: readonly FieldDef[]): { ok: 
     const name = m[1]!;
     if (name.trim() === '') continue;
     const field = fieldNamed(name, fields);
-    if (!field) return { ok: false, problem: noSuchField(name.trim()) };
+    if (!field) return { ok: false, problem: noSuchField(echoText(name.trim())) };
     pushText(parts, text.slice(from, m.index));
     parts.push({ f: field.id });
     from = m.index + m[0].length;
@@ -277,7 +289,9 @@ function repeats(repeat: ScheduleRepeat, day: string): boolean {
 /**
  * The days on which a date or schedule trigger falls due after `from` and up to `to`: each day whose time of day, on the
  * time zone's wall clock, is later than `from`'s and not later than `to`'s, and on which a schedule repeats. A date
- * trigger is due on every such day: the records it runs for are found by their date when it runs.
+ * trigger is due on every such day: the records it runs for are found by their date when it runs. A time inside the hour
+ * the clocks repeat, when one window spans the change, falls due at its second coming; the cap of 400 days is a guard
+ * only, since a tick never asks for more than `catchUpHours`.
  */
 export function dueDays(trigger: Extract<AutomationTrigger, { kind: 'date' | 'schedule' }>, timeZone: string, from: Date, to: Date): string[] {
   if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return [];

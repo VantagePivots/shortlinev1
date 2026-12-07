@@ -43,6 +43,8 @@ test('the limits and words of automations are stated once', () => {
     fixed: 'Enter a value that fits this field', enabled: 'Choose on or off', needsFixing: 'This automation needs changing before it can run.',
     changed: 'Someone else saved this automation while you were changing it.', tooMany: 'An app can have up to 50 automations',
     order: "Give every one of this app's automations, each once", tooSlow: 'Finding the records took too long. Narrow the conditions.',
+    toPerson: 'Choose a field that holds a person', noMe: 'An automation is not a person, so it has no "me". Choose a person, or is empty.',
+    templateField: "A field of files can't be put in an email",
   });
   expect(RUN_MESSAGES).toEqual({
     tooDeep: 'Not run: automations had already set each other off three deep, and a chain stops there.',
@@ -78,6 +80,7 @@ test('what a run did, in words', () => {
   expect(runWords.mailRefused('foreman@example.com')).toBe('The email to foreman@example.com could not be sent.');
   expect(runWords.noAddress('Foreman email')).toBe('Foreman email is empty on this record, so there was no address to send to.');
   expect(runWords.badAddress('Foreman email', 'ask Dave')).toBe('Foreman email holds "ask Dave", which is not an email address.');
+  expect([runWords.noPerson('Assigned to'), runWords.personGone('Assigned to')]).toEqual(['Assigned to is empty on this record, so there was no one to send to.', 'Assigned to names someone who is no longer in this account.']);
   expect([0, 1, 3, 1000].map(runWords.matched)).toEqual(['No records matched.', '1 record matched. It has a run of its own.',
     '3 records matched. Each has a run of its own.', '1,000 records matched. Each has a run of its own.']);
 });
@@ -165,10 +168,14 @@ test('what a person typed is read in time that grows with its length, however it
   expect(isEmailAddress(`a@${'b.'.repeat(125)}bc`)).toBe(true);
   for (const text of [`a@${'b.'.repeat(maxBody)}`, `${'a'.repeat(maxBody)}@b.c`]) expect(isEmailAddress(text)).toBe(false);
   // Numbers with many digits, and zeros that are not at the end.
-  expect(roundPlaces(`1${'0'.repeat(maxBody)}.0000001`)).toBe(`1${'0'.repeat(maxBody)}`);
-  expect(roundPlaces(`${'0'.repeat(maxBody)}.1`)).toBe('0.1');
-  expect(roundPlaces(`1${'0'.repeat(maxBody)}x`)).toBe(`1${'0'.repeat(maxBody)}x`);
-  expect(roundPlaces(`1.${'0'.repeat(maxBody)}1`)).toBe('1');
+  // Text longer than 40 characters is no number a field holds, and is returned as it is, unread.
+  for (const text of [`1${'0'.repeat(maxBody)}.0000001`, `${'0'.repeat(maxBody)}.1`, `1${'0'.repeat(maxBody)}x`, `1.${'0'.repeat(maxBody)}1`]) {
+    expect(roundPlaces(text)).toBe(text);
+  }
+  // At 40 characters it is still rounded, zeros not at the end included; at 41 it is not.
+  expect(roundPlaces(`-1${'0'.repeat(28)}.000000001`)).toBe(`-1${'0'.repeat(28)}`);
+  expect(roundPlaces(`${'0'.repeat(37)}.15`, 1)).toBe('0.2');
+  expect(roundPlaces(`1${'0'.repeat(32)}.0000001`)).toBe(`1${'0'.repeat(32)}.0000001`);
 });
 
 test('an address is one plain address: no second recipient, no header syntax, nothing outside ASCII', () => {
@@ -228,4 +235,9 @@ test('the edges of the clock, the calendar and rounding', () => {
   // Places are a whole number from 0 up; anything else leaves the text as it is.
   for (const places of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) expect(roundPlaces('1.55', places), String(places)).toBe('1.55');
   expect([roundPlaces('1.55', 0), roundPlaces('1.55', 1), roundPlaces('1.55', 2)]).toEqual(['2', '1.6', '1.55']);
+});
+
+test('a name in braces that is no field\'s is repeated trimmed and cut short', () => {
+  expect(parseTemplate(`{  ${'x'.repeat(9_000)}  }`, orders.fields)).toEqual({ ok: false, problem: noSuchField(`${'x'.repeat(40)}…`) });
+  expect(parseTemplate('{ Cost }', orders.fields)).toEqual({ ok: false, problem: 'There is no field named "Cost" in this table' });
 });

@@ -176,7 +176,7 @@ export type ValueSource =
   | { from: 'today' }
   | { from: 'increase' | 'decrease'; fieldId: string };              // a change only: the target number field moved by a number field's value
 export interface FieldSetting { fieldId: string; source: ValueSource }   // fieldId: a field of the record written
-export type MailTo = { kind: 'address'; address: string } | { kind: 'field'; fieldId: string };
+export type MailTo = { kind: 'address'; address: string } | { kind: 'field'; fieldId: string } | { kind: 'person'; fieldId: string };   // person: a person field's person
 export type AutomationAction =
   | { id: string; kind: 'email'; to: MailTo[]; subject: string; body: string }           // subject and body: text with {Field name} placeholders
   | { id: string; kind: 'add'; tableId: string; values: FieldSetting[] }                 // a record in a table of the same app
