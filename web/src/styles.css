@@ -809,3 +809,26 @@ fieldset.import-source { min-width: 0; margin: 0 0 16px; padding: 4px 12px 8px; 
 .import-check .design-actions .actions { flex-direction: column; gap: 8px; }
 .import-check .design-actions .actions button { width: 100%; }
 .import-check .import-alert button, .import-check .import-alert a { margin-top: 8px; }
+/* The new-app page: the name box a full tap tall; each way to start a bordered block of the page's width with its
+   description under its name, and every line of it wraps rather than widening the page */
+.new-app input[type='text'] { min-height: var(--tap); }
+.new-app h1, .new-app .back { overflow-wrap: anywhere; }
+fieldset.start-from { min-width: 0; margin: 0 0 8px; padding: 0; border: 0; }
+.start-from legend { padding: 0; margin-bottom: 4px; font-weight: 600; }
+.start-from .choice {
+  display: flex; align-items: flex-start; gap: 12px; width: 100%; min-height: var(--tap); margin-bottom: 8px; padding: 12px;
+  background: var(--paper); border: 2px solid var(--line); border-radius: 8px; cursor: pointer; overflow-wrap: anywhere;
+}
+.start-from .choice:has(input:checked) { border-color: var(--accent); }
+.start-from .choice input { flex: none; width: 24px; height: 24px; margin: 0; }
+.start-from .choice-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.start-from .choice-name { font-weight: 700; }
+.start-from .choice-line { color: var(--muted); }
+.new-app .templates-status:empty, .new-app .new-app-status:empty { margin: 0; }
+.templates-unread p, .new-app-unsure .form-alert { margin: 0 0 8px; }
+.new-app-unsure { margin-bottom: 16px; }
+.new-app .actions { margin-bottom: 8px; }
+/* The app page's example records: the sentence and its button in one bordered block; an empty status line takes no room */
+.examples-part { margin: 0 0 16px; padding: 12px; border: 2px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+.examples-part p { margin: 0 0 8px; }
+.examples-status:empty, .confirm-status:empty { margin: 0; }

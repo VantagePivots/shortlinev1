@@ -75,23 +75,29 @@ interface ConfirmProps {
   counting?: { waiting: boolean; waitingTitle: string };
   busy?: boolean;
   error?: string | null;
+  /** The button that goes ahead: `Delete` unless given. */
+  confirmLabel?: string;
+  /** When given, a status line is there from the first draw, and says this while `busy`. */
+  busyText?: string;
   onConfirm(): void;
   onCancel(): void;
 }
 
 /**
- * Asks before a delete. Focus starts on Cancel so a stray Enter never deletes. While the delete is out, Delete and Cancel
- * are held rather than disabled (a press does nothing) and Escape does nothing, so focus never leaves the dialog and the
- * dialog stays until the answer: a refusal is seen in it, as a new alert each time.
+ * Asks before a delete (or another step that removes records). Focus starts on Cancel so a stray Enter never deletes.
+ * While the delete is out, its button and Cancel are held rather than disabled (a press does nothing) and Escape does
+ * nothing, so focus never leaves the dialog and the dialog stays until the answer: a refusal is seen in it, as a new alert
+ * each time.
  */
-export function ConfirmDialog({ question, counting, busy = false, error = null, onConfirm, onCancel }: ConfirmProps) {
+export function ConfirmDialog({ question, counting, busy = false, error = null, confirmLabel = 'Delete', busyText, onConfirm, onCancel }: ConfirmProps) {
   const waiting = counting?.waiting === true;
   return (
     <Modal title={waiting ? counting!.waitingTitle : question} role={waiting ? 'dialog' : 'alertdialog'} onClose={() => { if (!busy) onCancel(); }}>
       {counting ? <p role="status" className={waiting ? undefined : 'sr-only'}>{waiting ? 'Counting attached files...' : question}</p> : null}
+      {busyText === undefined ? null : <p role="status" className="confirm-status">{busy ? busyText : ''}</p>}
       {waiting || busy ? null : <FormAlert message={error} />}
       <div className="actions">
-        {waiting ? null : <button type="button" className="danger" aria-disabled={busy || undefined} onClick={() => { if (!busy) onConfirm(); }}>Delete</button>}
+        {waiting ? null : <button type="button" className="danger" aria-disabled={busy || undefined} onClick={() => { if (!busy) onConfirm(); }}>{confirmLabel}</button>}
         <button type="button" autoFocus aria-disabled={busy || undefined} onClick={() => { if (!busy) onCancel(); }}>Cancel</button>
       </div>
     </Modal>

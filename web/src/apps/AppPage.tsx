@@ -18,7 +18,9 @@ import { failureMessage } from '../tables/saveFailure';
 import { NotFound, tablesKey } from '../tables/TablePage';
 import { fetchAppTables } from '../tables/useRecords';
 import { APPS_KEY } from './AppListPage';
+import { Examples } from './Examples';
 import { HomeTiles } from './HomeTiles';
+import { MADE_APP } from './templatesApi';
 
 function NewTableForm({ appId, onDone }: { appId: string; onDone(): void }) {
   const queryClient = useQueryClient();
@@ -106,7 +108,9 @@ export const APPS_UNREAD = "Your apps couldn't be read, so the ways to change th
 
 /** The navigation state of arriving from the chooser's Save: the page then puts focus on its heading, once. */
 export const SAVED_HOME: { readonly savedHome: true } = { savedHome: true };
-const arrivedFromSave = (state: unknown) => typeof state === 'object' && state !== null && (state as { savedHome?: unknown }).savedHome === true;
+/** Arriving from the chooser's Save (`SAVED_HOME`) or from making the app (`MADE_APP`), whose buttons are gone with their pages. */
+const arrivedFromSave = (state: unknown) => typeof state === 'object' && state !== null
+  && ((state as { savedHome?: unknown }).savedHome === true || (state as { madeApp?: unknown }).madeApp === MADE_APP.madeApp);
 
 /** How many of the app's reports the list shows before `Show all`. */
 const FIRST_REPORTS = 10;
@@ -274,6 +278,7 @@ export function AppPage() {
           <button ref={appsRetryButton} type="button" onClick={readAppsAgain} {...holdProps(appsRerunning)}>Try again</button>
         </div>
       ) : null}
+      {design ? <Examples appId={appId} landing={heading} /> : null}
       <HomeTiles appId={appId} reports={reports.data?.length} design={design} landing={heading} />
       {fillable.length > 0 ? (
         <section aria-labelledby="app-forms-heading">

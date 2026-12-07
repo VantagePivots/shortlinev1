@@ -17,6 +17,7 @@ import { ImportCheck } from './import/ImportCheck';
 import { ImportDone } from './import/ImportDone';
 import { ImportPage } from './import/ImportPage';
 import { ImportStart } from './import/ImportStart';
+import { NewAppPage } from './apps/NewAppPage';
 import { ReportDesigner } from './reports/ReportDesigner';
 import { ReportPage } from './reports/ReportPage';
 import { PrintView } from './reports/PrintView';
@@ -115,6 +116,7 @@ export function App() {
         <Route path="/imports/:importId" element={<RequireSignIn><ImportPage /></RequireSignIn>} />
         <Route path="/imports/:importId/check" element={<RequireSignIn><ImportCheck /></RequireSignIn>} />
         <Route path="/imports/:importId/done" element={<RequireSignIn><ImportDone /></RequireSignIn>} />
+        <Route path="/apps/new" element={<RequireSignIn><NewAppPage /></RequireSignIn>} />
         <Route path="*" element={<RequireSignIn><Navigate to="/" replace /></RequireSignIn>} />
       </Route>
     </Routes>

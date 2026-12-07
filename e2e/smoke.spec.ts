@@ -88,14 +88,14 @@ async function signUpAndOpenShop(page: Page, request: APIRequestContext, info: T
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('heading', { name: 'Your apps' })).toBeVisible();
 
-  // New app "Shop".
-  await page.getByRole('button', { name: 'New app' }).click();
+  // New app "Shop", started empty.
+  await page.getByRole('link', { name: 'New app' }).click();
   await page.getByLabel('App name').fill('Shop');
-  await page.getByRole('button', { name: 'Create' }).click();
-  await expect(page.getByRole('link', { name: 'Shop', exact: true })).toBeVisible();
+  await expect(page.getByRole('radio', { name: 'Start empty' })).toBeChecked();
   await expectNoSidewaysScroll(page, info);
-  await shot(page, info, 'app-list');
-  await page.getByRole('link', { name: 'Shop', exact: true }).click();
+  await shot(page, info, 'app-new');
+  await page.getByRole('button', { name: 'Create' }).click();
+  await expect(page.getByRole('button', { name: 'Rename app Shop' })).toBeVisible();
   return email;
 }
 
