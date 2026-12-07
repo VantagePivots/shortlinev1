@@ -7,12 +7,13 @@ import type { ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import multipart, { type Multipart } from '@fastify/multipart';
 import type { AttachmentValue } from '@shortline/shared';
+import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import {
   FILE_EMPTY, FILE_KIND_REFUSED, FILE_LIMITS, FILE_TOO_LARGE, FILE_UNREADABLE, NO_FILE_SENT, STORAGE_FULL, STORE_UNAVAILABLE, UPLOADS_BUSY,
   type FileKind, LONE_SURROGATE, cleanFileName, fileKind, fileKindOf, isTextKind, nameForKind, textContentType,
 } from '@shortline/shared/files';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { authorize } from '../access/authorize.js';
+import { authorize, type Decision } from '../access/authorize.js';
 import { resolveTableContext } from '../access/context.js';
 import type { Config } from '../config.js';
 import type { Pool } from '../db.js';
@@ -368,12 +369,13 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
     scope.post<{ Params: { tableId: string; fieldId: string } }>(
       '/api/tables/:tableId/fields/:fieldId/files', { preHandler: scope.requireUser }, async (req, reply) => {
         const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
-        const decision = await authorize(ctx, 'change', table.id);
-        if (!decision.allowed) throw new AppError('forbidden', "You don't have access to this table");
+        // A file is uploaded for a new record or for a change: either right lets the person upload to a field that
+        // right lets them write. Without either they are refused before the file is read.
+        const ways = [await authorize(ctx, 'add', table.id), await authorize(ctx, 'change', table.id)].filter((d) => d.allowed);
+        if (ways.length === 0) throw new AppError('forbidden', ROLE_MESSAGES.cantChange);
         const field = table.fields.find((f) => f.id === req.params.fieldId);
-        if (!field || field.type !== 'attachment' || decision.hiddenFieldIds.has(field.id) || decision.readOnlyFieldIds.has(field.id)) {
-          throw notFound();
-        }
+        const writes = (d: Decision) => !!field && !d.hiddenFieldIds.has(field.id) && !d.readOnlyFieldIds.has(field.id);
+        if (!field || field.type !== 'attachment' || !ways.some(writes)) throw notFound();
         const release = takeSlot(ctx.userId);
         try {
           const value = await receive(req, { accountId: ctx.accountId, userId: ctx.userId, tableId: table.id, fieldId: field.id });

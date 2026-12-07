@@ -29,8 +29,11 @@ export interface FieldDef {
   required: boolean; position: number; options: string[] | null; // options: choice only
   config: FieldConfig | null;                                     // null for the five plain types
 }
-/** What the reader may do with a table and its records. `readOnly`: ids of the fields they receive and may not change. */
-export interface TableRights { design: boolean; add: boolean; change: boolean; delete: boolean; export: boolean; readOnly: string[] }
+/**
+ * What the reader may do with a table and its records. `readOnly`: ids of the fields they receive and may not change.
+ * `ruled`: whether the reader's role lets them see only some of the table's records (always sent by the server).
+ */
+export interface TableRights { design: boolean; add: boolean; change: boolean; delete: boolean; export: boolean; readOnly: string[]; ruled?: boolean }
 /** `access`: always sent by the routes that answer a table. */
 export interface TableDef { id: string; appId: string; name: string; labelFieldId: string | null; fields: FieldDef[]; access?: TableRights }
 export interface LinkValue { id: string; label: string }

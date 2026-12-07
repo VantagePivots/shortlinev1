@@ -3,6 +3,7 @@ import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { authorize } from '../access/authorize.js';
 import { resolveTableContext } from '../access/context.js';
+import { seenTable } from '../access/seen.js';
 import { RecordStore, type ListOptions } from './store.js';
 
 const invalidBody = () => new AppError('invalid', 'Some fields need attention');
@@ -44,8 +45,10 @@ export function registerRecordRoutes(app: FastifyInstance, deps: { pool: Pool })
   const store = new RecordStore(pool, authorize, { log: app.log });
   const guard = { preHandler: app.requireUser };
 
-  app.get<{ Params: { tableId: string } }>('/api/tables/:tableId', guard, async (req) =>
-    (await resolveTableContext(pool, req.me, req.params.tableId)).table);
+  app.get<{ Params: { tableId: string } }>('/api/tables/:tableId', guard, async (req) => {
+    const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
+    return seenTable(ctx, table);
+  });
 
   app.get<{ Params: { tableId: string }; Querystring: Record<string, unknown> }>(
     '/api/tables/:tableId/records', guard, async (req) => {

@@ -8,7 +8,8 @@
 import { randomUUID } from 'node:crypto';
 import type { AppFormSummary, FieldDef, FormDef, FormField, FormFieldInput, FormSummary, LinkValue, TableDef } from '@shortline/shared';
 import { DEFAULT_FORM_ID, DEFAULT_FORM_NAME, FORM_LIMITS, TODAY_DEFAULT, formDesignProblems, isFormInputField } from '@shortline/shared/forms';
-import { authorize, type AccessContext } from '../access/authorize.js';
+import { authorize, type AccessContext, type Decision } from '../access/authorize.js';
+import { seenTable } from '../access/seen.js';
 import type { Pool, PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { checkName, isUniqueViolation, isUuid, notFound, pgCode } from '../lib/common.js';
@@ -301,9 +302,10 @@ async function ownForm(pool: Pool, ctx: AccessContext, formId: string): Promise<
   return { id: row.id, tableId: row.table_id, name: row.name };
 }
 
-async function requireView(ctx: AccessContext, tableId: string): Promise<void> {
+async function requireView(ctx: AccessContext, tableId: string): Promise<Decision> {
   const decision = await authorize(ctx, 'view', tableId);
   if (!decision.allowed) throw new AppError('forbidden', "You don't have access to this table");
+  return decision;
 }
 
 /**
@@ -346,8 +348,8 @@ export async function listForms(pool: Pool, ctx: AccessContext, tableId: string,
 }
 
 /**
- * The custom forms of every table of the app, in one query: tables by lower(name), then id (as the table list), each
- * table's forms by position, then id.
+ * The custom forms of every table of the app the caller may view, in one query: tables by lower(name), then id (as the
+ * table list), each table's forms by position, then id.
  */
 export async function listAppForms(pool: Pool, ctx: AccessContext, log: StoreLog = NO_LOG): Promise<AppFormSummary[]> {
   return plainly(log, 'read', async () => {
@@ -359,27 +361,35 @@ export async function listAppForms(pool: Pool, ctx: AccessContext, log: StoreLog
         where t.app_id = $1
         order by lower(t.name), t.id, f.position, f.id`, [ctx.appId],
     );
-    return rows.map((r) => ({ id: r.id, tableId: r.table_id, name: r.name, tableName: r.table_name }));
+    const viewed = new Map<string, boolean>();
+    for (const r of rows) if (!viewed.has(r.table_id)) viewed.set(r.table_id, (await authorize(ctx, 'view', r.table_id)).allowed);
+    return rows.filter((r) => viewed.get(r.table_id))
+      .map((r) => ({ id: r.id, tableId: r.table_id, name: r.name, tableName: r.table_name }));
   });
 }
 
 /**
- * A custom form with its table. Each default reads as it is valid now (see `readEntries`); a link default as its
- * record's id and name, looked up with one read per target table, or null when the record is gone or out of sight.
- * Nothing is written when a default is dropped, and nothing stored can make the read fail. Database errors are logged
- * through the store's log.
+ * A custom form with its table, as the caller may see them: no entry of a field hidden from them, and the table as
+ * `seenTable` gives it. The form's own saves read it `whole`: every entry, and the table with every field, since a
+ * hidden default is saved whether or not its writer sees the field. Each default reads as it is valid now (see
+ * `readEntries`); a link default as its record's id and name, looked up with one read per target table, or null when
+ * the record is gone or out of sight. Nothing is written when a default is dropped, and nothing stored can make the
+ * read fail. Database errors are logged through the store's log.
  */
 export async function readForm(
-  pool: Pool, store: RecordStore, ctx: AccessContext, formId: string,
+  pool: Pool, store: RecordStore, ctx: AccessContext, formId: string, opts: { whole?: boolean } = {},
 ): Promise<{ form: FormDef; table: TableDef }> {
   return plainly(store.log, 'read', async () => {
     const own = await ownForm(pool, ctx, formId);
-    await requireView(ctx, own.tableId);
+    const view = await requireView(ctx, own.tableId);
     const table = await getTable(pool, own.tableId);
     if (!table) throw notFound();
+    const hidden = opts.whole ? new Set<string>() : view.hiddenFieldIds;
+    const rows = (await entryRows(pool, own.id)).filter((row) => !hidden.has(row.field_id));
     const wanted = new Map<string, Set<string>>();
-    const read = readEntries(table, await entryRows(pool, own.id), wanted);
-    return { form: assemble(own, table, read, await recordNames(pool, store, ctx, wanted)), table };
+    const read = readEntries(table, rows, wanted);
+    const form = assemble(own, table, read, await recordNames(pool, store, ctx, wanted));
+    return { form, table: opts.whole ? table : await seenTable(ctx, table) };
   });
 }
 

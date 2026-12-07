@@ -227,18 +227,17 @@ export class RecordStore {
   }
 
   /**
-   * A save's field messages: those `validateRecordInput` found (`checked`), with `PERSON_MESSAGES.pick` under each person
-   * field whose sent person, as `checkValue` accepted it, is not one of the app's people. The sent people are looked up
-   * in one statement, even when the save has other problems, so every message of a save is told at once. Throws them
-   * all when there are any; gives the checked values otherwise.
+   * `PERSON_MESSAGES.pick` under each person field of `fields` whose value in `input`, as `checkValue` accepts it, is not
+   * one of the app's people; a field in `skip` (one that already has a message) is not looked at. The sent people are
+   * looked up in one statement, and none when no person is sent.
    */
-  private async checkedInput(
-    ctx: AccessContext, fields: FieldDef[], input: Record<string, unknown>, checked: Validated,
-  ): Promise<Extract<Validated, { ok: true }>> {
-    const problems: Record<string, string> = checked.ok ? {} : { ...checked.fields };
+  async unknownPeople(
+    ctx: AccessContext, fields: readonly FieldDef[], input: Record<string, unknown>, skip: ReadonlySet<string> = new Set(),
+  ): Promise<Record<string, string>> {
+    const problems: Record<string, string> = {};
     const sent = new Map<string, string>();
     for (const f of fields) {
-      if (f.type !== 'user' || Object.hasOwn(problems, f.id) || !Object.hasOwn(input, f.id) || input[f.id] === undefined) continue;
+      if (f.type !== 'user' || skip.has(f.id) || !Object.hasOwn(input, f.id) || input[f.id] === undefined) continue;
       const value = checkValue(f, input[f.id]);
       if ('value' in value && typeof value.value === 'string') sent.set(f.id, value.value);
     }
@@ -246,12 +245,25 @@ export class RecordStore {
       const people = await this.guarded(() => peopleOfApp(this.pool, ctx.accountId, ctx.appId, [...sent.values()]));
       for (const [fieldId, id] of sent) if (!people.has(id)) problems[fieldId] = PERSON_MESSAGES.pick;
     }
+    return problems;
+  }
+
+  /**
+   * A save's field messages: those `validateRecordInput` found (`checked`), with those of `unknownPeople`, so every
+   * message of a save is told at once, even when it has other problems. Throws them all when there are any; gives the
+   * checked values otherwise.
+   */
+  private async checkedInput(
+    ctx: AccessContext, fields: FieldDef[], input: Record<string, unknown>, checked: Validated,
+  ): Promise<Extract<Validated, { ok: true }>> {
+    const problems: Record<string, string> = checked.ok ? {} : { ...checked.fields };
+    Object.assign(problems, await this.unknownPeople(ctx, fields, input, new Set(Object.keys(problems))));
     if (!checked.ok || Object.keys(problems).length > 0) throw new AppError('invalid', 'Some fields need attention', problems);
     return checked;
   }
 
   /** Asks `authorize` first, refusing in the action's own words (`REFUSED`), then refuses a table that is not in the caller's app. */
-  private async decide(ctx: AccessContext, table: TableDef, action: Action): Promise<Decision> {
+  async decide(ctx: AccessContext, table: TableDef, action: Action): Promise<Decision> {
     const decision = await this.authorize(ctx, action, table.id);
     if (!decision.allowed) throw new AppError('forbidden', REFUSED[action]);
     if (table.appId !== ctx.appId) throw notFound();

@@ -5,10 +5,11 @@ import { AppError } from '../errors.js';
 import { notFound } from '../lib/common.js';
 import { authorize } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext } from '../access/context.js';
+import { seenTables } from '../access/seen.js';
 import { fileCounts } from '../files/meta.js';
 import { storeError } from '../records/store.js';
 import {
-  addField, createTable, deleteField, deleteTable, listTables, renameTable, requireDesign, tableIdOfField, updateField, updateTable,
+  addField, createTable, deleteField, deleteTable, renameTable, requireDesign, tableIdOfField, updateField, updateTable,
 } from './service.js';
 
 type Body = Record<string, unknown>;
@@ -21,7 +22,7 @@ export function registerSchemaRoutes(app: FastifyInstance, deps: { pool: Pool })
   app.get<{ Params: { appId: string } }>('/api/apps/:appId/tables', guard, async (req) => {
     const ctx = await resolveAppContext(pool, req.me, req.params.appId);
     if (!(await authorize(ctx, 'view', null)).allowed) throw new AppError('forbidden', "You don't have access to this app");
-    return listTables(pool, ctx.appId);
+    return seenTables(pool, ctx);
   });
 
   app.post<{ Params: { appId: string } }>('/api/apps/:appId/tables', guard, async (req, reply) => {
