@@ -1,0 +1,194 @@
+import type { FieldDef, FieldType } from './types.js';
+import { isPlainFieldType } from './formula/fields.js';
+
+export const IMPORT_LIMITS = {
+  maxFileBytes: 20_971_520,       // 20 MB, the file as sent
+  maxLines: 50_000,               // lines of records in a sheet; the line of names is not counted
+  maxColumns: 200,
+  sampleLines: 20,                // lines shown before anything is checked
+  problemsShown: 100,             // problems listed on the check page; the problem file has every one
+  keptPerPerson: 5,               // imports one person has waiting; the oldest goes when a sixth is uploaded
+  keptHours: 24,                  // how long an import and its files are kept
+  batch: 500,                     // lines read, checked and added at a time
+  readsAtOnce: 2,                 // files one server process reads at once
+  maxSheetBytes: 268_435_456,     // a worksheet, inflated (256 MB)
+  maxStringsBytes: 33_554_432,    // a workbook's shared text, inflated (32 MB)
+  maxPartBytes: 4_194_304,        // each of a workbook's small parts, inflated (4 MB)
+  maxCellChars: 32_767,           // one cell, a spreadsheet's own limit
+  maxSheets: 100,
+  choiceValues: 12,               // a column with at most this many different values, each used twice or more on average, is offered as a choice list
+} as const;
+
+export type ImportFormat = 'csv' | 'xlsx';
+export type ImportState = 'uploaded' | 'checked' | 'imported';
+/** The kinds of field a column can be read into; every other kind (and any kind added later) is skipped and said so. */
+export type ImportableType = 'text' | 'number' | 'date' | 'checkbox' | 'choice' | 'link';
+/** The kinds a column can become in a new table. */
+export type NewFieldKind = 'text' | 'number' | 'date' | 'checkbox' | 'choice';
+export const NEW_FIELD_KINDS: readonly NewFieldKind[] = ['text', 'number', 'date', 'checkbox', 'choice'];
+export const NEW_FIELD_KIND_NAMES: Record<NewFieldKind, string> = { text: 'Text', number: 'Number', date: 'Date', checkbox: 'Checkbox', choice: 'Choice list' };
+
+export const isImportableType = (type: FieldType): type is ImportableType => isPlainFieldType(type) || type === 'link';
+
+/** A field a column can be matched to. For a link: the linked table's name and what its records can be found by, the record's name first (`fieldId` null). */
+export interface ImportField {
+  id: string; name: string; type: ImportableType; required: boolean; options: string[] | null;
+  link: { tableName: string; by: { fieldId: string | null; name: string }[] } | null;
+}
+/** What was read of the file before anything is checked. `columns` are the first line's cells when it holds names, else `Column A`, `Column B`…; a column with no name gets its letter too. */
+export interface ImportSource {
+  format: ImportFormat; fileName: string; size: number;
+  sheets: string[]; sheet: number;      // a workbook's sheets and the one read; [] and 0 for CSV
+  firstLineNames: boolean;
+  columns: string[];
+  sample: string[][];                   // the first lines of records, a text for each column
+  lines: number;                        // lines of records in the sheet
+}
+/** Where a column's values go: a field, or nowhere (`fieldId` null). For a link field, `by` is the field of the linked table the text names; null is the record's name. */
+export interface ColumnMatch { column: number; fieldId: string | null; by: string | null }
+/** A column as a field of a new table. */
+export interface NewField { column: number; skip: boolean; name: string; kind: NewFieldKind }
+export interface NewTable { name: string; fields: NewField[] }
+
+/** One thing wrong with one line. `column` and `text` are the cell at fault, when one cell is; `message` is whole without them. */
+export interface ImportProblem { line: number; column: string | null; text: string | null; message: string }
+export interface ImportCheck {
+  ready: number; problemLines: number;
+  first: ImportProblem[];               // at most IMPORT_LIMITS.problemsShown
+  monthFirst: boolean;                  // a date such as 03/04/2025 was read, month first
+  rounded: number;                      // numbers that had more than 6 decimal places
+}
+export interface ImportResult { added: number; tableId: string; tableName: string }
+
+export type ImportTarget =
+  | { kind: 'table'; tableId: string; tableName: string; fields: ImportField[]; cannot: { name: string; why: string }[] }
+  | { kind: 'new' };
+
+/** An import as every one of its routes answers it. `match` is for a table (proposed after an upload or a change of source, then as last checked); `newTable` for a new one. */
+export interface ImportView {
+  id: string; appId: string; state: ImportState;
+  target: ImportTarget; source: ImportSource;
+  match: ColumnMatch[] | null; newTable: NewTable | null;
+  check: ImportCheck | null; result: ImportResult | null;
+}
+
+/** `PUT /api/imports/:id/source` */
+export interface ImportSourceInput { sheet: number; firstLineNames: boolean }
+/** `POST /api/imports/:id/check`: `match` for a table, `newTable` for a new one. */
+export type ImportCheckInput = { match: ColumnMatch[] } | { newTable: NewTable };
+/** `POST /api/imports/:id/run`: the number of ready lines the person was shown. */
+export interface ImportRunInput { ready: number }
+
+/** The columns the problem file adds before the file's own; a column of either name is never matched to a field. */
+export const PROBLEM_COLUMNS = { line: 'Line in file', problem: 'What to fix' } as const;
+/** How a link column's text finds its record when it names the record itself: the first of `ImportField.link.by`, with `fieldId` null. */
+export const BY_RECORD_NAME = 'Its name';
+
+const n = (count: number): string => count.toLocaleString('en-US');
+const plural = (count: number, one: string, many: string): string => `${n(count)} ${count === 1 ? one : many}`;
+/** A cell's text as a message repeats it: cut to 40 characters, with … when it was longer. */
+export function echoCell(text: string): string {
+  const chars = Array.from(text);
+  return chars.length > 40 ? `${chars.slice(0, 40).join('')}…` : text;
+}
+
+export const IMPORT_MESSAGES = {
+  kind: 'Choose a .csv or .xlsx file. An .xls, Numbers or Google Sheets file must be saved as .xlsx or CSV first.',
+  tooLarge: 'That file is larger than 20 MB. Split it into smaller files, or save it as CSV.',
+  empty: 'That file is empty',
+  noFile: 'Choose a file to import',
+  unreadable: "That file can't be read as a spreadsheet. Save it again as .xlsx or CSV and try again.",
+  protected: 'That workbook is protected by a password. Save a copy without the password and try again.',
+  tooMuchText: 'That workbook holds more text than can be read. Save the sheet as CSV and import that.',
+  tooManyLines: 'That sheet has more than 50,000 lines. Split it into smaller files.',
+  tooManyColumns: 'That sheet has more than 200 columns',
+  noLines: 'That sheet has no lines to import',
+  sheet: 'Choose one of the sheets of this workbook',
+  busy: 'Other files are being read right now. Try again in a moment.',
+  gone: 'This import is no longer kept. Upload the file again.',
+  finished: 'This import is finished. Upload a file to import again.',
+  match: 'Match each column to a field or skip it',
+  matchField: 'Choose a field of this table that takes a value',
+  matchOnce: 'A field can take one column only',
+  matchBy: 'Choose what the text in this column names',
+  nothingMatched: 'Match at least one column to a field',
+  newName: 'Give each field a name of its own',
+  newKind: 'Choose text, number, date, checkbox or choice list',
+  newNothing: 'Keep at least one column as a field',
+  tooManyChoices: "This column has more than 100 different values, so it can't be a choice list. Make it text.",
+  notChecked: 'Check the file before importing it',
+  changed: 'Things have changed since the check, so nothing was added. Check the file again.',
+  monthFirst: 'Dates written like 03/04/2025 are read month first: March 4, 2025.',
+  calculated: 'it is calculated',
+  files: "files can't be imported",
+  otherKind: "this kind of field can't be imported into",
+  readOnly: "you can't change this field",
+  notNumber: 'is not a number',
+  numberTooLong: 'is too large a number',
+  notDate: 'is not a date',
+  twoDigitYear: 'is not a date: write the year with four digits',
+  notMonthFirst: 'is not a date: dates are read month first',
+  notYesNo: 'is not yes or no',
+  notChoice: 'is not one of the choices',
+} as const;
+
+/** `matches no record in Farm Units`; `matches 3 records in Farm Units`. */
+export const linkProblem = (matches: number, tableName: string): string =>
+  (matches === 0 ? `matches no record in ${tableName}` : `matches ${n(matches)} records in ${tableName}`);
+
+/** A problem as one line: `Date "13/45/2025" is not a date`; with no cell, `Gross: This field is required`. */
+export function problemText(p: ImportProblem): string {
+  if (p.column === null) return p.message;
+  return p.text === null ? `${p.column}: ${p.message}` : `${p.column} "${echoCell(p.text)}" ${p.message}`;
+}
+
+export const linesText = (lines: number): string => plural(lines, 'line', 'lines');
+/** `3,988 lines are ready and 12 have problems.` */
+export function checkedText(c: Pick<ImportCheck, 'ready' | 'problemLines'>): string {
+  const ready = `${plural(c.ready, 'line is', 'lines are')} ready`;
+  if (c.problemLines === 0) return `${ready}.`;
+  return `${ready} and ${n(c.problemLines)} ${c.problemLines === 1 ? 'has' : 'have'} problems.`;
+}
+export const firstProblemsText = (shown: number, lines: number): string =>
+  `Showing the first ${n(shown)} problems. The file of problem lines has all ${n(lines)} lines.`;
+export const roundedText = (count: number): string =>
+  `${plural(count, 'number', 'numbers')} had more than 6 decimal places and ${count === 1 ? 'was' : 'were'} rounded to 6.`;
+export const importButtonText = (ready: number): string => `Import the ${plural(ready, 'ready record', 'ready records')}`;
+export const addedText = (r: ImportResult): string => `${plural(r.added, 'record was', 'records were')} added to ${r.tableName}.`;
+/** Under the fields of a table that take no column. */
+export const cannotText = (name: string, why: string): string => `${name} can't be imported into: ${why}.`;
+/** Beside Check when a required field has no column: every line would have a problem. */
+export const requiredUnmatchedText = (names: readonly string[]): string =>
+  `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} required and ${names.length === 1 ? 'has' : 'have'} no column, so every line will have a problem.`;
+
+/** `Column A`, `Column B` … `Column AA`: a column's name when the file gives none. */
+export function columnName(index: number): string {
+  let i = index + 1;
+  let letters = '';
+  while (i > 0) {
+    const at = (i - 1) % 26;
+    letters = String.fromCharCode(65 + at) + letters;
+    i = (i - 1 - at) / 26;
+  }
+  return `Column ${letters}`;
+}
+
+/** A name as two names are compared when columns are matched to fields: letters and digits only, in lower case. */
+export const matchKey = (name: string): string => name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+/** The fields of a table a column can be matched to, and why each of the others cannot, given the fields the person may not see or change. */
+export function importableFields(
+  fields: readonly FieldDef[], hidden: ReadonlySet<string>, readOnly: ReadonlySet<string>,
+): { can: FieldDef[]; cannot: { name: string; why: string }[] } {
+  const can: FieldDef[] = [];
+  const cannot: { name: string; why: string }[] = [];
+  for (const f of [...fields].sort((a, b) => a.position - b.position)) {
+    if (hidden.has(f.id)) continue;
+    if (f.type === 'lookup' || f.type === 'rollup' || f.type === 'formula') cannot.push({ name: f.name, why: IMPORT_MESSAGES.calculated });
+    else if (f.type === 'attachment') cannot.push({ name: f.name, why: IMPORT_MESSAGES.files });
+    else if (!isImportableType(f.type)) cannot.push({ name: f.name, why: IMPORT_MESSAGES.otherKind });
+    else if (readOnly.has(f.id)) cannot.push({ name: f.name, why: IMPORT_MESSAGES.readOnly });
+    else can.push(f);
+  }
+  return { can, cannot };
+}
