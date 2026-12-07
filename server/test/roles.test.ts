@@ -121,8 +121,9 @@ test("a role of another app of the account answers as one that is not there; two
   const made = await createRole(w.h.pool, w.ctx, { name: 'Crew', tables: {} });
   const yard = await w.h.app.inject({ method: 'POST', url: '/api/apps', headers: { cookie: w.cookie }, payload: { name: 'Yard' } });
   const elsewhere = { ...w.ctx, appId: yard.json().id as string };
-  for (const call of [readRole(w.h.pool, elsewhere, made.id), updateRole(w.h.pool, elsewhere, made.id, { name: 'X', tables: {}, version: 1 }), deleteRole(w.h.pool, elsewhere, made.id)]) {
-    await expect(call).rejects.toMatchObject({ code: 'not_found', message: 'Not found' });
+  // Each call is started only when it is awaited, so none is refused before its refusal is listened for.
+  for (const call of [() => readRole(w.h.pool, elsewhere, made.id), () => updateRole(w.h.pool, elsewhere, made.id, { name: 'X', tables: {}, version: 1 }), () => deleteRole(w.h.pool, elsewhere, made.id)]) {
+    await expect(call()).rejects.toMatchObject({ code: 'not_found', message: 'Not found' });
   }
   expect(await listRoles(w.h.pool, elsewhere)).toEqual([]);
   expect(await stored(w, made.id)).toEqual({ version: 1, definition: { tables: {} } });

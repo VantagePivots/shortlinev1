@@ -147,7 +147,7 @@ test('every report route answers 401 without a session', async () => {
   }
 });
 
-test('a member who is not an app admin gets 403 on every report route, preview included', async () => {
+test('a member who is not an app admin gets 404 on every report route, preview included', async () => {
   const s = await setup();
   const id = (await s.call('POST', `/api/tables/${s.orders}/reports`, s.body)).json().id as string;
   const member = s.as((await s.h.invitedMember(s.o.cookie, 'member@example.com')).cookie);
@@ -158,7 +158,7 @@ test('a member who is not an app admin gets 403 on every report route, preview i
     ['PATCH', `/api/reports/${id}`, { ...s.body, version: 1 }], ['DELETE', `/api/reports/${id}`],
   ] as const) {
     const res = await member(method, url, payload);
-    expect([method, url, res.statusCode, res.json().error.code]).toEqual([method, url, 403, 'forbidden']);
+    expect([method, url, res.statusCode, res.json().error.code]).toEqual([method, url, 404, 'not_found']);
   }
 });
 
@@ -302,7 +302,7 @@ test('an export that cannot be made answers as JSON, never as a file: a format t
   for (const url of [`/api/reports/${id}/export?format=csv`, `/api/reports/${id}/export?format=xlsx`]) {
     const other = await stranger('GET', url);
     expect([other.statusCode, other.json(), other.headers['content-disposition']]).toEqual([404, notFound, undefined]);
-    expect([(await member('GET', url)).statusCode, (await s.h.app.inject({ method: 'GET', url })).statusCode]).toEqual([403, 401]);
+    expect([(await member('GET', url)).statusCode, (await s.h.app.inject({ method: 'GET', url })).statusCode]).toEqual([404, 401]);
   }
   for (const bad of ['not-a-uuid', '00000000-0000-4000-8000-000000000000']) {
     const res = await s.call('GET', `/api/reports/${bad}/export?format=csv`);

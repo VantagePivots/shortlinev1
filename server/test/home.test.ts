@@ -182,8 +182,8 @@ test('the home list over HTTP: read by everyone who can open the app, changed by
   for (const [method, url, payload] of [['GET', home], ['PUT', home, { reportIds: [a], version: 2 }]] as const) {
     const other = await stranger(method, url, payload);
     expect([method, other.statusCode, other.json()]).toEqual([method, 404, notFound]);
-    const forbidden = await member(method, url, payload);
-    expect([method, forbidden.statusCode, forbidden.json().error.code]).toEqual([method, 403, 'forbidden']);
+    const noPlace = await member(method, url, payload);
+    expect([method, noPlace.statusCode, noPlace.json().error.code]).toEqual([method, 404, 'not_found']);
     expect([method, (await as()(method, url, payload)).statusCode]).toEqual([method, 401]);
     for (const id of ['not-a-uuid', '00000000-0000-4000-8000-000000000000']) {
       const unknown = await call(method, `/api/apps/${id}/home`, payload);

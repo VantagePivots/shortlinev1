@@ -159,7 +159,7 @@ describe('record routes', () => {
     }
   });
 
-  test('a same-account member who is not an app admin gets 403', async () => {
+  test('a same-account member who is not an app admin is told the table does not exist', async () => {
     const { h, cookie, tableId, f } = await setup();
     const base = `/api/tables/${tableId}/records`;
     const rec = (await h.app.inject({ method: 'POST', url: base, headers: { cookie }, payload: { values: { [f.title]: 'A' } } })).json();
@@ -175,8 +175,8 @@ describe('record routes', () => {
     ] as const;
     for (const c of calls) {
       const r = await h.app.inject({ ...c, headers });
-      expect([c.method, c.url, r.statusCode]).toEqual([c.method, c.url, 403]);
-      expect(r.json().error.code).toBe('forbidden');
+      expect([c.method, c.url, r.statusCode]).toEqual([c.method, c.url, 404]);
+      expect(r.json().error.code).toBe('not_found');
     }
   });
 });

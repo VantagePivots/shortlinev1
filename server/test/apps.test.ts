@@ -99,7 +99,7 @@ test('an app admin can rename the app but not delete it, and a plain member is r
   const ok = await h.app.inject({ method: 'PATCH', url: `/api/apps/${id}`, headers: { cookie: admin.cookie }, payload: { name: 'Store' } });
   expect(ok.statusCode).toBe(200);
   const no = await h.app.inject({ method: 'PATCH', url: `/api/apps/${id}`, headers: { cookie: plain.cookie }, payload: { name: 'Nope' } });
-  expect(no.statusCode).toBe(403);
+  expect(no.statusCode).toBe(404);
   const del = await h.app.inject({ method: 'DELETE', url: `/api/apps/${id}`, headers: { cookie: admin.cookie } });
   expect(del.statusCode).toBe(403);
   const unknown = await h.app.inject({ method: 'PATCH', url: `/api/apps/${randomUUID()}`, headers: { cookie: admin.cookie }, payload: { name: 'Z' } });

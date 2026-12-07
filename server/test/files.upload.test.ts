@@ -620,7 +620,7 @@ test('a member of the account without access to the app is answered as the table
   const unread = streamedUpload({ name: 'ticket.jpg', head: jpeg(4), total: 5 * 1024 * 1024 });
   const res = await s.h.app.inject({ method: 'POST', url, headers: { cookie: member.cookie, ...unread.headers }, payload: unread.payload });
   expect([res.statusCode, res.json()]).toEqual([table.statusCode, table.json()]);
-  expect([res.statusCode, res.json().error.code, res.headers.connection]).toEqual([403, 'forbidden', 'close']);
+  expect([res.statusCode, res.json().error.code, res.headers.connection]).toEqual([404, 'not_found', 'close']);
   expect(unread.pulled()).toBeLessThanOrEqual(1024 * 1024);
   await nothingLeft();
 });

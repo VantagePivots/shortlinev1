@@ -10,9 +10,12 @@ import type { Params } from './params.js';
 /**
  * What a filter is written for: the table and the tables its lookups, rollups and formulas read from (for each field's
  * kind); today in the account's time zone, for periods; the SQL of the record's id in the level the filter is written
- * in, for a field of files; and who `is me` means, the person the records are read for.
+ * in, for a field of files; and who `is me` means, the person the records are read for. With `bare`, the filter is to
+ * stand only as a condition of a `where` (a record rule): see `filterSql`.
  */
-export interface FilterEnv { accountId: string; table: TableDef; tables: ReadonlyMap<string, TableDef>; today: string; recordId: string; me: string }
+export interface FilterEnv {
+  accountId: string; table: TableDef; tables: ReadonlyMap<string, TableDef>; today: string; recordId: string; me: string; bare?: boolean;
+}
 
 /** For each field the level above refers to, the SQL that refers to its value (`ReadPlan.value`) in the level below. */
 export type ValueRefs = ReadonlyMap<string, string>;
@@ -46,8 +49,9 @@ function personCondition(op: FilterOp, value: Condition['value'], v: string, p: 
   if (op === 'empty') return `(${v} is null or not ${personExists(v, p, env)})`;
   if (op === 'isMe') return `${v} = ${p.add(env.me)}::uuid`;
   if (op === 'is') {
-    const id = `${p.add((value as LinkRef).id)}::uuid`;
-    return `(${v} = ${id} and ${personExists(id, p, env)})`;
+    // The id is bound once for each place it is used: a `SqlFragment` marks each value with a `?` of its own.
+    const id = (value as LinkRef).id;
+    return `(${v} = ${p.add(id)}::uuid and ${personExists(`${p.add(id)}::uuid`, p, env)})`;
   }
   return null;
 }
@@ -108,6 +112,11 @@ function positive(kind: ValueKind, op: FilterOp, value: Condition['value'], v: s
  * `coalesce(<it>, false)`, and a negated one `not coalesce(<its opposite>, false)`, so a negated operator also matches
  * the records with no value. The filter must be one `checkReport` found sound for `env.table`, and `refs` must hold
  * every field it names but a field of files; anything else is a fault of the caller and throws.
+ *
+ * With `env.bare` and `match: 'all'`, a condition that is not negated is written as it is, without the `coalesce`: in a
+ * `where` whose conditions are joined by `and`, a null there drops the record exactly as false does, and the planner
+ * can then estimate the condition and use an index on its column. A negated condition, and every condition of an
+ * `any` filter, keeps its `coalesce`, since there a null is not the same as false.
  */
 export function filterSql(filter: Filter, refs: ValueRefs, p: Params, env: FilterEnv): string | null {
   if (filter.conditions.length === 0) return null;
@@ -118,6 +127,7 @@ export function filterSql(filter: Filter, refs: ValueRefs, p: Params, env: Filte
     const v = refs.get(c.fieldId);
     if (!field || !kind || (v === undefined && kind !== 'attachment')) throw new Error('a filter field the report does not read');
     const opposite = NEGATED[c.op];
+    if (!opposite && env.bare && filter.match === 'all') return positive(kind, c.op, c.value, v ?? '', p, field, env);
     return opposite
       ? `not coalesce(${positive(kind, opposite, c.value, v ?? '', p, field, env)}, false)`
       : `coalesce(${positive(kind, c.op, c.value, v ?? '', p, field, env)}, false)`;

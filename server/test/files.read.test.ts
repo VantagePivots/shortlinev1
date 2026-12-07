@@ -215,7 +215,7 @@ test('files of another account, another person\'s pending files and ids that nam
   // A member of the account without the file's app is answered as the table's own routes answer them.
   const outsider = await s.h.invitedMember(s.cookie, 'bookkeeper@example.com');
   const table = await get(outsider.cookie, `/api/tables/${s.loads.id}`);
-  expect(table.statusCode).toBe(403);
+  expect(table.statusCode).toBe(404);
   for (const tail of ['', '/thumb']) {
     const res = await get(outsider.cookie, `/api/files/${attached}${tail}`);
     expect([res.statusCode, res.json()]).toEqual([table.statusCode, table.json()]);

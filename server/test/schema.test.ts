@@ -257,7 +257,7 @@ test('design routes work end to end with the right statuses', async () => {
   expect((await h.app.inject({ method: 'GET', url: `/api/apps/${appId}/tables` })).statusCode).toBe(401);
 });
 
-test('design routes are forbidden to a non-admin member and 404 across accounts', async () => {
+test('design routes are 404 to a member with no place in the app and across accounts', async () => {
   const { h, owner, appId, ctx } = await setup();
   const plain = await h.invitedMember(owner.cookie, 'plain@example.com');
   const other = await h.signUpVerified('other@example.com', 'Other Farm');
@@ -275,8 +275,8 @@ test('design routes are forbidden to a non-admin member and 404 across accounts'
   ];
   for (const [method, url, payload] of calls) {
     const member = await h.app.inject({ method: method as 'GET', url, headers: { cookie: plain.cookie }, ...(payload ? { payload } : {}) });
-    expect([method, url, member.statusCode]).toEqual([method, url, 403]);
-    expect(member.json().error.message).toBe("You don't have access to this app");
+    expect([method, url, member.statusCode]).toEqual([method, url, 404]);
+    expect(member.json().error.message).toBe('Not found');
     const across = await h.app.inject({ method: method as 'GET', url, headers: { cookie: other.cookie }, ...(payload ? { payload } : {}) });
     expect([method, url, across.statusCode]).toEqual([method, url, 404]);
   }

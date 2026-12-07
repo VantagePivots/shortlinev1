@@ -3,6 +3,7 @@ import type {
   TableDef, TotalValue, ValueKind,
 } from '@shortline/shared';
 import type { AccessContext, Action, Authorize, Decision } from '../access/authorize.js';
+import { meOf } from '../access/context.js';
 import { FILTER_MESSAGES, fieldValueKind, isRecordId } from '@shortline/shared/filter';
 import { todayIn } from '@shortline/shared/forms';
 import { EMPTY_GROUP, REPORT_LIMITS, REPORT_MESSAGES, checkReport, groupLabel, reportFieldUses } from '@shortline/shared/reports';
@@ -207,11 +208,6 @@ export class RecordStore {
   private bound(p: Params): unknown[] {
     if (p.values.length > this.limits.boundValues) throw appChanging();
     return p.values;
-  }
-
-  /** Who `is me` means for this caller. */
-  private me(ctx: AccessContext): string {
-    return ctx.userId;
   }
 
   /**
@@ -698,7 +694,7 @@ export class RecordStore {
       from = `select q.*, ${named.join(', ')} from (${from}) as q`;
     }
     const cond = filterSql(report.filter, refs, p, {
-      accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId, me: this.me(ctx),
+      accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId, me: meOf(ctx),
     });
     return { g, kind, grouping, order, totalRefs, kept: `from (${from}) as q${cond ? ` where ${cond}` : ''}` };
   }
@@ -943,7 +939,7 @@ export class RecordStore {
       const valueRefs = report.values.map((v) => level.add(choose.value(v.fieldId)!.sql));
 
       const cond = filterSql(report.filter, refs, p, {
-        accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId, me: this.me(ctx),
+        accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId, me: meOf(ctx),
       });
       const fenced = `select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from}`
         + `${decision.recordFilter ? ` where ${p.fragment(decision.recordFilter)}` : ''} offset 0`;

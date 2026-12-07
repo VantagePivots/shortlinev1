@@ -18,3 +18,11 @@ export class Params {
     return `(${sql})`;
   }
 }
+
+/** Collects values as `Params` does and hands out `?` for each: what a `SqlFragment` is made with. */
+export class Marks extends Params {
+  override add(v: unknown): string {
+    this.values.push(v);
+    return '?';
+  }
+}

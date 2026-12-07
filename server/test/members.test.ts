@@ -40,8 +40,9 @@ test('a member cannot create apps or invite people', async () => {
   const invite = await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: member.cookie }, payload: { email: 'x@example.com' } });
   expect(invite.statusCode).toBe(403);
   const { id } = (await h.app.inject({ method: 'POST', url: '/api/apps', headers: { cookie: owner.cookie }, payload: { name: 'Shop' } })).json();
+  // The member has no place in the app, so for them it does not exist.
   const put = await h.app.inject({ method: 'PUT', url: `/api/apps/${id}/admins/${member.userId}`, headers: { cookie: member.cookie } });
-  expect(put.statusCode).toBe(403);
+  expect([put.statusCode, put.json().error.code]).toEqual([404, 'not_found']);
 });
 
 test('an owner cannot make a user from another account an admin', async () => {

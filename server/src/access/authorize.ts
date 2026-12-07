@@ -1,20 +1,38 @@
 import type { AccessContext } from './context.js';
 
 export type { AccessContext, Role } from './context.js';
-export type Action = 'view' | 'add' | 'change' | 'delete' | 'design';
+export type Action = 'view' | 'add' | 'change' | 'delete' | 'design' | 'export';
 export interface SqlFragment { sql: string; params: unknown[] }   // '?' placeholders
 export interface Decision {
   allowed: boolean;
   hiddenFieldIds: ReadonlySet<string>;
   readOnlyFieldIds: ReadonlySet<string>;
   recordFilter: SqlFragment | null;
+  fill?: { fieldIds: readonly string[]; userId: string };   // only on a member's `add` decision that has something to fill
 }
 export type Authorize = (ctx: AccessContext, action: Action, tableId: string | null) => Promise<Decision>;
 
-// Stage 1: owner and admin may do everything. Later stages change only this return value.
-export const authorize: Authorize = async () => ({
-  allowed: true,
-  hiddenFieldIds: new Set<string>(),
-  readOnlyFieldIds: new Set<string>(),
-  recordFilter: null,
-});
+const decision = (allowed: boolean): Decision =>
+  ({ allowed, hiddenFieldIds: new Set<string>(), readOnlyFieldIds: new Set<string>(), recordFilter: null });
+
+/**
+ * What the caller may do, looked up in the context `resolveAppContext` made. The owner and an App admin may do
+ * everything, with nothing hidden. A role holder never designs; with no table, may only view (open the app); on a table
+ * the role does not name, may do nothing; on one it names, may view, and add, change, delete or export as the role says.
+ * Every decision on a named table carries what the role hides and makes read-only there and its record rule, whatever
+ * the action, and an `add` carries the person fields a new record is given its maker in.
+ */
+export const authorize: Authorize = async (ctx, action, tableId) => {
+  const member = ctx.member;
+  if (!member) return decision(true);
+  if (action === 'design') return decision(false);
+  if (tableId === null) return decision(action === 'view');
+  const table = member.tables.get(tableId);
+  if (!table) return decision(false);
+  const out: Decision = {
+    allowed: action === 'view' ? true : table[action],
+    hiddenFieldIds: table.hidden, readOnlyFieldIds: table.readOnly, recordFilter: table.recordFilter,
+  };
+  if (action === 'add' && table.fills.length > 0) out.fill = { fieldIds: table.fills, userId: member.me };
+  return out;
+};

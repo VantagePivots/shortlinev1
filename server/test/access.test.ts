@@ -47,12 +47,9 @@ test('app admin resolves as admin', async () => {
   expect(ctx.role).toBe('admin');
 });
 
-test('same-account user who is not an admin is forbidden', async () => {
+test('a same-account member with no place in the app is told it does not exist', async () => {
   const { h, member, appId } = await setup();
-  await expect(resolveAppContext(h.pool, member, appId)).rejects.toMatchObject({
-    code: 'forbidden',
-    message: "You don't have access to this app",
-  });
+  await expect(resolveAppContext(h.pool, member, appId)).rejects.toMatchObject({ code: 'not_found', message: 'Not found' });
 });
 
 test('an app in another account looks like it does not exist', async () => {
