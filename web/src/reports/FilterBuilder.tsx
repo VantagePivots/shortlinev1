@@ -2,6 +2,9 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { Condition, ConditionValue, FieldDef, Filter, FilterOp, LinkRef, LinkValue, PeriodName, TableDef, ValueKind } from '@shortline/shared';
 import { PERIODS, PERIOD_NAMES, takesDays } from '@shortline/shared/dates';
 import { FIELD_GONE_NAME, FILTER_LIMITS, FILTER_MESSAGES, OPERATORS, OP_NAMES, fieldValueKind, takesNoValue } from '@shortline/shared/filter';
+import { PERSON_MESSAGES } from '@shortline/shared/roles';
+import { AppScope } from '../people/api';
+import { PersonPicker } from '../people/PersonPicker';
 import { LinkPicker } from '../tables/LinkPicker';
 import { holdProps } from '../tables/hold';
 
@@ -15,7 +18,15 @@ export interface FilterBuilderProps {
   /** A save is out: every control keeps focus and takes no change. */
   held: boolean;
   onChange(filter: Filter): void;
+  /** The builder's name, in place of `Filter`. */
+  legend?: string;
+  /** Said when there are no conditions, in place of the words for a report. */
+  emptyHint?: string;
+  /** Which of the fields records can be filtered by are offered: in each Field list, for a new condition and for the no-fields hint. */
+  offer?: (field: FieldDef) => boolean;
 }
+
+const EMPTY_HINT = 'No conditions: every record is in the report.';
 
 /** Said when `Add condition` is pressed on a table none of whose fields records can be filtered by. */
 export const NO_FILTER_FIELDS = 'This table has no fields to filter by yet.';
@@ -47,9 +58,16 @@ function startValue(kind: ValueKind, op: FilterOp): ConditionValue {
   }
 }
 
-/** A condition on the first field records can be filtered by, with its first operator; null when there is none. */
-export function newCondition(table: TableDef, tables: ReadonlyMap<string, TableDef>): Condition | null {
-  const first = filterFields(table, tables)[0];
+/** The fields records can be filtered by that `offer` accepts (all of them without it). */
+const offeredFields = (table: TableDef, tables: ReadonlyMap<string, TableDef>, offer?: (field: FieldDef) => boolean) =>
+  (offer ? filterFields(table, tables).filter((f) => offer(f.field)) : filterFields(table, tables));
+
+/**
+ * A condition on the first field records can be filtered by (of those `offer` accepts), with its first operator; null when
+ * there is none.
+ */
+export function newCondition(table: TableDef, tables: ReadonlyMap<string, TableDef>, offer?: (field: FieldDef) => boolean): Condition | null {
+  const first = offeredFields(table, tables, offer)[0];
   if (!first) return null;
   const op = OPERATORS[first.kind][0]!;
   return { fieldId: first.field.id, op, value: startValue(first.kind, op) };
@@ -74,7 +92,7 @@ function carried(kind: ValueKind | null, from: FilterOp, to: FilterOp, value: Co
 type Obj = Record<string, unknown>;
 const isObject = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const text = (v: unknown): string => (typeof v === 'string' ? v : '');
-/** A link condition's record, as read: its id, and its name or null when it no longer exists. */
+/** A link condition's record or a person condition's person, as read: its id, and its name or null when it is gone. */
 function linkRef(v: unknown): LinkRef | null {
   if (!isObject(v) || typeof v.id !== 'string') return null;
   return { id: v.id, label: typeof v.label === 'string' ? v.label : null };
@@ -90,9 +108,9 @@ function problemPlace(message: string): 'field' | 'op' | 'value' {
  * Which records a report holds: all or any of up to 20 conditions, each a field, a condition that fits the field and the
  * value it needs. Controlled: the filter comes in and every change goes out whole through `onChange`.
  */
-export function FilterBuilder({ table, tables, filter, problems, held, onChange }: FilterBuilderProps) {
+export function FilterBuilder({ table, tables, filter, problems, held, onChange, legend = 'Filter', emptyHint = EMPTY_HINT, offer }: FilterBuilderProps) {
   const id = useId();
-  const fields = filterFields(table, tables);
+  const fields = offeredFields(table, tables, offer);
   const conditions = filter.conditions;
   const full = conditions.length >= FILTER_LIMITS.maxConditions;
   const none = fields.length === 0;
@@ -140,7 +158,7 @@ export function FilterBuilder({ table, tables, filter, problems, held, onChange 
 
   function addCondition() {
     if (held || full) return;
-    const condition = newCondition(table, tables);
+    const condition = newCondition(table, tables, offer);
     if (!condition) {
       setSaid((last) => ({ text: NO_FILTER_FIELDS, n: last.n + 1 }));
       return;
@@ -162,35 +180,38 @@ export function FilterBuilder({ table, tables, filter, problems, held, onChange 
   const limitText = full ? FILTER_MESSAGES.tooMany : said.text;
 
   return (
-    <fieldset className="design-part filter-builder" aria-describedby={whole ? wholeId : undefined}>
-      <legend>Filter</legend>
-      {whole ? <p id={wholeId} className="field-error">{whole}</p> : null}
-      <div className="field">
-        <label htmlFor={`${id}-match`}>Records must match</label>
-        <select id={`${id}-match`} value={filter.match} {...hold}
-          onChange={(e) => { if (!held) onChange({ match: e.target.value === 'any' ? 'any' : 'all', conditions }); }}>
-          <option value="all">all of the conditions</option>
-          <option value="any">any of the conditions</option>
-        </select>
-      </div>
-      {conditions.length === 0 ? <p className="hint">No conditions: every record is in the report.</p> : (
-        <ol ref={list} className="design-lines">
-          {conditions.map((condition, n) => (
-            <li key={keys.current.keys[n]}>
-              <ConditionLine n={n} condition={condition} table={table} tables={tables} fields={fields} problem={problems[`filter.${n}`]}
-                held={held} onChange={(next) => change(conditions.map((c, i) => (i === n ? next : c)))} onRemove={() => remove(n)} />
-            </li>
-          ))}
-        </ol>
-      )}
-      <div className="filter-add">
-        <button ref={add} type="button" {...hold} disabled={full} aria-disabled={!full && (held || none) ? true : undefined}
-          aria-describedby={none ? addHintId : undefined} onClick={addCondition}>Add condition</button>
-        {none ? <p id={addHintId} className="hint">{NO_FILTER_FIELDS}</p> : null}
-        {/* Says why Add condition does nothing; there, empty, before it has anything to say. */}
-        <p role="status" className={none ? 'sr-only' : 'hint'}>{limitText ? <span key={full ? 'full' : said.n}>{limitText}</span> : null}</p>
-      </div>
-    </fieldset>
+    // A person condition picks from the people of the table's app.
+    <AppScope.Provider value={table.appId}>
+      <fieldset className="design-part filter-builder" aria-describedby={whole ? wholeId : undefined}>
+        <legend>{legend}</legend>
+        {whole ? <p id={wholeId} className="field-error">{whole}</p> : null}
+        <div className="field">
+          <label htmlFor={`${id}-match`}>Records must match</label>
+          <select id={`${id}-match`} value={filter.match} {...hold}
+            onChange={(e) => { if (!held) onChange({ match: e.target.value === 'any' ? 'any' : 'all', conditions }); }}>
+            <option value="all">all of the conditions</option>
+            <option value="any">any of the conditions</option>
+          </select>
+        </div>
+        {conditions.length === 0 ? <p className="hint">{emptyHint}</p> : (
+          <ol ref={list} className="design-lines">
+            {conditions.map((condition, n) => (
+              <li key={keys.current.keys[n]}>
+                <ConditionLine n={n} condition={condition} table={table} tables={tables} fields={fields} problem={problems[`filter.${n}`]}
+                  held={held} onChange={(next) => change(conditions.map((c, i) => (i === n ? next : c)))} onRemove={() => remove(n)} />
+              </li>
+            ))}
+          </ol>
+        )}
+        <div className="filter-add">
+          <button ref={add} type="button" {...hold} disabled={full} aria-disabled={!full && (held || none) ? true : undefined}
+            aria-describedby={none ? addHintId : undefined} onClick={addCondition}>Add condition</button>
+          {none ? <p id={addHintId} className="hint">{NO_FILTER_FIELDS}</p> : null}
+          {/* Says why Add condition does nothing; there, empty, before it has anything to say. */}
+          <p role="status" className={none ? 'sr-only' : 'hint'}>{limitText ? <span key={full ? 'full' : said.n}>{limitText}</span> : null}</p>
+        </div>
+      </fieldset>
+    </AppScope.Provider>
   );
 }
 
@@ -215,15 +236,16 @@ function ConditionLine({ n, condition, table, tables, fields, problem, held, onC
   const field = own?.field ?? table.fields.find((f) => f.id === condition.fieldId);
   const ops = kind ? OPERATORS[kind] : [];
   const opFits = ops.includes(condition.op);
-  const link = kind === 'link' && !takesNoValue(condition.op) ? linkRef(condition.value) : null;
-  const recordGone = link !== null && link.label === null;
-  // The server's word for a record that is gone is the note the builder already shows under the record.
-  const message = recordGone && problem === FILTER_MESSAGES.recordGone ? undefined : problem;
+  const ref = (kind === 'link' || kind === 'user') && !takesNoValue(condition.op) ? linkRef(condition.value) : null;
+  // A record that no longer exists, or a person no longer in the app: the note the builder shows under the value.
+  const goneNote = ref !== null && ref.label === null ? (kind === 'user' ? PERSON_MESSAGES.gone : FILTER_MESSAGES.recordGone) : null;
+  // The server's word for what is gone is that note, said once.
+  const message = goneNote !== null && problem === goneNote ? undefined : problem;
   const messageId = `${id}-problem`;
   const goneId = `${id}-gone`;
   const place = message ? problemPlace(message) : null;
   const describe = (at: 'field' | 'op' | 'value') => (place === at ? { 'aria-describedby': messageId, 'aria-invalid': true as const } : {});
-  const groupDescription = [recordGone ? goneId : null, message ? messageId : null].filter(Boolean).join(' ');
+  const groupDescription = [goneNote ? goneId : null, message ? messageId : null].filter(Boolean).join(' ');
   const take = (next: Partial<Condition>) => { if (!held) onChange({ ...condition, ...next }); };
 
   function chooseField(fieldId: string) {
@@ -260,7 +282,7 @@ function ConditionLine({ n, condition, table, tables, fields, problem, held, onC
         </div>
         {kind && field && !takesNoValue(condition.op) ? (
           <ValueInput id={id} kind={kind} op={condition.op} field={field} value={condition.value} held={held} describe={describe('value')}
-            recordGone={recordGone ? goneId : null} onValue={(value) => take({ value })} />
+            problem={place === 'value' ? message : undefined} gone={goneNote ? { id: goneId, note: goneNote } : null} onValue={(value) => take({ value })} />
         ) : null}
         <div className="line-remove">
           <button type="button" aria-label={`Remove condition ${n + 1}`} {...hold} onClick={() => { if (!held) onRemove(); }}>Remove</button>
@@ -280,13 +302,15 @@ interface ValueInputProps {
   held: boolean;
   /** Ties the condition's problem to the input when the problem is about its value. */
   describe: { 'aria-describedby'?: string; 'aria-invalid'?: true };
-  /** The id to give the note that the saved record no longer exists, when it does not. */
-  recordGone: string | null;
+  /** The condition's problem, when it is about its value. */
+  problem?: string | undefined;
+  /** The note that the saved record or person is gone, and the id to give it, when it is. */
+  gone: { id: string; note: string } | null;
   onValue(value: ConditionValue): void;
 }
 
 /** The input for a condition's value, by the field's kind and the condition's shape of value. */
-function ValueInput({ id, kind, op, field, value, held, describe, recordGone, onValue }: ValueInputProps) {
+function ValueInput({ id, kind, op, field, value, held, describe, problem, gone, onValue }: ValueInputProps) {
   const hold = holdProps(held);
   const valueId = `${id}-value`;
   switch (kind) {
@@ -350,7 +374,20 @@ function ValueInput({ id, kind, op, field, value, held, describe, recordGone, on
         <div className="field">
           <span className="field-caption">Record</span>
           <LinkPicker field={field} value={shown} label="Record" readOnly={held} onCommit={(next) => { if (!held) onValue(next); }} />
-          {recordGone ? <p id={recordGone} className="field-error">{FILTER_MESSAGES.recordGone}</p> : null}
+          {gone ? <p id={gone.id} className="field-error">{gone.note}</p> : null}
+        </div>
+      );
+    }
+    case 'user': {
+      const ref = linkRef(value);
+      // A person no longer in the app is not shown as chosen: the list is open to choose another, with a note why.
+      const shown: LinkValue | null = ref && ref.label !== null ? { id: ref.id, label: ref.label } : null;
+      return (
+        <div className="field">
+          <label htmlFor={`${id}-value`}>Person</label>
+          <PersonPicker id={`${id}-value`} label="Person" noNone value={shown} readOnly={held} describedBy={describe['aria-describedby']}
+            error={problem} onCommit={(next) => { if (!held) onValue(next); }} />
+          {gone ? <p id={gone.id} className="field-error">{gone.note}</p> : null}
         </div>
       );
     }

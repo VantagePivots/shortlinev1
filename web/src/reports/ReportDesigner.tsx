@@ -20,6 +20,7 @@ import { NotFound } from '../tables/TablePage';
 import { fetchAppTables, fetchTable, tableKey, tablesKey } from '../tables/useRecords';
 import { MoveButtons, Page, TextField } from '../ui';
 import { createReport, fetchReport, previewReport, refreshReports, reportKey, updateReport } from './api';
+import { AppScope } from '../people/api';
 import { FilterBuilder, filterFields } from './FilterBuilder';
 import { SAVED_ARRIVAL } from './ReportPage';
 import { ReportResultView, valueName } from './ReportResult';
@@ -564,117 +565,119 @@ function Designer({ table, tables, report, save, create, readAgain }: DesignerPr
   return (
     // A wide page, so the preview has the room the report page gives a result; the parts that are designed keep the
     // width of an ordinary page (styles.css).
-    <section className="page wide report-design">
-      <Link className="back" to={`/tables/${table.id}`}>{`Back to ${table.name}`}</Link>
-      <h1>{report ? `Edit ${report.name}` : 'New report'}</h1>
-      <form noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-        <div data-name>
-          <TextField label="Report name" value={design.name} error={failure?.fields.name} readOnly={held} autoComplete="off"
-            onChange={(e) => { const name = e.target.value; change((d) => ({ ...d, name }), true); }} />
-        </div>
-        {noFields ? <p className="hint">{NO_REPORT_FIELDS}</p> : (
-          <>
-            <Part place="kind" message={shownProblems.kind}>
-              {(describe) => (
-                <div className="field">
-                  <KindSelect value={design.kind} held={held} describe={describe}
-                    onChange={(kind) => change((d) => ({ ...d, kind }))} />
-                </div>
-              )}
-            </Part>
-            <FilterBuilder table={table} tables={tables} filter={design.filter} problems={shownProblems} held={held}
-              onChange={(filter) => change((d) => ({ ...d, filter }))} />
-            {design.kind === 'list' ? (
-              <>
-                <fieldset className="design-part" data-place="columns" tabIndex={-1} aria-describedby={shownProblems.columns ? 'columns-problem' : undefined}>
-                  <legend>Fields shown</legend>
-                  {shownProblems.columns ? <p id="columns-problem" className="field-error">{shownProblems.columns}</p> : null}
-                  <p role="status" className="sr-only">{moved}</p>
-                  <ol className="design-lines">
-                    {fieldLines.map((line, index) => (
-                      <li key={line.fieldId} data-line={`field-${line.fieldId}`}>
-                        <FieldShownLine name={lineName(line.fieldId)} on={line.on} held={held} first={index === 0}
-                          last={index === fieldLines.length - 1} onShow={(on) => showField(line.fieldId, on)}
-                          onMove={(dir) => moveField(index, dir)} />
+    <AppScope.Provider value={table.appId}>
+      <section className="page wide report-design">
+        <Link className="back" to={`/tables/${table.id}`}>{`Back to ${table.name}`}</Link>
+        <h1>{report ? `Edit ${report.name}` : 'New report'}</h1>
+        <form noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          <div data-name>
+            <TextField label="Report name" value={design.name} error={failure?.fields.name} readOnly={held} autoComplete="off"
+              onChange={(e) => { const name = e.target.value; change((d) => ({ ...d, name }), true); }} />
+          </div>
+          {noFields ? <p className="hint">{NO_REPORT_FIELDS}</p> : (
+            <>
+              <Part place="kind" message={shownProblems.kind}>
+                {(describe) => (
+                  <div className="field">
+                    <KindSelect value={design.kind} held={held} describe={describe}
+                      onChange={(kind) => change((d) => ({ ...d, kind }))} />
+                  </div>
+                )}
+              </Part>
+              <FilterBuilder table={table} tables={tables} filter={design.filter} problems={shownProblems} held={held}
+                onChange={(filter) => change((d) => ({ ...d, filter }))} />
+              {design.kind === 'list' ? (
+                <>
+                  <fieldset className="design-part" data-place="columns" tabIndex={-1} aria-describedby={shownProblems.columns ? 'columns-problem' : undefined}>
+                    <legend>Fields shown</legend>
+                    {shownProblems.columns ? <p id="columns-problem" className="field-error">{shownProblems.columns}</p> : null}
+                    <p role="status" className="sr-only">{moved}</p>
+                    <ol className="design-lines">
+                      {fieldLines.map((line, index) => (
+                        <li key={line.fieldId} data-line={`field-${line.fieldId}`}>
+                          <FieldShownLine name={lineName(line.fieldId)} on={line.on} held={held} first={index === 0}
+                            last={index === fieldLines.length - 1} onShow={(on) => showField(line.fieldId, on)}
+                            onMove={(dir) => moveField(index, dir)} />
+                        </li>
+                      ))}
+                    </ol>
+                  </fieldset>
+                  <LinesPart legend="Sorting" part="sort" problem={shownProblems.sort} addLabel="Add sort" held={held}
+                    full={design.sort.length >= REPORT_LIMITS.maxSortLevels} fullText={REPORT_MESSAGES.sortTooMany}
+                    none={orderFields.length === 0} noneText={NO_ORDER_FIELDS} onAdd={() => addLine('sort', newSort())}>
+                    {design.sort.map((level, n) => (
+                      <li key={level.key} data-line={`sort-${level.key}`}>
+                        <OrderLine legend={`Sort ${n + 1}`} fieldLabel="Sort by" table={table} fields={orderFields} fieldId={level.fieldId}
+                          dir={level.dir} problem={shownProblems[`sort.${n}`]} held={held}
+                          removeLabel={`Remove sort ${n + 1}`} onRemove={() => removeLine('sort', n)}
+                          onChange={(next) => changeLine('sort', n, { fieldId: next.fieldId, dir: next.dir })} />
                       </li>
                     ))}
-                  </ol>
-                </fieldset>
-                <LinesPart legend="Sorting" part="sort" problem={shownProblems.sort} addLabel="Add sort" held={held}
-                  full={design.sort.length >= REPORT_LIMITS.maxSortLevels} fullText={REPORT_MESSAGES.sortTooMany}
-                  none={orderFields.length === 0} noneText={NO_ORDER_FIELDS} onAdd={() => addLine('sort', newSort())}>
-                  {design.sort.map((level, n) => (
-                    <li key={level.key} data-line={`sort-${level.key}`}>
-                      <OrderLine legend={`Sort ${n + 1}`} fieldLabel="Sort by" table={table} fields={orderFields} fieldId={level.fieldId}
-                        dir={level.dir} problem={shownProblems[`sort.${n}`]} held={held}
-                        removeLabel={`Remove sort ${n + 1}`} onRemove={() => removeLine('sort', n)}
-                        onChange={(next) => changeLine('sort', n, { fieldId: next.fieldId, dir: next.dir })} />
-                    </li>
-                  ))}
-                </LinesPart>
-                <fieldset className="design-part" data-place="groupBy" aria-describedby={shownProblems.groupBy ? 'group-by-problem' : undefined}>
-                  <legend>Grouping</legend>
-                  <GroupControls table={table} fields={orderFields} group={design.groupBy} held={held} allowNone
-                    problem={shownProblems.groupBy} problemId="group-by-problem"
-                    onChange={(groupBy) => change((d) => ({ ...d, groupBy }))} />
-                </fieldset>
-                <TotalsPart table={table} tables={tables} nameOf={lineName} fieldLines={fieldLines} totals={design.totals} body={body}
-                  problems={shownProblems} held={held} anyNumber={numberFields.length > 0} onToggle={toggleTotal} />
-              </>
-            ) : (
-              <>
-                <LinesPart legend="Groupings" part="groups" problem={shownProblems.groups} addLabel="Add grouping" held={held}
-                  full={design.groups.length >= REPORT_LIMITS.maxGroupLevels} fullText={REPORT_MESSAGES.groupsNeeded}
-                  none={orderFields.length === 0} noneText={NO_ORDER_FIELDS} onAdd={() => addLine('groups', newGroup())}
-                  quietFull={shownProblems.groups === REPORT_MESSAGES.groupsNeeded}>
-                  {design.groups.map((g, n) => (
-                    <li key={g.key} data-line={`groups-${g.key}`}>
-                      <GroupLine n={n} table={table} fields={orderFields} group={g} problem={shownProblems[`groups.${n}`]} held={held}
-                        onRemove={() => removeLine('groups', n)} onChange={(next) => changeLine('groups', n, next)} />
-                    </li>
-                  ))}
-                </LinesPart>
-                <LinesPart legend="Values" part="values" problem={shownProblems.values} addLabel="Add value" held={held}
-                  full={design.values.length >= REPORT_LIMITS.maxValues} fullText={REPORT_MESSAGES.valuesTooMany}
-                  none={numberFields.length === 0} noneText={NO_NUMBER_FIELDS} onAdd={() => addLine('values', newValue())}
-                  intro={<p className="hint">{COUNT_SHOWN}</p>}>
-                  {design.values.map((v, n) => (
-                    <li key={v.key} data-line={`values-${v.key}`}>
-                      <ValueLine n={n} table={table} fields={numberFields} value={v} problem={shownProblems[`values.${n}`]} held={held}
-                        onRemove={() => removeLine('values', n)} onChange={(next) => changeLine('values', n, next)} />
-                    </li>
-                  ))}
-                </LinesPart>
-                <ChartPart table={table} chart={design.chart} values={design.values} problem={shownProblems.chart} held={held}
-                  onChange={(chart) => change((d) => ({ ...d, chart }))} />
-              </>
-            )}
-          </>
-        )}
-        <PreviewPart table={table} preview={preview} running={previewing} held={held} stale={preview.kind === 'shown' && !sameJson(preview.design, body)}
-          onPreview={() => void runPreview()} hold={hold} />
-        <div ref={bar} className="design-actions">
-          {/* In the bar, right above Save, so the bar never covers it. */}
-          {alert ? (
-            <div key={failures} ref={alertBox} role="alert" tabIndex={-1} className="form-alert grid-alert save-alert">
-              <span>{alert}</span>
-              {failure?.tryAgain ? <button type="button" {...hold} onClick={() => { if (!saving) void submit(); }}>Try again</button> : null}
-              {failure?.overwrite ? <button type="button" {...hold} onClick={() => { if (!saving) void saveOver(); }}>Save over their changes</button> : null}
-              {failure?.saveAsNew ? <button type="button" {...hold} onClick={() => { if (!saving) void submit(); }}>Save as a new report</button> : null}
-              {failure?.tableGone ? <Link className="button" to="/">Back to your apps</Link> : null}
-            </div>
-          ) : null}
-          {/* Says why Save is off as the reason appears or changes, and the server's words about a part after a save; an
-              empty region says nothing. */}
-          <p role="status" className="field-error list-problem">
-            {saving ? SAVING_REPORT : reasons.join(' ')}
-            {serverSaid.length > 0 && !saving ? <span key={failures}>{`${reasons.length > 0 ? ' ' : ''}${serverSaid.join(' ')}`}</span> : null}
-          </p>
-          <button type="submit" className="primary" disabled={!canSave} {...hold}>Save</button>
-        </div>
-      </form>
-      {leave.prompt}
-    </section>
+                  </LinesPart>
+                  <fieldset className="design-part" data-place="groupBy" aria-describedby={shownProblems.groupBy ? 'group-by-problem' : undefined}>
+                    <legend>Grouping</legend>
+                    <GroupControls table={table} fields={orderFields} group={design.groupBy} held={held} allowNone
+                      problem={shownProblems.groupBy} problemId="group-by-problem"
+                      onChange={(groupBy) => change((d) => ({ ...d, groupBy }))} />
+                  </fieldset>
+                  <TotalsPart table={table} tables={tables} nameOf={lineName} fieldLines={fieldLines} totals={design.totals} body={body}
+                    problems={shownProblems} held={held} anyNumber={numberFields.length > 0} onToggle={toggleTotal} />
+                </>
+              ) : (
+                <>
+                  <LinesPart legend="Groupings" part="groups" problem={shownProblems.groups} addLabel="Add grouping" held={held}
+                    full={design.groups.length >= REPORT_LIMITS.maxGroupLevels} fullText={REPORT_MESSAGES.groupsNeeded}
+                    none={orderFields.length === 0} noneText={NO_ORDER_FIELDS} onAdd={() => addLine('groups', newGroup())}
+                    quietFull={shownProblems.groups === REPORT_MESSAGES.groupsNeeded}>
+                    {design.groups.map((g, n) => (
+                      <li key={g.key} data-line={`groups-${g.key}`}>
+                        <GroupLine n={n} table={table} fields={orderFields} group={g} problem={shownProblems[`groups.${n}`]} held={held}
+                          onRemove={() => removeLine('groups', n)} onChange={(next) => changeLine('groups', n, next)} />
+                      </li>
+                    ))}
+                  </LinesPart>
+                  <LinesPart legend="Values" part="values" problem={shownProblems.values} addLabel="Add value" held={held}
+                    full={design.values.length >= REPORT_LIMITS.maxValues} fullText={REPORT_MESSAGES.valuesTooMany}
+                    none={numberFields.length === 0} noneText={NO_NUMBER_FIELDS} onAdd={() => addLine('values', newValue())}
+                    intro={<p className="hint">{COUNT_SHOWN}</p>}>
+                    {design.values.map((v, n) => (
+                      <li key={v.key} data-line={`values-${v.key}`}>
+                        <ValueLine n={n} table={table} fields={numberFields} value={v} problem={shownProblems[`values.${n}`]} held={held}
+                          onRemove={() => removeLine('values', n)} onChange={(next) => changeLine('values', n, next)} />
+                      </li>
+                    ))}
+                  </LinesPart>
+                  <ChartPart table={table} chart={design.chart} values={design.values} problem={shownProblems.chart} held={held}
+                    onChange={(chart) => change((d) => ({ ...d, chart }))} />
+                </>
+              )}
+            </>
+          )}
+          <PreviewPart table={table} preview={preview} running={previewing} held={held} stale={preview.kind === 'shown' && !sameJson(preview.design, body)}
+            onPreview={() => void runPreview()} hold={hold} />
+          <div ref={bar} className="design-actions">
+            {/* In the bar, right above Save, so the bar never covers it. */}
+            {alert ? (
+              <div key={failures} ref={alertBox} role="alert" tabIndex={-1} className="form-alert grid-alert save-alert">
+                <span>{alert}</span>
+                {failure?.tryAgain ? <button type="button" {...hold} onClick={() => { if (!saving) void submit(); }}>Try again</button> : null}
+                {failure?.overwrite ? <button type="button" {...hold} onClick={() => { if (!saving) void saveOver(); }}>Save over their changes</button> : null}
+                {failure?.saveAsNew ? <button type="button" {...hold} onClick={() => { if (!saving) void submit(); }}>Save as a new report</button> : null}
+                {failure?.tableGone ? <Link className="button" to="/">Back to your apps</Link> : null}
+              </div>
+            ) : null}
+            {/* Says why Save is off as the reason appears or changes, and the server's words about a part after a save; an
+                empty region says nothing. */}
+            <p role="status" className="field-error list-problem">
+              {saving ? SAVING_REPORT : reasons.join(' ')}
+              {serverSaid.length > 0 && !saving ? <span key={failures}>{`${reasons.length > 0 ? ' ' : ''}${serverSaid.join(' ')}`}</span> : null}
+            </p>
+            <button type="submit" className="primary" disabled={!canSave} {...hold}>Save</button>
+          </div>
+        </form>
+        {leave.prompt}
+      </section>
+    </AppScope.Provider>
   );
 }
 

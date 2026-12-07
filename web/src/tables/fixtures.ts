@@ -1,4 +1,4 @@
-import type { AttachmentValue, FieldConfig, FieldDef, FieldType, FormulaNode, FormulaType, LinkValue, RecordDto, TableDef } from '@shortline/shared';
+import type { AttachmentValue, Person, FieldConfig, FieldDef, FieldType, FormulaNode, FormulaType, LinkValue, RecordDto, TableDef } from '@shortline/shared';
 
 export const NAME_ID = 'f_name';
 export const YEAR_ID = 'f_year';
@@ -13,6 +13,13 @@ export const table: TableDef = {
     { id: YEAR_ID, tableId: 't1', name: 'Year', type: 'number', required: false, position: 1, options: null, config: null },
   ],
 };
+
+export const ASSIGNED_ID = 'f_assigned';
+/** A person field on Tractors; `table` itself has none, so the tests of the grid and the record page stay as they were. */
+export const assignedField: FieldDef = { id: ASSIGNED_ID, tableId: 't1', name: 'Assigned To', type: 'user', required: false, position: 2, options: null, config: null };
+export const withPerson: TableDef = { ...table, fields: [...table.fields, assignedField] };
+/** The people of app1, in the order the server gives them. */
+export const people: Person[] = [{ userId: 'u-dana', name: 'Dana Reyes' }, { userId: 'u-miguel', name: 'Miguel Ortiz' }];
 
 export function record(n: number, values: RecordDto['values'] = { [NAME_ID]: `Tractor ${n}`, [YEAR_ID]: 2000 + n }): RecordDto {
   const name = values[NAME_ID];

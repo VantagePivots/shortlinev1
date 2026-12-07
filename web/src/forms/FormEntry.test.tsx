@@ -5,7 +5,8 @@ import { App } from '../App';
 import { FormEntry } from './FormEntry';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { FORM_CHANGED, RECORD_CHANGED } from '../tables/saveFailure';
-import { NORTH, entry, everything, loadEntry, loads, loadView, pickerLists, saved1, ticketView } from './fixtures';
+import { NORTH, driverView, entry, everything, load, loadEntry, loads, loadView, pickerLists, saved1, ticketView } from './fixtures';
+import { people } from '../tables/fixtures';
 import { ApiFailure, answerFailure } from '../api/client';
 import { fileValue, gateSends, picked, type Send } from '../files/fakeSends';
 
@@ -1048,4 +1049,23 @@ test('a session that ends during an upload opens the sign-in dialog over the pag
   sends[2]!.finish(fileValue(2, { name: 'second.jpg' }));
   await screen.findByRole('link', { name: 'Open second.jpg' });
   expect(filesIn('Scale ticket')).toEqual(['Open first.jpg', 'Open second.jpg']);
+});
+
+test('a person field on a form is a list of the app\'s people, and its pick is sent as the person\'s id', async () => {
+  const saved = load(1, { ...saved1.values, f_driver: { id: 'u-miguel', label: 'Miguel Ortiz' } });
+  mockApi({ ...base, 'GET /api/forms/fm4': { body: driverView }, 'GET /api/apps/app1/people': { body: people },
+    'POST /api/forms/fm4/records': { status: 201, body: saved }, 'GET /api/tables/t12/records/l1': { body: saved } });
+  renderApp(<App />, '/forms/fm4');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Load with driver' });
+  const driver = screen.getByLabelText('Driver');
+  expect(driver).toHaveAttribute('aria-required', 'true');
+  await vi.waitFor(() => expect(within(driver).getAllByRole('option').map((o) => o.textContent)).toEqual(['No one', 'Dana Reyes', 'Miguel Ortiz']));
+  await fillLoad(user);
+  await user.selectOptions(driver, 'Miguel Ortiz');
+  expect(driver).toHaveFocus();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText('Saved')).toBeInTheDocument();
+  expect(bodies('POST')).toEqual([{ values: { f_unit: '1', f_truck: '5', f_ticket: 'T-101', f_gross: 80000, f_tare: 30000, f_driver: 'u-miguel' } }]);
+  expect(screen.getByLabelText('Driver')).toHaveValue('u-miguel');
 });

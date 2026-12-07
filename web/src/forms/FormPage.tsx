@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import type { FormView, RecordDto } from '@shortline/shared';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
+import { AppScope } from '../people/api';
 import { Page } from '../ui';
 import { NotFound } from '../tables/TablePage';
 import { recordKey, recordPath, recordsKey } from '../tables/useRecords';
@@ -62,8 +63,10 @@ function NewEntryPage({ formId }: { formId: string }) {
   }
 
   return (
-    <FormEntry table={view.table} form={view.form} timeZone={view.timeZone} back={backTo(view)} create={create} reloadForm={reloadForm}
-      onSaved={(record) => navigate(`/forms/${formId}/records/${record.id}`, { state: { saved: true } })} />
+    <AppScope.Provider value={view.table.appId}>
+      <FormEntry table={view.table} form={view.form} timeZone={view.timeZone} back={backTo(view)} create={create} reloadForm={reloadForm}
+        onSaved={(record) => navigate(`/forms/${formId}/records/${record.id}`, { state: { saved: true } })} />
+    </AppScope.Provider>
   );
 }
 
@@ -138,7 +141,9 @@ function RecordThroughFormPage({ formId, recordId }: { formId: string; recordId:
   }
 
   return (
-    <FormEdit key={generation} table={view.table} form={view.form} record={record.data} justSaved={justSaved && generation === 0}
-      back={back} update={update} reload={reload} reloadForm={reloadForm} />
+    <AppScope.Provider value={view.table.appId}>
+      <FormEdit key={generation} table={view.table} form={view.form} record={record.data} justSaved={justSaved && generation === 0}
+        back={back} update={update} reload={reload} reloadForm={reloadForm} />
+    </AppScope.Provider>
   );
 }

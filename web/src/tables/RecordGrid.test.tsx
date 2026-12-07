@@ -7,7 +7,7 @@ import type { RecordDto, TableDef } from '@shortline/shared';
 import { RecordGrid } from './RecordGrid';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { fileValue } from '../files/fakeSends';
-import { job, jobs, linkTable, machine, machines, NAME_ID, order, record, table, workOrder, YEAR_ID } from './fixtures';
+import { ASSIGNED_ID, job, jobs, linkTable, machine, machines, NAME_ID, order, people, record, table, withPerson, workOrder, YEAR_ID } from './fixtures';
 
 const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
 /** The grid's alert for records locked by a version conflict, naming them. */
@@ -616,6 +616,61 @@ test('a checkbox and a choice show the new value while the save is out and after
   expect(bodies[2]?.values).toEqual({ f_done: true });
   await vi.waitFor(() => expect(screen.getAllByText('Not saved')).toHaveLength(1));
   expect(done).toBeChecked();
+});
+
+test('a person cell lists the app\'s people and saves the one picked by id', async () => {
+  mockApi({
+    'GET /api/me': { body: owner },
+    'GET /api/tables/t1/records': { body: { items: [record(1)], nextCursor: null } },
+    'GET /api/apps/app1/people': { body: people },
+    // The answer carries the person's name as the server has it.
+    'PATCH /api/tables/t1/records/r1': { body: { ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: 2001, [ASSIGNED_ID]: { id: 'u-miguel', label: 'Miguel O.' } }), version: 2 } },
+  });
+  renderApp(<RecordGrid table={withPerson} />);
+  const user = userEvent.setup();
+  const cell = await screen.findByRole('combobox', { name: 'Assigned To for record 1' });
+  await vi.waitFor(() => expect(within(cell).getAllByRole('option').map((o) => o.textContent)).toEqual(['No one', 'Dana Reyes', 'Miguel Ortiz']));
+  await user.selectOptions(cell, 'Miguel Ortiz');
+  await vi.waitFor(() => expect(patches()).toHaveLength(1));
+  expect(JSON.parse(String(patches()[0]?.[1]?.body))).toEqual({ version: 1, values: { [ASSIGNED_ID]: 'u-miguel' } });
+  await vi.waitFor(() => expect(within(cell).getByRole('option', { selected: true })).toHaveTextContent('Miguel O.'));
+  expect(cell).toHaveValue('u-miguel');
+  expect(cell).toHaveFocus();
+});
+
+test('a person cell whose save failed is marked, Escape puts it back, and Try saving again resends; after a conflict it takes no pick until Reload', async () => {
+  const bodies: unknown[] = [];
+  let answer: 'busy' | 'conflict' = 'busy';
+  fetchMock.mockResponse(async (req) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/me') return JSON.stringify(owner);
+    if (url.pathname === '/api/apps/app1/people') return JSON.stringify(people);
+    if (req.method === 'PATCH') {
+      bodies.push(JSON.parse(await req.text()));
+      return answer === 'busy' ? failed500() : json(409, { error: { code: 'conflict', message: CONFLICT } });
+    }
+    return JSON.stringify({ items: [record(1)], nextCursor: null });
+  });
+  renderApp(<RecordGrid table={withPerson} />);
+  const user = userEvent.setup();
+  const cell = await screen.findByRole('combobox', { name: 'Assigned To for record 1' });
+  await within(cell).findByRole('option', { name: 'Dana Reyes' });
+  await user.selectOptions(cell, 'Dana Reyes');
+  await vi.waitFor(() => expect(cell).toHaveAccessibleDescription('Not saved'));
+  expect(cell).toHaveValue('u-dana');
+  // Escape goes back to the saved value.
+  await user.keyboard('{Escape}');
+  await vi.waitFor(() => expect(cell).toHaveValue(''));
+  expect(cell).not.toHaveAccessibleDescription('Not saved');
+  await user.selectOptions(cell, 'Dana Reyes');
+  await vi.waitFor(() => expect(cell).toHaveAccessibleDescription('Not saved'));
+  answer = 'conflict';
+  await user.click(within(cell.closest('td')!).getByRole('button', { name: 'Try saving again' }));
+  await screen.findByText(lockedAlert('Tractor 1'));
+  expect(bodies).toEqual(Array.from({ length: 3 }, () => ({ version: 1, values: { [ASSIGNED_ID]: 'u-dana' } })));
+  expect(cell).toBeDisabled();
+  expect(cell).toHaveValue('u-dana');
+  expect(within(cell.closest('td')!).queryByRole('button', { name: 'Try saving again' })).not.toBeInTheDocument();
 });
 
 test('after a version conflict the cell takes no input until Reload', async () => {

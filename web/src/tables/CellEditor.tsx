@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { CellValue, FieldDef, LinkValue } from '@shortline/shared';
 import { NUMBER_TEXT } from '@shortline/shared/formula';
+import { PersonPicker } from '../people/PersonPicker';
 import { LinkPicker } from './LinkPicker';
 import { holdProps } from './hold';
 import { RetryButton } from './RetryButton';
@@ -143,6 +144,20 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
         {message}
       </div>
     );
+  }
+
+  if (field.type === 'user') {
+    // As a choice: committed on change, with the cell's own retry, message and Escape. A grid cell sits in a fieldset that
+    // is always there, so locking it (it then takes nothing) does not draw the list afresh.
+    const cell = (
+      <div className="cell" onKeyDown={(e) => { if (e.target instanceof HTMLSelectElement) escape(e); }}>
+        <PersonPicker {...(id ? { id } : {})} label={label ?? field.name} value={isLinkValue(value) ? value : null} required={required}
+          readOnly={readOnly} error={error} describedBy={error ? errorId : undefined} onCommit={onCommit} />
+        {retryButton}
+        {message}
+      </div>
+    );
+    return live ? cell : <fieldset disabled={locked} className="cell-lock">{cell}</fieldset>;
   }
 
   if (field.type === 'choice') {

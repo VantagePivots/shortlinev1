@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react';
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { Condition, Filter } from '@shortline/shared';
+import type { Condition, Filter, TableDef } from '@shortline/shared';
 import { filterProblems } from '@shortline/shared/filter';
-import { field, machine } from '../tables/fixtures';
+import { PERSON_MESSAGES } from '@shortline/shared/roles';
+import { field, formula, machine, people } from '../tables/fixtures';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { FilterBuilder, NO_FILTER_FIELDS, filterFields, newCondition } from './FilterBuilder';
 import { appTables, workOrders } from './fixtures';
@@ -12,10 +13,10 @@ const tables = new Map(appTables.map((t) => [t.id, t]));
 let latest: Filter = { match: 'all', conditions: [] };
 
 /** The builder as the designer holds it: the filter in state, its problems by the shared check. */
-function Holder({ start, held = false }: { start: Filter; held?: boolean }) {
+function Holder({ start, held = false, table = workOrders }: { start: Filter; held?: boolean; table?: TableDef }) {
   const [filter, setFilter] = useState(start);
   latest = filter;
-  return <FilterBuilder table={workOrders} tables={tables} filter={filter} problems={filterProblems(filter, { fields: workOrders.fields, tables }, 'save')} held={held} onChange={setFilter} />;
+  return <FilterBuilder table={table} tables={tables} filter={filter} problems={filterProblems(filter, { fields: table.fields, tables }, 'save')} held={held} onChange={setFilter} />;
 }
 
 const cond = (n: number) => screen.getByRole('group', { name: `Condition ${n}` });
@@ -282,4 +283,82 @@ test('focus asked for by a change the holder did not take up is dropped, not mov
   await user.type(text, 'y');
   expect(text).toHaveFocus();
   expect(within(cond(3)).getByLabelText('Text')).toHaveValue('c');
+});
+
+/** Work Orders with a person field, and the people of its app. */
+const assigned: TableDef = { ...workOrders, fields: [...workOrders.fields, field('f_assigned', 't20', 'Assigned To', 'user', null, 7)] };
+const withPeople = () => mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps/app1/people': { body: people } });
+const GONE = '0b7f6c1e-2d4a-4c8e-9f3b-5a6d7e8f9a0b';
+
+test('a person field starts as is me, with no value to give', async () => {
+  withPeople();
+  renderApp(<Holder table={assigned} start={{ match: 'all', conditions: [] }} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Add condition' }));
+  await user.selectOptions(within(cond(1)).getByLabelText('Field'), 'Assigned To');
+  expect(latest.conditions[0]).toEqual(c('f_assigned', 'isMe', null));
+  expect(optionsOf(within(cond(1)).getByLabelText('Condition'))).toEqual(['is me', 'is not me', 'is', 'is not', 'is empty', 'is not empty']);
+  expect(within(cond(1)).getAllByRole('combobox')).toHaveLength(2);
+  expect(within(cond(1)).queryByLabelText('Person')).not.toBeInTheDocument();
+  expect(cond(1)).not.toHaveAccessibleDescription(/./);
+});
+
+test('is asks for a person and gives their id and name', async () => {
+  withPeople();
+  renderApp(<Holder table={assigned} start={{ match: 'all', conditions: [c('f_assigned', 'isMe')] }} />);
+  const user = userEvent.setup();
+  await user.selectOptions(await within(cond(1)).findByLabelText('Condition'), 'is');
+  expect(latest.conditions[0]).toEqual(c('f_assigned', 'is', null));
+  expect(cond(1)).toHaveAccessibleDescription('Choose a person');
+  const person = within(cond(1)).getByRole('combobox', { name: 'Person' });
+  expect(person).toHaveValue('');
+  expect(person).toHaveAttribute('aria-invalid', 'true');
+  await vi.waitFor(() => expect(optionsOf(person)).toEqual(['', 'Dana Reyes', 'Miguel Ortiz']));
+  await user.selectOptions(person, 'Dana Reyes');
+  expect(latest.conditions[0]).toEqual(c('f_assigned', 'is', { id: 'u-dana', label: 'Dana Reyes' }));
+  expect(optionsOf(person)).toEqual(['Dana Reyes', 'Miguel Ortiz']);
+  await user.selectOptions(within(cond(1)).getByLabelText('Condition'), 'is not');
+  expect(latest.conditions[0]).toEqual(c('f_assigned', 'isNot', { id: 'u-dana', label: 'Dana Reyes' }));
+});
+
+test('a person who is gone is shown as not chosen, with the reason', async () => {
+  withPeople();
+  renderApp(<FilterBuilder table={assigned} tables={tables} held={false} onChange={() => undefined}
+    filter={{ match: 'all', conditions: [c('f_assigned', 'is', { id: GONE, label: null })] }} problems={{ 'filter.0': PERSON_MESSAGES.gone }} />);
+  const person = await within(cond(1)).findByRole('combobox', { name: 'Person' });
+  expect(person).toHaveValue('');
+  // The server's word for a person who is gone is the builder's own note, said once.
+  expect(within(cond(1)).getAllByText('That person is no longer in this app')).toHaveLength(1);
+  expect(cond(1)).toHaveAccessibleDescription('That person is no longer in this app');
+  await vi.waitFor(() => expect(optionsOf(person)).toEqual(['', 'Dana Reyes', 'Miguel Ortiz']));
+});
+
+test('legend, emptyHint and offer word the builder and choose its fields for another page', async () => {
+  const total = formula('f_total', 't20', 'Total', { k: 'op', op: '*', a: { k: 'field', id: 'f_cost' }, b: { k: 'num', v: '2' } }, 'number', '[Cost] * 2', -1);
+  const withTotal: TableDef = { ...workOrders, fields: [total, ...workOrders.fields] };
+  const noFormulas = (f: { type: string }) => f.type !== 'formula';
+  let sent: Filter | null = null;
+  const { unmount } = renderApp(<FilterBuilder table={withTotal} tables={tables} held={false} problems={{}} onChange={(f) => { sent = f; }}
+    filter={{ match: 'all', conditions: [] }} legend="Which records" emptyHint="No conditions: people with this role see every record." offer={noFormulas} />);
+  const user = userEvent.setup();
+  expect(await screen.findByRole('group', { name: 'Which records' })).toBeInTheDocument();
+  expect(screen.queryByRole('group', { name: 'Filter' })).not.toBeInTheDocument();
+  expect(screen.getByText('No conditions: people with this role see every record.')).toBeInTheDocument();
+  expect(screen.queryByText('No conditions: every record is in the report.')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Add condition' }));
+  // The new condition starts on the first field offered, not on the formula before it.
+  expect(sent).toEqual({ match: 'all', conditions: [c('f_title', 'is', '')] });
+  unmount();
+  renderApp(<FilterBuilder table={withTotal} tables={tables} held={false} problems={{}} onChange={() => undefined}
+    filter={{ match: 'all', conditions: [c('f_title', 'is', 'a')] }} offer={noFormulas} />);
+  expect(optionsOf(await within(cond(1)).findByLabelText('Field'))).toEqual(['Title', 'Equipment', 'Status', 'Due', 'Cost', 'Done', 'Photos']);
+});
+
+test('offer refusing every field leaves Add condition saying there is nothing to filter by', async () => {
+  renderApp(<FilterBuilder table={workOrders} tables={tables} held={false} problems={{}} onChange={() => undefined}
+    filter={{ match: 'all', conditions: [] }} offer={() => false} />);
+  const add = await screen.findByRole('button', { name: 'Add condition' });
+  expect(add).toHaveAttribute('aria-disabled', 'true');
+  expect(add).toHaveAccessibleDescription(NO_FILTER_FIELDS);
+  expect(newCondition(workOrders, tables, () => false)).toBeNull();
 });

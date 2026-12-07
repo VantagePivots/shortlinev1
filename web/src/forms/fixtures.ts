@@ -56,6 +56,11 @@ export const saved1 = load(1, { f_ticket: 'T-101', f_date: '2026-12-05', f_unit:
   f_net: 50000, f_notes: null });
 
 /** What the link pickers find: farm units and trucks. */
+/** Loads with a Driver person field, and a form that requires it after the weights. */
+export const driverLoads: TableDef = { ...loads, fields: [...loads.fields, field('f_driver', 't12', 'Driver', 'user', null, 8)] };
+export const driverEntry: FormDef = { id: 'fm4', tableId: 't12', name: 'Load with driver', fields: [...loadEntry.fields, entry('f_driver', { required: true })] };
+export const driverView: FormView = { form: driverEntry, table: driverLoads, timeZone: 'America/Los_Angeles' };
+
 export const pickerLists = {
   'GET /api/tables/t10/records': { body: { items: [machine('1', 'North 40'), machine('2', 'South 80')], nextCursor: null } },
   'GET /api/tables/t11/records': { body: { items: [machine('5', 'Truck 1'), machine('6', 'Truck 2')], nextCursor: null } },

@@ -5,7 +5,7 @@ import type { TableDef } from '@shortline/shared';
 import { App } from '../App';
 import { field } from '../tables/fixtures';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
-import { NORTH, entry, everything, kinds, loadEntry, loadView, loads, pickerLists, ticketEntry, ticketLoads, ticketView } from './fixtures';
+import { NORTH, driverEntry, driverLoads, driverView, entry, everything, kinds, loadEntry, loadView, loads, pickerLists, ticketEntry, ticketLoads, ticketView } from './fixtures';
 
 const base = { 'GET /api/me': { body: owner }, 'GET /api/tables/t12': { body: loads }, 'GET /api/tables/t12/forms': { body: [] }, ...pickerLists };
 const line = (name: string) => screen.getByRole('group', { name });
@@ -594,4 +594,34 @@ test('a stored form shows its attachment field as required, and taking it off th
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
   expect((sent('PATCH')[0].fields as { fieldId: string }[]).map((x) => x.fieldId)).not.toContain('f_scale');
+});
+
+test('a person field can be shown, required or kept, and has no default', async () => {
+  mockApi({ ...base, 'GET /api/tables/t12': { body: driverLoads }, 'POST /api/tables/t12/forms': { status: 201, body: driverEntry } });
+  renderApp(<App />, '/tables/t12/forms/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Form name'), 'Load with driver');
+  const driver = line('Driver');
+  expect(within(within(driver).getByLabelText('On the form')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Shown', 'Not on the form']);
+  expect(within(driver).queryByLabelText('Default')).not.toBeInTheDocument();
+  await user.click(within(driver).getByLabelText('Required'));
+  await user.click(within(driver).getByLabelText('Keep for the next entry'));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(sent('POST')).toHaveLength(1));
+  expect((sent('POST')[0].fields as { fieldId: string }[]).at(-1)).toEqual({ fieldId: 'f_driver', hidden: false, required: true, default: null, keep: true });
+});
+
+test('a stored person entry opens as shown, required and kept, never as filled with a default, and saves so', async () => {
+  const kept = { ...driverView, form: { ...driverEntry, fields: [...loadEntry.fields, entry('f_driver', { hidden: true, required: true, keep: true })] } };
+  mockApi({ ...base, 'GET /api/forms/fm4': { body: kept }, 'PATCH /api/forms/fm4': { body: kept.form } });
+  renderApp(<App />, '/forms/fm4/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Edit Load with driver' });
+  expect(within(line('Driver')).getByLabelText('On the form')).toHaveValue('shown');
+  expect(within(line('Driver')).getByLabelText('Required')).toBeChecked();
+  expect(within(line('Driver')).getByLabelText('Keep for the next entry')).toBeChecked();
+  await user.type(screen.getByLabelText('Form name'), '!');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+  expect((sent('PATCH')[0].fields as { fieldId: string }[]).at(-1)).toEqual({ fieldId: 'f_driver', hidden: false, required: true, default: null, keep: true });
 });

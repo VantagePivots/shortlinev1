@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { TableDef } from '@shortline/shared';
 import { api, ApiFailure } from '../api/client';
+import { AppScope } from '../people/api';
 import { FormAlert, Page, TextField } from '../ui';
 import { AddFieldDialog } from './AddFieldDialog';
 import { formsOfDeletedTable, refreshForms } from '../forms/api';
@@ -113,37 +114,39 @@ export function TablePage() {
     setDeleting(true);
   }
   return (
-    <section className="page wide">
-      <Link className="back" to={`/apps/${def.appId}`}>Back to tables</Link>
-      {renaming ? (
-        <RenameForm table={def} onDone={() => setRenaming(false)} />
-      ) : (
-        <div className="title-row">
-          <h1>
-            <button type="button" className="title-button" aria-label={`Rename table ${def.name}`} onClick={() => setRenaming(true)}>{def.name}</button>
-          </h1>
+    <AppScope.Provider value={def.appId}>
+      <section className="page wide">
+        <Link className="back" to={`/apps/${def.appId}`}>Back to tables</Link>
+        {renaming ? (
+          <RenameForm table={def} onDone={() => setRenaming(false)} />
+        ) : (
+          <div className="title-row">
+            <h1>
+              <button type="button" className="title-button" aria-label={`Rename table ${def.name}`} onClick={() => setRenaming(true)}>{def.name}</button>
+            </h1>
+          </div>
+        )}
+        <div className="actions toolbar">
+          <button type="button" onClick={() => setAddingField(true)}>Add field</button>
+          <button type="button" className="primary" onClick={() => navigate(`/tables/${def.id}/records/new`)}>New record</button>
         </div>
-      )}
-      <div className="actions toolbar">
-        <button type="button" onClick={() => setAddingField(true)}>Add field</button>
-        <button type="button" className="primary" onClick={() => navigate(`/tables/${def.id}/records/new`)}>New record</button>
-      </div>
-      <RecordGrid key={def.id} table={def} />
-      <FormsSection key={`forms-${def.id}`} table={def} />
-      <ReportsSection key={`reports-${def.id}`} table={def} />
-      <div className="danger-zone">
-        <button type="button" className="danger" onClick={askDelete}>Delete table</button>
-      </div>
+        <RecordGrid key={def.id} table={def} />
+        <FormsSection key={`forms-${def.id}`} table={def} />
+        <ReportsSection key={`reports-${def.id}`} table={def} />
+        <div className="danger-zone">
+          <button type="button" className="danger" onClick={askDelete}>Delete table</button>
+        </div>
 
-      {addingField ? <AddFieldDialog tableId={def.id} appId={def.appId} onClose={() => setAddingField(false)} /> : null}
-      {deleting && holdsFiles ? (
-        <ConfirmWithFilesDialog name={def.name} tableId={def.id} filesOf={(counts) => counts.total} busy={remove.isPending} error={deleteError}
-          onConfirm={() => remove.mutate()} onCancel={() => setDeleting(false)} />
-      ) : null}
-      {deleting && !holdsFiles ? (
-        <ConfirmDialog question={deleteQuestion(def.name)} busy={remove.isPending} error={deleteError} onConfirm={() => remove.mutate()} onCancel={() => setDeleting(false)} />
-      ) : null}
-    </section>
+        {addingField ? <AddFieldDialog tableId={def.id} appId={def.appId} onClose={() => setAddingField(false)} /> : null}
+        {deleting && holdsFiles ? (
+          <ConfirmWithFilesDialog name={def.name} tableId={def.id} filesOf={(counts) => counts.total} busy={remove.isPending} error={deleteError}
+            onConfirm={() => remove.mutate()} onCancel={() => setDeleting(false)} />
+        ) : null}
+        {deleting && !holdsFiles ? (
+          <ConfirmDialog question={deleteQuestion(def.name)} busy={remove.isPending} error={deleteError} onConfirm={() => remove.mutate()} onCancel={() => setDeleting(false)} />
+        ) : null}
+      </section>
+    </AppScope.Provider>
   );
 }
 

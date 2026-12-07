@@ -9,6 +9,7 @@ import { UploadsHold } from '../files/UploadsHold';
 import { useUploads, withUploadedFile } from '../files/useUploads';
 import { FormEntry } from '../forms/FormEntry';
 import { changedSince, useLeaveGuard } from '../forms/useLeaveGuard';
+import { AppScope } from '../people/api';
 import { Page } from '../ui';
 import { CellEditor } from './CellEditor';
 import { ConfirmDialog, deleteQuestion } from './Dialogs';
@@ -304,9 +305,11 @@ function NewRecordPage() {
   }
 
   return (
-    <FormEntry table={def} form={form} timeZone="UTC" back={back} create={mutations.create} reloadForm={reloadForm}
-      {...(initial ? { initial } : {})}
-      onSaved={() => navigate(from ? `/tables/${from.target}/records/${from.to}` : `/tables/${def.id}`)} />
+    <AppScope.Provider value={def.appId}>
+      <FormEntry table={def} form={form} timeZone="UTC" back={back} create={mutations.create} reloadForm={reloadForm}
+        {...(initial ? { initial } : {})}
+        onSaved={() => navigate(from ? `/tables/${from.target}/records/${from.to}` : `/tables/${def.id}`)} />
+    </AppScope.Provider>
   );
 }
 
@@ -356,17 +359,19 @@ function RecordPageBody() {
   const ready = record.isSuccess && record.isFetchedAfterMount;
 
   return (
-    <Page title="Record" headingRef={heading}>
-      {back}
-      {!record.isError && !ready ? <p role="status">Loading record...</p> : null}
-      {record.isError ? (
-        <>
-          <p role="alert" className="form-alert">{record.error.message}</p>
-          <button type="button" onClick={() => void record.refetch()}>Try again</button>
-        </>
-      ) : null}
-      {ready ? <RecordForm key={generation} heading={heading} table={def} record={record.data} onReload={reload} reloadForm={refresh} /> : null}
-      {ready ? <LinkedRecords table={def} recordId={id} /> : null}
-    </Page>
+    <AppScope.Provider value={def.appId}>
+      <Page title="Record" headingRef={heading}>
+        {back}
+        {!record.isError && !ready ? <p role="status">Loading record...</p> : null}
+        {record.isError ? (
+          <>
+            <p role="alert" className="form-alert">{record.error.message}</p>
+            <button type="button" onClick={() => void record.refetch()}>Try again</button>
+          </>
+        ) : null}
+        {ready ? <RecordForm key={generation} heading={heading} table={def} record={record.data} onReload={reload} reloadForm={refresh} /> : null}
+        {ready ? <LinkedRecords table={def} recordId={id} /> : null}
+      </Page>
+    </AppScope.Provider>
   );
 }

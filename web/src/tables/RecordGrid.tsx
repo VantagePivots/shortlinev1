@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
 import { AttachmentCell } from '../files/AttachmentCell';
+import { AppScope } from '../people/api';
 import { usePhone } from '../usePhone';
 import { CellEditor } from './CellEditor';
 import { FieldMenu } from './FieldMenu';
@@ -312,119 +313,122 @@ export function RecordGrid({ table }: { table: TableDef }) {
   if (fields.length === 0) return <p className="hint">This table has no fields yet. Use Add field to make the first one.</p>;
 
   return (
-    <div className="grid-wrap">
-      {lockedAlert ? (
-        <div role="alert" className="form-alert grid-alert">
-          <span>{lockedAlert}</span>
-          <button type="button" onClick={() => void reloadOnly(new Set(), new Set(lockedIds))}>Reload</button>
-        </div>
-      ) : null}
-      {stuckAlert ? (
-        <div role="alert" className="form-alert grid-alert">
-          <span>{stuckAlert}</span>
-          <button type="button" onClick={() => void reloadOnly(new Set(stuckKeys), new Set())}>Reload</button>
-        </div>
-      ) : null}
-      {retryLatest ? <div role="alert" className="form-alert grid-alert"><span>{retryLatest.message}</span></div> : null}
-      {goneNotice ? (
-        <div role="status" className="hint grid-alert">
-          <span>A record you were changing is no longer in this list.</span>
-          <button type="button" onClick={() => setGoneNotice(false)}>Dismiss</button>
-        </div>
-      ) : null}
-      {loadFailure ? (
-        <div role="alert" className="form-alert grid-alert">
-          <span>{loadFailure}</span>
-          <button type="button" onClick={() => void reload()}>Reload</button>
-        </div>
-      ) : null}
-      {loadMoreFailure ? <p role="alert" className="form-alert">{loadMoreFailure}</p> : null}
+    // A person field's cells pick from the people of the table's app.
+    <AppScope.Provider value={table.appId}>
+      <div className="grid-wrap">
+        {lockedAlert ? (
+          <div role="alert" className="form-alert grid-alert">
+            <span>{lockedAlert}</span>
+            <button type="button" onClick={() => void reloadOnly(new Set(), new Set(lockedIds))}>Reload</button>
+          </div>
+        ) : null}
+        {stuckAlert ? (
+          <div role="alert" className="form-alert grid-alert">
+            <span>{stuckAlert}</span>
+            <button type="button" onClick={() => void reloadOnly(new Set(stuckKeys), new Set())}>Reload</button>
+          </div>
+        ) : null}
+        {retryLatest ? <div role="alert" className="form-alert grid-alert"><span>{retryLatest.message}</span></div> : null}
+        {goneNotice ? (
+          <div role="status" className="hint grid-alert">
+            <span>A record you were changing is no longer in this list.</span>
+            <button type="button" onClick={() => setGoneNotice(false)}>Dismiss</button>
+          </div>
+        ) : null}
+        {loadFailure ? (
+          <div role="alert" className="form-alert grid-alert">
+            <span>{loadFailure}</span>
+            <button type="button" onClick={() => void reload()}>Reload</button>
+          </div>
+        ) : null}
+        {loadMoreFailure ? <p role="alert" className="form-alert">{loadMoreFailure}</p> : null}
 
-      <div className="grid-scroll">
-        <table className="grid">
-          <thead>
-            <tr>
-              {phone ? null : <th scope="col" className="open-col"><span className="sr-only">Open</span></th>}
-              {columns.map((field, i) => {
-                const active = activeSort.fieldId === field.id;
-                return (
-                  <th key={field.id} scope="col" className={i === 0 ? 'pin' : undefined} aria-sort={active ? (activeSort.dir === 'asc' ? 'ascending' : 'descending') : undefined}>
-                    <div className="head">
-                      {/* Records are not sorted by their files. */}
-                      {field.type === 'attachment' ? <span className="head-name head-plain">{field.name}</span> : (
-                        <button type="button" className="sort" aria-label={`Sort by ${field.name}`} onClick={() => sortBy(field)}>
-                          <span className="head-name">{field.name}</span>
-                          {active ? <span aria-hidden="true">{activeSort.dir === 'asc' ? ' ▲' : ' ▼'}</span> : null}
-                        </button>
-                      )}
-                      <FieldMenu field={field} table={table} />
-                    </div>
-                  </th>
-                );
-              })}
-            </tr>
-          </thead>
-          <tbody key={generation}>
-            {list.records.map((record, index) => (
-              <tr key={record.id} className={phone ? 'tappable' : undefined} onClick={phone ? (e) => openFromRow(e, record) : undefined}>
-                {phone ? null : <td className="open-col"><Link to={recordPath(record)}>Open</Link></td>}
+        <div className="grid-scroll">
+          <table className="grid">
+            <thead>
+              <tr>
+                {phone ? null : <th scope="col" className="open-col"><span className="sr-only">Open</span></th>}
                 {columns.map((field, i) => {
-                  const key = cellKey(record.id, field.id);
-                  // What was last committed in the cell until a save confirms it, then what the server holds.
-                  const pending = unsaved[key];
-                  const value = pending ? pending.value : record.values[field.id] ?? null;
-                  if (phone && i === 0) {
-                    // The record's one real link, in the pinned cell. Nothing positioned spans the row.
-                    return (
-                      <td key={field.id} className="pin">
-                        <Link className="record-link" to={recordPath(record)} aria-label={`Open record ${index + 1}`}>
-                          <WrapAtSpaces text={displayText(value, field) || 'Open'} />
-                        </Link>
-                      </td>
-                    );
-                  }
-                  if (field.type === 'attachment') {
-                    // Shown, never changed here: on a desktop the files are a link to the record, on a phone the row is.
-                    return (
-                      <td key={field.id} className={i === 0 ? 'pin files' : 'files'}>
-                        <AttachmentCell files={filesOf(value)} to={phone ? null : recordPath(record)} label={`${field.name} for record ${index + 1}`} />
-                      </td>
-                    );
-                  }
-                  if (phone) return <td key={field.id}>{displayText(value, field)}</td>;
-                  if (isCalculated(field)) return <td key={field.id} className={i === 0 ? 'pin calc' : 'calc'}>{displayText(value, field)}</td>;
-                  const failure = failed[key];
-                  const isLocked = locked.has(record.id);
-                  // In a locked record every value no save confirmed stays marked, whether its own save failed or never went.
-                  const marked = failure !== undefined || (isLocked && pending !== undefined);
+                  const active = activeSort.fieldId === field.id;
                   return (
-                    <td key={field.id} className={i === 0 ? 'pin' : undefined}>
-                      <CellEditor
-                        key={resets[key] ?? 0}
-                        field={field}
-                        value={value}
-                        error={errors[record.id]?.[field.id] ?? (marked ? NOT_SAVED : undefined)}
-                        failure={failure && !isLocked ? shownFailure(failure, (out[key] ?? 0) > 0) : undefined}
-                        locked={isLocked}
-                        label={`${field.name} for record ${index + 1}`}
-                        onCommit={(v) => save(record, field, v)}
-                        onRetry={() => retry(record, field)}
-                        onDiscard={() => discard(record, field)}
-                      />
-                    </td>
+                    <th key={field.id} scope="col" className={i === 0 ? 'pin' : undefined} aria-sort={active ? (activeSort.dir === 'asc' ? 'ascending' : 'descending') : undefined}>
+                      <div className="head">
+                        {/* Records are not sorted by their files. */}
+                        {field.type === 'attachment' ? <span className="head-name head-plain">{field.name}</span> : (
+                          <button type="button" className="sort" aria-label={`Sort by ${field.name}`} onClick={() => sortBy(field)}>
+                            <span className="head-name">{field.name}</span>
+                            {active ? <span aria-hidden="true">{activeSort.dir === 'asc' ? ' ▲' : ' ▼'}</span> : null}
+                          </button>
+                        )}
+                        <FieldMenu field={field} table={table} />
+                      </div>
+                    </th>
                   );
                 })}
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody key={generation}>
+              {list.records.map((record, index) => (
+                <tr key={record.id} className={phone ? 'tappable' : undefined} onClick={phone ? (e) => openFromRow(e, record) : undefined}>
+                  {phone ? null : <td className="open-col"><Link to={recordPath(record)}>Open</Link></td>}
+                  {columns.map((field, i) => {
+                    const key = cellKey(record.id, field.id);
+                    // What was last committed in the cell until a save confirms it, then what the server holds.
+                    const pending = unsaved[key];
+                    const value = pending ? pending.value : record.values[field.id] ?? null;
+                    if (phone && i === 0) {
+                      // The record's one real link, in the pinned cell. Nothing positioned spans the row.
+                      return (
+                        <td key={field.id} className="pin">
+                          <Link className="record-link" to={recordPath(record)} aria-label={`Open record ${index + 1}`}>
+                            <WrapAtSpaces text={displayText(value, field) || 'Open'} />
+                          </Link>
+                        </td>
+                      );
+                    }
+                    if (field.type === 'attachment') {
+                      // Shown, never changed here: on a desktop the files are a link to the record, on a phone the row is.
+                      return (
+                        <td key={field.id} className={i === 0 ? 'pin files' : 'files'}>
+                          <AttachmentCell files={filesOf(value)} to={phone ? null : recordPath(record)} label={`${field.name} for record ${index + 1}`} />
+                        </td>
+                      );
+                    }
+                    if (phone) return <td key={field.id}>{displayText(value, field)}</td>;
+                    if (isCalculated(field)) return <td key={field.id} className={i === 0 ? 'pin calc' : 'calc'}>{displayText(value, field)}</td>;
+                    const failure = failed[key];
+                    const isLocked = locked.has(record.id);
+                    // In a locked record every value no save confirmed stays marked, whether its own save failed or never went.
+                    const marked = failure !== undefined || (isLocked && pending !== undefined);
+                    return (
+                      <td key={field.id} className={i === 0 ? 'pin' : undefined}>
+                        <CellEditor
+                          key={resets[key] ?? 0}
+                          field={field}
+                          value={value}
+                          error={errors[record.id]?.[field.id] ?? (marked ? NOT_SAVED : undefined)}
+                          failure={failure && !isLocked ? shownFailure(failure, (out[key] ?? 0) > 0) : undefined}
+                          locked={isLocked}
+                          label={`${field.name} for record ${index + 1}`}
+                          onCommit={(v) => save(record, field, v)}
+                          onRetry={() => retry(record, field)}
+                          onDiscard={() => discard(record, field)}
+                        />
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
 
-      {list.isPending && !list.error ? <p role="status">Loading records...</p> : null}
-      {!list.isPending && !list.error && list.records.length === 0 ? <p className="hint">No records yet. Use New record to add the first one.</p> : null}
-      {list.hasMore ? (
-        <button type="button" className="load-more" disabled={list.isLoadingMore} onClick={list.loadMore}>Load more</button>
-      ) : null}
-    </div>
+        {list.isPending && !list.error ? <p role="status">Loading records...</p> : null}
+        {!list.isPending && !list.error && list.records.length === 0 ? <p className="hint">No records yet. Use New record to add the first one.</p> : null}
+        {list.hasMore ? (
+          <button type="button" className="load-more" disabled={list.isLoadingMore} onClick={list.loadMore}>Load more</button>
+        ) : null}
+      </div>
+    </AppScope.Provider>
   );
 }

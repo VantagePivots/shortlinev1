@@ -17,6 +17,7 @@ const KINDS: { type: FieldType; label: string }[] = [
   { type: 'date', label: 'Date' },
   { type: 'checkbox', label: 'Checkbox' },
   { type: 'choice', label: 'Choice list' },
+  { type: 'user', label: 'Person' },
   { type: 'attachment', label: 'Attachment' },
 ];
 

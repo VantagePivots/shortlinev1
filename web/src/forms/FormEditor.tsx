@@ -44,6 +44,8 @@ function entryLine(entry: FormField, field: FieldDef): Line {
   if (!isFormInputField(field)) return blankLine(field.id, 'shown');
   // An attachment field is only ever shown or left off: a stored entry is read as shown, with nothing to keep or fill in.
   if (field.type === 'attachment') return { ...blankLine(field.id, 'shown'), required: entry.required };
+  // A person field is shown or left off, with no default: a stored entry is read as shown, keeping required and keep.
+  if (field.type === 'user') return { ...blankLine(field.id, 'shown'), required: entry.required, keep: entry.keep };
   const given = entry.default;
   const today = field.type === 'date' && given === TODAY_DEFAULT;
   let value: CellValue = given;
@@ -394,6 +396,8 @@ function DesignLine({ field, line, message, held, first, last, onChange, onMove 
   const messageId = `${id}-message`;
   const input = isFormInputField(field);
   const attachment = field.type === 'attachment';
+  // Neither a file nor a person is filled in by a default.
+  const noDefault = attachment || field.type === 'user';
   const hold = holdProps(held);
   return (
     <fieldset className="design-line" aria-describedby={message ? messageId : undefined}>
@@ -406,7 +410,7 @@ function DesignLine({ field, line, message, held, first, last, onChange, onMove 
               <label htmlFor={`${id}-on`}>On the form</label>
               <select id={`${id}-on`} value={line.on} {...hold} onChange={(e) => { if (!held) onChange({ on: e.target.value as OnForm }); }}>
                 <option value="shown">Shown</option>
-                {attachment ? null : <option value="hidden">Not shown, filled with the default</option>}
+                {noDefault ? null : <option value="hidden">Not shown, filled with the default</option>}
                 <option value="off">Not on the form</option>
               </select>
             </div>
@@ -427,7 +431,7 @@ function DesignLine({ field, line, message, held, first, last, onChange, onMove 
                 )}
               </>
             ) : null}
-            {line.on !== 'off' && !attachment ? <DefaultInput field={field} line={line} held={held} onChange={onChange} /> : null}
+            {line.on !== 'off' && !noDefault ? <DefaultInput field={field} line={line} held={held} onChange={onChange} /> : null}
           </>
         ) : (
           <label className="check">
