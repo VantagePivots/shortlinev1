@@ -18,7 +18,7 @@ import { bringIntoView } from '../tables/SaveAlert';
 import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
 import { fetchAppTables, fetchTable, tableKey, tablesKey } from '../tables/useRecords';
-import { Page, TextField } from '../ui';
+import { MoveButtons, Page, TextField } from '../ui';
 import { createReport, fetchReport, previewReport, refreshReports, reportKey, updateReport } from './api';
 import { FilterBuilder, filterFields } from './FilterBuilder';
 import { SAVED_ARRIVAL } from './ReportPage';
@@ -715,19 +715,10 @@ function KindSelect({ value, held, describe, onChange }: { value: ReportKind; he
 function FieldShownLine({ name, on, held, first, last, onShow, onMove }: {
   name: string; on: boolean; held: boolean; first: boolean; last: boolean; onShow(on: boolean): void; onMove(dir: 'up' | 'down'): void;
 }) {
-  const moveButton = (dir: 'up' | 'down', label: string, arrow: string, disabled: boolean) => (
-    <button type="button" className="move" data-move={dir} aria-label={label} title={label} disabled={disabled}
-      aria-disabled={held && !disabled ? true : undefined} onClick={() => { if (!held) onMove(dir); }}>
-      <span aria-hidden="true">{arrow}</span>
-    </button>
-  );
   return (
     <fieldset className="design-line">
       <legend>{name}</legend>
-      <div className="move-actions">
-        {moveButton('up', 'Move up', '↑', first)}
-        {moveButton('down', 'Move down', '↓', last)}
-      </div>
+      <MoveButtons first={first} last={last} held={held} onMove={onMove} />
       <div className="line-body">
         <label className="check">
           <input type="checkbox" checked={on} {...holdProps(held)} onChange={(e) => { if (!held) onShow(e.target.checked); }} />

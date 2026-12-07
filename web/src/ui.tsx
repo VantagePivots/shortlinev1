@@ -32,3 +32,22 @@ export function Page({ title, headingRef, children }: { title: string; headingRe
     </section>
   );
 }
+
+/**
+ * A line's place in an order: `Move up` and `Move down`, each unavailable at its end. While `held` (a save is out) both
+ * say they are unavailable and keep focus, and a press does nothing.
+ */
+export function MoveButtons({ first, last, held, onMove }: { first: boolean; last: boolean; held: boolean; onMove(dir: 'up' | 'down'): void }) {
+  const button = (dir: 'up' | 'down', label: string, arrow: string, disabled: boolean) => (
+    <button type="button" className="move" data-move={dir} aria-label={label} title={label} disabled={disabled}
+      aria-disabled={held && !disabled ? true : undefined} onClick={() => { if (!held) onMove(dir); }}>
+      <span aria-hidden="true">{arrow}</span>
+    </button>
+  );
+  return (
+    <div className="move-actions">
+      {button('up', 'Move up', '↑', first)}
+      {button('down', 'Move down', '↓', last)}
+    </div>
+  );
+}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AppDef, AppReportSummary, TableDef } from '@shortline/shared';
 import { api, ApiFailure } from '../api/client';
@@ -91,6 +91,10 @@ function RenameAppForm({ app, onDone }: { app: AppDef; onDone(): void }) {
   );
 }
 
+/** The navigation state of arriving from the chooser's Save: the page then puts focus on its heading, once. */
+export const SAVED_HOME: { readonly savedHome: true } = { savedHome: true };
+const arrivedFromSave = (state: unknown) => typeof state === 'object' && state !== null && (state as { savedHome?: unknown }).savedHome === true;
+
 /** How many of the app's reports the list shows before `Show all`. */
 const FIRST_REPORTS = 10;
 
@@ -147,7 +151,9 @@ export function AppPage() {
   const { appId = '' } = useParams();
   const { me } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const queryClient = useQueryClient();
+  const heading = useRef<HTMLHeadingElement>(null);
   const [creating, setCreating] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -159,6 +165,15 @@ export function AppPage() {
   // The reports likewise: shown after the forms once they have come, and left out while they load or if they cannot.
   const reports = useQuery({ queryKey: appReportsKey(appId), queryFn: () => fetchAppReports(appId) });
   const app = apps.data?.find((a) => a.id === appId);
+
+  // Arriving from the chooser's Save, whose button is gone with it: focus goes to the heading. The marker is used once, so
+  // coming Back to this page, or loading it again, is an ordinary arrival.
+  const savedArrival = arrivedFromSave(location.state);
+  useEffect(() => {
+    if (!savedArrival) return;
+    heading.current?.focus();
+    navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });
+  }, [savedArrival, navigate, location.pathname, location.search]);
 
   const remove = useMutation({
     mutationFn: () => api<void>('DELETE', `/api/apps/${appId}`),
@@ -177,7 +192,7 @@ export function AppPage() {
         <RenameAppForm app={app} onDone={() => setRenaming(false)} />
       ) : (
         <div className="title-row">
-          <h1>
+          <h1 ref={heading} tabIndex={-1}>
             {app ? (
               <button type="button" className="title-button" aria-label={`Rename app ${app.name}`} onClick={() => setRenaming(true)}>{app.name}</button>
             ) : 'App'}

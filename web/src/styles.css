@@ -490,3 +490,15 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .report-links h3 { margin: 8px 0 0; font-size: 1rem; color: var(--muted); overflow-wrap: anywhere; }
 .report-links ul { list-style: none; margin: 0 0 8px; padding: 0; }
 .report-links a { display: flex; align-items: center; min-height: var(--tap); color: var(--accent); font-weight: 600; overflow-wrap: anywhere; }
+/* Choosing the home page's reports: the designers' lines and their sticky Save. */
+.home-chooser { min-width: 0; }
+.home-chooser h1, .home-chooser .back { overflow-wrap: anywhere; }
+.home-chooser button, .home-chooser .button { min-height: var(--tap); max-width: 100%; font-size: 16px; }
+.home-chooser [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
+.home-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 4px 12px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+.home-line-name { min-width: 0; display: grid; font-weight: 700; overflow-wrap: anywhere; }
+.home-line-table { font-weight: 400; color: var(--muted); }
+.home-line .move-actions { float: none; flex: none; }
+/* The report's name inside its box (a legend that is not floated sits on the border), the tick on a line of its own under it. */
+.home-tick legend { float: left; width: 100%; padding: 8px 0 0; }
+.home-tick .check { clear: both; font-weight: 400; }

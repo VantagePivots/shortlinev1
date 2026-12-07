@@ -12,7 +12,7 @@ import { bringIntoView } from '../tables/SaveAlert';
 import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
 import { fetchTable, tableKey } from '../tables/useRecords';
 import { isFilesValue, isLinkValue } from '../tables/values';
-import { Page, TextField } from '../ui';
+import { MoveButtons, Page, TextField } from '../ui';
 import { appFormsKey, createForm, fetchForm, formKey, formsKey, updateForm } from './api';
 import { useLeaveGuard } from './useLeaveGuard';
 
@@ -395,19 +395,10 @@ function DesignLine({ field, line, message, held, first, last, onChange, onMove 
   const input = isFormInputField(field);
   const attachment = field.type === 'attachment';
   const hold = holdProps(held);
-  const moveButton = (dir: 'up' | 'down', label: string, arrow: string, disabled: boolean) => (
-    <button type="button" className="move" data-move={dir} aria-label={label} title={label} disabled={disabled}
-      aria-disabled={held && !disabled ? true : undefined} onClick={() => { if (!held) onMove(dir); }}>
-      <span aria-hidden="true">{arrow}</span>
-    </button>
-  );
   return (
     <fieldset className="design-line" aria-describedby={message ? messageId : undefined}>
       <legend>{field.name}</legend>
-      <div className="move-actions">
-        {moveButton('up', 'Move up', '↑', first)}
-        {moveButton('down', 'Move down', '↓', last)}
-      </div>
+      <MoveButtons first={first} last={last} held={held} onMove={onMove} />
       <div className="line-body">
         {input ? (
           <>
