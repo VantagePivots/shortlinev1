@@ -1,7 +1,8 @@
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { AutomationView, TableDef } from '@shortline/shared';
 import { AUTOMATION_MESSAGES, RUN_MESSAGES } from '@shortline/shared/automations';
+import { FILTER_MESSAGES } from '@shortline/shared/filter';
 import { App } from '../App';
 import { field } from '../tables/fixtures';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
@@ -40,7 +41,8 @@ test('a saved automation opens with its parts; its name changed and saved, the w
   await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
   expect(sent('PATCH')[0]).toEqual({ ...closeInput, name: 'Close done orders', version: 4 });
   // The app page opens with focus on the Automations heading.
-  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Automations' })).toHaveFocus());
+  const heading = await screen.findByRole('heading', { level: 2, name: 'Automations' });
+  await vi.waitFor(() => expect(heading).toHaveFocus());
 });
 
 test('while a save is out every control is held and keeps focus, and a second press sends nothing; a refusal about a part is said beside Save', async () => {
@@ -64,7 +66,7 @@ test('while a save is out every control is held and keeps focus, and a second pr
   await user.click(screen.getByLabelText('On'));
   expect(sent('PATCH')).toHaveLength(1);
   expect(screen.getByLabelText('On')).toBeChecked();
-  gate.release();
+  await act(async () => { gate.release(); });
   await vi.waitFor(() => expect(announced()).toContain('Action 2, field 1: That record no longer exists.'));
   expect(screen.getByLabelText('Automation name')).toHaveValue('Close finished work orders now');
 });
@@ -257,4 +259,148 @@ test('a person field is no "me" for an automation: is me is not offered, and a s
   await user.selectOptions(within(two).getByLabelText('Field'), 'Assigned to');
   expect(options(within(two).getByLabelText('Condition'))).toEqual(['is', 'is not', 'is empty', 'is not empty']);
   expect(within(two).getByLabelText('Condition')).toHaveDisplayValue('is');
+});
+
+const tablesRead = () => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/apps/app1/tables') && (c[1]?.method ?? 'GET') === 'GET').length;
+const internal = { status: 500, body: { error: { code: 'internal', message: 'Something went wrong. Try again.' } } };
+
+describe('Try again on a failed first read puts focus on the heading of the page it leads to', () => {
+  test('the designer of a saved automation', async () => {
+    mockApi({ ...base, 'GET /api/automations/au2': internal });
+    renderApp(<App />, '/automations/au2/edit');
+    const user = userEvent.setup();
+    const again = await screen.findByRole('button', { name: 'Try again' });
+    mockApi(base);
+    await user.click(again);
+    const heading = await screen.findByRole('heading', { level: 1, name: 'Edit Close finished work orders' });
+    await vi.waitFor(() => expect(heading).toHaveFocus());
+  });
+
+  test('a new automation', async () => {
+    mockApi({ ...base, 'GET /api/apps/app1/tables': internal });
+    renderApp(<App />, '/apps/app1/automations/new');
+    const user = userEvent.setup();
+    const again = await screen.findByRole('button', { name: 'Try again' });
+    mockApi(base);
+    await user.click(again);
+    const heading = await screen.findByRole('heading', { level: 1, name: 'New automation' });
+    await vi.waitFor(() => expect(heading).toHaveFocus());
+  });
+
+  test('an automation that turns out not to be there', async () => {
+    mockApi({ ...base, 'GET /api/automations/au2': internal });
+    renderApp(<App />, '/automations/au2/edit');
+    const user = userEvent.setup();
+    const again = await screen.findByRole('button', { name: 'Try again' });
+    mockApi({ ...base, 'GET /api/automations/au2': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
+    await user.click(again);
+    const heading = await screen.findByRole('heading', { level: 1, name: 'Not found' });
+    await vi.waitFor(() => expect(heading).toHaveFocus());
+  });
+});
+
+test('each refused Save is a fresh alert that takes focus', async () => {
+  mockApi({ ...base, 'PATCH /api/automations/au2': { status: 422, body: { error: { code: 'invalid', message: 'That could not be saved as it is' } } } });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Automation name'), '!');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const first = await screen.findByRole('alert');
+  expect(first).toHaveTextContent('That could not be saved as it is');
+  await vi.waitFor(() => expect(first).toHaveFocus());
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(2));
+  await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
+  await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveFocus());
+});
+
+test('a refusal about an action reads the tables again and puts focus on that action', async () => {
+  const refused = { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { 'actions.1.values.0': 'That record no longer exists' } } } };
+  mockApi({ ...base, 'PATCH /api/automations/au2': refused });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Automation name'), '!');
+  const before = tablesRead();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(within(group('Action 2')).getByLabelText('Does')).toHaveFocus());
+  expect(within(group('Action 2')).getByText('Action 2, field 1: That record no longer exists.')).toBeInTheDocument();
+  await vi.waitFor(() => expect(tablesRead()).toBe(before + 1));
+});
+
+test('Save over their changes with a design that no longer fits the table as now saved marks the part and sends nothing', async () => {
+  const conflict = { status: 409, body: { error: { code: 'conflict', message: AUTOMATION_MESSAGES.changed } } };
+  mockApi({ ...base, 'PATCH /api/automations/au2': conflict });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  await user.click(await screen.findByLabelText('On'));
+  const before = tablesRead();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  // Another person's save may have changed the tables too: they are read again.
+  await vi.waitFor(() => expect(tablesRead()).toBe(before + 1));
+  const noStatus = { ...orders, fields: orders.fields.filter((f) => f.id !== 'f_status') };
+  mockApi({ ...base, 'GET /api/automations/au2': { body: { ...view({ ...closeDone, version: 9 }), table: noStatus } } });
+  await user.click(within(alert).getByRole('button', { name: 'Save over their changes' }));
+  expect(await within(group('Condition 1')).findByText(FILTER_MESSAGES.field)).toBeInTheDocument();
+  expect(sent('PATCH')).toHaveLength(1);
+  expect(screen.getByLabelText('On')).not.toBeChecked();
+});
+
+test('a save met by a session that ended opens the sign-in dialog; once signed in everything chosen is there and Save goes through', async () => {
+  mockApi({ ...base, 'PATCH /api/automations/au2': { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in to continue' } } } });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  const name = await screen.findByLabelText('Automation name');
+  await user.clear(name);
+  await user.type(name, 'Shop orders');
+  await user.click(screen.getByLabelText('On'));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Your session ended' });
+  mockApi({ ...base, 'POST /api/auth/login': { body: {} }, 'PATCH /api/automations/au2': { body: { ...closeDone, version: 5 } } });
+  await user.type(within(dialog).getByLabelText('Password'), 'correct horse 1');
+  await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(screen.getByRole('button', { name: 'Save' })).toHaveFocus();
+  expect(screen.getByRole('alert')).toHaveTextContent('Not saved. Your session ended. Sign in, then try again.');
+  expect(screen.getByLabelText('Automation name')).toHaveValue('Shop orders');
+  expect(screen.getByLabelText('On')).not.toBeChecked();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('heading', { level: 2, name: 'Automations' })).toBeInTheDocument();
+  const patches = sent('PATCH');
+  expect(patches).toHaveLength(2);
+  expect(patches[1]).toEqual(patches[0]);
+  expect(patches[1]).toEqual({ ...closeInput, name: 'Shop orders', enabled: false, version: 4 });
+});
+
+test('a save with the connection lost says Not saved, and Try again saves', async () => {
+  mockApi({ ...base, 'PATCH /api/automations/au2': { body: { ...closeDone, version: 5 } } });
+  const answer = fetchMock.getMockImplementation()!;
+  let refused = false;
+  fetchMock.mockImplementation((input, init) => {
+    if (init?.method === 'PATCH' && !refused) {
+      refused = true;
+      return Promise.reject(new TypeError('Failed to fetch'));
+    }
+    return answer(input, init);
+  });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Automation name'), '!');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent("Not saved. Can't reach Shortline. Check your connection and try again.");
+  await user.click(within(alert).getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByRole('heading', { level: 2, name: 'Automations' })).toBeInTheDocument();
+  const body = { ...closeInput, name: 'Close finished work orders!', version: 4 };
+  // The first never arrived; the second is the same.
+  expect(sent('PATCH')).toEqual([body, body]);
+});
+
+test('a new automation asks before leaving once its table is chosen', async () => {
+  mockApi(base);
+  renderApp(<App />, '/apps/app1/automations/new');
+  const user = userEvent.setup();
+  await user.selectOptions(await screen.findByLabelText('Table'), 'Loads');
+  await user.click(screen.getByRole('link', { name: 'Back to the app' }));
+  expect(await screen.findByRole('alertdialog', { name: LEAVE_AUTOMATION })).toBeInTheDocument();
 });

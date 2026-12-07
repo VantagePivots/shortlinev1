@@ -67,9 +67,11 @@ function inputOf(d: Design): AutomationInput {
 }
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** What leaving would lose: what the design would save, and the table chosen for it. */
+const leaving = (d: Design) => ({ tableId: d.tableId, input: inputOf(d) });
 
 /**
- * A held tick box: as `holdProps`, but its click is let through. Its change handler takes nothing while held, so the box is
+ * The rule every held tick box should follow. A held tick box: as `holdProps`, but its click is let through. Its change handler takes nothing while held, so the box is
  * drawn back as it was; a click cancelled as well can be undone twice, leaving the box showing a change that was not made.
  */
 function holdTick(held: boolean) {
@@ -92,19 +94,48 @@ export function AutomationDesigner(): ReactNode {
 const codeOf = (err: unknown) => (err instanceof ApiFailure ? err.code : null);
 
 /** The designer for someone who may not design the app: as far as they are concerned there is no such page. */
-function NoDesign() {
-  return <NotFound what="page" backTo="/" backLabel="Back to your apps" />;
+function NoDesign({ takeFocus = false }: { takeFocus?: boolean }) {
+  return <NotFound what="page" backTo="/" backLabel="Back to your apps" takeFocus={takeFocus} />;
+}
+
+/**
+ * Whether `Try again` was pressed on a failed first read: the page drawn after it (the designer, not found, no access, no
+ * tables) puts focus on its heading once, since the button that had focus is gone.
+ */
+function useRetried() {
+  const [retried, setRetried] = useState(false);
+  return { retried, retry: (query: UseQueryResult<unknown>) => { setRetried(true); void query.refetch(); } };
+}
+type Retried = ReturnType<typeof useRetried>;
+
+/** A heading that takes focus once, as it is drawn, when `take` is set. */
+function useHeadingFocus(take: boolean) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (take) heading.current?.focus();
+  }, []); // once, as the page is drawn
+  return heading;
+}
+
+function NoTables({ appId, takeFocus }: { appId: string; takeFocus: boolean }) {
+  const heading = useHeadingFocus(takeFocus);
+  return (
+    <Page title="New automation" headingRef={heading}>
+      <p>{NO_TABLES}</p>
+      <Link className="button" to={appPage(appId)}>Back to the app</Link>
+    </Page>
+  );
 }
 
 /**
  * What the page shows until a read has come: loading, not found, no access, or a failure to try again. While `Try again`
  * is out it is held and keeps focus.
  */
-function waiting(query: UseQueryResult<unknown>, what: 'app' | 'automation'): ReactNode {
+function waiting(query: UseQueryResult<unknown>, what: 'app' | 'automation', { retried, retry }: Retried): ReactNode {
   if (query.data) return null;
   const code = codeOf(query.error);
-  if (code === 'not_found') return <NotFound what={what} backTo="/" backLabel="Back to your apps" />;
-  if (code === 'forbidden') return <NoDesign />;
+  if (code === 'not_found') return <NotFound what={what} backTo="/" backLabel="Back to your apps" takeFocus={retried} />;
+  if (code === 'forbidden') return <NoDesign takeFocus={retried} />;
   // Still coming, or a session that ended (the sign-in dialog is over the page, and the read goes again once it closes).
   if (!query.error || code === 'unauthenticated') return <p role="status" className="page">{LOADING}</p>;
   const fetching = query.isFetching;
@@ -112,7 +143,7 @@ function waiting(query: UseQueryResult<unknown>, what: 'app' | 'automation'): Re
     <Page title="Automation">
       <p key={query.errorUpdatedAt} role="alert" className="form-alert">{query.error.message || UNEXPECTED}</p>
       <p role="status" className="hint">{fetching ? LOADING : ''}</p>
-      <button type="button" className="tap" aria-disabled={fetching || undefined} onClick={() => { if (!fetching) void query.refetch(); }}>Try again</button>
+      <button type="button" className="tap" aria-disabled={fetching || undefined} onClick={() => { if (!fetching) retry(query); }}>Try again</button>
     </Page>
   );
 }
@@ -130,43 +161,38 @@ function tablesMap(all: TableDef[], table?: TableDef): ReadonlyMap<string, Table
 
 function NewAutomationPage({ appId }: { appId: string }) {
   const apps = useApps();
+  const retried = useRetried();
   const design = designsApp(apps.data, appId);
   const tables = useTables(appId, design);
-  const waitApps = waiting(apps, 'app');
+  const waitApps = waiting(apps, 'app', retried);
   if (waitApps || !apps.data) return waitApps;
-  if (!design) return <NoDesign />;
-  const waitTables = waiting(tables, 'app');
+  if (!design) return <NoDesign takeFocus={retried.retried} />;
+  const waitTables = waiting(tables, 'app', retried);
   if (waitTables || !tables.data) return waitTables;
   const first = tables.data[0];
-  if (!first) {
-    return (
-      <Page title="New automation">
-        <p>{NO_TABLES}</p>
-        <Link className="button" to={appPage(appId)}>Back to the app</Link>
-      </Page>
-    );
-  }
-  return <Designer appId={appId} table={first} tables={tablesMap(tables.data)} list={tables.data} automation={null}
+  if (!first) return <NoTables appId={appId} takeFocus={retried.retried} />;
+  return <Designer appId={appId} table={first} tables={tablesMap(tables.data)} list={tables.data} automation={null} focusHeading={retried.retried}
     save={(input) => createAutomation(input.tableId, input.body)} />;
 }
 
 function EditAutomationPage({ automationId }: { automationId: string }) {
   const queryClient = useQueryClient();
   const apps = useApps();
+  const retried = useRetried();
   // The server answers only someone who may design the automation's app; anyone else is told there is no such page.
   const view = useQuery({ queryKey: automationKey(automationId), queryFn: () => fetchAutomation(automationId) });
   const appId = view.data?.table.appId ?? '';
   const design = view.data !== undefined && designsApp(apps.data, appId);
   const tables = useTables(appId, design);
-  const waitView = waiting(view, 'automation');
+  const waitView = waiting(view, 'automation', retried);
   if (waitView || !view.data) return waitView;
-  const waitApps = waiting(apps, 'app');
+  const waitApps = waiting(apps, 'app', retried);
   if (waitApps || !apps.data) return waitApps;
-  if (!design) return <NoDesign />;
-  const waitTables = waiting(tables, 'app');
+  if (!design) return <NoDesign takeFocus={retried.retried} />;
+  const waitTables = waiting(tables, 'app', retried);
   if (waitTables || !tables.data) return waitTables;
   const { automation, table } = view.data;
-  return <Designer appId={appId} table={table} tables={tablesMap(tables.data, table)} list={tables.data} automation={automation}
+  return <Designer appId={appId} table={table} tables={tablesMap(tables.data, table)} list={tables.data} automation={automation} focusHeading={retried.retried}
     save={(input, version) => updateAutomation(automationId, { ...input.body, version })}
     readAgain={() => queryClient.fetchQuery({ queryKey: automationKey(automationId), queryFn: () => fetchAutomation(automationId), staleTime: 0 })} />;
 }
@@ -222,17 +248,20 @@ interface DesignerProps {
   list: TableDef[];
   /** The automation being changed, or null for a new one. */
   automation: AutomationDef | null;
+  /** Drawn after `Try again` on a failed first read: the heading takes focus once. */
+  focusHeading: boolean;
   save(input: Sending, version: number): Promise<AutomationDef>;
   /** The automation and its table as now saved, for saving over another person's changes. */
   readAgain?(): Promise<AutomationView>;
 }
 
-function Designer({ appId, table: startTable, tables, list, automation, save, readAgain }: DesignerProps) {
+function Designer({ appId, table: startTable, tables, list, automation, focusHeading, save, readAgain }: DesignerProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [design, setDesign] = useState(() => startingDesign(startTable, tables, automation));
-  // What the page opened with; it asks before leaving only while what it would save differs from this.
-  const [opened] = useState(() => inputOf(startingDesign(startTable, tables, automation)));
+  // What the page opened with; it asks before leaving only while what it would save (and a new one's table) differs from this.
+  const [opened] = useState(() => leaving(startingDesign(startTable, tables, automation)));
+  const heading = useHeadingFocus(focusHeading);
   const [version, setVersion] = useState(automation?.version ?? 0);
   // While a save is out the page takes no change: what it shows stays what was sent.
   const [saving, setSaving] = useState(false);
@@ -252,7 +281,7 @@ function Designer({ appId, table: startTable, tables, list, automation, save, re
   const problems = checked.ok ? {} : checked.problems;
   // The server's words go where the design's own check has none.
   const shownProblems: Record<string, string> = { ...(failure?.fields ?? {}), ...problems };
-  const leave = useLeaveGuard(!sameJson(input, opened), LEAVE_AUTOMATION);
+  const leave = useLeaveGuard(!sameJson(leaving(design), opened), LEAVE_AUTOMATION);
   const named = design.name.trim() !== '';
   const gone = failure?.gone ?? false;
   // Save is unavailable for these reasons; while a save is out it is held instead, so it keeps focus.
@@ -310,7 +339,8 @@ function Designer({ appId, table: startTable, tables, list, automation, save, re
     }
     if (part === 'actions' && at !== undefined) {
       const line = design.actions[Number(at)];
-      return line ? first(document.querySelector(`[data-line="actions-${line.key}"]`)) : null;
+      // The line's `Does` until the action's editor draws the control a message is about.
+      return line ? document.querySelector<HTMLElement>(`[data-line="actions-${line.key}"] select[data-does]`) : null;
     }
     return first(document.querySelector(`.automation-design [data-place="${part}"]`));
   }
@@ -397,7 +427,7 @@ function Designer({ appId, table: startTable, tables, list, automation, save, re
     <AppScope.Provider value={appId}>
       <section className="page report-design automation-design">
         <Link className="back" to={appPage(appId)}>Back to the app</Link>
-        <h1>{automation ? `Edit ${automation.name}` : 'New automation'}</h1>
+        <h1 ref={heading} tabIndex={-1}>{automation ? `Edit ${automation.name}` : 'New automation'}</h1>
         <form noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>
           <div data-name>
             <TextField label="Automation name" value={design.name} error={failure?.fields.name} readOnly={held} autoComplete="off"
