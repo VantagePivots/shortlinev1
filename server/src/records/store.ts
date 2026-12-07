@@ -793,7 +793,9 @@ export class RecordStore {
    * the ids' order, with their files. So the file is the report at one instant however long it takes to write, and what
    * is held at once is the ids and one batch. A report of more than `REPORT_LIMITS.maxExportRecords` records is refused
    * before `use` is called. The transaction is committed once `use` returns and rolled back when anything throws; the
-   * connection is given back either way. Each statement runs under the pool's time limit, and errors are answered as a
+   * connection is given back either way (with the rollback's error when that failed, so the pool drops it). The records
+   * are `use`'s to read before it settles: `batches()`, or a batch of it, asked for after that throws a plain `Error`,
+   * a mistake in the caller, and sends nothing on the connection it no longer holds. Each statement runs under the pool's time limit, and errors are answered as a
    * run's are (`reportGuarded`).
    */
   async reportRecords<T>(
@@ -820,25 +822,41 @@ export class RecordStore {
       const kinds = fields.map((f) => fieldValueKind(f, scope) ?? 'text');
 
       const client = await this.pool.connect();
+      // Set once the transaction is ending: from then on the connection is not this read's, so nothing more is read on it.
+      let ended = false;
+      const over = (): Error => new Error('The records of a report were asked for after its read had ended');
+      // A rollback that fails leaves a connection that may be dead: it is given back with that error, so the pool drops it.
+      let broken: Error | undefined;
       try {
         await client.query('begin transaction isolation level repeatable read read only');
         const chosen = (await client.query<{ _rid: string }>(sql, values)).rows.map((r) => r._rid);
         if (chosen.length > most) throw new AppError('invalid', REPORT_MESSAGES.exportTooMany);
         const size = REPORT_LIMITS.exportBatch;
         const read = (batch: readonly string[]) => this.readIdsOn(client, ctx, table, start, batch, rowToExport);
+        async function* batches(): AsyncGenerator<ExportRecord[]> {
+          for (let at = 0; at < chosen.length; at += size) {
+            if (ended) throw over();
+            yield await read(chosen.slice(at, at + size));
+          }
+        }
         const result = await use({
           fields, kinds, total: chosen.length,
-          async* batches() {
-            for (let at = 0; at < chosen.length; at += size) yield await read(chosen.slice(at, at + size));
+          batches() {
+            if (ended) throw over();
+            return batches();
           },
         });
+        ended = true;
         await client.query('commit');
         return result;
       } catch (err) {
-        await client.query('rollback').catch(() => undefined);
+        ended = true;
+        await client.query('rollback').catch((failed: unknown) => {
+          broken = failed instanceof Error ? failed : new Error(String(failed));
+        });
         throw err;
       } finally {
-        client.release();
+        client.release(broken);
       }
     });
   }
