@@ -249,7 +249,9 @@ export async function* sheetLines(xml: AsyncIterable<Uint8Array>, book: Workbook
 
   const finishCell = (): void => {
     if (cell === null || cells === null) return;
-    const value = cellValue(cell.type, cell.style, v, inline, book);
+    const read = cellValue(cell.type, cell.style, v, inline, book);
+    // Past the most columns a text of white space only is nothing, as in a CSV file; any other value refuses the file.
+    const value = col >= IMPORT_LIMITS.maxColumns && read?.t === 'text' && read.v.trim() === '' ? null : read;
     if (value !== null && col >= IMPORT_LIMITS.maxColumns) throw refuse(IMPORT_MESSAGES.tooManyColumns);
     if (cell.outside) throw unreadable();
     if (value !== null) {

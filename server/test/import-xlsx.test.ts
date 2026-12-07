@@ -609,3 +609,14 @@ test('elements must close in order and all close: a line inside a line, a close 
   await expect(all((await openWorkbook(await bare('<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c>'))).lines(0)))
     .rejects.toMatchObject(refusal(M.unreadable));
 });
+
+test('a text of white space only past the 200th column is passed over as in a CSV file; a letter there is still refused', async () => {
+  const thirty = Array.from({ length: 30 }, (_, i) => `<c t="inlineStr"><is><t>c${i}</t></is></c>`).join('');
+  const book = await workbook({
+    strings: ['<si><t xml:space="preserve"> </t></si>'],
+    sheets: { S: `<row r="1">${thirty}<c r="ZZ1" t="inlineStr"><is><t xml:space="preserve"> </t></is></c></row><row r="2">${thirty}<c r="ZZ2" t="s"><v>0</v></c></row>` },
+  });
+  expect((await texts(book)).map((l) => l.length - 1)).toEqual([30, 30]);
+  const letter = await workbook({ sheets: { S: `<row r="1">${thirty}<c r="ZZ1" t="inlineStr"><is><t> a </t></is></c></row>` } });
+  await expect(texts(letter)).rejects.toMatchObject(refusal(M.tooManyColumns));
+});

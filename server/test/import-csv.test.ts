@@ -4,7 +4,7 @@ import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
 import { writeCsv } from '../src/export/csv.js';
 import type { ExportCell } from '../src/export/rows.js';
 import { cellText, plainText } from '../src/import/cells.js';
-import { csvSeparator, decodeText, readCsv } from '../src/import/csv.js';
+import { decodeText, openCsv, readCsv } from '../src/import/csv.js';
 import { KindGuess } from '../src/import/guess.js';
 import { readNumber } from '../src/import/values.js';
 
@@ -139,13 +139,14 @@ test('empty cells past the most columns are not kept and refuse nothing; a cell 
 });
 
 test('the separator a file uses is told, and a semicolon file\'s commas are decimal commas: never read as grouping', () => {
+  const csvSeparator = (text: string) => openCsv(text).separator;
   expect([csvSeparator('a,b\n'), csvSeparator('a;b\nc;d\n'), csvSeparator('a\tb\n'), csvSeparator('sep=|\na|b'), csvSeparator('\uFEFFsep=;\na,b'), csvSeparator(''), csvSeparator('one')])
     .toEqual([',', ';', '\t', '|', ';', ',', ',']);
   const text = 'Ticket;Net;Moisture\nT1;12,345;0,145\nT2;12,5;0,15\n';
-  expect(csvSeparator(text)).toBe(';');
+  expect(openCsv(text).separator).toBe(';');
   const read = [...readCsv(text)];
   expect(read.map((l) => l.cells.map(cellText))).toEqual([['Ticket', 'Net', 'Moisture'], ['T1', '12,345', '0,145'], ['T2', '12,5', '0,15']]);
-  const commaGroups = csvSeparator(text) !== ';';
+  const commaGroups = openCsv(text).separator !== ';';
   expect(read.slice(1).map((l) => readNumber(l.cells[1] ?? null, { commaGroups }))).toEqual([{ ok: false, reason: IMPORT_MESSAGES.notNumber }, { ok: false, reason: IMPORT_MESSAGES.notNumber }]);
   const guesses = [1, 2].map((column) => {
     const g = new KindGuess({ commaGroups });
@@ -164,4 +165,39 @@ test('malformed UTF-16 is refused as a file that cannot be read, never turned in
   }
   expect(decodeText(Buffer.from([0xff, 0xfe, 0x3d, 0xd8, 0x9c, 0xde]))).toBe('\u{1F69C}');
   expect(decodeText(Buffer.from([0xff, 0xfe]))).toBe('');
+});
+
+test('a semicolon file of decimal commas is found as a semicolon file, though its lines split as evenly by commas', () => {
+  const text = 'T1;12,5;0,15\nT2;11,5;0,25\n';
+  const csv = openCsv(text);
+  expect(csv.separator).toBe(';');
+  const read = [...csv.lines()];
+  expect(read.map((l) => [l.line, ...l.cells.map(cellText)])).toEqual([[1, 'T1', '12,5', '0,15'], [2, 'T2', '11,5', '0,25']]);
+  for (const l of read) for (const c of l.cells.slice(1)) expect(readNumber(c, { commaGroups: csv.separator !== ';' })).toEqual({ ok: false, reason: IMPORT_MESSAGES.notNumber });
+  // A comma file whose text holds semicolons only inside quotes stays a comma file; one with no semicolons is unchanged.
+  expect(openCsv('a,"x;y",b\nc,"p;q",d\n').separator).toBe(',');
+  expect(lines('a,"x;y",b\nc,"p;q",d\n')).toEqual([[1, 'a', 'x;y', 'b'], [2, 'c', 'p;q', 'd']]);
+  expect(openCsv('T1,12,5\nT2,11,5\n').separator).toBe(',');
+  // A tab still wins only on more lines; with a tie the comma or semicolon rule decides.
+  expect(openCsv('a\tb;c\nd\te;f\n').separator).toBe(';');
+  expect(openCsv('a\tb\tc\nd\te\tf\n').separator).toBe('\t');
+});
+
+test('the separator is found from a bounded start of the file: blank lines, however many, are passed over quickly', () => {
+  for (const blank of ['\n', '\r', '\r\n']) {
+    const text = blank.repeat(IMPORT_LIMITS.maxFileBytes / blank.length);
+    const csv = openCsv(text);
+    expect([csv.separator, [...csv.lines()]]).toEqual([',', []]);
+  }
+  // Lines that start within the first SAMPLE characters are sampled; a file whose records start after them is read as commas.
+  expect(openCsv(`${'\n'.repeat(1500)}a;b\nc;d\n`).separator).toBe(';');
+  expect(openCsv(`${'\n'.repeat(1_100_000)}a;b\nc;d\n`).separator).toBe(',');
+});
+
+test('a 20 MB line of separators and white space past the most columns is a blank line, read in one quick scan', () => {
+  for (const cell of [', ', ',\t', ',  \t ']) expect(lines(cell.repeat(Math.floor(IMPORT_LIMITS.maxFileBytes / cell.length)))).toEqual([]);
+  expect(thrown(() => lines(`${', '.repeat(300)}x`))).toMatchObject({ message: IMPORT_MESSAGES.tooManyColumns });
+  expect(thrown(() => lines(`${', '.repeat(300)}\u00a0x`))).toMatchObject({ message: IMPORT_MESSAGES.tooManyColumns });
+  // White space up to the 200th column is text, as it always was; past it, any white space (a no-break space too) is nothing.
+  expect(lines(`a${', '.repeat(300)}\u00a0\n`)[0]).toHaveLength(IMPORT_LIMITS.maxColumns + 1);
 });

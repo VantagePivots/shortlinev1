@@ -36,9 +36,27 @@ export function decodeText(bytes: Uint8Array): string {
 const CANDIDATES = [',', ';', '\t'] as const;
 /** How many lines (not empty) the separator is found from. */
 const SAMPLE_LINES = 10;
+/** How far into the text (in characters) a line may start and still be sampled for the separator: blank lines, however many, cost no more than this. */
+const SAMPLE_CHARS = 1_048_576;
 
-/** One line of cells read from `at`, how many cells it had (empty ones at its end and past the most columns included), and where the next line starts. */
-interface Read { cells: ImportCell[]; width: number; next: number }
+/**
+ * One line of cells read from `at`, how many cells it had (empty ones at its end and past the most columns included),
+ * where the next line starts, and whether a cell not quoted holds the character `readLine` was asked to watch for.
+ */
+interface Read { cells: ImportCell[]; width: number; next: number; watched: boolean }
+
+const SPACE = 0x20;
+const TAB = 0x09;
+const LF = 0x0a;
+const CR = 0x0d;
+
+/** Where the line after a blank one starting at `pos` starts (a blank line is CRLF, LF or CR alone), or -1 when the line at `pos` is not blank. */
+function pastBlankLine(text: string, pos: number): number {
+  const c = text.charCodeAt(pos);
+  if (c === LF) return pos + 1;
+  if (c === CR) return text.charCodeAt(pos + 1) === LF ? pos + 2 : pos + 1;
+  return -1;
+}
 
 /**
  * Reads one line from `at`: cells split by `sep`; a cell that starts with `"` runs to its closing `"`, with `""` read
@@ -47,21 +65,35 @@ interface Read { cells: ImportCell[]; width: number; next: number }
  * end of the text. An empty cell is null, and the empty cells at the end of a line are left off. A cell of nothing or
  * white space past `IMPORT_LIMITS.maxColumns` is counted and not kept; a cell with text there refuses the file.
  */
-function readLine(text: string, at: number, sep: string, ends: RegExp): Read {
+function readLine(text: string, at: number, sep: string, ends: RegExp, watch?: string): Read {
   const cells: ImportCell[] = [];
   let width = 0;
   let filled = 0;   // cells up to and including the last that is not empty
+  let watched = false;
+  const sepCode = sep.charCodeAt(0);
   let pos = at;
   for (;;) {
     let cell = '';
     let found: string | undefined;
     let stop: number;
-    if (text[pos] === sep) {
-      // An empty cell, found without a search: a long run of separators is one quick scan.
+    if (width >= IMPORT_LIMITS.maxColumns) {
+      // Past the most columns, separators, spaces and tabs are passed over by their character codes, counting the
+      // cells they end, without a search: a 20 MB line of them is one quick scan.
+      for (;;) {
+        const c = text.charCodeAt(pos);
+        if (c === sepCode) width += 1;
+        else if (c !== SPACE && c !== TAB) break;
+        pos += 1;
+      }
+    }
+    const after = text[pos];
+    if (pos >= text.length || after === sep || after === '\r' || after === '\n') {
+      // An empty cell, found by its next character.
       stop = pos;
-      found = sep;
+      found = after;
     } else {
-      if (text[pos] === '"') {
+      const quoted = text[pos] === '"';
+      if (quoted) {
         pos += 1;
         for (;;) {
           const quote = text.indexOf('"', pos);
@@ -83,6 +115,7 @@ function readLine(text: string, at: number, sep: string, ends: RegExp): Read {
       found = end?.[0];
       if (cell.length + (stop - pos) > IMPORT_LIMITS.maxCellChars) throw refuse(IMPORT_MESSAGES.unreadable);
       cell += text.slice(pos, stop);
+      if (watch !== undefined && !quoted && cell.includes(watch)) watched = true;
     }
     if (width >= IMPORT_LIMITS.maxColumns) {
       // Past the most columns a cell of nothing or of white space only is counted and not kept.
@@ -99,7 +132,7 @@ function readLine(text: string, at: number, sep: string, ends: RegExp): Read {
     }
     cells.length = filled;
     const next = found === undefined ? text.length : stop + (found === '\r' && text[stop + 1] === '\n' ? 2 : 1);
-    return { cells, width, next };
+    return { cells, width, next, watched };
   }
 }
 
@@ -108,21 +141,31 @@ const cellEnds = (sep: string): RegExp => new RegExp(`[\\u${sep.charCodeAt(0).to
 
 /**
  * The separator the first lines (not empty) use: for each of comma, semicolon and tab, the most frequent number of
- * cells among the first ten lines; a separator qualifies when that number is more than one and more than half of those
- * lines have it. The one that does so on the most lines wins, the comma before the others among equals, then the
- * semicolon; the comma when none qualifies. A line that cannot be read with a separator ends that separator's count.
+ * cells among the first ten lines that start within `SAMPLE_CHARS` characters; a separator qualifies when that number
+ * is more than one and more than half of those lines have it. The one that does so on the most lines wins. Among equals
+ * the comma wins, then the semicolon, except that the semicolon wins over the comma when a cell the comma splits off
+ * (not quoted) holds a semicolon: `T1;12,5;0,15` is three cells either way, and only the semicolon leaves no separator
+ * inside a cell. The comma when none qualifies. A line that cannot be read with a separator ends that separator's count.
  */
 function findSeparator(text: string, at: number): string {
-  let best: { sep: string; lines: number } | null = null;
+  const found: { sep: string; lines: number }[] = [];
+  let semicolonInCommaCells = false;
   for (const sep of CANDIDATES) {
     const counts: number[] = [];
     const ends = cellEnds(sep);
     let pos = at;
     try {
-      while (pos < text.length && counts.length < SAMPLE_LINES) {
-        const line = readLine(text, pos, sep, ends);
+      while (pos < text.length && pos - at < SAMPLE_CHARS && counts.length < SAMPLE_LINES) {
+        const blank = pastBlankLine(text, pos);
+        if (blank >= 0) {
+          pos = blank;
+          continue;
+        }
+        const line = readLine(text, pos, sep, ends, sep === ',' ? ';' : undefined);
         pos = line.next;
-        if (!isBlankLine(line.cells)) counts.push(line.width);
+        if (isBlankLine(line.cells)) continue;
+        counts.push(line.width);
+        if (line.watched) semicolonInCommaCells = true;
       }
     } catch (err) {
       // A line this separator cannot read (too many cells, one too long, a quote never closed) is not counted.
@@ -133,9 +176,12 @@ function findSeparator(text: string, at: number): string {
     let mode = 0;
     let lines = 0;
     for (const [n, times] of often) if (times > lines) [mode, lines] = [n, times];
-    if (mode > 1 && lines * 2 > counts.length && (best === null || lines > best.lines)) best = { sep, lines };
+    if (mode > 1 && lines * 2 > counts.length) found.push({ sep, lines });
   }
-  return best?.sep ?? ',';
+  const most = Math.max(0, ...found.map((f) => f.lines));
+  const best = found.filter((f) => f.lines === most).map((f) => f.sep);
+  if (best.includes(',') && best.includes(';') && semicolonInCommaCells) return ';';
+  return best[0] ?? ',';
 }
 
 /** A first line `sep=<character>` (as a spreadsheet writes it): the separator and where the sheet starts, or null. */
@@ -151,22 +197,39 @@ function layout(text: string): { sep: string; start: number } {
   return named ? { sep: named.sep, start: named.next } : { sep: findSeparator(text, at), start: at };
 }
 
-/**
- * The separator a CSV text's cells are split by, as `readCsv` finds it. A caller reading the file's numbers passes
- * `commaGroups: false` when it is a semicolon: there a comma is a decimal comma.
- */
-export const csvSeparator = (text: string): string => layout(text).sep;
+/** A CSV text opened: the separator its cells are split by, found once, and its lines. */
+export interface OpenCsv {
+  /** The separator: the one a `sep=` line names, else the one its first lines use. A caller reading the file's numbers passes `commaGroups: false` when it is a semicolon: there a comma is a decimal comma. */
+  separator: string;
+  /** The lines of the text, each numbered from 1 as a spreadsheet numbers them; a line with nothing in it is not given, and keeps its number. */
+  lines(): Generator<SheetLine>;
+}
+
+/** A CSV text opened once: its separator found, and its lines to read as often as wanted. */
+export function openCsv(text: string): OpenCsv {
+  const { sep, start } = layout(text);
+  return {
+    separator: sep,
+    *lines(): Generator<SheetLine> {
+      let pos = start;
+      const ends = cellEnds(sep);
+      let line = 0;
+      while (pos < text.length) {
+        line += 1;
+        const blank = pastBlankLine(text, pos);
+        if (blank >= 0) {
+          pos = blank;   // a blank line, passed over without reading it as cells
+          continue;
+        }
+        const read = readLine(text, pos, sep, ends);
+        pos = read.next;
+        if (!isBlankLine(read.cells)) yield { line, cells: read.cells };
+      }
+    },
+  };
+}
 
 /** The lines of a CSV text, each numbered from 1 as a spreadsheet numbers them; a line with nothing in it is not given, and keeps its number. */
-export function* readCsv(text: string): Generator<SheetLine> {
-  const { sep, start } = layout(text);
-  let pos = start;
-  const ends = cellEnds(sep);
-  let line = 0;
-  while (pos < text.length) {
-    line += 1;
-    const read = readLine(text, pos, sep, ends);
-    pos = read.next;
-    if (!isBlankLine(read.cells)) yield { line, cells: read.cells };
-  }
+export function readCsv(text: string): Generator<SheetLine> {
+  return openCsv(text).lines();
 }
