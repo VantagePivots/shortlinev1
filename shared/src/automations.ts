@@ -103,6 +103,9 @@ export const RUN_MESSAGES = {
 
 export const noSuchField = (name: string): string => `There is no field named "${name}" in this table`;
 export const requiredMissing = (names: readonly string[]): string => `Give a value to each field the table requires: ${names.join(', ')}`;
+/** The fields a table requires that no action can give a value (a person, files), so no record can be added to it by an automation. */
+export const requiredUnfillable = (names: readonly string[]): string =>
+  `An automation can't fill in a person or files, and this table requires them: ${names.join(', ')}`;
 export const automationNameTaken = (name: string): string => `An automation named "${name}" already exists`;
 export const automationsUseField = (names: readonly string[]): string => `Automations depend on this field: ${names.join(', ')}`;
 export const automationsUseTable = (names: readonly string[]): string => `Automations depend on this table: ${names.join(', ')}`;
@@ -348,10 +351,15 @@ type Obj = Record<string, unknown>;
 
 const M = AUTOMATION_MESSAGES;
 const isObject = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
-/** A key the value holds itself: never one inherited, so `__proto__` or `constructor` read as nothing, and nothing is read from what is not an object. */
-const own = (v: unknown, key: string): unknown => (isObject(v) && Object.hasOwn(v, key) ? v[key] : undefined);
+/** The value of a data property the object holds itself: never one inherited, and never a getter, which is not called. */
+function dataOf(o: object, key: string | number): unknown {
+  const d = Object.getOwnPropertyDescriptor(o, key);
+  return d !== undefined && Object.hasOwn(d, 'value') ? d.value : undefined;
+}
+/** A key the value holds itself: `__proto__` or `constructor` read as nothing, and nothing is read from what is not an object. */
+const own = (v: unknown, key: string): unknown => (isObject(v) ? dataOf(v, key) : undefined);
 /** An item of a list, read only where the list holds one: a hole reads as nothing. */
-const item = (list: readonly unknown[], i: number): unknown => (Object.hasOwn(list, i) ? list[i] : undefined);
+const item = (list: readonly unknown[], i: number): unknown => dataOf(list, i);
 const fieldOf = (fields: readonly FieldDef[], id: unknown): FieldDef | undefined =>
   (typeof id === 'string' ? fields.find((f) => f.id === id) : undefined);
 
@@ -374,7 +382,11 @@ function longerThan(text: string, limit: number): boolean {
 
 /** An action's id as kept: 1 to 64 letters, digits or hyphens. The quantifier is bounded, so a long text fails at its 65th character. */
 const ACTION_ID = /^[A-Za-z0-9-]{1,64}$/;
-const MAX_FIXED_TEXT = 10_000;
+/**
+ * The longest typed text value, in UTF-16 code units: the record store's own limit, counted as it counts
+ * (`server/src/records/validate.ts`, `MAX_TEXT`, `value.length`), so the check never takes text the store refuses.
+ */
+export const FIXED_TEXT_UNITS = 10_000;
 const NO_CONDITIONS: Filter = { match: 'all', conditions: [] };
 const isWhole = (v: unknown, low: number, high: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= low && v <= high;
 
@@ -414,9 +426,10 @@ function readTrigger(raw: unknown, ctx: Context, problems: Problems): Automation
   if (kind === 'changed') {
     const ids = own(raw, 'fieldIds');
     if (ids === undefined) return { kind, fieldIds: [] };
-    // The fields a person fills in, and the person fields: as many as an action can set.
+    // The fields a person fills in, and the person fields.
     const watched = [...settableFields(ctx.table), ...ctx.table.fields.filter((f) => f.type === 'user')];
     const fieldIds: string[] = [];
+    // At most as many as an action can set: every watched field could be one an action sets, and no table needs more.
     if (Array.isArray(ids) && ids.length <= L.maxSettings) {
       for (let i = 0; i < ids.length; i++) {
         const field = fieldOf(watched, item(ids, i));
@@ -445,7 +458,8 @@ function readTrigger(raw: unknown, ctx: Context, problems: Problems): Automation
   }
   const repeat = readRepeat(own(raw, 'repeat'), problems);
   if (!isTimeOfDay(at)) problems['trigger.at'] = M.at;
-  const each = own(raw, 'each') ?? true;
+  const given = own(raw, 'each');
+  const each = given === undefined ? true : given;
   if (typeof each !== 'boolean') problems['trigger.each'] = M.each;
   return repeat && isTimeOfDay(at) && typeof each === 'boolean' ? { kind: 'schedule', repeat, at, each } : null;
 }
@@ -514,6 +528,20 @@ function readFilter(raw: unknown, reaches: boolean, ctx: Context, problems: Prob
   return sound ? cleanFilter(raw as Filter, ctx.scope) : null;
 }
 
+/** Whether a field's value can be put in an email as text: any kind but files, and not a field with no kind (a lookup of files, or one whose link is gone). */
+function readsAsText(field: FieldDef | undefined, scope: Scope): boolean {
+  const kind = field ? fieldValueKind(field, scope) : null;
+  return kind !== null && kind !== 'attachment';
+}
+
+/**
+ * Whether a field can be named in a subject or message: its name can be written in braces and read back
+ * (`namedInTemplate`), and its value reads as text. `Insert a field` offers exactly these; `scope` is the automation's table.
+ */
+export function mayNameInTemplate(field: FieldDef, scope: Scope): boolean {
+  return namedInTemplate(field.name) && readsAsText(field, scope);
+}
+
 /** The field ids of a template's field parts, in order. */
 const fieldIdsOf = (parts: readonly TemplatePart[]): string[] => parts.flatMap((p) => (isText(p) ? [] : [p.f]));
 
@@ -541,8 +569,9 @@ function readTemplate(raw: unknown, place: string, which: 'subject' | 'body', ct
       const part = item(raw, i);
       const t = own(part, 't');
       const f = own(part, 'f');
+      // Read in its one form: neighbouring text joined, empty text dropped, as `parseTemplate` gives it.
       if (typeof t === 'string' && f === undefined) {
-        stored.push({ t });
+        pushText(stored, t);
         units += t.length;
       } else if (typeof f === 'string' && t === undefined) stored.push({ f });
       else return refuse(noSuchField(FIELD_GONE_NAME));
@@ -550,7 +579,8 @@ function readTemplate(raw: unknown, place: string, which: 'subject' | 'body', ct
     }
     text = printTemplate(stored, ctx.table.fields);
   }
-  if (text.trim() === '') return refuse(empty);
+  // A subject is empty when nothing of it is left to send (`subjectLine`); a message when it is only white space.
+  if ((which === 'subject' ? subjectLine(text) : text.trim()) === '') return refuse(empty);
   if (longerThan(text, limit)) return refuse(long);
   if (!canStore(text)) return refuse(FILTER_MESSAGES.textChar);
   const parsed = parseTemplate(text, ctx.table.fields);
@@ -558,7 +588,7 @@ function readTemplate(raw: unknown, place: string, which: 'subject' | 'body', ct
   const ids = fieldIdsOf(parsed.parts);
   if (stored && fieldIdsOf(stored).join('\n') !== ids.join('\n')) return refuse(noSuchField(FIELD_GONE_NAME));
   if (ctx.noRecord && ids.length > 0) return refuse(M.noRecord);
-  if (ids.some((id) => fieldOf(ctx.table.fields, id)?.type === 'attachment')) return refuse(M.templateField);
+  if (ids.some((id) => !readsAsText(fieldOf(ctx.table.fields, id), ctx.scope))) return refuse(M.templateField);
   return stored ?? parsed.parts;
 }
 
@@ -595,7 +625,7 @@ function readFixed(value: unknown, target: FieldDef, mode: CheckMode): { value: 
   if (value === null) return { value };
   switch (target.type) {
     case 'text':
-      if (typeof value !== 'string' || longerThan(value, MAX_FIXED_TEXT)) return M.fixed;
+      if (typeof value !== 'string' || value.length > FIXED_TEXT_UNITS) return M.fixed;
       return canStore(value) ? { value } : FILTER_MESSAGES.textChar;
     case 'number': return typeof value === 'string' && NUMBER_TEXT.test(value) ? { value } : M.fixed;
     case 'date': return isDay(value) ? { value } : M.fixed;
@@ -648,6 +678,8 @@ function readValues(raw: unknown, place: string, target: TableDef, adding: boole
   const lines: Problems = {};
   const values: FieldSetting[] = [];
   const named = new Set<string>();
+  /** The fields given a value: a typed empty value, or blank text, is none. */
+  const given = new Set<string>();
   let twice = false;
   for (let m = 0; m < raw.length; m++) {
     const setting = item(raw, m);
@@ -661,9 +693,16 @@ function readValues(raw: unknown, place: string, target: TableDef, adding: boole
     const source = readSource(own(setting, 'source'), field, adding, ctx);
     if (typeof source === 'string') lines[`${place}.${m}`] = source;
     else values.push({ fieldId: field.id, source });
+    const empty = typeof source !== 'string' && source.from === 'fixed' && (source.value === null || (typeof source.value === 'string' && source.value.trim() === ''));
+    if (!empty) given.add(field.id);
   }
-  const missing = adding ? settable.filter((f) => f.required && f.type !== 'checkbox' && !named.has(f.id)) : [];
+  // A new record must have each field its table requires (a checkbox is always yes or no). One no action can set makes
+  // every run fail, so it is said first.
+  const required = adding ? [...target.fields].sort((a, b) => a.position - b.position).filter((f) => f.required && f.type !== 'checkbox') : [];
+  const unfillable = required.filter((f) => !settable.includes(f));
+  const missing = required.filter((f) => settable.includes(f) && !given.has(f.id));
   if (twice) problems[place] = M.valueOnce;
+  else if (unfillable.length > 0) problems[place] = requiredUnfillable(unfillable.map((f) => f.name));
   else if (missing.length > 0) problems[place] = requiredMissing(missing.map((f) => f.name));
   Object.assign(problems, lines);
   return values.length === raw.length && !Object.hasOwn(problems, place) ? values : null;

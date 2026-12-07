@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import {
   AUTOMATION_LIMITS, AUTOMATION_MESSAGES, RESULT_NAMES, RUN_MESSAGES, TRIGGER_KINDS, TRIGGER_NAMES, WEEKDAY_NAMES, automationNameTaken,
   automationsUseField, automationsUseTable, dueDays, fillTemplate, isEmailAddress, isTimeOfDay, mailFooter, noSuchField, parseTemplate,
-  namedInTemplate, printTemplate, requiredMissing, roundPlaces, runWords, subjectLine, wallClock,
+  namedInTemplate, printTemplate, requiredMissing, requiredUnfillable, roundPlaces, runWords, subjectLine, wallClock,
 } from '../src/automations.js';
 import { monthLength, weekdayOf } from '../src/dates.js';
 import { FIELD_GONE_NAME } from '../src/filter.js';
@@ -56,6 +56,7 @@ test('the limits and words of automations are stated once', () => {
     turnOnFirst: 'Turn the automation on to run this again.', filter: 'Choose an automation of this app and a result',
     turnedOff: 'Turned off after 20 failed runs in a row. The run log says what failed; fix it, then turn the automation on again.',
   });
+  expect(requiredUnfillable(['Owner', 'Plan'])).toBe("An automation can't fill in a person or files, and this table requires them: Owner, Plan");
   expect([noSuchField('Machine'), requiredMissing(['Title', 'Machine']), automationNameTaken('Add net'), automationsUseField(['A', 'B']), automationsUseTable(['A']),
     mailFooter('Shop', 'Overdue work orders')]).toEqual([
     'There is no field named "Machine" in this table', 'Give a value to each field the table requires: Title, Machine',

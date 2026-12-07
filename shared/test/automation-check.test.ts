@@ -1,12 +1,13 @@
 // shared/test/automation-check.test.ts
 import { expect, test } from 'vitest';
-import { AUTOMATION_MESSAGES as M, automationPlace, automationUses, checkAutomation, noSuchField, requiredMissing, settableFields, shownAutomation, triggerText } from '../src/automations.js';
-import { FILTER_MESSAGES } from '../src/filter.js';
+import {
+  AUTOMATION_MESSAGES as M, FIXED_TEXT_UNITS, automationPlace, automationUses, checkAutomation, mayNameInTemplate, noSuchField, requiredMissing, requiredUnfillable,
+  settableFields, shownAutomation, sourceFits, triggerText,
+} from '../src/automations.js';
+import type { StoredAutomation } from '../src/automations.js';
+import { FIELD_GONE_NAME, FILTER_MESSAGES } from '../src/filter.js';
 import type { FieldDef, TableDef } from '../src/types.js';
 import { field, formula, orders, ref, tables, withFields } from './scope.js';
-import { FIELD_GONE_NAME } from '../src/filter.js';
-import { sourceFits } from '../src/automations.js';
-import type { StoredAutomation } from '../src/automations.js';
 
 const table = (id: string, name: string, fields: FieldDef[]): TableDef => ({ id, appId: 'app', name, labelFieldId: null, fields });
 const units = table('fu', 'Farm Units', [field('fu', 'uname', 'Name', 'text', null, 0), field('fu', 'inv', 'Inventory', 'number', null, 1)]);
@@ -324,8 +325,13 @@ test('what is read and stored: the schedule\'s days in order, the field a value 
   expect(checkAutomation(setting('paid', { from: 'field', fieldId: 'photos' }), wo, all, 'save')).toEqual({ ok: false, problems: { 'actions.0.values.0': M.sourceKind } });
   expect(checkAutomation(setting('paid', { from: 'fixed', value: 'yes' }), wo, all, 'save')).toEqual({ ok: false, problems: { 'actions.0.values.0': M.fixed } });
   expect(checkAutomation(setting('notes', { from: 'fixed' }), wo, all, 'save')).toEqual({ ok: false, problems: { 'actions.0.values.0': M.fixed } });
-  expect(checkAutomation(setting('notes', { from: 'fixed', value: 'x'.repeat(10_001) }), wo, all, 'save')).toEqual({ ok: false, problems: { 'actions.0.values.0': M.fixed } });
-  expect(checkAutomation(setting('notes', { from: 'fixed', value: 'x'.repeat(10_000) }), wo, all, 'save').ok).toBe(true);
+  expect(checkAutomation(setting('notes', { from: 'fixed', value: 'x'.repeat(FIXED_TEXT_UNITS + 1) }), wo, all, 'save')).toEqual({ ok: false, problems: { 'actions.0.values.0': M.fixed } });
+  expect(checkAutomation(setting('notes', { from: 'fixed', value: 'x'.repeat(FIXED_TEXT_UNITS) }), wo, all, 'save').ok).toBe(true);
+  // A typed text is a record's value, counted as the record store counts it: each half of a pair once.
+  const tractor = '\ud83d\ude9c';
+  expect(checkAutomation(setting('notes', { from: 'fixed', value: tractor.repeat(FIXED_TEXT_UNITS / 2 + 1) }), wo, all, 'save'))
+    .toEqual({ ok: false, problems: { 'actions.0.values.0': M.fixed } });
+  expect(checkAutomation(setting('notes', { from: 'fixed', value: tractor.repeat(FIXED_TEXT_UNITS / 2) }), wo, all, 'save').ok).toBe(true);
   // An update needs a link field, or null for this record: a missing one is not this record.
   const { linkFieldId: _, ...noLink } = closeDone.actions[0]!;
   expect(checkAutomation({ ...closeDone, actions: [noLink] }, wo, all, 'save')).toEqual({ ok: false, problems: { 'actions.0.linkFieldId': M.linkField } });
@@ -442,4 +448,68 @@ test('any value at all is answered with problems or the automation as stored, an
     { ok: false, problems: { 'actions.0.subject': noSuchField(FIELD_GONE_NAME) } },
     { ok: true, automation: { trigger: { kind: 'added' }, filter: none, actions: [{ id: 'm1', kind: 'email', to: [{ kind: 'address', address: 'a@b.co' }],
       subject: [{ t: 'Load ' }, { f: 'ticket' }, { t: ' in' }], body: [{ t: 'Ticket ' }, { f: 'ticket' }] }] } }]);
+});
+
+test('review round 1: what each part may hold, so the check is never looser than what an automation can do', () => {
+  // `each` is true only when it is not given.
+  for (const each of [null, 'yes', 0]) {
+    expect(checkAutomation({ ...overdue, trigger: { ...overdue.trigger, each } }, wo, all, 'save'), String(each)).toEqual({ ok: false, problems: { 'trigger.each': M.each } });
+  }
+  // A subject that reads as nothing once sent is no subject.
+  expect(checkAutomation(mail({ subject: '\u0001​\u0085 ­' }), wo, all, 'save')).toEqual({ ok: false, problems: { 'actions.0.subject': M.subject } });
+  // Stored parts are read in their one form: neighbouring text joined, empty text dropped.
+  const joined = checkAutomation(mail({ body: [{ t: 'a' }, { t: 'b' }, { t: '' }], subject: [{ t: '' }, { f: 'notes' }, { t: '' }, { t: '!' }] }), wo, all, 'run');
+  expect(joined.ok && joined.automation.actions[0]).toMatchObject({ subject: [{ f: 'notes' }, { t: '!' }], body: [{ t: 'ab' }] });
+  if (!joined.ok) throw new Error('refused');
+  expect(checkAutomation(shownAutomation(joined.automation, wo), wo, all, 'run')).toEqual(joined);
+  expect(checkAutomation(mail({ body: [{ t: '' }] }), wo, all, 'run')).toEqual({ ok: false, problems: { 'actions.0.body': M.body } });
+});
+
+test('review round 1: a template names only a field whose value is text a person can read', () => {
+  const mapped: TableDef = { ...units, fields: [...units.fields, field('fu', 'map', 'Map', 'attachment', null, 2)] };
+  const loadsMap = withFields(loads, field('lo', 'umap', 'Unit map', 'lookup', { kind: 'lookup', linkFieldId: 'unit', targetFieldId: 'map' }, 5),
+    field('lo', 'lost', 'Lost', 'lookup', { kind: 'lookup', linkFieldId: 'gone', targetFieldId: 'inv' }, 6),
+    field('lo', 'odd', 'Odd {x}', 'text', null, 7));
+  const scoped = new Map([...all, [mapped.id, mapped], [loadsMap.id, loadsMap]]);
+  const email = (body: unknown) => ({ trigger: { kind: 'added' }, actions: [{ id: '', kind: 'email', to: [{ kind: 'address', address: 'a@b.co' }], subject: 'Load', body }] });
+  expect(checkAutomation(email('{Unit map}'), loadsMap, scoped, 'save')).toEqual({ ok: false, problems: { 'actions.0.body': M.templateField } });
+  expect(checkAutomation(email('{Lost}'), loadsMap, scoped, 'save')).toEqual({ ok: false, problems: { 'actions.0.body': M.templateField } });
+  expect(checkAutomation(email([{ f: 'umap' }]), loadsMap, scoped, 'run')).toEqual({ ok: false, problems: { 'actions.0.body': M.templateField } });
+  expect(checkAutomation(email('{Net} from {Farm unit}'), loadsMap, scoped, 'save').ok).toBe(true);
+  // The one rule the designer offers fields by: a name that can be written in braces, and a value that reads as text.
+  const scope = { fields: loadsMap.fields, tables: scoped };
+  expect(loadsMap.fields.filter((f) => mayNameInTemplate(f, scope)).map((f) => f.name)).toEqual(['Ticket', 'Farm unit', 'Gross', 'Tare', 'Net']);
+  expect(mayNameInTemplate(wo.fields.find((f) => f.id === 'machine')!, { fields: wo.fields, tables: all })).toBe(true);
+});
+
+test('review round 1: an action that adds a record is refused when it can never succeed', () => {
+  const owned = table('ow', 'Owned', [{ ...field('ow', 'oname', 'Name', 'text', null, 0), required: true },
+    { ...field('ow', 'owner', 'Owner', 'user', null, 1), required: true }, { ...field('ow', 'plan', 'Plan', 'attachment', null, 2), required: true },
+    { ...field('ow', 'done', 'Done', 'checkbox', null, 3), required: true }, field('ow', 'onote', 'Note', 'text', null, 4)]);
+  const simple = table('sp', 'Simple', [{ ...field('sp', 'sname', 'Name', 'text', null, 0), required: true },
+    { ...field('sp', 'sday', 'Day', 'date', null, 1), required: true }, { ...field('sp', 'sunit', 'Unit', 'link', { kind: 'link', targetTableId: 'eq' }, 2), required: true }]);
+  const scoped = new Map([...all, [owned.id, owned], [simple.id, simple]]);
+  const add = (tableId: string, values: unknown[]) => ({ ...closeDone, actions: [{ id: '', kind: 'add', tableId, values }] });
+  // A person or files the table requires: no automation can fill them in, whatever it sets.
+  expect(checkAutomation(add('ow', [{ fieldId: 'oname', source: { from: 'field', fieldId: 'notes' } }]), wo, scoped, 'save'))
+    .toEqual({ ok: false, problems: { 'actions.0.values': requiredUnfillable(['Owner', 'Plan']) } });
+  expect(checkAutomation(add('ow', [{ fieldId: 'onote', source: { from: 'today' } }]), wo, scoped, 'save'))
+    .toEqual({ ok: false, problems: { 'actions.0.values': requiredUnfillable(['Owner', 'Plan']), 'actions.0.values.0': M.today } });
+  // A typed empty value, or blank text, is no value for a field the table requires.
+  expect(checkAutomation(add('sp', [{ fieldId: 'sname', source: { from: 'fixed', value: '  ' } }, { fieldId: 'sday', source: { from: 'fixed', value: null } },
+    { fieldId: 'sunit', source: { from: 'fixed', value: null } }]), wo, scoped, 'save'))
+    .toEqual({ ok: false, problems: { 'actions.0.values': requiredMissing(['Name', 'Day', 'Unit']) } });
+  expect(checkAutomation(add('sp', [{ fieldId: 'sname', source: { from: 'fixed', value: 'x' } }, { fieldId: 'sday', source: { from: 'today' } },
+    { fieldId: 'sunit', source: { from: 'field', fieldId: 'machine' } }]), wo, scoped, 'save').ok).toBe(true);
+  // A change may empty a required field: the store says so when it runs, as it would to a person.
+  expect(checkAutomation(change(0, { values: [{ fieldId: 'closed', source: { from: 'fixed', value: null } }] }), wo, all, 'save').ok).toBe(true);
+});
+
+test('review round 1: only data an object holds is read; a getter is never called', () => {
+  const trap = Object.defineProperty({}, 'kind', { get() { throw new Error('read'); }, enumerable: true });
+  const list: unknown[] = [];
+  Object.defineProperty(list, 0, { get() { throw new Error('read'); }, enumerable: true });
+  Object.defineProperty(list, 'length', { value: 1 });
+  expect(checkAutomation({ trigger: trap, actions: [trap] }, wo, all, 'save')).toEqual({ ok: false, problems: { trigger: M.trigger, 'actions.0': M.actionKind } });
+  expect(checkAutomation({ trigger: { kind: 'added' }, actions: list }, wo, all, 'save')).toEqual({ ok: false, problems: { 'actions.0': M.actionKind } });
 });
