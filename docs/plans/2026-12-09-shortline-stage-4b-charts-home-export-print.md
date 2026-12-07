@@ -163,6 +163,9 @@ Every other route is unchanged. Pages: `/apps/:appId/home` (choosing the home re
 | `REPORT_MESSAGES.exportTooMany` | `This report has more than 50,000 records, which is the most one file can hold. Narrow its filter and try again.` | export, 422 `invalid`; the report page's export alert |
 | `REPORT_MESSAGES.exportTruncated` | `This summary has more than 1,000 groups, so it can't be exported whole. Narrow its filter and try again.` | export, 422 `invalid` |
 | `REPORT_MESSAGES.exportUnmade` | `The file couldn't be made right now. Try again later.` | export, 503 `busy`: the export folder could not be written |
+| `REPORT_MESSAGES.exportBusy` | `Other files are being made right now. Try again in a moment.` | export, 503 `busy`: the server is already making three files; the report page's export alert |
+| `REPORT_MESSAGES.truncated` | `Showing the first 1,000 groups. Narrow the filter to see the rest.` | the report page's status line; after the last group of a summary's table (on screen with two groupings, on paper only with one) |
+| `listPartText(result)` (`web/src/reports/ReportResult.tsx`) | `Records 1–100 of 2,100, page 1 of 21. Use Print on the report to print every record.` | on paper only, beside the stamp, when a list's page printed from the browser holds part of the report |
 | `HOME_MESSAGES.reports` | `Choose reports of this app, each once` | home save: `reportIds` (not a list, a repeat, an id that is no report of this app); the chooser's alert |
 | `HOME_MESSAGES.tooMany` | `Show up to 8 reports on the home page` | home save: `reportIds`; the chooser's status line once eight are chosen |
 | `HOME_MESSAGES.changed` | `Someone else changed the home page while you were choosing.` | home save, 409 `conflict`; `version` field message when it is not a whole number from 1 |
@@ -175,6 +178,7 @@ Every other route is unchanged. Pages: `/apps/:appId/home` (choosing the home re
 | `CHART_MESSAGES.linesCut` | `Showing the first 8 lines in the chart. The table has them all.` | under a line chart |
 | `otherText(rest)` (`web/src/reports/chartModel.ts`) | `The 7 largest are drawn as themselves and the other 5 together as Other. The table has them all.` | under a bar or pie chart |
 | `OTHER` (`web/src/reports/chartModel.ts`) | `Other` | the legend |
+| (`web/src/reports/Charts.tsx`) | `<group>: <value>` (`North 40: 2`; the group alone when it has no value) | a pie's legend |
 | (`web/src/reports/Charts.tsx`) | `<name>, bar chart`, `<name>, line chart`, `<name>, pie chart` | a chart's name |
 | (`web/src/reports/chartModel.ts`) | `Sum of Net by Farm unit. 5 groups. Largest: North 40, 99000.3.` (`and` between two groupings; `1 group`; no `Largest` when no group has a value) | a chart's description; under the chart in a tile |
 | (`web/src/reports/ReportResult.tsx`) | `2,340 records`, `1 record`; `Sum of Cost 1550.6`, `Average of Cost —` (`totalWords`) | the totals block on the report page, in a list tile and at the end of the print view |
@@ -200,15 +204,20 @@ Every other route is unchanged. Pages: `/apps/:appId/home` (choosing the home re
 | `CHART_MESSAGES.nothingDrawn` (`web/src/reports/chartModel.ts`) | `None of the first 50 groups has a value to draw.` | in place of a chart whose first 50 groups have no value to draw while a later group has one |
 | `CHART_MESSAGES.negativeStack` | `A stacked bar chart can't show a value below zero, so the chart is not drawn. The table has every value.` | in place of a stacked bar |
 | (`web/src/reports/ReportResult.tsx`) | `Totals` | the name of the totals block's list (`aria-label`) |
-| `tileCutText(shown)` (`web/src/reports/ReportTile.tsx`) | `Showing the first 8 groups. This report has more than it can show; narrow its filter to see the rest.` (`1 group`) | under a summary tile's groups when the summary was cut off |
+| `tileCutText(shown)` (`web/src/reports/ReportTile.tsx`) | `Showing the first 8 groups. This report has more than it can show; narrow its filter to see the rest.` (`Showing the first group.` for one) | under a summary tile's groups when the summary was cut off |
 | (`web/src/reports/ReportTile.tsx`) | `Count`, `Total`; `Group` when the grouping has no name | the head and last line of a summary tile's table |
 | `addedText(name, place, of)` (`web/src/apps/HomeChooser.tsx`) | `<report> added, place 2 of 4.` | said after a tick is set |
 | `takenOffText(name)` | `<report> taken off.` | said after a tick is cleared |
 | `goneText(names)` | `<report> no longer exists, so it was taken off the list.`; `<report>, <report> no longer exist, so they were taken off the list.` | beside `Save` once the app's reports, read again, lack chosen ones |
 | (`web/src/apps/HomeChooser.tsx`) | `Home page` | the chooser's heading when its reads failed (with the server's message and `Try again`) |
 | `printReadyText(read, total)` (`web/src/reports/PrintView.tsx`) | `Ready to print.` (no records); `1 record is ready to print.` | the print view's status line |
-| `PRINT_UNREAD_TEXT` (`web/src/reports/PrintView.tsx`) | `This report was still being read when it was printed. Print it again once it says it is ready.` | on paper only, in place of the records, when a list's print is taken before every page is read |
+| `PRINT_UNREAD_TEXT` (`web/src/reports/PrintView.tsx`) | `This report was still being read when it was printed. Print it again once it says it is ready.` | on paper only, in place of the records, when a list's print is taken while a page is being read (the first reading or a `Try again`'s) |
 | (`web/src/reports/PrintView.tsx`) | `<group> (continued)`; `Total for <group>`; `248 records`, `1 record` (`recordsText`) | the head of a group's table on a later sheet; a group's totals line; under a group's heading |
+| `printGroupCountText(read, count)` (`web/src/reports/PrintView.tsx`) | `The first 600 of 700 records` | under the last group's heading in a print cut at 2,000 records, when not all of its records were read |
+| `printGroupTotalText(label, read, count)` | `Total for wheat, all 700 records` | that group's totals line |
+| `printAllText(total)` | `All 2,100 records` | the heading of the totals at the end of a print cut at 2,000 records |
+| (`web/src/reports/PrintView.tsx`) | `Report` | the print view's heading when the report could not be read (with the server's message and `Try again`) |
+| (`web/src/reports/ReportResult.tsx`) | `Total for <group>`, `Total` | on paper, a list's totals line headed on a line of its own (on screen the heading is the line's first cell) |
 | (`web/src/reports/PrintView.tsx`) | `Loading report...` | the print view's status line before its first page |
 
 Words used exactly so: the buttons and links `Choose reports`, `Move up`, `Move down`, `Save`, `Try again`, `Save over their changes`, `Back to your apps`, `Edit report`, `Print`, `CSV file`, `Excel file (.xlsx)`, `Back to the report`, `Back to <app>`; the labels `Show as` (`Table only`, `Bar chart`, `Line chart`, `Pie chart`), `Chart shows` (`Count of records`, then `Sum of Net` and so on), `Show on home page`; the designer's part `Chart`; the group `Export`; the chooser's heading `Choose reports` and its part `On the home page`; the app page's headings `Chosen reports` (not shown, for a screen reader), `Forms`, `Reports`, `Tables`; a tile's status `Loading report...`; the chooser's status `Loading reports...` and its back link `Back to the app` until the app's name has come; a file's header `Count`. Messages that already exist and are used as they are: `This report needs changing before it can run.`, `This report took too long to run. Narrow its filter and try again.`, `No records match this report.`, `Not found`, `Some fields need attention`, `Your session ended. Sign in, then try again.` (`SESSION_ENDED_SAVE`), `Not saved. <message>` (`notSaved`), `Someone else is changing this app. Try again.`, `Can't reach Shortline. Check your connection and try again.`, `This app doesn't exist or you don't have access to it.` (`NotFound` with `what="app"`).
@@ -3882,6 +3891,8 @@ git add -A && git commit -m "test: charts, the home page, export and print end t
 
 ## Decisions made while planning
 
+These are the decisions taken before building; docs/notes/stage-1-carryover.md holds what was built and measured.
+
 Each is a choice the brief left open, or a place where the code as built changed what the brief assumed, with its reason and what it costs if it is wrong.
 
 **Where the code differs from the brief**
@@ -3920,6 +3931,8 @@ Each is a choice the brief left open, or a place where the code as built changed
 - **A text group's `GroupValue` is now lower case** (its key), which a client could have stored: nothing does (a report's filter stores the text typed, and `is` ignores case). **`mode()` names a summary's text group** and `first_value` over a window a list's; both pick the most used spelling and, among equals, the first in the database's ordering, and Task 1's test holds them to each other. Cost if wrong (a Postgres whose `mode()` breaks ties otherwise): the same data could be named `CORN` in a summary and `corn` in a list; the test fails first.
 
 ## Measurements
+
+These are the figures taken before building; docs/notes/stage-1-carryover.md holds what was built and measured.
 
 Taken on the development machine (two cores) against a build of this plan; none is a test, since a test must not depend on the machine's speed.
 
