@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { Me, ReportView } from '@shortline/shared';
-import { REPORT_MESSAGES } from '@shortline/shared/reports';
+import { REPORT_LIMITS, REPORT_MESSAGES } from '@shortline/shared/reports';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { authorize } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext } from '../access/context.js';
@@ -22,6 +22,16 @@ function pageOf(query: unknown): number {
   const raw = bodyOf(query)['page'];
   if (raw === undefined) return 1;
   if (typeof raw !== 'string' || !/^\d{1,9}$/.test(raw) || Number(raw) < 1) throw new AppError('invalid', REPORT_MESSAGES.page);
+  return Number(raw);
+}
+
+/** `?size=`: the full page when absent, otherwise 1 to 3 digits with a value from 1 to 100. Checked before any query runs. */
+function sizeOf(query: unknown): number | undefined {
+  const raw = bodyOf(query)['size'];
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !/^\d{1,3}$/.test(raw) || Number(raw) < 1 || Number(raw) > REPORT_LIMITS.pageSize) {
+    throw new AppError('invalid', REPORT_MESSAGES.size);
+  }
   return Number(raw);
 }
 
@@ -73,8 +83,9 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool })
 
   app.get<{ Params: { reportId: string } }>('/api/reports/:reportId/run', guard, async (req) => {
     const page = pageOf(req.query);
+    const size = sizeOf(req.query);
     const ctx = await reportContext(req.me, req.params.reportId);
-    return runReport(pool, store, ctx, req.params.reportId, page);
+    return runReport(pool, store, ctx, req.params.reportId, page, size);
   });
 
   app.patch<{ Params: { reportId: string } }>('/api/reports/:reportId', guard, async (req) => {

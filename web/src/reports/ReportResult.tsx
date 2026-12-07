@@ -25,6 +25,9 @@ const recordsText = (n: number) => `${count(n)} ${n === 1 ? 'record' : 'records'
 const groupName = (group: ListGroupHead) => (group.continued ? `${group.label} (continued)` : group.label);
 /** A total as it arrived, with the name of what it is: `Sum 1250.7`, `Average —` when there was nothing to total. */
 const totalText = (total: TotalValue) => `${TOTAL_NAMES[total.fn]} ${total.value ?? '—'}`;
+/** A total with the field it totals: `Sum of Cost 1550.6`; `Average of Cost —` when there was nothing to total. */
+export const totalWords = (total: TotalValue, table: TableDef): string =>
+  `${TOTAL_NAMES[total.fn]} of ${table.fields.find((f) => f.id === total.fieldId)?.name ?? FIELD_GONE_NAME} ${total.value ?? '—'}`;
 const recordPath = (table: TableDef, record: RecordDto) => `/tables/${encodeURIComponent(table.id)}/records/${encodeURIComponent(record.id)}`;
 
 /** A group of the page's records, or every record on the page when the report is not grouped. */
@@ -243,6 +246,26 @@ export function summaryNames(body: ReportBody, table: TableDef): { groups: strin
   if (body.kind !== 'summary') return { groups: [], values: [] };
   const fieldName = (id: string) => table.fields.find((f) => f.id === id)?.name ?? FIELD_GONE_NAME;
   return { groups: body.groups.map((g) => fieldName(g.fieldId)), values: body.values.map((v) => `${TOTAL_NAMES[v.fn]} of ${fieldName(v.fieldId)}`) };
+}
+
+/**
+ * How many records the report holds and, for a list, each of its totals, in words: drawn near the top of a report so
+ * they are read before its records. A summary's count is its grand total's. Nothing when the report holds no record.
+ */
+export function ReportTotals({ table, result }: { table: TableDef; result: ReportResult }) {
+  const records = result.kind === 'list' ? result.total : result.total.count;
+  if (records === 0) return null;
+  const totals = result.kind === 'list' ? result.totals : [];
+  return (
+    <div className="report-totals-block">
+      <p className="report-count">{recordsText(records)}</p>
+      {totals.length > 0 ? (
+        <ul className="report-totals" aria-label="Totals">
+          {totals.map((t) => <li key={`${t.fieldId}:${t.fn}`}>{totalWords(t, table)}</li>)}
+        </ul>
+      ) : null}
+    </div>
+  );
 }
 
 /**

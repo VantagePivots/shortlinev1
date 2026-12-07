@@ -7,7 +7,7 @@ import { ApiFailure, UNEXPECTED } from '../api/client';
 import { NotFound } from '../tables/TablePage';
 import { Page } from '../ui';
 import { fetchReport, reportKey, reportRunKey, runReport } from './api';
-import { ReportResultView, pageText, rangeText } from './ReportResult';
+import { ReportResultView, ReportTotals, pageText, rangeText } from './ReportResult';
 
 const LOADING = 'Loading report...';
 /** Said before the failure when a result read earlier is still drawn beneath it. */
@@ -162,6 +162,7 @@ function ReportScreen({ reportId }: { reportId: string }) {
         <>
           {/* Busy while the result shown is being read again (another page, or the same one afresh). */}
           <div className="report-result" aria-busy={fetching || undefined}>
+            <ReportTotals table={table} result={result} />
             <ReportResultView table={table} body={report} result={result} name={report.name} />
           </div>
           {result.kind === 'list' && result.records.length > 0 ? (

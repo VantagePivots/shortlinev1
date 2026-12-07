@@ -200,8 +200,10 @@ async function summaries(q: Queryable, tableId: string): Promise<ReportSummary[]
 }
 
 /** Runs a body through the record store, which checks it again against the table as it is now. */
-function runBody(store: RecordStore, ctx: AccessContext, table: TableDef, body: ReportBody, page: number): Promise<ReportResult> {
-  return body.kind === 'summary' ? store.summarise(ctx, table, body) : store.reportPage(ctx, table, body, page);
+function runBody(
+  store: RecordStore, ctx: AccessContext, table: TableDef, body: ReportBody, page: number, size?: number,
+): Promise<ReportResult> {
+  return body.kind === 'summary' ? store.summarise(ctx, table, body) : store.reportPage(ctx, table, body, page, size);
 }
 
 /** A reorder's ids, lower case, or null when they are not a list of report ids no longer than a table's reports can be. */
@@ -391,17 +393,19 @@ export async function reorderReports(pool: Pool, ctx: AccessContext, tableId: st
 }
 
 /**
- * Runs a saved report: a list's page `page`, or a summary. The stored definition is checked again by the record store
- * against the table as it is now; one that no longer fits answers `invalid` with `REPORT_MESSAGES.needsFixing` and
- * each problem under its place.
+ * Runs a saved report: a list's page `page` of `size` records (the full page when not given), or a summary. The stored
+ * definition is checked again by the record store against the table as it is now; one that no longer fits answers
+ * `invalid` with `REPORT_MESSAGES.needsFixing` and each problem under its place.
  */
-export async function runReport(pool: Pool, store: RecordStore, ctx: AccessContext, reportId: string, page: number): Promise<ReportResult> {
+export async function runReport(
+  pool: Pool, store: RecordStore, ctx: AccessContext, reportId: string, page: number, size?: number,
+): Promise<ReportResult> {
   return plainlyReports(store.log, 'read', async () => {
     const row = await ownReport(pool, ctx, reportId);
     await requireView(ctx, row.table_id);
     const table = await getTable(pool, row.table_id);
     if (!table) throw notFound();
-    return runBody(store, ctx, table, row.definition, page);
+    return runBody(store, ctx, table, row.definition, page, size);
   });
 }
 

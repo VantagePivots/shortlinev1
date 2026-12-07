@@ -252,3 +252,36 @@ test('reading a page\'s records twice from one start binds only what each read u
     expect((await inner.readInOrder(w.ctx, w.workOrders, start, ids)).map((r) => r.id)).toEqual(ids);
   }
 });
+
+test('a page of a chosen size: the first records in the report\'s order, with the whole count and totals; sizes outside 1 to 100 are refused', async () => {
+  const w = await buildWorkshop(makeHarness);
+  const machines = [w.m.jd.id, w.m.kubota.id];
+  await plant(w, 12, (i) => ({ machine: machines[i % 2]!, status: 'Open', due: `2026-12-${String(12 - i).padStart(2, '0')}`, cost: '0.1' }));
+  const body = list({ columns: [w.f.title, w.f.cost], sort: [{ fieldId: w.f.due, dir: 'asc' }], totals: [{ fieldId: w.f.cost, fn: 'sum' }] });
+  const first = await w.store.reportPage(w.ctx, w.workOrders, body, 1, 5);
+  expect([titlesOf(first, w.f.title), first.total, first.page, first.pages, first.pageSize, first.totals[0]!.value])
+    .toEqual([['WO 12', 'WO 11', 'WO 10', 'WO 9', 'WO 8'], 12, 1, 3, 5, '1.2']);
+  const rest = [await w.store.reportPage(w.ctx, w.workOrders, body, 2, 5), await w.store.reportPage(w.ctx, w.workOrders, body, 3, 5)];
+  expect(rest.map((r) => titlesOf(r, w.f.title))).toEqual([['WO 7', 'WO 6', 'WO 5', 'WO 4', 'WO 3'], ['WO 2', 'WO 1']]);
+  // A page past the last is the last page of that size.
+  expect((await w.store.reportPage(w.ctx, w.workOrders, body, 9, 5)).page).toBe(3);
+  // A group cut by a small page still has its whole count and total.
+  const grouped = await w.store.reportPage(w.ctx, w.workOrders, { ...body, groupBy: { fieldId: w.f.machine, bucket: null, dir: 'asc' } }, 1, 5);
+  expect(grouped.groups!.map((g) => [g.label, g.count, g.totals[0]!.value, g.size])).toEqual([['JD 8245R', 6, '0.6', 5]]);
+  // With no size given a page is the full 100.
+  expect((await w.store.reportPage(w.ctx, w.workOrders, body, 1)).pageSize).toBe(100);
+  expect([(await w.store.reportPage(w.ctx, w.workOrders, body, 1, 1)).records.length, (await w.store.reportPage(w.ctx, w.workOrders, body, 1, 100)).records.length]).toEqual([1, 12]);
+  for (const size of [0, 101, -1, 2.5, Number.NaN]) {
+    await expect(w.store.reportPage(w.ctx, w.workOrders, body, 1, size)).rejects.toMatchObject({ code: 'invalid', message: 'Choose a page size from 1 to 100' });
+  }
+});
+
+test('a text group that ignores capitals keeps one name across the break between two small pages', async () => {
+  const w = await buildWorkshop(makeHarness);
+  for (const title of ['Corn', 'corn', 'corn', 'Wheat']) await w.order({ title, cost: '1' });
+  const body = list({ columns: [w.f.title, w.f.cost], groupBy: { fieldId: w.f.title, bucket: null, dir: 'asc' }, totals: [{ fieldId: w.f.cost, fn: 'sum' }] });
+  const [one, two] = [await w.store.reportPage(w.ctx, w.workOrders, body, 1, 2), await w.store.reportPage(w.ctx, w.workOrders, body, 2, 2)];
+  expect([one.pages, one.groups!.map((g) => [g.label, g.value, g.count, g.continued])]).toEqual([2, [['corn', 'corn', 3, false]]]);
+  expect(two.groups!.map((g) => [g.label, g.value, g.count, g.totals[0]!.value, g.continued]))
+    .toEqual([['corn', 'corn', 3, '3', true], ['Wheat', 'wheat', 1, '1', false]]);
+});

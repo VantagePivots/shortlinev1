@@ -599,9 +599,10 @@ export class RecordStore {
   /**
    * One page of a list report: the records that pass the record filter of the caller's `view` decision and the report's
    * filter, in the report's order (its grouping first, in its own direction with (empty) last, then each sort level
-   * with blanks last, then record id), `REPORT_LIMITS.pageSize` to a page; with how many match and the report's totals
-   * over all of them. A grouped page has the groups its records are in, each with the count and totals of the whole
-   * group, wherever its records fall, and whether it began on an earlier page. A page past the last answers the last.
+   * with blanks last, then record id), `size` to a page (`REPORT_LIMITS.pageSize` when not given); with how many match
+   * and the report's totals over all of them. A grouped page has the groups its records are in, each with the count and
+   * totals of the whole group, wherever its records fall, and whether it began on an earlier page. A page past the last
+   * answers the last.
    *
    * Two statements. The first chooses the page's record ids, counts and totals over the choosing plan: a level that
    * works out each value the filter, grouping, sorts and totals need once per record behind an `offset 0` fence
@@ -613,13 +614,17 @@ export class RecordStore {
    * reads the chosen records with the full plan. When the page asked for is past the last, a count over the same records
    * finds the last page, which is then chosen.
    */
-  async reportPage(ctx: AccessContext, table: TableDef, body: { filter: Filter } & ListParts, page: number): Promise<ListResult> {
+  async reportPage(
+    ctx: AccessContext, table: TableDef, body: { filter: Filter } & ListParts, page: number, size: number = REPORT_LIMITS.pageSize,
+  ): Promise<ListResult> {
     if (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1) throw new AppError('invalid', REPORT_MESSAGES.page);
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 1 || size > REPORT_LIMITS.pageSize) {
+      throw new AppError('invalid', REPORT_MESSAGES.size);
+    }
     return this.reportGuarded(async () => {
       const start = await this.reportStart(ctx, table, body);
       const { report, choose, chooseParams: p, decision } = start;
       if (report.kind !== 'list') throw new AppError('invalid', REPORT_MESSAGES.needsFixing, { kind: REPORT_MESSAGES.kind });
-      const size = REPORT_LIMITS.pageSize;
 
       const level = new ValueLevel('q');
       const refs = new Map<string, string>();

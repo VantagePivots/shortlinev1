@@ -232,3 +232,30 @@ test('the body limit is the server default (1 MiB): a 20-condition report with 2
   const huge = await s.call('POST', `/api/tables/${s.orders}/reports`, { ...s.body, name: 'x'.repeat(1024 * 1024 + 10) });
   expect(huge.statusCode).toBe(413);
 });
+
+test('?size= gives a list page of 1 to 100 records, 100 when absent; anything else is refused before any query runs; a summary takes no notice of it', async () => {
+  const s = await setup();
+  for (const t of ['A', 'B', 'C']) await s.call('POST', `/api/tables/${s.orders}/records`, { values: { [s.title]: t, [s.status]: 'Open', [s.cost]: 1 } });
+  const id = (await s.call('POST', `/api/tables/${s.orders}/reports`, s.body)).json().id as string;
+  const run = async (query: string) => (await s.call('GET', `/api/reports/${id}/run${query}`)).json() as ListResult;
+  const two = await run('?size=2');
+  expect([two.records.map((r) => r.values[s.title]), two.total, two.pages, two.pageSize, two.totals[0]!.value]).toEqual([['Leak', 'A'], 4, 2, 2, '3.1']);
+  expect((await run('?size=2&page=2')).records.map((r) => r.values[s.title])).toEqual(['B', 'C']);
+  expect([(await run('')).pageSize, (await run('?size=100')).pageSize, (await run('?size=001')).pageSize]).toEqual([100, 100, 1]);
+  const refused = { error: { code: 'invalid', message: 'Choose a page size from 1 to 100' } };
+  const query = vi.spyOn(s.h.pool, 'query');
+  try {
+    for (const size of ['0', '101', '-1', '1.5', 'abc', '', '1&size=2', '1000', '%205', '1e1']) {
+      query.mockClear();
+      const res = await s.call('GET', `/api/reports/${id}/run?size=${size}`);
+      expect([size, res.statusCode, res.json()]).toEqual([size, 422, refused]);
+      expect([size, query.mock.calls.map((c) => String(c[0])).filter((q) => !q.includes('core.sessions'))]).toEqual([size, []]);
+    }
+  } finally {
+    query.mockRestore();
+  }
+  const summary = { name: 'By status', kind: 'summary', filter: { match: 'all', conditions: [] }, groups: [{ fieldId: s.status, dir: 'asc' }], values: [] };
+  const sid = (await s.call('POST', `/api/tables/${s.orders}/reports`, summary)).json().id as string;
+  const summed = await s.call('GET', `/api/reports/${sid}/run?size=1`);
+  expect([summed.statusCode, (summed.json() as SummaryResult).groups.map((g) => [g.label, g.count])]).toEqual([200, [['Open', 4], ['Done', 1]]]);
+});

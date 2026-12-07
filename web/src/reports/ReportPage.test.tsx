@@ -1,4 +1,4 @@
-import { act, screen, within } from '@testing-library/react';
+import { act, cleanup, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -7,12 +7,15 @@ import { App } from '../App';
 import { loads } from '../forms/fixtures';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { loadsByUnit, loadsByUnitResult, loadsByUnitView, loadsResult, loadsThisMonth, loadsView, openPage1, openPage2, openView, order } from './fixtures';
+import { reportRunKey, reportRunPath } from './api';
 import { SAVED_ARRIVAL } from './ReportPage';
 import { ReportResultView, pageText, rangeText } from './ReportResult';
 
 const base = { 'GET /api/me': { body: owner }, 'GET /api/reports/rp1': { body: openView } };
 const rowTexts = (table: HTMLElement) => within(table).getAllByRole('row').map((r) => Array.from(r.querySelectorAll('th, td')).map((c) => c.textContent));
 const runsAsked = () => fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/run'));
+/** The page's own status line (the range, or that it is loading); the export has a status line of its own. */
+const rangeLine = () => document.querySelector('.report-range') as HTMLElement;
 
 /** Where the page is, and a way to move through its history as the browser's Back does. */
 const where = { path: '', state: null as unknown, go: (_n: number) => {}, to: (_path: string, _state?: unknown) => {} };
@@ -761,4 +764,66 @@ describe('a summary shown as a chart', () => {
       expect(screen.getByRole('table', { name: 'Loads this month by farm unit' })).toBeInTheDocument();
     });
   });
+});
+
+describe('the report\'s totals near the top', () => {
+  const block = () => document.querySelector('.report-totals-block');
+  const lines = () => Array.from(block()!.querySelectorAll('p, li')).map((e) => e.textContent);
+
+  test('a list: how many records it holds and each total by its words, above the records, with the total at the end still there', async () => {
+    mockApi({ ...base, 'GET /api/reports/rp1/run': { body: { ...openPage1, total: 2340, pages: 24,
+      totals: [{ fieldId: 'f_cost', fn: 'sum', value: '1351.7' }, { fieldId: 'f_cost', fn: 'avg', value: null }] } } });
+    renderApp(<App />, '/reports/rp1');
+    const table = await screen.findByRole('table');
+    expect(lines()).toEqual(['2,340 records', 'Sum of Cost 1351.7', 'Average of Cost —']);
+    expect(block()!.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(rangeLine()).toHaveTextContent('1–100 of 2,340');
+    expect(rowTexts(table).at(-1)).toEqual(['Total', '', '', 'Sum 1351.7Average —']);
+  });
+
+  test('a list with no totals says only how many records; one record is said as one', async () => {
+    mockApi({ ...base, 'GET /api/reports/rp1/run': { body: { ...openPage1, records: [order(11, 'Belt', '2026-11-20', 1250.5)], groups: null, total: 1, pages: 1, totals: [] } } });
+    renderApp(<App />, '/reports/rp1');
+    await screen.findByRole('table');
+    expect(lines()).toEqual(['1 record']);
+  });
+
+  test('a summary says how many records it counts; a report with no records has no block', async () => {
+    mockApi({ 'GET /api/me': { body: owner }, 'GET /api/reports/rp2': { body: loadsView }, 'GET /api/reports/rp2/run': { body: loadsResult },
+      'GET /api/reports/rp1': { body: openView }, 'GET /api/reports/rp1/run': { body: { ...openPage1, records: [], groups: [], total: 0, pages: 1 } } });
+    renderApp(<App />, '/reports/rp2');
+    await screen.findByRole('table');
+    expect(lines()).toEqual(['4 records']);
+    cleanup();
+    renderApp(<App />, '/reports/rp1');
+    expect(await screen.findByText('No records match this report.')).toBeInTheDocument();
+    expect(block()).toBeNull();
+  });
+
+  describe('on a phone', () => {
+    const original = window.matchMedia;
+    beforeEach(() => {
+      window.matchMedia = ((query: string) => ({
+        matches: query === '(max-width: 639px)', media: query, addEventListener: () => {}, removeEventListener: () => {},
+      })) as unknown as typeof window.matchMedia;
+    });
+    afterEach(() => {
+      window.matchMedia = original;
+    });
+
+    test('the totals are above the first card, and the Total block is still last', async () => {
+      mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage1 } });
+      renderApp(<App />, '/reports/rp1');
+      const first = await screen.findByRole('link', { name: 'Open Belt' });
+      expect(lines()).toEqual(['104 records', 'Sum of Cost 1351.7']);
+      expect(block()!.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(within(screen.getByRole('region', { name: 'Total' })).getByText('Sum 1351.7 of Cost')).toBeInTheDocument();
+    });
+  });
+});
+
+test('a run is asked for by page, and by size only when one is given; each size is a result of its own', () => {
+  expect([reportRunPath('rp1', 2), reportRunPath('rp1', 1, 5), reportRunPath('../me', 1)])
+    .toEqual(['/api/reports/rp1/run?page=2', '/api/reports/rp1/run?page=1&size=5', '/api/reports/..%2Fme/run?page=1']);
+  expect([reportRunKey('rp1', 2), reportRunKey('rp1', 1, 5)]).toEqual([['report-run', 'rp1', 2, 100], ['report-run', 'rp1', 1, 5]]);
 });

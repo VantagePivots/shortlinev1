@@ -355,6 +355,9 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .report-page [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .report-range { margin: 0 0 8px; color: var(--muted); }
 .report-range:empty { margin: 0; }
+/* The report's totals near the top of its page, and in a tile. */
+.report-totals-block { margin: 0 0 12px; }
+.report-totals-block .report-count { margin: 0; font-weight: 700; }
 .report-problems p { margin: 0 0 4px; }
 .report-problems ul { margin: 0; padding-left: 20px; }
 .report-problems li { overflow-wrap: anywhere; }
