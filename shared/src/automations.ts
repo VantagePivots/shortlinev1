@@ -395,6 +395,11 @@ export function settableFields(table: TableDef): FieldDef[] {
   return table.fields.filter((f) => isPlainFieldType(f.type) || f.type === 'link').sort((a, b) => a.position - b.position);
 }
 
+/** The fields a change of which can set off a `changed` trigger: those a person fills in, and the person fields, in position order. */
+export function watchableFields(table: TableDef): FieldDef[] {
+  return [...settableFields(table), ...table.fields.filter((f) => f.type === 'user')].sort((a, b) => a.position - b.position);
+}
+
 /**
  * Whether the value of `source`, a field of the automation's table (`scope`), fits `target`, a field an action sets: text
  * takes text, a choice, a number, a date, a link (the linked record's name) and a person (their name); a number a number;
@@ -426,8 +431,7 @@ function readTrigger(raw: unknown, ctx: Context, problems: Problems): Automation
   if (kind === 'changed') {
     const ids = own(raw, 'fieldIds');
     if (ids === undefined) return { kind, fieldIds: [] };
-    // The fields a person fills in, and the person fields.
-    const watched = [...settableFields(ctx.table), ...ctx.table.fields.filter((f) => f.type === 'user')];
+    const watched = watchableFields(ctx.table);
     const fieldIds: string[] = [];
     // At most as many as an action can set: every watched field could be one an action sets, and no table needs more.
     if (Array.isArray(ids) && ids.length <= L.maxSettings) {

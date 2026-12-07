@@ -480,22 +480,23 @@ test('the trigger is put in words only once its options fit: never a field no lo
   expect(within(trigger).getByLabelText('Days')).not.toHaveAccessibleDescription();
 });
 
-test('choosing another table keeps the trigger as it was and marks what no longer fits', async () => {
+test('choosing another table keeps what was chosen of the trigger and marks what no longer fits', async () => {
   mockApi(base);
   renderApp(<App />, '/apps/app1/automations/new');
   const user = userEvent.setup();
-  await user.selectOptions(await screen.findByLabelText('Table'), 'Loads');
+  await user.selectOptions(await screen.findByLabelText('Table'), 'Work Orders');
   const trigger = group('Trigger');
   const runsWhen = within(trigger).getByLabelText('Runs when');
   await user.selectOptions(runsWhen, 'A record is changed');
-  await user.click(within(group('Only when one of these changes')).getByLabelText('Ticket'));
-  expect(within(trigger).getByText('When Ticket is changed')).toBeInTheDocument();
+  await user.click(within(group('Only when one of these changes')).getByLabelText('Status'));
+  expect(within(trigger).getByText('When Status is changed')).toBeInTheDocument();
   await user.selectOptions(runsWhen, 'A date in a record arrives');
-  expect(within(trigger).getByText('On Date, at 06:00')).toBeInTheDocument();
+  await user.selectOptions(within(trigger).getByLabelText('Date field'), 'Closed on');
+  expect(within(trigger).getByText('On Closed on, at 06:00')).toBeInTheDocument();
 
-  await user.selectOptions(screen.getByLabelText('Table'), 'Work Orders');
+  await user.selectOptions(screen.getByLabelText('Table'), 'Loads');
   const dateField = within(trigger).getByLabelText('Date field');
-  expect(options(dateField)).toEqual(['A field no longer in this table', 'Due', 'Closed on']);
+  expect(options(dateField)).toEqual(['A field no longer in this table', 'Date']);
   expect(dateField).toHaveDisplayValue('A field no longer in this table');
   expect(dateField).toHaveAccessibleDescription(AUTOMATION_MESSAGES.dateField);
   expect(trigger).not.toHaveTextContent('On A field no longer in this table');
@@ -508,9 +509,90 @@ test('choosing another table keeps the trigger as it was and marks what no longe
   expect(within(watched).queryByLabelText('A field no longer in this table')).toBeNull();
   expect(within(trigger).getByText('When a record is changed')).toBeInTheDocument();
   await user.selectOptions(runsWhen, 'A date in a record arrives');
-  await user.selectOptions(within(trigger).getByLabelText('Date field'), 'Due');
-  expect(options(within(trigger).getByLabelText('Date field'))).toEqual(['Due', 'Closed on']);
+  await user.selectOptions(within(trigger).getByLabelText('Date field'), 'Date');
+  expect(options(within(trigger).getByLabelText('Date field'))).toEqual(['Date']);
+  expect(within(trigger).getByText('On Date, at 06:00')).toBeInTheDocument();
+});
+
+test('a date field only ever given by default is no choice: it follows the table chosen, and nothing is marked', async () => {
+  mockApi(base);
+  renderApp(<App />, '/apps/app1/automations/new');
+  const user = userEvent.setup();
+  const table = await screen.findByLabelText('Table');
+  await user.selectOptions(table, 'Equipment');
+  await user.selectOptions(table, 'Work Orders');
+  await user.selectOptions(table, 'Loads');
+  const trigger = group('Trigger');
+  await user.selectOptions(within(trigger).getByLabelText('Runs when'), 'A date in a record arrives');
+  expect(within(trigger).getByText('On Date, at 06:00')).toBeInTheDocument();
+  expect(options(within(trigger).getByLabelText('Date field'))).toEqual(['Date']);
+  expect(within(trigger).getByLabelText('Date field')).not.toHaveAccessibleDescription();
+  expect(trigger.querySelector('.field-error')).toBeNull();
+  // The default is followed again however often the table changes, while nothing is chosen.
+  await user.selectOptions(table, 'Work Orders');
   expect(within(trigger).getByText('On Due, at 06:00')).toBeInTheDocument();
+});
+
+test('the day of the month that the words name is what says a shorter month runs on its last day', async () => {
+  mockApi(base);
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  const trigger = await screen.findByRole('group', { name: 'Trigger' });
+  await user.selectOptions(within(trigger).getByLabelText('Runs when'), 'On a schedule');
+  await user.selectOptions(within(trigger).getByLabelText('Repeats'), 'On a day of the month');
+  const day = within(trigger).getByLabelText('Day of the month');
+  await user.type(day, '031');
+  expect(within(trigger).getByText('On day 31 of each month at 06:00')).toBeInTheDocument();
+  expect(day).toHaveAccessibleDescription(SHORT_MONTH);
+  await user.clear(day);
+  await user.type(day, '28');
+  expect(within(trigger).getByText('On day 28 of each month at 06:00')).toBeInTheDocument();
+  expect(within(trigger).queryByText(SHORT_MONTH)).toBeNull();
+  expect(day).not.toHaveAccessibleDescription();
+});
+
+test('weekdays ticked in any order are said and sent in the order of the week; a stored order is sent back as it was', async () => {
+  mockApi({ ...base, 'GET /api/automations/au3': { body: view(overdue) }, 'PATCH /api/automations/au3': { body: { ...overdue, version: 2 } } });
+  const first = renderApp(<App />, '/automations/au3/edit');
+  const user = userEvent.setup();
+  const trigger = await screen.findByRole('group', { name: 'Trigger' });
+  await user.selectOptions(within(trigger).getByLabelText('Repeats'), 'On days of the week');
+  const days = within(trigger).getByRole('group', { name: 'Days of the week' });
+  await user.click(within(days).getByLabelText('Thursday'));
+  await user.click(within(days).getByLabelText('Monday'));
+  expect(within(trigger).getByText('On Monday and Thursday at 06:00')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+  expect(sent('PATCH')[0].trigger).toEqual({ kind: 'schedule', repeat: { every: 'week', days: [1, 4] }, at: '06:00', each: true });
+  await screen.findByRole('heading', { level: 2, name: 'Automations' });
+  first.unmount();
+
+  const backwards = { ...overdue, trigger: { kind: 'schedule' as const, repeat: { every: 'week' as const, days: [4, 1] }, at: '06:00', each: true } };
+  mockApi({ ...base, 'GET /api/automations/au3': { body: view(backwards) }, 'PATCH /api/automations/au3': { body: { ...backwards, version: 2 } } });
+  renderApp(<App />, '/automations/au3/edit');
+  await screen.findByRole('group', { name: 'Trigger' });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  // The calls of the first page are still counted: this is the second save.
+  await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(2));
+  expect(JSON.stringify(sent('PATCH')[1].trigger)).toBe(JSON.stringify(backwards.trigger));
+  await screen.findByRole('heading', { level: 2, name: 'Automations' });
+});
+
+test('a message about an option not drawn is said under the words and describes Runs when, which takes focus', async () => {
+  const onTheDay = { ...closeDone, trigger: { kind: 'date' as const, fieldId: 'f_due', days: 0, at: '06:00' } };
+  const refused = { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { 'trigger.days': AUTOMATION_MESSAGES.days } } } };
+  mockApi({ ...base, 'GET /api/automations/au2': { body: view(onTheDay) }, 'PATCH /api/automations/au2': refused });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  const trigger = await screen.findByRole('group', { name: 'Trigger' });
+  expect(within(trigger).getByLabelText('When')).toHaveDisplayValue('On the day');
+  expect(within(trigger).getByLabelText('Runs when')).not.toHaveAccessibleDescription();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const runsWhen = within(trigger).getByLabelText('Runs when');
+  await vi.waitFor(() => expect(runsWhen).toHaveFocus());
+  expect(runsWhen).toHaveAccessibleDescription(AUTOMATION_MESSAGES.days);
+  expect(runsWhen).toHaveAttribute('aria-invalid', 'true');
+  expect(within(trigger).getAllByText(AUTOMATION_MESSAGES.days)).toHaveLength(1);
 });
 
 test("while a save is out the trigger's options are held; a refusal about one of them is said once, at its control, which takes focus", async () => {

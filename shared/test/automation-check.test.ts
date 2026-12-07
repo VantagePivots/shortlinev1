@@ -2,12 +2,12 @@
 import { expect, test } from 'vitest';
 import {
   AUTOMATION_MESSAGES as M, FIXED_TEXT_UNITS, automationPlace, automationUses, checkAutomation, mayNameInTemplate, noSuchField, requiredMissing, requiredUnfillable,
-  settableFields, shownAutomation, sourceFits, triggerText,
+  settableFields, shownAutomation, sourceFits, triggerText, watchableFields,
 } from '../src/automations.js';
 import type { StoredAutomation } from '../src/automations.js';
 import { FIELD_GONE_NAME, FILTER_MESSAGES } from '../src/filter.js';
 import type { FieldDef, TableDef } from '../src/types.js';
-import { field, formula, orders, ref, tables, withFields } from './scope.js';
+import { equipment, field, formula, orders, ref, tables, withFields } from './scope.js';
 
 const table = (id: string, name: string, fields: FieldDef[]): TableDef => ({ id, appId: 'app', name, labelFieldId: null, fields });
 const units = table('fu', 'Farm Units', [field('fu', 'uname', 'Name', 'text', null, 0), field('fu', 'inv', 'Inventory', 'number', null, 1)]);
@@ -512,4 +512,17 @@ test('review round 1: only data an object holds is read; a getter is never calle
   Object.defineProperty(list, 'length', { value: 1 });
   expect(checkAutomation({ trigger: trap, actions: [trap] }, wo, all, 'save')).toEqual({ ok: false, problems: { trigger: M.trigger, 'actions.0': M.actionKind } });
   expect(checkAutomation({ trigger: { kind: 'added' }, actions: list }, wo, all, 'save')).toEqual({ ok: false, problems: { 'actions.0': M.actionKind } });
+});
+
+test('the fields a change may be watched for: those a person fills in and the person fields, in position order; never a lookup, rollup, formula or files', () => {
+  const watched = watchableFields(withFields(crew, field('wo', 'early', 'Early', 'user', null, -1)));
+  expect(watched.map((f) => [f.name, f.type])).toEqual([
+    ['Early', 'user'], ['Hours', 'number'], ['Rate', 'number'], ['Parts cost', 'number'], ['Notes', 'text'], ['Opened', 'date'], ['Paid', 'checkbox'],
+    ['Status', 'choice'], ['Equipment', 'link'], ['Closed on', 'date'], ['Foreman email', 'text'], ['Assigned to', 'user']]);
+  expect(watchableFields(equipment).map((f) => f.type)).not.toContain('rollup');
+  // The check takes exactly these.
+  for (const f of crew.fields) {
+    const checked = checkAutomation({ ...addNet, trigger: { kind: 'changed', fieldIds: [f.id] } }, crew, withCrew, 'save');
+    expect([f.id, checked.ok || !('trigger.fieldIds' in checked.problems)]).toEqual([f.id, watchableFields(crew).includes(f)]);
+  }
 });

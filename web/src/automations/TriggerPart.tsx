@@ -1,6 +1,6 @@
 import { useId, type ReactNode } from 'react';
 import type { AutomationTrigger, FieldDef, TableDef, TriggerKind } from '@shortline/shared';
-import { TRIGGER_KINDS, TRIGGER_NAMES, WEEKDAY_NAMES, settableFields, triggerText } from '@shortline/shared/automations';
+import { TRIGGER_KINDS, TRIGGER_NAMES, WEEKDAY_NAMES, triggerText, watchableFields } from '@shortline/shared/automations';
 import { FIELD_GONE_NAME, fieldValueKind } from '@shortline/shared/filter';
 import { holdProps } from '../tables/hold';
 
@@ -31,17 +31,14 @@ function dateFields(table: TableDef, tables: ReadonlyMap<string, TableDef>): Fie
 /** The table's first field that holds a date, or '' when it has none. */
 const firstDateField = (table: TableDef, tables: ReadonlyMap<string, TableDef>): string => dateFields(table, tables)[0]?.id ?? '';
 
-/** The fields a change of which can set the automation off: those a person fills in, and the person fields, in position order. */
-const watchableFields = (table: TableDef): FieldDef[] =>
-  [...settableFields(table), ...table.fields.filter((f) => f.type === 'user')].sort((a, b) => a.position - b.position);
-
 /**
- * The trigger as it stands for another table, for a new automation whose table is changed: kept as it is, so what no
- * longer fits is marked rather than changed; only a date field never set (the first table had none) takes the new
- * table's first.
+ * The trigger as it stands for another table, for a new automation whose table is changed. What the person chose is kept,
+ * so what no longer fits is marked rather than changed. A date field only ever given by default (`dateChosen` false) is
+ * no choice of theirs: it becomes the new table's first date field, or none. Every other option is the same for any
+ * table, and the watched fields start empty.
  */
-export function draftForTable(draft: TriggerDraft, table: TableDef, tables: ReadonlyMap<string, TableDef>): TriggerDraft {
-  return draft.date.fieldId !== '' ? draft : { ...draft, date: { ...draft.date, fieldId: firstDateField(table, tables) } };
+export function draftForTable(draft: TriggerDraft, dateChosen: boolean, table: TableDef, tables: ReadonlyMap<string, TableDef>): TriggerDraft {
+  return dateChosen ? draft : { ...draft, date: { ...draft.date, fieldId: firstDateField(table, tables) } };
 }
 
 /**
@@ -255,7 +252,7 @@ export function TriggerPart({ table, tables, draft, problems, held, onChange }: 
         ) : null}
         {every === 'month' ? (
           <Option id={`${id}-day`} label="Day of the month" message={repeatProblem}
-            hint={['29', '30', '31'].includes(day.trim()) ? SHORT_MONTH : undefined}>
+            hint={[29, 30, 31].includes(whole(day)) ? SHORT_MONTH : undefined}>
             {(describe) => (
               <input id={`${id}-day`} type="text" inputMode="numeric" autoComplete="off" value={day} data-option="repeat" readOnly={held} {...describe}
                 onChange={(e) => setSchedule({ day: e.target.value })} />
@@ -283,20 +280,23 @@ export function TriggerPart({ table, tables, draft, problems, held, onChange }: 
 
   // A trigger with a problem is not put in words: they would name what is not there, or a number that is not one.
   const fits = kindProblem === undefined && optionProblems.length === 0;
+  // The problems of options not drawn are said under the words and describe `Runs when`, where focus goes for them.
+  const undrawn = optionProblems.filter(([key]) => !drawn.has(key)).map(([key, message], n) => ({ key, message, id: `${id}-other-${n}` }));
+  const kindDescribed = describedBy(kindProblem !== undefined && kindProblemId, ...undrawn.map((p) => p.id));
   return (
     <fieldset className="design-part" data-place="trigger" tabIndex={-1}>
       <legend>Trigger</legend>
       <div className="field">
         <label htmlFor={`${id}-kind`}>Runs when</label>
         <select id={`${id}-kind`} value={draft.kind} {...holdProps(held)}
-          aria-describedby={kindProblem ? kindProblemId : undefined} aria-invalid={kindProblem ? true : undefined}
+          aria-describedby={kindDescribed} aria-invalid={kindDescribed ? true : undefined}
           onChange={(e) => { if (isKind(e.target.value)) set({ kind: e.target.value }); }}>
           {TRIGGER_KINDS.map((kind) => <option key={kind} value={kind}>{TRIGGER_NAMES[kind]}</option>)}
         </select>
         {kindProblem ? <p id={kindProblemId} className="field-error">{kindProblem}</p> : null}
       </div>
       {fits ? <p className="hint">{triggerText(triggerOf(draft), table)}</p> : null}
-      {optionProblems.filter(([key]) => !drawn.has(key)).map(([key, message]) => <p key={key} className="field-error">{message}</p>)}
+      {undrawn.map((p) => <p key={p.key} id={p.id} className="field-error">{p.message}</p>)}
       {options}
     </fieldset>
   );

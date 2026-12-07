@@ -49,6 +49,8 @@ interface Design {
   tableId: string;
   enabled: boolean;
   trigger: TriggerDraft;
+  /** Whether the date field was chosen (in `Date field`, or by opening a stored date trigger) rather than given by default. */
+  dateChosen: boolean;
   filter: Filter;
   actions: Keyed<AutomationAction>[];
 }
@@ -56,8 +58,9 @@ interface Design {
 const NO_FILTER: Filter = { match: 'all', conditions: [] };
 
 function startingDesign(table: TableDef, tables: ReadonlyMap<string, TableDef>, automation: AutomationDef | null): Design {
-  if (!automation) return { name: '', tableId: table.id, enabled: true, trigger: draftOf(null, table, tables), filter: NO_FILTER, actions: [] };
+  if (!automation) return { name: '', tableId: table.id, enabled: true, trigger: draftOf(null, table, tables), dateChosen: false, filter: NO_FILTER, actions: [] };
   return { name: automation.name, tableId: table.id, enabled: automation.enabled, trigger: draftOf(automation.trigger, table, tables),
+    dateChosen: automation.trigger?.kind === 'date',
     filter: automation.filter ?? NO_FILTER, actions: (Array.isArray(automation.actions) ? automation.actions : []).map((a) => keyed(a)) };
 }
 
@@ -347,8 +350,8 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
   function chooseTable(tableId: string) {
     const next = tables.get(tableId);
     if (!next || tableFixed || saving) return;
-    // The trigger is kept as it is: what no longer fits the table chosen is marked at its control, never changed.
-    change((d) => ({ ...d, tableId, trigger: draftForTable(d.trigger, next, tables) }));
+    // What the person chose of the trigger is kept, and marked where it no longer fits; a date field only given by default follows the table.
+    change((d) => ({ ...d, tableId, trigger: draftForTable(d.trigger, d.dateChosen, next, tables) }));
   }
 
   // ---- Save
@@ -457,7 +460,7 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
             ) : null}
           </div>
           <TriggerPart table={table} tables={tables} draft={design.trigger} problems={shownProblems} held={held}
-            onChange={(trigger) => change((d) => ({ ...d, trigger }))} />
+            onChange={(trigger) => change((d) => ({ ...d, trigger, dateChosen: d.dateChosen || trigger.date.fieldId !== d.trigger.date.fieldId }))} />
           <FilterBuilder table={table} tables={tables} filter={design.filter} problems={shownProblems} held={held}
             legend="Conditions" emptyHint={NO_CONDITIONS} without={NOT_FOR_AUTOMATIONS}
             onChange={(filter) => change((d) => ({ ...d, filter }))} />
