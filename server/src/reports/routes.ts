@@ -55,7 +55,7 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
   const exportDir = deps.exportDir ?? tmpdir();
   const store = new RecordStore(pool, authorize, { log: app.log });
   const guard = { preHandler: app.requireUser };
-  // Files being made or sent by this server, at most `REPORT_LIMITS.exportsAtOnce`.
+  // Files being made by this server, at most `REPORT_LIMITS.exportsAtOnce`. A file being sent holds no place.
   let exporting = 0;
 
   /** The caller's context for the table a report belongs to; not_found for any id that names no report. */
@@ -108,9 +108,11 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
 
   // The whole file is made, and opened, before any header of it is set, so every failure is the usual JSON answer with
   // no file headers. Once the file is sent, or its answer abandoned, its stream closes the file and the file is removed.
-  // A file takes one of the server's places for files from once its report is found until then, or until it fails; when
-  // every place is taken the request is answered busy at once. A request abandoned while its file is made (its
-  // connection closed before the answer was sent) stops the making: nothing is left, and it is no failure.
+  // A file takes one of the server's places for files from once its report is found until it is made and opened for
+  // sending, or until its making fails or is abandoned; its place is given back before the first byte of the answer, so
+  // a slow or stalled download holds none. When every place is taken the request is answered busy at once. A request
+  // abandoned while its file is made (its connection closed before the answer was sent) stops the making: nothing is
+  // left, and it is no failure.
   app.get<{ Params: { reportId: string } }>('/api/reports/:reportId/export', guard, async (req, reply) => {
     const format = formatOf(req.query);
     const ctx = await reportContext(req.me, req.params.reportId);
@@ -161,9 +163,10 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
       await removeFile();
       throw err;
     }
+    // Made and opened: sending it holds no place.
+    givePlaceBack();
     // The stream closes the file when it ends or is destroyed, the answer abandoned included.
     body.once('close', () => {
-      givePlaceBack();
       void removeFile();
     });
     const size = String(file.size);

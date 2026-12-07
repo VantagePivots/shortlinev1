@@ -414,7 +414,7 @@ test('at most three files are made at once: a fourth is answered busy at once, a
     expect(hold.watch.sent.length).toBe(sent);
     hold.release();
     expect((await Promise.all(three)).map((r) => [r.statusCode, r.body])).toEqual(Array.from({ length: 3 }, () => [200, '﻿Title,Cost\r\nLeak,0.1\r\n']));
-    // Each file's place is given back as its file is removed, once it is sent.
+    // Each file is removed once it is sent.
     await vi.waitFor(async () => expect(await fs.readdir(s.h.exportDir)).toEqual([]));
     const again = [s.call('GET', url), s.call('GET', url), s.call('GET', url)];
     await vi.waitFor(() => expect(hold.waiting.length).toBe(3));
@@ -423,6 +423,64 @@ test('at most three files are made at once: a fourth is answered busy at once, a
   } finally {
     hold.watch.restore();
   }
+});
+
+test('a file being sent holds no place: three answers held unread by their readers leave room for a fourth, answered whole; three files being made still refuse a fourth', async () => {
+  const s = await setup();
+  // 30,000 more open work orders with long titles: a file of about 10 MB, more than a stalled connection's buffers take.
+  await s.h.pool.query(
+    `insert into ${qualified(s.o.accountId, s.orders)} (created_by, updated_by, ${quoteIdent(columnName(s.title))}, ${quoteIdent(columnName(s.status))})
+     select $1, $1, 'Work order ' || i || ' ' || repeat('x', 300), 'Open' from generate_series(1, 30000) as i`, [s.o.userId]);
+  const big = (await s.call('POST', `/api/tables/${s.orders}/reports`, s.body)).json().id as string;
+  const costed = { match: 'all', conditions: [{ fieldId: s.cost, op: 'gt', value: '0' }] };
+  const small = (await s.call('POST', `/api/tables/${s.orders}/reports`, { ...s.body, name: 'Costed', filter: costed })).json().id as string;
+  await s.h.app.listen({ port: 0, host: '127.0.0.1' });
+  const { port } = s.h.app.server.address() as { port: number };
+  const { connect } = await import('node:net');
+  const readers: import('node:net').Socket[] = [];
+  try {
+    // Three readers that take the answer's first part and then read nothing more, with their connections left open.
+    const heads = await Promise.all(Array.from({ length: 3 }, () => new Promise<[string, number]>((resolve, reject) => {
+      const socket = connect(port, '127.0.0.1');
+      readers.push(socket);
+      socket.on('error', reject);
+      socket.once('connect', () => {
+        socket.write(`GET /api/reports/${big}/export?format=csv HTTP/1.1\r\nHost: localhost\r\nCookie: ${s.o.cookie}\r\n\r\n`);
+      });
+      socket.once('data', (chunk: Buffer) => {
+        socket.pause();
+        const lines = chunk.toString('latin1').split('\r\n');
+        resolve([lines[0]!, Number(lines.find((l) => l.startsWith('x-file-size: '))?.slice(13))]);
+      });
+    })));
+    expect(heads.map(([status]) => status)).toEqual(['HTTP/1.1 200 OK', 'HTTP/1.1 200 OK', 'HTTP/1.1 200 OK']);
+    for (const [, size] of heads) expect(size).toBeGreaterThan(9_000_000);
+    const fourth = await s.call('GET', `/api/reports/${small}/export?format=csv`);
+    expect([fourth.statusCode, fourth.headers['content-disposition'] !== undefined, fourth.rawPayload.length])
+      .toEqual([200, true, Number(fourth.headers['x-file-size'])]);
+    expect(fourth.body.split('\r\n').slice(1).sort()).toEqual(['', 'Filter,0.2', 'Leak,0.1']);
+    // The three are still being sent: each of their files is still there, not yet read to its end.
+    await vi.waitFor(async () => expect(await fs.readdir(s.h.exportDir)).toHaveLength(3));
+  } finally {
+    for (const socket of readers) socket.destroy();
+  }
+  await vi.waitFor(async () => expect(await fs.readdir(s.h.exportDir)).toEqual([]));
+  // A HEAD request is answered and gives its place back as well.
+  const head = await s.h.app.inject({ method: 'HEAD', url: `/api/reports/${small}/export?format=csv`, headers: { cookie: s.o.cookie } });
+  expect([head.statusCode, head.body]).toEqual([200, '']);
+  const url = `/api/reports/${small}/export?format=csv`;
+  const hold = holdFiles(s);
+  try {
+    const three = [s.call('GET', url), s.call('GET', url), s.call('GET', url)];
+    await vi.waitFor(() => expect(hold.waiting.length).toBe(3));
+    const fourth = await s.call('GET', url);
+    expect([fourth.statusCode, fourth.json(), fourth.headers['content-disposition']]).toEqual([503, BUSY_FILES, undefined]);
+    hold.release();
+    expect((await Promise.all(three)).map((r) => r.statusCode)).toEqual([200, 200, 200]);
+  } finally {
+    hold.watch.restore();
+  }
+  await vi.waitFor(async () => expect(await fs.readdir(s.h.exportDir)).toEqual([]));
 });
 
 test('every way an export ends gives its place back: a refused format, a report not found, a failed read of the report, a report that needs changing and a file that cannot be opened', async () => {
