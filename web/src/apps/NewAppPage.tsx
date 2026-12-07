@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AppDef } from '@shortline/shared';
 import { TEMPLATE_MESSAGES, type TemplateId, type TemplateSummary } from '@shortline/shared/templates';
-import { api, ApiFailure, UNEXPECTED } from '../api/client';
+import { api, ApiFailure, refusedByServer, UNEXPECTED } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { isSessionEnded } from '../auth/session';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
@@ -12,23 +12,25 @@ import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { TextField } from '../ui';
 import { APPS_KEY } from './AppListPage';
-import { createApp, fetchTemplates, MADE_APP, refusedByServer, templatesKey } from './templatesApi';
+import { createApp, fetchTemplates, MADE_APP, templatesKey } from './templatesApi';
 
 export const START_EMPTY_ABOUT = 'No tables yet. You add your own.';
 export const MAKING_APP = 'Making your app...';
 export const OWNER_ONLY = 'Only the account owner can create apps';
 export const LOADING_TEMPLATES = 'Loading templates...';
 /** Said when the answer to Create was lost and the apps list, which would say whether the app was made, cannot be read. */
-export const APP_UNSURE = "Shortline couldn't be reached to find out whether the app was made. Press Try again to find out.";
-/** Said before why, when the answer to Create was lost and the apps list, read again, does not hold the app. */
+export const APP_UNSURE = "The answer to Create didn't arrive, so it isn't known yet whether the app was made. Press Try again to find out.";
+/** Said before why, when nothing was made for certain: the server refused, or Create sent nothing. */
 export const APP_NOT_MADE = 'The app was not made.';
+/** Said when the answer to Create was lost and the apps list, read again, does not hold the app (yet). */
+export const APP_NOT_THERE_YET = "The answer to Create didn't arrive, and the app is not in your apps yet. Try again.";
 
 const fetchApps = () => api<AppDef[]>('GET', '/api/apps');
 /** Two app names are one name to the server when they match trimmed and in any case. */
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-/** What one press of Create sent, and the ids of the apps the list held just before it (null when it had not been read). */
-interface Sent { name: string; template: TemplateId | null; before: ReadonlySet<string> | null }
+/** What one press of Create sent, and the ids of the apps the list held when read just before it. */
+interface Sent { name: string; template: TemplateId | null; before: ReadonlySet<string> }
 
 /** The new-app page (`/apps/new`): the app's name, and whether it starts empty or from a template. Only the owner makes apps. */
 export function NewAppPage() {
@@ -67,7 +69,7 @@ function Choice({ id, group, label, lines, checked, onChoose }: { id: string; gr
  */
 type Outcome =
   | { kind: 'made' } | { kind: 'quiet' }
-  | { kind: 'field'; message: string }
+  | { kind: 'field'; message: string; n: number }
   | { kind: 'failed'; message: string; n: number }
   | { kind: 'unsure'; sent: Sent; err: unknown; n: number };
 
@@ -80,15 +82,17 @@ function NewAppForm() {
   const templatesRetry = useRef<HTMLButtonElement>(null);
   const templates = useQuery({ queryKey: templatesKey, queryFn: fetchTemplates, staleTime: Infinity });
   const read = useReadAgain(templates);
-  // The apps list, read so that a Create whose answer was lost can be settled by whether a new app of its name is there.
-  useQuery({ queryKey: APPS_KEY, queryFn: fetchApps });
   const [name, setName] = useState('');
-  // The name the page itself last put in the box from a template: another template may replace it, a typed one never.
-  const [offered, setOffered] = useState<string | null>(null);
+  // The name the page itself last put in the box, and the template it came from: another template may replace it, a typed
+  // one never; and while the box holds it for that template there is nothing typed to lose by leaving.
+  const [offered, setOffered] = useState<{ id: TemplateId; name: string } | null>(null);
   const [choice, setChoice] = useState<TemplateId | null>(null);
   const said = useRef(0);
-  const out = useRef(false);
-  const leave = useLeaveGuard(name !== '');
+  const form = useRef<HTMLFormElement>(null);
+  // For each name (as the server compares names) whose Create's answer was lost and not settled as made: the ids the list
+  // held before that first press. A later press refused because the name is taken then finds the app that press made.
+  const lost = useRef(new Map<string, ReadonlySet<string>>());
+  const leave = useLeaveGuard(name !== '' && !(offered !== null && offered.id === choice && offered.name === name));
   // A Create that is answered after the person has left the page (they were asked first) lands nowhere.
   const here = useRef(true);
   useEffect(() => {
@@ -98,35 +102,57 @@ function NewAppForm() {
     };
   }, []);
 
+  const next = () => {
+    said.current += 1;
+    return said.current;
+  };
+  const nameKey = (n: string) => n.trim().toLowerCase();
+
   async function arrive(id: string, listRead: boolean): Promise<Outcome> {
     leave.allowLeave();
-    if (!listRead) await queryClient.invalidateQueries({ queryKey: APPS_KEY });
+    // The app page decides what the reader may do from the list, so it should hold the new app when the page is drawn.
+    if (!listRead) await freshList().catch(() => undefined);
     if (here.current) navigate(`/apps/${encodeURIComponent(id)}`, { state: MADE_APP });
     return { kind: 'made' };
   }
 
-  /** Reads the apps list afresh: the app the press made (null when there is none), or 'unknown' when the list cannot be read. */
-  async function madeBy(sent: Sent): Promise<AppDef | null | 'unknown'> {
+  /** The apps list, read afresh (a read already out is dropped, as it may have started before the app was made). */
+  async function freshList(): Promise<AppDef[]> {
+    await queryClient.cancelQueries({ queryKey: APPS_KEY });
+    return queryClient.fetchQuery({ queryKey: APPS_KEY, queryFn: fetchApps, staleTime: 0 });
+  }
+
+  /** The app of `name` in a fresh list that `before` did not hold: null when there is none, 'unknown' when the list cannot be read. */
+  async function newAppNamed(name: string, before: ReadonlySet<string>): Promise<AppDef | null | 'unknown'> {
     try {
-      await queryClient.cancelQueries({ queryKey: APPS_KEY });
-      const list = await queryClient.fetchQuery({ queryKey: APPS_KEY, queryFn: fetchApps, staleTime: 0 });
-      return list.find((a) => sameName(a.name, sent.name) && !sent.before?.has(a.id)) ?? null;
+      return (await freshList()).find((a) => sameName(a.name, name) && !before.has(a.id)) ?? null;
     } catch {
       return 'unknown';
     }
   }
 
-  /** Settles a Create whose answer was lost: lands on the app it made, says it made none, or says it cannot yet tell. */
+  /** Settles a Create whose answer was lost: lands on the app it made, says it is not there yet, or says it cannot yet tell. */
   async function settle(sent: Sent, err: unknown): Promise<Outcome> {
-    const made = await madeBy(sent);
-    said.current += 1;
-    if (made === 'unknown') return { kind: 'unsure', sent, err, n: said.current };
-    if (made) return arrive(made.id, true);
-    return { kind: 'failed', message: `${APP_NOT_MADE} ${failureMessage(err)}`, n: said.current };
+    const made = await newAppNamed(sent.name, sent.before);
+    if (made && made !== 'unknown') return arrive(made.id, true);
+    if (!lost.current.has(nameKey(sent.name))) lost.current.set(nameKey(sent.name), sent.before);
+    if (made === 'unknown') return { kind: 'unsure', sent, err, n: next() };
+    return { kind: 'failed', message: APP_NOT_THERE_YET, n: next() };
   }
 
-  /** Sends Create once and says what came of it; never throws. */
-  async function send(sent: Sent): Promise<Outcome> {
+  /**
+   * Reads the apps list, then sends Create once, and says what came of it; never throws. Nothing is sent when the list
+   * cannot be read, so the outcome of a press is never unknown for want of knowing what was there before it.
+   */
+  async function send(input: { name: string; template: TemplateId | null }): Promise<Outcome> {
+    let list: AppDef[];
+    try {
+      list = await freshList();
+    } catch (err) {
+      if (isSessionEnded(err)) return { kind: 'quiet' };
+      return { kind: 'failed', message: `${APP_NOT_MADE} ${failureMessage(err)}`, n: next() };
+    }
+    const sent: Sent = { ...input, before: new Set(list.map((a) => a.id)) };
     try {
       const answer = await createApp(sent.name, sent.template);
       // A success whose body is not an app is not the server's answer (a network's page, say): what it did is not known.
@@ -136,14 +162,18 @@ function NewAppForm() {
       // Refused before anything was made: the sign-in dialog says so, and Create goes again after.
       if (isSessionEnded(err)) return { kind: 'quiet' };
       if (!refusedByServer(err)) return settle(sent, err);
+      // The name is taken: by the app an earlier press made when its answer was lost, if the list now holds an app of the
+      // name that was not there before that press.
+      const lostBefore = err.code === 'conflict' ? lost.current.get(nameKey(sent.name)) : undefined;
+      if (lostBefore) {
+        const made = await newAppNamed(sent.name, lostBefore);
+        if (made && made !== 'unknown') return arrive(made.id, true);
+      }
       // A taken name is about the name box, so it shows there even though the server sends no field key for it.
       const forName = err.fields?.name ?? (err.code === 'conflict' ? err.message : undefined);
-      if (forName) return { kind: 'field', message: forName };
+      if (forName) return { kind: 'field', message: forName, n: next() };
       const others = Object.entries(err.fields ?? {}).filter(([key]) => key !== 'name').map(([, message]) => message);
-      said.current += 1;
-      return { kind: 'failed', message: others.length > 0 ? others.join(' ') : failureMessage(err), n: said.current };
-    } finally {
-      out.current = false;
+      return { kind: 'failed', message: `${APP_NOT_MADE} ${others.length > 0 ? others.join(' ') : failureMessage(err)}`, n: next() };
     }
   }
 
@@ -171,27 +201,30 @@ function NewAppForm() {
     (templates.isError ? templatesRetry.current : heading.current)?.focus();
   }, [templates.dataUpdatedAt, templates.errorUpdatedAt, templates.isFetching, templates.isError]);
 
-  // Try again found the app not made: its button is gone with the doubt, so focus goes to Create.
+  // A refused name: focus goes to the name box, whose description is the message, so it is read out. Any other end that
+  // leaves focus nowhere (Try again gone with the doubt) puts it on Create.
   useEffect(() => {
-    if (recheck.data?.kind !== 'failed') return;
-    const active = document.activeElement;
-    if (active === null || active === document.body || !active.isConnected) createButton.current?.focus();
-  }, [recheck.data]);
+    if (outcome?.kind === 'field') {
+      form.current?.querySelector<HTMLInputElement>('.field input')?.focus();
+    } else if (outcome?.kind === 'failed') {
+      const active = document.activeElement;
+      if (active === null || active === document.body || !active.isConnected) createButton.current?.focus();
+    }
+  }, [outcome]);
 
   function choose(template: TemplateSummary) {
     setChoice(template.id);
-    if (name === '' || name === offered) {
+    if (name === '' || name === offered?.name) {
       setName(template.appName);
-      setOffered(template.appName);
+      setOffered({ id: template.id, name: template.appName });
     }
   }
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (out.current || held) return;
-    out.current = true;
-    const before = queryClient.getQueryData<AppDef[]>(APPS_KEY);
-    create.mutate({ name, template: choice, before: before ? new Set(before.map((a) => a.id)) : null });
+    // Create is held while a press is out or its outcome unknown (`holdProps` on the button); Enter in the box asks the same.
+    if (held) return;
+    create.mutate({ name, template: choice });
   }
 
   function readListAgain() {
@@ -204,7 +237,7 @@ function NewAppForm() {
     <section className="page new-app">
       <Link className="back" to="/">Back to your apps</Link>
       <h1 ref={heading} tabIndex={-1}>New app</h1>
-      <form onSubmit={submit} noValidate>
+      <form ref={form} onSubmit={submit} noValidate>
         <TextField label="App name" value={name} onChange={(e) => setName(e.target.value)} error={fieldError} autoFocus />
         <fieldset className="start-from">
           <legend>Start from</legend>

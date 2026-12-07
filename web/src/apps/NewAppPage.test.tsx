@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import type { TemplateSummary } from '@shortline/shared/templates';
 import { App } from '../App';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
-import { APP_NOT_MADE, APP_UNSURE } from './NewAppPage';
+import { APP_NOT_MADE, APP_NOT_THERE_YET, APP_UNSURE } from './NewAppPage';
 
 const templates: TemplateSummary[] = [
   { id: 'equipment', name: 'Equipment and work orders', about: 'Keep a list of your machines and the work done on each.', appName: 'Shop',
@@ -122,6 +122,8 @@ test('creating an app with a taken name shows the conflict message by the name b
   const message = await screen.findByText('An app named "Shop" already exists');
   expect(name).toHaveAccessibleDescription('An app named "Shop" already exists');
   expect(message.id).toBe(name.getAttribute('aria-describedby'));
+  // Focus goes to the name box, so its description, the message, is read out.
+  await vi.waitFor(() => expect(name).toHaveFocus());
   expect(screen.getByRole('radio', { name: 'Equipment and work orders' })).toBeChecked();
   expect(name).toHaveValue('Shop');
 });
@@ -175,32 +177,38 @@ test('pressing Enter in the name box while the app is being made sends nothing m
   expect(posts()).toEqual([{ name: 'Loads' }]);
 });
 
+const lostPost = { status: 502, body: 'Bad gateway' };
+const busy = { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } };
+const appsReads = () => fetchMock.mock.calls.filter((c) => String(c[0]) === '/api/apps' && (c[1]?.method ?? 'GET') === 'GET').length;
+
 test('a lost answer to Create reads the apps list again: an app made by it is landed on, and nothing is sent twice', async () => {
-  const gate = mockApiGated({ ...base, 'GET /api/apps': { body: [] }, 'POST /api/apps': { status: 502, body: 'Bad gateway' } }, ['POST /api/apps']);
+  const gate = mockApiGated({ ...base, 'GET /api/apps': { body: [] }, 'POST /api/apps': lostPost }, ['POST /api/apps']);
   renderApp(<App />, '/apps/new');
   const user = userEvent.setup();
   await user.type(await screen.findByLabelText('App name'), 'Loads');
-  await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/api/apps'))).toBe(true));
   await user.click(screen.getByRole('button', { name: 'Create' }));
+  // The list is read just before Create is sent, so what was there before it is known.
   await waitFor(() => expect(posts()).toHaveLength(1));
+  expect(appsReads()).toBe(1);
   // The app was made; only its answer was lost.
   const held = gate('POST /api/apps');
-  mockApiGated({ ...base, 'POST /api/apps': { status: 502, body: 'Bad gateway' } }, []);
+  mockApiGated({ ...base, 'POST /api/apps': lostPost }, []);
   held.release();
   expect(await screen.findByRole('button', { name: 'Rename app Loads' })).toBeInTheDocument();
   expect(posts()).toHaveLength(1);
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
 });
 
-test('a lost answer to Create when the list says no app was made says so, and Create can be pressed again', async () => {
-  mockApi({ ...base, 'POST /api/apps': { status: 502, body: 'Bad gateway' } });
+test('a lost answer to Create when the list holds no new app says the app is not there yet, and Create can be pressed again', async () => {
+  mockApi({ ...base, 'POST /api/apps': lostPost });
   renderApp(<App />, '/apps/new');
   const user = userEvent.setup();
   await user.type(await screen.findByLabelText('App name'), 'Shop');
   const create = screen.getByRole('button', { name: 'Create' });
   await user.click(create);
   // The list holds only "Loads", there before Create was pressed.
-  expect(await screen.findByRole('alert')).toHaveTextContent(`${APP_NOT_MADE} Something went wrong. Try again.`);
+  expect(await screen.findByRole('alert')).toHaveTextContent(APP_NOT_THERE_YET);
+  expect(APP_NOT_THERE_YET).toBe("The answer to Create didn't arrive, and the app is not in your apps yet. Try again.");
   expect(create).not.toHaveAttribute('aria-disabled');
   expect(create).toHaveFocus();
   expect(screen.getByLabelText('App name')).toHaveValue('Shop');
@@ -210,18 +218,53 @@ test('a lost answer to Create when the list says no app was made says so, and Cr
   expect(posts()).toHaveLength(2);
 });
 
-test('when Create\'s answer is lost and the apps list cannot be read either, Create stays held; Try again reads the list, never sends the app again', async () => {
-  const busy = { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } };
-  mockApi({ ...base, 'GET /api/apps': { body: [] }, 'POST /api/apps': { status: 502, body: 'Bad gateway' } });
+test('a lost answer for a name an app already had before the press is not taken for that app: the page stays and says the app is not there', async () => {
+  mockApi({ ...base, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop' }] }, 'POST /api/apps': lostPost });
   renderApp(<App />, '/apps/new');
   const user = userEvent.setup();
-  await user.type(await screen.findByLabelText('App name'), 'Shop');
-  await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/api/apps'))).toBe(true));
-  mockApi({ ...base, 'GET /api/apps': busy, 'POST /api/apps': { status: 502, body: 'Bad gateway' } });
+  await user.type(await screen.findByLabelText('App name'), 'shop ');
+  await user.click(screen.getByRole('button', { name: 'Create' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(APP_NOT_THERE_YET);
+  expect(screen.getByRole('heading', { name: 'New app' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Rename app Shop' })).toBeNull();
+});
+
+test('when the apps list cannot be read before Create, nothing is sent: the page says so and Create is free', async () => {
+  mockApi({ ...base, 'GET /api/apps': busy, 'POST /api/apps': { status: 201, body: made } });
+  renderApp(<App />, '/apps/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('App name'), 'Loads');
   const create = screen.getByRole('button', { name: 'Create' });
   await user.click(create);
   const first = await screen.findByRole('alert');
+  expect(first).toHaveTextContent(`${APP_NOT_MADE} Someone else is changing this app. Try again.`);
+  expect(posts()).toHaveLength(0);
+  expect(create).not.toHaveAttribute('aria-disabled');
+  expect(create).toHaveFocus();
+  // Again: a new alert, and still nothing sent.
+  await user.click(create);
+  await waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
+  expect(posts()).toHaveLength(0);
+  mockApi({ ...base, 'POST /api/apps': { status: 201, body: made } });
+  await user.click(create);
+  await screen.findByRole('button', { name: 'Rename app Loads' });
+  expect(posts()).toEqual([{ name: 'Loads' }]);
+});
+
+test('when Create\'s answer is lost and the apps list cannot be read either, Create stays held; Try again reads the list, never sends the app again', async () => {
+  const gate = mockApiGated({ ...base, 'GET /api/apps': { body: [] }, 'POST /api/apps': lostPost }, ['POST /api/apps']);
+  renderApp(<App />, '/apps/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('App name'), 'Shop');
+  const create = screen.getByRole('button', { name: 'Create' });
+  await user.click(create);
+  await waitFor(() => expect(posts()).toHaveLength(1));
+  const held = gate('POST /api/apps');
+  mockApiGated({ ...base, 'GET /api/apps': busy, 'POST /api/apps': lostPost }, []);
+  held.release();
+  const first = await screen.findByRole('alert');
   expect(first).toHaveTextContent(APP_UNSURE);
+  expect(APP_UNSURE).toBe("The answer to Create didn't arrive, so it isn't known yet whether the app was made. Press Try again to find out.");
   expect(create).toHaveAttribute('aria-disabled', 'true');
   await user.click(create);
   expect(posts()).toHaveLength(1);
@@ -231,14 +274,47 @@ test('when Create\'s answer is lost and the apps list cannot be read either, Cre
   await waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
   expect(screen.getByRole('alert')).toHaveTextContent(APP_UNSURE);
   expect(retry).toHaveFocus();
-  // Readable, and the app is not there: nothing was made, Create is free again and takes focus.
-  mockApi({ ...base, 'GET /api/apps': { body: [] }, 'POST /api/apps': { status: 502, body: 'Bad gateway' } });
+  // Readable, and the app is not there: Create is free again and takes focus.
+  mockApi({ ...base, 'GET /api/apps': { body: [] }, 'POST /api/apps': lostPost });
   await user.click(retry);
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(`${APP_NOT_MADE} Something went wrong. Try again.`));
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(APP_NOT_THERE_YET));
   expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   expect(create).not.toHaveAttribute('aria-disabled');
   await vi.waitFor(() => expect(create).toHaveFocus());
   expect(posts()).toHaveLength(1);
+});
+
+test('after a lost answer, a press refused because the name is now taken lands on the app the lost press made', async () => {
+  mockApi({ ...base, 'GET /api/apps': { body: [] }, 'POST /api/apps': lostPost });
+  renderApp(<App />, '/apps/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('App name'), 'Loads');
+  const create = screen.getByRole('button', { name: 'Create' });
+  await user.click(create);
+  expect(await screen.findByRole('alert')).toHaveTextContent(APP_NOT_THERE_YET);
+  // The app was committed after the list was read again.
+  mockApi({ ...base, 'POST /api/apps': { status: 409, body: { error: { code: 'conflict', message: 'An app named "Loads" already exists' } } } });
+  await user.click(create);
+  expect(await screen.findByRole('button', { name: 'Rename app Loads' })).toBeInTheDocument();
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+  expect(posts()).toHaveLength(2);
+});
+
+test('after a lost answer, a press refused for a name an app already had before the lost press shows the refusal by the name box', async () => {
+  const conflict = { status: 409, body: { error: { code: 'conflict', message: 'An app named "Loads" already exists' } } };
+  mockApi({ ...base, 'POST /api/apps': lostPost });
+  renderApp(<App />, '/apps/new');
+  const user = userEvent.setup();
+  const name = await screen.findByLabelText('App name');
+  await user.type(name, 'Loads');
+  const create = screen.getByRole('button', { name: 'Create' });
+  await user.click(create);
+  expect(await screen.findByRole('alert')).toHaveTextContent(APP_NOT_THERE_YET);
+  mockApi({ ...base, 'POST /api/apps': conflict });
+  await user.click(create);
+  await screen.findByText('An app named "Loads" already exists');
+  expect(name).toHaveAccessibleDescription('An app named "Loads" already exists');
+  expect(screen.getByRole('heading', { name: 'New app' })).toBeInTheDocument();
 });
 
 test('a session that ended while making the app shows no alert of its own, and what was typed stays', async () => {
@@ -265,6 +341,23 @@ test('leaving the page with a name in the box asks first', async () => {
   await user.clear(screen.getByLabelText('App name'));
   await user.click(screen.getByRole('link', { name: 'Back to your apps' }));
   expect(await screen.findByRole('heading', { name: 'Your apps' })).toBeInTheDocument();
+});
+
+test('a name the page offered for the chosen template is nothing typed: leaving does not ask; a changed name does', async () => {
+  mockApi(base);
+  const first = renderApp(<App />, '/apps/new');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('radio', { name: 'Equipment and work orders' }));
+  expect(screen.getByLabelText('App name')).toHaveValue('Shop');
+  await user.click(screen.getByRole('link', { name: 'Back to your apps' }));
+  expect(await screen.findByRole('heading', { name: 'Your apps' })).toBeInTheDocument();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  first.unmount();
+  renderApp(<App />, '/apps/new');
+  await user.click(await screen.findByRole('radio', { name: 'Equipment and work orders' }));
+  await user.type(screen.getByLabelText('App name'), ' 2');
+  await user.click(screen.getByRole('link', { name: 'Back to your apps' }));
+  expect(screen.getByRole('alertdialog', { name: 'Leave this form? What you typed or added will be lost.' })).toBeInTheDocument();
 });
 
 test('leaving while the app is being made asks first, and the answer then lands nowhere: the app list shows the app', async () => {

@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
-import { EXAMPLES_NONE_LEFT, examplesUnsureText } from './Examples';
+import { EXAMPLES_NONE_LEFT, EXAMPLES_UNCOUNTED, examplesUnsureText } from './Examples';
 
 const base = {
   'GET /api/me': { body: owner }, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop' }] }, 'GET /api/account/members': { body: [] },
@@ -11,6 +11,7 @@ const base = {
 };
 const INTRO = 'This app came with example records, so its forms and reports have something to show.';
 const QUESTION = 'Remove the example records? Any you have changed are kept.';
+const lost = { status: 502, body: 'Bad gateway' };
 const removes = () => fetchMock.mock.calls.filter((c) => c[1]?.method === 'POST' && String(c[0]).endsWith('/examples/remove')).length;
 
 test('an app with example records says so and offers to remove them; with none, or when the count cannot be read, it says nothing', async () => {
@@ -101,7 +102,7 @@ test('a lost answer to Remove reads the count again: with none left the part goe
   renderApp(<App />, '/apps/app1');
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Remove the example records' }));
-  mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 0 } }, 'POST /api/apps/app1/examples/remove': { status: 502, body: 'Bad gateway' } });
+  mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 0 } }, 'POST /api/apps/app1/examples/remove': lost });
   await user.click(screen.getByRole('button', { name: 'Remove' }));
   expect((await screen.findByText(EXAMPLES_NONE_LEFT)).closest('[role="status"]')).not.toBeNull();
   expect(screen.queryByRole('alertdialog')).toBeNull();
@@ -115,16 +116,84 @@ test('a lost answer to Remove with examples left says how many the server counts
   renderApp(<App />, '/apps/app1');
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Remove the example records' }));
-  mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 3 } }, 'POST /api/apps/app1/examples/remove': { status: 502, body: 'Bad gateway' } });
+  mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 3 } }, 'POST /api/apps/app1/examples/remove': lost });
   const dialog = screen.getByRole('alertdialog');
   await user.click(within(dialog).getByRole('button', { name: 'Remove' }));
-  const first = await within(dialog).findByRole('alert');
-  expect(first).toHaveTextContent(examplesUnsureText(3));
-  expect(examplesUnsureText(3)).toBe("Shortline couldn't be reached to find out what was removed. This app still holds 3 example records. Press Remove to try again.");
-  // The count cannot be read either: the dialog says only that it is not known.
-  mockApi({ ...base, 'GET /api/apps/app1/examples': { status: 502, body: 'Bad gateway' }, 'POST /api/apps/app1/examples/remove': { status: 502, body: 'Bad gateway' } });
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(examplesUnsureText(3));
+  expect(examplesUnsureText(3)).toBe("The answer to Remove didn't arrive. This app still holds 3 example records. Press Remove to remove them.");
+  expect(examplesUnsureText(1)).toBe("The answer to Remove didn't arrive. This app still holds 1 example record. Press Remove to remove it.");
+  expect(within(dialog).queryByRole('button', { name: 'Try again' })).toBeNull();
+  mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 0 } }, 'POST /api/apps/app1/examples/remove': { body: { removed: 3, changed: 0, linked: 0 } } });
   await user.click(within(dialog).getByRole('button', { name: 'Remove' }));
-  await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent(examplesUnsureText(null)));
-  expect(examplesUnsureText(null)).toBe("Shortline couldn't be reached to find out what was removed. Press Remove to try again.");
+  expect(await screen.findByText('Removed 3 example records.')).toBeInTheDocument();
+  expect(removes()).toBe(2);
+});
+
+test('when the count cannot be read after a lost answer either, the dialog says so; its Try again reads the count, never the removal', async () => {
+  mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 8 } } });
+  renderApp(<App />, '/apps/app1');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Remove the example records' }));
+  const dialog = screen.getByRole('alertdialog');
+  mockApi({ ...base, 'GET /api/apps/app1/examples': lost, 'POST /api/apps/app1/examples/remove': lost });
+  await user.click(within(dialog).getByRole('button', { name: 'Remove' }));
+  const first = await within(dialog).findByRole('alert');
+  expect(first).toHaveTextContent(EXAMPLES_UNCOUNTED);
+  expect(EXAMPLES_UNCOUNTED).toBe("The answer to Remove didn't arrive, and the example records couldn't be counted. Press Try again to count them.");
+  const retry = within(dialog).getByRole('button', { name: 'Try again' });
+  // Still unreadable: a new alert, focus kept on Try again, and no removal sent.
+  await user.click(retry);
+  await waitFor(() => expect(within(dialog).getByRole('alert')).not.toBe(first));
+  expect(within(dialog).getByRole('alert')).toHaveTextContent(EXAMPLES_UNCOUNTED);
+  expect(retry).toHaveFocus();
+  // Readable: the words say how many are left, Try again goes, and focus goes to Remove.
+  mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 1 } }, 'POST /api/apps/app1/examples/remove': lost });
+  await user.click(retry);
+  await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent(examplesUnsureText(1)));
+  expect(within(dialog).queryByRole('button', { name: 'Try again' })).toBeNull();
+  await vi.waitFor(() => expect(within(dialog).getByRole('button', { name: 'Remove' })).toHaveFocus());
+  expect(removes()).toBe(1);
+});
+
+test('a member holding a role sends no request for the example records', async () => {
+  mockApi({ ...base, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'member' }] }, 'GET /api/apps/app1/examples': { body: { count: 8 } } });
+  renderApp(<App />, '/apps/app1');
+  await screen.findByText("Your role doesn't open any table of this app yet. Ask the account owner or an app's admin.");
+  expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/examples'))).toBe(false);
+});
+
+test('a session that ends during Remove: the dialog stays and the page says nothing; once signed in Remove is free, and nothing was sent again on its own', async () => {
+  const routes: Record<string, { status?: number; body?: unknown }> = {
+    ...base, 'GET /api/apps/app1/examples': { body: { count: 8 } }, 'POST /api/apps/app1/examples/remove': { body: { removed: 8, changed: 0, linked: 0 } },
+  };
+  let ended = false;
+  fetchMock.mockResponse(async (req) => {
+    const key = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+    const json = (status: number, value: unknown) => ({ status, body: JSON.stringify(value) });
+    if (key === 'POST /api/auth/login') {
+      ended = false;
+      return json(200, {});
+    }
+    if (ended) return json(401, { error: { code: 'unauthenticated', message: 'Sign in to continue' } });
+    const hit = routes[key];
+    return hit ? json(hit.status ?? 200, hit.body ?? {}) : json(404, { error: { code: 'not_found', message: `unmocked ${key}` } });
+  });
+  renderApp(<App />, '/apps/app1');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Remove the example records' }));
+  ended = true;
+  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
+  const signIn = await screen.findByRole('dialog', { name: 'Your session ended' });
+  const confirm = screen.getByRole('alertdialog', { name: QUESTION });
+  expect(within(confirm).queryByRole('alert')).toBeNull();
+  expect(document.querySelector('.examples-status')).toHaveTextContent('');
+  await user.type(within(signIn).getByLabelText('Password'), 'correct horse 1');
+  await user.click(within(signIn).getByRole('button', { name: 'Sign in' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Your session ended' })).toBeNull());
+  const remove = within(screen.getByRole('alertdialog', { name: QUESTION })).getByRole('button', { name: 'Remove' });
+  expect(remove).not.toHaveAttribute('aria-disabled');
+  expect(removes()).toBe(1);
+  await user.click(remove);
+  expect(await screen.findByText('Removed 8 example records.')).toBeInTheDocument();
   expect(removes()).toBe(2);
 });

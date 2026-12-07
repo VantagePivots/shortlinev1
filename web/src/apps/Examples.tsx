@@ -1,21 +1,25 @@
 import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query';
 import { examplesRemovedText, TEMPLATE_MESSAGES, type ExamplesState } from '@shortline/shared/templates';
+import { refusedByServer } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { ConfirmDialog } from '../tables/Dialogs';
 import { failureMessage } from '../tables/saveFailure';
-import { examplesKey, fetchExamples, refusedByServer, removeExamples } from './templatesApi';
+import { examplesKey, fetchExamples, removeExamples } from './templatesApi';
 
 /** Said when an answer to Remove was lost and the app, read again, holds no example records. */
 export const EXAMPLES_NONE_LEFT = 'This app holds no example records now.';
+/** Said in the dialog when an answer to Remove was lost and the count could not be read either; Try again reads the count. */
+export const EXAMPLES_UNCOUNTED = "The answer to Remove didn't arrive, and the example records couldn't be counted. Press Try again to count them.";
 
 /**
- * Said in the dialog when an answer to Remove was lost: how many example records the server counts now, when that could be
- * read. Pressing Remove again is safe: the server removes only examples still unchanged, and says what it did.
+ * Said in the dialog when an answer to Remove was lost: how many example records the server counts now. Pressing Remove
+ * again is safe: the server removes only examples still unchanged, and says what it did.
  */
-export function examplesUnsureText(left: number | null): string {
-  const count = left === null ? '' : ` This app still holds ${left.toLocaleString('en-US')} example ${left === 1 ? 'record' : 'records'}.`;
-  return `Shortline couldn't be reached to find out what was removed.${count} Press Remove to try again.`;
+export function examplesUnsureText(left: number): string {
+  const one = left === 1;
+  return `The answer to Remove didn't arrive. This app still holds ${left.toLocaleString('en-US')} example ${one ? 'record' : 'records'}.`
+    + ` Press Remove to remove ${one ? 'it' : 'them'}.`;
 }
 
 /** The app page's part for a template's example records: shown only while the app has some. `landing` takes focus when the part goes. */
@@ -24,14 +28,18 @@ export function Examples({ appId, landing }: { appId: string; landing: RefObject
   const examples = useQuery({ queryKey: examplesKey(appId), queryFn: () => fetchExamples(appId) });
   const introId = useId();
   const button = useRef<HTMLButtonElement>(null);
+  const confirm = useRef<HTMLButtonElement>(null);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
-  const out = useRef(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: string; n: number; recount: boolean } | null>(null);
+  // The count is being read again through the dialog's Try again.
+  const [counting, setCounting] = useState(false);
   const [said, setSaid] = useState<{ text: string; n: number } | null>(null);
   // Where focus goes once the dialog has closed after a removal: the button while the part is still there, else `landing`.
   // The part follows the count read again just before, which can reach it a draw after the dialog has gone.
   const [land, setLand] = useState<'button' | 'landing' | null>(null);
+  // Try again counted the examples: it is gone, and the words now say to press Remove, which takes focus.
+  const [toConfirm, setToConfirm] = useState(0);
   const count = examples.data?.count ?? 0;
 
   useEffect(() => {
@@ -39,6 +47,14 @@ export function Examples({ appId, landing }: { appId: string; landing: RefObject
     setLand(null);
     ((land === 'button' ? button.current : null) ?? landing.current)?.focus();
   }, [land, count]);
+
+  useEffect(() => {
+    if (toConfirm > 0) confirm.current?.focus();
+  }, [toConfirm]);
+
+  function fail(text: string, recount = false) {
+    setError((e) => ({ text, n: (e?.n ?? 0) + 1, recount }));
+  }
 
   /** Reads the count again (the part follows it) and every other read of the page, whose records may have changed. */
   async function readAgain(): Promise<ExamplesState | null> {
@@ -52,32 +68,47 @@ export function Examples({ appId, landing }: { appId: string; landing: RefObject
   /** Closes the dialog and says `text`; `left` is the count read again, or null when it could not be read (the part stays). */
   function done(text: string, left: ExamplesState | null) {
     setSaid((s) => ({ text, n: (s?.n ?? 0) + 1 }));
+    setError(null);
     setAsking(false);
     setLand(left && left.count === 0 ? 'landing' : 'button');
   }
 
+  /** After a lost answer: what the server's count, read again, says. Returns whether the words now point to Remove. */
+  function settle(now: ExamplesState | null): boolean {
+    if (now && now.count === 0) done(EXAMPLES_NONE_LEFT, now);
+    else if (now) fail(examplesUnsureText(now.count));
+    else fail(EXAMPLES_UNCOUNTED, true);
+    return now !== null && now.count > 0;
+  }
+
+  // Sent once: while it is out the dialog's buttons are held and Escape does nothing (`ConfirmDialog`'s `busy`).
   async function remove() {
-    if (out.current) return;
-    out.current = true;
     setBusy(true);
-    setError(null);
     try {
       const answer = await removeExamples(appId);
       done(examplesRemovedText(answer), await readAgain());
     } catch (err) {
       if (isSessionEnded(err)) {
         // The sign-in dialog says so; Remove can be pressed again once signed in.
+        setError(null);
       } else if (refusedByServer(err)) {
-        setError(failureMessage(err));
+        fail(failureMessage(err));
       } else {
         // The answer was lost: the server's count says where things stand, and a second Remove removes only what is left.
-        const now = await readAgain();
-        if (now && now.count === 0) done(EXAMPLES_NONE_LEFT, now);
-        else setError(examplesUnsureText(now ? now.count : null));
+        settle(await readAgain());
       }
     } finally {
-      out.current = false;
       setBusy(false);
+    }
+  }
+
+  /** The dialog's Try again: reads the count, never the removal. */
+  async function countAgain() {
+    setCounting(true);
+    try {
+      if (settle(await readAgain())) setToConfirm((n) => n + 1);
+    } finally {
+      setCounting(false);
     }
   }
 
@@ -91,7 +122,9 @@ export function Examples({ appId, landing }: { appId: string; landing: RefObject
       ) : null}
       <p role="status" className="examples-status">{said ? <span key={said.n}>{said.text}</span> : null}</p>
       {asking ? (
-        <ConfirmDialog question={TEMPLATE_MESSAGES.question} confirmLabel="Remove" busyText={TEMPLATE_MESSAGES.removing} busy={busy} error={error}
+        <ConfirmDialog question={TEMPLATE_MESSAGES.question} confirmLabel="Remove" busyText={TEMPLATE_MESSAGES.removing} busy={busy}
+          error={error?.text ?? null} errorKey={error?.n} confirmRef={confirm}
+          retry={error?.recount ? { held: counting, onRetry: () => void countAgain() } : undefined}
           onConfirm={() => void remove()} onCancel={() => setAsking(false)} />
       ) : null}
     </div>

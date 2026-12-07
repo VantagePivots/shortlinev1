@@ -1,10 +1,11 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { FileCounts } from '@shortline/shared';
 import { attachedFilesText } from '@shortline/shared/files';
 import { fetchFileCounts, fileCountsKey, forgetFileCounts } from '../files/api';
 import { FormAlert } from '../ui';
+import { holdProps } from './hold';
 import { listNames } from './saveFailure';
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
@@ -79,6 +80,12 @@ interface ConfirmProps {
   confirmLabel?: string;
   /** When given, a status line is there from the first draw, and says this while `busy`. */
   busyText?: string;
+  /** Changes with each failure, so the same words said again are a new alert. */
+  errorKey?: number;
+  /** A `Try again` under the alert, for a failure that a read (not the step itself) settles; held while that read is out. */
+  retry?: { held: boolean; onRetry(): void };
+  /** The button that goes ahead, for a caller that puts focus back on it. */
+  confirmRef?: Ref<HTMLButtonElement>;
   onConfirm(): void;
   onCancel(): void;
 }
@@ -89,15 +96,20 @@ interface ConfirmProps {
  * nothing, so focus never leaves the dialog and the dialog stays until the answer: a refusal is seen in it, as a new alert
  * each time.
  */
-export function ConfirmDialog({ question, counting, busy = false, error = null, confirmLabel = 'Delete', busyText, onConfirm, onCancel }: ConfirmProps) {
+export function ConfirmDialog({
+  question, counting, busy = false, error = null, confirmLabel = 'Delete', busyText, errorKey, retry, confirmRef, onConfirm, onCancel,
+}: ConfirmProps) {
   const waiting = counting?.waiting === true;
   return (
     <Modal title={waiting ? counting!.waitingTitle : question} role={waiting ? 'dialog' : 'alertdialog'} onClose={() => { if (!busy) onCancel(); }}>
       {counting ? <p role="status" className={waiting ? undefined : 'sr-only'}>{waiting ? 'Counting attached files...' : question}</p> : null}
       {busyText === undefined ? null : <p role="status" className="confirm-status">{busy ? busyText : ''}</p>}
-      {waiting || busy ? null : <FormAlert message={error} />}
+      {waiting || busy ? null : <FormAlert key={errorKey} message={error} />}
+      {retry && error && !waiting && !busy ? (
+        <button type="button" className="confirm-retry" onClick={() => { if (!retry.held) retry.onRetry(); }} {...holdProps(retry.held)}>Try again</button>
+      ) : null}
       <div className="actions">
-        {waiting ? null : <button type="button" className="danger" aria-disabled={busy || undefined} onClick={() => { if (!busy) onConfirm(); }}>{confirmLabel}</button>}
+        {waiting ? null : <button ref={confirmRef} type="button" className="danger" aria-disabled={busy || undefined} onClick={() => { if (!busy) onConfirm(); }}>{confirmLabel}</button>}
         <button type="button" autoFocus aria-disabled={busy || undefined} onClick={() => { if (!busy) onCancel(); }}>Cancel</button>
       </div>
     </Modal>
