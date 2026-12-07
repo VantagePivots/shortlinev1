@@ -9,10 +9,10 @@ import type { Params } from './params.js';
 
 /**
  * What a filter is written for: the table and the tables its lookups, rollups and formulas read from (for each field's
- * kind); today in the account's time zone, for periods; and the SQL of the record's id in the level the filter is
- * written in, for a field of files.
+ * kind); today in the account's time zone, for periods; the SQL of the record's id in the level the filter is written
+ * in, for a field of files; and who `is me` means, the person the records are read for.
  */
-export interface FilterEnv { accountId: string; table: TableDef; tables: ReadonlyMap<string, TableDef>; today: string; recordId: string }
+export interface FilterEnv { accountId: string; table: TableDef; tables: ReadonlyMap<string, TableDef>; today: string; recordId: string; me: string }
 
 /** For each field the level above refers to, the SQL that refers to its value (`ReadPlan.value`) in the level below. */
 export type ValueRefs = ReadonlyMap<string, string>;
@@ -33,8 +33,32 @@ export const likeEscape = (text: string): string => text.replace(/[\\%_]/g, '\\$
 
 const COMPARE: Partial<Record<FilterOp, string>> = { eq: '=', gt: '>', gte: '>=', lt: '<', lte: '<=' };
 
+/** Whether the person whose id is the SQL `id` is one of the account's. */
+const personExists = (id: string, p: Params, env: FilterEnv): string =>
+  `exists (select 1 from core.users as u where u.id = ${id} and u.account_id = ${p.add(env.accountId)}::uuid)`;
+
+/**
+ * A person field's condition over `v`, the id it holds. An id whose person is no longer in the account reads as no one,
+ * as the record does: it is empty, and no condition names it. `is me` and `is` compare the id held, so a rule over the
+ * field's own column can use its index; the person `is` names is looked up once, not for each record.
+ */
+function personCondition(op: FilterOp, value: Condition['value'], v: string, p: Params, env: FilterEnv): string | null {
+  if (op === 'empty') return `(${v} is null or not ${personExists(v, p, env)})`;
+  if (op === 'isMe') return `${v} = ${p.add(env.me)}::uuid`;
+  if (op === 'is') {
+    const id = `${p.add((value as LinkRef).id)}::uuid`;
+    return `(${v} = ${id} and ${personExists(id, p, env)})`;
+  }
+  return null;
+}
+
 /** The condition an operator that is not negated states over `v`; it may be null where `v` is, which `filterSql` reads as false. */
 function positive(kind: ValueKind, op: FilterOp, value: Condition['value'], v: string, p: Params, field: FieldDef, env: FilterEnv): string {
+  if (kind === 'user') {
+    const sql = personCondition(op, value, v, p, env);
+    if (sql !== null) return sql;
+    throw new Error(`no condition ${op} for a ${kind} field`);
+  }
   if (kind === 'attachment') {
     // Only `empty` reaches here; `notEmpty` is its negation.
     return `not exists (select 1 from core.files where account_id = ${p.add(env.accountId)}::uuid and table_id = ${p.add(env.table.id)}::uuid`

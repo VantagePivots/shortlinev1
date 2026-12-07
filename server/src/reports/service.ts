@@ -1,17 +1,20 @@
 // A table's saved reports: their definitions in core.reports, locked and checked like forms. Every call confines a
 // report or table id to the caller's app before anything else, so another app's or account's report answers exactly as
 // a missing one does. A definition is stored as `checkReport` returns it (a link condition's record as `{ id, label:
-// null }`) and is checked again, against the table as it is then, every time it runs; a read fills in the names of the
-// records its link conditions name. Writes hold the table's core.tables row and then the report rows they change (the
+// null }`, a person condition's the same way) and is checked again, against the table as it is then, every time it
+// runs; a read fills in the names of the records its link conditions name and of the people its person conditions name
+// (null for one no longer of the app). Writes hold the table's core.tables row and then the report rows they change (the
 // design lock order), check the body against the table as it is under that lock, and answer from what they wrote.
 // The records a body's link conditions name are looked up through the record store before the transaction, so no
 // write waits for a second connection while holding the first. Database errors a person can meet are answered plainly
 // (`busy`, `not_found`, or a field message) and logged as the reports'.
 import { randomUUID } from 'node:crypto';
 import type { AppReportSummary, Condition, ReportBody, ReportDef, ReportKind, ReportResult, ReportSummary, TableDef } from '@shortline/shared';
-import { FILTER_MESSAGES, filterLinks } from '@shortline/shared/filter';
+import { FILTER_MESSAGES, filterLinks, filterPeople } from '@shortline/shared/filter';
 import { REPORT_LIMITS, REPORT_MESSAGES, checkReport, reportFieldUses, reportNameTaken } from '@shortline/shared/reports';
+import { PERSON_MESSAGES } from '@shortline/shared/roles';
 import { authorize, type AccessContext } from '../access/authorize.js';
+import { namesInApp } from '../accounts/people.js';
 import type { Pool, PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { plainly, recordNames, type Names, type PlainWords } from '../forms/service.js';
@@ -58,6 +61,11 @@ function linkOf(c: Condition, table: TableDef, tables: ReadonlyMap<string, Table
   return field?.config?.kind === 'link' ? { target: field.config.targetTableId, id: link.id } : null;
 }
 
+/** The person a condition names, when the condition is on a person field; null otherwise. */
+function personOf(c: Condition, table: TableDef, tables: ReadonlyMap<string, TableDef>): string | null {
+  return filterPeople({ match: 'all', conditions: [c] }, { fields: table.fields, tables })[0]?.id.toLowerCase() ?? null;
+}
+
 /** A definition's conditions, or none when what is stored is not a list of them. */
 const conditionsOf = (body: ReportBody): Condition[] => {
   const conditions = own(own(body, 'filter'), 'conditions');
@@ -74,14 +82,33 @@ function wantedOf(body: ReportBody, table: TableDef, tables: ReadonlyMap<string,
   return wanted;
 }
 
-/** The body with each link condition's record named as `names` found it, or null when it did not. Nothing else changes. */
-function labelled(body: ReportBody, table: TableDef, tables: ReadonlyMap<string, TableDef>, names: Names): ReportBody {
+/** The names of people of the app, by user id (`namesInApp`). */
+type People = Map<string, string>;
+/** What a body's conditions name, as looked up: their records, by target table, and their people. */
+interface Named { names: Names; people: People }
+
+/** The people a body's person conditions name. */
+function peopleWanted(body: ReportBody, table: TableDef, tables: ReadonlyMap<string, TableDef>): string[] {
+  return conditionsOf(body).map((c) => personOf(c, table, tables)).filter((id): id is string => id !== null);
+}
+
+/** The names of the people a body's person conditions name who are people of the app now; one who is not is left out. */
+const peopleNames = (q: Queryable, ctx: AccessContext, body: ReportBody, table: TableDef, tables: ReadonlyMap<string, TableDef>) =>
+  namesInApp(q, ctx.accountId, ctx.appId, peopleWanted(body, table, tables));
+
+/**
+ * The body with each link condition's record named as `names` found it, and each person condition's person as `people`
+ * did, or null when they did not. Nothing else changes.
+ */
+function labelled(body: ReportBody, table: TableDef, tables: ReadonlyMap<string, TableDef>, names: Names, people: People): ReportBody {
   const filter = own(body, 'filter');
   if (!isObject(filter) || !Array.isArray(filter.conditions)) return body;
   const conditions = (filter.conditions as unknown[]).map((c) => {
     if (!isObject(c)) return c;
     const link = linkOf(c as unknown as Condition, table, tables);
-    return link ? { ...c, value: { id: link.id, label: names.get(link.target)?.get(link.id) ?? null } } : c;
+    if (link) return { ...c, value: { id: link.id, label: names.get(link.target)?.get(link.id) ?? null } };
+    const person = personOf(c as unknown as Condition, table, tables);
+    return person ? { ...c, value: { id: person, label: people.get(person) ?? null } } : c;
   });
   return { ...body, filter: { ...filter, conditions } } as ReportBody;
 }
@@ -98,10 +125,11 @@ interface Checked { problems: Record<string, string>; name: string; report: Repo
 
 /**
  * Every problem of a sent report, by place: its name (`checkName`), its body (`checkReport` in save mode against the
- * table and the tables it reads from) and, once the body fits and `names` are given, each link condition whose record
- * `names` did not find. `report` is the body as it is stored, null when it does not fit.
+ * table and the tables it reads from) and, once the body fits and `named` is given, each link condition whose record
+ * was not found and each person condition whose person is not one of the app's. `report` is the body as it is stored,
+ * null when it does not fit.
  */
-function checked(raw: unknown, table: TableDef, tables: ReadonlyMap<string, TableDef>, names: Names | null, wants: Wants): Checked {
+function checked(raw: unknown, table: TableDef, tables: ReadonlyMap<string, TableDef>, named: Named | null, wants: Wants): Checked {
   const problems: Record<string, string> = {};
   let name = '';
   if (wants.name) {
@@ -111,10 +139,12 @@ function checked(raw: unknown, table: TableDef, tables: ReadonlyMap<string, Tabl
   }
   const body = checkReport(raw, table, tables, 'save');
   if (!body.ok) return { problems: { ...problems, ...body.problems }, name, report: null };
-  if (names) {
+  if (named) {
     conditionsOf(body.report).forEach((c, n) => {
       const link = linkOf(c, table, tables);
-      if (link && !names.get(link.target)?.has(link.id)) problems[`filter.${n}`] = FILTER_MESSAGES.recordGone;
+      if (link && !named.names.get(link.target)?.has(link.id)) problems[`filter.${n}`] = FILTER_MESSAGES.recordGone;
+      const person = personOf(c, table, tables);
+      if (person && !named.people.has(person)) problems[`filter.${n}`] = PERSON_MESSAGES.gone;
     });
   }
   return { problems, name, report: body.report };
@@ -126,26 +156,29 @@ const refuseIf = (c: Checked): void => {
 
 /**
  * Checks a sent report against the table as read before any lock, and looks up the records its link conditions name,
- * one read per target table through the record store, with every problem together. The names found serve the check
- * under the lock and the answer.
+ * one read per target table through the record store, and the people its person conditions name, with every problem
+ * together. What was found serves the check under the lock and the answer.
  */
 async function prepare(
   pool: Pool, store: RecordStore, ctx: AccessContext, table: TableDef, raw: unknown, wants: Wants,
-): Promise<{ names: Names; report: ReportBody }> {
+): Promise<{ named: Named; report: ReportBody }> {
   const tables = await scopeOf(pool, table);
   const first = checked(raw, table, tables, null, wants);
   if (!first.report) throw invalid(first.problems);
-  const names = await recordNames(pool, store, ctx, wantedOf(first.report, table, tables));
-  const second = checked(raw, table, tables, names, wants);
+  const named = {
+    names: await recordNames(pool, store, ctx, wantedOf(first.report, table, tables)),
+    people: await peopleNames(pool, ctx, first.report, table, tables),
+  };
+  const second = checked(raw, table, tables, named, wants);
   refuseIf(second);
-  return { names, report: second.report! };
+  return { named, report: second.report! };
 }
 
 /** The same check again inside the transaction, once the table's row is held, against the table as it is now. */
-async function checkUnderLock(client: PoolClient, tableId: string, raw: unknown, names: Names, wants: Wants) {
+async function checkUnderLock(client: PoolClient, tableId: string, raw: unknown, named: Named, wants: Wants) {
   const table = (await getTable(client, tableId))!;
   const tables = await scopeOf(client, table);
-  const c = checked(raw, table, tables, names, wants);
+  const c = checked(raw, table, tables, named, wants);
   refuseIf(c);
   return { table, tables, name: c.name, report: c.report! };
 }
@@ -264,7 +297,8 @@ export async function readReport(
     if (!table) throw notFound();
     const tables = await scopeOf(pool, table);
     const names = await recordNames(pool, store, ctx, wantedOf(row.definition, table, tables));
-    return { report: toDef(row, labelled(row.definition, table, tables, names)), table };
+    const people = await peopleNames(pool, ctx, row.definition, table, tables);
+    return { report: toDef(row, labelled(row.definition, table, tables, names, people)), table };
   });
 }
 
@@ -276,11 +310,11 @@ export async function createReport(pool: Pool, store: RecordStore, ctx: AccessCo
   return plainlyReports(store.log, 'write', async () => {
     const before = await ownTable(pool, ctx, tableId);
     await requireDesign(ctx, before.id);
-    const { names } = await prepare(pool, store, ctx, before, raw, SAVE);
+    const { named } = await prepare(pool, store, ctx, before, raw, SAVE);
     const id = randomUUID();
     return designTransaction(pool, async (client) => {
       if (!(await lockTables(client, ctx.appId, [before.id])).has(before.id)) throw notFound();
-      const now = await checkUnderLock(client, before.id, raw, names, SAVE);
+      const now = await checkUnderLock(client, before.id, raw, named, SAVE);
       const { rows } = await client.query<{ n: number; next: number }>(
         'select count(*)::int as n, coalesce(max(position) + 1, 0)::int as next from core.reports where table_id = $1', [before.id],
       );
@@ -296,7 +330,7 @@ export async function createReport(pool: Pool, store: RecordStore, ctx: AccessCo
         throw err;
       }
       const row = { id, table_id: before.id, name: now.name, version: 1 };
-      return toDef(row, labelled(now.report, now.table, now.tables, names));
+      return toDef(row, labelled(now.report, now.table, now.tables, named.names, named.people));
     });
   });
 }
@@ -322,7 +356,7 @@ export async function updateReport(pool: Pool, store: RecordStore, ctx: AccessCo
     const version = sentVersion(raw);
     if (own.version !== version) throw new AppError('conflict', REPORT_MESSAGES.changed);
     const before = await ownTable(pool, ctx, own.table_id);
-    const { names } = await prepare(pool, store, ctx, before, raw, SAVE);
+    const { named } = await prepare(pool, store, ctx, before, raw, SAVE);
     return designTransaction(pool, async (client) => {
       if (!(await lockTables(client, ctx.appId, [own.table_id])).has(own.table_id)) throw notFound();
       const { rows } = await client.query<{ version: number }>(
@@ -330,7 +364,7 @@ export async function updateReport(pool: Pool, store: RecordStore, ctx: AccessCo
       );
       if (!rows[0]) throw notFound();
       if (rows[0].version !== version) throw new AppError('conflict', REPORT_MESSAGES.changed);
-      const now = await checkUnderLock(client, own.table_id, raw, names, SAVE);
+      const now = await checkUnderLock(client, own.table_id, raw, named, SAVE);
       try {
         await client.query(
           `update core.reports set name = $2, kind = $3, definition = $4::jsonb, version = version + 1, updated_at = now()
@@ -342,7 +376,7 @@ export async function updateReport(pool: Pool, store: RecordStore, ctx: AccessCo
         throw err;
       }
       const row = { id: own.id, table_id: own.table_id, name: now.name, version: version + 1 };
-      return toDef(row, labelled(now.report, now.table, now.tables, names));
+      return toDef(row, labelled(now.report, now.table, now.tables, named.names, named.people));
     });
   });
 }

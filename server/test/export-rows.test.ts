@@ -24,6 +24,20 @@ test('a number is written as the decimal text it is; one of more than 15 signifi
   expect(cellOf('1250.500000', 'number')).toEqual(number('1250.5'));
 });
 
+test('a person\'s cell is their name, and a summary grouped by a person writes the names', () => {
+  const dana = '0b9d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
+  expect([cellOf({ id: dana, label: 'Dana Reyes' }, 'user'), cellOf({ id: dana, label: '=HYPERLINK("x")' }, 'user'), cellOf(null, 'user')])
+    .toEqual([text('Dana Reyes'), text('=HYPERLINK("x")'), EMPTY]);
+  const table: TableDef = { id: 't', appId: 'a', name: 'Work Orders', labelFieldId: null, fields: [field('who', 'Assigned To', 'user')] };
+  const report: SummaryParts = { kind: 'summary', groups: [{ fieldId: 'who', bucket: null, dir: 'asc' }], values: [] };
+  const result: SummaryResult = { kind: 'summary', truncated: false, total: { count: 3, values: [] }, groups: [
+    { value: dana, label: 'Dana Reyes', count: 2, values: [], groups: null },
+    { value: null, label: '(empty)', count: 1, values: [], groups: null },
+  ] };
+  expect(summaryLines(report, table, ['user'], result)).toEqual({
+    header: ['Assigned To', 'Count'], rows: [[text('Dana Reyes'), number('2')], [EMPTY, number('1')]] });
+});
+
 const field = (id: string, name: string, type: FieldDef['type']): FieldDef => ({ id, tableId: 't', name, type, required: false, position: 0, options: null, config: null });
 
 test('a list is its fields\' names, then one line for each record in the order the batches come in', async () => {

@@ -32,6 +32,8 @@ export function isFileKey(key: unknown): key is string {
 
 export const linkConstraintName = (fieldId: string): string => `k_${hex(fieldId)}`;
 export const linkIndexName = (fieldId: string): string => `i_${hex(fieldId)}`;
+/** The index of a person field's column, which `is me` and a rule naming a person read through. */
+export const userIndexName = (fieldId: string): string => `ui_${hex(fieldId)}`;
 export const labelAlias = (fieldId: string): string => `l_${hex(fieldId)}`;
 export const formulaAlias = (fieldId: string): string => `x_${hex(fieldId)}`;
 

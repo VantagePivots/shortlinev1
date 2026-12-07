@@ -1,5 +1,5 @@
 import { BUCKETS, bucketLabel, isDay } from './dates.js';
-import { FIELD_GONE_NAME, cleanFilter, fieldValueKind, filterProblems, filterText } from './filter.js';
+import { FIELD_GONE_NAME, PERSON_GONE_NAME, cleanFilter, fieldValueKind, filterProblems, filterText } from './filter.js';
 import type { CheckMode } from './filter.js';
 import type {
   ChartType, DateBucket, FieldDef, Filter, GroupValue, ListParts, ReportBody, ReportChart, ReportGroup, ReportTotal, SortDir, SortLevel, SummaryParts, TableDef, TotalFn, ValueKind,
@@ -259,9 +259,11 @@ export function reportFieldUses(report: ReportBody): { uses: Set<string>; shows:
 // ---------------------------------------------------------------------------------------------------------------
 // In words
 
-/** A group's name as people read it: `(empty)` for none, `Yes` or `No` for a checkbox (as `values.ts` words it), a date by its bucket. */
+/** A group's name as people read it: `(empty)` for none, `Yes` or `No` for a checkbox (as `values.ts` words it), a date by its bucket; never a person's id. */
 export function groupLabel(value: GroupValue, kind: ValueKind, bucket: DateBucket | null): string {
   if (value === null || value === '') return EMPTY_GROUP;
+  // A person's group is named by the person's name, which the statement that groups reads; their id is never shown.
+  if (kind === 'user') return PERSON_GONE_NAME;
   if (kind === 'checkbox' && typeof value === 'boolean') return value ? 'Yes' : 'No';
   if (kind === 'date' && isDay(value)) return bucketLabel(value, bucket ?? 'day');
   return String(value);

@@ -13,6 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
 import { ATTACHMENT_CANT } from '@shortline/shared/files';
+import { PERSON_CANT } from '@shortline/shared/roles';
 import { checkFormula, formulaErrorText, recordNameField } from '@shortline/shared/formula';
 import { authorize, type AccessContext } from '../access/authorize.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
@@ -23,11 +24,11 @@ import {
   appChanging, fieldColumns, isDeadlock, isForeignKeyViolation, isQueryCanceled, isUniqueViolation, isUuid, notFound, toFieldDef,
   validateName, type FieldRow,
 } from '../lib/common.js';
-import { columnName, linkIndexName, qualified, quoteIdent } from '../tenant/names.js';
+import { columnName, linkIndexName, qualified, quoteIdent, userIndexName } from '../tenant/names.js';
 import { dependentsOfField, dependentsOfTable } from './dependents.js';
 import { checkFieldConfig, formulaTextOf, tablesToLock } from './fieldConfig.js';
 import { brokenDependents } from './formulaDesign.js';
-import { PG_TYPE, hasColumn, isCalculatedType, isFieldType, isPlainType, linkColumnSql } from './fieldTypes.js';
+import { PG_TYPE, hasColumn, isCalculatedType, isFieldType, isPlainType, linkColumnSql, userColumnSql } from './fieldTypes.js';
 import { getTable, getTables, withFormulaText } from './load.js';
 
 export { getTable };
@@ -121,12 +122,13 @@ export async function createTable(pool: Pool, ctx: AccessContext, rawName: strin
 const notALabelField = () => invalid({ labelFieldId: 'Choose a field of this table that is not a link, lookup or rollup' });
 const labelFormulaNotSimple = () => invalid({ labelFieldId: "This formula uses a lookup or rollup, so it can't name records" });
 const labelAttachment = () => invalid({ labelFieldId: ATTACHMENT_CANT.nameRecords });
+const labelPerson = () => invalid({ labelFieldId: PERSON_CANT.nameRecords });
 
 /**
  * Applies a checked change to a table's name and the field its records are named by, in one transaction: the table
  * row, then the chosen field's row (the design lock order). The field must be a plain field or a simple formula of
  * this very table; a link, lookup or rollup, or any other id (one deleted meanwhile included), gets the same field
- * message, and a formula that is not simple and an attachment field each get their own.
+ * message, and a formula that is not simple, an attachment field and a person field each get their own.
  */
 async function changeTable(
   pool: Pool, ctx: AccessContext, tableId: string, change: { name?: string; labelFieldId?: string | null },
@@ -154,6 +156,7 @@ async function changeTable(
         // A field may be chosen exactly when the shared record-name rule would name records by it.
         if (recordNameField(own.fields, chosen.id) !== chosen) {
           if (chosen.type === 'formula') throw labelFormulaNotSimple();
+          if (chosen.type === 'user') throw labelPerson();
           throw chosen.type === 'attachment' ? labelAttachment() : notALabelField();
         }
       }
@@ -318,9 +321,13 @@ export async function addField(
     }
     const own = qualified(ctx.accountId, tableId);
     const column = quoteIdent(columnName(id));
-    // Only a plain field and a link get a column (hasColumn); a calculated field and an attachment field run no DDL.
+    // Only a plain field, a link and a person field get a column (hasColumn); a calculated field and an attachment field
+    // run no DDL. A person field's column refers to nothing, so adding it locks only its own record table.
     if (isPlainType(type)) {
       await client.query(`alter table ${own} add column ${column} ${PG_TYPE[type]}`);
+    } else if (type === 'user') {
+      await client.query(`alter table ${own} add column ${column} ${userColumnSql()}`);
+      await client.query(`create index ${quoteIdent(userIndexName(id))} on ${own} (${column})`);
     } else if (config?.kind === 'link') {
       if (config.targetTableId !== tableId.toLowerCase()) {
         await client.query(`lock table ${qualified(ctx.accountId, config.targetTableId)} in share row exclusive mode`);
@@ -482,7 +489,8 @@ export async function deleteField(pool: Pool, ctx: AccessContext, fieldId: strin
     if (dependents.length > 0) throw new AppError('conflict', `Other fields depend on this field: ${dependents.join(', ')}`);
     await reportsWithoutField(client, current.table_id, current.id);
     if (hasColumn(current.type)) {
-      // Dropping a link column drops its constraint and index with it; the target table is locked first, as for a link add.
+      // Dropping a link or person column drops its index (and a link's constraint) with it; a link's target table is
+      // locked first, as for a link add.
       const config = current.config;
       if (config?.kind === 'link' && config.targetTableId !== current.table_id) {
         await client.query(`lock table ${qualified(ctx.accountId, config.targetTableId)} in share row exclusive mode`);

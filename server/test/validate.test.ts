@@ -1,5 +1,5 @@
 import type { FieldDef, FieldType } from '@shortline/shared';
-import { checkFileIds, isMissingInput, validateRecordInput } from '../src/records/validate.js';
+import { checkFileIds, checkValue, isMissingInput, validateRecordInput } from '../src/records/validate.js';
 
 const F = (id: string, type: FieldType, extra: Partial<FieldDef> = {}): FieldDef =>
   ({ id, tableId: 't', name: id, type, required: false, position: 0, options: null, config: null, ...extra });
@@ -209,6 +209,12 @@ test('a link takes a record id as text, and blank clears it', () => {
   expect(validateRecordInput(linkFields, { l: '12', r: '9223372036854775807' }, 'update', new Set()))
     .toEqual({ ok: true, values: { l: '12', r: '9223372036854775807' } });
   expect(validateRecordInput(linkFields, { l: '' }, 'update', new Set())).toEqual({ ok: true, values: { l: null } });
+});
+test('a person field takes a person\'s id, in any capitals, or nothing', () => {
+  const person = F('p', 'user');
+  const PICK = 'Pick a person from the list';
+  expect([checkValue(person, ''), checkValue(person, '0B9D2C3E-4F5A-4B6C-8D7E-9F0A1B2C3D4E'), checkValue(person, 'x'), checkValue(person, 7)])
+    .toEqual([{ value: null }, { value: '0b9d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e' }, { error: PICK }, { error: PICK }]);
 });
 test('a required link must be given on create', () => {
   expect(validateRecordInput(linkFields, { x: 'a' }, 'create', new Set())).toEqual({ ok: false, fields: { r: 'This field is required' } });

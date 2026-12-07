@@ -2,6 +2,7 @@ import type { FieldDef } from '@shortline/shared';
 import { FILE_LIMITS, FILE_UNAVAILABLE, FILES_NOT_A_LIST, TOO_MANY_FILES } from '@shortline/shared/files';
 import { isRecordId } from '@shortline/shared/filter';
 import { UNKNOWN_FIELD } from '@shortline/shared/forms';
+import { PERSON_MESSAGES } from '@shortline/shared/roles';
 import { isUuid, NUMBER_PATTERN } from '../lib/common.js';
 import { hasColumn, isCalculatedType } from '../schema/fieldTypes.js';
 
@@ -41,7 +42,11 @@ function isRealDate(s: string): boolean {
 const isCalculated = (field: FieldDef): boolean => isCalculatedType(field.type);
 const READ_ONLY = "You can't change this field";
 
-/** A value for a plain field or a link as it is stored (an id for a link), or the message saying what is wrong with it. */
+/**
+ * A value for a plain field, a link or a person field as it is stored (a record id for a link, a person's id in lower
+ * case for a person field), or the message saying what is wrong with it. Whether the person is one of the app's is the
+ * store's to ask.
+ */
 export function checkValue(field: FieldDef, v: unknown): Checked {
   switch (field.type) {
     case 'text':
@@ -72,6 +77,9 @@ export function checkValue(field: FieldDef, v: unknown): Checked {
     case 'link':
       if (v === '') return good(null);
       return isRecordId(v) ? good(v) : bad('Pick a record from the list');
+    case 'user':
+      if (v === '') return good(null);
+      return isUuid(v) ? good(v.toLowerCase()) : bad(PERSON_MESSAGES.pick);
     default:
       return bad('This field is calculated');
   }

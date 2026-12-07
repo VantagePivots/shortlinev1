@@ -5,6 +5,7 @@
 import type { CellValue, FieldDef, FormulaType, LinkConfig, PlainFieldType, RecordDto, TableDef } from '@shortline/shared';
 import { formulaRefs, plainFieldKind, readFormulaConfig, recordNameField, rollupTargetProblem } from '@shortline/shared/formula';
 import type { Decision } from '../access/authorize.js';
+import { personNameSql } from '../accounts/people.js';
 import { isPlainType } from '../schema/fieldTypes.js';
 import { columnName, formulaAlias, formulaStepAlias, labelAlias, qualified, quoteIdent } from '../tenant/names.js';
 import {
@@ -18,15 +19,16 @@ export interface RelatedTable { table: TableDef; decision: Decision }   // the c
 export type Related = ReadonlyMap<string, RelatedTable>;                // keyed by table id
 
 /**
- * What a field's raw value turns into: a number, a link, or the text or boolean Postgres returns (dates as 'YYYY-MM-DD');
- * or, for an attachment field, its files, which are not in the select list and are read apart (`filesOfRecords`).
+ * What a field's raw value turns into: a number, a link (a person too: `{ id, label }`), or the text or boolean
+ * Postgres returns (dates as 'YYYY-MM-DD'); or, for an attachment field, its files, which are not in the select list and
+ * are read apart (`filesOfRecords`).
  */
 export type ReadAs = 'number' | 'link' | 'as-is' | 'files';
 
 /**
  * What the records are read for: the account's time zone, for today(); the formula budget, FORMULA_BUDGET when not
  * given; and, for a plan that chooses records without naming them, the fields it needs (`only`, see `buildReadPlan`)
- * and the link fields among them whose linked record's name it reads, to sort or group by (`labels`; none when not given).
+ * and the link and person fields among them whose name it reads, to sort or group by (`labels`; none when not given).
  */
 export interface ReadEnv { timeZone: string; budget?: FormulaBudget; only?: ReadonlySet<string>; labels?: ReadonlySet<string> }
 
@@ -35,14 +37,17 @@ export interface ReadPlan {
   select: string;                                           // select list over alias r
   label: string;                                            // this table's label over alias r; may read the subqueries in `from`, so use it only with them
   sort(fieldId: string): SortKey | null;                    // null for a field the caller cannot read
-  value(fieldId: string): ValueSql | null;                  // a link's record id, else exactly `sort`; null for a field the caller cannot read or files
+  value(fieldId: string): ValueSql | null;                  // a link's record id, a person's id, else exactly `sort`; null for a field the caller cannot read or files
   readAs: ReadonlyMap<string, ReadAs>;                      // keyed by field id, one entry per readable field
   from: string;                                             // the formula subqueries that follow '<T> as r'; '' when there are none
   formulaCost: FormulaCost;                                 // the most formula SQL and data one statement of this plan carries
 }
 
 export interface SortKey { sql: string; cast: SortCast }
-/** A field's value over alias r, as a filter, a grouping or a total reads it: a link reads as its record's id. */
+/**
+ * A field's value over alias r, as a filter, a grouping or a total reads it: a link reads as its record's id, and a person
+ * field as the id stored, whether or not that person is still in the account (the filter and the grouping ask).
+ */
 export interface ValueSql { sql: string; cast: SortCast | 'link' }
 
 const SORT_CAST: Record<PlainFieldType, SortCast> = {
@@ -319,9 +324,9 @@ function keepingParamsOnlyIfUsed<T>(p: Params, attempt: () => T | null): T | nul
  *
  * With `env.only`, the plan chooses records and names none of them: it reads only the fields `neededFields` gives,
  * compiles only the formulas among them (so `from` holds only their subqueries), and has no record label (`label` is
- * '' and the select list has no `_label`). A link field of `only` reads its linked record's name only when it is in
- * `env.labels`; any other has just its record id (in `select` and `value`) and no `sort`, so nothing is bound for a
- * name no statement reads. It spends the budget in the same order over fewer formulas, so it reads every field of
+ * '' and the select list has no `_label`). A link or person field of `only` reads its name only when it is in
+ * `env.labels`; any other has just its id (in `select` and `value`) and no `sort`, so nothing is bound for a name no
+ * statement reads. It spends the budget in the same order over fewer formulas, so it reads every field of
  * `only` that the plan without it reads. Without `only` nothing here changes.
  */
 export function buildReadPlan(
@@ -376,6 +381,18 @@ export function buildReadPlan(
         select: [`r.${c}::text as ${c}`, `${shownLabel} as ${quoteIdent(labelAlias(f.id))}`],
         readAs: 'link',
         sort: { sql: shownLabel, cast: 'text' },
+      };
+    }
+    if (f.type === 'user') {
+      // A plan that chooses records reads a person's name only when asked to, as for a link.
+      if (needed !== null && !env.labels?.has(f.id)) return { select: [`r.${c}::text as ${c}`], readAs: 'link', sort: null };
+      // The name is looked up in this account only, so an id of anyone else's reads as no one; and so does the id of a
+      // person no longer in it, whose value then reads as empty too.
+      const name = `(select ${personNameSql('u')} from core.users as u where u.id = r.${c} and u.account_id = ${p.add(accountId)}::uuid)`;
+      return {
+        select: [`case when ${name} is null then null else r.${c}::text end as ${c}`, `${name} as ${quoteIdent(labelAlias(f.id))}`],
+        readAs: 'link',
+        sort: { sql: name, cast: 'text' },
       };
     }
     if (f.type === 'lookup' && config?.kind === 'lookup') {

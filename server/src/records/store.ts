@@ -6,6 +6,8 @@ import type { AccessContext, Action, Authorize, Decision } from '../access/autho
 import { FILTER_MESSAGES, fieldValueKind, isRecordId } from '@shortline/shared/filter';
 import { todayIn } from '@shortline/shared/forms';
 import { EMPTY_GROUP, REPORT_LIMITS, REPORT_MESSAGES, checkReport, groupLabel, reportFieldUses } from '@shortline/shared/reports';
+import { PERSON_MESSAGES } from '@shortline/shared/roles';
+import { peopleOfApp } from '../accounts/people.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
@@ -19,7 +21,7 @@ import { Params } from './params.js';
 import type { ExportRecord } from '../export/rows.js';
 import { ValueLevel, foldText, groupSql, totalSql, type GroupSql } from './reportSql.js';
 import { buildReadPlan, relatedTableIds, rowToDto, rowToExport, type ReadPlan, type Related, type RelatedTable, type SortCast } from './readPlan.js';
-import { validateRecordInput } from './validate.js';
+import { checkValue, validateRecordInput } from './validate.js';
 
 export interface ListOptions {
   limit?: number; cursor?: string; sort?: string; dir?: 'asc' | 'desc';   // sort: field id or 'id'
@@ -205,6 +207,35 @@ export class RecordStore {
   private bound(p: Params): unknown[] {
     if (p.values.length > this.limits.boundValues) throw appChanging();
     return p.values;
+  }
+
+  /** Who `is me` means for this caller. */
+  private me(ctx: AccessContext): string {
+    return ctx.userId;
+  }
+
+  /**
+   * A save's field messages: those `validateRecordInput` found (`checked`), with `PERSON_MESSAGES.pick` under each person
+   * field whose sent person, as `checkValue` accepted it, is not one of the app's people. The sent people are looked up
+   * in one statement, even when the save has other problems, so every message of a save is told at once. Throws them
+   * all when there are any; gives the checked values otherwise.
+   */
+  private async checkedInput(
+    ctx: AccessContext, fields: FieldDef[], input: Record<string, unknown>, checked: ReturnType<typeof validateRecordInput>,
+  ): Promise<Extract<ReturnType<typeof validateRecordInput>, { ok: true }>> {
+    const problems: Record<string, string> = checked.ok ? {} : { ...checked.fields };
+    const sent = new Map<string, string>();
+    for (const f of fields) {
+      if (f.type !== 'user' || Object.hasOwn(problems, f.id) || !Object.hasOwn(input, f.id) || input[f.id] === undefined) continue;
+      const value = checkValue(f, input[f.id]);
+      if ('value' in value && typeof value.value === 'string') sent.set(f.id, value.value);
+    }
+    if (sent.size > 0) {
+      const people = await this.guarded(() => peopleOfApp(this.pool, ctx.accountId, ctx.appId, [...sent.values()]));
+      for (const [fieldId, id] of sent) if (!people.has(id)) problems[fieldId] = PERSON_MESSAGES.pick;
+    }
+    if (!checked.ok || Object.keys(problems).length > 0) throw new AppError('invalid', 'Some fields need attention', problems);
+    return checked;
   }
 
   /** Asks `authorize` first, then refuses a table that is not in the caller's app. */
@@ -434,8 +465,7 @@ export class RecordStore {
   async create(ctx: AccessContext, table: TableDef, input: Record<string, unknown>): Promise<RecordDto> {
     const decision = await this.decide(ctx, table, 'add');
     const fields = this.visibleFields(table, decision);
-    const checked = validateRecordInput(fields, input, 'create', decision.readOnlyFieldIds);
-    if (!checked.ok) throw new AppError('invalid', 'Some fields need attention', checked.fields);
+    const checked = await this.checkedInput(ctx, fields, input, validateRecordInput(fields, input, 'create', decision.readOnlyFieldIds));
 
     const p = new Params();
     const cols = ['created_by', 'updated_by'];
@@ -462,8 +492,7 @@ export class RecordStore {
       throw new AppError('invalid', 'Reload the record and try again');
     }
     const fields = this.visibleFields(table, decision);
-    const checked = validateRecordInput(fields, input, 'update', decision.readOnlyFieldIds);
-    if (!checked.ok) throw new AppError('invalid', 'Some fields need attention', checked.fields);
+    const checked = await this.checkedInput(ctx, fields, input, validateRecordInput(fields, input, 'update', decision.readOnlyFieldIds));
 
     const target = qualified(ctx.accountId, table.id);
     const p = new Params();
@@ -573,7 +602,7 @@ export class RecordStore {
     const fullParams = new Params();
     const full = await this.plan(ctx, table, decision, fullParams, { related, timeZone });
     const chooseParams = new Params();
-    // A link is sorted and grouped by its linked record's name, so only those read it.
+    // A link is sorted and grouped by its linked record's name, and a person field by the person's, so only those read it.
     const labels = new Set(report.kind === 'list'
       ? [...report.sort.map((s) => s.fieldId), ...(report.groupBy ? [report.groupBy.fieldId] : [])]
       : report.groups.map((g) => g.fieldId));
@@ -669,7 +698,7 @@ export class RecordStore {
       from = `select q.*, ${named.join(', ')} from (${from}) as q`;
     }
     const cond = filterSql(report.filter, refs, p, {
-      accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId,
+      accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId, me: this.me(ctx),
     });
     return { g, kind, grouping, order, totalRefs, kept: `from (${from}) as q${cond ? ` where ${cond}` : ''}` };
   }
@@ -914,7 +943,7 @@ export class RecordStore {
       const valueRefs = report.values.map((v) => level.add(choose.value(v.fieldId)!.sql));
 
       const cond = filterSql(report.filter, refs, p, {
-        accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId,
+        accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId, me: this.me(ctx),
       });
       const fenced = `select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from}`
         + `${decision.recordFilter ? ` where ${p.fragment(decision.recordFilter)}` : ''} offset 0`;

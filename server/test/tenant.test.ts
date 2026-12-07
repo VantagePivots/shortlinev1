@@ -2,7 +2,7 @@ import { trackHarnesses } from './harness.js';
 import { withTransaction } from '../src/db.js';
 import {
   schemaName, tableName, columnName, quoteIdent, qualified, linkConstraintName, linkIndexName, labelAlias, fieldIdFromConstraint,
-  formulaAlias, formulaStepAlias,
+  formulaAlias, formulaStepAlias, userIndexName,
 } from '../src/tenant/names.js';
 import { createTenantSchema } from '../src/tenant/schema.js';
 
@@ -49,6 +49,11 @@ test('createTenantSchema makes an empty schema', async () => {
   const { rowCount } = await h.pool.query(
     `select 1 from information_schema.schemata where schema_name = $1`, [schemaName(id)]);
   expect(rowCount).toBe(1);
+});
+
+test('a person field\'s index is named from its id', () => {
+  expect(userIndexName(id.toUpperCase())).toBe('ui_0b9d2c3e4f5a4b6c8d7e9f0a1b2c3d4e');
+  expect(() => userIndexName('x"; drop')).toThrow('not a uuid');
 });
 
 test('link constraint, index and label alias names come from the field id', () => {

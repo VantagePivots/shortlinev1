@@ -102,3 +102,21 @@ test('the people of an app are read within its account only', async () => {
     expect([res.statusCode, res.json().error.code]).toEqual([404, 'not_found']);
   }
 });
+
+test('two people of an app with one name are told apart in its list by their emails', async () => {
+  const h = await makeHarness();
+  const o = await h.signUpVerified('dana@calawayfarms.com');
+  const appId = (await post(h, '/api/apps', { name: 'Shop' }, o.cookie)).json().id as string;
+  const [other, ben, out] = [await h.invitedMember(o.cookie, 'dana@example.com'), await h.invitedMember(o.cookie, 'ben@example.com'),
+    await h.invitedMember(o.cookie, 'out@example.com')];
+  await h.pool.query('update core.users set name = v.name from (values ($1::uuid, $2), ($3::uuid, $4), ($5::uuid, $6), ($7::uuid, $8)) as v(id, name) where core.users.id = v.id',
+    [o.userId, 'Dana Reyes', other.userId, 'dana reyes', ben.userId, 'Ben Calaway', out.userId, 'Ben Calaway']);
+  await addAdmin(h.pool, appId, other.userId);
+  await addAdmin(h.pool, appId, ben.userId);
+  // Ben Calaway's namesake has no place in the app, so Ben's name stands alone.
+  const [first, second] = [o.userId, other.userId].sort();
+  const named = (id: string) => (id === o.userId ? 'Dana Reyes (dana@calawayfarms.com)' : 'dana reyes (dana@example.com)');
+  const people = [{ userId: ben.userId, name: 'Ben Calaway' }, { userId: first!, name: named(first!) }, { userId: second!, name: named(second!) }];
+  expect(await appPeople(h.pool, o.accountId, appId)).toEqual(people);
+  expect((await h.app.inject({ method: 'GET', url: `/api/apps/${appId}/people`, headers: { cookie: o.cookie } })).json()).toEqual(people);
+});

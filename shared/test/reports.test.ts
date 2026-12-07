@@ -107,6 +107,11 @@ test('groups are named as people read them', () => {
   expect(EMPTY_GROUP).toBe('(empty)');
 });
 
+test('a person\'s group is never named by their id: the statement that groups names it; given only the id, it is someone no longer in the app', () => {
+  const id = '0b9d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
+  expect([groupLabel(id, 'user', null), groupLabel(null, 'user', null)]).toEqual(['a person no longer in this app', EMPTY_GROUP]);
+});
+
 test('a report in plain words', () => {
   const overdue: ReportBody = { ...open, filter: { match: 'all', conditions: [...open.filter.conditions, { fieldId: 'opened', op: 'onOrBefore', value: { period: 'today' } }] } };
   expect(describeReport(overdue, wo)).toBe('Work Orders where Status is not Done and Opened is on or before today, grouped by Equipment, sorted by Opened');
