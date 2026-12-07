@@ -4,8 +4,8 @@
 // a field change in between, the store answers from the table as it then is (a field gone is the plain `busy` clash,
 // a link default's record gone is that field's message), and the next try reads the form afresh.
 import type { FieldDef, FormDef, FormField, LinkValue, RecordDto, TableDef } from '@shortline/shared';
-import { NOT_ON_FORM, TODAY_DEFAULT, formInputs, isFormInputField, isRequiredOn } from '@shortline/shared/forms';
-import type { AccessContext, Decision } from '../access/authorize.js';
+import { GIVEN_VALUE_BROKEN, NOT_ON_FORM, TODAY_DEFAULT, formInputs, isFormInputField, isRequiredOn } from '@shortline/shared/forms';
+import { authorize, type AccessContext, type Decision } from '../access/authorize.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
@@ -118,37 +118,52 @@ async function accountToday(pool: Pool, store: RecordStore, accountId: string): 
 
 const refused = (fields: Record<string, string>) => new AppError('invalid', 'Some fields need attention', fields);
 
-/** What a writer's decision lets them do with the table's fields, for `formValues`. */
-const writerOf = (decision: Decision): FormWriter => ({
-  hidden: decision.hiddenFieldIds, readOnly: decision.readOnlyFieldIds, fills: new Set(decision.fill?.fieldIds ?? []),
+/**
+ * What a writer's decision lets them do with the table's fields, for `formValues`. For a writer who does not design the
+ * table, a hidden entry whose default no longer reads (`stale`) is not an input either: the designer hid the field, and
+ * only the designer can mend its default.
+ */
+const writerOf = (decision: Decision, stale: ReadonlySet<string>): FormWriter => ({
+  hidden: new Set([...decision.hiddenFieldIds, ...stale]), readOnly: decision.readOnlyFieldIds,
+  fills: new Set(decision.fill?.fieldIds ?? []),
 });
 
 /**
- * A refused form save, with every message the store would add: a person sent who is not one of the app's people is
- * told now, beside the form's own messages, not on the next try.
+ * A refused form save, with every message the store would add (a person who is not of the app, a link to a record the
+ * writer may not see), so all of them are told now, beside the form's own, not on the next try. With `broken` (a hidden
+ * default no longer reads, for a writer who cannot mend it) the answer's message is `GIVEN_VALUE_BROKEN`, as the store's
+ * is, with `fields` only when there are messages under fields the writer receives.
  */
 async function refusal(
-  store: RecordStore, ctx: AccessContext, table: TableDef, writer: FormWriter, input: Record<string, unknown>, fields: Record<string, string>,
+  store: RecordStore, ctx: AccessContext, table: TableDef, decision: Decision, input: Record<string, unknown>,
+  fields: Record<string, string>, broken = false,
 ): Promise<AppError> {
-  const shown = table.fields.filter((f) => !writer.hidden.has(f.id));
-  const people = await store.unknownPeople(ctx, shown, input, new Set(Object.keys(fields)));
-  return refused({ ...fields, ...people });
+  const problems = { ...fields, ...(await store.sentProblems(ctx, table, decision, input, new Set(Object.keys(fields)))) };
+  if (!broken) return refused(problems);
+  return Object.keys(problems).length > 0 ? new AppError('invalid', GIVEN_VALUE_BROKEN, problems) : new AppError('invalid', GIVEN_VALUE_BROKEN);
 }
+
+/** Whether the person designs the table: a designer mends a stale hidden default, anyone else is told to ask them. */
+const designs = async (ctx: AccessContext, table: TableDef): Promise<boolean> => (await authorize(ctx, 'design', table.id)).allowed;
 
 /**
  * Makes a record through a custom form. The writer's own values go to the store as their input; the form's hidden
- * defaults go as values the server gives (`set`), saved whether or not the writer sees or may change their fields.
+ * defaults go as values the server gives (`set`), saved whether or not the writer sees or may change their fields. A
+ * hidden default that no longer reads is, for its designer, no default (the field is taken as an input, as it always
+ * was); anyone else is refused with `GIVEN_VALUE_BROKEN`, together with the other messages of the save.
  */
 export async function createThroughForm(
   pool: Pool, store: RecordStore, ctx: AccessContext, formId: string, input: Record<string, unknown>,
 ): Promise<RecordDto> {
-  const { form, table } = await readForm(pool, store, ctx, formId, { whole: true });
-  const writer = writerOf(await store.decide(ctx, table, 'add'));
+  const { form, table, stale } = await readForm(pool, store, ctx, formId, { whole: true });
+  const decision = await store.decide(ctx, table, 'add');
+  const broken = stale.size > 0 && !(await designs(ctx, table));
+  const writer = writerOf(decision, broken ? stale : new Set());
   const defaults = hiddenDefaults(form, table);
   const needsToday = defaults.some(({ entry, field }) => isToday(entry, field));
   const today = needsToday ? await accountToday(pool, store, ctx.accountId) : null;
   const checked = formValues(form, table, input, 'create', today, writer);
-  if (!checked.ok) throw await refusal(store, ctx, table, writer, input, checked.fields);
+  if (!checked.ok || broken) throw await refusal(store, ctx, table, decision, input, checked.ok ? {} : checked.fields, broken);
   const given = new Set(defaults.map(({ field }) => field.id));
   const own: Record<string, unknown> = {};
   const set: Record<string, unknown> = {};
@@ -156,14 +171,18 @@ export async function createThroughForm(
   return store.create(ctx, table, own, { set });
 }
 
-/** Changes a record through a custom form: only the form's inputs, and only those sent. */
+/**
+ * Changes a record through a custom form: only the form's inputs, and only those sent. A hidden entry whose default
+ * no longer reads is an input only for its designer.
+ */
 export async function updateThroughForm(
   pool: Pool, store: RecordStore, ctx: AccessContext, formId: string, recordId: string,
   version: number, input: Record<string, unknown>,
 ): Promise<RecordDto> {
-  const { form, table } = await readForm(pool, store, ctx, formId, { whole: true });
-  const writer = writerOf(await store.decide(ctx, table, 'change'));
+  const { form, table, stale } = await readForm(pool, store, ctx, formId, { whole: true });
+  const decision = await store.decide(ctx, table, 'change');
+  const writer = writerOf(decision, stale.size > 0 && !(await designs(ctx, table)) ? stale : new Set());
   const checked = formValues(form, table, input, 'update', null, writer);
-  if (!checked.ok) throw await refusal(store, ctx, table, writer, input, checked.fields);
+  if (!checked.ok) throw await refusal(store, ctx, table, decision, input, checked.fields);
   return store.update(ctx, table, recordId, version, checked.values);
 }

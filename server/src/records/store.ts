@@ -232,10 +232,10 @@ export class RecordStore {
   /**
    * `PERSON_MESSAGES.pick` under each person field of `fields` whose value in `input`, as `checkValue` accepts it, is not
    * one of the app's people; a field in `skip` (one that already has a message) is not looked at. The sent people are
-   * looked up in one statement, and none when no person is sent.
+   * looked up in one statement, and none when no person is sent. `fields` must be the writer's own fields.
    */
-  async unknownPeople(
-    ctx: AccessContext, fields: readonly FieldDef[], input: Record<string, unknown>, skip: ReadonlySet<string> = new Set(),
+  private async unknownPeople(
+    ctx: AccessContext, fields: readonly FieldDef[], input: Record<string, unknown>, skip: ReadonlySet<string>,
   ): Promise<Record<string, string>> {
     const problems: Record<string, string> = {};
     const sent = new Map<string, string>();
@@ -252,33 +252,63 @@ export class RecordStore {
   }
 
   /**
-   * A save's messages, told at once even when it has other problems: those `validateRecordInput` found (`checked`),
-   * those of `unknownPeople`, a link to a record the writer may not see (`linksInSight`), and `given`, the problems of
-   * values the server gives the record under fields the writer receives. With `broken` (a value the server gives does
-   * not fit a field the writer does not receive) the answer's own message is `GIVEN_VALUE_BROKEN`, with `fields` only
-   * when there are messages under fields they receive. Throws when there is anything to tell; gives the checked values
-   * otherwise.
+   * The messages a save's sent values earn beyond `validateRecordInput`'s, under the fields `decision` lets its writer
+   * receive (any other field in `input` is not looked at): a person who is not one of the app's people, and a link to a
+   * record the writer may not see. A field in `skip` (one that already has a message) is not looked at. A caller that
+   * refuses a save before the store does (a form) adds these, so every message of the save is told at once.
    */
-  private async checkedInput(
-    ctx: AccessContext, table: TableDef, fields: FieldDef[], input: Record<string, unknown>, checked: Validated,
-    given: { problems?: Record<string, string>; broken?: boolean } = {},
-  ): Promise<Extract<Validated, { ok: true }>> {
-    const problems: Record<string, string> = { ...(checked.ok ? {} : checked.fields), ...given.problems };
-    Object.assign(problems, await this.unknownPeople(ctx, fields, input, new Set(Object.keys(problems))));
+  async sentProblems(
+    ctx: AccessContext, table: TableDef, decision: Decision, input: Record<string, unknown>, skip: ReadonlySet<string> = new Set(),
+  ): Promise<Record<string, string>> {
+    const fields = this.visibleFields(table, decision);
+    const problems = await this.unknownPeople(ctx, fields, input, skip);
     const links = new Map<string, string>();
     for (const f of fields) {
-      if (f.type !== 'link' || Object.hasOwn(problems, f.id) || !Object.hasOwn(input, f.id) || input[f.id] === undefined) continue;
+      if (f.type !== 'link' || skip.has(f.id) || Object.hasOwn(problems, f.id) || !Object.hasOwn(input, f.id) || input[f.id] === undefined) continue;
       const value = checkValue(f, input[f.id]);
       if ('value' in value && typeof value.value === 'string') links.set(f.id, value.value);
     }
-    Object.assign(problems, await this.linksInSight(ctx, table, links));
+    return { ...problems, ...(await this.linksInSight(ctx, table, links)) };
+  }
+
+  /**
+   * A save's messages, told at once even when it has other problems: those `validateRecordInput` found (`checked`),
+   * those of `sentProblems`, and `given`, the problems of values the server gives the record under fields the writer
+   * receives. With `broken` (a value the server gives does not fit a field the writer does not receive) the answer's own
+   * message is `GIVEN_VALUE_BROKEN`, with `fields` only when there are messages under fields they receive. Throws when
+   * there is anything to tell; gives the checked values otherwise.
+   */
+  private async checkedInput(
+    ctx: AccessContext, table: TableDef, decision: Decision, input: Record<string, unknown>, checked: Validated,
+    given: { problems?: Record<string, string>; broken?: boolean } = {},
+  ): Promise<Extract<Validated, { ok: true }>> {
+    const problems: Record<string, string> = { ...(checked.ok ? {} : checked.fields), ...given.problems };
+    Object.assign(problems, await this.sentProblems(ctx, table, decision, input, new Set(Object.keys(problems))));
     const any = Object.keys(problems).length > 0;
     if (given.broken) throw any ? new AppError('invalid', GIVEN_VALUE_BROKEN, problems) : new AppError('invalid', GIVEN_VALUE_BROKEN);
     if (!checked.ok || any) throw new AppError('invalid', 'Some fields need attention', problems);
     return checked;
   }
 
-  /** Asks `authorize` first, refusing in the action's own words (`REFUSED`), then refuses a table that is not in the caller's app. */
+  /**
+   * The ids among `ids` that name a record of the table, whatever any record rule says: for values the server gives a
+   * record itself (a form's hidden defaults), which are the designer's and are saved whatever their writer may see. It
+   * tells nothing to a person, and must not be used to answer one: it reads no field and applies no decision.
+   */
+  async existingIds(ctx: AccessContext, table: TableDef, ids: readonly string[]): Promise<Set<string>> {
+    if (table.appId !== ctx.appId) throw notFound();
+    const wanted = [...new Set(ids.filter(isRecordId))];
+    if (wanted.length === 0) return new Set();
+    const { rows } = await this.guarded(() => this.pool.query<{ id: string }>(
+      `select id::text as id from ${qualified(ctx.accountId, table.id)} where id = any($1::bigint[])`, [wanted]));
+    return new Set(rows.map((r) => r.id));
+  }
+
+  /**
+   * Asks `authorize` first, refusing in the action's own words (`REFUSED`), then refuses a table that is not in the
+   * caller's app. That is all: it neither applies the decision's record rule nor looks at its hidden or read-only
+   * fields. A caller outside the store that uses the decision must apply those itself, or pass the save on to the store.
+   */
   async decide(ctx: AccessContext, table: TableDef, action: Action): Promise<Decision> {
     const decision = await this.authorize(ctx, action, table.id);
     if (!decision.allowed) throw new AppError('forbidden', REFUSED[action]);
@@ -607,7 +637,7 @@ export class RecordStore {
       if (received.has(id)) shown[id] = message;
       else broken = true;
     }
-    const checked = await this.checkedInput(ctx, table, fields, sent, validateRecordInput(fields, sent, 'create', fixed), { problems: shown, broken });
+    const checked = await this.checkedInput(ctx, table, decision, sent, validateRecordInput(fields, sent, 'create', fixed), { problems: shown, broken });
 
     const values: Record<string, string | boolean | null> = { ...checked.values };
     if (fill) for (const id of fillLater) values[id] = fill.userId;
@@ -645,7 +675,7 @@ export class RecordStore {
       throw new AppError('invalid', 'Reload the record and try again');
     }
     const fields = this.visibleFields(table, decision);
-    const checked = await this.checkedInput(ctx, table, fields, input, validateRecordInput(fields, input, 'update', decision.readOnlyFieldIds));
+    const checked = await this.checkedInput(ctx, table, decision, input, validateRecordInput(fields, input, 'update', decision.readOnlyFieldIds));
 
     const target = qualified(ctx.accountId, table.id);
     const p = new Params();

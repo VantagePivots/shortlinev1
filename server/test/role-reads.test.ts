@@ -1,4 +1,5 @@
 import type { TableDef } from '@shortline/shared';
+import { GIVEN_VALUE_BROKEN, NOT_ON_FORM } from '@shortline/shared/forms';
 import { PERSON_MESSAGES } from '@shortline/shared/roles';
 import { addAdmin } from '../src/apps/service.js';
 import { saveHome } from '../src/apps/home.js';
@@ -6,11 +7,12 @@ import { createForm, readForm } from '../src/forms/service.js';
 import { createReport } from '../src/reports/service.js';
 import { createRole } from '../src/roles/service.js';
 import { setMemberRole } from '../src/accounts/people.js';
-import { getTable, listTables, updateField } from '../src/schema/service.js';
+import { addField, createTable, getTable, listTables, updateField } from '../src/schema/service.js';
 import { buildCrew } from './crew.js';
-import { jpeg, upload } from './files.js';
+import { blobNames, jpeg, upload } from './files.js';
 import { entry } from './hauling.js';
 import { trackHarnesses } from './harness.js';
+import { qualified as qualifiedName } from '../src/tenant/names.js';
 import { list, summary } from './reporting.js';
 
 const makeHarness = trackHarnesses();
@@ -73,9 +75,11 @@ test('the owner and an App admin are told what they were told before, with every
   const before = {
     tables: JSON.stringify(await Promise.all((await listTables(w.h.pool, w.appId)).map((t) => whole(t.id)))),
     table: JSON.stringify(await whole(wo)),
-    form: (await readForm(w.h.pool, w.store, w.ctx, form, { whole: true })).form,
+    form: (await readForm(w.h.pool, w.store, w.ctx, form)).form,
   };
   expect(JSON.parse(before.tables).map((t: TableDef) => t.name)).toEqual(['Equipment', 'Work Orders']);
+  // The positions are as stored, gaps and all: a designer sees the table as it is.
+  expect(JSON.parse(before.table).fields.map((x: { position: number }) => x.position)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
   for (const who of [w, k.people.nobody]) {
     const as = k.as(who);
     expect((await as('GET', `/api/apps/${w.appId}/tables`)).body).toBe(before.tables);
@@ -204,7 +208,120 @@ test('an upload needs a right that writes its field: a read-only field is not on
   expect([readOnly.statusCode, readOnly.json()]).toEqual([404, NOT_FOUND]);
   // Equipment is view only for him.
   const manuals = (await k.as(w)('POST', `/api/tables/${w.equipment.id}/fields`, { name: 'Manuals', type: 'attachment' })).json().id as string;
+  const stored = async () => [(await w.h.pool.query('select count(*)::int as n from core.files')).rows[0].n as number, (await blobNames(w.h)).length];
+  const kept = await stored();
+  expect(kept).toEqual([1, 1]);
   const viewOnly = await upload(w.h, k.people.miguel.cookie, w.equipment.id, manuals, { name: 'm.jpg', bytes: jpeg() });
   expect([viewOnly.statusCode, viewOnly.json().error.message]).toEqual([403, "Your role can't change records in this table."]);
+  // Refused uploads leave nothing behind: no file recorded, nothing stored.
+  expect(await stored()).toEqual(kept);
   expect((await k.as(k.people.miguel)('GET', `/api/tables/${wo}/files/count`)).json()).toEqual({ error: { code: 'forbidden', message: "You don't have access to this app" } });
 });
+
+test('a hidden default is the designer\'s value whatever its writer may see, and a role holder\'s form tells nothing of a record they cannot see', async () => {
+  const k = await buildCrew(makeHarness);
+  const { w } = k;
+  const { f } = w;
+  const wo = w.workOrders.id;
+  const owner = k.as(w);
+  // Parts, which Shop crew does not name, and a link to it from Work Orders.
+  const parts = await createTable(w.h.pool, w.ctx, 'Parts');
+  const partName = (await addField(w.h.pool, w.ctx, parts.id, { name: 'Part name', type: 'text' })).id;
+  const part = (await addField(w.h.pool, w.ctx, wo, { name: 'Part', type: 'link', config: { targetTableId: parts.id } })).id;
+  const hose = await w.store.create(w.ctx, (await getTable(w.h.pool, parts.id))!, { [partName]: 'Hose' });
+  // Shop crew adds work orders and sees only the JD of the machines.
+  const crew = k.roles.crew;
+  expect((await owner('PATCH', `/api/roles/${crew.id}`, { ...crew, tables: { [wo]: { ...crew.tables[wo]!, add: true },
+    [w.equipment.id]: { ...crew.tables[w.equipment.id]!, records: { match: 'all', conditions: [{ fieldId: f.name, op: 'is', value: 'JD 8245R' }] } } } })).statusCode).toBe(200);
+  const job = (await createForm(w.h.pool, w.store, w.ctx, wo, { name: 'Job', fields: [entry(f.title, { required: true }),
+    entry(part, { hidden: true, default: hose.id }), entry(f.machine, { hidden: true, default: w.m.case.id })] })).id;
+  const miguel = k.as(k.people.miguel);
+  const table = (await getTable(w.h.pool, wo))!;
+
+  // (a) and (b): his save stores both defaults, the part of a table he cannot open and the machine outside his rule.
+  const made = await miguel('POST', `/api/forms/${job}/records`, { values: { [f.title]: 'Belt' } });
+  expect(made.statusCode).toBe(201);
+  const stored = await w.store.get(w.ctx, table, made.json().id as string);
+  expect([stored.values[part], stored.values[f.machine]]).toEqual([{ id: hose.id, label: 'Hose' }, { id: w.m.case.id, label: 'Case 340' }]);
+  // A value sent for the machine is not his to give, as for the owner.
+  for (const who of [miguel, owner]) {
+    const sent = await who('POST', `/api/forms/${job}/records`, { values: { [f.title]: 'Belt', [f.machine]: w.m.jd.id } });
+    expect([sent.statusCode, sent.json().error.fields]).toEqual([422, { [f.machine]: NOT_ON_FORM }]);
+  }
+  // His form tells nothing of either: no entry, no id, no name.
+  const view = await miguel('GET', `/api/forms/${job}`);
+  expect(view.json().form.fields.map((e: { fieldId: string }) => e.fieldId)).toEqual([f.title]);
+  // Record ids are short numbers, so they are looked for as a default or a link's id would carry them.
+  const told = [w.m.case.id, hose.id].flatMap((id) => [`"id":"${id}"`, `"default":"${id}"`]).concat(['Case 340', 'Hose', part, parts.id]);
+  for (const word of told) expect([word, view.body.includes(word)]).toEqual([word, false]);
+  // The owner's form shows both defaults with their names.
+  expect((await owner('GET', `/api/forms/${job}`)).json().form.fields.slice(1).map((e: { default: unknown }) => e.default))
+    .toEqual([{ id: hose.id, label: 'Hose' }, { id: w.m.case.id, label: 'Case 340' }]);
+
+  // (c) A default whose record is gone: the owner's form reads it as no default, which he fills in as before; a role
+  // holder is told the app needs mending, and nothing of the field.
+  const spare = await w.store.create(w.ctx, w.equipment, { [f.name]: 'Spare' });
+  const gone = (await createForm(w.h.pool, w.store, w.ctx, wo, { name: 'Gone', fields: [entry(f.title, { required: true }),
+    entry(f.machine, { hidden: true, default: spare.id })] })).id;
+  await w.store.delete(w.ctx, w.equipment, spare.id);
+  expect((await owner('GET', `/api/forms/${gone}`)).json().form.fields[1]).toEqual({ fieldId: f.machine, hidden: true, required: false, default: null, keep: false });
+  const ownerSave = await owner('POST', `/api/forms/${gone}/records`, { values: { [f.title]: 'Pump' } });
+  expect([ownerSave.statusCode, ownerSave.json().values[f.machine]]).toEqual([201, null]);
+  const ownerGives = await owner('POST', `/api/forms/${gone}/records`, { values: { [f.title]: 'Pump', [f.machine]: w.m.jd.id } });
+  expect([ownerGives.statusCode, ownerGives.json().values[f.machine]]).toEqual([201, { id: w.m.jd.id, label: 'JD 8245R' }]);
+  expect((await miguel('GET', `/api/forms/${gone}`)).json().form.fields.map((e: { fieldId: string }) => e.fieldId)).toEqual([f.title]);
+  const count = async () => (await w.h.pool.query(`select count(*)::int as n from ${qualifiedWo(w)}`)).rows[0].n as number;
+  const before = await count();
+  const broken = await miguel('POST', `/api/forms/${gone}/records`, { values: { [f.title]: 'Pump' } });
+  expect([broken.statusCode, broken.body]).toEqual([422, JSON.stringify({ error: { code: 'invalid', message: GIVEN_VALUE_BROKEN } })]);
+  const withOthers = await miguel('POST', `/api/forms/${gone}/records`, { values: { [f.title]: '', [f.machine]: w.m.jd.id } });
+  expect(withOthers.json()).toEqual({ error: { code: 'invalid', message: GIVEN_VALUE_BROKEN, fields: { [f.title]: 'This field is required', [f.machine]: NOT_ON_FORM } } });
+  expect(await count()).toBe(before);
+});
+
+test('a link to a record out of the writer\'s sight is told through a form with the save\'s other problems; positions and required tell a role holder nothing', async () => {
+  const k = await buildCrew(makeHarness);
+  const { w } = k;
+  const { f } = w;
+  const wo = w.workOrders.id;
+  const crew = k.roles.crew;
+  await k.as(w)('PATCH', `/api/roles/${crew.id}`, { ...crew, tables: { [wo]: { ...crew.tables[wo]!, add: true },
+    [w.equipment.id]: { ...crew.tables[w.equipment.id]!, records: { match: 'all', conditions: [{ fieldId: f.name, op: 'is', value: 'JD 8245R' }] } } } });
+  const job = (await createForm(w.h.pool, w.store, w.ctx, wo, { name: 'Job', fields: [entry(f.title, { required: true }), entry(f.machine),
+    entry(f.due, { required: true }), entry(f.status)] })).id;
+  const miguel = k.as(k.people.miguel);
+  const refused = await miguel('POST', `/api/forms/${job}/records`, { values: { [f.title]: 'Belt', [f.status]: 'Lost', [f.machine]: w.m.kubota.id } });
+  expect([refused.statusCode, refused.json().error.fields]).toEqual([422, { [f.status]: 'Pick one of the listed choices', [f.machine]: 'That record no longer exists' }]);
+  // Due is read-only for him: his form does not ask it of him; the owner's does.
+  const required = async (who: Parameters<typeof k.as>[0]) => (await k.as(who)('GET', `/api/forms/${job}`)).json().form.fields.map((e: { required: boolean }) => e.required);
+  expect(await required(k.people.miguel)).toEqual([true, false, false, false]);
+  expect(await required(w)).toEqual([true, false, true, false]);
+  // His fields are numbered without gaps; the owner's as stored.
+  const positions = async (who: Parameters<typeof k.as>[0]) => (await k.as(who)('GET', `/api/tables/${wo}`)).json().fields.map((x: { position: number }) => x.position);
+  expect(await positions(k.people.miguel)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+  expect(await positions(w)).toEqual((await getTable(w.h.pool, wo))!.fields.map((x) => x.position));
+  expect((await miguel('GET', `/api/apps/${w.appId}/tables`)).json()[1].fields.map((x: { position: number }) => x.position)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+});
+
+test('a form of a table the role does not name answers as one that does not exist, and a save without the right is refused before its values are looked at', async () => {
+  const { k, w, f, wo, form } = await setup();
+  const machines = (await createForm(w.h.pool, w.store, w.ctx, w.equipment.id, { name: 'New machine', fields: [entry(f.name)] })).id;
+  const only = await createRole(w.h.pool, w.ctx, { name: 'Counter', tables: { [wo]: { add: false, change: false, delete: false, export: true, fields: { [f.cost]: 'hidden' }, records: null } } });
+  await setMemberRole(w.h.pool, w.ctx, k.people.nobody.userId, { role: only.id });
+  const counter = k.as(k.people.nobody);
+  const missing = '00000000-0000-4000-8000-000000000000';
+  for (const [method, tail, body] of [['GET', '', undefined], ['POST', '/records', { values: { [f.name]: 'X' } }], ['PATCH', `/records/${w.m.jd.id}`, { version: 1, values: { [f.name]: 'X' } }]] as const) {
+    const theirs = await counter(method, `/api/forms/${machines}${tail}`, body);
+    const none = await counter(method, `/api/forms/${missing}${tail}`, body);
+    expect([method, theirs.statusCode, theirs.body, theirs.headers['content-type']]).toEqual([method, none.statusCode, none.body, none.headers['content-type']]);
+    expect([method, theirs.statusCode]).toEqual([method, 404]);
+  }
+  // Neither add nor change: 403 whatever the body names, a hidden field, an unknown one or a missing required one.
+  const values = { [f.cost]: 5, nope: 1, [f.title]: '' };
+  const made = await counter('POST', `/api/forms/${form}/records`, { values });
+  expect([made.statusCode, made.json()]).toEqual([403, { error: { code: 'forbidden', message: "Your role can't add records to this table." } }]);
+  const changed = await counter('PATCH', `/api/forms/${form}/records/${k.o.leak.id}`, { version: 1, values });
+  expect([changed.statusCode, changed.json()]).toEqual([403, { error: { code: 'forbidden', message: "Your role can't change records in this table." } }]);
+});
+
+const qualifiedWo = (w: { ctx: { accountId: string }; workOrders: { id: string } }) => `${qualifiedName(w.ctx.accountId, w.workOrders.id)}`;
