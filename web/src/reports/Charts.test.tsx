@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { vi } from 'vitest';
 import type { SummaryGroup, SummaryResult } from '@shortline/shared';
 import { ChartView, MARKERS } from './Charts';
@@ -348,4 +348,67 @@ test('lines, ticks and the zero line are drawn thinner than a line of the chart 
     expect(rule.getAttribute('aria-hidden') ?? rule.closest('[aria-hidden]')).toBeTruthy();
   }
   expect(root.querySelector('.chart-line')!.getAttribute('stroke-width')).toBe('2');
+});
+
+describe('drawn narrow when the room it has is too small for the wide drawing', () => {
+  /** A stand-in for the browser's watch on a box's size: each watched box is told its width by `resize`. */
+  const watching: { box: Element; told(entries: { contentRect: { width: number } }[]): void; on: boolean }[] = [];
+  const original = globalThis.ResizeObserver;
+  beforeEach(() => {
+    globalThis.ResizeObserver = class {
+      private readonly told: (entries: { contentRect: { width: number } }[]) => void;
+      constructor(told: (entries: { contentRect: { width: number } }[]) => void) { this.told = told; }
+      observe(box: Element) { watching.push({ box, told: this.told, on: true }); }
+      unobserve() {}
+      disconnect() { for (const w of watching) if (w.told === this.told) w.on = false; }
+    } as unknown as typeof ResizeObserver;
+  });
+  afterEach(() => {
+    globalThis.ResizeObserver = original;
+    watching.length = 0;
+  });
+  const resize = (width: number) => act(() => { for (const w of watching) if (w.on) w.told([{ contentRect: { width } }]); });
+  const orient = () => screen.getByRole('img').getAttribute('data-orient');
+  const bars = (narrow?: boolean) => render(<ChartView model={chartModel(loadsByUnitResult, { type: 'bar', value: 1 }, names)} name={NAME} narrow={narrow} />);
+
+  test('600 px of room draws the bars lying down in 296 units; 700 draws them standing in 640', () => {
+    bars();
+    resize(600);
+    expect([orient(), screen.getByRole('img').getAttribute('width')]).toEqual(['horizontal', '296']);
+    resize(700);
+    expect([orient(), screen.getByRole('img').getAttribute('width')]).toEqual(['vertical', '640']);
+  });
+
+  test('a box going from 700 to 600 px draws the chart again, narrow; the box watched is the one around the chart, not the chart', () => {
+    bars();
+    resize(700);
+    expect(orient()).toBe('vertical');
+    expect(watching.map((w) => w.box.className)).toEqual(['chart-room']);
+    resize(600);
+    expect(orient()).toBe('horizontal');
+  });
+
+  test('nothing is left watching once the chart is gone', () => {
+    const { unmount } = bars();
+    expect(watching.filter((w) => w.on)).toHaveLength(1);
+    unmount();
+    expect(watching.filter((w) => w.on)).toHaveLength(0);
+  });
+
+  test('narrow given wins over a room wide enough', () => {
+    bars(true);
+    resize(1000);
+    expect(orient()).toBe('horizontal');
+  });
+});
+
+test('one chart that had nothing to draw draws when its model has something, and says nothing once it has nothing again', () => {
+  const cut = chartModel({ ...loadsByUnitResult, truncated: true }, { type: 'bar', value: 1 }, names);
+  const drawn = chartModel(loadsByUnitResult, { type: 'bar', value: 1 }, names);
+  const { rerender } = render(<ChartView model={cut} name={NAME} />);
+  expect(screen.queryByRole('img')).not.toBeInTheDocument();
+  rerender(<ChartView model={drawn} name={NAME} />);
+  expect(screen.getByRole('img', { name: 'Loads this month by farm unit, bar chart' })).toBeInTheDocument();
+  rerender(<ChartView model={cut} name={NAME} />);
+  expect(screen.queryByRole('img')).not.toBeInTheDocument();
 });

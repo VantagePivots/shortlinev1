@@ -1,7 +1,7 @@
 // web/src/reports/ReportDesigner.test.tsx
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { ReportDef, ReportView, SummaryResult, TableDef } from '@shortline/shared';
+import type { ListResult, ReportDef, ReportView, SummaryResult, TableDef } from '@shortline/shared';
 import { field } from '../tables/fixtures';
 import { FIELD_GONE_NAME } from '@shortline/shared/filter';
 import { REPORT_MESSAGES } from '@shortline/shared/reports';
@@ -904,19 +904,29 @@ describe('a summary shown as a chart', () => {
   });
 
   test('switching the kind to List keeps the chart choice and does not send it; Summary brings it back', async () => {
+    const noLoads: ListResult = { kind: 'list', columns: ['f_net'], records: [], total: 0, page: 1, pages: 1, pageSize: 100, groups: null, totals: [] };
     mockApi({ ...loadsBase, 'POST /api/tables/t12/reports/preview': { body: loadsByUnitResult } });
     renderApp(<App />, '/reports/rp3/edit');
     const user = userEvent.setup();
     await screen.findByRole('heading', { level: 1, name: 'Edit Loads this month by farm unit' });
-    await user.selectOptions(screen.getByLabelText('Kind'), 'List');
-    expect(screen.queryByRole('group', { name: 'Chart' })).not.toBeInTheDocument();
+    // One preview draws a summary with its chart, then a list, then the summary again, in the same place.
     const preview = screen.getByRole('region', { name: 'Preview' });
     await user.click(within(preview).getByRole('button', { name: 'Preview' }));
-    await vi.waitFor(() => expect(sent('POST', '/api/tables/t12/reports/preview')).toHaveLength(1));
-    expect(Object.hasOwn(sent('POST', '/api/tables/t12/reports/preview')[0], 'chart')).toBe(false);
+    expect(await within(preview).findByRole('img', { name: 'Loads, bar chart' })).toBeInTheDocument();
+    mockApi({ ...loadsBase, 'POST /api/tables/t12/reports/preview': { body: noLoads } });
+    await user.selectOptions(screen.getByLabelText('Kind'), 'List');
+    expect(screen.queryByRole('group', { name: 'Chart' })).not.toBeInTheDocument();
+    await user.click(within(preview).getByRole('button', { name: 'Preview' }));
+    expect(await within(preview).findByText(REPORT_MESSAGES.noRecords)).toBeInTheDocument();
+    expect(within(preview).queryByRole('img')).not.toBeInTheDocument();
+    expect(sent('POST', '/api/tables/t12/reports/preview')).toHaveLength(2);
+    expect(Object.hasOwn(sent('POST', '/api/tables/t12/reports/preview')[1], 'chart')).toBe(false);
     await user.selectOptions(screen.getByLabelText('Kind'), 'Summary');
     expect(showAs()).toHaveValue('bar');
     expect((chartShows() as HTMLSelectElement).selectedOptions[0]!.text).toBe('Sum of Net weight');
+    mockApi({ ...loadsBase, 'POST /api/tables/t12/reports/preview': { body: loadsByUnitResult } });
+    await user.click(within(preview).getByRole('button', { name: 'Preview' }));
+    expect(await within(preview).findByRole('img', { name: 'Loads, bar chart' })).toBeInTheDocument();
   });
 
   test('a message from the server about the chart goes under Chart, is said beside Save and takes focus on Show as; while a save is out both lists are held', async () => {

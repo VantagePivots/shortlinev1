@@ -1,6 +1,6 @@
 import { useId, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import type { FieldDef, ListGroupHead, ListResult, RecordDto, ReportBody, ReportResult, SummaryGroup, SummaryLine, SummaryResult, TableDef, TotalValue } from '@shortline/shared';
+import type { FieldDef, ListGroupHead, ListResult, RecordDto, ReportBody, ReportResult, SummaryGroup, SummaryLine, SummaryResult, TableDef, TotalFn, TotalValue } from '@shortline/shared';
 import { FIELD_GONE_NAME } from '@shortline/shared/filter';
 import { REPORT_MESSAGES, TOTAL_NAMES } from '@shortline/shared/reports';
 import { usePhone } from '../usePhone';
@@ -23,11 +23,18 @@ export const pageText = (result: ListResult): string => `Page ${count(result.pag
 
 const recordsText = (n: number) => `${count(n)} ${n === 1 ? 'record' : 'records'}`;
 const groupName = (group: ListGroupHead) => (group.continued ? `${group.label} (continued)` : group.label);
+/** A function's name, `Sum`; a function Shortline does not know (a stored report never checked) is named as stored. */
+const fnName = (fn: TotalFn): string => TOTAL_NAMES[fn] ?? String(fn);
+/**
+ * A summary's value or a list's total in words, the way every report names one: `Sum of Net weight`, with a field no
+ * longer in the table named as gone.
+ */
+export const valueName = (value: { fieldId: string; fn: TotalFn }, table: TableDef): string =>
+  `${fnName(value.fn)} of ${table.fields.find((f) => f.id === value.fieldId)?.name ?? FIELD_GONE_NAME}`;
 /** A total as it arrived, with the name of what it is: `Sum 1250.7`, `Average —` when there was nothing to total. */
-const totalText = (total: TotalValue) => `${TOTAL_NAMES[total.fn]} ${total.value ?? '—'}`;
+const totalText = (total: TotalValue) => `${fnName(total.fn)} ${total.value ?? '—'}`;
 /** A total with the field it totals: `Sum of Cost 1550.6`; `Average of Cost —` when there was nothing to total. */
-export const totalWords = (total: TotalValue, table: TableDef): string =>
-  `${TOTAL_NAMES[total.fn]} of ${table.fields.find((f) => f.id === total.fieldId)?.name ?? FIELD_GONE_NAME} ${total.value ?? '—'}`;
+export const totalWords = (total: TotalValue, table: TableDef): string => `${valueName(total, table)} ${total.value ?? '—'}`;
 const recordPath = (table: TableDef, record: RecordDto) => `/tables/${encodeURIComponent(table.id)}/records/${encodeURIComponent(record.id)}`;
 
 /** A group of the page's records, or every record on the page when the report is not grouped. */
@@ -245,7 +252,7 @@ export function SummaryResultView({ result, groupNames, valueNames, name }: { re
 export function summaryNames(body: ReportBody, table: TableDef): { groups: string[]; values: string[] } {
   if (body.kind !== 'summary') return { groups: [], values: [] };
   const fieldName = (id: string) => table.fields.find((f) => f.id === id)?.name ?? FIELD_GONE_NAME;
-  return { groups: body.groups.map((g) => fieldName(g.fieldId)), values: body.values.map((v) => `${TOTAL_NAMES[v.fn]} of ${fieldName(v.fieldId)}`) };
+  return { groups: body.groups.map((g) => fieldName(g.fieldId)), values: body.values.map((v) => valueName(v, table)) };
 }
 
 /**
@@ -271,17 +278,16 @@ export function ReportTotals({ table, result }: { table: TableDef; result: Repor
 /**
  * A report's result as its kind draws it; a summary's headings come from the report as run, and a summary with a chart
  * draws the chart above its table from the same result. `name` names the table and the chart for a screen reader (the
- * report's name; the table's when not given, as in the designer's preview). On a phone the chart is drawn narrow.
+ * report's name; the table's when not given, as in the designer's preview). The chart decides for itself whether it is drawn narrow.
  */
 export function ReportResultView({ table, body, result, name }: { table: TableDef; body: ReportBody; result: ReportResult; name?: string }) {
-  const phone = usePhone();
   if (result.kind === 'list') return <ListResultView table={table} result={result} name={name} />;
   const names = summaryNames(body, table);
   const shownName = name ?? table.name;
   const chart = body.kind === 'summary' ? body.chart : undefined;
   return (
     <>
-      {chart ? <ChartView model={chartModel(result, chart, names)} name={shownName} narrow={phone} /> : null}
+      {chart ? <ChartView model={chartModel(result, chart, names)} name={shownName} /> : null}
       <SummaryResultView result={result} name={shownName} groupNames={names.groups} valueNames={names.values} />
     </>
   );

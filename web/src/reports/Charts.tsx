@@ -1,5 +1,6 @@
-import { useEffect, useId, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { REPORT_LIMITS } from '@shortline/shared/reports';
+import { usePhone } from '../usePhone';
 import { CHART_COLOURS, CHART_FONT, fitText, scaleFor, textWidth, type ChartModel, type Scale, type Tick } from './chartModel';
 
 // A chart of a summary drawn as SVG from its model (chartModel.ts): bars standing or lying down, lines with a marker at
@@ -13,6 +14,12 @@ type Marker = (typeof MARKERS)[number];
 
 const WIDE = 640;
 const NARROW = 296;
+/**
+ * The room the wide drawing needs to be drawn at its own size, so its text is 12 px: its units plus the chart box's
+ * padding (12 px) and border (2 px) on both sides, as `.chart` in styles.css has them on a screen 640 px or wider. Under
+ * that the narrow drawing is drawn instead.
+ */
+const WIDE_ROOM = WIDE + 2 * (12 + 2);
 /** The most room a line chart's group name takes: the longest month with its year, `September 2026`. */
 const NAME_ROOM = 102;
 const KIND_NAMES = { bar: 'bar chart', line: 'line chart', pie: 'pie chart' } as const;
@@ -280,9 +287,41 @@ function drawingOf(model: Exclude<ChartModel, { kind: 'none' }>, narrow: boolean
   return { drawing, unplaced };
 }
 
-/** `narrow` draws for a phone or a tile: 296 units wide, bars lying down. */
-export function ChartView({ model, name, narrow }: { model: ChartModel; name: string; narrow: boolean }) {
+/**
+ * Whether the box `room` (whose width is the room the chart has, whatever is drawn in it) is too small for the wide
+ * drawing: null until it has been measured, and always where the browser can't watch a box's size. Measured before the
+ * first paint, then again each time the box's width changes; the answer changes, and the chart is drawn again, only
+ * when the width crosses the room the wide drawing needs.
+ */
+function useTooSmall(room: RefObject<HTMLDivElement | null>, watching: boolean): boolean | null {
+  const [tooSmall, setTooSmall] = useState<boolean | null>(null);
+  useLayoutEffect(() => {
+    const box = room.current;
+    if (!watching || !box || typeof ResizeObserver !== 'function') return;
+    // A box with no width is not laid out (not shown yet): it says nothing about the room.
+    const measure = (width: number) => { if (width > 0) setTooSmall(width < WIDE_ROOM); };
+    measure(box.getBoundingClientRect().width);
+    const observer = new ResizeObserver((entries) => {
+      const last = entries[entries.length - 1];
+      if (last) measure(last.contentRect.width);
+    });
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [room, watching]);
+  return tooSmall;
+}
+
+/**
+ * A chart, drawn narrow (296 units wide, bars lying down) when the room it has is under what the wide drawing needs: on
+ * a phone from the first draw, and wherever the box it is in is measured too small. `narrow` draws it narrow whatever
+ * the room (a home page tile).
+ */
+export function ChartView({ model, name, narrow: forced = false }: { model: ChartModel; name: string; narrow?: boolean }) {
   const id = useId();
+  const room = useRef<HTMLDivElement>(null);
+  const phone = usePhone();
+  const tooSmall = useTooSmall(room, model.kind !== 'none');
+  const narrow = forced || phone || tooSmall === true;
   const drawn = model.kind === 'none' ? null : drawingOf(model, narrow);
   const lost = drawn?.unplaced ?? 0;
   useEffect(() => {
@@ -295,16 +334,18 @@ export function ChartView({ model, name, narrow }: { model: ChartModel; name: st
     : model.legend ? model.series.map((series, s) => ({ name: series.name, colour: colourOf(s), marker: model.kind === 'line' ? MARKERS[s % MARKERS.length] : undefined }))
       : null;
   return (
-    <figure className="chart">
-      <svg role="img" aria-labelledby={`${id}-title`} aria-describedby={`${id}-desc`} className="chart-svg" data-chart={model.kind}
-        data-orient={drawing.orient} viewBox={`0 0 ${drawing.width} ${drawing.height}`} width={drawing.width} height={drawing.height}
-        fontSize={CHART_FONT}>
-        <title id={`${id}-title`}>{`${name}, ${KIND_NAMES[model.kind]}`}</title>
-        <desc id={`${id}-desc`}>{model.description}</desc>
-        <g aria-hidden="true">{drawing.body}</g>
-      </svg>
-      {legend ? <Legend items={legend} /> : null}
-      {model.notes.map((note, i) => <p key={i} className="chart-note">{note}</p>)}
-    </figure>
+    <div ref={room} className="chart-room">
+      <figure className="chart">
+        <svg role="img" aria-labelledby={`${id}-title`} aria-describedby={`${id}-desc`} className="chart-svg" data-chart={model.kind}
+          data-orient={drawing.orient} viewBox={`0 0 ${drawing.width} ${drawing.height}`} width={drawing.width} height={drawing.height}
+          fontSize={CHART_FONT}>
+          <title id={`${id}-title`}>{`${name}, ${KIND_NAMES[model.kind]}`}</title>
+          <desc id={`${id}-desc`}>{model.description}</desc>
+          <g aria-hidden="true">{drawing.body}</g>
+        </svg>
+        {legend ? <Legend items={legend} /> : null}
+        {model.notes.map((note, i) => <p key={i} className="chart-note">{note}</p>)}
+      </figure>
+    </div>
   );
 }

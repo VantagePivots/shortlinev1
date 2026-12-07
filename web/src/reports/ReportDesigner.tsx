@@ -22,7 +22,7 @@ import { Page, TextField } from '../ui';
 import { createReport, fetchReport, previewReport, refreshReports, reportKey, updateReport } from './api';
 import { FilterBuilder, filterFields } from './FilterBuilder';
 import { SAVED_ARRIVAL } from './ReportPage';
-import { ReportResultView } from './ReportResult';
+import { ReportResultView, valueName } from './ReportResult';
 
 export const LEAVE_REPORT = 'Leave this page? The changes to this report will be lost.';
 /** Why Save is off, beside it: the name left blank, or a part with a problem. */
@@ -981,7 +981,7 @@ function ChartPart({ table, chart, values, problem, held, onChange }: {
               }}>
               {gone ? <option value="" /> : null}
               <option value="count">{COUNT_NAME}</option>
-              {values.map((v) => <option key={v.key} value={String(v.key)}>{`${TOTAL_NAMES[v.fn] ?? v.fn} of ${fieldName(table, v.fieldId)}`}</option>)}
+              {values.map((v) => <option key={v.key} value={String(v.key)}>{valueName(v, table)}</option>)}
             </select>
           </div>
         ) : null}
