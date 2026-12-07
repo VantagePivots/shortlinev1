@@ -118,7 +118,7 @@ test('Check holds the page while it is out and says so; then the page moves on w
   await user.click(check);
   routes['GET /api/imports/imp2'] = { body: checked };
   gate('POST /api/imports/imp2/check').release();
-  await vi.waitFor(() => expect(screen.queryByRole('heading', { name: 'New table from a file' })).not.toBeInTheDocument());
+  expect(await screen.findByRole('heading', { name: 'Check' })).toBeInTheDocument();
   expect(checks()).toHaveLength(1);
   expect(client.getQueryData<ImportViewWithSeparator>(importKey('imp2'))?.state).toBe('checked');
 });

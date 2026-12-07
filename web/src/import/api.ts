@@ -11,6 +11,8 @@ export type ImportSourceInputWithSeparator = ImportSourceInput & { separator?: C
 // sends the one its match or fields were made for, and is answered 409 `conflict` (`SOURCE_CHANGED`) when the import's
 // differs. Typed here, as the separator is, until the shared import types carry it.
 export type ImportCheckInputWithVersion = ImportCheckInput & { sourceVersion?: number };
+/** An import sends the version of the check it was shown, and is refused as a check is when the import's differs. */
+export type ImportRunInputWithVersion = ImportRunInput & { sourceVersion?: number };
 /** The server's words for a check made for a source the file is no longer read as. */
 export const SOURCE_CHANGED = 'The file was read again since this page was opened. Look over the matches and press Check again.';
 /** Said when a read of the file again went unanswered and the import could not be read since: Check waits for it. */
@@ -30,7 +32,7 @@ export const fetchImport = (importId: string) => api<ImportViewWithSeparator>('G
 export const setImportSource = (importId: string, input: ImportSourceInputWithSeparator) =>
   api<ImportViewWithSeparator>('PUT', `${importPath(importId)}/source`, input);
 export const checkImport = (importId: string, input: ImportCheckInputWithVersion) => api<ImportViewWithSeparator>('POST', `${importPath(importId)}/check`, input);
-export const runImport = (importId: string, input: ImportRunInput) => api<ImportViewWithSeparator>('POST', `${importPath(importId)}/run`, input);
+export const runImport = (importId: string, input: ImportRunInputWithVersion) => api<ImportViewWithSeparator>('POST', `${importPath(importId)}/run`, input);
 /** Reads the import afresh into the cache, with a request of its own, and gives it; null when it could not be read. */
 export async function readImportAgain(queryClient: QueryClient, importId: string): Promise<ImportViewWithSeparator | null> {
   try {
@@ -56,6 +58,11 @@ export const READING_FILE = 'Reading the file...';
 
 /** The navigation state of arriving at an import's page from the step before: its heading takes focus, once. */
 export const ARRIVED: { readonly arrived: true } = { arrived: true };
+/** As `ARRIVED`, carrying words the page reached says over what it shows (the server's, when a step sent the person back). */
+export const arrivedSaying = (said: string): { readonly arrived: true; readonly said: string } => ({ arrived: true, said });
+/** The words a page was reached with, if any. */
+export const saidWith = (state: unknown): string | null =>
+  (typeof state === 'object' && state !== null && typeof (state as { said?: unknown }).said === 'string' ? (state as { said: string }).said : null);
 /** Whether a page was reached with `ARRIVED`. */
 export const arrivedWith = (state: unknown): boolean =>
   typeof state === 'object' && state !== null && (state as { arrived?: unknown }).arrived === true;

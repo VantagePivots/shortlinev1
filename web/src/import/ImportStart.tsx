@@ -16,7 +16,7 @@ import { failureMessage, mayGoThroughAgain } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
 import { fetchTable, tableKey } from '../tables/useRecords';
 import { ARRIVED, importKey, READING_FILE, importPage, importUploadPath, type ImportPlace, type ImportViewWithSeparator } from './api';
-import { ReadFailure, useArrived, useFocusOnce, useReadAgain } from './ImportPage';
+import { ReadFailure, useArrived, useFocusOnce, useReadAgain } from './reading';
 
 export const IMPORT_HINT = `Choose a .csv or .xlsx file of up to ${IMPORT_LIMITS.maxFileBytes / 1_048_576} MB and ${
   IMPORT_LIMITS.maxLines.toLocaleString('en-US')} lines. Nothing is added until you have checked it.`;

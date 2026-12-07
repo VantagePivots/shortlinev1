@@ -1,0 +1,62 @@
+import { useRef } from 'react';
+import { Link, Navigate, useParams } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { addedText, IMPORT_MESSAGES } from '@shortline/shared/import';
+import { ApiFailure } from '../api/client';
+import { Page } from '../ui';
+import { fetchImport, importKey, importPage, importStartPage, type ImportViewWithSeparator } from './api';
+import { ProblemsDownload } from './ImportCheck';
+import { LOADING_IMPORT } from './ImportPage';
+import { ReadFailure, useArrived, useFocusOnce, useReadAgain } from './reading';
+
+/** `12 lines had problems and were not added. Download them, fix them in the file and import it again.` */
+export const notAddedText = (lines: number): string => (lines === 1
+  ? '1 line had a problem and was not added. Download it, fix it in the file and import it again.'
+  : `${lines.toLocaleString('en-US')} lines had problems and were not added. Download them, fix them in the file and import it again.`);
+
+/** The result of an import (`/imports/:importId/done`): how many records were added, and where to go next. */
+export function ImportDone() {
+  const { importId = '' } = useParams();
+  return <DoneRead key={importId} importId={importId} />;
+}
+
+function DoneRead({ importId }: { importId: string }) {
+  const query = useQuery({ queryKey: importKey(importId), queryFn: () => fetchImport(importId) });
+  const read = useReadAgain(query);
+  const arrived = useArrived();
+  const view = query.data;
+  if (view && view.state !== 'imported') return <Navigate to={importPage(importId)} replace />;
+  if (view?.result) return <DoneShell view={view} result={view.result} focusHeading={arrived || read.retried} />;
+  if (query.error instanceof ApiFailure && query.error.code === 'not_found') {
+    return (
+      <Page title="Import">
+        <p>{IMPORT_MESSAGES.gone}</p>
+        <Link className="button" to="/">Back to your apps</Link>
+      </Page>
+    );
+  }
+  if (read.failure) return <ReadFailure title="Import" failure={read.failure} onRetry={read.readAgain} />;
+  return <p role="status" className="page">{LOADING_IMPORT}</p>;
+}
+
+function DoneShell({ view, result, focusHeading }: {
+  view: ImportViewWithSeparator; result: NonNullable<ImportViewWithSeparator['result']>; focusHeading: boolean;
+}) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useFocusOnce(heading, focusHeading);
+  const problemLines = view.check?.problemLines ?? 0;
+  return (
+    <section className="page import-done">
+      <h1 ref={heading} tabIndex={-1}>Import finished</h1>
+      <p>{addedText(result)}</p>
+      <p><Link className="button primary" to={`/tables/${encodeURIComponent(result.tableId)}`}>{`Open ${result.tableName}`}</Link></p>
+      {problemLines > 0 ? (
+        <>
+          <p>{notAddedText(problemLines)}</p>
+          <ProblemsDownload importId={view.id} />
+        </>
+      ) : null}
+      <p><Link className="button" to={importStartPage({ tableId: result.tableId })}>Import another file</Link></p>
+    </section>
+  );
+}

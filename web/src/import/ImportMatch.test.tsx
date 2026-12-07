@@ -82,7 +82,7 @@ test('Check sends every column with its field and how a link is found; while it 
   await user.click(check);
   routes['GET /api/imports/imp1'] = { body: checked }; // the server answers the import as checked from now on
   gate('POST /api/imports/imp1/check').release();
-  await vi.waitFor(() => expect(screen.queryByRole('heading', { name: 'Match columns' })).not.toBeInTheDocument());
+  expect(await screen.findByRole('heading', { name: 'Check' })).toBeInTheDocument();
   const unitName = (loadsImport.target as Extract<ImportView['target'], { kind: 'table' }>).fields.find((f) => f.name === 'Farm unit')!.link!.by[1]!.fieldId;
   expect(sent('POST', '/check')).toEqual([{ sourceVersion: 1, match: [
     { column: 0, fieldId: fieldId('Ticket'), by: null }, { column: 1, fieldId: fieldId('Date'), by: null }, { column: 2, fieldId: fieldId('Farm unit'), by: unitName },

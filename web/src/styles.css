@@ -799,3 +799,13 @@ fieldset.import-source { min-width: 0; margin: 0 0 16px; padding: 4px 12px 8px; 
 .import-fields .design-actions .actions { flex-direction: column; gap: 8px; }
 .import-fields .design-actions button { width: 100%; }
 .import-fields > [role='status']:empty, .import-column .hint:empty { margin: 0; }
+/* The check of an import and its result: the problems one under the other with no numbers of their own, and every name or
+   value in them wraps, never widening the page; the bar's button the page's width */
+.import-check, .import-done, .import-problems li, .import-done p { overflow-wrap: anywhere; }
+.import-problems { margin: 0 0 16px; padding: 0; list-style: none; }
+.import-problems li { padding: 4px 0; border-bottom: 1px solid var(--line); }
+.import-download { margin-bottom: 16px; }
+.import-download [role='status']:empty { margin: 0; }
+.import-check .design-actions .actions { flex-direction: column; gap: 8px; }
+.import-check .design-actions .actions button { width: 100%; }
+.import-check .import-alert button, .import-check .import-alert a { margin-top: 8px; }

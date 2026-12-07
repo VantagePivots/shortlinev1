@@ -13,6 +13,8 @@ import { HomeChooser } from './apps/HomeChooser';
 import { FormEditor } from './forms/FormEditor';
 import { FormPage } from './forms/FormPage';
 import { askBeforeLeaving } from './forms/useLeaveGuard';
+import { ImportCheck } from './import/ImportCheck';
+import { ImportDone } from './import/ImportDone';
 import { ImportPage } from './import/ImportPage';
 import { ImportStart } from './import/ImportStart';
 import { ReportDesigner } from './reports/ReportDesigner';
@@ -111,6 +113,8 @@ export function App() {
         <Route path="/tables/:tableId/import" element={<RequireSignIn><ImportStart /></RequireSignIn>} />
         <Route path="/apps/:appId/import" element={<RequireSignIn><ImportStart /></RequireSignIn>} />
         <Route path="/imports/:importId" element={<RequireSignIn><ImportPage /></RequireSignIn>} />
+        <Route path="/imports/:importId/check" element={<RequireSignIn><ImportCheck /></RequireSignIn>} />
+        <Route path="/imports/:importId/done" element={<RequireSignIn><ImportDone /></RequireSignIn>} />
         <Route path="*" element={<RequireSignIn><Navigate to="/" replace /></RequireSignIn>} />
       </Route>
     </Routes>

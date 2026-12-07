@@ -1,4 +1,4 @@
-import { BY_RECORD_NAME, IMPORT_MESSAGES as M, type ImportField } from '@shortline/shared/import';
+import { BY_RECORD_NAME, IMPORT_MESSAGES as M, linkProblem, type ImportField } from '@shortline/shared/import';
 import type { ImportViewWithSeparator } from './api';
 
 const field = (id: string, name: string, type: ImportField['type'], extra: Partial<ImportField> = {}): ImportField =>
@@ -37,3 +37,11 @@ export const newImport: ImportViewWithSeparator = {
     { column: 3, skip: false, name: 'Tons', kind: 'number' }, { column: 4, skip: false, name: 'Paid', kind: 'checkbox' }] },
   check: null, result: null,
 };
+
+/** `loads 2025.xlsx` checked: 3,988 lines ready and 12 with problems, of which the first three are listed. */
+export const checkedImport: ImportViewWithSeparator = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, monthFirst: true, rounded: 3, first: [
+  { line: 17, column: 'Date', text: '13/45/2025', message: M.notDate },
+  { line: 301, column: 'Farm Unit', text: 'North 4O', message: linkProblem(0, 'Farm Units') },
+  { line: 302, column: 'Gross', text: null, message: 'This field is required' }] } };
+/** The same, imported: 3,988 records added to Loads. */
+export const doneImport: ImportViewWithSeparator = { ...checkedImport, state: 'imported', result: { added: 3988, tableId: 't12', tableName: 'Loads' } };
