@@ -727,3 +727,22 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .automation-design .action-line .line-body > .field { min-width: 0; margin: 0; }
 .automation-design .action-line .line-body > .field-error { margin: 0; overflow-wrap: anywhere; }
 .automation-design .action-line .line-remove { display: flex; justify-content: flex-end; }
+
+/* Automations: the run log, one card per run, every line wrapping inside the page's width */
+.run-log .button, .run-log button, .run-log select { min-height: var(--tap); }
+.run-log .hint, .run-log .form-alert { overflow-wrap: anywhere; }
+.run-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 8px 12px; margin: 0 0 12px; }
+.run-filters .field { min-width: 0; margin: 0; }
+.run-filters select { max-width: 100%; min-width: 0; text-overflow: ellipsis; }
+.run-log-status { margin: 8px 0; min-height: 1.5em; }
+.runs { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 12px; }
+.run-card { min-width: 0; padding: 12px; border: 2px solid var(--line); border-radius: 6px; background: var(--paper); overflow-wrap: anywhere; }
+.run-card h2 { margin: 0 0 4px; font-size: 1.125rem; }
+.run-card p { margin: 0 0 8px; }
+.run-when { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.run-status { font-weight: 700; }
+.run-status[data-status='failed'] { color: var(--danger); }
+.run-card .record-link { margin: 0 0 8px; }
+.run-outcomes { margin: 0 0 8px; padding-left: 1.25rem; }
+.run-outcomes li + li { margin-top: 4px; }
+.run-outcomes li[data-status='failed'] { color: var(--danger); }
