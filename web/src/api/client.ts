@@ -72,6 +72,75 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   }
 }
 
+/** Said when a file's bytes stopped short of the size its answer gave, or could not be read to their end. */
+export const CUT_SHORT = "The file didn't arrive whole, so it was not saved. Try again.";
+/** The header that carries a file's size in bytes, read where `Content-Length` may not be. */
+const FILE_SIZE_HEADER = 'X-File-Size';
+
+/** A file fetched whole: its bytes and the name the server gave it. */
+export interface Download {
+  blob: Blob;
+  name: string;
+}
+
+/** The name a `Content-Disposition` header gives: its `filename*` (UTF-8, percent-encoded), else its quoted `filename`, else `download`. */
+export function fileNameOf(disposition: string | null): string {
+  if (disposition) {
+    const encoded = /filename\*\s*=\s*UTF-8''([^;\s]+)/i.exec(disposition);
+    if (encoded) {
+      try {
+        const name = decodeURIComponent(encoded[1]!);
+        if (name) return name;
+      } catch {
+        // A broken percent-encoding; the plain name follows.
+      }
+    }
+    const plain = /filename\s*=\s*"([^"]*)"/i.exec(disposition);
+    if (plain && plain[1]) return plain[1];
+  }
+  return 'download';
+}
+
+/**
+ * Fetches a file with the session cookie and reads it to its end. A lost connection and an answer that is not a success
+ * throw what `api` throws; a body that cannot be read to its end, or whose size is not the one `X-File-Size` gives,
+ * throws `CUT_SHORT`, so a part of a file is never handed over as if it were whole.
+ */
+export async function download(path: string): Promise<Download> {
+  let res: Response;
+  try {
+    res = await fetch(path, { method: 'GET', credentials: 'include' });
+  } catch {
+    throw answerFailure(0, '', path);
+  }
+  if (!res.ok) throw answerFailure(res.status, await res.text().catch(() => ''), path);
+  let blob: Blob;
+  try {
+    blob = await res.blob();
+  } catch {
+    throw new ApiFailure('invalid', CUT_SHORT);
+  }
+  const size = res.headers.get(FILE_SIZE_HEADER);
+  if (size !== null && Number(size) !== blob.size) throw new ApiFailure('invalid', CUT_SHORT);
+  return { blob, name: fileNameOf(res.headers.get('Content-Disposition')) };
+}
+
+/** Hands the file to the browser as a download; returns the address made for its bytes, for the caller to give up. */
+export function saveDownload(file: Download): string {
+  const href = URL.createObjectURL(file.blob);
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = file.name;
+  link.hidden = true;
+  document.body.append(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+  }
+  return href;
+}
+
 /** Splits a failure into messages for named inputs and one general message. */
 export function formErrors(err: unknown, inputs: readonly string[]): { fields: Record<string, string>; general: string | null } {
   if (!(err instanceof ApiFailure)) return { fields: {}, general: UNEXPECTED };

@@ -1,4 +1,4 @@
-import { api, onUnauthenticated } from './client';
+import { CUT_SHORT, api, download, onUnauthenticated } from './client';
 
 test('api throws ApiFailure with the server message', async () => {
   fetchMock.mockResponseOnce(JSON.stringify({ error: { code: 'conflict', message: 'An app named "Shop" already exists' } }), { status: 409 });
@@ -37,4 +37,47 @@ test('a 503 busy answer is a busy failure with its status and message', async ()
   fetchMock.mockResponseOnce(JSON.stringify({ error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } }), { status: 503 });
   await expect(api('PATCH', '/api/tables/t1/records/r1', { version: 1, values: {} }))
     .rejects.toMatchObject({ code: 'busy', status: 503, message: 'Someone else is changing this app. Try again.' });
+});
+
+describe('download', () => {
+  const sized = (size: number) => ({ 'X-File-Size': String(size), 'Content-Disposition': 'attachment; filename="loads.csv"' });
+  /** A body that sends `first` and then fails, as a connection dropped part way through a file does. */
+  const breaking = (first: string) => new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(first));
+      controller.error(new TypeError('network error'));
+    },
+  });
+
+  test('a file read to its end at the size its answer gave is handed back whole, under its name', async () => {
+    fetchMock.mockResponseOnce('a,b\r\n', { headers: sized(5) });
+    const file = await download('/api/reports/rp1/export?format=csv');
+    expect([await file.blob.text(), file.name]).toEqual(['a,b\r\n', 'loads.csv']);
+    expect(fetchMock.mock.calls[0]![1]).toMatchObject({ method: 'GET', credentials: 'include' });
+  });
+
+  test('a body that stops part way, or ends short of its size, or runs past it, is CUT_SHORT', async () => {
+    fetchMock.mockResponseOnce(() => Promise.resolve(new Response(breaking('a,b'), { headers: sized(20) })));
+    await expect(download('/api/reports/rp1/export?format=csv')).rejects.toMatchObject({ code: 'invalid', message: CUT_SHORT });
+    fetchMock.mockResponseOnce('a,b', { headers: sized(20) });
+    await expect(download('/api/reports/rp1/export?format=csv')).rejects.toMatchObject({ code: 'invalid', message: CUT_SHORT });
+    fetchMock.mockResponseOnce('a,b,c,d', { headers: sized(3) });
+    await expect(download('/api/reports/rp1/export?format=csv')).rejects.toMatchObject({ code: 'invalid', message: CUT_SHORT });
+  });
+
+  test('a failure answer is thrown as api throws it, a session that ended telling its listeners; a lost connection says so', async () => {
+    const heard = vi.fn();
+    const stop = onUnauthenticated(heard);
+    try {
+      fetchMock.mockResponseOnce(JSON.stringify({ error: { code: 'busy', message: 'Too slow' } }), { status: 503 });
+      await expect(download('/api/reports/rp1/export?format=xlsx')).rejects.toMatchObject({ code: 'busy', status: 503, message: 'Too slow' });
+      fetchMock.mockResponseOnce(JSON.stringify({ error: { code: 'unauthenticated', message: 'Sign in' } }), { status: 401 });
+      await expect(download('/api/reports/rp1/export?format=xlsx')).rejects.toMatchObject({ code: 'unauthenticated' });
+      expect(heard).toHaveBeenCalledTimes(1);
+      fetchMock.mockRejectOnce(new TypeError('Failed to fetch'));
+      await expect(download('/api/reports/rp1/export?format=xlsx')).rejects.toMatchObject({ status: 0, message: "Can't reach Shortline. Check your connection and try again." });
+    } finally {
+      stop();
+    }
+  });
 });

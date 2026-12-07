@@ -1,7 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query';
-import type { AppReportSummary, ReportBody, ReportDef, ReportInput, ReportResult, ReportSummary, ReportView } from '@shortline/shared';
+import type { AppReportSummary, ExportFormat, ReportBody, ReportDef, ReportInput, ReportResult, ReportSummary, ReportView } from '@shortline/shared';
 import { REPORT_LIMITS } from '@shortline/shared/reports';
-import { api } from '../api/client';
+import { ApiFailure, api, download, type Download } from '../api/client';
 import { homeKey } from '../apps/homeApi';
 import { tablePath } from '../tables/useRecords';
 
@@ -21,14 +21,24 @@ const seg = encodeURIComponent;
 export const reportPath = (reportId: string) => `/api/reports/${seg(reportId)}`;
 export const reportRunPath = (reportId: string, page: number, size?: number) =>
   `${reportPath(reportId)}/run?page=${page}${size === undefined ? '' : `&size=${size}`}`;
+export const reportExportPath = (reportId: string, format: ExportFormat) => `${reportPath(reportId)}/export?format=${format}`;
 export const tableReportsPath = (tableId: string) => `${tablePath(tableId)}/reports`;
 export const previewPath = (tableId: string) => `${tableReportsPath(tableId)}/preview?page=1`;
 const appReportsPath = (appId: string) => `/api/apps/${seg(appId)}/reports`;
+
+/** The places a report refused as `invalid` names (a run's, an export's), each with its message; null for any other failure. */
+export function placesOf(err: unknown): [string, string][] | null {
+  if (!(err instanceof ApiFailure) || err.code !== 'invalid' || !err.fields) return null;
+  const places = Object.entries(err.fields);
+  return places.length > 0 ? places : null;
+}
 
 export const fetchReport = (reportId: string) => api<ReportView>('GET', reportPath(reportId));
 export const fetchReports = (tableId: string) => api<ReportSummary[]>('GET', tableReportsPath(tableId));
 export const fetchAppReports = (appId: string) => api<AppReportSummary[]>('GET', appReportsPath(appId));
 export const runReport = (reportId: string, page: number, size?: number) => api<ReportResult>('GET', reportRunPath(reportId, page, size));
+/** The whole report as a file, read to its end (see `download`). */
+export const exportReport = (reportId: string, format: ExportFormat): Promise<Download> => download(reportExportPath(reportId, format));
 export const previewReport = (tableId: string, body: ReportBody) => api<ReportResult>('POST', previewPath(tableId), body);
 export const createReport = (tableId: string, input: ReportInput) => api<ReportDef>('POST', tableReportsPath(tableId), input);
 export const updateReport = (reportId: string, input: ReportInput & { version: number }) => api<ReportDef>('PATCH', reportPath(reportId), input);

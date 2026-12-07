@@ -6,7 +6,8 @@ import { REPORT_MESSAGES, describeReport, problemPlace } from '@shortline/shared
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { NotFound } from '../tables/TablePage';
 import { Page } from '../ui';
-import { fetchReport, reportKey, reportRunKey, runReport } from './api';
+import { fetchReport, placesOf, reportKey, reportRunKey, runReport } from './api';
+import { ReportExport } from './ReportExport';
 import { ReportResultView, ReportTotals, pageText, rangeText } from './ReportResult';
 
 const LOADING = 'Loading report...';
@@ -21,13 +22,6 @@ const arrivedFromSave = (state: unknown) => typeof state === 'object' && state !
 /** `?page=` as the server takes it: 1 to 9 digits with a value of 1 or more. Anything else is the first page. */
 function pageParam(raw: string | null): number {
   return raw !== null && /^\d{1,9}$/.test(raw) && Number(raw) >= 1 ? Number(raw) : 1;
-}
-
-/** The places a run refused as `invalid` names, each with its message; null for any other failure. */
-function placesOf(err: unknown): [string, string][] | null {
-  if (!(err instanceof ApiFailure) || err.code !== 'invalid' || !err.fields) return null;
-  const places = Object.entries(err.fields);
-  return places.length > 0 ? places : null;
 }
 
 /** `/reports/:reportId`: a report's name, what it shows in words, and its result, a page at a time (`?page=`). */
@@ -144,7 +138,10 @@ function ReportScreen({ reportId }: { reportId: string }) {
       <h1 ref={heading} tabIndex={-1}>{report.name}</h1>
       <p className="report-words">{describeReport(report, table)}</p>
       {/* Shown to everyone who can open the report until roles decide who may change it. */}
-      <p className="report-actions"><Link className="button" to={`/reports/${encodeURIComponent(reportId)}/edit`}>Edit report</Link></p>
+      <div className="report-actions">
+        <Link className="button" to={`/reports/${encodeURIComponent(reportId)}/edit`}>Edit report</Link>
+        <ReportExport reportId={reportId} />
+      </div>
       <p role="status" className="report-range">{status}</p>
       {failure && places ? (
         <div key={failure.at} role="alert" className="form-alert report-problems">

@@ -231,7 +231,7 @@ describe('a summary report', () => {
     // A day under a farm unit is told apart from a first-level group by more than its indentation.
     expect(within(table).getByRole('rowheader', { name: '2026-12-01, in North 40' })).toHaveAttribute('scope', 'row');
     expect(within(table).getByRole('rowheader', { name: 'Total' }).closest('tfoot')).not.toBeNull();
-    expect(screen.getByRole('status')).toHaveTextContent('');
+    expect(rangeLine()).toHaveTextContent('');
     expect(fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/run'))).toHaveLength(1);
   });
 
@@ -267,7 +267,7 @@ describe('a summary report', () => {
     renderApp(<App />, '/reports/rp2');
     // The status line is on the page before the run answers, and holds the message once it has.
     await screen.findByRole('heading', { level: 1, name: 'Loads this month by farm unit' });
-    expect(screen.getByRole('status')).toHaveTextContent('Loading report...');
+    expect(rangeLine()).toHaveTextContent('Loading report...');
     await vi.waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/run'))).toBe(true));
     gate.release();
     const table = await screen.findByRole('table');
@@ -428,7 +428,7 @@ test('the page leads back to its table and is drawn while its run loads', async 
   renderApp(<App />, '/reports/rp1');
   expect(await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' })).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Back to Work Orders' })).toHaveAttribute('href', '/tables/t20');
-  expect(screen.getByRole('status')).toHaveTextContent('Loading report...');
+  expect(rangeLine()).toHaveTextContent('Loading report...');
   gate.release();
   expect(await screen.findByRole('table')).toBeInTheDocument();
 });
@@ -513,7 +513,7 @@ describe('a press answered with a failure leaves focus on the heading, with the 
     expect(screen.queryByRole('link', { name: 'Open Belt' })).not.toBeInTheDocument();
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
     expect(screen.getByRole('alert').textContent).toBe(BUSY.body.error.message);
-    expect(screen.getByRole('status')).toHaveTextContent('Loading report...');
+    expect(rangeLine()).toHaveTextContent('Loading report...');
     gate.answer = null;
     gate.release();
     expect(await screen.findByRole('link', { name: 'Open Kubota job 98' })).toBeInTheDocument();
@@ -553,7 +553,7 @@ describe('a press answered with a failure leaves focus on the heading, with the 
     expect(again).toHaveFocus();
     expect(again).toHaveAttribute('aria-disabled', 'true');
     expect(again).toBeEnabled();
-    expect(screen.getByRole('status')).toHaveTextContent('Loading report...');
+    expect(rangeLine()).toHaveTextContent('Loading report...');
     await user.click(again);
     await user.keyboard('{Enter}');
     expect(runsAsked()).toHaveLength(2);
@@ -562,7 +562,7 @@ describe('a press answered with a failure leaves focus on the heading, with the 
     await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
     expect(screen.getByRole('alert')).toHaveTextContent('This report took too long to run.');
     await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
-    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    expect(rangeLine()).toBeEmptyDOMElement();
     expect(screen.getByRole('button', { name: 'Try again' })).not.toHaveAttribute('aria-disabled');
     gate.answer = null;
     await user.click(screen.getByRole('button', { name: 'Try again' }));
@@ -570,7 +570,7 @@ describe('a press answered with a failure leaves focus on the heading, with the 
     gate.release();
     expect(await screen.findByRole('table')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent('1–100 of 104');
+    expect(rangeLine()).toHaveTextContent('1–100 of 104');
     await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
   });
 
@@ -597,7 +597,7 @@ describe('a press answered with a failure leaves focus on the heading, with the 
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.getByRole('table')).toBeInTheDocument();
     gate.release();
-    await vi.waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('1–100 of 104'));
+    await vi.waitFor(() => expect(rangeLine()).toHaveTextContent('1–100 of 104'));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
@@ -621,7 +621,7 @@ test('coming back to a report whose run fails says so over the result kept, and 
   expect(alert).toHaveTextContent(
     "This report couldn't be read again, so what is shown may be out of date. This report took too long to run. Narrow its filter and try again.");
   expect(screen.getByRole('link', { name: 'Open Belt' })).toBeInTheDocument();
-  expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  expect(rangeLine()).toBeEmptyDOMElement();
   gate.answer = null;
   const again = screen.getByRole('button', { name: 'Try again' });
   await user.click(again);
@@ -634,7 +634,7 @@ test('coming back to a report whose run fails says so over the result kept, and 
   gate.release();
   await vi.waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
   expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
-  expect(screen.getByRole('status')).toHaveTextContent('1–100 of 104');
+  expect(rangeLine()).toHaveTextContent('1–100 of 104');
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
 });
 
@@ -657,7 +657,7 @@ test('a report kept on screen that now needs changing lists its places, says it 
   expect(within(alert).getAllByRole('listitem').map((li) => li.textContent)).toEqual(["Sort 1: Records can't be sorted by this field"]);
   expect(screen.getByRole('link', { name: 'Open Belt' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
-  expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  expect(rangeLine()).toBeEmptyDOMElement();
 });
 
 test('a report opened by a plain link leaves focus where the browser puts it; only arriving from Save focuses the heading', async () => {
