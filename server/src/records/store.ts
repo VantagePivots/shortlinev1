@@ -888,7 +888,10 @@ export class RecordStore {
    * a fence of its own so two groupings with the same key stay two columns; above that, `group by rollup` gives each group, each first-level
    * group's subtotal and the grand total, told apart from an (empty) group by `grouping()`; a text's spelling is named
    * once, behind a fence of its own below the keeping level, and a text group is named by `mode()` of its spellings.
-   * The grand total comes first.
+   * A first-level text group is named by its own records' spellings; a second-level one is named once for the whole
+   * report, by the spellings of every record the report keeps with its key, so it has one name under every first-level
+   * group: the statement then also groups by the second key alone (`grouping sets`), and each second-level group takes
+   * the name of its key's line, a line that is not itself returned. The grand total comes first.
    */
   async summarise(ctx: AccessContext, table: TableDef, body: { filter: Filter } & SummaryParts): Promise<SummaryResult> {
     return this.reportGuarded(async () => {
@@ -946,9 +949,20 @@ export class RecordStore {
       const most = REPORT_LIMITS.maxGroups;
       // The grand total, the groups that may come back, and one more to tell whether any were left out.
       const limit = p.add(most + 2);
-      const sql = `select ${items.join(', ')} from (${kept}) as q
-         group by rollup(${levels.map((_, i) => `q._g${i}`).join(', ')})
-         order by ${order.join(', ')} limit ${limit}`;
+      const rollup = `group by rollup(${levels.map((_, i) => `q._g${i}`).join(', ')})`;
+      // A second-level text group's name is the report's, not its first-level group's: the lines grouped by its key alone
+      // (`_r0` 1, `_r1` 0) name it, and are then left out, before the order and the limit.
+      const named2 = levels.length > 1 && levels[1]!.sql.spelling !== null;
+      const sorted = (i: number, dir: string) => [`_r${i} desc`, `_o${i} ${dir} nulls last`, `_gk${i} ${dir} nulls last`];
+      const sql = named2
+        ? `select * from (
+             select a.*, max(case when a._r0 = 1 and a._r1 = 0 then a._gl1 end) over (partition by a._gk1) as _gn1 from (
+               select ${items.join(', ')}, ${levels.map((_, i) => `min(q._go${i}) as _o${i}, q._g${i} as _gk${i}`).join(', ')}
+                 from (${kept}) as q group by grouping sets (rollup(${levels.map((_, i) => `q._g${i}`).join(', ')}), (q._g1))
+             ) as a
+           ) as a where not (a._r0 = 1 and a._r1 = 0)
+           order by ${levels.flatMap(({ g }, i) => sorted(i, g.dir)).join(', ')} limit ${limit}`
+        : `select ${items.join(', ')} from (${kept}) as q ${rollup} order by ${order.join(', ')} limit ${limit}`;
       const { rows } = await this.pool.query<Row>(sql, this.bound(p));
 
       const line = (row: Row) => ({ count: Number(row._count), values: report.values.map((_, n) => row[`_t${n}`] as string | null) });
@@ -959,9 +973,10 @@ export class RecordStore {
         const at = levels.length > 1 && row._r1 === 0 ? 1 : 0;
         const { g, kind, sql: grouping } = levels[at]!;
         const value = row[`_gv${at}`] as GroupValue;
+        const spelled = at === 1 && named2 ? row._gn1 : row[`_gl${at}`];
         const group: SummaryGroup = {
           value,
-          label: value === null ? EMPTY_GROUP : grouping.label || grouping.spelling ? String(row[`_gl${at}`]) : groupLabel(value, kind, g.bucket),
+          label: value === null ? EMPTY_GROUP : grouping.label || grouping.spelling ? String(spelled) : groupLabel(value, kind, g.bucket),
           ...line(row),
           groups: at === 0 && levels.length > 1 ? [] : null,
         };

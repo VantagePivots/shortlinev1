@@ -178,6 +178,13 @@ test('second-level groups with the same name under two units are one series; an 
   expect(m.kind === 'bar' && m.series.map((s) => [s.name, s.values.map((v) => v?.text ?? null)])).toEqual([['(empty)', ['1', '4']], ['null', ['2', null]]]);
 });
 
+test('a second-level text group named once by the summary is one series under one name in every first-level group, and in the legend', () => {
+  const corn = (count: number, value: string): SummaryGroup => ({ value: '=corn', label: '=Corn', count, values: [value], groups: null });
+  const crops = result([group('Case 340', 2, ['12'], [corn(2, '12')]), group('JD 8245R', 1, ['1'], [corn(1, '1')]), group('Kubota M7', 1, ['2'], [corn(1, '2')])]);
+  const m = chartModel(crops, { type: 'bar', value: 1 }, { groups: ['Equipment', 'Title'], values: ['Sum of Cost'] });
+  expect(m.kind === 'bar' && [m.legend, m.series.map((s) => [s.name, s.values.map((v) => v?.text ?? null)])]).toEqual([true, [['=Corn', ['12', '1', '2']]]]);
+});
+
 test('a value places its drawing by the number its text is nearest to, however large; text that is not a number has no place', () => {
   expect([chartNumber('44000000530810539.62'), chartNumber('-0.000001'), chartNumber('0'), chartNumber('1250.50')]).toEqual([44000000530810536, -0.000001, 0, 1250.5]);
   expect([null, '', 'NaN', 'Infinity', '1e5', '0x10', '1,250', ' 5', '5.'].map(chartNumber)).toEqual([null, null, null, null, null, null, null, null, null]);

@@ -8,6 +8,7 @@ import { RecordStore } from '../src/records/store.js';
 import { STALE_EXPORT_MS, clearExports, exportFileName, exportReport } from '../src/reports/export.js';
 import { createReport } from '../src/reports/service.js';
 import { addField } from '../src/schema/service.js';
+import { qualified } from '../src/tenant/names.js';
 import { storedFile } from './files.js';
 import { trackHarnesses } from './harness.js';
 import { NOW, buildWorkshop, list, plant, summary, watchConnections, type Workshop } from './reporting.js';
@@ -84,6 +85,31 @@ test('a summary as a file is its table without the grand total; one cut off at 1
   await expect(exportReport(w.h.pool, w.store, w.ctx, wide.id, 'xlsx', opts(w))).rejects.toMatchObject({ code: 'invalid',
     message: "This summary has more than 1,000 groups, so it can't be exported whole. Narrow its filter and try again." });
   expect(await readdir(w.h.exportDir)).toEqual([]);
+});
+
+test('a second-level text group has one name for the whole report, the spelling most of its records use, under every first-level group and in the file', async () => {
+  const w = await buildWorkshop(makeHarness);
+  // Each machine's own records would name the crop three ways: =CORN, =corn and =Corn.
+  for (const [title, machine, cost] of [['=CORN ', w.m.jd.id, '1'], ['=corn', w.m.kubota.id, '2'], ['=Corn', w.m.case.id, '4'], ['=Corn', w.m.case.id, '8']] as const) {
+    await w.order({ title, machine, cost });
+  }
+  const parts = summary({ groups: [{ fieldId: w.f.machine, bucket: null, dir: 'asc' }, { fieldId: w.f.title, bucket: null, dir: 'asc' }], values: [{ fieldId: w.f.cost, fn: 'sum' }] });
+  const sent = vi.spyOn(w.h.pool, 'query');
+  let result;
+  try {
+    result = await w.store.summarise(w.ctx, w.workOrders, parts);
+    // Still one statement.
+    expect(sent.mock.calls.filter(([sql]) => String(sql).includes(qualified(w.ctx.accountId, w.workOrders.id)))).toHaveLength(1);
+  } finally {
+    sent.mockRestore();
+  }
+  expect(result.groups.map((g) => [g.label, g.groups!.map((s) => [s.label, s.value, s.count, s.values[0]])])).toEqual([
+    ['Case 340', [['=Corn', '=corn', 2, '12']]], ['JD 8245R', [['=Corn', '=corn', 1, '1']]], ['Kubota M7', [['=Corn', '=corn', 1, '2']]]]);
+  const report = await createReport(w.h.pool, w.store, w.ctx, w.workOrders.id, { name: 'Cost by machine and crop', ...parts });
+  const file = await exportReport(w.h.pool, w.store, w.ctx, report.id, 'csv', opts(w));
+  expect((await readFile(file.path)).toString('utf8')).toBe(
+    "﻿Equipment,Title,Count,Sum of Cost\r\nCase 340,'=Corn,2,12\r\nJD 8245R,'=Corn,1,1\r\nKubota M7,'=Corn,1,2\r\n");
+  await file.remove();
 });
 
 test('a file that cannot be written answers busy in plain words and is logged; a report that is gone is not found; neither leaves anything behind', async () => {

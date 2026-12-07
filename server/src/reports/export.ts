@@ -89,8 +89,8 @@ export async function clearExports(dir: string, opts: ClearOptions = {}): Promis
 
 /**
  * Writes `rows` to a new file at `path` in the format's writer and waits until it is on disk. The stream's `error` is
- * listened for from the moment it is opened; a write that fails rejects with the stream's error, and the stream is
- * closed before this settles either way.
+ * listened for from the moment it is opened; a write that fails rejects with the stream's error, rows that fail reject
+ * with their own, and the stream is closed before this settles either way.
  */
 async function writeFile(path: string, format: ExportFormat, header: string[], rows: AsyncIterable<ExportCell[]> | Iterable<ExportCell[]>): Promise<void> {
   const out: Writable = createWriteStream(path, { flags: 'wx' });
@@ -101,9 +101,12 @@ async function writeFile(path: string, format: ExportFormat, header: string[], r
   try {
     await WRITERS[format](header, rows, out);
   } catch (err) {
+    // What failed first: the stream, or the rows (an abandoned request among them). A write refused once the stream is
+    // being destroyed here is no cause.
+    const cause = failure ?? err;
     out.destroy();
     await finished(out).catch(() => undefined);
-    throw failure ?? err;
+    throw cause;
   }
 }
 
