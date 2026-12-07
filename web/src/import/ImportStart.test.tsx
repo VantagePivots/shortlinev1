@@ -1,12 +1,14 @@
-import { screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { IMPORT_MESSAGES } from '@shortline/shared/import';
+import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { App } from '../App';
+import { SESSION_ENDED_TITLE } from '../auth/session';
 import { FULL_RIGHTS } from '../access';
 import { loads } from '../forms/fixtures';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { loadsImport, newImport } from './fixtures';
-import { fileProblem, KEEP_SCREEN_ON } from './ImportStart';
+import { APP_GONE, fileProblem, KEEP_SCREEN_ON, NOT_SENT, TABLE_GONE } from './ImportStart';
 
 /** Stands in for the browser's XMLHttpRequest: records what was sent and answers when the test says. */
 class FakeXhr {
@@ -29,8 +31,35 @@ class FakeXhr {
   answer(status: number, body: unknown) { this.status = status; this.responseText = JSON.stringify(body); this.onload?.(); }
 }
 const realXhr = globalThis.XMLHttpRequest;
+const realWakeLock = Object.getOwnPropertyDescriptor(navigator, 'wakeLock');
 beforeEach(() => { FakeXhr.sent = []; globalThis.XMLHttpRequest = FakeXhr as unknown as typeof XMLHttpRequest; });
-afterEach(() => { globalThis.XMLHttpRequest = realXhr; });
+afterEach(() => {
+  globalThis.XMLHttpRequest = realXhr;
+  if (realWakeLock) Object.defineProperty(navigator, 'wakeLock', realWakeLock);
+  else delete (navigator as { wakeLock?: unknown }).wakeLock;
+  // The page's own visibility is read from Document.prototype once the stand-in is gone.
+  delete (document as { visibilityState?: unknown }).visibilityState;
+});
+
+/** A screen lock as the browser grants it: let go by the page through `release()`, or dropped by the browser (`drop`). */
+type Lock = EventTarget & { released: boolean; release: ReturnType<typeof vi.fn<() => Promise<void>>> };
+/** Stands in for the browser's screen wake lock: every request is granted, and each lock granted is kept in `locks`. */
+function stubWakeLock() {
+  const locks: Lock[] = [];
+  const drop = (lock: Lock) => { lock.released = true; lock.dispatchEvent(new Event('release')); };
+  const request = vi.fn((_type: string) => {
+    const lock: Lock = Object.assign(new EventTarget(), { released: false, release: vi.fn(() => { drop(lock); return Promise.resolve(); }) });
+    locks.push(lock);
+    return Promise.resolve(lock);
+  });
+  Object.defineProperty(navigator, 'wakeLock', { value: { request }, configurable: true });
+  return { request, locks, drop };
+}
+/** The tab is hidden or shown again, as switching apps on a phone does. */
+function tab(state: 'hidden' | 'visible') {
+  Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
 
 const base = {
   'GET /api/me': { body: owner }, 'GET /api/apps': { body: [{ id: 'app1', name: 'Hauling' }] }, 'GET /api/account/members': { body: [] },
@@ -93,6 +122,7 @@ test('the page refuses what it can tell is wrong before sending anything: anothe
 });
 
 test('a refusal is said in a fresh alert and the file stays chosen; one that may go through again offers Try again, which sends the same file', async () => {
+  const wake = stubWakeLock();
   mockApi(base);
   renderApp(<App />, '/tables/t12/import');
   const user = userEvent.setup();
@@ -102,6 +132,7 @@ test('a refusal is said in a fresh alert and the file stays chosen; one that may
   FakeXhr.sent[0]!.answer(422, { error: { code: 'invalid', message: IMPORT_MESSAGES.unreadable } });
   const first = await screen.findByRole('alert');
   expect(first).toHaveTextContent(IMPORT_MESSAGES.unreadable);
+  await vi.waitFor(() => expect(wake.locks[0]!.release).toHaveBeenCalledTimes(1));
   expect(within(first).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
   expect(upload).not.toHaveAttribute('aria-disabled');
   expect(screen.getByText('loads.csv, 2 KB')).toBeInTheDocument();
@@ -122,6 +153,7 @@ test('a refusal is said in a fresh alert and the file stays chosen; one that may
 });
 
 test('Cancel upload stops it without a word of failure, and focus is on Upload', async () => {
+  const wake = stubWakeLock();
   mockApi(base);
   renderApp(<App />, '/tables/t12/import');
   const user = userEvent.setup();
@@ -133,9 +165,12 @@ test('Cancel upload stops it without a word of failure, and focus is on Upload',
   expect(screen.getByRole('button', { name: 'Upload' })).not.toHaveAttribute('aria-disabled');
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(document.querySelector('.import-start [role="status"]')).toHaveTextContent('');
+  await vi.waitFor(() => expect(wake.locks[0]!.release).toHaveBeenCalledTimes(1));
+  expect(wake.request).toHaveBeenCalledTimes(1);
 });
 
 test('leaving the page while the file is being sent stops the upload', async () => {
+  const wake = stubWakeLock();
   mockApi({ ...base, 'GET /api/tables/t12/records': { body: { items: [], nextCursor: null } }, 'GET /api/tables/t12/forms': { body: [] },
     'GET /api/tables/t12/reports': { body: [] } });
   renderApp(<App />, '/tables/t12/import');
@@ -146,31 +181,52 @@ test('leaving the page while the file is being sent stops the upload', async () 
   await user.click(screen.getByRole('link', { name: 'Back to Loads' }));
   expect(await screen.findByRole('link', { name: 'Import records' })).toBeInTheDocument();
   expect(FakeXhr.sent[0]!.aborted).toBe(true);
+  await vi.waitFor(() => expect(wake.locks[0]!.release).toHaveBeenCalledTimes(1));
 });
 
 describe('the screen while a file is sent', () => {
-  const real = Object.getOwnPropertyDescriptor(navigator, 'wakeLock');
-  afterEach(() => {
-    if (real) Object.defineProperty(navigator, 'wakeLock', real);
-    else delete (navigator as { wakeLock?: unknown }).wakeLock;
-  });
-
   test('is kept on where the browser can, and let go once the upload is answered', async () => {
-    const release = vi.fn(() => Promise.resolve());
-    const request = vi.fn(() => Promise.resolve({ release }));
-    Object.defineProperty(navigator, 'wakeLock', { value: { request }, configurable: true });
+    const wake = stubWakeLock();
     mockApi(base);
     renderApp(<App />, '/tables/t12/import');
     const user = userEvent.setup();
     await user.upload(await screen.findByLabelText('File'), file('loads.csv'));
     await user.click(screen.getByRole('button', { name: 'Upload' }));
-    expect(request.mock.calls).toEqual([['screen']]);
-    expect(release).not.toHaveBeenCalled();
+    expect(wake.request.mock.calls).toEqual([['screen']]);
+    await vi.waitFor(() => expect(wake.locks).toHaveLength(1));
+    expect(wake.locks[0]!.release).not.toHaveBeenCalled();
     expect(screen.queryByText(KEEP_SCREEN_ON)).toBeNull();
     FakeXhr.sent[0]!.answer(201, loadsImport);
     expect(await screen.findByRole('heading', { name: 'Match columns' })).toBeInTheDocument();
-    await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
-    expect(request).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(wake.locks[0]!.release).toHaveBeenCalledTimes(1));
+    expect(wake.request).toHaveBeenCalledTimes(1);
+  });
+
+  test('is asked for again when the tab is shown again, the browser having let it go while hidden; once the upload ends nothing is asked', async () => {
+    const wake = stubWakeLock();
+    mockApi(base);
+    renderApp(<App />, '/tables/t12/import');
+    const user = userEvent.setup();
+    await user.upload(await screen.findByLabelText('File'), file('loads.csv'));
+    await user.click(screen.getByRole('button', { name: 'Upload' }));
+    await vi.waitFor(() => expect(wake.locks).toHaveLength(1));
+    // Hidden: the browser lets the lock go, and nothing is asked for while the tab is out of sight.
+    act(() => { tab('hidden'); wake.drop(wake.locks[0]!); });
+    expect(wake.request).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(KEEP_SCREEN_ON)).toBeInTheDocument();
+    act(() => tab('visible'));
+    expect(wake.request).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(screen.queryByText(KEEP_SCREEN_ON)).toBeNull());
+    // Shown again while the second lock is held: nothing more is asked.
+    act(() => tab('visible'));
+    expect(wake.request).toHaveBeenCalledTimes(2);
+    FakeXhr.sent[0]!.answer(201, loadsImport);
+    expect(await screen.findByRole('heading', { name: 'Match columns' })).toBeInTheDocument();
+    await vi.waitFor(() => expect(wake.locks[1]!.release).toHaveBeenCalledTimes(1));
+    // The lock the browser dropped is not let go again.
+    expect(wake.locks[0]!.release).not.toHaveBeenCalled();
+    act(() => { tab('hidden'); tab('visible'); });
+    expect(wake.request).toHaveBeenCalledTimes(2);
   });
 
   test('where the browser cannot keep it on, the person is asked to while the file is sent', async () => {
@@ -185,6 +241,95 @@ describe('the screen while a file is sent', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel upload' }));
     expect(screen.queryByText(KEEP_SCREEN_ON)).toBeNull();
   });
+});
+
+test('while a file is sent, another dropped on the input changes nothing shown or sent', async () => {
+  mockApi(base);
+  renderApp(<App />, '/tables/t12/import');
+  const user = userEvent.setup();
+  const input = await screen.findByLabelText('File');
+  await user.upload(input, file('loads.csv'));
+  await user.click(screen.getByRole('button', { name: 'Upload' }));
+  // The drop itself is stopped; a change that reaches the input anyway is ignored and the input let go of.
+  expect(fireEvent.drop(input)).toBe(false);
+  await user.upload(input, file('other.csv'));
+  expect(screen.getByText('loads.csv, 2 KB')).toBeInTheDocument();
+  expect(screen.queryByText(/other\.csv/)).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Cancel upload' }));
+  await user.click(screen.getByRole('button', { name: 'Upload' }));
+  expect((FakeXhr.sent[1]!.body!.get('file') as File).name).toBe('loads.csv');
+  // Not held, a drop is the browser's to take.
+  await user.click(screen.getByRole('button', { name: 'Cancel upload' }));
+  expect(fireEvent.drop(input)).toBe(true);
+});
+
+test('the same file chosen again is a fresh choice: the one saved since is the one sent', async () => {
+  mockApi(base);
+  renderApp(<App />, '/tables/t12/import');
+  const user = userEvent.setup();
+  const input = await screen.findByLabelText('File') as HTMLInputElement;
+  await user.upload(input, file('loads.csv', 2048));
+  // Opening the picker lets go of what the input held, so the browser reports the same name chosen again as a change.
+  await user.click(input);
+  expect(input.value).toBe('');
+  expect(screen.getByText('loads.csv, 2 KB')).toBeInTheDocument();
+  const saved = file('loads.csv', 5120);
+  await user.upload(input, saved);
+  expect(screen.getByText('loads.csv, 5 KB')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Upload' }));
+  expect([(FakeXhr.sent[0]!.body!.get('file') as File).name, (FakeXhr.sent[0]!.body!.get('file') as File).size]).toEqual(['loads.csv', saved.size]);
+  // A picker closed without a choice keeps the file chosen before.
+  await user.click(screen.getByRole('button', { name: 'Cancel upload' }));
+  fireEvent.change(input, { target: { files: [] } });
+  expect(screen.getByText('loads.csv, 5 KB')).toBeInTheDocument();
+});
+
+test('a session that ends during the upload shows the sign-in dialog and no alert; once signed in the page says the file was not sent', async () => {
+  mockApi({ ...base, 'POST /api/auth/login': { body: {} } });
+  renderApp(<App />, '/tables/t12/import');
+  const user = userEvent.setup();
+  await user.upload(await screen.findByLabelText('File'), file('loads.csv'));
+  const upload = screen.getByRole('button', { name: 'Upload' });
+  await user.click(upload);
+  FakeXhr.sent[0]!.answer(401, { error: { code: 'unauthenticated', message: 'Sign in to continue' } });
+  const session = await screen.findByRole('dialog', { name: SESSION_ENDED_TITLE });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByText('loads.csv, 2 KB')).toBeInTheDocument();
+  expect(upload).not.toHaveAttribute('aria-disabled');
+  const status = document.querySelector('.import-start [role="status"]')!;
+  expect(status).toHaveTextContent('');
+  await user.type(within(session).getByLabelText('Password'), 'correct horse 1');
+  await user.click(within(session).getByRole('button', { name: 'Sign in' }));
+  await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: SESSION_ENDED_TITLE })).toBeNull());
+  expect(status).toHaveTextContent(NOT_SENT);
+  await user.click(upload);
+  expect(FakeXhr.sent).toHaveLength(2);
+  expect(status).not.toHaveTextContent(NOT_SENT);
+});
+
+test('refusals of the upload are said in the server\'s words, and one saying the table or app is gone says so with the way back', async () => {
+  mockApi(base);
+  const first = renderApp(<App />, '/tables/t12/import');
+  const user = userEvent.setup();
+  await user.upload(await screen.findByLabelText('File'), file('loads.csv'));
+  const refusals: [number, string, string][] = [
+    [413, 'invalid', IMPORT_MESSAGES.tooLarge], [403, 'forbidden', ROLE_MESSAGES.cantAdd], [404, 'not_found', TABLE_GONE]];
+  for (const [n, [status, code, said]] of refusals.entries()) {
+    await user.click(screen.getByRole('button', { name: 'Upload' }));
+    FakeXhr.sent[n]!.answer(status, { error: { code, message: code === 'not_found' ? 'Not found' : said } });
+    await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(said));
+    expect([status, within(screen.getByRole('alert')).queryByRole('button', { name: 'Try again' })]).toEqual([status, null]);
+  }
+  expect(screen.getByRole('alert')).not.toHaveTextContent('Not found');
+  expect(within(screen.getByRole('alert')).getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  first.unmount();
+  renderApp(<App />, '/apps/app1/import');
+  await user.upload(await screen.findByLabelText('File'), file('Deliveries 2025.csv'));
+  await user.click(screen.getByRole('button', { name: 'Upload' }));
+  FakeXhr.sent[3]!.answer(404, { error: { code: 'not_found', message: 'Not found' } });
+  const gone = await screen.findByRole('alert');
+  expect(gone).toHaveTextContent(APP_GONE);
+  expect(within(gone).getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
 });
 
 test('a new table from a file starts from the app: the same page, sent to the app, landing on the new table\'s fields', async () => {
@@ -247,4 +392,44 @@ test('an import that is no longer kept says so with a way back; the table page a
   table.unmount();
   renderApp(<App />, '/apps/app1');
   expect(await screen.findByRole('link', { name: 'New table from a file' })).toHaveAttribute('href', '/apps/app1/import');
+});
+
+test('the app\'s page: a failed read of the apps is said with Try again, and an app the list does not hold is not there', async () => {
+  const routes: Record<string, { status?: number; body?: unknown }> = { ...base, 'GET /api/apps': { status: 503, body: busy } };
+  mockApi(routes);
+  const first = renderApp(<App />, '/apps/app1/import');
+  const user = userEvent.setup();
+  expect(await screen.findByRole('alert')).toHaveTextContent(busy.error.message);
+  expect(screen.queryByLabelText('File')).toBeNull();
+  routes['GET /api/apps'] = { body: [{ id: 'app1', name: 'Hauling' }] };
+  await user.click(screen.getByRole('button', { name: 'Try again' }));
+  const heading = await screen.findByRole('heading', { name: 'New table from a file' });
+  await vi.waitFor(() => expect(heading).toHaveFocus());
+  first.unmount();
+  mockApi({ ...base, 'GET /api/apps': { body: [{ id: 'app2', name: 'Shop' }] } });
+  renderApp(<App />, '/apps/app1/import');
+  expect(await screen.findByText("This app doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.queryByLabelText('File')).toBeNull();
+});
+
+test('a table that is not there is said so with the way back, and no file is asked for', async () => {
+  mockApi({ ...base, 'GET /api/tables/t12': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
+  renderApp(<App />, '/tables/t12/import');
+  expect(await screen.findByText("This table doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.queryByLabelText('File')).toBeNull();
+});
+
+test('an import that cannot be read for another reason says so with Try again, and is drawn once read', async () => {
+  const routes: Record<string, { status?: number; body?: unknown }> = { ...base, 'GET /api/imports/imp1': { status: 503, body: busy } };
+  mockApi(routes);
+  renderApp(<App />, '/imports/imp1');
+  const user = userEvent.setup();
+  expect(await screen.findByRole('alert')).toHaveTextContent(busy.error.message);
+  expect(screen.queryByText(IMPORT_MESSAGES.gone)).toBeNull();
+  routes['GET /api/imports/imp1'] = { body: loadsImport };
+  await user.click(screen.getByRole('button', { name: 'Try again' }));
+  const heading = await screen.findByRole('heading', { name: 'Match columns' });
+  await vi.waitFor(() => expect(heading).toHaveFocus());
 });

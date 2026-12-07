@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AppDef } from '@shortline/shared';
@@ -8,6 +8,7 @@ import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { designsApp, rightsOf } from '../access';
 import { api, ApiFailure } from '../api/client';
 import { APPS_KEY } from '../apps/AppListPage';
+import { useAuth } from '../auth/AuthProvider';
 import { isSessionEnded } from '../auth/session';
 import { postFile, UploadCancelled } from '../files/transport';
 import { holdProps } from '../tables/hold';
@@ -23,6 +24,11 @@ export const READING_FILE = 'Reading the file...';
 export const uploadingText = (percent: number): string => `Uploading... ${percent}%`;
 /** Said while a file is sent where the browser cannot keep the screen on, or will not: a locked phone stops the upload. */
 export const KEEP_SCREEN_ON = 'Keep this page open and the screen on until the upload has finished.';
+/** In the status line once a person whose session ended during an upload has signed in again: the file did not go. */
+export const NOT_SENT = 'The file was not sent. Press Upload to send it again.';
+/** An upload answered as not found: the table, or the app, went away or out of the person's reach meanwhile. */
+export const TABLE_GONE = "This table no longer exists or you no longer have access to it, so nothing can be imported into it.";
+export const APP_GONE = "This app no longer exists or you no longer have access to it, so no table can be made in it.";
 const LOADING_TABLE = 'Loading table...';
 const LOADING_APPS = 'Loading your apps...';
 
@@ -99,7 +105,8 @@ function StartPage({ back, title, focusHeading, children }: { back: { to: string
   );
 }
 
-interface ScreenLock { release(): Promise<void> }
+/** A screen wake lock as the browser grants it; `released` once let go, by the page or by the browser (a hidden tab). */
+interface ScreenLock { readonly released?: boolean; release(): Promise<void>; addEventListener?(type: 'release', listener: () => void): void }
 
 /** Asks the browser to keep the screen on: null where it has no way to, a lock that is null where it would not. */
 function keepScreenOn(): Promise<ScreenLock | null> | null {
@@ -112,12 +119,15 @@ function keepScreenOn(): Promise<ScreenLock | null> | null {
   }
 }
 
-const letGo = (lock: Promise<ScreenLock | null> | null) => {
-  void lock?.then((held) => held?.release().catch(() => undefined));
+const letGo = (lock: ScreenLock | null) => {
+  if (lock && !lock.released) lock.release().catch(() => undefined);
 };
 
-/** One upload while it is out: stopped by its controller, and the screen lock it asked for. */
-interface Attempt { controller: AbortController; lock: Promise<ScreenLock | null> | null }
+/**
+ * One upload while it is out: stopped by its controller; the screen lock it holds, and whether one is being asked for;
+ * and what it does when the tab is shown again.
+ */
+interface Attempt { controller: AbortController; lock: ScreenLock | null; asking: boolean; onShown(): void }
 
 /**
  * The file input and Upload. While the file is sent, Upload and the input are held, the status line says how much has
@@ -134,35 +144,77 @@ function UploadForm({ place }: { place: ImportPlace }) {
   // Bytes sent of how many while the file is out; null otherwise.
   const [sending, setSending] = useState<{ sent: number; total: number } | null>(null);
   const [screenKept, setScreenKept] = useState(false);
-  const [failure, setFailure] = useState<{ message: string; retry: boolean; n: number } | null>(null);
+  const [failure, setFailure] = useState<{ message: string; retry: boolean; gone: boolean; n: number } | null>(null);
+  // Set when a session ended during the upload: once signed in again, the status line says the file did not go.
+  const [notSent, setNotSent] = useState(false);
+  const { sessionEnded } = useAuth();
   // Each failure is a new alert element, so the same words are said again.
   const failures = useRef(0);
   const attempt = useRef<Attempt | null>(null);
   const uploadButton = useRef<HTMLButtonElement>(null);
 
+  /** The attempt is no longer the page's: the tab is no longer watched for it, and its screen lock is let go. */
+  function end(current: Attempt) {
+    attempt.current = null;
+    document.removeEventListener('visibilitychange', current.onShown);
+    letGo(current.lock);
+  }
+
   // Leaving the page stops the upload and lets the screen go.
   useEffect(() => () => {
     const current = attempt.current;
     if (!current) return;
-    attempt.current = null;
+    end(current);
     current.controller.abort();
-    letGo(current.lock);
   }, []);
 
   function finish(current: Attempt) {
-    attempt.current = null;
-    letGo(current.lock);
+    end(current);
     setSending(null);
+  }
+
+  /**
+   * Asks for the screen to be kept on for the attempt. `screenKept` follows what is held: false where the browser has no
+   * lock, will not give one, or lets it go (as it does when the tab is hidden), so the person is asked to keep it on.
+   */
+  function askScreen(current: Attempt) {
+    const asked = keepScreenOn();
+    if (!asked) {
+      setScreenKept(false);
+      return;
+    }
+    current.asking = true;
+    void asked.then((lock) => {
+      current.asking = false;
+      // Granted after the upload ended: let go at once.
+      if (attempt.current !== current) {
+        letGo(lock);
+        return;
+      }
+      current.lock = lock;
+      setScreenKept(lock !== null && !lock.released);
+      lock?.addEventListener?.('release', () => { if (attempt.current === current && current.lock === lock) setScreenKept(false); });
+    });
   }
 
   function send(chosen: File) {
     if (attempt.current) return;
-    const current: Attempt = { controller: new AbortController(), lock: keepScreenOn() };
+    const current: Attempt = {
+      controller: new AbortController(), lock: null, asking: false,
+      // The browser lets a screen lock go whenever the tab is hidden: shown again, the upload asks for another.
+      onShown() {
+        if (document.visibilityState !== 'visible' || attempt.current !== current || current.asking) return;
+        if (current.lock && !current.lock.released) return;
+        askScreen(current);
+      },
+    };
     attempt.current = current;
     setFailure(null);
+    setNotSent(false);
     setSending({ sent: 0, total: chosen.size });
-    setScreenKept(current.lock !== null);
-    void current.lock?.then((held) => { if (!held && attempt.current === current) setScreenKept(false); });
+    setScreenKept(true);
+    askScreen(current);
+    document.addEventListener('visibilitychange', current.onShown);
     postFile<ImportViewWithSeparator>(importUploadPath(place), chosen, null, {
       signal: current.controller.signal,
       onProgress: (sent, total) => { if (attempt.current === current) setSending({ sent, total }); },
@@ -175,18 +227,40 @@ function UploadForm({ place }: { place: ImportPlace }) {
       // Cancelled, or the page left: nothing is said.
       if (attempt.current !== current) return;
       finish(current);
-      if (err instanceof UploadCancelled || isSessionEnded(err)) return;
+      if (err instanceof UploadCancelled) return;
+      if (isSessionEnded(err)) {
+        setNotSent(true);
+        return;
+      }
       failures.current += 1;
-      setFailure({ message: failureMessage(err), retry: mayGoThroughAgain(err), n: failures.current });
+      const gone = err instanceof ApiFailure && err.code === 'not_found';
+      const message = gone ? ('tableId' in place ? TABLE_GONE : APP_GONE) : failureMessage(err);
+      setFailure({ message, retry: mayGoThroughAgain(err), gone, n: failures.current });
     });
   }
 
   function choose(e: ChangeEvent<HTMLInputElement>) {
-    if (attempt.current) return;
+    // A change while the file is out (a drop that got through) is let go of: the line under the input says what is sent.
+    if (attempt.current) {
+      e.target.value = '';
+      return;
+    }
     const next = e.target.files?.[0] ?? null;
+    // A picker closed without a choice keeps the file chosen before.
+    if (!next) return;
     setFile(next);
-    setProblem(next ? fileProblem(next) : null);
+    setProblem(fileProblem(next));
     setFailure(null);
+    setNotSent(false);
+  }
+
+  /**
+   * Held, the picker does not open. Otherwise the input lets go of what it held first, so choosing the same name again
+   * (a file saved again since) is reported as a change and the file as it is now is the one sent.
+   */
+  function openPicker(e: MouseEvent<HTMLInputElement>) {
+    if (attempt.current) e.preventDefault();
+    else e.currentTarget.value = '';
   }
 
   function submit(e: FormEvent) {
@@ -216,7 +290,7 @@ function UploadForm({ place }: { place: ImportPlace }) {
 
   const held = sending !== null;
   const percent = sending && sending.total > 0 ? Math.floor((Math.min(sending.sent, sending.total) / sending.total) * 100) : 0;
-  const status = sending === null ? '' : sending.total > 0 && sending.sent >= sending.total ? READING_FILE : uploadingText(percent);
+  const status = sending === null ? (notSent && !sessionEnded ? NOT_SENT : '') : sending.total > 0 && sending.sent >= sending.total ? READING_FILE : uploadingText(percent);
 
   return (
     <>
@@ -225,7 +299,7 @@ function UploadForm({ place }: { place: ImportPlace }) {
         <div className="field">
           <label htmlFor={inputId}>File</label>
           <input id={inputId} type="file" accept={ACCEPT} aria-invalid={problem ? true : undefined} aria-describedby={problem ? problemId : undefined}
-            {...holdProps(held)} onChange={choose} />
+            {...holdProps(held)} onClick={openPicker} onDrop={held ? (e) => e.preventDefault() : undefined} onChange={choose} />
           {problem ? <p id={problemId} className="field-error">{problem}</p> : null}
           {file ? <p className="import-file">{`${file.name}, ${formatBytes(file.size)}`}</p> : null}
         </div>
@@ -233,6 +307,7 @@ function UploadForm({ place }: { place: ImportPlace }) {
           <div key={failure.n} role="alert" className="form-alert grid-alert import-alert">
             <span>{failure.message}</span>
             {failure.retry ? <button type="button" onClick={tryAgain}>Try again</button> : null}
+            {failure.gone ? <Link className="button" to="/">Back to your apps</Link> : null}
           </div>
         ) : null}
         <p role="status" className="hint">{status}</p>
