@@ -5,7 +5,9 @@ import { useAuth } from '../auth/AuthProvider';
 import { isSessionEnded } from '../auth/session';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
-import { importKey, READING_FILE, setImportSource, type CsvSeparator, type ImportViewWithSeparator } from './api';
+import {
+  importKey, READING_FILE, readImportAgain, setImportSource, SOURCE_UNSURE, type CsvSeparator, type ImportViewWithSeparator,
+} from './api';
 
 export const REMATCHED = 'The file was read again and its columns matched afresh.';
 /** What a CSV file was read with, in words, and the choices of another. */
@@ -25,6 +27,9 @@ function refusalText(err: unknown): string {
   const fields = err instanceof ApiFailure ? Object.values(err.fields ?? {}) : [];
   return fields.length > 0 ? fields.join(' ') : failureMessage(err);
 }
+
+/** A refusal the server stated in its own words: the file was not read again. Anything else may have been. */
+const statedRefusal = (err: unknown): boolean => err instanceof ApiFailure && err.status >= 400 && err.status < 500;
 
 /** The separator a CSV file was read with; null for a workbook, and for an answer that leaves it out. */
 export const separatorOf = (view: ImportViewWithSeparator): CsvSeparator | null =>
@@ -53,9 +58,13 @@ export function ImportSource({ view, held, onRead, onReading }: {
   const [failure, setFailure] = useState<{ message: string; n: number } | null>(null);
   const failures = useRef(0);
   const out = useRef(false);
+  // After a read of the file again whose answer was lost: the import being read again (`out`), or that read failed.
+  // A failed read of the import again is said under `n`; `Try again` reads it once more.
+  const [unsure, setUnsure] = useState<{ out: boolean; n: number | null } | null>(null);
+  const tick = useRef<HTMLInputElement>(null);
 
   const shown: Reading = asked ?? { sheet: source.sheet, firstLineNames: source.firstLineNames, separator };
-  const hold = holdProps(held || asked !== null);
+  const hold = holdProps(held || asked !== null || unsure?.out === true);
 
   useEffect(() => {
     if (!waiting) return;
@@ -71,36 +80,74 @@ export function ImportSource({ view, held, onRead, onReading }: {
     out.current = true;
     setAsked(reading);
     setFailure(null);
+    setUnsure(null);
     setStatus(READING_FILE);
     onReading?.(true);
     const input = { sheet: reading.sheet, firstLineNames: reading.firstLineNames, ...(reading.separator !== null ? { separator: reading.separator } : {}) };
-    let ended = false;
-    setImportSource(view.id, input).then(async (answer) => {
-      // A read of the import still out would put the source it had back over this one.
-      await queryClient.cancelQueries({ queryKey: importKey(view.id) });
-      queryClient.setQueryData(importKey(view.id), answer);
-      setStatus(onRead(answer) || REMATCHED);
-    }, (err: unknown) => {
-      setStatus('');
-      // A session that ended says nothing here: the sign-in dialog is over the page. What was asked for stays held.
-      if (isSessionEnded(err)) {
-        ended = true;
-        setWaiting({ reading, seenEnded: false });
-        return;
+    void (async () => {
+      // A session that ended keeps what was asked for, held; a lost answer holds the page until the import is read again.
+      let keepAsked = false;
+      let keepReading = false;
+      try {
+        const answer = await setImportSource(view.id, input);
+        // A read of the import still out would put the source it had back over this one.
+        await queryClient.cancelQueries({ queryKey: importKey(view.id) });
+        // The page takes the answer before the import's other readers see it, so it is taken as this part's own read.
+        const said = onRead(answer) || REMATCHED;
+        queryClient.setQueryData(importKey(view.id), answer);
+        setStatus(said);
+      } catch (err) {
+        setStatus('');
+        if (isSessionEnded(err)) {
+          // Nothing is said here: the sign-in dialog is over the page.
+          keepAsked = true;
+          keepReading = true;
+          setWaiting({ reading, seenEnded: false });
+          return;
+        }
+        failures.current += 1;
+        setFailure({ message: refusalText(err), n: failures.current });
+        // No answer, or one the server did not explain: the file may have been read again all the same. Until the
+        // import is read again, nothing can tell which columns a match is for.
+        if (!statedRefusal(err)) {
+          setAsked(null);
+          keepReading = !(await readAgain());
+        }
+      } finally {
+        out.current = false;
+        if (!keepAsked) setAsked(null);
+        if (!keepReading) onReading?.(false);
       }
-      failures.current += 1;
-      setFailure({ message: refusalText(err), n: failures.current });
-    }).finally(() => {
-      out.current = false;
-      if (!ended) {
-        setAsked(null);
-        onReading?.(false);
-      }
+    })();
+  }
+
+  /** Reads the import again after an answer that was lost; true once it has been. Until then Check is held. */
+  async function readAgain(): Promise<boolean> {
+    setUnsure((last) => ({ out: true, n: last?.n ?? null }));
+    setStatus(READING_FILE);
+    const fresh = await readImportAgain(queryClient, view.id);
+    setStatus('');
+    if (fresh) {
+      setUnsure(null);
+      return true;
+    }
+    failures.current += 1;
+    setUnsure({ out: false, n: failures.current });
+    return false;
+  }
+
+  /** `Try again` beside the alert: reads the import again; once read, the page may check, and focus goes to the tick. */
+  function tryReading() {
+    if (!unsure || unsure.out) return;
+    void readAgain().then((read) => {
+      if (!read) return;
+      tick.current?.focus();
+      onReading?.(false);
     });
   }
 
   function read(next: Partial<Reading>) {
-    if (held || out.current || asked !== null) return;
+    if (held || out.current || asked !== null || unsure?.out) return;
     send({ ...shown, ...next });
   }
 
@@ -125,10 +172,16 @@ export function ImportSource({ view, held, onRead, onReading }: {
         </div>
       ) : null}
       <label className="check">
-        <input type="checkbox" checked={shown.firstLineNames} {...hold} onChange={(e) => read({ firstLineNames: e.target.checked })} />
+        <input ref={tick} type="checkbox" checked={shown.firstLineNames} {...hold} onChange={(e) => read({ firstLineNames: e.target.checked })} />
         The first line holds the names of the columns
       </label>
-      {failure ? <p key={failure.n} role="alert" className="form-alert">{failure.message}</p> : null}
+      {unsure && unsure.n !== null ? (
+        // The button stays the same element through a failure again, so focus stays on it.
+        <div className="form-alert grid-alert import-alert">
+          <span key={unsure.n} role="alert">{SOURCE_UNSURE}</span>
+          <button type="button" {...holdProps(unsure.out)} onClick={tryReading}>Try again</button>
+        </div>
+      ) : failure ? <p key={failure.n} role="alert" className="form-alert">{failure.message}</p> : null}
       <p role="status" className="hint">{status}</p>
     </fieldset>
   );

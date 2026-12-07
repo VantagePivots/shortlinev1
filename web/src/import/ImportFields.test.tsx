@@ -39,7 +39,7 @@ test('each column is offered as a field with its guessed kind; the table and the
   expect(within(column('Paid')).queryByLabelText('Field name')).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Check' }));
   await vi.waitFor(() => expect(checks()).toHaveLength(1));
-  expect(checks()[0]).toEqual({ newTable: { name: 'Deliveries', fields: [
+  expect(checks()[0]).toEqual({ sourceVersion: 1, newTable: { name: 'Deliveries', fields: [
     { column: 0, skip: false, name: 'Ticket', kind: 'text' }, { column: 1, skip: false, name: 'Date', kind: 'date' }, { column: 2, skip: false, name: 'Crop', kind: 'text' },
     { column: 3, skip: false, name: 'Tons', kind: 'number' }, { column: 4, skip: true, name: 'Paid', kind: 'checkbox' }] } });
 });
@@ -152,14 +152,16 @@ test('the file read again keeps the table\'s name and the fields the person chan
   const part = screen.getByRole('group', { name: 'The file' });
   await user.selectOptions(within(part).getByLabelText('Separated by'), 'Semicolons');
   await vi.waitFor(() => expect(within(part).getByRole('status')).toHaveTextContent(KEPT));
-  expect(document.querySelector('.import-fields > [role="status"]')).toHaveTextContent(KEPT);
+  // The page's own read is said once, by the part that read it.
+  expect(document.querySelector('.import-fields > [role="status"]')!.textContent).toBe('');
   // The person's changes stay; Hauled, untouched, takes the kind proposed for the file as now read.
   expect(screen.getByLabelText('Table name')).toHaveValue('Hauls');
   expect(within(column('Paid')).getByLabelText('Skip this column')).toBeChecked();
   expect(['Crop', 'Hauled'].map((n) => (within(column(n)).getByLabelText('Kind') as HTMLSelectElement).selectedOptions[0]!.textContent)).toEqual(['Text', 'Text']);
   routes['PUT /api/imports/imp2/source'] = { body: unnamed };
   await user.click(within(part).getByLabelText('The first line holds the names of the columns'));
-  await vi.waitFor(() => expect(document.querySelector('.import-fields > [role="status"]')).toHaveTextContent('The file was read again and its columns matched afresh.'));
+  await vi.waitFor(() => expect(within(part).getByRole('status')).toHaveTextContent('The file was read again and its columns matched afresh.'));
+  expect(document.querySelector('.import-fields > [role="status"]')!.textContent).toBe('');
   expect(fieldNames()).toEqual(['Column A', 'Column B', 'Column C', 'Column D', 'Column E']);
   expect(screen.getByLabelText('Table name')).toHaveValue('Hauls');
 });

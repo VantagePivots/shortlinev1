@@ -11,9 +11,9 @@ import { useLeaveGuard } from '../forms/useLeaveGuard';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { TextField } from '../ui';
-import { ARRIVED, checkImport, importCheckPage, importKey, importStartPage, type ImportViewWithSeparator } from './api';
+import { ARRIVED, checkImport, importCheckPage, importKey, importStartPage, readImportAgain, type ImportViewWithSeparator } from './api';
 import {
-  CHECKING, columnValues, examplesText, FirstLines, KEPT, keptByName, letGo, placeOf, sourceKey,
+  CHECKING, columnValues, examplesText, FirstLines, KEPT, keptByName, letGo, placeOf, sourceKey, versionOf,
 } from './ImportMatch';
 import { ImportSource, REMATCHED } from './ImportSource';
 
@@ -37,7 +37,7 @@ export function choiceProblem(values: readonly string[]): string | null {
 /** A column as a field, and whether the person changed it (rather than it being proposed). */
 interface Entry extends NewField { own: boolean }
 /** The new table and the source it was made for: the columns' names and how the file was read. */
-interface Made { source: string; columns: readonly string[]; name: string; nameOwn: boolean; entries: Entry[] }
+interface Made { source: string; version: number | undefined; columns: readonly string[]; name: string; nameOwn: boolean; entries: Entry[] }
 
 /** The view's own proposal: a field for each column, in order; a column it proposes nothing for is text of its name. */
 function madeFor(view: ImportViewWithSeparator): Made {
@@ -45,7 +45,7 @@ function madeFor(view: ImportViewWithSeparator): Made {
     const proposed = view.newTable?.fields.find((f) => f.column === column);
     return { column, skip: proposed?.skip ?? false, name: proposed?.name ?? columnName, kind: proposed?.kind ?? 'text', own: false };
   });
-  return { source: sourceKey(view), columns: view.source.columns, name: view.newTable?.name ?? '', nameOwn: false, entries };
+  return { source: sourceKey(view), version: view.sourceVersion, columns: view.source.columns, name: view.newTable?.name ?? '', nameOwn: false, entries };
 }
 
 /**
@@ -79,7 +79,10 @@ export function ImportFields({ view }: { view: ImportViewWithSeparator }) {
   const [made, setMade] = useState(() => madeFor(view));
   // The fields as last made, for a read again answered before the page draws.
   const current = useRef(made);
-  current.current = made;
+  const put = (change: (all: Made) => Made) => {
+    current.current = change(current.current);
+    setMade(current.current);
+  };
   // What the last change of source said.
   const lastRead = useRef(REMATCHED);
   // The line under the list: the file read again. Each is a new piece of text, so the same words are said again.
@@ -97,20 +100,30 @@ export function ImportFields({ view }: { view: ImportViewWithSeparator }) {
     if (refused > 0) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
   }, [refused]);
 
-  /** Makes the fields again for a view of another source, and returns what that says; a view of the same source changes nothing. */
-  function adopt(next: ImportViewWithSeparator): string {
+  /**
+   * Makes the fields again for a view of another source, and returns what that says; a view of the same source changes
+   * nothing. The line under the list says it only for a source that came from elsewhere (`announce`): the page's own
+   * read of the file is said by the part that read it.
+   */
+  function adopt(next: ImportViewWithSeparator, announce = true): string {
     if (current.current.source === sourceKey(next)) return lastRead.current;
     const { made: again, kept } = remade(current.current, next);
-    current.current = again;
+    put(() => again);
     lastRead.current = kept ? KEPT : REMATCHED;
-    setMade(again);
     setMessages(NO_MESSAGES);
     setFailure(null);
-    setNotice((last) => ({ text: lastRead.current, n: (last?.n ?? 0) + 1 }));
+    if (announce) setNotice((last) => ({ text: lastRead.current, n: (last?.n ?? 0) + 1 }));
+    else setNotice(null);
     return lastRead.current;
   }
   // However another source came under the import's key, the fields follow it.
-  if (sourceKey(view) !== made.source) adopt(view);
+  // Judged against the import as last seen, not against the fields: the page's own read is taken before the import's
+  // readers see it, so a draw in between still shows the import as it was.
+  const seen = useRef(sourceKey(view));
+  if (sourceKey(view) !== seen.current) {
+    seen.current = sourceKey(view);
+    adopt(view);
+  }
 
   const { entries } = made;
   const leave = useLeaveGuard(made.nameOwn || entries.some((e) => e.own), LEAVE_FIELDS);
@@ -121,22 +134,23 @@ export function ImportFields({ view }: { view: ImportViewWithSeparator }) {
 
   function rename(name: string) {
     if (locked) return;
-    setMade((all) => ({ ...all, name, nameOwn: true }));
+    put((all) => ({ ...all, name, nameOwn: true }));
     setMessages((all) => ({ columns: all.columns }));
   }
 
   function change(column: number, to: Partial<NewField>) {
     if (locked) return;
-    setMade((all) => ({ ...all, entries: all.entries.map((e) => (e.column === column ? { ...e, ...to, own: true } : e)) }));
+    put((all) => ({ ...all, entries: all.entries.map((e) => (e.column === column ? { ...e, ...to, own: true } : e)) }));
     setMessages((all) => ({ ...all, columns: Object.fromEntries(Object.entries(all.columns).filter(([key]) => Number(key) !== column)) }));
   }
 
-  function failed(err: unknown, fieldMessages: boolean) {
+  /** `madeFor` is the source the failed request was made for: messages about its columns are dropped once it has gone. */
+  function failed(err: unknown, fieldMessages: boolean, madeFor = current.current.source) {
     // A session that ended says nothing here: the sign-in dialog is over the page, and Check can be pressed again after.
     if (isSessionEnded(err)) return;
     const placed: Messages = { columns: {} };
     const others: string[] = [];
-    if (fieldMessages && err instanceof ApiFailure) {
+    if (fieldMessages && err instanceof ApiFailure && madeFor === current.current.source) {
       for (const [key, message] of Object.entries(err.fields ?? {})) {
         const at = /^fields\.(\d+)$/.exec(key);
         const entry = at ? entries.find((e) => e.column === Number(at[1])) : undefined;
@@ -157,14 +171,23 @@ export function ImportFields({ view }: { view: ImportViewWithSeparator }) {
     if (out.current || reading || allSkipped) return;
     out.current = true;
     setSending('check');
-    const fields = entries.map(({ column, skip, name, kind }) => ({ column, skip, name, kind }));
-    checkImport(view.id, { newTable: { name: made.name, fields } }).then(async (answer) => {
+    const sentFor = current.current;
+    const fields = sentFor.entries.map(({ column, skip, name, kind }) => ({ column, skip, name, kind }));
+    checkImport(view.id, { ...versionOf(sentFor.version), newTable: { name: sentFor.name, fields } }).then(async (answer) => {
       // A read of the import still out would put the import as it was back over the answer.
       await queryClient.cancelQueries({ queryKey: importKey(view.id) });
       queryClient.setQueryData(importKey(view.id), answer);
       leave.allowLeave();
       navigate(importCheckPage(view.id), { state: ARRIVED });
-    }, (err: unknown) => failed(err, true)).finally(() => {
+    }, async (err: unknown) => {
+      // The file was read again since the fields were made: the import is read again, the fields made again for it (the
+      // person's changes kept by name), and the server's words said.
+      if (err instanceof ApiFailure && err.code === 'conflict') {
+        const fresh = await readImportAgain(queryClient, view.id);
+        if (fresh) adopt(fresh);
+      }
+      failed(err, true, sentFor.source);
+    }).finally(() => {
       out.current = false;
       setSending(null);
     });
@@ -186,7 +209,7 @@ export function ImportFields({ view }: { view: ImportViewWithSeparator }) {
 
   return (
     <>
-      <ImportSource view={view} held={held} onRead={adopt} onReading={setReading} />
+      <ImportSource view={view} held={held} onRead={(next) => adopt(next, false)} onReading={setReading} />
       <form ref={form} className="import-fields" noValidate onSubmit={check}>
         <TextField label="Table name" type="text" autoComplete="off" value={made.name} error={messages.name} readOnly={locked}
           onChange={(e) => rename(e.target.value)} />

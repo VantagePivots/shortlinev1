@@ -1,11 +1,20 @@
+import type { QueryClient } from '@tanstack/react-query';
 import type { ImportCheckInput, ImportRunInput, ImportSource, ImportSourceInput, ImportView } from '@shortline/shared/import';
 import { api, download } from '../api/client';
 
 // The separator a CSV file was read with, as an import is answered (null for a workbook), and the one asked for when the
 // file is read again. Typed here, in this one place, until the shared import types carry it.
 export type CsvSeparator = ',' | ';' | '\t';
-export type ImportViewWithSeparator = ImportView & { source: ImportSource & { separator: CsvSeparator | null } };
+export type ImportViewWithSeparator = ImportView & { source: ImportSource & { separator: CsvSeparator | null }; sourceVersion?: number };
 export type ImportSourceInputWithSeparator = ImportSourceInput & { separator?: CsvSeparator };
+// `sourceVersion` changes whenever the file is read again with another sheet, first-line choice or separator. A check
+// sends the one its match or fields were made for, and is answered 409 `conflict` (`SOURCE_CHANGED`) when the import's
+// differs. Typed here, as the separator is, until the shared import types carry it.
+export type ImportCheckInputWithVersion = ImportCheckInput & { sourceVersion?: number };
+/** The server's words for a check made for a source the file is no longer read as. */
+export const SOURCE_CHANGED = 'The file was read again since this page was opened. Look over the matches and press Check again.';
+/** Said when a read of the file again went unanswered and the import could not be read since: Check waits for it. */
+export const SOURCE_UNSURE = 'The file may have been read again. Read the import again before you check.';
 
 /** Where a file is imported: into a table, or into a new table of an app. */
 export type ImportPlace = { tableId: string } | { appId: string };
@@ -20,8 +29,16 @@ export const importUploadPath = (place: ImportPlace): string =>
 export const fetchImport = (importId: string) => api<ImportViewWithSeparator>('GET', importPath(importId));
 export const setImportSource = (importId: string, input: ImportSourceInputWithSeparator) =>
   api<ImportViewWithSeparator>('PUT', `${importPath(importId)}/source`, input);
-export const checkImport = (importId: string, input: ImportCheckInput) => api<ImportViewWithSeparator>('POST', `${importPath(importId)}/check`, input);
+export const checkImport = (importId: string, input: ImportCheckInputWithVersion) => api<ImportViewWithSeparator>('POST', `${importPath(importId)}/check`, input);
 export const runImport = (importId: string, input: ImportRunInput) => api<ImportViewWithSeparator>('POST', `${importPath(importId)}/run`, input);
+/** Reads the import afresh into the cache, and gives it; null when it could not be read. */
+export async function readImportAgain(queryClient: QueryClient, importId: string): Promise<ImportViewWithSeparator | null> {
+  try {
+    return await queryClient.fetchQuery({ queryKey: importKey(importId), queryFn: () => fetchImport(importId), staleTime: 0 });
+  } catch {
+    return null;
+  }
+}
 export const discardImport = (importId: string) => api<void>('DELETE', importPath(importId));
 export const downloadProblems = (importId: string, signal?: AbortSignal) => download(`${importPath(importId)}/problems`, signal);
 

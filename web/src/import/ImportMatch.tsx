@@ -2,7 +2,7 @@ import { useId, useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
-  cannotText, echoCell, IMPORT_MESSAGES, requiredUnmatchedText, type ColumnMatch, type ImportField,
+  cannotText, columnName, echoCell, IMPORT_MESSAGES, requiredUnmatchedText, type ColumnMatch, type ImportField,
 } from '@shortline/shared/import';
 import { ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';
@@ -11,7 +11,8 @@ import { useLeaveGuard } from '../forms/useLeaveGuard';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import {
-  ARRIVED, checkImport, discardImport, importCheckPage, importKey, importStartPage, type ImportPlace, type ImportViewWithSeparator,
+  ARRIVED, checkImport, discardImport, importCheckPage, importKey, importStartPage, readImportAgain, type ImportPlace,
+  type ImportViewWithSeparator,
 } from './api';
 import { ImportSource, REMATCHED, separatorOf } from './ImportSource';
 
@@ -42,20 +43,26 @@ export function startingMatch(view: ImportViewWithSeparator): ColumnMatch[] {
 
 /** A column's match, and whether the person chose it (rather than it being proposed). */
 interface Entry extends ColumnMatch { own: boolean }
-/** The match and the source it was made for: the columns' names and how the file was read. */
-export interface Matched { source: string; columns: readonly string[]; entries: Entry[] }
+/** The match and the source it was made for: the columns' names, how the file was read, and the source's version. */
+export interface Matched { source: string; version: number | undefined; columns: readonly string[]; entries: Entry[] }
 
-/** What a match belongs to: the sheet, the first-line choice, the separator and the columns' names. */
+/** What a match belongs to: the source's version, the sheet, the first-line choice, the separator and the columns' names. */
 export const sourceKey = (view: ImportViewWithSeparator): string =>
-  JSON.stringify([view.source.sheet, view.source.firstLineNames, separatorOf(view), view.source.columns]);
+  JSON.stringify([view.sourceVersion ?? null, view.source.sheet, view.source.firstLineNames, separatorOf(view), view.source.columns]);
 
 /** The view's own proposal, for its source. */
-export const matchedFor = (view: ImportViewWithSeparator): Matched =>
-  ({ source: sourceKey(view), columns: view.source.columns, entries: startingMatch(view).map((m) => ({ ...m, own: false })) });
+export const matchedFor = (view: ImportViewWithSeparator): Matched => ({
+  source: sourceKey(view), version: view.sourceVersion, columns: view.source.columns,
+  entries: startingMatch(view).map((m) => ({ ...m, own: false })),
+});
+
+/** What a check sends of the source its match or fields were made for: its version, when the import gives one. */
+export const versionOf = (version: number | undefined) => (version === undefined ? {} : { sourceVersion: version });
 
 /**
  * The person's own entries (`own`) that outlive a read of the file again: those of every column whose name is in both
- * `columns` (before) and `next` (after) exactly once, each moved to its column's new place, by that place.
+ * `columns` (before) and `next` (after) exactly once, each moved to its column's new place, by that place. A name that is
+ * a column's letter (`Column G` for the seventh) is a place, so nothing is kept by it.
  */
 export function keptByName<E extends { column: number; own: boolean }>(
   columns: readonly string[], entries: readonly E[], next: readonly string[],
@@ -66,6 +73,8 @@ export function keptByName<E extends { column: number; own: boolean }>(
     const name = columns[entry.column];
     if (!entry.own || name === undefined || !once(columns, name) || !once(next, name)) continue;
     const column = next.indexOf(name);
+    // A column's letter (no name in the file, or none given) is its place, not a name: nothing is kept by it.
+    if (name === columnName(entry.column) || name === columnName(column)) continue;
     kept.set(column, { ...entry, column });
   }
   return kept;
@@ -73,12 +82,21 @@ export function keptByName<E extends { column: number; own: boolean }>(
 
 /**
  * A match for the view's source, made from one for another: the person's own choices are kept for every column whose
- * name is in both files exactly once, wherever it now stands; the other columns take what the view proposes, except a
+ * name is in both files exactly once, wherever it now stands, for a field the view still offers; the other columns take
+ * what the view proposes, except a
  * field a kept choice already has. `kept` says whether any choice was kept.
  */
 export function rematch(previous: Matched, view: ImportViewWithSeparator): { matched: Matched; kept: boolean } {
   const fresh = matchedFor(view);
-  const kept = keptByName(previous.columns, previous.entries, fresh.columns);
+  const offered = new Map(fieldsOf(view).map((f) => [f.id, f]));
+  // A choice is kept only of a field the view still offers, and a link's way of finding its record only while offered.
+  const kept = new Map([...keptByName(previous.columns, previous.entries, fresh.columns)].flatMap(([column, entry]) => {
+    if (entry.fieldId === null) return [[column, entry] as const];
+    const field = offered.get(entry.fieldId);
+    if (!field) return [];
+    const by = entry.by !== null && field.link?.by.some((b) => b.fieldId === entry.by) ? entry.by : null;
+    return [[column, { ...entry, by }] as const];
+  }));
   const keptFields = new Set([...kept.values()].flatMap((e) => (e.fieldId === null ? [] : [e.fieldId])));
   const entries = fresh.entries.map((e) => kept.get(e.column)
     ?? (e.fieldId !== null && keptFields.has(e.fieldId) ? { ...e, fieldId: null, by: null } : e));
@@ -142,9 +160,12 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
   const statusId = useId();
   const bar = useBarPadding();
   const [matched, setMatched] = useState(() => matchedFor(view));
-  // The match as last made, for a read again answered before the page draws.
+  // The match as last made, ahead of the state when a read's answer is drawn before the state that goes with it.
   const current = useRef(matched);
-  current.current = matched;
+  const put = (change: (all: Matched) => Matched) => {
+    current.current = change(current.current);
+    setMatched(current.current);
+  };
   // What the last change of source said.
   const lastRead = useRef(REMATCHED);
   // The line under the list: a field taken from another column, or the file read again. Each is a new piece of text,
@@ -159,20 +180,30 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
 
   const say = (text: string) => setNotice((last) => ({ text, n: (last?.n ?? 0) + 1 }));
 
-  /** Makes the match again for a view of another source, and returns what that says; a view of the same source changes nothing. */
-  function adopt(next: ImportViewWithSeparator): string {
+  /**
+   * Makes the match again for a view of another source, and returns what that says; a view of the same source changes
+   * nothing. The line under the list says it only for a source that came from elsewhere (`announce`): the page's own read
+   * of the file is said by the part that read it.
+   */
+  function adopt(next: ImportViewWithSeparator, announce = true): string {
     if (current.current.source === sourceKey(next)) return lastRead.current;
     const { matched: made, kept } = rematch(current.current, next);
-    current.current = made;
+    put(() => made);
     lastRead.current = kept ? KEPT : REMATCHED;
-    setMatched(made);
     setMessages({});
     setFailure(null);
-    say(lastRead.current);
+    if (announce) say(lastRead.current);
+    else setNotice(null);
     return lastRead.current;
   }
   // However another source came under the import's key, the match follows it.
-  if (sourceKey(view) !== matched.source) adopt(view);
+  // Judged against the import as last seen, not against the match: the page's own read is taken before the import's
+  // readers see it, so a draw in between still shows the import as it was.
+  const seen = useRef(sourceKey(view));
+  if (sourceKey(view) !== seen.current) {
+    seen.current = sourceKey(view);
+    adopt(view);
+  }
 
   const match = matched.entries;
   const leave = useLeaveGuard(match.some((m) => m.own), LEAVE_MATCH);
@@ -189,7 +220,7 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
   function choose(column: number, fieldId: string | null) {
     if (held || reading) return;
     const from = fieldId === null ? undefined : match.find((m) => m.fieldId === fieldId && m.column !== column);
-    setMatched((all) => ({ ...all, entries: all.entries.map((m) => {
+    put((all) => ({ ...all, entries: all.entries.map((m) => {
       if (m.column === column) return { column, fieldId, by: null, own: true };
       if (from && m.column === from.column) return { ...m, fieldId: null, by: null, own: true };
       return m;
@@ -200,16 +231,17 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
 
   function chooseBy(column: number, by: string | null) {
     if (held || reading) return;
-    setMatched((all) => ({ ...all, entries: all.entries.map((m) => (m.column === column ? { ...m, by, own: true } : m)) }));
+    put((all) => ({ ...all, entries: all.entries.map((m) => (m.column === column ? { ...m, by, own: true } : m)) }));
     setMessages((all) => without(all, column));
   }
 
-  function failed(err: unknown, fieldMessages: boolean) {
+  /** `madeFor` is the source the failed request was made for: messages about its columns are dropped once it has gone. */
+  function failed(err: unknown, fieldMessages: boolean, madeFor = current.current.source) {
     // A session that ended says nothing here: the sign-in dialog is over the page, and Check can be pressed again after.
     if (isSessionEnded(err)) return;
     const atColumns: Record<number, string> = {};
     const others: string[] = [];
-    if (fieldMessages && err instanceof ApiFailure) {
+    if (fieldMessages && err instanceof ApiFailure && madeFor === current.current.source) {
       for (const [key, message] of Object.entries(err.fields ?? {})) {
         const column = /^match\.(\d+)$/.exec(key);
         if (column && Number(column[1]) < match.length) atColumns[Number(column[1])] = message;
@@ -226,12 +258,26 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
     if (out.current || reading || allSkipped) return;
     out.current = true;
     setSending('check');
-    const sent = match.map((m) => ({ column: m.column, fieldId: m.fieldId, by: m.fieldId !== null && byId.get(m.fieldId)?.type === 'link' ? m.by : null }));
-    checkImport(view.id, { match: sent }).then((answer) => {
+    const made = current.current;
+    // Only fields the page offers are sent, as the lists show them.
+    const sent = made.entries.map((m) => {
+      const field = m.fieldId === null ? undefined : byId.get(m.fieldId);
+      return { column: m.column, fieldId: field ? field.id : null, by: field?.type === 'link' ? m.by : null };
+    });
+    checkImport(view.id, { ...versionOf(made.version), match: sent }).then(async (answer) => {
+      await queryClient.cancelQueries({ queryKey: importKey(view.id) });
       queryClient.setQueryData(importKey(view.id), answer);
       leave.allowLeave();
       navigate(importCheckPage(view.id), { state: ARRIVED });
-    }, (err: unknown) => failed(err, true)).finally(() => {
+    }, async (err: unknown) => {
+      // The file was read again since the match was made: the import is read again, the match made again for it (the
+      // person's choices kept by name), and the server's words said.
+      if (err instanceof ApiFailure && err.code === 'conflict') {
+        const fresh = await readImportAgain(queryClient, view.id);
+        if (fresh) adopt(fresh);
+      }
+      failed(err, true, made.source);
+    }).finally(() => {
       out.current = false;
       setSending(null);
     });
@@ -253,7 +299,7 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
 
   return (
     <>
-      <ImportSource view={view} held={held} onRead={adopt} onReading={setReading} />
+      <ImportSource view={view} held={held} onRead={(next) => adopt(next, false)} onReading={setReading} />
       <form className="import-match" noValidate onSubmit={check}>
         <ol className="design-lines">
           {view.source.columns.map((name, column) => (

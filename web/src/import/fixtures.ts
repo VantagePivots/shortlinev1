@@ -7,7 +7,7 @@ const LOAD_FIELDS = ['f_ticket', 'f_date', 'f_unit', 'f_truck', 'f_gross', 'f_ta
 
 /** `loads 2025.xlsx` for the table Loads: 4,000 lines, the first six columns matched by name, Net and Unit skipped. */
 export const loadsImport: ImportViewWithSeparator = {
-  id: 'imp1', appId: 'app1', state: 'uploaded',
+  id: 'imp1', appId: 'app1', state: 'uploaded', sourceVersion: 1,
   target: { kind: 'table', tableId: 't12', tableName: 'Loads', fields: [
     field('f_ticket', 'Ticket', 'text'), field('f_date', 'Date', 'date'),
     field('f_unit', 'Farm unit', 'link', { required: true, link: { tableName: 'Farm Units', by: [{ fieldId: null, name: BY_RECORD_NAME }, { fieldId: 'f_unit_name', name: 'Name' }] } }),
@@ -26,7 +26,7 @@ export const loadsImport: ImportViewWithSeparator = {
 
 /** `Deliveries 2025.csv` made a new table: 3 lines separated by commas, five columns with their guessed kinds. */
 export const newImport: ImportViewWithSeparator = {
-  id: 'imp2', appId: 'app1', state: 'uploaded', target: { kind: 'new' },
+  id: 'imp2', appId: 'app1', state: 'uploaded', sourceVersion: 1, target: { kind: 'new' },
   source: { format: 'csv', fileName: 'Deliveries 2025.csv', size: 160, sheets: [], sheet: 0, firstLineNames: true, separator: ',',
     columns: ['Ticket', 'Hauled', 'Crop', 'Tons', 'Paid'],
     sample: [['00123', '2025-10-03', 'Potatoes', '25.06', 'yes'], ['00124', '2025-10-03', 'Sweet corn', '15.69', 'no'], ['00125', '2025-10-04', 'Potatoes', '24.9', 'yes']],

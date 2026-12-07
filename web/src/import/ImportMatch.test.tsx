@@ -6,9 +6,10 @@ import { App } from '../App';
 import { loads } from '../forms/fixtures';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
 import { SESSION_ENDED_TITLE } from '../auth/session';
-import { importKey, type ImportViewWithSeparator } from './api';
+import { importKey, SOURCE_CHANGED, SOURCE_UNSURE, type ImportViewWithSeparator } from './api';
 import { loadsImport, newImport } from './fixtures';
 import { examplesText, KEPT, LEAVE_MATCH } from './ImportMatch';
+import { REMATCHED } from './ImportSource';
 
 const base = {
   'GET /api/me': { body: owner }, 'GET /api/apps': { body: [{ id: 'app1', name: 'Hauling' }] }, 'GET /api/account/members': { body: [] },
@@ -83,7 +84,7 @@ test('Check sends every column with its field and how a link is found; while it 
   gate('POST /api/imports/imp1/check').release();
   await vi.waitFor(() => expect(screen.queryByRole('heading', { name: 'Match columns' })).not.toBeInTheDocument());
   const unitName = (loadsImport.target as Extract<ImportView['target'], { kind: 'table' }>).fields.find((f) => f.name === 'Farm unit')!.link!.by[1]!.fieldId;
-  expect(sent('POST', '/check')).toEqual([{ match: [
+  expect(sent('POST', '/check')).toEqual([{ sourceVersion: 1, match: [
     { column: 0, fieldId: fieldId('Ticket'), by: null }, { column: 1, fieldId: fieldId('Date'), by: null }, { column: 2, fieldId: fieldId('Farm unit'), by: unitName },
     { column: 3, fieldId: fieldId('Truck'), by: null }, { column: 4, fieldId: fieldId('Gross'), by: null }, { column: 5, fieldId: fieldId('Tare'), by: null },
     { column: 6, fieldId: null, by: null }, { column: 7, fieldId: null, by: null }] }]);
@@ -239,7 +240,7 @@ test('another source under the import, however it got there, makes the match aga
   expect(['Unit', 'Net', 'Ticket', 'Date'].map((name) => chosen(goesInto(name)))).toEqual(['Skip this column', 'Notes', 'Skip this column', 'Date']);
   await user.click(screen.getByRole('button', { name: 'Check' }));
   await vi.waitFor(() => expect(sent('POST', '/check')).toHaveLength(1));
-  expect(sent('POST', '/check')[0]).toEqual({ match: [
+  expect(sent('POST', '/check')[0]).toEqual({ sourceVersion: 1, match: [
     { column: 0, fieldId: null, by: null }, { column: 1, fieldId: 'f_notes', by: null }, { column: 2, fieldId: 'f_tare', by: null }, { column: 3, fieldId: 'f_gross', by: null },
     { column: 4, fieldId: 'f_truck', by: null }, { column: 5, fieldId: 'f_unit', by: null }, { column: 6, fieldId: 'f_date', by: null }, { column: 7, fieldId: null, by: null }] });
 });
@@ -280,12 +281,14 @@ test('the file read again with the same names keeps the choices the person made,
   await user.selectOptions(goesInto('Net'), 'Notes');
   await user.selectOptions(within(part).getByLabelText('Sheet'), 'Notes');
   await vi.waitFor(() => expect(within(part).getByRole('status')).toHaveTextContent(KEPT));
-  expect(listStatus()).toHaveTextContent(KEPT);
+  // The page's own read is said once, by the part that read it.
+  expect(listStatus().textContent).toBe('');
   // Net keeps Notes; the proposal of Notes for Ticket gives way to it.
   expect(['Net', 'Ticket', 'Date'].map((name) => chosen(goesInto(name)))).toEqual(['Notes', 'Skip this column', 'Date']);
   routes['PUT /api/imports/imp1/source'] = { body: unnamed };
   await user.click(within(part).getByLabelText('The first line holds the names of the columns'));
-  await vi.waitFor(() => expect(listStatus()).toHaveTextContent('The file was read again and its columns matched afresh.'));
+  await vi.waitFor(() => expect(within(part).getByRole('status')).toHaveTextContent('The file was read again and its columns matched afresh.'));
+  expect(listStatus().textContent).toBe('');
   expect(chosen(goesInto('Column G'))).toBe('Skip this column');
 });
 
@@ -377,4 +380,139 @@ test('a session that ends while the file is read again keeps what was asked for,
   expect(sent('PUT', '/source')).toEqual([{ sheet: 1, firstLineNames: true }, { sheet: 1, firstLineNames: true }]);
   expect(chosen(sheet)).toBe('Notes');
   expect(sheet).not.toHaveAttribute('aria-disabled');
+});
+
+const letters = (n: number) => Array.from({ length: n }, (_, i) => `Column ${'ABCDEFGH'[i]}`);
+/** The same workbook's other sheet, read since: its columns the other way round, a newer version of the source. */
+const otherSheet: ImportViewWithSeparator = { ...reversed, sourceVersion: 2, source: { ...reversed.source, sheet: 1 } };
+const getCount = () => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/imports/imp1') && (c[1]?.method ?? 'GET') === 'GET').length;
+
+test('a read of the file again whose answer is lost reads the import again and holds Check until it has: Check then sends choices that fit the source the server holds', async () => {
+  const routes: Parameters<typeof mockApi>[0] = { ...base, 'PUT /api/imports/imp1/source': { status: 500, body: { error: { code: 'internal', message: 'Something went wrong' } } } };
+  const gate = mockApiGated(routes, ['GET /api/imports/imp1']);
+  gate('GET /api/imports/imp1').release();
+  renderApp(<App />, '/imports/imp1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.selectOptions(goesInto('Net'), 'Notes');
+  // The server read the other sheet, and its answer never came.
+  routes['GET /api/imports/imp1'] = { body: otherSheet };
+  await user.selectOptions(within(screen.getByRole('group', { name: 'The file' })).getByLabelText('Sheet'), 'Notes');
+  await vi.waitFor(() => expect(getCount()).toBe(2));
+  const check = screen.getByRole('button', { name: 'Check' });
+  expect(check).toHaveAttribute('aria-disabled', 'true');
+  await user.click(check);
+  expect(sent('POST', '/check')).toEqual([]);
+  gate('GET /api/imports/imp1').release();
+  await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
+  expect(listStatus()).toHaveTextContent(KEPT);
+  await user.click(check);
+  await vi.waitFor(() => expect(sent('POST', '/check')).toHaveLength(1));
+  expect(sent('POST', '/check')[0]).toEqual({ sourceVersion: 2, match: [
+    { column: 0, fieldId: null, by: null }, { column: 1, fieldId: 'f_notes', by: null }, { column: 2, fieldId: 'f_tare', by: null }, { column: 3, fieldId: 'f_gross', by: null },
+    { column: 4, fieldId: 'f_truck', by: null }, { column: 5, fieldId: 'f_unit', by: null }, { column: 6, fieldId: 'f_date', by: null }, { column: 7, fieldId: 'f_ticket', by: null }] });
+});
+
+test('when the import cannot be read again after a lost answer, Check stays held and the part offers to read it again', async () => {
+  const failing = { status: 500, body: { error: { code: 'internal', message: 'Something went wrong' } } };
+  const routes: Parameters<typeof mockApi>[0] = { ...base, 'PUT /api/imports/imp1/source': failing };
+  mockApi(routes);
+  renderApp(<App />, '/imports/imp1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  routes['GET /api/imports/imp1'] = failing;
+  const part = screen.getByRole('group', { name: 'The file' });
+  await user.selectOptions(within(part).getByLabelText('Sheet'), 'Notes');
+  await within(part).findByText(SOURCE_UNSURE);
+  const check = screen.getByRole('button', { name: 'Check' });
+  expect(check).toHaveAttribute('aria-disabled', 'true');
+  routes['GET /api/imports/imp1'] = { body: otherSheet };
+  await user.click(within(part).getByRole('button', { name: 'Try again' }));
+  await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
+  expect(goesInto('Unit')).toBeInTheDocument();
+  expect(within(screen.getByRole('table', { name: 'First lines of the file' })).getAllByRole('columnheader')[0]).toHaveTextContent('Unit');
+});
+
+test('Check answered that the file was read again since reads the import again, keeps the surviving choices and says so', async () => {
+  const routes: Parameters<typeof mockApi>[0] = { ...base,
+    'POST /api/imports/imp1/check': { status: 409, body: { error: { code: 'conflict', message: SOURCE_CHANGED } } } };
+  mockApi(routes);
+  renderApp(<App />, '/imports/imp1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.selectOptions(goesInto('Net'), 'Notes');
+  routes['GET /api/imports/imp1'] = { body: otherSheet };
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(SOURCE_CHANGED);
+  expect(within(screen.getByRole('table', { name: 'First lines of the file' })).getAllByRole('columnheader')[0]).toHaveTextContent('Unit');
+  expect(chosen(goesInto('Net'))).toBe('Notes');
+  expect(sent('POST', '/check')[0]).toMatchObject({ sourceVersion: 1 });
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  await vi.waitFor(() => expect(sent('POST', '/check')).toHaveLength(2));
+  expect(sent('POST', '/check')[1]).toMatchObject({ sourceVersion: 2, match: expect.arrayContaining([{ column: 1, fieldId: 'f_notes', by: null }]) });
+});
+
+test('with the first line not names, a column\'s letter is its place: a choice for Column G is not kept on another sheet', async () => {
+  const unnamed: ImportViewWithSeparator = { ...loadsImport, source: { ...loadsImport.source, firstLineNames: false, columns: letters(8) },
+    match: loadsImport.match!.map((m) => ({ ...m, fieldId: null })) };
+  mockApi({ ...base, 'GET /api/imports/imp1': { body: unnamed }, 'PUT /api/imports/imp1/source': { body: { ...unnamed, sourceVersion: 2, source: { ...unnamed.source, sheet: 1 } } } });
+  renderApp(<App />, '/imports/imp1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.selectOptions(goesInto('Column G'), 'Notes');
+  const part = screen.getByRole('group', { name: 'The file' });
+  await user.selectOptions(within(part).getByLabelText('Sheet'), 'Notes');
+  await vi.waitFor(() => expect(within(part).getByRole('status')).toHaveTextContent(REMATCHED));
+  expect(chosen(goesInto('Column G'))).toBe('Skip this column');
+});
+
+test('a column with a blank name, named by its letter, keeps nothing by it; columns with names of their own still keep theirs', async () => {
+  const blank: ImportViewWithSeparator = { ...loadsImport, source: { ...loadsImport.source, columns: COLUMNS.map((n, i) => (i === 7 ? 'Column H' : n)) } };
+  mockApi({ ...base, 'GET /api/imports/imp1': { body: blank }, 'PUT /api/imports/imp1/source': { body: { ...blank, sourceVersion: 2, source: { ...blank.source, sheet: 1 } } } });
+  renderApp(<App />, '/imports/imp1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.selectOptions(goesInto('Column H'), 'Notes');
+  await user.selectOptions(goesInto('Ticket'), 'Skip this column');
+  const part = screen.getByRole('group', { name: 'The file' });
+  await user.selectOptions(within(part).getByLabelText('Sheet'), 'Notes');
+  await vi.waitFor(() => expect(within(part).getByRole('status')).toHaveTextContent(KEPT));
+  expect([chosen(goesInto('Column H')), chosen(goesInto('Ticket'))]).toEqual(['Skip this column', 'Skip this column']);
+});
+
+test('a kept choice of a field no longer offered is not kept, and a link found by a field no longer offered is found by its name: what is shown is what is sent', async () => {
+  const target = loadsImport.target as Extract<ImportView['target'], { kind: 'table' }>;
+  const fewer: ImportViewWithSeparator = { ...loadsImport, sourceVersion: 2, source: { ...loadsImport.source, sheet: 1 },
+    target: { ...target, fields: target.fields.filter((f) => f.id !== 'f_notes').map((f) => (f.id === 'f_unit' ? { ...f, link: { ...f.link!, by: f.link!.by.slice(0, 1) } } : f)) } };
+  mockApi({ ...base, 'PUT /api/imports/imp1/source': { body: fewer }, 'POST /api/imports/imp1/check': { status: 503, body: { error: { code: 'busy', message: IMPORT_MESSAGES.busy } } } });
+  renderApp(<App />, '/imports/imp1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.selectOptions(goesInto('Net'), 'Notes');
+  await user.selectOptions(within(column('Farm Unit')).getByLabelText('Find the Farm Units record by'), 'Name');
+  const part = screen.getByRole('group', { name: 'The file' });
+  await user.selectOptions(within(part).getByLabelText('Sheet'), 'Notes');
+  await vi.waitFor(() => expect(within(part).getByRole('status')).toHaveTextContent(/read again/));
+  expect([chosen(goesInto('Net')), chosen(within(column('Farm Unit')).getByLabelText('Find the Farm Units record by') as HTMLSelectElement)]).toEqual(['Skip this column', 'Its name']);
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  await vi.waitFor(() => expect(sent('POST', '/check')).toHaveLength(1));
+  expect(sent('POST', '/check')[0].match.filter((m: { column: number }) => m.column === 2 || m.column === 6))
+    .toEqual([{ column: 2, fieldId: 'f_unit', by: null }, { column: 6, fieldId: null, by: null }]);
+});
+
+test('column messages of a check answered after the source changed are not drawn on the new columns', async () => {
+  const gate = mockApiGated({ ...base, 'POST /api/imports/imp1/check': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention',
+    fields: { 'match.6': IMPORT_MESSAGES.matchField } } } } }, ['POST /api/imports/imp1/check']);
+  const client = testClient();
+  renderApp(<App />, '/imports/imp1', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.selectOptions(goesInto('Net'), 'Notes');
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  client.setQueryData(importKey('imp1'), otherSheet);
+  await vi.waitFor(() => expect(within(screen.getByRole('table', { name: 'First lines of the file' })).getAllByRole('columnheader')[0]).toHaveTextContent('Unit'));
+  gate('POST /api/imports/imp1/check').release();
+  await screen.findByRole('alert');
+  expect(document.querySelectorAll('[aria-invalid="true"]')).toHaveLength(0);
+  expect(screen.queryByText(IMPORT_MESSAGES.matchField)).toBeNull();
 });
