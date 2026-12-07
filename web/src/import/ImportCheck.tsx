@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { useIsMutating, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
@@ -11,15 +11,16 @@ import { useFileDownload } from '../files/useFileDownload';
 import { holdProps } from '../tables/hold';
 import { failureMessage, mayGoThroughAgain } from '../tables/saveFailure';
 import { Page } from '../ui';
+import { ARRIVED, ReadFailure, useArrived, useFocusOnce, useReadAgain } from '../reading';
 import {
-  ARRIVED, arrivedSaying, checkImport, downloadProblems, fetchImport, importDonePage, importKey, importPage, readImportAgain, runImport, SOURCE_CHANGED,
-  versionOf, type ImportViewWithSeparator,
+  arrivedSaying, checkImport, downloadProblems, fetchImport, importDonePage, IMPORTING, importKey, importPage, readImportAgain, runImport, runKey,
+  SOURCE_CHANGED, versionOf, type ImportViewWithSeparator,
 } from './api';
 import { LOADING_IMPORT } from './ImportPage';
 import { CHECKING } from './ImportMatch';
-import { ReadFailure, unreadOver, useArrived, useDataNow, useFocusOnce, useReadAgain, type Unread } from './reading';
+import { markRunUnsure, runUnsureSince, settleRunUnsure, subscribeRunUnsure } from './kept';
+import { unreadOver, useDataNow, type Unread } from './reading';
 
-export const IMPORTING = 'Importing...';
 export const NOTHING_READY = 'No line is ready to import.';
 /** Said before why an import did not go through, once it is known that nothing was added. */
 export const NOTHING_ADDED = 'No record was added.';
@@ -91,9 +92,6 @@ type RunOutcome =
   | { kind: 'done' } | { kind: 'running' } | { kind: 'quiet' } | { kind: 'unsure' }
   | { kind: 'moved'; words: string }
   | { kind: 'failed'; message: string; offer: Offer };
-
-/** The mutation key of an import's run: every page of the import sees a run out, whichever page sent it. */
-export const runKey = (importId: string) => ['import-run', importId] as const;
 
 /** Where an import read again stands against the check a run was sent for. */
 function whereIs(fresh: ImportViewWithSeparator, version: number | undefined): 'imported' | 'importing' | 'moved' | 'same' {
@@ -171,7 +169,15 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
   useFocusOnce(heading, focusHeading);
   const id = view.id;
 
-  const run = useMutation({ mutationKey: runKey(id), mutationFn: (vars: { ready: number; version: number | undefined }) => runAndSettle(queryClient, id, vars.ready, vars.version) });
+  const run = useMutation({
+    mutationKey: runKey(id),
+    mutationFn: async (vars: { ready: number; version: number | undefined }) => {
+      const outcome = await runAndSettle(queryClient, id, vars.ready, vars.version);
+      // Kept beside the run, not in the page: a page drawn later, by any way back, still holds Import and offers a read.
+      if (outcome.kind === 'unsure') markRunUnsure(queryClient, id);
+      return outcome;
+    },
+  });
   const running = useIsMutating({ mutationKey: runKey(id) }) > 0;
   const runs = useMutationState({
     filters: { mutationKey: runKey(id) },
@@ -205,18 +211,29 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
   const shown = useRef(view.check);
   if (view.check) shown.current = view.check;
 
-  // A run whose end is not known: Import is held and only a read is offered, until a read of the import succeeds.
-  const [unsure, setUnsure] = useState(false);
+  // A run whose end is not known (`markRunUnsure`): Import is held and only a read is offered, until a read of the import
+  // made since settles it. Kept beside the run, so leaving and coming back does not forget it.
+  const unsureSince = useSyncExternalStore(subscribeRunUnsure, () => runUnsureSince(queryClient, id));
+  const unsure = unsureSince !== undefined;
+  const readSince = unsure && (queryClient.getQueryState(importKey(id))?.dataUpdateCount ?? 0) > unsureSince;
   const [readingNow, setReadingNow] = useState(false);
   const readOut = useRef(false);
   // A run that ended without adding anything says so; one that ended moving the page is drawn below.
   useEffect(() => {
     if (ended?.outcome?.kind === 'failed') fail(ended.outcome.message, ended.outcome.offer);
-    if (ended?.outcome?.kind === 'unsure') {
-      setFailure(null);
-      setUnsure(true);
-    }
+    if (ended?.outcome?.kind === 'unsure') setFailure(null);
   }, [ended?.id]);
+  /** A read of the import made since the run's end was found not known: it says what became of the run, once. */
+  const settleDoubt = (fresh: ImportViewWithSeparator) => {
+    if (!settleRunUnsure(queryClient, id)) return;
+    const where = whereIs(fresh, view.sourceVersion);
+    if (where === 'moved') setMovedTo(NOTHING_ADDED);
+    else if (where === 'same') fail(NOTHING_ADDED, 'none');
+  };
+  // However the import was read since (the page's first read on coming back, or another page's), it settles the run.
+  useEffect(() => {
+    if (readSince) settleDoubt(view);
+  }, [readSince]);
   // An import the server said was running and now is not, and not imported: the run stopped short and added nothing.
   const wasImporting = useRef(view.state === 'importing');
   useEffect(() => {
@@ -266,11 +283,7 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
     setReadingNow(false);
     if (!fresh) return;
     button.current?.focus();
-    if (!unsure) return;
-    setUnsure(false);
-    const where = whereIs(fresh, view.sourceVersion);
-    if (where === 'moved') setMovedTo(NOTHING_ADDED);
-    else if (where === 'same') fail(NOTHING_ADDED, 'none');
+    settleDoubt(fresh);
   }
 
   function importReady() {
@@ -316,7 +329,8 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
   const problems = check.problemLines > 0;
   return (
     <section className="page import-check">
-      {importing || asksRead ? null : <Link className="back" to={importPage(id)}>Back to matching</Link>}
+      {/* One way back: an alert that offers it (a refused run or check) holds it beside the words that say why. */}
+      {importing || asksRead || failure?.offer === 'back' ? null : <Link className="back" to={importPage(id)}>Back to matching</Link>}
       <h1 ref={heading} tabIndex={-1}>Check</h1>
       <p className="import-file">{`${view.source.fileName}, ${linesText(view.source.lines)}`}</p>
       <p role="status">{checkedText(check)}</p>

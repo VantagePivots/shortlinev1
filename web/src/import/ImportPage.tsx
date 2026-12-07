@@ -1,13 +1,14 @@
 import { useRef } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useIsMutating, useQuery } from '@tanstack/react-query';
 import { IMPORT_MESSAGES, linesText } from '@shortline/shared/import';
 import { ApiFailure } from '../api/client';
 import { Page } from '../ui';
-import { fetchImport, importCheckPage, importDonePage, importKey, type ImportViewWithSeparator } from './api';
+import { ARRIVED, ReadFailure, useArrived, useFocusOnce, useReadAgain } from '../reading';
+import { fetchImport, importCheckPage, importDonePage, importKey, runKey, type ImportViewWithSeparator } from './api';
 import { ImportFields } from './ImportFields';
 import { ImportMatch } from './ImportMatch';
-import { ReadFailure, unreadOver, useArrived, useDataNow, useFocusOnce, useReadAgain, useSaid, type Unread } from './reading';
+import { unreadOver, useDataNow, useSaid, type Unread } from './reading';
 
 export const LOADING_IMPORT = 'Loading the import...';
 
@@ -22,10 +23,14 @@ function ImportRead({ importId }: { importId: string }) {
   const read = useReadAgain(query);
   const said = useSaid();
   const arrived = useArrived();
+  // This page saw the import's run out (sent from its check page): when it ends, the result's heading takes focus.
+  const runOut = useIsMutating({ mutationKey: runKey(importId) }) > 0;
+  const sawRun = useRef(false);
+  if (runOut) sawRun.current = true;
 
   // The import as it now is: a page that read the file again is drawn with that answer at once.
   const view = useDataNow<ImportViewWithSeparator>(importKey(importId));
-  if (view?.state === 'imported') return <Navigate to={importDonePage(importId)} replace />;
+  if (view?.state === 'imported') return <Navigate to={importDonePage(importId)} replace state={sawRun.current ? ARRIVED : undefined} />;
   // A run is out: the check page says so and follows it.
   if (view?.state === 'importing') return <Navigate to={importCheckPage(importId)} replace />;
   if (query.error instanceof ApiFailure && query.error.code === 'not_found') {

@@ -4,10 +4,10 @@ import { useQuery } from '@tanstack/react-query';
 import { addedText, IMPORT_MESSAGES } from '@shortline/shared/import';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { Page } from '../ui';
+import { ReadFailure, useArrived, useFocusOnce, useReadAgain } from '../reading';
 import { fetchImport, importCheckPage, importKey, importPage, importStartPage, type ImportViewWithSeparator } from './api';
 import { ProblemsDownload } from './ImportCheck';
 import { LOADING_IMPORT } from './ImportPage';
-import { ReadFailure, useArrived, useFocusOnce, useReadAgain } from './reading';
 
 /** `12 lines had problems and were not added. Download them, fix them in the file and import it again.` */
 export const notAddedText = (lines: number): string => (lines === 1

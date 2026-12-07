@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, useQueryClient } from '@tanstack/react-query';
 import type { ImportCheckInput } from '@shortline/shared/import';
 import { ApiFailure } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
+import { ARRIVED } from '../reading';
 import { failureMessage } from '../tables/saveFailure';
-import { ARRIVED, importCheckPage, importStartPage, type ImportPlace, type ImportViewWithSeparator } from './api';
+import { importCheckPage, importStartPage, runKey, type ImportPlace, type ImportViewWithSeparator } from './api';
 import { REMATCHED } from './ImportSource';
 import type { Unread } from './reading';
 import { sourceControl, sourceKey, type SourcePage } from './sourceControl';
@@ -39,6 +40,13 @@ export interface SourceBoundWays<S extends SourceBound> {
   /** Whether the person changed anything, so leaving asks `leaveQuestion` first. */
   dirty(state: S): boolean;
   leaveQuestion: string;
+  /**
+   * A check failed: whichever page sent it, this one says it (a page drawn while an earlier visit's check is out takes
+   * it over). `stillCurrent` says the state is still the one the check was made for.
+   */
+  checkFailed(err: unknown, stillCurrent: boolean): void;
+  /** Letting the import go failed. */
+  discardFailed(err: unknown): void;
 }
 
 /**
@@ -50,8 +58,11 @@ export interface SourceBoundWays<S extends SourceBound> {
  * - `put` changes the state ahead of the draw, so an answer dealt with before the page draws again is made from the latest.
  * - `check` sends a check of the state as it now stands with its source's version, when the source state lets one out.
  *   Passed, its answer is put under the import's key and the page goes to the check. A failure is given to the page's
- *   handler with whether the state is still the one the check was made for, so messages about its places are put only then.
+ *   `checkFailed` with whether the state is still the one the check was made for, so messages about its places are put
+ *   only then.
  * - `chooseAnother` lets the import go and goes back to choosing a file.
+ * - While the import's run is out (`runKey`, sent from its check page), the page's controls are held and `importing` says
+ *   so, from the first draw: the page knows it from the mutation, not from the import read.
  * - Leaving after a change asks first (`prompt`); the two moves above go through unasked.
  * `unread` is a read of the import that failed over the view drawn, which the source part says with Try again.
  */
@@ -61,6 +72,9 @@ export function useSourceBound<S extends SourceBound>(view: ImportViewWithSepara
   const { sessionEnded } = useAuth();
   const control = sourceControl(queryClient, view);
   const source = useSyncExternalStore(control.subscribe, control.state);
+  const importing = useIsMutating({ mutationKey: runKey(view.id) }) > 0;
+  const latestWays = useRef(ways);
+  latestWays.current = ways;
   const [state, setState] = useState(() => ways.make(view));
   // The state as last made, ahead of the draw when an answer is dealt with before the page draws again.
   const current = useRef(state);
@@ -99,6 +113,12 @@ export function useSourceBound<S extends SourceBound>(view: ImportViewWithSepara
       refusals.current += 1;
       setRefusal({ message: refusalText(err), n: refusals.current });
     },
+    checkFailed(err, stillCurrent) {
+      latestWays.current.checkFailed(err, stillCurrent);
+    },
+    discardFailed(err) {
+      latestWays.current.discardFailed(err);
+    },
     go(to) {
       leave.allowLeave();
       navigate(to === 'check' ? importCheckPage(view.id) : importStartPage(placeOf(view)), { state: ARRIVED });
@@ -115,6 +135,8 @@ export function useSourceBound<S extends SourceBound>(view: ImportViewWithSepara
   useEffect(() => control.attach({
     adopt: (next, announce) => page.current?.adopt(next, announce),
     fileFailed: (err) => page.current?.fileFailed(err),
+    checkFailed: (err, stillCurrent) => page.current?.checkFailed(err, stillCurrent),
+    discardFailed: (err) => page.current?.discardFailed(err),
     go: (to) => page.current?.go(to),
     focus: () => page.current?.focus(),
   }, { source: current.current.source, version: current.current.version }), [control]);
@@ -135,19 +157,25 @@ export function useSourceBound<S extends SourceBound>(view: ImportViewWithSepara
     setSaid('');
   }
 
+  /** The run is out: nothing about the match may change, and nothing is sent (the store is asked, not the draw). */
+  const runOut = () => importing || queryClient.isMutating({ mutationKey: runKey(view.id) }) > 0;
+
   return {
     state, put, notice, say,
     sending: source.out?.what ?? null,
-    /** The source is not known, or something is out: the page's controls keep focus but take no change. */
-    locked: !mayCheck(source),
+    importing,
+    /** The source is not known, something is out, or the import is running: the page's controls keep focus but take no change. */
+    locked: !mayCheck(source) || importing,
     /** What the source part is given. */
     sourceProps: { source, said, refusal, unread, tick, onAsk: ask, onTryAgain: control.tryAgain },
-    check(body: (made: S) => ImportCheckInput, failed: (err: unknown, stillCurrent: boolean) => void) {
-      control.check(state.source, () => body(current.current), failed);
+    check(body: (made: S) => ImportCheckInput) {
+      if (runOut()) return;
+      control.check(state.source, () => body(current.current));
     },
     /** Lets the import go and goes back to choosing a file for its place; one already gone counts as let go. */
-    chooseAnother(failed: (err: unknown) => void) {
-      control.discard(failed);
+    chooseAnother() {
+      if (runOut()) return;
+      control.discard();
     },
     prompt: leave.prompt,
   };

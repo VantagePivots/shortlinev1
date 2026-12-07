@@ -178,8 +178,10 @@ test('a semicolon file of decimal commas is found as a semicolon file, though it
   expect(openCsv('a,"x;y",b\nc,"p;q",d\n').separator).toBe(',');
   expect(lines('a,"x;y",b\nc,"p;q",d\n')).toEqual([[1, 'a', 'x;y', 'b'], [2, 'c', 'p;q', 'd']]);
   expect(openCsv('T1,12,5\nT2,11,5\n').separator).toBe(',');
-  // A tab still wins only on more lines; with a tie the comma or semicolon rule decides.
-  expect(openCsv('a\tb;c\nd\te;f\n').separator).toBe(';');
+  // A tab wins on more lines, and wins a tie with the semicolon or the comma: a cell's text seldom holds a tab.
+  expect(openCsv('a\tb;c\nd\te;f\n').separator).toBe('\t');
+  expect(openCsv('a\tb,c\nd\te,f\n').separator).toBe('\t');
+  expect(lines('Ticket\tNotes;more\nT-1\twet;docked\n')).toEqual([[1, 'Ticket', 'Notes;more'], [2, 'T-1', 'wet;docked']]);
   expect(openCsv('a\tb\tc\nd\te\tf\n').separator).toBe('\t');
 });
 
@@ -189,9 +191,23 @@ test('the separator is found from a bounded start of the file: blank lines, howe
     const csv = openCsv(text);
     expect([csv.separator, [...csv.lines()]]).toEqual([',', []]);
   }
-  // Lines that start within the first SAMPLE characters are sampled; a file whose records start after them is read as commas.
+  // Lines that start within the first SAMPLE characters of the first line holding anything are sampled; a file whose
+  // records start after them is read as commas.
   expect(openCsv(`${'\n'.repeat(1500)}a;b\nc;d\n`).separator).toBe(';');
-  expect(openCsv(`${'\n'.repeat(1_100_000)}a;b\nc;d\n`).separator).toBe(',');
+  expect(openCsv(`x\n${'\n'.repeat(1_100_000)}a;b\nc;d\n`).separator).toBe(',');
+});
+
+test('lines of only separators and white space before the first record do not count toward the sampled start, in one quick scan', () => {
+  // 140,000 lines of semicolons (more than the SAMPLE characters) before the first record: still a semicolon file.
+  const semis = `${';;;;;;;\n'.repeat(140_000)}Ticket;Net\nT-1;5\nT-2;6\n`;
+  const csv = openCsv(semis);
+  expect([csv.separator, [...csv.lines()].map((l) => [l.line, ...l.cells.map(cellText)])]).toEqual([';', [[140_001, 'Ticket', 'Net'], [140_002, 'T-1', '5'], [140_003, 'T-2', '6']]]);
+  // Blank lines, commas, tabs and spaces of every kind of line end, then tab records.
+  expect(openCsv(`${', ;\t\r\n\r\n,,\r'.repeat(150_000)}a\tb\nc\td\n`).separator).toBe('\t');
+  // A whole file of them, at the largest a file may be: no line holds anything, so none qualifies and it is a comma file.
+  expect(openCsv(';,;\t \n'.repeat(Math.floor(IMPORT_LIMITS.maxFileBytes / 6))).separator).toBe(',');
+  // The first line holding anything is sampled from its start, whatever came before it on that line.
+  expect(openCsv(`${';;;;\n'.repeat(300_000)};;x;y\n;;z;w\n`).separator).toBe(';');
 });
 
 test('a 20 MB line of separators and white space past the most columns is a blank line, read in one quick scan', () => {

@@ -6,6 +6,7 @@ import {
   checkImport, discardImport, importKey, readImportAgain, separatorOf, setImportSource, SOURCE_CHANGED, versionOf, type ImportCheckInputWithVersion,
   type ImportViewWithSeparator,
 } from './api';
+import { whenImportOver } from './kept';
 import { next, settled, starting, type Asked, type Effect, type Held, type SourceEvent, type SourceState } from './sourceState';
 
 /** What a match belongs to: the source's version, the sheet, the first-line choice, the separator and the columns' names. */
@@ -28,6 +29,10 @@ export interface SourcePage {
   adopt(view: ImportViewWithSeparator, announce: boolean): void;
   /** The read of the file again failed. */
   fileFailed(err: unknown): void;
+  /** The check failed; `current` says the page still holds the source it was made for. */
+  checkFailed(err: unknown, current: boolean): void;
+  /** Letting the import go failed. */
+  discardFailed(err: unknown): void;
   go(to: 'check' | 'choose'): void;
   /** Puts focus on the source part. */
   focus(): void;
@@ -35,7 +40,10 @@ export interface SourcePage {
 
 /**
  * The one holder of an import's source state (`sourceState.ts`): it takes the events, and sends the requests the state
- * calls for. It outlives the page, so what is out or unknown when a page is left is still so when one is drawn again.
+ * calls for. It outlives the page, so what is out or unknown when a page is left is still so when one is drawn again. It
+ * does not outlive the import's query (`whenImportOver`): once that leaves the cache (a clear when someone signs out or
+ * in), or the import is imported or gone, the control is dropped, and an answer that lands after writes nothing and
+ * moves nobody.
  */
 export interface SourceControl {
   state(): SourceState;
@@ -50,55 +58,67 @@ export interface SourceControl {
   sessionBack(): void;
   /**
    * Check pressed on a page showing the source `shown`: when it may go out, `input` gives its body, sent with the
-   * version of the source held; a failure is given to `failed` with whether the page still holds the source checked.
+   * version of the source held; a failure is given to the pages drawn, with whether they still hold the source checked.
    */
-  check(shown: string, input: () => ImportCheckInput, failed: (err: unknown, current: boolean) => void): void;
+  check(shown: string, input: () => ImportCheckInput): void;
   /** Choose another file pressed. */
-  discard(failed: (err: unknown) => void): void;
+  discard(): void;
 }
 
 /** What an event brings with it for the effects it calls for. */
 interface Given { view?: ImportViewWithSeparator; err?: unknown; input?: () => ImportCheckInput }
 
-function makeControl(queryClient: QueryClient, importId: string, held: Held, keep: () => void, drop: () => void): SourceControl {
+/** Where a control is kept: `keep` and `release` put it in and take it out of its client's map; `dead` says its import left the cache. */
+interface Kept { keep(): void; release(): void; dead(): boolean }
+
+function makeControl(queryClient: QueryClient, importId: string, held: Held, kept: Kept): SourceControl {
   let state = starting(held);
-  let page: SourcePage | null = null;
+  // The pages drawn, in the order they were drawn: each makes its own choices again and says a failure; the last drawn
+  // moves and takes focus. The import's pages are left (`left`) only when none is drawn.
+  const pages: SourcePage[] = [];
+  const latest = (): SourcePage | undefined => pages[pages.length - 1];
   const listeners = new Set<() => void>();
-  // What the page that sent the check or discard now out asked to be told of its failure.
-  let checkFailed: ((err: unknown, current: boolean) => void) | null = null;
-  let discardFailed: ((err: unknown) => void) | null = null;
 
   function dispatch(event: SourceEvent, given: Given = {}): Promise<void> {
+    // A dead control takes nothing more: its import is no longer in the cache it belonged to.
+    if (kept.dead()) return Promise.resolve();
     const step = next(state, event);
     if (step.state !== state) {
       state = step.state;
       for (const listener of [...listeners]) listener();
       // An answer that leaves nothing out or unknown, with no page drawn: there is nothing left to remember.
-      if (!page && settled(state)) drop();
+      if (pages.length === 0 && settled(state)) kept.release();
     }
     return run(step.effects, given);
   }
 
   /** Does what a step calls for, in order; what follows a read of the import waits until that read has been taken. */
   async function run(effects: Effect[], given: Given): Promise<void> {
+    // The control's own forgetting drops it; what that step calls for after it (going back to choosing) still goes.
+    let forgot = false;
     for (const effect of effects) {
+      // Dead meanwhile (a clear while a read was waited on): nothing is written, sent or said.
+      if (kept.dead() && !forgot) return;
       switch (effect.do) {
         case 'readFile': void readFile(effect.asked); break;
         case 'readImport': await readImport(); break;
         case 'check': if (given.input) void sendCheck({ ...versionOf(effect.version), ...given.input() }); break;
         case 'discard': void sendDiscard(); break;
-        case 'adopt': if (given.view) page?.adopt(given.view, effect.announce); break;
+        case 'adopt': if (given.view) for (const page of [...pages]) page.adopt(given.view, effect.announce); break;
         case 'keep': if (given.view) queryClient.setQueryData(importKey(importId), given.view); break;
         case 'forget':
+          forgot = true;
+          kept.release();
           queryClient.removeQueries({ queryKey: importKey(importId) });
-          drop();
           break;
-        case 'go': page?.go(effect.to); break;
-        case 'focus': page?.focus(); break;
+        case 'go': latest()?.go(effect.to); break;
+        case 'focus': latest()?.focus(); break;
         case 'report':
-          if (effect.of === 'check') checkFailed?.(given.err ?? CHECKED_ANOTHER, effect.current);
-          else if (effect.of === 'file') page?.fileFailed(given.err);
-          else discardFailed?.(given.err);
+          for (const page of [...pages]) {
+            if (effect.of === 'check') page.checkFailed(given.err ?? CHECKED_ANOTHER, effect.current);
+            else if (effect.of === 'file') page.fileFailed(given.err);
+            else page.discardFailed(given.err);
+          }
           break;
       }
     }
@@ -131,6 +151,7 @@ function makeControl(queryClient: QueryClient, importId: string, held: Held, kee
   }
 
   async function readImport() {
+    if (kept.dead()) return;
     const fresh = await readImportAgain(queryClient, importId);
     if (fresh) await dispatch({ type: 'importRead', ...heldOf(fresh) }, { view: fresh });
     else await dispatch({ type: 'importFailed' });
@@ -142,8 +163,9 @@ function makeControl(queryClient: QueryClient, importId: string, held: Held, kee
       answer = await checkImport(importId, input);
     } catch (err) {
       catchUp();
-      const conflict = err instanceof ApiFailure && err.code === 'conflict';
-      void dispatch({ type: conflict ? 'checkConflict' : statedRefusal(err) && !isSessionEnded(err) ? 'checkRefused' : 'checkFailed' }, { err });
+      // Only the server's own refusal (a session that ended and busy among them) says the check was not made.
+      const refused = refusedByServer(err);
+      void dispatch({ type: refused && err.code === 'conflict' ? 'checkConflict' : refused ? 'checkRefused' : 'checkFailed' }, { err });
       return;
     }
     // A read of the import still out would put the import as it was back over the answer.
@@ -172,13 +194,15 @@ function makeControl(queryClient: QueryClient, importId: string, held: Held, kee
       return () => { listeners.delete(listener); };
     },
     attach(drawn, made) {
-      page = drawn;
-      keep();
+      pages.push(drawn);
+      kept.keep();
       void dispatch({ type: 'mounted', ...made });
       return () => {
-        if (page === drawn) page = null;
+        const at = pages.indexOf(drawn);
+        if (at >= 0) pages.splice(at, 1);
+        if (pages.length > 0) return;
         void dispatch({ type: 'left' });
-        if (!page && settled(state)) drop();
+        if (settled(state)) kept.release();
       };
     },
     seen,
@@ -193,22 +217,21 @@ function makeControl(queryClient: QueryClient, importId: string, held: Held, kee
     sessionBack() {
       void dispatch({ type: 'sessionBack' });
     },
-    check(shown, input, failed) {
+    check(shown, input) {
       // A source that arrived and is not yet drawn is taken first: the press was for what the page showed.
       catchUp();
-      const before = state;
       void dispatch({ type: 'checkPressed', shown }, { input });
-      if (state !== before) checkFailed = failed;
     },
-    discard(failed) {
-      const before = state;
+    discard() {
       void dispatch({ type: 'discardPressed' });
-      if (state !== before) discardFailed = failed;
     },
   };
 }
 
-/** The controls of each client's imports, kept only while a page is drawn or something is out or unknown. */
+/**
+ * The controls of each client's imports, kept only while a page is drawn or something is out or unknown, and only while
+ * the import's query is in that client's cache.
+ */
 const controls = new WeakMap<QueryClient, Map<string, SourceControl>>();
 
 /** The control of the import `view` is of: the one already kept for it, or a new one that starts sure of the view's source. */
@@ -218,12 +241,27 @@ export function sourceControl(queryClient: QueryClient, view: ImportViewWithSepa
     ofClient = new Map();
     controls.set(queryClient, ofClient);
   }
-  const kept = ofClient.get(view.id);
-  if (kept) return kept;
+  const found = ofClient.get(view.id);
+  if (found) return found;
   const all = ofClient;
-  const control: SourceControl = makeControl(queryClient, view.id, heldOf(view),
-    () => { all.set(view.id, control); },
-    () => { if (all.get(view.id) === control) all.delete(view.id); });
-  all.set(view.id, control);
+  let dead = false;
+  // While it is kept it listens for its import leaving the cache (or being over): then it is let go, and acts on nothing
+  // more. Released, it listens no longer, so nothing of it stays behind.
+  let stop: (() => void) | null = null;
+  const release = () => {
+    stop?.();
+    stop = null;
+    if (all.get(view.id) === control) all.delete(view.id);
+  };
+  const keep = () => {
+    if (dead) return;
+    all.set(view.id, control);
+    stop ??= whenImportOver(queryClient, view.id, () => {
+      dead = true;
+      release();
+    });
+  };
+  const control: SourceControl = makeControl(queryClient, view.id, heldOf(view), { keep, release, dead: () => dead });
+  keep();
   return control;
 }

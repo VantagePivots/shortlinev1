@@ -90,7 +90,8 @@ const TABLE: { [S in StateName]: { [E in EventName]?: Step } } = {
     'the check passed (200)': step(at('sure'), { do: 'keep' }, { do: 'go', to: 'check' }),
     'the check: the file was read again since (409)': step(at('reading the import, in doubt'), readImport, reportCheck(false)),
     'the check was refused (422)': step(at('sure'), reportCheck(true)),
-    'the check failed': step(at('sure'), reportCheck(true)),
+    // An answer that is not the server's own refusal: the check may have been made, so which source it holds is read.
+    'the check failed': step(at('reading the import, in doubt'), readImport, reportCheck(true)),
   },
   'sure, check out for another source': {
     'a page is drawn': step(at('sure, check out for another source', atC)),
@@ -100,7 +101,7 @@ const TABLE: { [S in StateName]: { [E in EventName]?: Step } } = {
     'the check passed (200)': step(at('reading the import, in doubt', { ...B, seen: 'B' }), readImport, reportCheck(false)),
     'the check: the file was read again since (409)': step(at('reading the import, in doubt', { ...B, seen: 'B' }), readImport, reportCheck(false)),
     'the check was refused (422)': step(at('sure', { ...B, seen: 'B' }), reportCheck(false)),
-    'the check failed': step(at('sure', { ...B, seen: 'B' }), reportCheck(false)),
+    'the check failed': step(at('reading the import, in doubt', { ...B, seen: 'B' }), readImport, reportCheck(false)),
   },
   'sure, discard out': {
     'a page is drawn': step(at('sure, discard out', atC)),
@@ -110,24 +111,25 @@ const TABLE: { [S in StateName]: { [E in EventName]?: Step } } = {
     'letting the import go failed': step(at('sure'), { do: 'report', of: 'discard' }),
   },
   'sure, an earlier visit\'s check out': {
-    'a page is drawn': step(at('sure, an earlier visit\'s check out', atC)),
+    // The page drawn takes the check over: it is told the answer as if it had pressed.
+    'a page is drawn': step(at('sure, check out', atC)),
     'a view of another source arrives': step(at('sure, an earlier visit\'s check out', atC), adopt(true)),
     // Nobody is moved, and nothing is said, by the answer to a check whose page was left.
     'the check passed (200)': step(at('sure'), { do: 'keep' }),
     'the check: the file was read again since (409)': step(at('reading the import, in doubt'), readImport),
     'the check was refused (422)': step(at('sure')),
-    'the check failed': step(at('sure')),
+    'the check failed': step(at('reading the import, in doubt'), readImport),
   },
   'sure, an earlier visit\'s check out for another source': {
-    'a page is drawn': step(at('sure, an earlier visit\'s check out for another source', atC)),
+    'a page is drawn': step(at('sure, check out for another source', atC)),
     'a view of another source arrives': step(at('sure, an earlier visit\'s check out for another source', atC), adopt(true)),
     'the check passed (200)': step(at('reading the import, in doubt', { ...B, seen: 'B' }), readImport),
     'the check: the file was read again since (409)': step(at('reading the import, in doubt', { ...B, seen: 'B' }), readImport),
     'the check was refused (422)': step(at('sure', { ...B, seen: 'B' })),
-    'the check failed': step(at('sure', { ...B, seen: 'B' })),
+    'the check failed': step(at('reading the import, in doubt', { ...B, seen: 'B' }), readImport),
   },
   'sure, an earlier visit\'s discard out': {
-    'a page is drawn': step(at('sure, an earlier visit\'s discard out', atC)),
+    'a page is drawn': step(at('sure, discard out', atC)),
     'a view of another source arrives': step(at('sure, an earlier visit\'s discard out', atC), adopt(true)),
     'the import was let go': step(at('sure'), { do: 'forget' }),
     'letting the import go failed': step(at('sure')),
@@ -192,6 +194,8 @@ const TABLE: { [S in StateName]: { [E in EventName]?: Step } } = {
     'a view of another source arrives': step(at('unsure', atC), adopt(true)),
     'the file is asked to be read again': step(at('reading the file, in doubt'), readFile),
     'Try again is pressed': step(at('reading the import, in doubt, asked for'), readImport),
+    // A read of the import answered by a session that ended is made again, by itself, once the person is signed in.
+    'the session is back': step(at('reading the import, in doubt, asked for'), readImport),
   },
 };
 

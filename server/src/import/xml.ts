@@ -14,6 +14,8 @@ export type XmlEvent =
 const MOST_TAG = 65_536;
 /** The most elements open inside one another; a spreadsheet's parts nest a handful deep. */
 const MOST_DEPTH = 256;
+/** The longest name, prefix and all, of an element left open: the names open are held, so they are at most 256 x 256 characters together. */
+const MOST_NAME = 256;
 /** The longest entity, `&#x10FFFF;`, and a little more. */
 const MOST_ENTITY = 12;
 const NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
@@ -98,7 +100,7 @@ function tag(body: string): { event: XmlEvent; written: string } {
  * entity it does not know, a tag longer than 65,536 characters, a run of text between two tags (character data,
  * entities and CDATA together) longer than `maxText` (the count starts again at every tag), a tag holding anything
  * but attributes after its name, an element closed out of order or never closed, elements nested more than 256 deep,
- * and text that ends inside a tag.
+ * an element left open whose name is longer than 256 characters, and text that ends inside a tag.
  */
 export class XmlScanner {
   /** What is not yet read: an unfinished tag, comment, CDATA or entity, from its start. */
@@ -238,7 +240,7 @@ export class XmlScanner {
       if (event.t === 'close') {
         if (this.open.pop() !== written) throw unreadable();
       } else if (event.t === 'open' && !event.empty) {
-        if (this.open.length >= MOST_DEPTH) throw unreadable();
+        if (this.open.length >= MOST_DEPTH || written.length > MOST_NAME) throw unreadable();
         this.open.push(written);
       }
       out.push(event);

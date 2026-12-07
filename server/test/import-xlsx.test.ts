@@ -583,6 +583,50 @@ test('text broken up by tags is held to a cell\'s length as it grows, so a long 
   expect(taken).toBeLessThan(2048);
 });
 
+test('rich text is held to a cell\'s length as it will be read: runs heavy with escapes that fit once read are read, however the bytes fall, and at the longest length at once', async () => {
+  // A long run, then a run of escapes: 160 characters as written, 100 as read.
+  const fits = Buffer.from(`<sst><si><r><t>${'x'.repeat(90)}</t></r><r><t>${'_x000D_'.repeat(10)}</t></r></si></sst>`);
+  const over = Buffer.from(`<sst><si><r><t>${'x'.repeat(90)}</t></r><r><t>${'_x000D_'.repeat(11)}</t></r></si></sst>`);
+  for (const size of [1, 2, 3, 5, 7, 4096]) {
+    expect([size, await sharedStrings(inPieces(fits, size), 100)]).toEqual([size, [`${'x'.repeat(90)}${'\r'.repeat(10)}`]]);
+    await expect(sharedStrings(inPieces(over, size), 100)).rejects.toMatchObject(refusal(M.unreadable));
+  }
+  // Inline, an escape split by the end of a piece, and text that only looks like the start of one.
+  const sheet = Buffer.from(`<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><r><t>${'y'.repeat(94)}</t></r><r><t>_x0041__x00_x0042_</t></r></is></c></row></sheetData></worksheet>`);
+  const book: WorkbookParts = { strings: [], dateStyles: [], date1904: false, maxCellChars: 100 };
+  for (const size of [1, 4, 6, 4096]) expect([size, (await all(sheetLines(inPieces(sheet, size), book))).map((l) => l.cells)]).toEqual([size, [[{ t: 'text', v: `${'y'.repeat(94)}A_x00B` }]]]);
+  // At the longest length a cell may be: runs of escapes, each as long as a run may be as written, read in pieces of one byte.
+  const run = '_x0041_'.repeat(Math.floor(IMPORT_LIMITS.maxCellChars / 7));
+  const runs = Math.floor(IMPORT_LIMITS.maxCellChars / (run.length / 7));
+  const long = Buffer.from(`<sst><si>${`<r><t>${run}</t></r>`.repeat(runs)}</si></sst>`);
+  const [read] = await sharedStrings(inPieces(long, 1), IMPORT_LIMITS.maxCellChars);
+  expect([read?.length, read === 'A'.repeat(read?.length ?? 0), (read?.length ?? 0) <= IMPORT_LIMITS.maxCellChars]).toEqual([runs * (run.length / 7), true, true]);
+});
+
+test('a text inside an open text is refused, not read as an empty cell', async () => {
+  const strings = (si: string) => sharedStrings(inPieces(Buffer.from(`<sst>${si}</sst>`), 4096), 100);
+  await expect(strings('<si><t>xxx<t/>yyy</t></si>')).rejects.toMatchObject(refusal(M.unreadable));
+  await expect(strings('<si><t>xxx<t>yyy</t></t></si>')).rejects.toMatchObject(refusal(M.unreadable));
+  await expect(all((await openWorkbook(await bare('<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>a<t/>b</t></is></c></row></sheetData></worksheet>'))).lines(0)))
+    .rejects.toMatchObject(refusal(M.unreadable));
+  // Texts one after another, an empty one among them, and a phonetic one: read as before.
+  expect(await strings('<si><r><t>a</t></r><r><t/></r><r><t>b</t></r><rPh><t>p</t></rPh></si>')).toEqual(['ab']);
+});
+
+test('the name of an element left open is bounded, so the names held while elements are open are bounded', () => {
+  const scan = (xml: string) => {
+    const scanner = new XmlScanner(100);
+    return [...scanner.push(xml), ...scanner.end()];
+  };
+  const name = (n: number) => `x:${'n'.repeat(n - 2)}`;
+  expect(scan(`<${name(256)}>t</${name(256)}>`)).toHaveLength(3);
+  expect(() => scan(`<${name(257)}>t</${name(257)}>`)).toThrow(expect.objectContaining(refusal(M.unreadable)));
+  // Nested to the deepest, each at the longest name: read; an element written empty holds nothing open, so its name is a tag's.
+  const deep = `${`<${name(256)}>`.repeat(256)}${`</${name(256)}>`.repeat(256)}`;
+  expect(scan(deep)).toHaveLength(512);
+  expect(scan(`<a><${name(1000)} b="1"/></a>`)).toHaveLength(3);
+});
+
 test('a stored entry is read in more than one turn of the event loop, as an inflated one is', async () => {
   const zip = ZipFile.open(storedZip('s.txt', Buffer.alloc(20_000, 0x61)));
   let turned = false;

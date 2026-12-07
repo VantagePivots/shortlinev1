@@ -320,7 +320,7 @@ test('a run answered as imported with no result lands on the result page\'s read
   expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong. Try again.');
 });
 
-test('a refusal that sending again cannot help says so: one about the match offers the way back to matching; one about the person\'s rights offers nothing', async () => {
+test('a refusal that sending again cannot help says so: one about the match, or a 404, offers the way back to matching once; one about the person\'s rights offers nothing', async () => {
   mockApi({ ...base, 'POST /api/imports/imp1/run': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { 'newTable.name': 'A table named "Loads" already exists' } } } } });
   const first = renderApp(<App />, '/imports/imp1/check');
   const user = userEvent.setup();
@@ -329,7 +329,17 @@ test('a refusal that sending again cannot help says so: one about the match offe
   expect(alert).toHaveTextContent('A table named "Loads" already exists');
   expect(within(alert).getByRole('link', { name: 'Back to matching' })).toHaveAttribute('href', '/imports/imp1');
   expect(within(alert).queryByRole('button')).toBeNull();
+  // One way back: the alert's, beside the words that say why; the page's own is not drawn beside it.
+  expect(screen.getAllByRole('link', { name: 'Back to matching' })).toHaveLength(1);
   first.unmount();
+
+  mockApi({ ...base, 'POST /api/imports/imp1/run': error(404, 'not_found', 'Not found') });
+  const gone = renderApp(<App />, '/imports/imp1/check');
+  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+  const notFound = await screen.findByRole('alert');
+  expect(within(notFound).getByRole('link', { name: 'Back to matching' })).toBeInTheDocument();
+  expect(screen.getAllByRole('link', { name: 'Back to matching' })).toHaveLength(1);
+  gone.unmount();
 
   mockApi({ ...base, 'POST /api/imports/imp1/run': error(403, 'forbidden', "Your role can't add records to this table.") });
   renderApp(<App />, '/imports/imp1/check');
@@ -658,6 +668,7 @@ test('Check again refused because the match no longer holds says so with the way
   const refused = await screen.findByRole('alert');
   expect(refused).toHaveTextContent(IMPORT_MESSAGES.matchField);
   expect(within(refused).getByRole('link', { name: 'Back to matching' })).toHaveAttribute('href', '/imports/imp1');
+  expect(screen.getAllByRole('link', { name: 'Back to matching' })).toHaveLength(1);
   expect(importButton()).toHaveFocus();
 });
 
@@ -693,4 +704,81 @@ test('an import answered as imported with no result is a failed read, offered ag
   routes['GET /api/imports/imp1'] = { body: doneImport };
   await user.click(screen.getByRole('button', { name: 'Try again' }));
   expect(await screen.findByText('3,988 records were added to Loads.')).toBeInTheDocument();
+});
+
+test('N-A: a run whose end is not known stays so when the page is left and come back to while the import still cannot be read: Import held, only a read offered, one run in all', async () => {
+  let read: () => { status: number; body: string } | null = () => json(checkedImport);
+  const release = mockByHand(base, { 'POST /api/imports/imp1/run': () => ({ status: 200, body: '{"id":"imp1","sta' }), 'GET /api/imports/imp1': () => read() },
+    ['POST /api/imports/imp1/run']);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter([{ path: '*', element: <AuthProvider><App /></AuthProvider> }], { initialEntries: ['/imports/imp1/check'] });
+  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+  read = () => ({ status: 500, body: 'oops' });
+  release('POST /api/imports/imp1/run');
+  await screen.findByText(IMPORT_UNSURE);
+  await user.click(screen.getByRole('link', { name: 'Shortline' }));
+  expect(await screen.findByRole('heading', { name: 'Your apps' })).toBeInTheDocument();
+  // Back to the check, and its first read fails too.
+  const reads = fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/imports/imp1')).length;
+  await act(() => router.navigate('/imports/imp1/check'));
+  await screen.findByRole('heading', { name: 'Check' });
+  await act(() => vi.waitFor(() => expect(fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/imports/imp1')).length).toBeGreaterThan(reads)));
+  expect(await screen.findByText(IMPORT_UNSURE)).toBeInTheDocument();
+  expect(importButton()).toHaveAttribute('aria-disabled', 'true');
+  expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1);
+  expect(screen.queryByRole('link', { name: 'Back to matching' })).toBeNull();
+  await user.click(importButton());
+  expect(posts('/run')).toHaveLength(1);
+  // A read that answers settles it: nothing was added, and Import is free.
+  read = () => json(checkedImport);
+  await user.click(readButton());
+  expect(await screen.findByText(NOTHING_ADDED)).toBeInTheDocument();
+  expect(importButton()).not.toHaveAttribute('aria-disabled');
+  expect(posts('/run')).toHaveLength(1);
+});
+
+test('a run whose end is not known is settled by the first read of a page come back to, when that read answers', async () => {
+  let read: () => { status: number; body: string } | null = () => json(checkedImport);
+  const release = mockByHand(base, { 'POST /api/imports/imp1/run': () => ({ status: 200, body: '{"id":"imp1","sta' }), 'GET /api/imports/imp1': () => read() },
+    ['POST /api/imports/imp1/run']);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter([{ path: '*', element: <AuthProvider><App /></AuthProvider> }], { initialEntries: ['/imports/imp1/check'] });
+  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+  read = () => ({ status: 500, body: 'oops' });
+  release('POST /api/imports/imp1/run');
+  await screen.findByText(IMPORT_UNSURE);
+  await user.click(screen.getByRole('link', { name: 'Shortline' }));
+  await screen.findByRole('heading', { name: 'Your apps' });
+  read = () => json(doneImport);
+  await act(() => router.navigate('/imports/imp1/check'));
+  expect(await screen.findByRole('heading', { name: 'Import finished' })).toBeInTheDocument();
+  expect(posts('/run')).toHaveLength(1);
+});
+
+test('during one\'s own run the match page reached by history holds Check and says Importing from its first draw; when the run ends it moves to the result with focus on its heading', async () => {
+  const routes = { ...base, 'POST /api/imports/imp1/run': { body: doneImport } };
+  const gate = mockApiGated(routes, ['POST /api/imports/imp1/run']);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter([{ path: '*', element: <AuthProvider><App /></AuthProvider> }], { initialEntries: ['/imports/imp1', '/imports/imp1/check'], initialIndex: 1 });
+  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+  await act(() => router.navigate(-1));
+  await screen.findByRole('heading', { name: 'Match columns' });
+  const check = screen.getByRole('button', { name: 'Check' });
+  expect(check).toHaveAttribute('aria-disabled', 'true');
+  expect(document.querySelector('.import-match .design-actions [role="status"]')).toHaveTextContent('Importing...');
+  await user.click(check);
+  await user.click(screen.getByRole('button', { name: 'Choose another file' }));
+  expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'POST' && String(c[0]).endsWith('/check'))).toHaveLength(0);
+  expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'DELETE')).toHaveLength(0);
+  routes['GET /api/imports/imp1'] = { body: doneImport };
+  await act(async () => { gate('POST /api/imports/imp1/run').release(); });
+  const heading = await screen.findByRole('heading', { name: 'Import finished' });
+  await act(() => vi.waitFor(() => expect(heading).toHaveFocus()));
+  expect(posts('/run')).toHaveLength(1);
 });

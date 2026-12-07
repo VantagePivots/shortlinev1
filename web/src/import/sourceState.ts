@@ -14,8 +14,9 @@ export interface Held { source: string; version: number | undefined }
 export interface Asked { sheet: number; firstLineNames: boolean; separator: CsvSeparator | null }
 
 /**
- * A check or a discard that is out. A check keeps the source it was made for. `orphan` says the page that sent it was
- * left since: its answer moves nobody and says nothing.
+ * A check or a discard that is out. A check keeps the source it was made for. `orphan` says every page of the import was
+ * left since it went out, and none is drawn: its answer moves nobody and says nothing. A page drawn while it is out takes
+ * it over, and is told its answer as if it had pressed.
  */
 export type Out = { what: 'check'; source: string; orphan: boolean } | { what: 'discard'; orphan: boolean };
 
@@ -71,7 +72,11 @@ export type SourceEvent =
   | { type: 'importFailed' }
   /** Check was pressed on a page showing the source `shown`. */
   | { type: 'checkPressed'; shown: string }
-  /** The check was answered: with the checked import, that the file was read again since (409), refused (422), or not at all. */
+  /**
+   * The check was answered: with the checked import; that the file was read again since (409); refused in the server's
+   * own words (`refusedByServer`: a 4xx, a session that ended, or busy); or with no such word (lost, cut short, a page
+   * that is not the server's).
+   */
   | { type: 'checkPassed' }
   | { type: 'checkConflict' }
   | { type: 'checkRefused' }
@@ -137,7 +142,9 @@ export function next(s: SourceState, event: SourceEvent): Step {
       const known = s.phase === 'reading' && s.read === 'signIn' ? (s.doubt ? unsure(s, s.failed) : sure(s)) : s;
       // A page drawn while the source is unknown reads the import before anything can be checked.
       if (known.phase === 'unsure') return { state: readingImport(known, true, false, here), effects: [{ do: 'readImport' }] };
-      return { state: { ...known, ...here }, effects: [] };
+      // A check or discard an earlier visit sent is taken over by this page: its answer moves it or is said on it.
+      const out = known.out?.orphan ? { ...known.out, orphan: false } : known.out;
+      return { state: { ...known, ...here, out }, effects: [] };
     }
     case 'left':
       // A read that waited for the person to sign in again was never made, and nobody is there to send it.
@@ -168,6 +175,8 @@ export function next(s: SourceState, event: SourceEvent): Step {
       if (s.phase !== 'reading' || s.read !== 'file') return stay;
       return { state: readingFile(s, 'signIn', s.asked, s.doubt), effects: [] };
     case 'sessionBack':
+      // A read of the import that the ended session refused left the page unsure: it is made again, as Try again would.
+      if (s.phase === 'unsure') return { state: readingImport(s, true, true), effects: [{ do: 'readImport' }] };
       if (s.phase !== 'reading' || s.read !== 'signIn') return stay;
       return { state: readingFile(s, 'file', s.asked, s.doubt), effects: [{ do: 'readFile', asked: s.asked }] };
     case 'tryAgain':
@@ -200,10 +209,17 @@ export function next(s: SourceState, event: SourceEvent): Step {
       // The server holds another source than the check was made for.
       return { state: readingImport(s, true, false, { out: null }), effects: [{ do: 'readImport' }, ...(s.out.orphan ? [] : [{ do: 'report', of: 'check', current: false } as const])] };
     }
-    case 'checkRefused':
-    case 'checkFailed': {
+    case 'checkRefused': {
+      // The server said in its own words that it did not check: nothing changed there.
       if (s.out?.what !== 'check') return stay;
       return { state: { ...s, out: null }, effects: s.out.orphan ? [] : [{ do: 'report', of: 'check', current: s.out.source === s.source }] };
+    }
+    case 'checkFailed': {
+      // No such word (an answer lost, cut short, or a page that is not the server's): the check may have been made, so
+      // which source the server holds is read before anything else can go out.
+      if (s.out?.what !== 'check') return stay;
+      const current = s.out.source === s.source;
+      return { state: readingImport(s, true, false, { out: null }), effects: [{ do: 'readImport' }, ...(s.out.orphan ? [] : [{ do: 'report', of: 'check', current } as const])] };
     }
     case 'discardPressed':
       if (!mayCheck(s)) return stay;

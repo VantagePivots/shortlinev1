@@ -139,15 +139,35 @@ function readLine(text: string, at: number, sep: string, ends: RegExp, watch?: s
 /** What ends a cell: the separator (any character a `sep=` line may name, written by its code) or a line break. */
 const cellEnds = (sep: string): RegExp => new RegExp(`[\\u${sep.charCodeAt(0).toString(16).padStart(4, '0')}\\r\\n]`, 'g');
 
+/** A character that is not white space or a candidate separator: the first one starts the first line that holds anything. */
+const NOT_SEPARATOR = /[^,;\s]/g;
+
+/**
+ * Where the line that holds the first character other than white space and candidate separators starts (the text's
+ * end when there is none). Lines before it hold no record under any separator, so they are not sampled and do not
+ * count toward `SAMPLE_CHARS`. One search for one character class: each character is looked at once.
+ */
+function firstFilledLine(text: string, at: number): number {
+  NOT_SEPARATOR.lastIndex = at;
+  const found = NOT_SEPARATOR.exec(text);
+  if (found === null) return text.length;
+  const lf = text.lastIndexOf('\n', found.index);
+  const cr = text.lastIndexOf('\r', found.index);
+  return Math.max(at, Math.max(lf, cr) + 1);
+}
+
 /**
  * The separator the first lines (not empty) use: for each of comma, semicolon and tab, the most frequent number of
- * cells among the first ten lines that start within `SAMPLE_CHARS` characters; a separator qualifies when that number
- * is more than one and more than half of those lines have it. The one that does so on the most lines wins. Among equals
- * the comma wins, then the semicolon, except that the semicolon wins over the comma when a cell the comma splits off
- * (not quoted) holds a semicolon: `T1;12,5;0,15` is three cells either way, and only the semicolon leaves no separator
- * inside a cell. The comma when none qualifies. A line that cannot be read with a separator ends that separator's count.
+ * cells among the first ten lines that start within `SAMPLE_CHARS` characters of the first line holding anything but
+ * white space and separators; a separator qualifies when that number is more than one and more than half of those
+ * lines have it. The one that does so on the most lines wins. Among equals the tab wins (a cell's text seldom holds a
+ * tab, and often a comma or a semicolon), then the comma, then the semicolon, except that the semicolon wins over the
+ * comma when a cell the comma splits off (not quoted) holds a semicolon: `T1;12,5;0,15` is three cells either way, and
+ * only the semicolon leaves no separator inside a cell. The comma when none qualifies. A line that cannot be read with
+ * a separator ends that separator's count.
  */
-function findSeparator(text: string, at: number): string {
+function findSeparator(text: string, from: number): string {
+  const at = firstFilledLine(text, from);
   const found: { sep: string; lines: number }[] = [];
   let semicolonInCommaCells = false;
   for (const sep of CANDIDATES) {
@@ -180,6 +200,7 @@ function findSeparator(text: string, at: number): string {
   }
   const most = Math.max(0, ...found.map((f) => f.lines));
   const best = found.filter((f) => f.lines === most).map((f) => f.sep);
+  if (best.includes('\t')) return '\t';
   if (best.includes(',') && best.includes(';') && semicolonInCommaCells) return ';';
   return best[0] ?? ',';
 }

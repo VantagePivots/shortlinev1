@@ -8,7 +8,7 @@ import { useBarPadding } from '../forms/FormEditor';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { TextField } from '../ui';
-import { SOURCE_CHANGED, type ImportViewWithSeparator } from './api';
+import { IMPORTING, SOURCE_CHANGED, type ImportViewWithSeparator } from './api';
 import { CHECKING, columnValues, examplesText, FirstLines, keptByName } from './ImportMatch';
 import { ImportSource } from './ImportSource';
 import type { Unread } from './reading';
@@ -116,6 +116,7 @@ export function ImportFields({ view, unread }: { view: ImportViewWithSeparator; 
     // What was said of the old columns goes; a check then out says what became of it when it is answered.
     onAdopt: () => { setMessages(NO_MESSAGES); setFailure(null); },
     dirty: (made) => made.nameOwn || made.entries.some((e) => e.own), leaveQuestion: LEAVE_FIELDS,
+    checkFailed: (err, stillCurrent) => failed(err, true, stillCurrent), discardFailed: (err) => failed(err, false, true),
   }, unread);
   const { state: made, put, notice, locked } = bound;
 
@@ -126,7 +127,7 @@ export function ImportFields({ view, unread }: { view: ImportViewWithSeparator; 
   const { entries } = made;
   const taken = sameNames(entries);
   const allSkipped = entries.every((e) => e.skip);
-  const status = bound.sending === 'check' ? CHECKING : allSkipped ? IMPORT_MESSAGES.newNothing : '';
+  const status = bound.importing ? IMPORTING : bound.sending === 'check' ? CHECKING : allSkipped ? IMPORT_MESSAGES.newNothing : '';
 
   function rename(name: string) {
     if (locked) return;
@@ -172,8 +173,7 @@ export function ImportFields({ view, unread }: { view: ImportViewWithSeparator; 
       setRefused((n) => n + 1);
       return;
     }
-    bound.check((sent) => ({ newTable: { name: sent.name, fields: sent.entries.map(({ column, skip, name, kind }) => ({ column, skip, name, kind })) } }),
-      (err, stillCurrent) => failed(err, true, stillCurrent));
+    bound.check((sent) => ({ newTable: { name: sent.name, fields: sent.entries.map(({ column, skip, name, kind }) => ({ column, skip, name, kind })) } }));
   }
 
   return (
@@ -204,7 +204,7 @@ export function ImportFields({ view, unread }: { view: ImportViewWithSeparator; 
           <p id={statusId} role="status" className="hint list-problem">{status}</p>
           <div className="actions">
             <button type="submit" className="primary" aria-describedby={allSkipped ? statusId : undefined} {...holdProps(locked || allSkipped)}>Check</button>
-            <button type="button" {...holdProps(locked)} onClick={() => bound.chooseAnother((err) => failed(err, false, true))}>Choose another file</button>
+            <button type="button" {...holdProps(locked)} onClick={() => bound.chooseAnother()}>Choose another file</button>
           </div>
         </div>
       </form>

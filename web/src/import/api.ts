@@ -63,14 +63,13 @@ export const importDonePage = (importId: string) => `${importPage(importId)}/don
 
 /** Said while the server reads a file: after an upload, and when the file is read again. */
 export const READING_FILE = 'Reading the file...';
+/** Said while an import's run is out, or the server says it is running. */
+export const IMPORTING = 'Importing...';
+/** The mutation key of an import's run: every page of the import sees a run out, whichever page sent it. */
+export const runKey = (importId: string) => ['import-run', importId] as const;
 
-/** The navigation state of arriving at an import's page from the step before: its heading takes focus, once. */
-export const ARRIVED: { readonly arrived: true } = { arrived: true };
 /** As `ARRIVED`, carrying words the page reached says over what it shows (the server's, when a step sent the person back). */
 export const arrivedSaying = (said: string): { readonly arrived: true; readonly said: string } => ({ arrived: true, said });
 /** The words a page was reached with, if any. */
 export const saidWith = (state: unknown): string | null =>
   (typeof state === 'object' && state !== null && typeof (state as { said?: unknown }).said === 'string' ? (state as { said: string }).said : null);
-/** Whether a page was reached with `ARRIVED`. */
-export const arrivedWith = (state: unknown): boolean =>
-  typeof state === 'object' && state !== null && (state as { arrived?: unknown }).arrived === true;

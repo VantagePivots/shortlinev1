@@ -7,7 +7,7 @@ import { api, ApiFailure, refusedByServer, UNEXPECTED } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { isSessionEnded } from '../auth/session';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
-import { useReadAgain } from '../import/reading';
+import { useReadAgain } from '../reading';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { TextField } from '../ui';

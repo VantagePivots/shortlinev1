@@ -58,10 +58,38 @@ class Path {
   }
 }
 
-/** The text of every `t` of an `si` or `is` (its own and its runs'), leaving out phonetic runs, bounded by `maxChars`. */
+/** An escape as a spreadsheet writes one: `_x` four hex digits `_`. */
+const ESCAPE = /_x([0-9A-Fa-f]{4})_/g;
+/** The longest end of a text that may begin an escape the next piece finishes: one character short of an escape. */
+const ESCAPE_OPEN = 6;
+
+/**
+ * Text that came so far, read as `unescaped` reads it, and the end not yet read: at most six characters that may begin
+ * an escape. Every escape in `raw` is complete, so what is read here is final; a match is tried once at each position
+ * and looks at seven characters at most, so this takes time that grows with `raw`'s length.
+ */
+function unescapedSoFar(raw: string): { read: string; rest: string } {
+  let read = '';
+  let from = 0;
+  ESCAPE.lastIndex = 0;
+  for (let m = ESCAPE.exec(raw); m !== null; m = ESCAPE.exec(raw)) {
+    read += raw.slice(from, m.index) + String.fromCharCode(parseInt(m[1] ?? '0', 16));
+    from = ESCAPE.lastIndex;
+  }
+  const keep = Math.max(from, raw.length - ESCAPE_OPEN);
+  return { read: read + raw.slice(from, keep), rest: raw.slice(keep) };
+}
+
+/**
+ * The text of every `t` of an `si` or `is` (its own and its runs'), leaving out phonetic runs, bounded by `maxChars`
+ * as it will be read (escapes read), while it grows. A `t` inside an open `t` is refused.
+ */
 class RichText {
   private text: string | null = null;
+  /** The open `t`'s text read so far; null when no `t` is open. */
   private t: string | null = null;
+  /** The open `t`'s last characters, not yet read: they may begin an escape that goes on in the next text. */
+  private tail = '';
   private phonetic = 0;
   constructor(private readonly maxChars: number) {}
   start(): void {
@@ -73,17 +101,25 @@ class RichText {
   }
   event(e: XmlEvent): void {
     if (e.t === 'open') {
+      if (e.name === 't' && this.t !== null) throw unreadable();
       if (e.name === 'rPh' || e.name === 'phoneticPr') this.phonetic += e.empty ? 0 : 1;
-      else if (e.name === 't' && this.phonetic === 0) this.t = e.empty ? null : '';
+      else if (e.name === 't' && this.phonetic === 0) {
+        this.t = e.empty ? null : '';
+        this.tail = '';
+      }
     } else if (e.t === 'close') {
       if (e.name === 'rPh' || e.name === 'phoneticPr') this.phonetic = Math.max(0, this.phonetic - 1);
       else if (e.name === 't' && this.t !== null) {
-        this.text = (this.text ?? '') + unescaped(this.t);
+        // The tail is shorter than an escape, so it reads as it is.
+        this.text = (this.text ?? '') + this.t + this.tail;
         this.t = null;
+        this.tail = '';
         if (this.text.length > this.maxChars) throw unreadable();
       }
     } else if (this.t !== null) {
-      this.t += e.text;
+      const { read, rest } = unescapedSoFar(this.tail + e.text);
+      this.t += read;
+      this.tail = rest;
       if ((this.text?.length ?? 0) + this.t.length > this.maxChars) throw unreadable();
     }
   }
@@ -91,6 +127,7 @@ class RichText {
     const text = this.text ?? '';
     this.text = null;
     this.t = null;
+    this.tail = '';
     return text;
   }
 }

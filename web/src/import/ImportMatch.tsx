@@ -5,7 +5,7 @@ import { isSessionEnded } from '../auth/session';
 import { useBarPadding } from '../forms/FormEditor';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
-import { SOURCE_CHANGED, type ImportViewWithSeparator } from './api';
+import { IMPORTING, SOURCE_CHANGED, type ImportViewWithSeparator } from './api';
 import { ImportSource } from './ImportSource';
 import type { Unread } from './reading';
 import { sourceKey } from './sourceControl';
@@ -138,6 +138,7 @@ export function ImportMatch({ view, unread }: { view: ImportViewWithSeparator; u
     // What was said of the old columns goes; a check then out says what became of it when it is answered.
     onAdopt: () => { setMessages({}); setFailure(null); },
     dirty: (made) => made.entries.some((m) => m.own), leaveQuestion: LEAVE_MATCH,
+    checkFailed: (err, stillCurrent) => failed(err, true, stillCurrent), discardFailed: (err) => failed(err, false, true),
   }, unread);
   const { state: matched, put, say, notice, locked } = bound;
 
@@ -147,7 +148,7 @@ export function ImportMatch({ view, unread }: { view: ImportViewWithSeparator; u
   const byId = new Map(fields.map((f) => [f.id, f]));
   const allSkipped = match.every((m) => m.fieldId === null);
   const unmatched = fields.filter((f) => f.required && !match.some((m) => m.fieldId === f.id)).map((f) => f.name);
-  const status = bound.sending === 'check' ? CHECKING
+  const status = bound.importing ? IMPORTING : bound.sending === 'check' ? CHECKING
     : allSkipped ? IMPORT_MESSAGES.nothingMatched
       : unmatched.length > 0 ? requiredUnmatchedText(unmatched) : '';
 
@@ -195,7 +196,7 @@ export function ImportMatch({ view, unread }: { view: ImportViewWithSeparator; u
     bound.check((made) => ({ match: made.entries.map((m) => {
       const field = m.fieldId === null ? undefined : byId.get(m.fieldId);
       return { column: m.column, fieldId: field ? field.id : null, by: offeredBy(field, m.by) };
-    }) }), (err, stillCurrent) => failed(err, true, stillCurrent));
+    }) }));
   }
 
   return (
@@ -223,7 +224,7 @@ export function ImportMatch({ view, unread }: { view: ImportViewWithSeparator; u
           <p id={statusId} role="status" className="hint list-problem">{status}</p>
           <div className="actions">
             <button type="submit" className="primary" aria-describedby={allSkipped ? statusId : undefined} {...holdProps(locked || allSkipped)}>Check</button>
-            <button type="button" {...holdProps(locked)} onClick={() => bound.chooseAnother((err) => failed(err, false, true))}>Choose another file</button>
+            <button type="button" {...holdProps(locked)} onClick={() => bound.chooseAnother()}>Choose another file</button>
           </div>
         </div>
       </form>

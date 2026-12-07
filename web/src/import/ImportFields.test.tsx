@@ -374,7 +374,7 @@ test('the page says which field will name each record, and follows every rename 
   expect(NAMED_BY_NUMBER).toBe('Records will be named by their number until a text field is added.');
 });
 
-test('a check that fails, refused by a busy server or lost on the way, keeps what was typed and says why; pressed again it sends the same', async () => {
+test('a check that fails, refused by a busy server or lost on the way, keeps what was typed and says why; lost, the import is read before Check is free; pressed again it sends the same', async () => {
   mockApi({ ...base, 'POST /api/imports/imp2/check': { status: 503, body: { error: { code: 'busy', message: IMPORT_MESSAGES.busy } } } });
   renderApp(<App />, '/imports/imp2');
   const user = userEvent.setup();
@@ -387,11 +387,20 @@ test('a check that fails, refused by a busy server or lost on the way, keeps wha
   expect(first).toHaveTextContent(IMPORT_MESSAGES.busy);
   fetchMock.mockReject(new TypeError('Failed to fetch'));
   await user.click(check);
-  await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("Can't reach Shortline. Check your connection and try again."));
+  const bar = within(document.querySelector<HTMLElement>('.design-actions')!);
+  await vi.waitFor(() => expect(bar.getByRole('alert')).toHaveTextContent("Can't reach Shortline. Check your connection and try again."));
+  // A check lost on the way may have been made: the import is read, and while it cannot be, Check is held.
+  await within(screen.getByRole('group', { name: 'The file' })).findByText(SOURCE_UNSURE);
+  expect(check).toHaveAttribute('aria-disabled', 'true');
+  mockApi({ ...base, 'POST /api/imports/imp2/check': { status: 503, body: { error: { code: 'busy', message: IMPORT_MESSAGES.busy } } } });
+  await user.click(within(screen.getByRole('group', { name: 'The file' })).getByRole('button', { name: 'Try again' }));
+  await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
+  await user.click(check);
+  await vi.waitFor(() => expect(checks()).toHaveLength(3));
   expect(within(column('Crop')).getByLabelText('Field name')).toHaveValue('Variety');
   expect((within(column('Tons')).getByLabelText('Kind') as HTMLSelectElement).value).toBe('text');
-  expect(checks()).toHaveLength(2);
-  expect(checks()[1]).toEqual(checks()[0]);
+  expect(checks()).toHaveLength(3);
+  expect([checks()[1], checks()[2]]).toEqual([checks()[0], checks()[0]]);
   expect(checks()[0].newTable.fields[2]).toEqual({ column: 2, skip: false, name: 'Variety', kind: 'choice' });
 });
 
