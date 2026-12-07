@@ -286,7 +286,10 @@ test('text is shortened by whole characters, never inside one', () => {
 
 const BARE_WORD = 'Put field names in square brackets, like [Hours], and text in double quotes, like "Open"';
 
-/** Each first mistake from the review: what was typed, and what it now reads as. */
+/**
+ * Common ways a formula is first typed (curly quotes, a no-break space, a leading `=`, a decimal point with no digit
+ * before it, `<>`): what was typed, and what it reads as.
+ */
 test.each([
   ['\u201cabc\u201d', '"abc"'],
   ['[Hours]\u00a0* 2', '(* [Hours] 2)'],

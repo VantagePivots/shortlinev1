@@ -24,41 +24,65 @@ export function mockApi(routes: Routes): void {
 }
 
 /**
- * As `mockApi`, but each request to `held` ("METHOD /path") waits for `gate.release()` before it is answered, so a test
- * can look at the page while that request is out.
+ * A gate for requests: `wait()` resolves at the next `release()`. A `release()` answers every request waiting at that
+ * moment; one called while none is waiting is kept, and lets the next request through at once (one request for each
+ * such call), since a request can reach the mock after the page that sends it is already drawn.
  */
-export function mockApiHolding(routes: Routes, held: string): { release(): void } {
-  const gate = { release: () => {} };
-  fetchMock.mockResponse(async (req) => {
-    const key = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
-    if (key === held) await new Promise<void>((resolve) => { gate.release = resolve; });
-    return answer(routes, key);
-  });
-  return gate;
+function hold() {
+  const waiting: (() => void)[] = [];
+  let early = 0;
+  return {
+    wait(): Promise<void> {
+      if (early > 0) {
+        early -= 1;
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => { waiting.push(resolve); });
+    },
+    release(): void {
+      if (waiting.length === 0) early += 1;
+      for (const resolve of waiting.splice(0)) resolve();
+    },
+  };
 }
 
-/** One held route of `mockApiGated`: `release()` answers every request to it that is waiting; `after`, when set, is its answer. */
+/**
+ * As `mockApi`, but each request to `held` ("METHOD /path") waits for `gate.release()` before it is answered, so a test
+ * can look at the page while that request is out. `release()` answers every request to it waiting then; one called
+ * before the request has arrived lets that request through when it does. A request after those is held again.
+ */
+export function mockApiHolding(routes: Routes, held: string): { release(): void } {
+  const gate = hold();
+  fetchMock.mockResponse(async (req) => {
+    const key = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+    if (key === held) await gate.wait();
+    return answer(routes, key);
+  });
+  return { release: gate.release };
+}
+
+/**
+ * One held route of `mockApiGated`: `release()` answers every request to it that is waiting, or, when none is, lets the
+ * next one through; `after`, when set, is its answer.
+ */
 export interface Gate { release(): void; after: { status?: number; body?: unknown } | null }
 
 /**
  * As `mockApi`, but each request to one of `held` ("METHOD /path") waits for its own gate's `release()`, then is answered
- * with the gate's `after` when it is set and from `routes` otherwise. Returns the gate of a held route by its key.
+ * with the gate's `after` when it is set and from `routes` otherwise. Returns the gate of a held route by its key. A
+ * `release()` before the request has arrived lets that request through when it does; a request after it is held again.
  */
 export function mockApiGated(routes: Routes, held: string[]): (key: string) => Gate {
-  const gates = new Map<string, Gate & { waiting: (() => void)[] }>();
+  const gates = new Map<string, Gate & { wait(): Promise<void> }>();
   for (const key of held) {
-    const gate = {
-      waiting: [] as (() => void)[],
-      after: null as Gate['after'],
-      release() { for (const resolve of gate.waiting.splice(0)) resolve(); },
-    };
-    gates.set(key, gate);
+    const { wait, release } = hold();
+    gates.set(key, { wait, release, after: null });
   }
   fetchMock.mockResponse(async (req) => {
     const key = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
     const gate = gates.get(key);
     if (!gate) return answer(routes, key);
-    await new Promise<void>((resolve) => { gate.waiting.push(resolve); });
+    await gate.wait();
     return gate.after ? answer({ [key]: gate.after }, key) : answer(routes, key);
   });
   return (key) => {
