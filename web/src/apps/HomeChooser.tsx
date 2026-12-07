@@ -30,9 +30,15 @@ const LOADING = 'Loading reports...';
 const codeOf = (err: unknown) => (err instanceof ApiFailure ? err.code : null);
 const appPath = (appId: string) => `/apps/${encodeURIComponent(appId)}`;
 const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, n) => id === b[n]);
-/** Said beside Save once a re-read of the app's reports finds chosen ones gone. */
-const goneText = (names: readonly string[]) =>
-  names.length === 1 ? `${names[0]} no longer exists, so it was taken off the home page.` : `${names.join(', ')} no longer exist, so they were taken off the home page.`;
+/** Said beside Save once a re-read of the app's reports finds chosen ones gone: they leave this page's choice. */
+export const goneText = (names: readonly string[]) =>
+  names.length === 1 ? `${names[0]} no longer exists, so it was taken off the list.` : `${names.join(', ')} no longer exist, so they were taken off the list.`;
+/** Said after a tick adds a report, which joins the chosen list at its end, perhaps out of sight. */
+export const addedText = (name: string, place: number, of: number) => `${name} added, place ${place} of ${of}.`;
+/** Said after a tick is cleared. */
+export const takenOffText = (name: string) => `${name} taken off.`;
+/** Said after Move up or Move down. */
+export const movedText = (name: string, place: number, of: number) => `${name} moved to position ${place} of ${of}`;
 
 /** `/apps/:appId/home`: the app's reports under their tables, which of them its home page shows, and in what order. */
 export function HomeChooser() {
@@ -49,8 +55,10 @@ function ChooserPage({ appId }: { appId: string }) {
   const [retried, setRetried] = useState(false);
   const appName = apps.data?.find((a) => a.id === appId)?.name ?? null;
 
-  // Once both have come the page stays drawn: a later read in the background never takes away what is being chosen.
-  if (home.data && reports.data) {
+  // The starting choice and its version come from reads made for this visit, never from a list kept from an earlier one
+  // (it may be older than another person's save). Once drawn the page stays drawn: a later read in the background never
+  // takes away what is being chosen.
+  if (home.data && reports.data && home.isFetchedAfterMount && reports.isFetchedAfterMount) {
     return <Chooser appId={appId} appName={appName} start={home.data} reports={reports.data} focusHeading={retried} />;
   }
   const codes = [codeOf(home.error), codeOf(reports.error)];
@@ -108,6 +116,7 @@ function Chooser({ appId, appName, start, reports, focusHeading }: ChooserProps)
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const limitId = useId();
+  const alertTextId = useId();
   const inReports = (list: readonly AppReportSummary[]) => (id: string) => list.some((r) => r.id === id);
   // The chosen reports in order: only reports of the app as last read, so what is shown is what is sent.
   const [chosen, setChosen] = useState(() => start.reportIds.filter(inReports(reports)));
@@ -122,7 +131,9 @@ function Chooser({ appId, appName, start, reports, focusHeading }: ChooserProps)
   // Each failed save, so its alert is a new element (said again, even in the same words) and is brought to the person.
   const [failures, setFailures] = useState(0);
   const alertBox = useRef<HTMLDivElement>(null);
-  const [moved, setMoved] = useState({ text: '', n: 0 });
+  // What the last tick or move did, said in the part's status line; keyed, so the same words are said again.
+  const [said, setSaid] = useState({ text: '', n: 0 });
+  const say = (text: string) => setSaid((last) => ({ text, n: last.n + 1 }));
   const [focusAfterMove, setFocusAfterMove] = useState<{ id: string; dir: 'up' | 'down'; n: number } | null>(null);
   // Chosen reports a re-read found gone, said beside Save.
   const [gone, setGone] = useState<{ names: string[]; n: number } | null>(null);
@@ -185,8 +196,11 @@ function Chooser({ appId, appName, start, reports, focusHeading }: ChooserProps)
   /** Ticking adds a report last; unticking takes it off. Nothing while a save is out, or past the most a home page shows. */
   function show(id: string, on: boolean) {
     if (out.current) return;
-    if (on && (shown.includes(id) || full)) return;
-    setChosen(on ? [...shown, id] : shown.filter((c) => c !== id));
+    if (on ? shown.includes(id) || full : !shown.includes(id)) return;
+    const next = on ? [...shown, id] : shown.filter((c) => c !== id);
+    setChosen(next);
+    const name = byId.get(id)?.name ?? '';
+    say(on ? addedText(name, next.length, next.length) : takenOffText(name));
   }
 
   function move(index: number, dir: 'up' | 'down') {
@@ -197,7 +211,7 @@ function Chooser({ appId, appName, start, reports, focusHeading }: ChooserProps)
     [order[index], order[to]] = [order[to]!, order[index]!];
     const id = shown[index]!;
     setChosen(order);
-    setMoved((last) => ({ text: `${byId.get(id)?.name ?? ''} moved to position ${to + 1} of ${order.length}`, n: last.n + 1 }));
+    say(movedText(byId.get(id)?.name ?? '', to + 1, order.length));
     setFocusAfterMove((last) => ({ id, dir, n: (last?.n ?? 0) + 1 }));
   }
 
@@ -272,7 +286,7 @@ function Chooser({ appId, appName, start, reports, focusHeading }: ChooserProps)
           <p className="hint">{HOME_HINT}</p>
           <fieldset className="design-part">
             <legend>On the home page</legend>
-            <p role="status" className="sr-only">{moved.text ? <span key={moved.n}>{moved.text}</span> : null}</p>
+            <p role="status" className="sr-only">{said.text ? <span key={said.n}>{said.text}</span> : null}</p>
             {shown.length === 0 ? <p className="hint">{NONE_CHOSEN}</p> : (
               <ol className="design-lines">
                 {shown.map((id, n) => {
@@ -321,14 +335,15 @@ function Chooser({ appId, appName, start, reports, focusHeading }: ChooserProps)
           <div ref={bar} className="design-actions">
             {failure ? (
               <div key={failures} ref={alertBox} role="alert" tabIndex={-1} className="form-alert grid-alert save-alert">
-                <span>{failure.alert}</span>
+                <span id={alertTextId}>{failure.alert}</span>
                 {failure.tryAgain ? <button type="button" {...hold} onClick={() => { if (!saving) void submit(); }}>Try again</button> : null}
                 {failure.overwrite ? <button type="button" {...hold} onClick={() => { if (!saving) void saveOver(); }}>Save over their changes</button> : null}
                 {failure.appGone ? <Link className="button" to="/">Back to your apps</Link> : null}
               </div>
             ) : null}
             <p role="status" className="list-problem">{status}</p>
-            <button type="submit" className="primary" disabled={appGone} {...hold}>Save</button>
+            {/* Unavailable once the app is gone, described by the alert that says why. */}
+            <button type="submit" className="primary" disabled={appGone} aria-describedby={appGone ? alertTextId : undefined} {...hold}>Save</button>
           </div>
         </form>
       )}

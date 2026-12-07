@@ -2,8 +2,9 @@ import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
 import { appTables } from '../reports/fixtures';
+import { QueryClient } from '@tanstack/react-query';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
-import { LEAVE_HOME, SAVING_HOME } from './HomeChooser';
+import { APP_GONE, LEAVE_HOME, SAVING_HOME, addedText, goneText, takenOffText } from './HomeChooser';
 
 const report = (id: string, name: string, tableId: string, tableName: string) => ({ id, tableId, name, kind: 'list', columns: [], uses: [], tableName });
 // As the server lists them: tables by name, each table's reports in its own order.
@@ -186,8 +187,11 @@ test('an app with no reports says so and offers no Save; an app that is not foun
   expect(await screen.findByRole('alert')).toHaveTextContent('Someone else is changing this app. Try again.');
   mockApi(base);
   await user.click(screen.getByRole('button', { name: 'Try again' }));
-  expect(await screen.findByRole('heading', { level: 1, name: 'Choose reports' })).toBeInTheDocument();
+  const heading = await screen.findByRole('heading', { level: 1, name: 'Choose reports' });
+  expect(heading).toBeInTheDocument();
   expect(places()).toHaveLength(2);
+  // The button is gone with the failure: focus lands on the page's heading.
+  await vi.waitFor(() => expect(heading).toHaveFocus());
 });
 
 test('a save met by a session that ended opens the sign-in dialog and keeps the choice; an app deleted meanwhile says so and leads back to the apps', async () => {
@@ -214,7 +218,76 @@ test('a held tick at eight is described by the reason; a chosen report found gon
   mockApi({ ...base, 'GET /api/apps/app1/reports': { body: nine.filter((r) => r.id !== 'r2') },
     'PUT /api/apps/app1/home': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { reportIds: 'Choose reports of this app, each once' } } } } });
   await user.click(screen.getByRole('button', { name: 'Save' }));
-  await vi.waitFor(() => expect(announced()).toContain('Report 2 no longer exists, so it was taken off the home page.'));
+  await vi.waitFor(() => expect(announced()).toContain('Report 2 no longer exists, so it was taken off the list.'));
   expect(places()).toHaveLength(7);
   expect(tick('Report 9')).not.toHaveAttribute('aria-disabled');
+});
+
+test('an app deleted while choosing: the save says so, Save is unavailable with that reason, and Back to your apps leaves without asking', async () => {
+  mockApi({ ...base, 'PUT /api/apps/app1/home': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
+  renderApp(<App />, '/apps/app1/home');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Choose reports' });
+  await user.click(tick('Loads by day'));
+  const save = screen.getByRole('button', { name: 'Save' });
+  await user.click(save);
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(APP_GONE);
+  await vi.waitFor(() => expect(alert).toHaveFocus());
+  expect(save).toBeDisabled();
+  expect(save).toHaveAccessibleDescription(APP_GONE);
+  expect(within(alert).queryByRole('button')).not.toBeInTheDocument();
+  await user.click(save);
+  expect(puts()).toHaveLength(1);
+  // The choice was changed, but there is nothing left to save it to: leaving asks nothing.
+  await user.click(within(alert).getByRole('link', { name: 'Back to your apps' }));
+  expect(await screen.findByRole('heading', { name: 'Your apps' })).toBeInTheDocument();
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+});
+
+test('a home list kept from an earlier visit is not the starting choice: the page waits for this visit\'s read and saves over its version', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(['app-home', 'app1'], { reportIds: ['rp1'], version: 2 });
+  client.setQueryData(['app-reports', 'app1'], reports);
+  const gate = mockApiHolding({ ...base, 'GET /api/apps/app1/home': { body: { reportIds: ['rp4', 'rp2'], version: 5 } },
+    'PUT /api/apps/app1/home': { body: { reportIds: ['rp4', 'rp2'], version: 6 } } }, 'GET /api/apps/app1/home');
+  renderApp(<App />, '/apps/app1/home', client);
+  const user = userEvent.setup();
+  expect(await screen.findByText('Loading reports...')).toHaveAttribute('role', 'status');
+  expect(screen.queryByRole('heading', { level: 1, name: 'Choose reports' })).not.toBeInTheDocument();
+  await act(async () => { gate.release(); });
+  await screen.findByRole('heading', { level: 1, name: 'Choose reports' });
+  expect(places()).toEqual(['Overdue work orders, place 1 of 2', 'Loads by day, place 2 of 2']);
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('button', { name: 'Rename app Shop' })).toBeInTheDocument();
+  expect(puts()).toEqual([{ reportIds: ['rp4', 'rp2'], version: 5 }]);
+});
+
+test('a tick says what it did in the part\'s status line, again when the words repeat, and keeps focus', async () => {
+  mockApi(base);
+  renderApp(<App />, '/apps/app1/home');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Choose reports' });
+  const line = () => within(group('On the home page')).getAllByRole('status')[0]!;
+  await user.click(tick('Overdue work orders'));
+  expect(line()).toHaveTextContent('Overdue work orders added, place 3 of 3.');
+  expect(tick('Overdue work orders')).toHaveFocus();
+  await user.click(tick('Overdue work orders'));
+  expect(line()).toHaveTextContent('Overdue work orders taken off.');
+  expect(tick('Overdue work orders')).toHaveFocus();
+  await user.click(tick('Overdue work orders'));
+  const first = line().firstElementChild;
+  expect(line()).toHaveTextContent('Overdue work orders added, place 3 of 3.');
+  await user.click(tick('Overdue work orders'));
+  await user.click(tick('Overdue work orders'));
+  // The same words again are a new piece of text, so they are said again.
+  expect(line()).toHaveTextContent('Overdue work orders added, place 3 of 3.');
+  expect(line().firstElementChild).not.toBe(first);
+});
+
+test('the words of an addition, a removal and reports found gone', () => {
+  expect(addedText('Loads by day', 3, 3)).toBe('Loads by day added, place 3 of 3.');
+  expect(takenOffText('Loads by day')).toBe('Loads by day taken off.');
+  expect(goneText(['Loads by day'])).toBe('Loads by day no longer exists, so it was taken off the list.');
+  expect(goneText(['Loads by day', 'Overdue work orders'])).toBe('Loads by day, Overdue work orders no longer exist, so they were taken off the list.');
 });

@@ -1,7 +1,9 @@
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
+import { SAVED_HOME } from './AppPage';
 
 const tables = [{ id: 't1', appId: 'app1', name: 'Tractors', labelFieldId: null, fields: [] }];
 const base = {
@@ -174,4 +176,36 @@ test('an app with no custom forms shows no Forms heading', async () => {
   renderApp(<App />, '/apps/app1');
   await screen.findByRole('link', { name: 'Tractors' });
   expect(screen.queryByRole('heading', { name: 'Forms' })).not.toBeInTheDocument();
+});
+
+/** Where the page is, and a way to move through its history as the browser's Back does. */
+const where = { path: '', state: null as unknown, go: (_n: number) => {}, to: (_path: string, _state?: unknown) => {} };
+function Where() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  where.path = `${location.pathname}${location.search}`;
+  where.state = location.state;
+  where.go = (n) => void navigate(n);
+  where.to = (path, state) => void navigate(path, { state });
+  return null;
+}
+
+test('the chooser\'s Save marker is used once: the heading takes focus on arrival, and Back to the page after leaving it is an ordinary arrival', async () => {
+  mockApi({ ...base, 'GET /api/apps/app1/reports': { body: [] }, 'GET /api/apps/app1/home': { body: { reportIds: [], version: 1 } } });
+  renderApp(<><App /><Where /></>, '/');
+  await screen.findByRole('heading', { name: 'Your apps' });
+  where.to('/apps/app1', SAVED_HOME);
+  await screen.findByRole('button', { name: 'Rename app Shop' });
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+  // The marker is taken from the entry; the address stays.
+  await vi.waitFor(() => expect(where.state).toBeNull());
+  expect(where.path).toBe('/apps/app1');
+  where.to('/tables/t1');
+  await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Rename app Shop' })).not.toBeInTheDocument());
+  where.go(-1);
+  await screen.findByRole('button', { name: 'Rename app Shop' });
+  expect(await screen.findByRole('link', { name: 'Tractors' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { level: 1 })).not.toHaveFocus();
+  expect(where.path).toBe('/apps/app1');
+  expect(where.state).toBeNull();
 });
