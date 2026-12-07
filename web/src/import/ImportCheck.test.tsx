@@ -1,14 +1,16 @@
-import { screen, within } from '@testing-library/react';
-import { QueryClient } from '@tanstack/react-query';
+import { render, screen, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
 import { CUT_SHORT } from '../api/client';
 import { App } from '../App';
 import { loads } from '../forms/fixtures';
+import { AuthProvider } from '../auth/AuthProvider';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
 import { importKey, SOURCE_CHANGED, type ImportViewWithSeparator } from './api';
-import { checkedImport, doneImport, loadsImport } from './fixtures';
-import { IMPORT_UNSURE, NOTHING_ADDED } from './ImportCheck';
+import { checkedImport, doneImport, importingImport, loadsImport } from './fixtures';
+import { IMPORT_UNSURE, NOTHING_ADDED, POLL_MS, RUN_UNFINISHED } from './ImportCheck';
 import { notAddedText } from './ImportDone';
 
 const base = {
@@ -331,4 +333,204 @@ test('each page of an import sends a person to the step the import is at', async
     expect(await screen.findByRole('heading', { name: heading })).toBeInTheDocument();
     view.unmount();
   }
+});
+
+/**
+ * Answers as `mockApi` does from `routes`, except that a route in `raw` is answered with its body exactly as given (not
+ * JSON), and a route in `held` waits for its release first.
+ */
+function mockRaw(routes: Parameters<typeof mockApi>[0], raw: Record<string, { status: number; body: string }>, held: string[] = []) {
+  const waiting = new Map<string, () => void>();
+  const early = new Set<string>();
+  fetchMock.mockResponse(async (req) => {
+    const key = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+    if (held.includes(key)) {
+      if (early.has(key)) early.delete(key);
+      else await new Promise<void>((resolve) => { waiting.set(key, resolve); });
+    }
+    const exact = raw[key];
+    if (exact) return exact;
+    const hit = routes[key];
+    if (!hit) return { status: 404, body: JSON.stringify({ error: { code: 'not_found', message: `unmocked ${key}` } }) };
+    return { status: hit.status ?? 200, body: JSON.stringify(hit.body ?? {}) };
+  });
+  return (key: string) => {
+    const resolve = waiting.get(key);
+    if (resolve) { waiting.delete(key); resolve(); } else early.add(key);
+  };
+}
+
+test('an answer that is not the server\'s word (a body cut short, a proxy\'s page) is never taken for a refusal: the import is read again and says whether the records were added', async () => {
+  const answers = [{ status: 200, body: '{"id":"imp1","sta' }, { status: 408, body: '<html><body>Request Timeout</body></html>' }];
+  for (const answer of answers) {
+    // Read again as imported: the result.
+    const routes: Parameters<typeof mockApi>[0] = { ...base };
+    const release = mockRaw(routes, { 'POST /api/imports/imp1/run': answer }, ['POST /api/imports/imp1/run']);
+    const first = renderApp(<App />, '/imports/imp1/check');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+    routes['GET /api/imports/imp1'] = { body: doneImport };
+    release('POST /api/imports/imp1/run');
+    const heading = await screen.findByRole('heading', { name: 'Import finished' });
+    await vi.waitFor(() => expect(heading).toHaveFocus());
+    first.unmount();
+
+    // Read again as checked: nothing was added, and Try again sends the run.
+    routes['GET /api/imports/imp1'] = { body: checkedImport };
+    const again = renderApp(<App />, '/imports/imp1/check');
+    await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+    release('POST /api/imports/imp1/run');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(`${NOTHING_ADDED} Something went wrong. Try again.`);
+    expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    expect(within(alert).queryByRole('link')).toBeNull();
+    again.unmount();
+  }
+  // Each run was followed by a read of the import.
+  expect(fetchMock.mock.calls.filter((c) => (c[1]?.method ?? 'GET') === 'GET' && String(c[0]).endsWith('/api/imports/imp1')).length).toBeGreaterThanOrEqual(4);
+});
+
+test('a running import holds Import and says so, offers no way back to matching, and is read again until it ends; then its result, with focus', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const routes: Parameters<typeof mockApi>[0] = { ...base, 'GET /api/imports/imp1': { body: importingImport } };
+    mockApi(routes);
+    renderApp(<App />, '/imports/imp1/check');
+    const button = await screen.findByRole('button', { name: 'Import the 3,988 ready records' });
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(barStatus()).toHaveTextContent('Importing...');
+    expect(screen.queryByRole('link', { name: 'Back to matching' })).toBeNull();
+    const reads = () => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/imports/imp1')).length;
+    const before = reads();
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    await vi.waitFor(() => expect(reads()).toBe(before + 1));
+    expect(screen.getByRole('heading', { name: 'Check' })).toBeInTheDocument();
+    routes['GET /api/imports/imp1'] = { body: doneImport };
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    const heading = await screen.findByRole('heading', { name: 'Import finished' });
+    await vi.waitFor(() => expect(heading).toHaveFocus());
+    expect(posts('/run')).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a running import found stopped short says nothing was added and frees Import; a failed read of it says so, and Try again reads it, never sending the run', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const routes: Parameters<typeof mockApi>[0] = { ...base, 'GET /api/imports/imp1': { body: importingImport } };
+    mockApi(routes);
+    renderApp(<App />, '/imports/imp1/check');
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await screen.findByRole('button', { name: 'Import the 3,988 ready records' });
+    routes['GET /api/imports/imp1'] = { status: 503, body: { error: { code: 'busy', message: 'Busy' } } };
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    const unsure = await screen.findByRole('alert');
+    expect(unsure).toHaveTextContent(IMPORT_UNSURE);
+    expect(barStatus()).toHaveTextContent('Importing...');
+    routes['GET /api/imports/imp1'] = { body: checkedImport };
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    const stopped = await screen.findByRole('alert');
+    expect(stopped).toHaveTextContent(RUN_UNFINISHED);
+    expect(screen.getByRole('button', { name: 'Import the 3,988 ready records' })).not.toHaveAttribute('aria-disabled');
+    expect(screen.getByRole('link', { name: 'Back to matching' })).toBeInTheDocument();
+    expect(posts('/run')).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('an import that is running sends the person from its other pages to the check page', async () => {
+  for (const from of ['/imports/imp1', '/imports/imp1/done']) {
+    mockApi({ ...base, 'GET /api/imports/imp1': { body: importingImport } });
+    const view = renderApp(<App />, from);
+    expect(await screen.findByRole('heading', { name: 'Check' })).toBeInTheDocument();
+    expect(barStatus()).toHaveTextContent('Importing...');
+    view.unmount();
+  }
+});
+
+test('a run outlives its page: left and come back, Import is held and says so, one run was sent, and its answer takes the person to the result', async () => {
+  const routes = { ...base, 'POST /api/imports/imp1/run': { body: doneImport } };
+  const gate = mockApiGated(routes, ['POST /api/imports/imp1/run']);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter([{ path: '*', element: <AuthProvider><App /></AuthProvider> }], { initialEntries: ['/imports/imp1/check'] });
+  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+  expect(screen.queryByRole('link', { name: 'Back to matching' })).toBeNull();
+  await user.click(screen.getByRole('link', { name: 'Shortline' }));
+  expect(await screen.findByRole('heading', { name: 'Your apps' })).toBeInTheDocument();
+  await router.navigate('/imports/imp1/check');
+  const button = await screen.findByRole('button', { name: 'Import the 3,988 ready records' });
+  expect(button).toHaveAttribute('aria-disabled', 'true');
+  expect(barStatus()).toHaveTextContent('Importing...');
+  await user.click(button);
+  expect(posts('/run')).toHaveLength(1);
+  routes['GET /api/imports/imp1'] = { body: doneImport };
+  gate('POST /api/imports/imp1/run').release();
+  const heading = await screen.findByRole('heading', { name: 'Import finished' });
+  await vi.waitFor(() => expect(heading).toHaveFocus());
+  expect(posts('/run')).toHaveLength(1);
+});
+
+test('a conflict that is not about the check (someone changing the app) offers Try again for the import, not Check again', async () => {
+  const message = 'Someone else is changing this app. Try again.';
+  mockApi({ ...base, 'POST /api/imports/imp1/run': error(409, 'conflict', message) });
+  renderApp(<App />, '/imports/imp1/check');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(message);
+  expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  expect(within(alert).queryByRole('button', { name: 'Check again' })).toBeNull();
+});
+
+test('Check again refused because the match no longer holds says so with the way back to matching', async () => {
+  const gate = mockApiGated({ ...base, 'POST /api/imports/imp1/run': error(409, 'conflict', IMPORT_MESSAGES.changed),
+    'POST /api/imports/imp1/check': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { 'match.4': IMPORT_MESSAGES.matchField } } } } },
+  ['POST /api/imports/imp1/run']);
+  renderApp(<App />, '/imports/imp1/check');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+  gate('POST /api/imports/imp1/run').release();
+  await user.click(within(await screen.findByRole('alert')).getByRole('button', { name: 'Check again' }));
+  const refused = await screen.findByRole('alert');
+  expect(refused).toHaveTextContent(IMPORT_MESSAGES.matchField);
+  expect(within(refused).getByRole('link', { name: 'Back to matching' })).toHaveAttribute('href', '/imports/imp1');
+  expect(importButton()).toHaveFocus();
+});
+
+test('a session that ended during Import or Check again shows no alert of the page\'s own, and nothing more is sent', async () => {
+  const signedOut = error(401, 'unauthenticated', 'Sign in');
+  mockApi({ ...base, 'POST /api/imports/imp1/run': signedOut });
+  const first = renderApp(<App />, '/imports/imp1/check');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+  await vi.waitFor(() => expect(posts('/run')).toHaveLength(1));
+  await vi.waitFor(() => expect(barStatus()).toHaveTextContent(''));
+  expect(document.querySelector('.import-check .design-actions [role="alert"]')).toBeNull();
+  expect(posts('/run')).toHaveLength(1);
+  first.unmount();
+
+  const gate = mockApiGated({ ...base, 'POST /api/imports/imp1/run': error(409, 'conflict', IMPORT_MESSAGES.changed), 'POST /api/imports/imp1/check': signedOut },
+    ['POST /api/imports/imp1/run']);
+  renderApp(<App />, '/imports/imp1/check');
+  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+  gate('POST /api/imports/imp1/run').release();
+  await user.click(within(await screen.findByRole('alert')).getByRole('button', { name: 'Check again' }));
+  await vi.waitFor(() => expect(posts('/check')).toHaveLength(1));
+  await vi.waitFor(() => expect(barStatus()).toHaveTextContent(''));
+  expect(document.querySelector('.import-check .design-actions [role="alert"]')).toBeNull();
+});
+
+test('an import answered as imported with no result is a failed read, offered again', async () => {
+  const routes: Parameters<typeof mockApi>[0] = { ...base, 'GET /api/imports/imp1': { body: { ...doneImport, result: null } } };
+  mockApi(routes);
+  renderApp(<App />, '/imports/imp1/done');
+  const user = userEvent.setup();
+  expect(await screen.findByRole('alert')).toHaveTextContent('Something went wrong. Try again.');
+  routes['GET /api/imports/imp1'] = { body: doneImport };
+  await user.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText('3,988 records were added to Loads.')).toBeInTheDocument();
 });

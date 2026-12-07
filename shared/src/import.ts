@@ -21,7 +21,8 @@ export const IMPORT_LIMITS = {
 } as const;
 
 export type ImportFormat = 'csv' | 'xlsx';
-export type ImportState = 'uploaded' | 'checked' | 'imported';
+/** `importing`: a run has started and not ended; the server answers a second run, a check and a change to the match with 409 while it stands. */
+export type ImportState = 'uploaded' | 'checked' | 'importing' | 'imported';
 /** The kinds of field a column can be read into; every other kind (and any kind added later) is skipped and said so. */
 export type ImportableType = 'text' | 'number' | 'date' | 'checkbox' | 'choice' | 'link';
 /** The kinds a column can become in a new table. */

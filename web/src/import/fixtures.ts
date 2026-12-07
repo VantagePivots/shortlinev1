@@ -45,3 +45,5 @@ export const checkedImport: ImportViewWithSeparator = { ...loadsImport, state: '
   { line: 302, column: 'Gross', text: null, message: 'This field is required' }] } };
 /** The same, imported: 3,988 records added to Loads. */
 export const doneImport: ImportViewWithSeparator = { ...checkedImport, state: 'imported', result: { added: 3988, tableId: 't12', tableName: 'Loads' } };
+/** The same, while its run is out: the server says it is importing. */
+export const importingImport: ImportViewWithSeparator = { ...checkedImport, state: 'importing' };

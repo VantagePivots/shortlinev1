@@ -16,6 +16,7 @@ export class ApiFailure extends Error {
     this.name = 'ApiFailure';
     this.code = code;
     this.status = status;
+    this.fromServer = fromServer;
     if (fields) this.fields = fields;
   }
 }

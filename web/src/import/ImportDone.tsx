@@ -2,9 +2,9 @@ import { useRef } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { addedText, IMPORT_MESSAGES } from '@shortline/shared/import';
-import { ApiFailure } from '../api/client';
+import { ApiFailure, UNEXPECTED } from '../api/client';
 import { Page } from '../ui';
-import { fetchImport, importKey, importPage, importStartPage, type ImportViewWithSeparator } from './api';
+import { fetchImport, importCheckPage, importKey, importPage, importStartPage, type ImportViewWithSeparator } from './api';
 import { ProblemsDownload } from './ImportCheck';
 import { LOADING_IMPORT } from './ImportPage';
 import { ReadFailure, useArrived, useFocusOnce, useReadAgain } from './reading';
@@ -25,8 +25,13 @@ function DoneRead({ importId }: { importId: string }) {
   const read = useReadAgain(query);
   const arrived = useArrived();
   const view = query.data;
-  if (view && view.state !== 'imported') return <Navigate to={importPage(importId)} replace />;
+  if (view && view.state !== 'imported') return <Navigate to={view.state === 'importing' ? importCheckPage(importId) : importPage(importId)} replace />;
   if (view?.result) return <DoneShell view={view} result={view.result} focusHeading={arrived || read.retried} />;
+  if (view && !query.isError) {
+    // Imported with no result: the answer is not what an import answers, so it is a failed read, offered again.
+    const failure = { error: new ApiFailure('invalid', UNEXPECTED), at: query.dataUpdatedAt, held: query.isFetching };
+    return <ReadFailure title="Import" failure={failure} onRetry={() => { if (!query.isFetching) void query.refetch(); }} />;
+  }
   if (query.error instanceof ApiFailure && query.error.code === 'not_found') {
     return (
       <Page title="Import">

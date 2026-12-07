@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { IMPORT_MESSAGES, linesText } from '@shortline/shared/import';
 import { ApiFailure } from '../api/client';
 import { Page } from '../ui';
-import { fetchImport, importDonePage, importKey, type ImportViewWithSeparator } from './api';
+import { fetchImport, importCheckPage, importDonePage, importKey, type ImportViewWithSeparator } from './api';
 import { ImportFields } from './ImportFields';
 import { ImportMatch } from './ImportMatch';
 import { ReadFailure, unreadOver, useArrived, useDataNow, useFocusOnce, useReadAgain, useSaid, type Unread } from './reading';
@@ -26,6 +26,8 @@ function ImportRead({ importId }: { importId: string }) {
   // The import as it now is: a page that read the file again is drawn with that answer at once.
   const view = useDataNow<ImportViewWithSeparator>(importKey(importId));
   if (view?.state === 'imported') return <Navigate to={importDonePage(importId)} replace />;
+  // A run is out: the check page says so and follows it.
+  if (view?.state === 'importing') return <Navigate to={importCheckPage(importId)} replace />;
   if (query.error instanceof ApiFailure && query.error.code === 'not_found') {
     // An import that is not there is no longer kept: older than a day, discarded, or pushed out by newer ones. One read
     // before and still remembered is not drawn over that.
