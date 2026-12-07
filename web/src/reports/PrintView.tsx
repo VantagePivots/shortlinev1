@@ -94,11 +94,16 @@ function PrintScreen({ reportId }: { reportId: string }) {
 
 /** The print view for someone whose role may not export the report's table: it says so, and reads and prints nothing. */
 function CantPrint({ reportId, view }: { reportId: string; view: ReportView }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  // The page takes the place of the reading it would have done: its heading has focus once, as it is reached.
+  useEffect(() => {
+    heading.current?.focus();
+  }, []);
   return (
     <section className="page wide print-view">
       <Link className="back" to={`/reports/${encodeURIComponent(reportId)}`}>Back to the report</Link>
       <p className="report-of">{view.table.name}</p>
-      <h1>{view.report.name}</h1>
+      <h1 ref={heading} tabIndex={-1}>{view.report.name}</h1>
       <p role="alert" className="form-alert">{ROLE_MESSAGES.cantExport}</p>
     </section>
   );

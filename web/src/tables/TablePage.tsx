@@ -17,9 +17,19 @@ import { fetchTable, recordsKey, tableKey, tablePath, tablesKey } from './useRec
 
 export { tablesKey };
 
-export function NotFound({ what, backTo, backLabel }: { what: string; backTo: string; backLabel: string }) {
+export function NotFound({ what, backTo, backLabel, takeFocus = false }: {
+  what: string;
+  backTo: string;
+  backLabel: string;
+  /** Put focus on the heading once, as the page is drawn (it took the place of a control that had focus). */
+  takeFocus?: boolean;
+}) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (takeFocus) heading.current?.focus();
+  }, []); // once, as the page is drawn
   return (
-    <Page title="Not found">
+    <Page title="Not found" headingRef={takeFocus ? heading : undefined}>
       <p>{`This ${what} doesn't exist or you don't have access to it.`}</p>
       <Link className="button" to={backTo}>{backLabel}</Link>
     </Page>

@@ -14,7 +14,7 @@ import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailu
 import { NotFound } from '../tables/TablePage';
 import { MoveButtons, Page } from '../ui';
 import { APPS_KEY } from './AppListPage';
-import { SAVED_HOME } from './AppPage';
+import { APPS_UNREAD, SAVED_HOME } from './AppPage';
 import { fetchHome, homeKey, saveHome } from './homeApi';
 
 export const LEAVE_HOME = 'Leave this page? The changes to the home page will be lost.';
@@ -81,7 +81,8 @@ function ChooserPage({ appId }: { appId: string }) {
   if (apps.data && !design) {
     // An app the reader holds no place in is not there for them; in one they hold a role in, this page is not.
     const held = apps.data.some((a) => a.id === appId);
-    return <NotFound what={held ? 'page' : 'app'} backTo="/" backLabel="Back to your apps" />;
+    // Reached by Try again, whose button it replaces: its heading takes focus.
+    return <NotFound what={held ? 'page' : 'app'} backTo="/" backLabel="Back to your apps" takeFocus={retried} />;
   }
   const failed = [apps, home, reports].find((q) => q.isError && codeOf(q.error) !== 'unauthenticated');
   // Still coming, or a session that ended (the sign-in dialog is over the page, and the reads go again once it closes).
@@ -99,7 +100,9 @@ function ChooserPage({ appId }: { appId: string }) {
 
   return (
     <Page title="Home page">
-      <p key={failed.errorUpdatedAt} role="alert" className="form-alert">{failed.error?.message || UNEXPECTED}</p>
+      <p key={failed.errorUpdatedAt} role="alert" className="form-alert">
+        {failed === apps ? `${APPS_UNREAD} ${failed.error?.message || UNEXPECTED}` : failed.error?.message || UNEXPECTED}
+      </p>
       <button type="button" className="tap" aria-disabled={fetching || undefined} onClick={tryAgain}>Try again</button>
     </Page>
   );

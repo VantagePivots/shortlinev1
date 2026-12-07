@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AttachmentValue, CellValue, FormDef, RecordDto, TableDef } from '@shortline/shared';
+import { formInputs } from '@shortline/shared/forms';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { UploadsHold } from '../files/UploadsHold';
 import { useUploads, withUploadedFile } from '../files/useUploads';
@@ -45,8 +46,9 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload,
   const statusLine = useRef<HTMLParagraphElement>(null);
   const { offer, busy } = save;
   const inputIds = writableInputs(form, table).map(({ field }) => field.id);
-  // Every field on the form that takes a value is read-only for the reader: there is nothing to save.
-  const viewOnly = inputIds.length === 0;
+  // The reader's role made every field on the form that takes a value read-only: there is nothing for them to save. A
+  // form with no such field at all keeps its Save, as the record page does for a table of calculated fields.
+  const viewOnly = inputIds.length === 0 && formInputs(form.fields, table).length > 0;
   // A finished upload joins its field's files as they are then, so two finishing together both land.
   const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue, laterIds: readonly string[]) => {
     touched.current.add(fieldId);

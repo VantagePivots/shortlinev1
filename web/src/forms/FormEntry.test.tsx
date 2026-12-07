@@ -1103,6 +1103,16 @@ describe('a person who holds a role', () => {
     expect(fetchMock.mock.calls.map((c) => String(c[0]))).not.toContain('/api/tables/t13/records/l1');
   });
 
+  test('a role that may add but makes every input of the form read-only is told there is nothing to fill in, with no Save', async () => {
+    const allReadOnly = ['f_k_text', 'f_k_num', 'f_k_date', 'f_k_check', 'f_k_small', 'f_k_big', 'f_k_link', 'f_k_due'];
+    mockApi({ ...base, 'GET /api/forms/fm2': { body: { ...crewEverything, table: { ...everything.table, access: { ...CREW, readOnly: allReadOnly } } } } });
+    renderApp(<App />, '/forms/fm2');
+    expect(await screen.findByText('This table has no fields to fill in yet.')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Everything' })).toBeInTheDocument();
+    expect([screen.queryByRole('button', { name: 'Save' }), screen.queryByRole('button', { name: 'Save and add another' })]).toEqual([null, null]);
+    expect(calls('POST')).toEqual([]);
+  });
+
   test('a new entry without the right to add says so instead of the form and sends nothing', async () => {
     mockApi({ ...base, 'GET /api/forms/fm2': { body: { ...crewEverything, table: { ...everything.table, access: { ...CREW, add: false, change: true } } } } });
     renderApp(<App />, '/forms/fm2');

@@ -138,7 +138,7 @@ function ReportScreen({ reportId }: { reportId: string }) {
   const places = failure ? placesOf(failure.error) : null;
   const failureText = failure ? (result ? `${STALE} ${failure.error.message}` : failure.error.message) : '';
   // On paper, a page of a list that is not the whole report says which part it is (the range and paging lines are not printed).
-  const part = result?.kind === 'list' ? listPartText(result) : '';
+  const part = result?.kind === 'list' ? listPartText(result, rights.export) : '';
   const status = rerunning ? LOADING : failed ? '' : !result ? LOADING : result.kind === 'list' ? rangeText(result) : result.truncated ? REPORT_MESSAGES.truncated : '';
 
   return (

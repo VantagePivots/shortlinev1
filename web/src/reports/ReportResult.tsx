@@ -23,12 +23,14 @@ const pageOf = (result: ListResult) => `${count(result.page)} of ${count(result.
 export const pageText = (result: ListResult): string => `Page ${pageOf(result)}`;
 /**
  * What a page of a list holds when it is not the whole report, for the paper a browser prints of it:
- * `Records 1–100 of 2,100, page 1 of 21. Use Print on the report to print every record.` Empty when the page holds every
- * record. The figures are the server's, in the words of the range and page lines.
+ * `Records 1–100 of 2,100, page 1 of 21. Use Print on the report to print every record.`, the last sentence only for
+ * someone who may print (`printable`), who is offered Print. Empty when the page holds every record. The figures are
+ * the server's, in the words of the range and page lines.
  */
-export function listPartText(result: ListResult): string {
+export function listPartText(result: ListResult, printable: boolean): string {
   if (result.records.length === 0 || result.records.length >= result.total) return '';
-  return `Records ${rangeText(result)}, page ${pageOf(result)}. Use Print on the report to print every record.`;
+  const part = `Records ${rangeText(result)}, page ${pageOf(result)}.`;
+  return printable ? `${part} Use Print on the report to print every record.` : part;
 }
 
 /** A count of records in words: `1 record`, `2,340 records`. */

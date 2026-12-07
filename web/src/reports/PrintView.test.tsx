@@ -440,6 +440,7 @@ test('without the right to export, the print view says so and reads no page', as
   expect(screen.getByRole('link', { name: 'Back to the report' })).toHaveAttribute('href', '/reports/rp1');
   expect(fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/run'))).toEqual([]);
   expect([asked, print.mock.calls.length]).toEqual([[], 0]);
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Open work orders by machine' })).toHaveFocus());
 });
 
 test('a print that meets a report needing changes offers Edit report only to someone who may design its table', async () => {

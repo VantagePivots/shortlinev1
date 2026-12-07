@@ -403,11 +403,13 @@ test('the range and page lines count from the page and show thousands with comma
 
 test('the words a list\'s page prints about which part it holds are the range and page lines\' own, and none for a whole report', () => {
   const big: ListResult = { ...openPage1, total: 2100, page: 1, pages: 21 };
-  expect(listPartText(big)).toBe('Records 1–100 of 2,100, page 1 of 21. Use Print on the report to print every record.');
-  expect(listPartText({ ...big, page: 21, records: big.records.slice(0, 40), total: 2040 })).toBe('Records 2,001–2,040 of 2,040, page 21 of 21. Use Print on the report to print every record.');
-  expect(listPartText({ ...openPage1, total: 100, pages: 1 })).toBe('');
-  expect(listPartText({ ...openPage1, records: openPage1.records.slice(0, 40), total: 40, pages: 1 })).toBe('');
-  expect(listPartText({ ...openPage1, records: [], total: 0, pages: 1 })).toBe('');
+  expect(listPartText(big, true)).toBe('Records 1–100 of 2,100, page 1 of 21. Use Print on the report to print every record.');
+  expect(listPartText({ ...big, page: 21, records: big.records.slice(0, 40), total: 2040 }, true)).toBe('Records 2,001–2,040 of 2,040, page 21 of 21. Use Print on the report to print every record.');
+  expect(listPartText({ ...openPage1, total: 100, pages: 1 }, true)).toBe('');
+  expect(listPartText({ ...openPage1, records: openPage1.records.slice(0, 40), total: 40, pages: 1 }, true)).toBe('');
+  expect(listPartText({ ...openPage1, records: [], total: 0, pages: 1 }, true)).toBe('');
+  // Without the right to export there is no Print to name.
+  expect(listPartText(big, false)).toBe('Records 1–100 of 2,100, page 1 of 21.');
 });
 
 describe('a list\'s page on paper', () => {
@@ -930,4 +932,17 @@ test('a report that needs changing offers Edit report only to someone who may de
   expect(alert).toHaveTextContent('This report needs changing before it can run.');
   expect(screen.queryByRole('link', { name: 'Edit report' })).toBeNull();
   expect(screen.getByRole('link', { name: 'Print' })).toBeInTheDocument();
+});
+
+test('the printed line of a page names Print only to someone who may print', async () => {
+  const crew = { design: false, add: false, change: false, delete: false, export: false, readOnly: [] };
+  mockApi({ ...base, 'GET /api/reports/rp1': { body: { ...openView, table: { ...openView.table, access: crew } } }, 'GET /api/reports/rp1/run': { body: openPage1 } });
+  const first = renderApp(<App />, '/reports/rp1');
+  await screen.findByRole('table');
+  expect((document.querySelector('.report-page .print-part') as HTMLElement).textContent).toBe('Records 1–100 of 104, page 1 of 2.');
+  first.unmount();
+  mockApi({ ...base, 'GET /api/reports/rp1': { body: { ...openView, table: { ...openView.table, access: { ...crew, export: true } } } }, 'GET /api/reports/rp1/run': { body: openPage1 } });
+  renderApp(<App />, '/reports/rp1');
+  await screen.findByRole('table');
+  expect(document.querySelector('.report-page .print-part')).toHaveTextContent('Records 1–100 of 104, page 1 of 2. Use Print on the report to print every record.');
 });

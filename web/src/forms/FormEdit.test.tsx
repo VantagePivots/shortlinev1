@@ -5,7 +5,7 @@ import { App } from '../App';
 import { RECORD_CHANGED } from '../tables/saveFailure';
 import { recordKey } from '../tables/useRecords';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
-import { load, loadView, pickerLists, saved1, ticketView } from './fixtures';
+import { entry, load, loadView, pickerLists, saved1, ticketView } from './fixtures';
 import { ApiFailure } from '../api/client';
 import { fileValue, gateSends, picked, type Send } from '../files/fakeSends';
 
@@ -488,4 +488,14 @@ describe('a person who holds a role', () => {
     expect([screen.queryByRole('button', { name: 'Save' }), screen.queryByLabelText('Gross')]).toEqual([null, null]);
     expect(gets('/api/tables/t12/records/l1')).toEqual([]);
   });
+});
+
+test('an owner on a form with no field to fill in keeps Save and is told nothing about a role', async () => {
+  const calculatedOnly = { ...loadView, form: { ...loadView.form, fields: [entry('f_net'), entry('f_date', { hidden: true, default: 'today' })] },
+    table: { ...loadView.table, fields: loadView.table.fields.map((f) => ({ ...f, required: false })) } };
+  mockApi({ ...base, 'GET /api/forms/fm1': { body: calculatedOnly } });
+  renderApp(<App />, '/forms/fm1/records/l1');
+  expect(await screen.findByLabelText('Net weight')).toHaveTextContent('50000');
+  expect(screen.queryByText('Your role can view this record but not change it.')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument();
 });

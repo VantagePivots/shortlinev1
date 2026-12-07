@@ -6,6 +6,7 @@ import { appTables } from '../reports/fixtures';
 import { QueryClient } from '@tanstack/react-query';
 import { mockApi, mockApiGated, mockApiHolding, owner, renderApp } from '../test-utils';
 import { APP_GONE, LEAVE_HOME, SAVING_HOME, addedText, goneText, takenOffText } from './HomeChooser';
+import { APPS_UNREAD } from './AppPage';
 
 const report = (id: string, name: string, tableId: string, tableName: string) => ({ id, tableId, name, kind: 'list', columns: [], uses: [], tableName });
 // As the server lists them: tables by name, each table's reports in its own order.
@@ -382,10 +383,29 @@ test('the choice is drawn only once the apps are read; apps that could not be re
   mockApi({ ...base, 'GET /api/apps': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
   renderApp(<App />, '/apps/app1/home');
   const user = userEvent.setup();
-  expect(await screen.findByRole('alert')).toHaveTextContent('Someone else is changing this app. Try again.');
+  expect(await screen.findByRole('alert')).toHaveTextContent(`${APPS_UNREAD} Someone else is changing this app. Try again.`);
   expect(screen.queryByRole('heading', { name: 'Choose reports' })).toBeNull();
   mockApi(base);
   await user.click(screen.getByRole('button', { name: 'Try again' }));
   const heading = await screen.findByRole('heading', { level: 1, name: 'Choose reports' });
   await vi.waitFor(() => expect(heading).toHaveFocus());
+});
+
+test('a Try again that finds the reader may not design this app puts focus on the page that says so', async () => {
+  mockApi({ ...base, 'GET /api/apps': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
+  renderApp(<App />, '/apps/app1/home');
+  const user = userEvent.setup();
+  expect(await screen.findByRole('alert')).toHaveTextContent(APPS_UNREAD);
+  mockApi({ ...base, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'member' }] } });
+  await user.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Not found' })).toHaveFocus());
+});
+
+test('a page that is not there for its reader takes no focus when reached directly', async () => {
+  mockApi({ ...base, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'member' }] } });
+  renderApp(<App />, '/apps/app1/home');
+  const heading = await screen.findByRole('heading', { level: 1, name: 'Not found' });
+  await act(async () => {});
+  expect(heading).not.toHaveFocus();
 });

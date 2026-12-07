@@ -9,7 +9,7 @@ import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { AttachmentFiles, AttachmentInput } from '../files/AttachmentInput';
 import { UploadsHold } from '../files/UploadsHold';
 import { useUploads, withUploadedFile } from '../files/useUploads';
-import { FormEntry } from '../forms/FormEntry';
+import { FormEntry, NONE_TO_FILL } from '../forms/FormEntry';
 import { changedSince, useLeaveGuard } from '../forms/useLeaveGuard';
 import { AppScope } from '../people/api';
 import { Page } from '../ui';
@@ -31,7 +31,6 @@ const failureText = (err: unknown) => (err instanceof ApiFailure ? err.message :
 export const READ_ONLY_NOTE = 'Your role can view this record but not change it.';
 // A table with nothing to fill in: told how to change that only to someone who may design the table.
 export const NO_FIELDS_DESIGN = `${NO_FIELDS_SEEN} Add a field on the table page first.`;
-export const NONE_TO_FILL = 'This table has no fields to fill in yet.';
 export const NONE_TO_FILL_DESIGN = `${NONE_TO_FILL} Add a field on the table page first.`;
 
 interface FormProps {
