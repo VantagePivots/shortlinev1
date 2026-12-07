@@ -572,6 +572,13 @@ describe('a person who holds a role', () => {
     expect(screen.queryByText(/Use Add field/)).toBeNull();
   });
 
+  test('a role holder who may add is told to use New record, without calling his the first record', async () => {
+    mockApi({ ...base, 'GET /api/tables/t1': { body: { ...table, access: { ...CREW, add: true } } }, 'GET /api/tables/t1/records': { body: { items: [], nextCursor: null } } });
+    renderApp(<App />, '/tables/t1');
+    expect(await screen.findByText('No records yet. Use New record to add one.')).toBeInTheDocument();
+    expect(screen.queryByText(/the first one/)).toBeNull();
+  });
+
   test('a designer is still told how to make the first record and the first field', async () => {
     mockApi({ ...base, 'GET /api/tables/t1/records': { body: { items: [], nextCursor: null } } });
     const first = renderApp(<App />, '/tables/t1');

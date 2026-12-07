@@ -46,7 +46,7 @@ input[aria-invalid='true'] { border-color: var(--danger); }
 
 button, .button {
   display: inline-flex; align-items: center; justify-content: center;
-  min-height: 44px; padding: 8px 16px; font: inherit; font-size: 16px; font-weight: 600;
+  min-height: var(--tap); padding: 8px 16px; font: inherit; font-size: 16px; font-weight: 600;
   color: var(--ink); background: var(--paper); border: 2px solid var(--ink); border-radius: 6px;
   cursor: pointer; text-decoration: none;
 }
@@ -170,6 +170,7 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 .link-picker { display: flex; align-items: center; gap: 4px; min-height: var(--tap); }
 .link-picker > input[type='search'] { min-height: var(--tap); }
 .link-picker .link-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); font-weight: 600; }
+/* The picker's own buttons stay as tall as an input (44 px), so a grid line with a link is no taller than the others. */
 .link-picker > button { flex: none; min-height: 44px; padding: 4px 8px; }
 .link-cell > button { margin-top: 4px; }
 /* A person field: one list of the app's people, a full tap tall at every width; a long name is cut, never widening the page. */
@@ -611,3 +612,5 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 /* Roles and People beside an app's name, for those who may design it */
 .title-links { flex-wrap: wrap; }
 .title-links .button { min-height: var(--tap); }
+.apps-unread { margin-bottom: 16px; }
+.apps-unread .form-alert { margin-bottom: 8px; }

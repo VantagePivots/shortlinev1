@@ -14,6 +14,8 @@ test('a table read without rights means every right; an app without a role means
 test('an app is designed only once the apps list has come and says so', () => {
   const apps = [{ id: 'a', name: 'Shop', role: 'member' as const }, { id: 'b', name: 'Barn', role: 'admin' as const }, { id: 'c', name: 'Old' }];
   expect([designsApp(undefined, 'b'), designsApp(apps, 'a'), designsApp(apps, 'b'), designsApp(apps, 'c')]).toEqual([false, false, true, true]);
+  // An app the list does not hold (a list read before the reader had a place in it) is not one they design.
+  expect(designsApp(apps, 'gone')).toBe(false);
 });
 
 test('a field may be changed only with the right to change and when the role does not make it read-only', () => {

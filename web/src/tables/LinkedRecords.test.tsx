@@ -142,3 +142,28 @@ test('Add <table> record is offered only where the role may add to that table', 
   // Nothing is left of the section's buttons' line.
   expect(partList.querySelector('.actions')).toBeNull();
 });
+
+test('Add <table> record needs the right to set the link: not offered when the role makes the link field read-only', async () => {
+  const rights = { design: false, add: true, change: true, delete: false, export: true, readOnly: [] as string[] };
+  const readOnlyLink = { ...rights, readOnly: ['f_link'] };
+  mockApi({ ...base, [tablesUrl]: { body: [{ ...equipment, access: rights }, { ...workOrders, access: readOnlyLink }] },
+    'GET /api/tables/t2/records': { body: { items: [], nextCursor: null } } });
+  const first = renderApp(<App />, '/tables/t1/records/r1');
+  const orders = await screen.findByRole('region', { name: 'Work Orders' });
+  expect(await within(orders).findByText('No linked records yet.')).toBeInTheDocument();
+  expect(within(orders).queryByRole('button', { name: 'Add Work Orders record' })).toBeNull();
+  expect(orders.querySelector('.actions')).toBeNull();
+  first.unmount();
+
+  // With the link field writable the control is there, and the new record is sent linked.
+  mockApi({ ...base, [tablesUrl]: { body: [{ ...equipment, access: rights }, { ...workOrders, access: rights }] },
+    'GET /api/tables/t2': { body: { ...workOrders, access: rights } }, 'GET /api/tables/t2/records': { body: { items: [], nextCursor: null } },
+    'POST /api/tables/t2/records': { status: 201, body: workOrder(9, { id: 'r1', label: 'Tractor 1' }) } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Add Work Orders record' }));
+  await user.type(await screen.findByLabelText('Title'), 'Belt');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('region', { name: 'Work Orders' });
+  expect(JSON.parse(String(fetchMock.mock.calls.find((c) => c[1]?.method === 'POST')?.[1]?.body))).toEqual({ values: { f_title: 'Belt', f_link: 'r1' } });
+});

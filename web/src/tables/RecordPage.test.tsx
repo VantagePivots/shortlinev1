@@ -882,6 +882,15 @@ describe('a record under a role', () => {
     expect(document.querySelector('.record-form .actions')).toBeNull();
   });
 
+  test('with the right to change but every field read-only, there is nothing to save and the page says so', async () => {
+    mockApi({ ...crewBase, 'GET /api/tables/t1': { body: { ...table, access: { ...CREW, readOnly: [NAME_ID, YEAR_ID] } } } });
+    renderApp(<App />, '/tables/t1/records/r1');
+    expect(await screen.findByText('Your role can view this record but not change it.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Name').tagName).toBe('OUTPUT');
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    expect(document.querySelector('.record-form .actions')).toBeNull();
+  });
+
   test('with the right to delete but not to change, Delete is there and Save is not', async () => {
     mockApi({ ...crewBase, 'GET /api/tables/t1': { body: { ...table, access: { ...CREW, change: false, delete: true } } } });
     renderApp(<App />, '/tables/t1/records/r1');

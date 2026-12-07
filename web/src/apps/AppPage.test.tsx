@@ -1,11 +1,10 @@
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { App } from '../App';
-import { act } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
-import { SAVED_HOME } from './AppPage';
+import { APPS_UNREAD, NO_TABLES, SAVED_HOME } from './AppPage';
 
 const tables = [{ id: 't1', appId: 'app1', name: 'Tractors', labelFieldId: null, fields: [] }];
 const base = {
@@ -284,4 +283,80 @@ describe('what a person may do in the app', () => {
     expect(screen.queryByRole('heading', { name: 'Forms' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Fill in Tractor check' })).toBeNull();
   });
+});
+
+describe('an apps list that could not be read', () => {
+  const busy = { status: 503, body: { error: { code: 'busy', message: 'Shortline is busy. Try again in a moment.' } } };
+  const home = { 'GET /api/apps/app1/home': { body: { reportIds: [], version: 1 } }, 'GET /api/apps/app1/reports': { body: [] } };
+
+  test('says so with Try again, held while the list is read again; once it comes the owner has the design controls and focus is on the heading', async () => {
+    const gate = mockApiGated({ ...base, ...home, 'GET /api/apps': busy }, ['GET /api/apps']);
+    renderApp(<App />, '/apps/app1');
+    const user = userEvent.setup();
+    gate('GET /api/apps').release();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(`${APPS_UNREAD} Shortline is busy. Try again in a moment.`);
+    // The tables are still shown, and no design control is drawn meanwhile.
+    expect(await screen.findByRole('link', { name: 'Tractors' })).toBeInTheDocument();
+    for (const name of ['New table', 'Delete app']) expect([name, screen.queryByRole('button', { name })]).toEqual([name, null]);
+    for (const name of ['Roles', 'People']) expect([name, screen.queryByRole('link', { name })]).toEqual([name, null]);
+    gate('GET /api/apps').after = { body: [{ id: 'app1', name: 'Shop', role: 'owner' }] };
+    const again = screen.getByRole('button', { name: 'Try again' });
+    await user.click(again);
+    expect(again).toHaveAttribute('aria-disabled', 'true');
+    expect(again).toHaveFocus();
+    expect(screen.getByRole('alert')).toBe(alert);
+    // A second press while the read is out sends nothing more.
+    await user.click(again);
+    expect(fetchMock.mock.calls.filter((c) => String(c[0]) === '/api/apps')).toHaveLength(2);
+    await act(async () => { gate('GET /api/apps').release(); });
+    expect(await screen.findByRole('button', { name: 'New table' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete app' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Roles' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+    await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+  });
+
+  test('a second failure is a fresh alert and keeps focus on Try again', async () => {
+    mockApi({ ...base, ...home, 'GET /api/apps': busy });
+    renderApp(<App />, '/apps/app1');
+    const user = userEvent.setup();
+    const first = await screen.findByRole('alert');
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
+    expect(screen.getByRole('alert')).toHaveTextContent(APPS_UNREAD);
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).not.toHaveAttribute('aria-disabled'));
+    expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
+  });
+
+  test('on an empty app the no-tables line is there once the list has come', async () => {
+    mockApi({ ...base, ...home, 'GET /api/apps/app1/tables': { body: [] }, 'GET /api/apps': busy });
+    renderApp(<App />, '/apps/app1');
+    const user = userEvent.setup();
+    expect(await screen.findByRole('alert')).toHaveTextContent(APPS_UNREAD);
+    mockApi({ ...base, ...home, 'GET /api/apps/app1/tables': { body: [] } });
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(NO_TABLES)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New table' })).toBeInTheDocument();
+  });
+
+  test('a session that ended shows the sign-in dialog and no alert of the page', async () => {
+    mockApi({ ...base, ...home, 'GET /api/apps': { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in' } } } });
+    renderApp(<App />, '/apps/app1');
+    expect(await screen.findByRole('link', { name: 'Tractors' })).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: 'Your session ended' })).toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(APPS_UNREAD))).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+});
+
+test('an app missing from the apps list read is not one the reader designs', async () => {
+  mockApi({ ...base, 'GET /api/apps': { body: [{ id: 'app2', name: 'Barn' }] }, 'GET /api/apps/app1/home': { body: { reportIds: [], version: 1 } },
+    'GET /api/apps/app1/reports': { body: [] } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderApp(<App />, '/apps/app1', client);
+  expect(await screen.findByRole('link', { name: 'Tractors' })).toBeInTheDocument();
+  await vi.waitFor(() => expect(client.getQueryState(['apps'])?.status).toBe('success'));
+  expect(screen.queryByRole('button', { name: 'New table' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Roles' })).toBeNull();
 });

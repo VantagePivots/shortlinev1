@@ -18,12 +18,12 @@ export function mayDesign(app: AppDef | undefined): boolean {
 
 /**
  * Whether the reader may design the app `appId`, judged from the apps list once it has been read: until then (or if it
- * could not be read) no design control is drawn and no design request is sent. An app the list does not hold is judged
- * as `mayDesign` judges one without a role.
+ * could not be read) no design control is drawn and no design request is sent. An app the list does not hold is not one
+ * the reader designs (the list may be one read before they were given a place in it).
  */
 export function designsApp(apps: readonly AppDef[] | undefined, appId: string): boolean {
-  if (apps === undefined) return false;
-  return mayDesign(apps.find((a) => a.id === appId));
+  const app = apps?.find((a) => a.id === appId);
+  return app !== undefined && mayDesign(app);
 }
 
 /** Whether the reader may change a field's value: they may change the table's records and their role does not make it read-only. */

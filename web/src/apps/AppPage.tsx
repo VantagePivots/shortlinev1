@@ -1,14 +1,17 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AppDef, AppReportSummary, TableDef } from '@shortline/shared';
 import { designsApp, rightsOf } from '../access';
 import { api, ApiFailure } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
+import { isSessionEnded } from '../auth/session';
 import { appFormsKey, fetchAppForms } from '../forms/api';
 import { appReportsKey, fetchAppReports } from '../reports/api';
 import { FormAlert, TextField } from '../ui';
 import { ConfirmDialog, deleteQuestion } from '../tables/Dialogs';
+import { holdProps } from '../tables/hold';
+import { failureMessage } from '../tables/saveFailure';
 import { NotFound, tablesKey } from '../tables/TablePage';
 import { fetchAppTables } from '../tables/useRecords';
 import { APPS_KEY } from './AppListPage';
@@ -94,7 +97,9 @@ function RenameAppForm({ app, onDone }: { app: AppDef; onDone(): void }) {
 
 /** The app page of a member whose role opens none of the app's tables. */
 export const NO_TABLES_MEMBER = "Your role doesn't open any table of this app yet. Ask the account owner or an app's admin.";
-const NO_TABLES = 'This app has no tables yet. Use New table to make the first one.';
+export const NO_TABLES = 'This app has no tables yet. Use New table to make the first one.';
+/** Before the failure, when the apps list (which says whether the reader may change this app) could not be read. */
+export const APPS_UNREAD = "Your apps couldn't be read, so the ways to change this app are not shown.";
 
 /** The navigation state of arriving from the chooser's Save: the page then puts focus on its heading, once. */
 export const SAVED_HOME: { readonly savedHome: true } = { savedHome: true };
@@ -175,6 +180,31 @@ export function AppPage() {
   const app = apps.data?.find((a) => a.id === appId);
   // No design control is drawn, and no design request sent, until the apps list says the reader may design this app.
   const design = designsApp(apps.data, appId);
+  // The failure Try again is asking about again: it stays on screen, with its button held, until the list is answered.
+  const [appsRetry, setAppsRetry] = useState<{ error: Error; at: number } | null>(null);
+  const appsRetryButton = useRef<HTMLButtonElement>(null);
+  const appsFetching = apps.isFetching;
+
+  // Once the list Try again asked for has come, its button is gone: focus goes to the heading, unless the person has
+  // moved on. A failure again keeps focus on the button, which is offered again.
+  useLayoutEffect(() => {
+    if (!appsRetry || appsFetching) return;
+    setAppsRetry(null);
+    const active = document.activeElement;
+    const stayed = active === null || active === document.body || active === appsRetryButton.current;
+    if (stayed && apps.data && !apps.isError) heading.current?.focus();
+  });
+
+  /** Reads the apps list again; while it is out, the button is held (focus stays on it) and a press sends nothing. */
+  function readAppsAgain() {
+    if (appsRetry || appsFetching || !apps.error) return;
+    setAppsRetry({ error: apps.error, at: apps.errorUpdatedAt });
+    void apps.refetch();
+  }
+  const appsRerunning = appsRetry !== null && appsFetching;
+  // A session that ended says nothing here: the sign-in dialog is up, and the list is read again once the person is back.
+  const appsFailure = appsRerunning ? appsRetry
+    : apps.isError && !isSessionEnded(apps.error) ? { error: apps.error, at: apps.errorUpdatedAt } : null;
 
   // Arriving from the chooser's Save, whose button is gone with it: focus goes to the heading. The marker is used once, so
   // coming Back to this page, or loading it again, is an ordinary arrival.
@@ -226,6 +256,12 @@ export function AppPage() {
           ) : null}
         </div>
       )}
+      {appsFailure ? (
+        <div className="apps-unread">
+          <p key={appsFailure.at} role="alert" className="form-alert">{`${APPS_UNREAD} ${failureMessage(appsFailure.error)}`}</p>
+          <button ref={appsRetryButton} type="button" onClick={readAppsAgain} {...holdProps(appsRerunning)}>Try again</button>
+        </div>
+      ) : null}
       <HomeTiles appId={appId} reports={reports.data?.length} design={design} landing={heading} />
       {fillable.length > 0 ? (
         <section aria-labelledby="app-forms-heading">

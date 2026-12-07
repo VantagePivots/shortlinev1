@@ -19,6 +19,7 @@ import { holdProps } from './hold';
 import { NotFound } from './TablePage';
 import { LinkedRecords } from './LinkedRecords';
 import { LinkPicker } from './LinkPicker';
+import { NO_FIELDS_SEEN } from './RecordGrid';
 import { SaveAlert } from './SaveAlert';
 import { useSaveFailure } from './saveFailure';
 import { fetchTable, recordKey, recordPath, tableKey, useRecordMutations } from './useRecords';
@@ -29,10 +30,9 @@ const failureText = (err: unknown) => (err instanceof ApiFailure ? err.message :
 /** Above a record's fields for someone whose role may view the table's records but not change them. */
 export const READ_ONLY_NOTE = 'Your role can view this record but not change it.';
 // A table with nothing to fill in: told how to change that only to someone who may design the table.
-const NO_FIELDS = 'This table has no fields yet.';
-const NO_FIELDS_DESIGN = `${NO_FIELDS} Add a field on the table page first.`;
-const NONE_TO_FILL = 'This table has no fields to fill in yet.';
-const NONE_TO_FILL_DESIGN = `${NONE_TO_FILL} Add a field on the table page first.`;
+export const NO_FIELDS_DESIGN = `${NO_FIELDS_SEEN} Add a field on the table page first.`;
+export const NONE_TO_FILL = 'This table has no fields to fill in yet.';
+export const NONE_TO_FILL_DESIGN = `${NONE_TO_FILL} Add a field on the table page first.`;
 
 interface FormProps {
   /** The page's heading, where focus lands when the save alert goes away holding it. */
@@ -79,6 +79,8 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
 
   const label = saved.label;
   const inputs = fields.filter(writable).map((f) => f.id);
+  // Nothing here the reader may change: no right to change, or every field that could be typed in is read-only for them.
+  const viewOnly = !rights.change || (inputs.length === 0 && fields.some((f) => !isCalculated(f)));
   const offer = failed.offer;
   // A finished upload joins its field's files as they are then, so two finishing together both land.
   const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue, laterIds: readonly string[]) => {
@@ -116,7 +118,7 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
 
   async function save() {
     // While a file of the page is uploading nothing is sent (an Enter in a text box included); the status line says why.
-    if (busy || offer.lock || uploads.running || !rights.change) return;
+    if (busy || offer.lock || uploads.running || viewOnly) return;
     setBusy(true);
     setErrors({});
     failed.sending();
@@ -164,14 +166,14 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
   }
 
   if (fields.length === 0) {
-    return <p className="hint">{rights.design ? NO_FIELDS_DESIGN : NO_FIELDS}</p>;
+    return <p className="hint">{rights.design ? NO_FIELDS_DESIGN : NO_FIELDS_SEEN}</p>;
   }
   // Only the first person field says while the app's people are read and why they could not be; the others are quiet.
   const speaker = fields.find((f) => f.type === 'user' && writable(f))?.id;
 
   return (
     <form onSubmit={(e) => void submit(e)} noValidate className="record-form">
-      {rights.change ? null : <p className="hint">{READ_ONLY_NOTE}</p>}
+      {viewOnly ? <p className="hint">{READ_ONLY_NOTE}</p> : null}
       <fieldset disabled={offer.lock} className="record-lock">
         {fields.map((field) => {
           const id = `record-field-${field.id}`;
@@ -224,11 +226,11 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
       {/* Outside the locked fields, so Reload can be pressed after a conflict; right above the buttons that were pressed. */}
       <SaveAlert landing={heading} offer={offer} message={reloadError} busy={busy} onTryAgain={() => void save()}
         reload={reloadRun ? { label: 'Reload', run: runReload } : null} />
-      {rights.change || rights.delete ? (
+      {!viewOnly || rights.delete ? (
         <fieldset disabled={offer.lock} className="record-lock">
           <div className="actions">
             {/* Held while a save is out, so it keeps focus; off only while uploads are running or the record is locked. */}
-            {rights.change ? <button type="submit" className="primary" disabled={uploads.running} {...holdProps(busy)}>Save</button> : null}
+            {!viewOnly ? <button type="submit" className="primary" disabled={uploads.running} {...holdProps(busy)}>Save</button> : null}
             {rights.delete ? (
               <button type="button" className="danger" disabled={busy} onClick={() => { setDeleteError(null); setDeleting(true); }}>Delete</button>
             ) : null}
@@ -330,7 +332,7 @@ function NewRecordPage() {
       <Page title="New record">
         <Link className="back" to={back.to}>{back.label}</Link>
         <p className="hint">{def.fields.length === 0
-          ? (design ? NO_FIELDS_DESIGN : NO_FIELDS)
+          ? (design ? NO_FIELDS_DESIGN : NO_FIELDS_SEEN)
           : (design ? NONE_TO_FILL_DESIGN : NONE_TO_FILL)}</p>
       </Page>
     );

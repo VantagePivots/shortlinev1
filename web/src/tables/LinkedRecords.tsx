@@ -31,8 +31,10 @@ function Section({ source, recordId }: { source: Source; recordId: string }) {
   const list = useLinkedRecords(child.id, field.id, recordId);
   const names = namesWithNumbers(list.records);
   const newRecord = `/tables/${child.id}/records/new?${new URLSearchParams({ link: field.id, to: recordId }).toString()}`;
-  // Adding a linked record is offered only where the reader's role may add to that table.
-  const mayAdd = rightsOf(child).add;
+  // Adding a linked record is offered only where the reader's role may add to that table and set its link to this record:
+  // a link field the role makes read-only is left off a new record, which would then be saved unlinked.
+  const rights = rightsOf(child);
+  const mayAdd = rights.add && !rights.readOnly.includes(field.id);
 
   return (
     <section className="linked-section" aria-labelledby={titleId}>
