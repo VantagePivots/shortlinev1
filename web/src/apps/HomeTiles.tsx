@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ApiFailure } from '../api/client';
@@ -15,10 +15,12 @@ const SILENT = ['not_found', 'forbidden', 'unauthenticated'];
 
 /**
  * The reports an app's home page shows, at the top of the app page: each a tile, in the order chosen, then the way to
- * choose them; with none chosen, one line inviting the choice. Nothing until the list has come, or for an app that is
- * gone. A list that could not be read says so, over the app's own lists, with Try again.
+ * choose them; with none chosen, one line inviting the choice when the app has reports to choose from (`reports`, how
+ * many the app has: nothing is drawn while that is not known, or when there are none). Nothing until the list has come,
+ * or for an app that is gone. A list that could not be read says so, over the app's own lists, with Try again; if Try
+ * again finds the app gone, focus goes to `landing` (the page's heading).
  */
-export function HomeTiles({ appId }: { appId: string }) {
+export function HomeTiles({ appId, reports, landing }: { appId: string; reports?: number; landing?: RefObject<HTMLElement | null> }) {
   const headingId = useId();
   const home = useQuery({ queryKey: homeKey(appId), queryFn: () => fetchHome(appId) });
   // The failure Try again is asking about again: it stays on screen, with its button held, until the list is answered.
@@ -36,7 +38,10 @@ export function HomeTiles({ appId }: { appId: string }) {
     setRetrying(null);
     const active = document.activeElement;
     const stayed = active === null || active === document.body || active === retryButton.current;
-    if (focusChoose.current && home.data && !home.isError && stayed) choose.current?.focus();
+    if (focusChoose.current && stayed) {
+      if (home.data && !home.isError) (choose.current ?? landing?.current)?.focus();
+      else if (home.isError && SILENT.includes(codeOf(home.error) ?? '')) landing?.current?.focus();
+    }
     focusChoose.current = false;
   });
 
@@ -53,8 +58,10 @@ export function HomeTiles({ appId }: { appId: string }) {
   const failure = rerunning ? retrying : failedNow ? { error: home.error, at: home.errorUpdatedAt } : null;
   // A list read before is not drawn under a failure to read it again: it may no longer be the one chosen.
   const ids = failure === null && !home.isError ? home.data?.reportIds : undefined;
-  if (failure === null && ids === undefined) return null;
-  const chooseLink = <Link ref={choose} className="button" to={chooseHomePath(appId)}>Choose reports</Link>;
+  // With none chosen, the invitation shows only once the app is known to have reports to choose.
+  const invite = ids !== undefined && ids.length === 0 && reports !== undefined && reports > 0;
+  if (failure === null && !invite && (ids === undefined || ids.length === 0)) return null;
+  const chooseLink = <Link ref={choose} className="button home-choose" to={chooseHomePath(appId)}>Choose reports</Link>;
 
   return (
     <section className="home-tiles" aria-labelledby={ids && ids.length > 0 ? headingId : undefined}>
@@ -64,7 +71,7 @@ export function HomeTiles({ appId }: { appId: string }) {
           <button ref={retryButton} type="button" aria-disabled={rerunning || undefined} onClick={tryAgain}>Try again</button>
         </>
       ) : null}
-      {ids && ids.length === 0 ? (
+      {invite ? (
         <div className="home-invite">
           <p className="hint">{HOME_INVITE}</p>
           {chooseLink}

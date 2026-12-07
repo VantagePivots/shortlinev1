@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AppDef, AppReportSummary, TableDef } from '@shortline/shared';
@@ -107,6 +107,8 @@ function ReportLinks({ reports }: { reports: AppReportSummary[] }) {
   const [focusNew, setFocusNew] = useState(false);
   const firstNew = useRef<HTMLAnchorElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  // Each link is described by its table's heading, so two reports of one name under two tables are told apart.
+  const groupId = useId();
   const shown = all ? reports : reports.slice(0, FIRST_REPORTS);
   // The reports of each table together, the tables in the order their first report comes.
   const byTable = new Map<string, { name: string; reports: { report: AppReportSummary; n: number }[] }>();
@@ -126,13 +128,14 @@ function ReportLinks({ reports }: { reports: AppReportSummary[] }) {
   return (
     <section className="app-reports report-links" aria-labelledby="app-reports-heading">
       <h2 id="app-reports-heading" ref={heading} tabIndex={-1}>Reports</h2>
-      {[...byTable].map(([tableId, table]) => (
+      {[...byTable].map(([tableId, table], t) => (
         <div key={tableId}>
-          <h3>{table.name}</h3>
+          <h3 id={`${groupId}-${t}`}>{table.name}</h3>
           <ul>
             {table.reports.map(({ report, n }) => (
               <li key={report.id}>
-                <Link ref={n === FIRST_REPORTS ? firstNew : undefined} to={`/reports/${encodeURIComponent(report.id)}`} aria-label={`Open ${report.name}`}>
+                <Link ref={n === FIRST_REPORTS ? firstNew : undefined} to={`/reports/${encodeURIComponent(report.id)}`} aria-label={`Open ${report.name}`}
+                  aria-describedby={`${groupId}-${t}`}>
                   {report.name}
                 </Link>
               </li>
@@ -199,7 +202,7 @@ export function AppPage() {
           </h1>
         </div>
       )}
-      <HomeTiles appId={appId} />
+      <HomeTiles appId={appId} reports={reports.data?.length} landing={heading} />
       {forms.data && forms.data.length > 0 ? (
         <section aria-labelledby="app-forms-heading">
           <h2 id="app-forms-heading">Forms</h2>

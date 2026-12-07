@@ -456,7 +456,8 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 }
 
 /* The app's home page: its chosen reports as tiles, two or three across where there is room and one under another on a
-   phone. A tile keeps its height while it loads, so the page does not jump when its report comes. A tile's inner width
+   phone. A tile still loading holds about the height of a tile that has come (.tile-loading), so the page moves little
+   when its report comes; once it has come it is as tall as what it shows. A tile's inner width
    is at least 296 px at every screen width (on a 360 px phone the page leaves 328 px, less 14 px of padding and border a
    side), so a narrow chart in it is drawn at its own size or larger and its text is never under 12 px. */
 .app-page .cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); }
@@ -465,7 +466,9 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .home-tiles [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .tiles { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); }
 .tiles > li { min-width: 0; }
-.tile { min-width: 0; min-height: 240px; height: 100%; padding: 12px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+.tile { min-width: 0; height: 100%; padding: 12px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+.tile-loading { min-height: 400px; }
+@media (min-width: 640px) { .tile-loading { min-height: 420px; } }
 .tile h3 { margin: 0; font-size: 1.1rem; overflow-wrap: anywhere; }
 .tile h3 a { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--accent); }
 .tile .tile-table { margin: 0 0 8px; color: var(--muted); overflow-wrap: anywhere; }
@@ -473,6 +476,8 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 /* The tile is the chart's box: the chart has no padding, border or corner of its own here, at any screen width. */
 .home-tile .chart { margin: 0; padding: 0; border: 0; border-radius: 0; }
 .home-tile .chart-legend, .home-tile .chart .chart-note { padding: 0; }
+/* A chart that is not drawn says why in the tile's own box, not in a box of its own. */
+.home-tile .chart-none { margin: 0 0 8px; padding: 0; border: 0; border-radius: 0; color: var(--ink); }
 .tile-records { list-style: none; margin: 0 0 8px; padding: 0; }
 .tile-records a { display: flex; align-items: center; min-height: var(--tap); color: var(--accent); font-weight: 600; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
 .tile-groups { width: 100%; border-collapse: collapse; }

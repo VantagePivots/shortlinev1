@@ -1,11 +1,13 @@
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient } from '@tanstack/react-query';
-import type { ListResult } from '@shortline/shared';
+import type { ListResult, SummaryResult } from '@shortline/shared';
 import { App } from '../App';
 import { refreshReports } from '../reports/api';
-import { appTables, loadsByUnitResult, loadsByUnitView, loadsResult, loadsView, manyGroups, openPage1, openView, order } from '../reports/fixtures';
-import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
+import { CHART_MESSAGES } from '../reports/chartModel';
+import { tileCutText } from '../reports/ReportTile';
+import { appTables, KUBOTA, loadsByUnitResult, loadsByUnitView, loadsResult, loadsView, manyGroups, openPage1, openView, order } from '../reports/fixtures';
+import { mockApi, mockApiGated, owner, renderApp, type Gate } from '../test-utils';
 import { HOME_INVITE } from './HomeTiles';
 
 const five: ListResult = { ...openPage1, pageSize: 5, pages: 21, records: openPage1.records.slice(0, 5),
@@ -135,7 +137,7 @@ test('a list with no records says so; a record whose first two fields are blank 
     'GET /api/reports/rp2/run': { body: manyGroups(9) } });
   renderApp(<App />, '/apps/app1');
   const list = await tile('Open work orders by machine');
-  expect((await within(list).findAllByRole('listitem')).map((li) => li.textContent)).toEqual(['Record 7', 'Belt']);
+  expect((await within(list).findAllByRole('listitem')).map((li) => li.textContent)).toEqual(['Record 7', 'Belt · 1']);
   expect(list.querySelector('.report-totals-block')).toHaveTextContent('2 records');
   const summary = await tile('Loads by day');
   const table = await within(summary).findByRole('table');
@@ -226,4 +228,138 @@ test('the app\'s reports are a compact list under their tables\' names: the firs
   await vi.waitFor(() => expect(within(section).getByRole('link', { name: 'Open Work report 7' })).toHaveFocus());
   // The app has no forms, and an empty home adds no heading: the page's sections are its reports and its tables.
   expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Reports', 'Tables']);
+});
+
+test('a cut-off summary\'s tile shows its first groups and says there are more without counting them; its total stays; its chart says why it is not drawn', async () => {
+  const cut = (result: SummaryResult): SummaryResult => ({ ...result, truncated: true });
+  const twoLevels: SummaryResult = cut({ ...loadsResult, total: { count: 1500, values: ['999999.5', '666.66'] } });
+  mockApi({ ...base, 'GET /api/apps/app1/home': { body: { reportIds: ['rp2', 'rp3'], version: 3 } },
+    'GET /api/reports/rp2/run': { body: twoLevels }, 'GET /api/reports/rp3/run': { body: cut(loadsByUnitResult) } });
+  const first = renderApp(<App />, '/apps/app1');
+  // Two groupings: the cut counts the lines of both levels, so the two first-level groups that came are all it can say.
+  const summary = await tile('Loads by day');
+  expect(rowTexts(await within(summary).findByRole('table')).map((r) => r[0])).toEqual(['Farm unit', 'North 40', 'South 80', 'Total']);
+  expect(rowTexts(within(summary).getByRole('table')).at(-1)).toEqual(['Total', '1,500', '999999.5']);
+  expect(within(summary).getByText(tileCutText(2))).toBeInTheDocument();
+  expect(tileCutText(2)).toBe('Showing the first 2 groups. This report has more than it can show; narrow its filter to see the rest.');
+  expect(summary).not.toHaveTextContent(/ of \d/);
+  const charted = await tile('Loads this month by farm unit');
+  expect(await within(charted).findByText(CHART_MESSAGES.truncated)).toBeInTheDocument();
+  expect(within(charted).queryByRole('img')).not.toBeInTheDocument();
+  first.unmount();
+
+  // One grouping cut at the limit: the first 8, and no claim that there are 1,000.
+  mockApi({ ...base, 'GET /api/apps/app1/home': { body: { reportIds: ['rp2'], version: 3 } }, 'GET /api/reports/rp2/run': { body: cut(manyGroups(1000)) } });
+  renderApp(<App />, '/apps/app1');
+  const many = await tile('Loads by day');
+  expect(rowTexts(await within(many).findByRole('table')).map((r) => r[0])).toEqual(['Farm unit', 'G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'Total']);
+  expect(within(many).getByText('Showing the first 8 groups. This report has more than it can show; narrow its filter to see the rest.')).toBeInTheDocument();
+  expect(many).not.toHaveTextContent('1,000 groups');
+});
+
+test('a Try again answered with a report that is gone puts focus on the next tile\'s name, or on Choose reports when no tile is left', async () => {
+  const busy = { status: 503, body: { error: { code: 'busy', message: 'This report took too long to run. Narrow its filter and try again.' } } };
+  const gone = { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } };
+  const runKey = 'GET /api/reports/rp1/run';
+  const runs = () => asked('/api/reports/rp1/run').length;
+  /** Answers the held run, once it has been asked for the nth time, with `answer`. */
+  async function answerRun(gate: (key: string) => Gate, n: number, answer: typeof busy) {
+    await vi.waitFor(() => expect(runs()).toBe(n));
+    gate(runKey).after = answer;
+    await act(async () => { gate(runKey).release(); });
+  }
+  const user = userEvent.setup();
+
+  let gate = mockApiGated(base, [runKey]);
+  const first = renderApp(<App />, '/apps/app1');
+  await answerRun(gate, 1, busy);
+  const broken = await tile('Open work orders by machine');
+  await within(broken).findByRole('alert');
+  await within(await tile('Loads this month by farm unit')).findByRole('img');
+  const again = within(broken).getByRole('button', { name: 'Try again' });
+  await user.click(again);
+  expect(again).toHaveFocus();
+  await answerRun(gate, 2, gone);
+  await vi.waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(2));
+  await vi.waitFor(() => expect(screen.getByRole('link', { name: 'Loads this month by farm unit' })).toHaveFocus());
+  first.unmount();
+
+  fetchMock.resetMocks();
+  gate = mockApiGated({ ...base, 'GET /api/apps/app1/home': { body: { reportIds: ['rp1'], version: 3 } } }, [runKey]);
+  renderApp(<App />, '/apps/app1');
+  await answerRun(gate, 1, busy);
+  const only = await tile('Open work orders by machine');
+  await within(only).findByRole('alert');
+  await user.click(within(only).getByRole('button', { name: 'Try again' }));
+  await answerRun(gate, 2, gone);
+  await vi.waitFor(() => expect(screen.queryByRole('article')).not.toBeInTheDocument());
+  await vi.waitFor(() => expect(screen.getByRole('link', { name: 'Choose reports' })).toHaveFocus());
+});
+
+test('a Try again for the home list answered that the app is gone puts focus on the page\'s heading', async () => {
+  mockApi({ ...base, 'GET /api/apps/app1/home': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
+  renderApp(<App />, '/apps/app1');
+  const user = userEvent.setup();
+  await screen.findByRole('alert');
+  const gate = mockApiGated({ ...base, 'GET /api/apps/app1/home': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } }, ['GET /api/apps/app1/home']);
+  await user.click(screen.getByRole('button', { name: 'Try again' }));
+  await vi.waitFor(() => expect(asked('/api/apps/app1/home')).toHaveLength(2));
+  await act(async () => { gate('GET /api/apps/app1/home').release(); });
+  await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument());
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+});
+
+test('a tile whose report could not be read is named by what its alert says', async () => {
+  mockApi({ ...base, 'GET /api/apps/app1/home': { body: { reportIds: ['rp1'], version: 3 } },
+    'GET /api/reports/rp1': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
+  renderApp(<App />, '/apps/app1');
+  const article = await screen.findByRole('article', { name: 'Someone else is changing this app. Try again.' });
+  expect(within(article).getByRole('alert')).toBeInTheDocument();
+});
+
+test('a list tile names each record by the first two fields it shows that have text for it, leaving files out', async () => {
+  const withPhotos: ListResult = { ...five, columns: ['f_photos', 'f_title', 'f_machine', 'f_due'], groups: null,
+    records: [{ ...order(11, 'Belt', '2026-11-20', 1), values: { ...order(11, 'Belt', '2026-11-20', 1).values, f_title: null } },
+      { ...order(12, 'Filter', '2026-12-02', 1, KUBOTA), values: { ...order(12, 'Filter', '2026-12-02', 1, KUBOTA).values, f_photos: [{ id: 'p1', name: 'a.jpg', size: 1, contentType: 'image/jpeg', hasThumb: false }] } }] };
+  mockApi({ ...base, 'GET /api/apps/app1/home': { body: { reportIds: ['rp1'], version: 3 } }, 'GET /api/reports/rp1/run': { body: withPhotos } });
+  renderApp(<App />, '/apps/app1');
+  const list = await tile('Open work orders by machine');
+  await within(list).findByRole('link', { name: 'JD 8245R · 2026-11-20' });
+  expect(Array.from(list.querySelectorAll('.tile-records li')).map((li) => li.textContent)).toEqual(['JD 8245R · 2026-11-20', 'Filter · Kubota M7']);
+});
+
+test('with none chosen, the invitation waits for the app\'s reports and is left out when the app has none to choose', async () => {
+  const empty = { ...base, 'GET /api/apps/app1/home': { body: { reportIds: [], version: 1 } } };
+  const gate = mockApiGated(empty, ['GET /api/apps/app1/reports']);
+  const answered = client();
+  const first = renderApp(<App />, '/apps/app1', answered);
+  await vi.waitFor(() => expect(answered.getQueryState(['app-home', 'app1'])?.status).toBe('success'));
+  expect(await screen.findByRole('link', { name: 'Work Orders' })).toBeInTheDocument();
+  expect(screen.queryByText(HOME_INVITE)).not.toBeInTheDocument();
+  await act(async () => { gate('GET /api/apps/app1/reports').release(); });
+  expect(await screen.findByText(HOME_INVITE)).toBeInTheDocument();
+  expect(asked('/api/apps/app1/reports')).toHaveLength(1);
+  first.unmount();
+
+  mockApi({ ...empty, 'GET /api/apps/app1/reports': { body: [] } });
+  const none = client();
+  renderApp(<App />, '/apps/app1', none);
+  await vi.waitFor(() => expect(none.getQueryState(['app-reports', 'app1'])?.status).toBe('success'));
+  await vi.waitFor(() => expect(none.getQueryState(['app-home', 'app1'])?.status).toBe('success'));
+  expect(screen.queryByText(HOME_INVITE)).not.toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'Choose reports' })).not.toBeInTheDocument();
+});
+
+test('two reports of one name under two tables are each described by their table\'s name in the app\'s list', async () => {
+  const same = [
+    { id: 'a', tableId: 't12', name: 'This week', kind: 'list', columns: [], uses: [], tableName: 'Loads' },
+    { id: 'b', tableId: 't20', name: 'This week', kind: 'list', columns: [], uses: [], tableName: 'Work Orders' },
+  ];
+  mockApi({ ...base, 'GET /api/apps/app1/home': { body: { reportIds: [], version: 1 } }, 'GET /api/apps/app1/reports': { body: same } });
+  renderApp(<App />, '/apps/app1');
+  const section = await screen.findByRole('region', { name: 'Reports' });
+  const links = within(section).getAllByRole('link', { name: 'Open This week' });
+  expect(links.map((a) => a.getAttribute('href'))).toEqual(['/reports/a', '/reports/b']);
+  expect(links[0]).toHaveAccessibleDescription('Loads');
+  expect(links[1]).toHaveAccessibleDescription('Work Orders');
 });
