@@ -6,6 +6,7 @@ import { designsApp, rightsOf } from '../access';
 import { api, ApiFailure } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { isSessionEnded } from '../auth/session';
+import { arrivedFromAutomation, AutomationsSection } from '../automations/AutomationsSection';
 import { appFormsKey, fetchAppForms } from '../forms/api';
 import { appReportsKey, fetchAppReports } from '../reports/api';
 import { useSeeingAs } from '../roles/seeAs';
@@ -217,6 +218,13 @@ export function AppPage() {
     heading.current?.focus();
     navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });
   }, [savedArrival, navigate, location.pathname, location.search]);
+  // Arriving from the automation designer's Save: the Automations heading takes focus once its list is drawn. The marker is
+  // read when the page is first drawn, as the list may come after it has been cleared from the entry, and used once.
+  const [fromAutomation] = useState(() => arrivedFromAutomation(location.state));
+  const automationArrival = arrivedFromAutomation(location.state);
+  useEffect(() => {
+    if (automationArrival) navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });
+  }, [automationArrival, navigate, location.pathname, location.search]);
 
   const remove = useMutation({
     mutationFn: () => api<void>('DELETE', `/api/apps/${appId}`),
@@ -295,6 +303,7 @@ export function AppPage() {
       ) : null}
       {design && !creating ? <button type="button" className="primary" onClick={() => setCreating(true)}>New table</button> : null}
       {design && creating ? <NewTableForm appId={appId} onDone={() => setCreating(false)} /> : null}
+      {design ? <AutomationsSection appId={appId} arrived={fromAutomation} /> : null}
       {app && design && me?.isOwner ? (
         <div className="danger-zone">
           <button type="button" className="danger" onClick={() => { setDeleteError(null); setDeleting(true); }}>Delete app</button>

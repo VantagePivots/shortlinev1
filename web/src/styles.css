@@ -706,3 +706,11 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 /* Where the band was, once seeing as a role has ended by itself: why, until the next page. */
 .see-as-ended { margin: 0; padding: 8px 16px; background: #fff4d6; color: var(--ink); border-bottom: 3px solid #8a5a00; font-weight: 600; overflow-wrap: anywhere; }
 @media print { .see-as, .see-as-ended { display: none !important; } }
+@media print { .see-as { display: none !important; } }
+/* Automations: an app's list of them on its page, for those who may design the app */
+.automations-section .button, .automations-section button { min-height: var(--tap); }
+.automation-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; width: 100%; min-width: 0; }
+.automation-text { flex: 1 1 12rem; min-width: 0; display: grid; gap: 2px; }
+.automation-text .hint { margin: 0; overflow-wrap: anywhere; }
+.automation-line .move-actions { float: none; flex: none; }
+.automations-section .actions { flex-wrap: wrap; }

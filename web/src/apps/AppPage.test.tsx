@@ -5,6 +5,8 @@ import { App } from '../App';
 import { QueryClient } from '@tanstack/react-query';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
 import { APPS_UNREAD, NO_TABLES, SAVED_HOME } from './AppPage';
+import { summaries } from '../automations/fixtures';
+import { SAVED_AUTOMATION } from '../automations/AutomationsSection';
 
 const tables = [{ id: 't1', appId: 'app1', name: 'Tractors', labelFieldId: null, fields: [] }];
 const base = {
@@ -288,6 +290,19 @@ describe('what a person may do in the app', () => {
     expect(screen.queryByRole('heading', { name: 'Forms' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Fill in Tractor check' })).toBeNull();
   });
+
+  test('the automations are only for those who may design the app', async () => {
+    mockApi({ ...memberOf, 'GET /api/apps/app1/automations': { body: summaries } });
+    const first = renderApp(<App />, '/apps/app1');
+    expect(await screen.findByRole('link', { name: 'Open By year' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Automations' })).toBeNull();
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/automations'))).toBe(false);
+    first.unmount();
+    mockApi({ ...memberOf, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'admin' }] }, 'GET /api/apps/app1/automations': { body: summaries } });
+    renderApp(<App />, '/apps/app1');
+    expect(await screen.findByRole('heading', { name: 'Automations' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Add net to inventory, place 1 of 3' })).toBeInTheDocument();
+  });
 });
 
 describe('an apps list that could not be read', () => {
@@ -364,4 +379,31 @@ test('an app missing from the apps list read is not one the reader designs', asy
   await vi.waitFor(() => expect(client.getQueryState(['apps'])?.status).toBe('success'));
   expect(screen.queryByRole('button', { name: 'New table' })).toBeNull();
   expect(screen.queryByRole('link', { name: 'Roles' })).toBeNull();
+});
+
+test('the app page ends with its automations, after the tables', async () => {
+  mockApi({ ...base, 'GET /api/apps/app1/automations': { body: summaries } });
+  renderApp(<App />, '/apps/app1');
+  await screen.findByRole('group', { name: 'Add net to inventory, place 1 of 3' });
+  expect(screen.getAllByRole('heading').map((h) => h.textContent).slice(-2)).toEqual(['Tables', 'Automations']);
+});
+
+test('the designer\'s Save marker is cleared at once and still puts focus on the Automations heading once the section is drawn', async () => {
+  const routes = { ...base, 'GET /api/apps/app1/reports': { body: [] }, 'GET /api/apps/app1/home': { body: { reportIds: [], version: 1 } },
+    'GET /api/apps/app1/automations': { body: summaries } };
+  mockApi(routes);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderApp(<><App /><Where /></>, '/', client);
+  await screen.findByRole('heading', { name: 'Your apps' });
+  // The apps list, which says whether the section is drawn at all, is read again and comes only after the marker is gone.
+  client.removeQueries({ queryKey: ['apps'] });
+  const gate = mockApiGated(routes, ['GET /api/apps']);
+  where.to('/apps/app1', SAVED_AUTOMATION);
+  expect(await screen.findByRole('link', { name: 'Tractors' })).toBeInTheDocument();
+  await vi.waitFor(() => expect(where.state).toBeNull());
+  expect(where.path).toBe('/apps/app1');
+  expect(screen.queryByRole('heading', { name: 'Automations' })).toBeNull();
+  await act(async () => { gate('GET /api/apps').release(); });
+  await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Automations' })).toHaveFocus());
+  expect(screen.getByRole('heading', { level: 1 })).not.toHaveFocus();
 });
