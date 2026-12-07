@@ -14,6 +14,7 @@ import { askBeforeLeaving } from './forms/useLeaveGuard';
 import { ReportDesigner } from './reports/ReportDesigner';
 import { ReportPage } from './reports/ReportPage';
 import { PrintView } from './reports/PrintView';
+import { PeoplePage } from './roles/PeoplePage';
 import { RoleEditor } from './roles/RoleEditor';
 import { RolesPage } from './roles/RolesPage';
 import { RecordPage } from './tables/RecordPage';
@@ -86,6 +87,7 @@ export function App() {
         <Route path="/apps/:appId/roles" element={<RequireSignIn><RolesPage /></RequireSignIn>} />
         <Route path="/apps/:appId/roles/new" element={<RequireSignIn><RoleEditor /></RequireSignIn>} />
         <Route path="/roles/:roleId/edit" element={<RequireSignIn><RoleEditor /></RequireSignIn>} />
+        <Route path="/apps/:appId/people" element={<RequireSignIn><PeoplePage /></RequireSignIn>} />
         <Route path="/tables/:tableId" element={<RequireSignIn><TablePage /></RequireSignIn>} />
         <Route path="/tables/:tableId/records/new" element={<RequireSignIn><RecordPage /></RequireSignIn>} />
         <Route path="/tables/:tableId/records/:id" element={<RequireSignIn><RecordPage /></RequireSignIn>} />

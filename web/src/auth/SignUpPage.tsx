@@ -15,6 +15,7 @@ function browserTimeZone(): { timeZone?: string } {
 
 export function SignUpPage() {
   const [accountName, setAccountName] = useState('');
+  const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [errors, setErrors] = useState<ReturnType<typeof formErrors>>({ fields: {}, general: null });
@@ -26,10 +27,11 @@ export function SignUpPage() {
     setBusy(true);
     setErrors({ fields: {}, general: null });
     try {
-      await api('POST', '/api/auth/signup', { accountName, email, password, ...browserTimeZone() });
+      // The name is sent only when one was typed; without one, others see the email.
+      await api('POST', '/api/auth/signup', { accountName, ...(name.trim() ? { name } : {}), email, password, ...browserTimeZone() });
       setDone(true);
     } catch (err) {
-      setErrors(formErrors(err, ['accountName', 'email', 'password']));
+      setErrors(formErrors(err, ['accountName', 'name', 'email', 'password']));
     } finally {
       setBusy(false);
     }
@@ -47,6 +49,7 @@ export function SignUpPage() {
     <Page title="Sign up">
       <form onSubmit={submit} noValidate>
         <TextField label="Business name" autoComplete="organization" value={accountName} onChange={(e) => setAccountName(e.target.value)} error={errors.fields.accountName} />
+        <TextField label="Your name" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} error={errors.fields.name} />
         <TextField label="Email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} error={errors.fields.email} />
         <TextField label="Password" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} error={errors.fields.password} />
         <p className="hint">Use at least 10 characters.</p>

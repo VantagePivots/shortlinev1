@@ -1,72 +1,57 @@
 import { useState, type FormEvent } from 'react';
-import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AppDef } from '@shortline/shared';
 import { api, formErrors } from '../api/client';
+import { holdProps } from '../tables/hold';
 import { FormAlert, TextField } from '../ui';
 
 interface Member { userId: string; email: string; isOwner: boolean; pending: boolean }
 
 const MEMBERS_KEY = ['members'] as const;
-const adminsKey = (appId: string) => ['admins', appId] as const;
 
 function InviteForm() {
   const queryClient = useQueryClient();
   const [email, setEmail] = useState('');
+  const [name, setName] = useState('');
   const [errors, setErrors] = useState<ReturnType<typeof formErrors>>({ fields: {}, general: null });
   const [sentTo, setSentTo] = useState<string | null>(null);
 
   const invite = useMutation({
-    mutationFn: (to: string) => api('POST', '/api/account/invites', { email: to }),
+    // The name goes with the invitation only when one was typed; the person can still give it when they join.
+    mutationFn: (to: { email: string; name: string }) =>
+      api('POST', '/api/account/invites', to.name.trim() ? { email: to.email, name: to.name } : { email: to.email }),
     onSuccess: async (_data, to) => {
-      setSentTo(to);
+      setSentTo(to.email);
       setEmail('');
+      setName('');
       await queryClient.invalidateQueries({ queryKey: MEMBERS_KEY });
     },
-    onError: (err) => setErrors(formErrors(err, ['email'])),
+    onError: (err) => setErrors(formErrors(err, ['email', 'name'])),
   });
 
   function submit(e: FormEvent) {
     e.preventDefault();
+    if (invite.isPending) return;
     setErrors({ fields: {}, general: null });
     setSentTo(null);
-    invite.mutate(email);
+    invite.mutate({ email, name });
   }
 
   return (
-    <form onSubmit={submit} noValidate>
+    <form onSubmit={submit} noValidate className="invite-form">
       <TextField label="Invite by email" type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} error={errors.fields.email} />
+      <TextField label="Name" autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} error={errors.fields.name} />
       <FormAlert message={errors.general} />
       {sentTo ? <p role="status">Invitation sent to {sentTo}.</p> : null}
-      <button type="submit" disabled={invite.isPending}>Invite</button>
+      <button type="submit" {...holdProps(invite.isPending)}>Invite</button>
     </form>
   );
 }
 
+/** The account's people, for its owner: who is in it and who is still invited, the way to each app's people, and invitations. */
 export function MembersPanel({ apps }: { apps: AppDef[] }) {
-  const queryClient = useQueryClient();
   const members = useQuery({ queryKey: MEMBERS_KEY, queryFn: () => api<Member[]>('GET', '/api/account/members') });
-  const adminLists = useQueries({
-    queries: apps.map((app) => ({ queryKey: adminsKey(app.id), queryFn: () => api<string[]>('GET', `/api/apps/${app.id}/admins`) })),
-  });
-  const adminsByApp = new Map(apps.map((app, i) => [app.id, new Set(adminLists[i]?.data ?? [])]));
-  const adminsLoaded = new Set(apps.filter((_, i) => adminLists[i]?.isSuccess).map((a) => a.id));
-  const adminsFailed = apps.filter((_, i) => adminLists[i]?.isError);
-  const [toggleError, setToggleError] = useState<string | null>(null);
-  const [saving, setSaving] = useState<string | null>(null);
-
-  const toggle = useMutation({
-    mutationFn: ({ appId, userId, admin }: { appId: string; userId: string; admin: boolean }) =>
-      api(admin ? 'PUT' : 'DELETE', `/api/apps/${appId}/admins/${userId}`),
-    onMutate: ({ appId, userId }) => {
-      setToggleError(null);
-      setSaving(`${appId}:${userId}`);
-    },
-    onError: (err) => setToggleError(formErrors(err, []).general),
-    onSettled: async (_data, _err, { appId }) => {
-      await queryClient.invalidateQueries({ queryKey: adminsKey(appId) });
-      setSaving(null);
-    },
-  });
 
   return (
     <section className="panel" aria-labelledby="people-heading">
@@ -81,28 +66,14 @@ export function MembersPanel({ apps }: { apps: AppDef[] }) {
               {m.isOwner ? <span className="badge">Owner</span> : null}
               {m.pending ? <span className="badge">Invited</span> : null}
             </p>
-            {!m.isOwner && apps.length > 0 ? (
-              <div className="checks">
-                {apps.map((app) => (
-                  <label key={app.id} className="check">
-                    <input
-                      type="checkbox"
-                      checked={adminsByApp.get(app.id)?.has(m.userId) ?? false}
-                      disabled={!adminsLoaded.has(app.id) || saving === `${app.id}:${m.userId}`}
-                      onChange={(e) => toggle.mutate({ appId: app.id, userId: m.userId, admin: e.target.checked })}
-                    />
-                    <span>Admin of {app.name}</span>
-                  </label>
-                ))}
-              </div>
-            ) : null}
           </li>
         ))}
       </ul>
-      {adminsFailed.map((app) => (
-        <FormAlert key={app.id} message={`Couldn't load who administers ${app.name}. Check your connection and try again.`} />
-      ))}
-      <FormAlert message={toggleError} />
+      {apps.length > 0 ? (
+        <div className="actions member-apps">
+          {apps.map((app) => <Link key={app.id} className="button" to={`/apps/${encodeURIComponent(app.id)}/people`}>{`People of ${app.name}`}</Link>)}
+        </div>
+      ) : null}
       <InviteForm />
     </section>
   );

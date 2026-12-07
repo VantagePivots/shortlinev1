@@ -644,3 +644,30 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
   .role-field label { margin: 0; }
   .role-field .field-error { grid-column: 1 / -1; }
 }
+
+/* The People page: each person a line of name, email and badges, with their place's select full width on a phone */
+.people-links { flex-wrap: wrap; margin-bottom: 16px; }
+.people-unread { margin-bottom: 16px; }
+.people-unread .form-alert { margin-bottom: 8px; }
+.people-list { list-style: none; margin: 0 0 16px; padding: 0; }
+.people-line { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.people-who { min-width: 0; }
+.people-name { margin: 0; font-size: 1.05rem; overflow-wrap: anywhere; }
+.people-email { margin: 2px 0 0; color: var(--muted); overflow-wrap: anywhere; }
+.people-badges { display: flex; flex-wrap: wrap; gap: 4px 8px; margin: 4px 0 0; }
+.people-badges .badge { margin: 0; }
+.people-role { margin: 8px 0 0; min-width: 0; }
+.people-role select { min-height: var(--tap); }
+.people-failure { margin-top: 8px; }
+.people-failure .form-alert { margin-bottom: 8px; }
+.people-page [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
+@media (min-width: 640px) {
+  .people-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 16rem); align-items: center; gap: 0 16px; }
+  .people-role { margin: 0; }
+  .people-failure { grid-column: 1 / -1; }
+}
+
+/* The account's people: a link to each app's People page, and the invitation's held Invite */
+.member-apps { flex-wrap: wrap; margin-bottom: 16px; }
+.member-apps .button { max-width: 100%; overflow-wrap: anywhere; }
+.invite-form [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
