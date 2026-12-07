@@ -31,9 +31,11 @@ export const setImportSource = (importId: string, input: ImportSourceInputWithSe
   api<ImportViewWithSeparator>('PUT', `${importPath(importId)}/source`, input);
 export const checkImport = (importId: string, input: ImportCheckInputWithVersion) => api<ImportViewWithSeparator>('POST', `${importPath(importId)}/check`, input);
 export const runImport = (importId: string, input: ImportRunInput) => api<ImportViewWithSeparator>('POST', `${importPath(importId)}/run`, input);
-/** Reads the import afresh into the cache, and gives it; null when it could not be read. */
+/** Reads the import afresh into the cache, with a request of its own, and gives it; null when it could not be read. */
 export async function readImportAgain(queryClient: QueryClient, importId: string): Promise<ImportViewWithSeparator | null> {
   try {
+    // A read already out may have been sent before the file was read again: its answer is not taken for this one.
+    await queryClient.cancelQueries({ queryKey: importKey(importId) });
     return await queryClient.fetchQuery({ queryKey: importKey(importId), queryFn: () => fetchImport(importId), staleTime: 0 });
   } catch {
     return null;

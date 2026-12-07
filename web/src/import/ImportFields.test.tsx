@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { IMPORT_MESSAGES } from '@shortline/shared/import';
 import { App } from '../App';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
-import { importKey, SOURCE_CHANGED, type ImportViewWithSeparator } from './api';
+import { importKey, SOURCE_CHANGED, SOURCE_UNSURE, type ImportViewWithSeparator } from './api';
 import { newImport } from './fixtures';
 import { CHOICE_TOO_LONG, choiceProblem, LEAVE_FIELDS, NAMED_BY_NUMBER, recordNamedByText } from './ImportFields';
 import { KEPT } from './ImportMatch';
@@ -393,4 +393,48 @@ test('a check that fails, refused by a busy server or lost on the way, keeps wha
   expect(checks()).toHaveLength(2);
   expect(checks()[1]).toEqual(checks()[0]);
   expect(checks()[0].newTable.fields[2]).toEqual({ column: 2, skip: false, name: 'Variety', kind: 'choice' });
+});
+
+test('once the page cannot tell which source the server holds, a refused read of the file again does not free Check: only a read of the import does', async () => {
+  const failing500 = { status: 500, body: { error: { code: 'internal', message: 'Something went wrong' } } };
+  const routes: Parameters<typeof mockApi>[0] = { ...base, 'PUT /api/imports/imp2/source': failing500 };
+  mockApi(routes);
+  renderApp(<App />, '/imports/imp2');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  await renameCrop(user);
+  routes['GET /api/imports/imp2'] = failing500;
+  const part = screen.getByRole('group', { name: 'The file' });
+  await user.selectOptions(within(part).getByLabelText('Separated by'), 'Semicolons');
+  await within(part).findByText(SOURCE_UNSURE);
+  routes['PUT /api/imports/imp2/source'] = { status: 422, body: { error: { code: 'invalid', message: IMPORT_MESSAGES.noLines } } };
+  const tick = within(part).getByLabelText('The first line holds the names of the columns');
+  await user.click(tick);
+  await vi.waitFor(() => expect(getCount()).toBe(3));
+  await vi.waitFor(() => expect(tick).not.toHaveAttribute('aria-disabled'));
+  const check = screen.getByRole('button', { name: 'Check' });
+  expect(check).toHaveAttribute('aria-disabled', 'true');
+  await user.click(check);
+  expect(checks()).toEqual([]);
+  routes['GET /api/imports/imp2'] = { body: otherRead };
+  await user.click(within(part).getByRole('button', { name: 'Try again' }));
+  await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
+  await user.click(check);
+  await vi.waitFor(() => expect(checks()).toHaveLength(1));
+  expect(checks()[0]).toEqual({ sourceVersion: 2, newTable: { name: 'Deliveries 2025', fields: FLIPPED_FIELDS } });
+});
+
+test('a failed check answered just before another source is drawn keeps its alert, which says the check did not go through; its messages go', async () => {
+  const gate = mockApiGated({ ...base, 'POST /api/imports/imp2/check': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention',
+    fields: { 'fields.2': IMPORT_MESSAGES.tooManyChoices } } } } }, ['POST /api/imports/imp2/check']);
+  const client = testClient();
+  renderApp(<App />, '/imports/imp2', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  client.setQueryData(importKey('imp2'), otherRead);
+  gate('POST /api/imports/imp2/check').release();
+  await vi.waitFor(() => expect(fieldNames()[0]).toBe('Paid'));
+  expect(await screen.findByRole('alert')).toHaveTextContent(SOURCE_CHANGED);
+  expect(document.querySelectorAll('[aria-invalid="true"]')).toHaveLength(0);
 });

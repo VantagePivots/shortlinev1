@@ -516,3 +516,114 @@ test('column messages of a check answered after the source changed are not drawn
   expect(document.querySelectorAll('[aria-invalid="true"]')).toHaveLength(0);
   expect(screen.queryByText(IMPORT_MESSAGES.matchField)).toBeNull();
 });
+
+const failing500 = { status: 500, body: { error: { code: 'internal', message: 'Something went wrong' } } };
+
+test('once the page cannot tell which source the server holds, a refused read of the file again does not free Check: only a read of the import does', async () => {
+  const routes: Parameters<typeof mockApi>[0] = { ...base, 'PUT /api/imports/imp1/source': failing500 };
+  mockApi(routes);
+  renderApp(<App />, '/imports/imp1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.selectOptions(goesInto('Net'), 'Notes');
+  routes['GET /api/imports/imp1'] = failing500;
+  const part = screen.getByRole('group', { name: 'The file' });
+  await user.selectOptions(within(part).getByLabelText('Sheet'), 'Notes');
+  await within(part).findByText(SOURCE_UNSURE);
+  // A stated refusal says only that this read was not made; the one before may have been.
+  routes['PUT /api/imports/imp1/source'] = { status: 422, body: { error: { code: 'invalid', message: IMPORT_MESSAGES.noLines } } };
+  const tick = within(part).getByLabelText('The first line holds the names of the columns');
+  await user.click(tick);
+  await vi.waitFor(() => expect(getCount()).toBe(3));
+  await vi.waitFor(() => expect(tick).not.toHaveAttribute('aria-disabled'));
+  const check = screen.getByRole('button', { name: 'Check' });
+  expect(check).toHaveAttribute('aria-disabled', 'true');
+  expect(within(part).getByText(SOURCE_UNSURE)).toBeInTheDocument();
+  await user.click(check);
+  expect(sent('POST', '/check')).toEqual([]);
+  routes['GET /api/imports/imp1'] = { body: otherSheet };
+  await user.click(within(part).getByRole('button', { name: 'Try again' }));
+  await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
+  await user.click(check);
+  await vi.waitFor(() => expect(sent('POST', '/check')).toHaveLength(1));
+  expect(sent('POST', '/check')[0]).toMatchObject({ sourceVersion: 2, match: expect.arrayContaining([{ column: 1, fieldId: 'f_notes', by: null }]) });
+});
+
+test('the read of the import after a lost answer is a read of its own: a read already out, answered late with the old source, does not free Check', async () => {
+  const routes: Parameters<typeof mockApi>[0] = { ...base, 'PUT /api/imports/imp1/source': failing500 };
+  const pending: ((body: unknown) => void)[] = [];
+  let holdGets = false;
+  fetchMock.mockResponse(async (req) => {
+    const key = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+    if (key === 'GET /api/imports/imp1' && holdGets) return new Promise((resolve) => { pending.push((body) => resolve({ status: 200, body: JSON.stringify(body) })); });
+    const hit = routes[key];
+    return hit ? { status: hit.status ?? 200, body: JSON.stringify(hit.body ?? {}) } : { status: 404, body: JSON.stringify({ error: { code: 'not_found', message: key } }) };
+  });
+  const client = testClient();
+  renderApp(<App />, '/imports/imp1', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.selectOptions(goesInto('Net'), 'Notes');
+  holdGets = true;
+  void client.invalidateQueries({ queryKey: importKey('imp1') });
+  await vi.waitFor(() => expect(pending).toHaveLength(1));
+  await user.selectOptions(within(screen.getByRole('group', { name: 'The file' })).getByLabelText('Sheet'), 'Notes');
+  // A read of its own goes out after the failure.
+  await vi.waitFor(() => expect(pending).toHaveLength(2));
+  pending[0]!(loadsImport);
+  const check = screen.getByRole('button', { name: 'Check' });
+  expect(check).toHaveAttribute('aria-disabled', 'true');
+  pending[1]!(otherSheet);
+  await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
+  await user.click(check);
+  await vi.waitFor(() => expect(sent('POST', '/check')).toHaveLength(1));
+  expect(sent('POST', '/check')[0]).toMatchObject({ sourceVersion: 2, match: expect.arrayContaining([{ column: 1, fieldId: 'f_notes', by: null }]) });
+});
+
+test('a link\'s way of finding its record, no longer offered by the import as now read, is shown and sent as its name', async () => {
+  const target = loadsImport.target as Extract<ImportView['target'], { kind: 'table' }>;
+  const fewerBy: ImportViewWithSeparator = { ...loadsImport,
+    target: { ...target, fields: target.fields.map((f) => (f.id === 'f_unit' ? { ...f, link: { ...f.link!, by: f.link!.by.slice(0, 1) } } : f)) } };
+  mockApi({ ...base, 'POST /api/imports/imp1/check': { status: 503, body: { error: { code: 'busy', message: IMPORT_MESSAGES.busy } } } });
+  const client = testClient();
+  renderApp(<App />, '/imports/imp1', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.selectOptions(within(column('Farm Unit')).getByLabelText('Find the Farm Units record by'), 'Name');
+  client.setQueryData(importKey('imp1'), fewerBy);
+  await vi.waitFor(() => expect((within(column('Farm Unit')).getByLabelText('Find the Farm Units record by') as HTMLSelectElement).options).toHaveLength(1));
+  expect(chosen(within(column('Farm Unit')).getByLabelText('Find the Farm Units record by') as HTMLSelectElement)).toBe('Its name');
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  await vi.waitFor(() => expect(sent('POST', '/check')).toHaveLength(1));
+  expect(sent('POST', '/check')[0].match[2]).toEqual({ column: 2, fieldId: 'f_unit', by: null });
+});
+
+test('a failed check answered just before another source is drawn keeps its alert, which says the check did not go through; its column messages go', async () => {
+  const gate = mockApiGated({ ...base, 'POST /api/imports/imp1/check': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention',
+    fields: { 'match.6': IMPORT_MESSAGES.matchField } } } } }, ['POST /api/imports/imp1/check']);
+  const client = testClient();
+  renderApp(<App />, '/imports/imp1', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.selectOptions(goesInto('Net'), 'Notes');
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  client.setQueryData(importKey('imp1'), otherSheet);
+  gate('POST /api/imports/imp1/check').release();
+  await vi.waitFor(() => expect(within(screen.getByRole('table', { name: 'First lines of the file' })).getAllByRole('columnheader')[0]).toHaveTextContent('Unit'));
+  expect(await screen.findByRole('alert')).toHaveTextContent(SOURCE_CHANGED);
+  expect(document.querySelectorAll('[aria-invalid="true"]')).toHaveLength(0);
+});
+
+test('the source part\'s words about its own read go when another source arrives from elsewhere', async () => {
+  mockApi({ ...base, 'PUT /api/imports/imp1/source': { body: { ...loadsImport, sourceVersion: 2, source: { ...loadsImport.source, sheet: 1 } } } });
+  const client = testClient();
+  renderApp(<App />, '/imports/imp1', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  const part = screen.getByRole('group', { name: 'The file' });
+  await user.selectOptions(within(part).getByLabelText('Sheet'), 'Notes');
+  await vi.waitFor(() => expect(within(part).getByRole('status')).toHaveTextContent(REMATCHED));
+  client.setQueryData(importKey('imp1'), otherSheet);
+  await vi.waitFor(() => expect(listStatus()).toHaveTextContent(REMATCHED));
+  expect(within(part).getByRole('status').textContent).toBe('');
+});

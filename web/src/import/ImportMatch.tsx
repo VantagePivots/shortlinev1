@@ -11,7 +11,7 @@ import { useLeaveGuard } from '../forms/useLeaveGuard';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import {
-  ARRIVED, checkImport, discardImport, importCheckPage, importKey, importStartPage, readImportAgain, type ImportCheckInputWithVersion,
+  ARRIVED, checkImport, discardImport, importCheckPage, importKey, importStartPage, readImportAgain, SOURCE_CHANGED, type ImportCheckInputWithVersion,
   type ImportPlace, type ImportViewWithSeparator,
 } from './api';
 import { ImportSource, REMATCHED, separatorOf } from './ImportSource';
@@ -106,6 +106,17 @@ export function rematch(previous: Matched, view: ImportViewWithSeparator): { mat
 const without = (all: Record<number, string>, column: number): Record<number, string> =>
   Object.fromEntries(Object.entries(all).filter(([key]) => Number(key) !== column));
 
+/** How a link column's text finds its record, as the field now offers it: a way no longer offered is the record's name (null). */
+export const offeredBy = (field: ImportField | undefined, by: string | null): string | null =>
+  (by !== null && field?.link?.by.some((b) => b.fieldId === by) ? by : null);
+
+/**
+ * A failed check's alert once the page holds another source: its messages were about the old columns, so it says only
+ * that the check did not go through.
+ */
+export const checkedForAnother = <F extends { message: string }>(failure: F | null): F | null =>
+  (failure ? { ...failure, message: SOURCE_CHANGED } : null);
+
 const fieldsOf = (view: ImportViewWithSeparator): ImportField[] => (view.target.kind === 'table' ? view.target.fields : []);
 
 /** Where `Choose another file` goes: choosing a file again for the same table, or the same app's new table. */
@@ -196,6 +207,8 @@ export function useSourceBound<S extends SourceBound>(view: ImportViewWithSepara
   const [sending, setSending] = useState<'check' | 'discard' | null>(null);
   const out = useRef(false);
   const [reading, setReading] = useState(false);
+  // Counts the sources adopted from elsewhere, so the source part drops its words about its own earlier read.
+  const [elsewhere, setElsewhere] = useState(0);
 
   /**
    * Makes the state again for a view of another source, and returns what that says; a view of the same source changes
@@ -208,8 +221,10 @@ export function useSourceBound<S extends SourceBound>(view: ImportViewWithSepara
     put(() => made);
     lastRead.current = kept ? KEPT : REMATCHED;
     ways.onAdopt();
-    if (announce) say(lastRead.current);
-    else setNotice(null);
+    if (announce) {
+      say(lastRead.current);
+      setElsewhere((n) => n + 1);
+    } else setNotice(null);
     return lastRead.current;
   }
   // However another source came under the import's key, the state follows it.
@@ -269,7 +284,7 @@ export function useSourceBound<S extends SourceBound>(view: ImportViewWithSepara
     /** A check, a discard or a read of the file again is out: the page's controls keep focus but take no change. */
     locked: held || reading,
     /** What the source part is given: held while a check or discard is out; its reads adopted and said there. */
-    sourceProps: { held, onRead: (next: ImportViewWithSeparator) => adopt(next, false), onReading: setReading },
+    sourceProps: { held, onRead: (next: ImportViewWithSeparator) => adopt(next, false), onReading: setReading, elsewhere },
     check, chooseAnother, prompt: leave.prompt,
   };
 }
@@ -287,7 +302,7 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
   const failures = useRef(0);
   const bound = useSourceBound(view, {
     make: matchedFor, remake: (previous, next) => { const { matched, kept } = rematch(previous, next); return { made: matched, kept }; },
-    onAdopt: () => { setMessages({}); setFailure(null); },
+    onAdopt: () => { setMessages({}); setFailure(checkedForAnother); },
     dirty: (made) => made.entries.some((m) => m.own), leaveQuestion: LEAVE_MATCH,
   });
   const { state: matched, put, say, notice, locked } = bound;
@@ -335,7 +350,8 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
     }
     if (fieldMessages) setMessages(atColumns);
     failures.current += 1;
-    setFailure({ message: others.length > 0 ? others.join(' ') : failureMessage(err), n: failures.current });
+    const forAnother = fieldMessages && !stillCurrent && err instanceof ApiFailure && err.fields !== undefined;
+    setFailure({ message: forAnother ? SOURCE_CHANGED : others.length > 0 ? others.join(' ') : failureMessage(err), n: failures.current });
   }
 
   function check(e: FormEvent) {
@@ -344,7 +360,7 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
     // Only fields the page offers are sent, as the lists show them.
     bound.check((made) => ({ match: made.entries.map((m) => {
       const field = m.fieldId === null ? undefined : byId.get(m.fieldId);
-      return { column: m.column, fieldId: field ? field.id : null, by: field?.type === 'link' ? m.by : null };
+      return { column: m.column, fieldId: field ? field.id : null, by: offeredBy(field, m.by) };
     }) }), (err, stillCurrent) => failed(err, true, stillCurrent));
   }
 
@@ -400,6 +416,7 @@ function ColumnPart({ name, examples, fields, entry, message, held, onField, onB
   const id = useId();
   const messageId = `${id}-message`;
   const field = entry.fieldId === null ? undefined : fields.find((f) => f.id === entry.fieldId);
+  const by = offeredBy(field, entry.by);
   const hold = holdProps(held);
   return (
     <fieldset className="design-line import-column">
@@ -417,7 +434,7 @@ function ColumnPart({ name, examples, fields, entry, message, held, onField, onB
       {field?.link ? (
         <div className="field">
           <label htmlFor={`${id}-by`}>{`Find the ${field.link.tableName} record by`}</label>
-          <select id={`${id}-by`} value={entry.by ?? ''} {...hold} onChange={(e) => { if (!held) onBy(e.target.value === '' ? null : e.target.value); }}>
+          <select id={`${id}-by`} value={by ?? ''} {...hold} onChange={(e) => { if (!held) onBy(e.target.value === '' ? null : e.target.value); }}>
             {field.link.by.map((b) => <option key={b.fieldId ?? ''} value={b.fieldId ?? ''}>{b.name}</option>)}
           </select>
         </div>

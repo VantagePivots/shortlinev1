@@ -8,9 +8,9 @@ import { useBarPadding } from '../forms/FormEditor';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { TextField } from '../ui';
-import type { ImportViewWithSeparator } from './api';
+import { SOURCE_CHANGED, type ImportViewWithSeparator } from './api';
 import {
-  CHECKING, columnValues, examplesText, FirstLines, keptByName, sourceKey, useSourceBound, type SourceBound,
+  CHECKING, checkedForAnother, columnValues, examplesText, FirstLines, keptByName, sourceKey, useSourceBound, type SourceBound,
 } from './ImportMatch';
 import { ImportSource } from './ImportSource';
 
@@ -111,7 +111,7 @@ export function ImportFields({ view }: { view: ImportViewWithSeparator }) {
   const [refused, setRefused] = useState(0);
   const bound = useSourceBound(view, {
     make: madeFor, remake: remade,
-    onAdopt: () => { setMessages(NO_MESSAGES); setFailure(null); },
+    onAdopt: () => { setMessages(NO_MESSAGES); setFailure(checkedForAnother); },
     dirty: (made) => made.nameOwn || made.entries.some((e) => e.own), leaveQuestion: LEAVE_FIELDS,
   });
   const { state: made, put, notice, locked } = bound;
@@ -156,7 +156,9 @@ export function ImportFields({ view }: { view: ImportViewWithSeparator }) {
       if (placed.name !== undefined || Object.keys(placed.columns).length > 0) setRefused((n) => n + 1);
     }
     failures.current += 1;
-    setFailure({ message: others.length > 0 ? others.join(' ') : failureMessage(err), n: failures.current });
+    // Messages about columns the page no longer holds: the check did not go through, and that is all that is said.
+    const forAnother = fieldMessages && !stillCurrent && err instanceof ApiFailure && err.fields !== undefined;
+    setFailure({ message: forAnother ? SOURCE_CHANGED : others.length > 0 ? others.join(' ') : failureMessage(err), n: failures.current });
   }
 
   function check(e: FormEvent) {
