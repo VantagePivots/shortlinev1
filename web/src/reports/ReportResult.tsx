@@ -21,7 +21,8 @@ export function rangeText(result: ListResult): string {
 /** Which page this is of how many: `Page 3 of 24`. */
 export const pageText = (result: ListResult): string => `Page ${count(result.page)} of ${count(result.pages)}`;
 
-const recordsText = (n: number) => `${count(n)} ${n === 1 ? 'record' : 'records'}`;
+/** A count of records in words: `1 record`, `2,340 records`. */
+export const recordsText = (n: number) => `${count(n)} ${n === 1 ? 'record' : 'records'}`;
 const groupName = (group: ListGroupHead) => (group.continued ? `${group.label} (continued)` : group.label);
 /** A function's name, `Sum`; a function Shortline does not know (a stored report never checked) is named as stored. */
 const fnName = (fn: TotalFn): string => TOTAL_NAMES[fn] ?? String(fn);
@@ -32,7 +33,7 @@ const fnName = (fn: TotalFn): string => TOTAL_NAMES[fn] ?? String(fn);
 export const valueName = (value: { fieldId: string; fn: TotalFn }, table: TableDef): string =>
   `${fnName(value.fn)} of ${table.fields.find((f) => f.id === value.fieldId)?.name ?? FIELD_GONE_NAME}`;
 /** A total as it arrived, with the name of what it is: `Sum 1250.7`, `Average —` when there was nothing to total. */
-const totalText = (total: TotalValue) => `${fnName(total.fn)} ${total.value ?? '—'}`;
+export const totalText = (total: TotalValue) => `${fnName(total.fn)} ${total.value ?? '—'}`;
 /** A total with the field it totals: `Sum of Cost 1550.6`; `Average of Cost —` when there was nothing to total. */
 export const totalWords = (total: TotalValue, table: TableDef): string => `${valueName(total, table)} ${total.value ?? '—'}`;
 /** The address of a record of the report's table. */

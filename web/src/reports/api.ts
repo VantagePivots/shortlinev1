@@ -25,6 +25,8 @@ export const reportExportPath = (reportId: string, format: ExportFormat) => `${r
 export const tableReportsPath = (tableId: string) => `${tablePath(tableId)}/reports`;
 export const previewPath = (tableId: string) => `${tableReportsPath(tableId)}/preview?page=1`;
 const appReportsPath = (appId: string) => `/api/apps/${seg(appId)}/reports`;
+/** The page that prints a list whole (`/reports/<id>/print`); an address in the app, not a request path. */
+export const reportPrintPath = (reportId: string) => `/reports/${seg(reportId)}/print`;
 
 /** The places a report refused as `invalid` names (a run's, an export's), each with its message; null for any other failure. */
 export function placesOf(err: unknown): [string, string][] | null {

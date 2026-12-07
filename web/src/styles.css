@@ -516,3 +516,52 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 /* The report's name inside its box (a legend that is not floated sits on the border), the tick on a line of its own under it. */
 .home-tick legend { float: left; width: 100%; padding: 8px 0 0; }
 .home-tick .check { clear: both; font-weight: 400; }
+
+/* The print view of a list, and paper. On screen the print view is the page as it will print. */
+.print-only { display: none; }
+.print-view { min-width: 0; }
+.print-view h1, .print-view .back, .report-of { overflow-wrap: anywhere; }
+.print-view .back { max-width: 100%; }
+.print-view .button, .print-view button { min-height: var(--tap); }
+.print-view [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
+.print-view .form-alert p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.print-view .form-alert ul { margin: 0 0 8px; }
+.print-stamp { margin: 0 0 12px; color: var(--muted); overflow-wrap: anywhere; }
+.print-cut { margin: 0 0 12px; font-weight: 700; }
+.print-group { margin: 0 0 16px; }
+.print-group-head h2 { margin: 0; font-size: 1.1rem; overflow-wrap: anywhere; }
+.print-group-head p { margin: 0; color: var(--muted); }
+/* Each table scrolls sideways in its own box when its words do not fit the screen, so no word is broken apart and the
+   page itself never scrolls. The box draws nothing, so the group's heading lies exactly over the table's first row. */
+.print-scroll { margin: 0; background: none; border: 0; border-radius: 0; }
+.print-view > .print-scroll { margin-bottom: 16px; }
+.print-table { width: 100%; background: var(--paper); }
+.print-table th, .print-table td { min-width: 0; max-width: none; overflow-wrap: break-word; }
+.report-table td.print-whole { white-space: nowrap; overflow-wrap: normal; }
+/* The row that names a group again is as tall as the overlap below, and sits under the group's own heading where the
+   group starts: it shows only on a later sheet, where the browser repeats the table's head. */
+.print-continued th { box-sizing: border-box; height: 24px; line-height: 24px; padding: 0 8px; border: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.print-group-head { position: relative; z-index: 1; min-height: 24px; margin-bottom: -24px; background: var(--ground); }
+.print-view .report-table thead th { background: var(--ground); }
+
+@media print {
+  :root { --ground: #ffffff; --paper: #ffffff; --ink: #000000; --muted: #000000; --line: #000000; --accent: #000000; }
+  body { background: #ffffff; }
+  main, main:has(.page.wide) { max-width: none; padding: 0; }
+  .topbar, .banner, .back, .report-actions, .report-range, .export-status, .report-paging, .design-actions, .modal-backdrop, button, .button { display: none !important; }
+  .print-only { display: block; }
+  .print-keep, .print-keep .form-alert { display: block; }
+  a { color: inherit; text-decoration: none; }
+  .report-scroll { overflow: visible; border: 0; }
+  .report-table th, .report-table td { min-width: 0; max-width: none; overflow-wrap: anywhere; }
+  .report-table thead { display: table-header-group; }
+  /* With few enough fields each has room for a short word, so a long value elsewhere does not squeeze it apart. */
+  .print-roomy .print-table th, .print-roomy .print-table td { min-width: 4.5em; }
+  .report-table tr, .print-group-head, .chart, .report-totals-block { break-inside: avoid; }
+  /* Its own white is kept even where a browser leaves out backgrounds, so it still covers the row it lies over. */
+  .print-group-head { break-after: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .chart { border: 0; padding: 0; }
+  .chart-svg, .chart-legend svg { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .print-landscape { page: wide; }
+}
+@page wide { size: landscape; }

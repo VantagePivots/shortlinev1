@@ -4,9 +4,11 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import type { ReportResult } from '@shortline/shared';
 import { REPORT_MESSAGES, describeReport, problemPlace } from '@shortline/shared/reports';
 import { ApiFailure, UNEXPECTED } from '../api/client';
+import { useAuth } from '../auth/AuthProvider';
 import { NotFound } from '../tables/TablePage';
 import { Page } from '../ui';
-import { fetchReport, placesOf, reportKey, reportRunKey, runReport } from './api';
+import { fetchReport, placesOf, reportKey, reportPrintPath, reportRunKey, runReport } from './api';
+import { usePrintedText } from './print';
 import { ReportExport } from './ReportExport';
 import { ReportResultView, ReportTotals, pageText, rangeText } from './ReportResult';
 
@@ -41,6 +43,9 @@ function ReportScreen({ reportId }: { reportId: string }) {
   // as they are now.
   const run = useQuery({ queryKey: reportRunKey(reportId, page), queryFn: () => runReport(reportId, page), placeholderData: keepPreviousData });
   const heading = useRef<HTMLHeadingElement>(null);
+  const { me } = useAuth();
+  // Before the report is read the account's zone is not known; the stamp is not drawn until it is.
+  const printed = usePrintedText(view.data?.timeZone ?? 'UTC');
   // Set by Previous, Next and Try again, whose buttons may be gone or unavailable once the run they asked for is
   // answered: focus then goes to the heading, whether the run was drawn or failed. A failure is heard from its alert,
   // which is a new element for each failure. Set from the start when the designer's Save brought the person here, whose
@@ -137,9 +142,14 @@ function ReportScreen({ reportId }: { reportId: string }) {
       <p className="report-of">{table.name}</p>
       <h1 ref={heading} tabIndex={-1}>{report.name}</h1>
       <p className="report-words">{describeReport(report, table)}</p>
+      <p className="print-only print-stamp">{[me?.accountName, printed].filter(Boolean).join(' · ')}</p>
       {/* Shown to everyone who can open the report until roles decide who may change it. */}
       <div className="report-actions">
         <Link className="button" to={`/reports/${encodeURIComponent(reportId)}/edit`}>Edit report</Link>
+        {/* A list prints whole from its print view; a summary, with its chart, prints as this page draws it. */}
+        {report.kind === 'list'
+          ? <Link className="button" to={reportPrintPath(reportId)}>Print</Link>
+          : <button type="button" onClick={() => window.print()}>Print</button>}
         <ReportExport reportId={reportId} />
       </div>
       <p role="status" className="report-range">{status}</p>

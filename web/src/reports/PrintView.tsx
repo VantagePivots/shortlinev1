@@ -1,0 +1,297 @@
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { Link, Navigate, useParams } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import type { FieldDef, ListGroupHead, ListResult, RecordDto, ReportResult, ReportView } from '@shortline/shared';
+import { REPORT_LIMITS, REPORT_MESSAGES, describeReport, problemPlace } from '@shortline/shared/reports';
+import { ApiFailure, UNEXPECTED } from '../api/client';
+import { useAuth } from '../auth/AuthProvider';
+import { holdProps } from '../tables/hold';
+import { failureMessage } from '../tables/saveFailure';
+import { NotFound } from '../tables/TablePage';
+import { displayText } from '../tables/values';
+import { Page } from '../ui';
+import { fetchReport, placesOf, reportKey, runReport } from './api';
+import { ReportTotals, countText, recordsText, totalText } from './ReportResult';
+import { usePrintedText } from './print';
+
+const LOADING = 'Loading report...';
+/** The last page a print reads: 2,000 records at most. */
+const LAST_PAGE = REPORT_LIMITS.maxPrintRecords / REPORT_LIMITS.pageSize;
+/** A list showing more fields than this is printed on a landscape sheet. */
+const PORTRAIT_FIELDS = 6;
+/** Up to this many fields, each field on paper has room for a short word (`Open`, `Machine`) without breaking it. */
+const ROOMY_FIELDS = 10;
+const codeOf = (err: unknown) => (err instanceof ApiFailure ? err.code : null);
+const ofTotal = (read: number, total: number) => `${countText(read)} of ${countText(total)} ${total === 1 ? 'record' : 'records'}`;
+
+/** The print view's status line while it reads: `Read 300 of 5,430 records...`. */
+export const printReadText = (read: number, total: number): string => `Read ${ofTotal(read, total)}...`;
+/** The status line once every page to print is read: `All 250 records are ready to print.`, or the first of more. */
+export const printReadyText = (read: number, total: number): string => {
+  if (read < total) return `The first ${ofTotal(read, total)} are ready to print.`;
+  if (total === 0) return 'Ready to print.';
+  return total === 1 ? '1 record is ready to print.' : `All ${countText(total)} records are ready to print.`;
+};
+/** Printed above the records when the report holds more than were read. */
+export const printCutText = (read: number, total: number): string => `The first ${ofTotal(read, total)}. Export the report for the rest.`;
+/** What a failed read begins with: what was read before it, or that nothing was. The failure's message follows. */
+export const printPartText = (read: number, total: number | null): string =>
+  read > 0 && total !== null ? `Only the first ${ofTotal(read, total)} were read.` : "The report couldn't be read.";
+
+/**
+ * `/reports/:reportId/print`: a list whole, every record (up to 2,000) as tables, read a page at a time, then the
+ * browser's print dialog, once. A summary prints from its own page, so its address here leads there.
+ */
+export function PrintView() {
+  const { reportId = '' } = useParams();
+  return <PrintScreen key={reportId} reportId={reportId} />;
+}
+
+function PrintScreen({ reportId }: { reportId: string }) {
+  const view = useQuery({ queryKey: reportKey(reportId), queryFn: () => fetchReport(reportId) });
+  if (view.isPending) return <p role="status" className="page">{LOADING}</p>;
+  const viewCode = codeOf(view.error);
+  if (viewCode === 'not_found') return <NotFound what="report" backTo="/" backLabel="Back to your apps" />;
+  if (!view.data) {
+    // A session that ended: the sign-in dialog is over the page, and the report is read again once it is closed.
+    if (viewCode === 'unauthenticated') return <p role="status" className="page">{LOADING}</p>;
+    return (
+      <Page title="Report">
+        <p role="alert" className="form-alert">{view.error?.message ?? UNEXPECTED}</p>
+        <button type="button" onClick={() => void view.refetch()}>Try again</button>
+      </Page>
+    );
+  }
+  if (view.data.report.kind !== 'list') return <Navigate to={`/reports/${encodeURIComponent(reportId)}`} replace />;
+  return <PrintList reportId={reportId} view={view.data} />;
+}
+
+/** Where the reading is: still reading (Try again reads on too), stopped by a failure, or done and printed. */
+type Phase = 'reading' | 'failed' | 'done';
+/** A failed read, with what had been read before it; `key` makes each failure a new alert. */
+interface Failure { error: unknown; key: number; read: number; total: number | null }
+
+const recordsIn = (pages: ListResult[]) => pages.reduce((n, p) => n + p.records.length, 0);
+
+function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
+  const { report, table, timeZone } = view;
+  const { me } = useAuth();
+  const printed = usePrintedText(timeZone);
+  // The pages read so far, in order. The ref is what the reading goes on from; the state is what is drawn.
+  const read = useRef<ListResult[]>([]);
+  const [pages, setPages] = useState<ListResult[]>([]);
+  const [phase, setPhase] = useState<Phase>('reading');
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const [notFound, setNotFound] = useState(false);
+  // Each Try again starts one more reading, from the page that failed.
+  const [attempt, setAttempt] = useState(0);
+  const failures = useRef(0);
+  // The read that is out. A reading started again before it is answered (a page drawn twice in development's strict
+  // mode) waits for it rather than asking a second time.
+  const out = useRef<{ n: number; answer: Promise<ReportResult> } | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  // Set by Try again, whose button goes with its alert once the reading is answered: focus then goes to the heading.
+  const focusHeading = useRef(false);
+
+  useEffect(() => {
+    // This run's reading: it stops when the page is left (or the run is replaced), and only it, uncancelled, prints.
+    let cancelled = false;
+    const ask = (n: number) => {
+      if (out.current?.n !== n) out.current = { n, answer: runReport(reportId, n) };
+      return out.current.answer;
+    };
+    void (async () => {
+      for (let n = read.current.length + 1; ; n++) {
+        const answer = ask(n);
+        let result: ReportResult;
+        try {
+          result = await answer;
+        } catch (error) {
+          if (out.current?.answer === answer) out.current = null;
+          if (cancelled) return;
+          if (codeOf(error) === 'not_found') {
+            setNotFound(true);
+            return;
+          }
+          const last = read.current.at(-1);
+          setFailure({ error, key: ++failures.current, read: recordsIn(read.current), total: last ? last.total : null });
+          setPhase('failed');
+          return;
+        }
+        if (out.current?.answer === answer) out.current = null;
+        if (cancelled) return;
+        // Answered with another page than the one asked for: the report shrank while it was read, so it stops here.
+        if (result.kind !== 'list' || result.page !== n) break;
+        read.current = [...read.current, result];
+        // The last page is the latest answer's, and never past 2,000 records.
+        if (n >= Math.min(result.pages, LAST_PAGE)) break;
+        setPages(read.current);
+      }
+      // Every record is drawn before the browser takes its copy of the page.
+      flushSync(() => {
+        setPages(read.current);
+        setFailure(null);
+        setPhase('done');
+      });
+      if (!cancelled) window.print();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [reportId, attempt]);
+
+  useLayoutEffect(() => {
+    if (phase === 'reading' || !focusHeading.current) return;
+    focusHeading.current = false;
+    // Unless the person has moved on, focus was on Try again, which has gone with its alert.
+    const at = document.activeElement;
+    if (at === null || at === document.body) heading.current?.focus();
+  }, [phase, failure]);
+
+  if (notFound) return <NotFound what="report" backTo="/" backLabel="Back to your apps" />;
+
+  /** Reads on from the page that failed; while it reads, its button is held (it keeps focus) and a press does nothing. */
+  function tryAgain() {
+    if (phase !== 'failed') return;
+    focusHeading.current = true;
+    setPhase('reading');
+    setAttempt((n) => n + 1);
+  }
+
+  const readCount = recordsIn(pages);
+  const total = pages.at(-1)?.total ?? 0;
+  const status = phase === 'failed' ? '' : phase === 'done' ? printReadyText(readCount, total)
+    : pages.length === 0 ? LOADING : printReadText(readCount, total);
+  const first = pages[0];
+  const fields = first ? first.columns.map((id) => table.fields.find((f) => f.id === id)).filter((f): f is FieldDef => f !== undefined) : [];
+  const places = failure ? placesOf(failure.error) : null;
+  const failureText = failure ? `${printPartText(failure.read, failure.total)} ${failureMessage(failure.error)}` : '';
+  const landscape = fields.length > PORTRAIT_FIELDS;
+
+  return (
+    <section className={`page wide print-view${landscape ? ' print-landscape' : ''}${fields.length <= ROOMY_FIELDS ? ' print-roomy' : ''}`}>
+      <Link className="back" to={`/reports/${encodeURIComponent(reportId)}`}>Back to the report</Link>
+      <p className="report-of">{table.name}</p>
+      <h1 ref={heading} tabIndex={-1}>{report.name}</h1>
+      <p className="report-words">{describeReport(report, table)}</p>
+      <p className="print-stamp">{[me?.accountName, printed].filter(Boolean).join(' · ')}</p>
+      <p role="status" className="report-range">{status}</p>
+      {failure && places ? (
+        <div key={failure.key} role="alert" className="form-alert report-problems print-keep">
+          <p>{failureText}</p>
+          <ul>{places.map(([place, message]) => <li key={place}>{`${problemPlace(place)}: ${message}`}</li>)}</ul>
+          <Link className="button" to={`/reports/${encodeURIComponent(reportId)}/edit`}>Edit report</Link>
+        </div>
+      ) : null}
+      {failure && !places ? (
+        <div key={failure.key} role="alert" className="form-alert print-keep">
+          <p>{failureText}</p>
+          <button type="button" onClick={tryAgain} {...holdProps(phase === 'reading')}>Try again</button>
+        </div>
+      ) : null}
+      {phase === 'done' && readCount < total ? <p className="print-cut">{printCutText(readCount, total)}</p> : null}
+      {phase === 'done' && readCount === 0 ? <p className="report-empty">{REPORT_MESSAGES.noRecords}</p> : null}
+      {first && readCount > 0 ? (
+        <>
+          <PrintRecords fields={fields} pages={pages} name={report.name} />
+          <ReportTotals table={table} result={first} />
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+/** A group as printed: its head as the server gave it (its whole count and totals) and every record of it that was read. */
+interface PrintGroup { head: ListGroupHead; records: RecordDto[] }
+
+/**
+ * The groups of the pages read, in order. A page's first group that continues the last group read (`continued`, with the
+ * same value) joins it: a group that runs over several pages is one group. Its count and totals are those of its first
+ * head, which the server works out over the whole group, whichever page it is read from; nothing is summed here.
+ */
+function groupsOf(pages: ListResult[]): PrintGroup[] {
+  const groups: PrintGroup[] = [];
+  for (const page of pages) {
+    for (const head of page.groups ?? []) {
+      const records = page.records.slice(head.start, head.start + head.size);
+      const last = groups.at(-1);
+      if (head.continued && last && last.head.value === head.value) last.records.push(...records);
+      else groups.push({ head, records: [...records] });
+    }
+  }
+  return groups;
+}
+
+/** Every record read as tables, whatever the screen: one table for a list with no grouping, one per group otherwise. */
+function PrintRecords({ fields, pages, name }: { fields: FieldDef[]; pages: ListResult[]; name: string }) {
+  if (pages[0]!.groups === null) {
+    return (
+      <div className="report-scroll print-scroll">
+        <table className="report-table print-table" aria-label={name}>
+          <thead><FieldNames fields={fields} /></thead>
+          <tbody>
+            {pages.flatMap((p) => p.records).map((record, n) => <RecordRow key={n} fields={fields} record={record} />)}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+  return groupsOf(pages).map((group, n) => <PrintGroupSection key={n} fields={fields} group={group} />);
+}
+
+/**
+ * A group on paper: its heading (name and whole count), then its table. The table's head begins with a row naming the
+ * group again, `(continued)`: where the group starts its heading covers that row; on a later sheet, where the browser
+ * repeats the head, it is seen.
+ */
+function PrintGroupSection({ fields, group }: { fields: FieldDef[]; group: PrintGroup }) {
+  const id = useId();
+  const { head, records } = group;
+  return (
+    <section className="print-group" aria-labelledby={id}>
+      <div className="print-group-head">
+        <h2 id={id}>{head.label}</h2>
+        <p>{recordsText(head.count)}</p>
+      </div>
+      <div className="report-scroll print-scroll">
+        <table className="report-table print-table" aria-labelledby={id}>
+          <thead>
+            {/* Covered by the heading on screen, which names the group already. */}
+            <tr className="print-continued" aria-hidden="true">
+              <th colSpan={Math.max(1, fields.length)}>{`${head.label} (continued)`}</th>
+            </tr>
+            <FieldNames fields={fields} />
+          </thead>
+          <tbody>
+            {records.map((record, n) => <RecordRow key={n} fields={fields} record={record} />)}
+            {head.totals.length > 0 ? (
+              <tr className="total-row">
+                {fields.map((f, n) => {
+                  const totals = head.totals.filter((t) => t.fieldId === f.id).map((t) => <div key={t.fn}>{totalText(t)}</div>);
+                  return n === 0
+                    ? <th key={f.id} scope="row">{`Total for ${head.label}`}{totals}</th>
+                    : <td key={f.id} className={cellClass(f)}>{totals}</td>;
+                })}
+              </tr>
+            ) : null}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+/** A number, a date or yes/no reads wrongly broken across lines, so its cell keeps it whole; other values wrap. */
+const keptWhole = (f: FieldDef) => f.type === 'number' || f.type === 'date' || f.type === 'checkbox' || f.type === 'rollup'
+  || (f.config?.kind === 'formula' && f.config.resultType !== 'text');
+const cellClass = (f: FieldDef) => (keptWhole(f) ? 'print-whole' : undefined);
+
+function FieldNames({ fields }: { fields: FieldDef[] }) {
+  return <tr>{fields.map((f) => <th key={f.id} scope="col">{f.name}</th>)}</tr>;
+}
+
+/** A record's values as the grid shows them, with no link: on paper there is nothing to open. */
+function RecordRow({ fields, record }: { fields: FieldDef[]; record: RecordDto }) {
+  return <tr>{fields.map((f) => <td key={f.id} className={cellClass(f)}>{displayText(record.values[f.id] ?? null, f)}</td>)}</tr>;
+}
