@@ -114,8 +114,16 @@ test('a save that fails keeps the choice and can be tried again; while a save is
   expect(save).toHaveFocus();
   expect(announced()).toContain(SAVING_HOME);
   expect(tick('Overdue work orders')).toHaveAttribute('aria-disabled', 'true');
+  const was = (tick('Overdue work orders') as HTMLInputElement).checked;
+  tick('Overdue work orders').focus();
   await user.click(tick('Overdue work orders'));
   expect(places()).toHaveLength(3);
+  // The box goes on showing what the page holds, after a click and a Space, and keeps focus.
+  expect((tick('Overdue work orders') as HTMLInputElement).checked).toBe(was);
+  await user.keyboard(' ');
+  expect([(tick('Overdue work orders') as HTMLInputElement).checked, document.activeElement]).toEqual([was, tick('Overdue work orders')]);
+  expect(places()).toHaveLength(3);
+  save.focus();
   const down = within(group('Open work orders by machine, place 1 of 3')).getByRole('button', { name: 'Move down' });
   expect(down).toHaveAttribute('aria-disabled', 'true');
   await user.click(down);

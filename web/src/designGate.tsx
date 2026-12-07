@@ -72,7 +72,7 @@ export function useDesignGate(appId: string, { title, retried: retriedBefore = f
       <Page title={title}>
         {/* A new alert for each failure, so the same words are said again. */}
         <p key={apps.errorUpdatedAt} role="alert" className="form-alert">{`${APPS_UNREAD} ${failureMessage(apps.error)}`}</p>
-        <button type="button" {...holdProps(fetching)} onClick={tryAgain}>Try again</button>
+        <button type="button" className="tap" {...holdProps(fetching)} onClick={tryAgain}>Try again</button>
       </Page>
     );
   }

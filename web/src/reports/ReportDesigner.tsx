@@ -14,7 +14,7 @@ import { rightsOf } from '../access';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { useBarPadding } from '../forms/FormEditor';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
-import { holdProps } from '../tables/hold';
+import { holdProps, holdTick } from '../tables/hold';
 import { bringIntoView } from '../tables/SaveAlert';
 import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
@@ -147,19 +147,40 @@ export function ReportDesigner() {
   return reportId !== undefined ? <EditReportPage key={reportId} reportId={reportId} /> : <NewReportPage key={tableId} tableId={tableId ?? ''} />;
 }
 
-/** What the page shows until its design can be drawn: loading, not found, or a failure to try again. */
-function waiting(query: UseQueryResult<unknown>, what: 'table' | 'report'): ReactNode {
+/**
+ * What the page shows until its design can be drawn: loading, not found, or a failure to try again. Once Try again was
+ * pressed (`retried`), what is drawn in its place takes focus: the failure's Try again again, or the page that says what
+ * is not there; the designer puts it on its heading.
+ */
+function waiting(query: UseQueryResult<unknown>, what: 'table' | 'report', retry: Retry): ReactNode {
   if (query.data) return null;
   if (query.isPending && query.fetchStatus !== 'idle') return <p role="status" className="page">{`Loading ${what}...`}</p>;
-  if (query.error instanceof ApiFailure && query.error.code === 'not_found') return <NotFound what={what} backTo="/" backLabel="Back to your apps" />;
+  if (query.error instanceof ApiFailure && query.error.code === 'not_found') return <NotFound what={what} backTo="/" backLabel="Back to your apps" takeFocus={retry.retried} />;
   if (query.error instanceof ApiFailure && query.error.code === 'unauthenticated') return <p role="status" className="page">{`Loading ${what}...`}</p>;
   if (!query.error) return <p role="status" className="page">{`Loading ${what}...`}</p>;
+  // A new element for each failure, so the same words are said again.
+  return <ReadFailure key={query.errorUpdatedAt} message={query.error.message || UNEXPECTED} retry={retry} onRetry={() => void query.refetch()} />;
+}
+
+function ReadFailure({ message, retry, onRetry }: { message: string; retry: Retry; onRetry(): void }) {
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (retry.retried) button.current?.focus();
+  }, []); // once, as the failure is drawn
   return (
     <Page title="Report">
-      <p role="alert" className="form-alert">{query.error.message || UNEXPECTED}</p>
-      <button type="button" className="tap" onClick={() => void query.refetch()}>Try again</button>
+      <p role="alert" className="form-alert">{message}</p>
+      <button ref={button} type="button" className="tap" onClick={() => { retry.markRetried(); onRetry(); }}>Try again</button>
     </Page>
   );
+}
+
+/** Whether a Try again of the page's reads was pressed: what is drawn in its place then takes focus. */
+interface Retry { retried: boolean; markRetried(): void }
+
+function useRetry(): Retry {
+  const [retried, setRetried] = useState(false);
+  return { retried, markRetried: () => setRetried(true) };
 }
 
 /** The app's tables, which give lookups and rollups their kinds; the page's own table as it was read stands for itself. */
@@ -175,19 +196,20 @@ function tablesMap(table: TableDef, all: TableDef[]): ReadonlyMap<string, TableD
 }
 
 /** The designer for someone who may not design the table: as far as they are concerned there is no such page. */
-function NoDesign() {
-  return <NotFound what="page" backTo="/" backLabel="Back to your apps" />;
+function NoDesign({ takeFocus }: { takeFocus: boolean }) {
+  return <NotFound what="page" backTo="/" backLabel="Back to your apps" takeFocus={takeFocus} />;
 }
 
 function NewReportPage({ tableId }: { tableId: string }) {
   const table = useQuery({ queryKey: tableKey(tableId), queryFn: () => fetchTable(tableId) });
   const tables = useTables(table.data);
-  const wait = waiting(table, 'table');
+  const retry = useRetry();
+  const wait = waiting(table, 'table', retry);
   if (wait || !table.data) return wait;
-  if (!rightsOf(table.data).design) return <NoDesign />;
-  const waitTables = waiting(tables, 'table');
+  if (!rightsOf(table.data).design) return <NoDesign takeFocus={retry.retried} />;
+  const waitTables = waiting(tables, 'table', retry);
   if (waitTables || !tables.data) return waitTables;
-  return <Designer table={table.data} tables={tablesMap(table.data, tables.data)} report={null}
+  return <Designer table={table.data} tables={tablesMap(table.data, tables.data)} report={null} focusHeading={retry.retried}
     save={(input) => createReport(tableId, input)} />;
 }
 
@@ -195,13 +217,14 @@ function EditReportPage({ reportId }: { reportId: string }) {
   const queryClient = useQueryClient();
   const view = useQuery({ queryKey: reportKey(reportId), queryFn: () => fetchReport(reportId) });
   const tables = useTables(view.data?.table);
-  const wait = waiting(view, 'report');
+  const retry = useRetry();
+  const wait = waiting(view, 'report', retry);
   if (wait || !view.data) return wait;
-  if (!rightsOf(view.data.table).design) return <NoDesign />;
-  const waitTables = waiting(tables, 'table');
+  if (!rightsOf(view.data.table).design) return <NoDesign takeFocus={retry.retried} />;
+  const waitTables = waiting(tables, 'table', retry);
   if (waitTables || !tables.data) return waitTables;
   const { report, table } = view.data;
-  return <Designer table={table} tables={tablesMap(table, tables.data)} report={report}
+  return <Designer table={table} tables={tablesMap(table, tables.data)} report={report} focusHeading={retry.retried}
     save={(input, version) => updateReport(reportId, { ...input, version })} create={(input) => createReport(table.id, input)}
     readAgain={() => queryClient.fetchQuery({ queryKey: reportKey(reportId), queryFn: () => fetchReport(reportId), staleTime: 0 })} />;
 }
@@ -268,13 +291,19 @@ interface DesignerProps {
    * it is now.
    */
   readAgain?(): Promise<ReportView>;
+  /** Put focus on the heading once, as the page is drawn (it took the place of a Try again that had focus). */
+  focusHeading?: boolean;
 }
 
 /** What a part's focus target is after an Add, a Remove or a Move, found once the change is drawn. */
 type FocusTarget = { selector: string; fallback?: string };
 
-function Designer({ table, tables, report, save, create, readAgain }: DesignerProps) {
+function Designer({ table, tables, report, save, create, readAgain, focusHeading = false }: DesignerProps) {
   const navigate = useNavigate();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (focusHeading) heading.current?.focus();
+  }, []); // once, as the page is drawn
   const queryClient = useQueryClient();
   const [design, setDesign] = useState(() => startingDesign(table, report));
   // What the page opened with; it asks before leaving only while what it would save differs from this.
@@ -581,7 +610,7 @@ function Designer({ table, tables, report, save, create, readAgain }: DesignerPr
     <AppScope.Provider value={table.appId}>
       <section className="page wide report-design">
         <Link className="back" to={`/tables/${table.id}`}>{`Back to ${table.name}`}</Link>
-        <h1>{report ? `Edit ${report.name}` : 'New report'}</h1>
+        <h1 ref={heading} tabIndex={-1}>{report ? `Edit ${report.name}` : 'New report'}</h1>
         <form noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>
           <div data-name>
             <TextField label="Report name" value={design.name} error={failure?.fields.name} readOnly={held} autoComplete="off"
@@ -739,7 +768,7 @@ function FieldShownLine({ name, on, held, first, last, onShow, onMove }: {
       <MoveButtons first={first} last={last} held={held} onMove={onMove} />
       <div className="line-body">
         <label className="check">
-          <input type="checkbox" checked={on} {...holdProps(held)} onChange={(e) => { if (!held) onShow(e.target.checked); }} />
+          <input type="checkbox" checked={on} {...holdTick(held)} onChange={(e) => { if (!held) onShow(e.target.checked); }} />
           Show
         </label>
       </div>
@@ -1030,7 +1059,7 @@ function TotalsPart({ table, tables, nameOf, fieldLines, totals, body, problems,
                   <div className="line-body totals-fns">
                     {TOTAL_FNS.map((fn) => (
                       <label key={fn} className="check">
-                        <input type="checkbox" checked={totals.some((t) => t.fieldId === line.fieldId && t.fn === fn)} {...holdProps(held)}
+                        <input type="checkbox" checked={totals.some((t) => t.fieldId === line.fieldId && t.fn === fn)} {...holdTick(held)}
                           onChange={(e) => { if (!held) onToggle(line.fieldId, fn, e.target.checked); }} />
                         {TOTAL_NAMES[fn]}
                       </label>

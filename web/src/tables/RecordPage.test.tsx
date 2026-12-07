@@ -981,3 +981,18 @@ test('a record with two person fields says once that the people could not be rea
   expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1);
   expect(screen.getByLabelText('Checked By')).toHaveAttribute('aria-disabled', 'true');
 });
+
+test('a new record picks a person from the people of its table\'s app and sends them by id', async () => {
+  mockApi({ ...base, 'GET /api/tables/t1': { body: withPerson }, 'GET /api/apps/app1/tables': { body: [withPerson] },
+    'GET /api/apps/app1/people': { body: [{ userId: 'u-dana', name: 'Dana Reyes' }, { userId: 'u-miguel', name: 'Miguel Ortiz' }] },
+    'POST /api/tables/t1/records': { status: 201, body: record(7) } });
+  renderApp(<App />, '/tables/t1/records/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Name'), 'Baler');
+  const person = screen.getByLabelText('Assigned To');
+  await vi.waitFor(() => expect([...person.querySelectorAll('option')].map((o) => o.textContent)).toEqual(['No one', 'Dana Reyes', 'Miguel Ortiz']));
+  await user.selectOptions(person, 'Miguel Ortiz');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('heading', { name: /Tractors/ });
+  expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { [NAME_ID]: 'Baler', f_assigned: 'u-miguel' } });
+});

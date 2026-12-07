@@ -1,7 +1,10 @@
-import { screen, within } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
+import { Route, Routes, useNavigate } from 'react-router-dom';
 import { App } from '../App';
+import { NO_RECORDS_RULED } from './RecordGrid';
+import { TablePage } from './TablePage';
 import { appFormsKey } from '../forms/api';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { fileCountsKey } from '../files/api';
@@ -608,4 +611,45 @@ describe('a person who holds a role', () => {
     renderApp(<App />, '/tables/t1');
     expect(await screen.findByText('This table has no fields yet. Use Add field to make the first one.')).toBeInTheDocument();
   });
+
+  test('under a record rule an empty table says no records are there to be seen, whatever the person may do', async () => {
+    const empty = { 'GET /api/tables/t1/records': { body: { items: [], nextCursor: null } } };
+    for (const access of [{ ...CREW, ruled: true }, { ...CREW, add: true, ruled: true }, { ...CREW, design: true, add: true, ruled: true }]) {
+      mockApi({ ...base, ...empty, 'GET /api/tables/t1': { body: { ...table, access } } });
+      const page = renderApp(<App />, '/tables/t1');
+      expect(await screen.findByText(NO_RECORDS_RULED)).toBeInTheDocument();
+      expect(NO_RECORDS_RULED).toBe('No records you can see.');
+      expect(screen.queryByText(/^No records(\.| yet)/)).toBeNull();
+      page.unmount();
+    }
+    // Without a rule, or with ruled false, the sentence is as it was.
+    mockApi({ ...base, ...empty, 'GET /api/tables/t1': { body: { ...table, access: { ...CREW, ruled: false } } } });
+    renderApp(<App />, '/tables/t1');
+    expect(await screen.findByText('No records.')).toBeInTheDocument();
+  });
+});
+
+test('a table deleted while the page moved on to another table drops the deleted table, not the one now shown', async () => {
+  const gate = mockApiHolding({ ...base, 'GET /api/tables/t8': { body: jobs }, 'GET /api/tables/t8/records': { body: { items: [job(1)], nextCursor: null } },
+    'GET /api/tables/t8/forms': { body: [] }, 'DELETE /api/tables/t1': { status: 204 }, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop' }] },
+    'GET /api/apps/app1/tables': { body: [] } }, 'DELETE /api/tables/t1');
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  function Moves() {
+    const navigate = useNavigate();
+    return <button type="button" onClick={() => navigate('/tables/t8')}>Go to Jobs</button>;
+  }
+  renderApp(
+    <Routes>
+      <Route path="/tables/:tableId" element={<><Moves /><TablePage /></>} />
+      <Route path="/apps/:appId" element={<h1>The app</h1>} />
+    </Routes>, '/tables/t1', client);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Delete table' }));
+  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Go to Jobs' }));
+  await screen.findByRole('button', { name: 'Rename table Jobs' });
+  gate.release();
+  await screen.findByRole('heading', { name: 'The app' });
+  expect(client.getQueryData(tableKey('t1'))).toBeUndefined();
+  expect(client.getQueryData(tableKey('t8'))).toEqual(jobs);
 });

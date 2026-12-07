@@ -372,3 +372,19 @@ test('two conditions that pick a person say once that the people could not be re
   expect(screen.getAllByRole('alert')).toHaveLength(1);
   expect(within(cond(3)).getByRole('combobox', { name: 'Person' })).toHaveValue('u-miguel');
 });
+
+test('when the line that spoke for the people is removed, the next line that picks a person says it', async () => {
+  mockApi({ 'GET /api/me': { body: owner },
+    'GET /api/apps/app1/people': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
+  renderApp(<Holder table={assigned} start={{ match: 'any', conditions: [c('f_title', 'is', 'a'), c('f_assigned', 'is', { id: 'u-dana', label: 'Dana Reyes' }),
+    c('f_assigned', 'isNot', { id: 'u-miguel', label: 'Miguel Ortiz' })] }} />);
+  const user = userEvent.setup();
+  expect(await within(cond(2)).findByRole('alert')).toHaveTextContent("The people of this app couldn't be read.");
+  expect(within(cond(3)).queryByRole('alert')).toBeNull();
+  await user.click(within(cond(2)).getByRole('button', { name: 'Remove condition 2' }));
+  // The third line is now the second, and the first that picks a person.
+  expect(within(cond(2)).getByRole('combobox', { name: 'Person' })).toHaveValue('u-miguel');
+  expect(await within(cond(2)).findByRole('alert')).toHaveTextContent("The people of this app couldn't be read.");
+  expect(within(cond(2)).getAllByRole('button', { name: 'Try again' })).toHaveLength(1);
+  expect(screen.getAllByRole('alert')).toHaveLength(1);
+});

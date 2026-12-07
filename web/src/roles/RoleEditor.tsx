@@ -1,16 +1,15 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query';
-import type { AppReportSummary, FieldDef, FieldRule, Filter, RoleBody, RoleDef, RoleInput, TableDef, TableRule } from '@shortline/shared';
+import type { AppReportSummary, FieldRule, Filter, RoleBody, RoleDef, RoleInput, TableDef, TableRule } from '@shortline/shared';
 import { isCalculatedFieldType } from '@shortline/shared/formula';
-import { ROLE_MESSAGES, checkRole, fillsOf, hiddenBy, ruleFields } from '@shortline/shared/roles';
+import { ROLE_MESSAGES, checkRole, hiddenBy } from '@shortline/shared/roles';
 import { ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { useBarPadding } from '../forms/FormEditor';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
 import { AppScope } from '../people/api';
 import { appReportsKey, fetchAppReports } from '../reports/api';
-import { FilterBuilder } from '../reports/FilterBuilder';
 import { holdProps } from '../tables/hold';
 import { bringIntoView } from '../tables/SaveAlert';
 import { failureMessage, listNames, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
@@ -20,25 +19,18 @@ import { fetchAppTables, tablesKey } from '../tables/useRecords';
 import { Page, TextField } from '../ui';
 import { createRole, fetchRole, refreshRoles, roleKey, updateRole } from './api';
 import { SAVED_ROLE, rolesPath } from './RolesPage';
+import { TablePart, byPosition, limitsOf, type Choice } from './TablePart';
+
+export { DELETE_HINT, RULE_NONE, alsoHiddenText, fieldsSummaryText, fillsText, namedByNumberText, reportsLostText } from './TablePart';
 
 export const LEAVE_ROLE = 'Leave this page? The changes to this role will be lost.';
 /** Beside Save while a save is out. */
 export const SAVING_ROLE = 'Saving the role...';
 export const ROLE_HINT = 'A table that is not ticked can\'t be opened by people with this role. A field added later is shown to them until it is hidden here.';
-/** Beside `Delete records` when it is ticked and the role hides a field of the table. */
-export const DELETE_HINT = 'Deleting a record deletes all of it, with any fields and files this role hides.';
-export const RULE_NONE = 'No conditions: every record of this table.';
 export const NO_TABLES = 'This app has no tables yet. Make a table first, then say what this role may do with it.';
 /** After another person's save, beside `Save over their changes`: what pressing it keeps and what it replaces. */
 export const SAVE_OVER_HINT = 'Save over their changes keeps what you chose here and replaces what they saved.';
 
-export const alsoHiddenText = (names: readonly string[]) =>
-  `Also hidden, because they read a hidden field or a table this role can't open: ${names.join(', ')}.`;
-export const namedByNumberText = (field: string) =>
-  `This role hides ${field}, which names this table's records, so its people see them as Record 12, Record 13 and so on.`;
-export const reportsLostText = (names: readonly string[]) =>
-  `People with this role will not see these reports, which use a hidden field: ${names.join(', ')}.`;
-export const fillsText = (name: string) => `A new record is given its maker in ${name} when they set no one.`;
 /** A save of a role that is no longer there (deleted while the page was open); the way back to the roles comes with it. */
 export const ROLE_GONE = 'Not saved. This role was deleted while you were changing it. Your choices are still here: copy what you need, then go back to the roles.';
 /** Over Save when the server finds fields of these tables gone (deleted while the page was open); Reload comes with it. */
@@ -47,19 +39,16 @@ export const fieldsChangedText = (tables: readonly string[]) =>
 /** Said once Reload has read the tables again after `fieldsChangedText`. */
 export const fieldsReadText = (tables: readonly string[]) =>
   `The fields of ${listNames(tables)} were read again. Choices for fields no longer there are left out.`;
+/** Said once Reload has read the tables again, for a table whose record rule names a field that is gone. */
+export const ruleFieldGoneText = (table: string) =>
+  `The rule for ${table} names a field that is no longer there. Change it before saving.`;
 
 const LOADING = 'Loading role...';
 const codeOf = (err: unknown) => (err instanceof ApiFailure ? err.code : null);
 /** A problem's place in a role: a table's rights, fields or rule, and the field or condition within. */
 const PLACE = /^tables\.(.+?)\.(rights|fields|records)(?:\.(.+))?$/;
-const byPosition = (a: FieldDef, b: FieldDef) => a.position - b.position;
 const byName = (a: TableDef, b: TableDef) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || (a.id < b.id ? -1 : 1);
 
-/**
- * One table's choices as the page holds them. What is chosen stays while the table is unticked, so ticking it again
- * restores it. `fields` holds only the role's own read-only and hidden choices; a rule with no conditions is none.
- */
-interface Choice { open: boolean; add: boolean; change: boolean; delete: boolean; export: boolean; fields: Record<string, FieldRule>; records: Filter }
 
 const NO_CONDITIONS: Filter = { match: 'all', conditions: [] };
 /** A table not ticked yet: once ticked, its people may open it and export and print its reports, and nothing more. */
@@ -114,6 +103,19 @@ function problemsOf(body: RoleBody, tables: readonly TableDef[]): Record<string,
     }
   }
   return problems;
+}
+
+/**
+ * Which ticked tables show their fields when first drawn: one whose fields the role limits, and the only ticked table.
+ * The others fold their fields behind their summary line.
+ */
+function firstUnfolded(choices: Record<string, Choice>, tables: readonly TableDef[]): Record<string, boolean> {
+  const hidden = hiddenBy(bodyOf(choices, tables), tables);
+  const ticked = tables.filter((t) => choices[t.id]?.open);
+  return Object.fromEntries(ticked.map((t) => {
+    const limits = limitsOf(t, choices[t.id]!, hidden.get(t.id) ?? new Set());
+    return [t.id, ticked.length === 1 || limits.readOnly + limits.hidden > 0];
+  }));
 }
 
 const sameInput = (a: RoleInput, b: RoleInput) => JSON.stringify(a) === JSON.stringify(b);
@@ -176,6 +178,7 @@ function AppPart({ appId, role, retried: retriedRole = false }: { appId: string;
       const [t, r] = await Promise.all([tables.refetch(), reports.refetch()]);
       if (t.error) throw t.error;
       if (r.error) throw r.error;
+      return t.data ?? [];
     };
     return (
       <AppScope.Provider value={appId}>
@@ -228,18 +231,23 @@ function failureOf(err: unknown, hasPlace: (place: string) => boolean, tables: r
   }
   if (err.code === 'invalid') {
     const places: Record<string, string> = {};
-    const others: string[] = [];
+    let others: string[] = [];
     const changed: string[] = [];
+    // The server's word about the app's tables as a whole, left out when the fields sentence says what to do (Reload).
+    let ofTables: string | null = null;
     for (const [place, message] of Object.entries(err.fields ?? {})) {
       const m = PLACE.exec(place);
       const table = m ? tables.find((t) => t.id === m[1]) : undefined;
       if (m && table && m[2] === 'fields' && m[3] === undefined) {
         if (!changed.includes(table.id)) changed.push(table.id);
       } else if (hasPlace(place)) places[place] = message;
-      else if (!others.includes(message)) others.push(message);
+      else if (!others.includes(message)) {
+        others.push(message);
+        if (place === 'tables') ofTables = message;
+      }
     }
     const names = changed.map((id) => tables.find((t) => t.id === id)!.name);
-    if (changed.length > 0) others.unshift(fieldsChangedText(names));
+    if (changed.length > 0) others = [fieldsChangedText(names), ...others.filter((m) => m !== ofTables)];
     if (others.length > 0) return { failure: { ...none, alert: notSaved(others.join(' ')), reload: true, changed }, places };
     if (Object.keys(places).length > 0) return { failure: none, places };
     if (err.message === ROLE_MESSAGES.tooMany) return { failure: { ...none, alert: notSaved(err.message), reload: true }, places };
@@ -270,8 +278,8 @@ interface EditorProps {
   reports: AppReportSummary[];
   /** Put focus on the heading once drawn (the page was reached by Try again). */
   focusHeading: boolean;
-  /** Reads the app's tables and reports again. */
-  reload(): Promise<void>;
+  /** Reads the app's tables and reports again; answers the tables as now read. */
+  reload(): Promise<TableDef[]>;
 }
 
 function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorProps) {
@@ -301,6 +309,10 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
   const [reloadError, setReloadError] = useState<string | null>(null);
   // What the last Reload read again, said in the bar's status line; keyed, so the same words are said again.
   const [readAgain, setReadAgain] = useState({ text: '', n: 0 });
+  // Which ticked tables show their fields; the others fold them behind a line saying what the role limits of them.
+  const [unfolded, setUnfolded] = useState<Record<string, boolean>>(() => firstUnfolded(startingChoices(role), tables));
+  // Set when a read of Reload answered that the reader may no longer design this app: the page is not there for them.
+  const [refused, setRefused] = useState(false);
   const bar = useBarPadding();
 
   const body = bodyOf(choices, tables);
@@ -308,7 +320,7 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
   const hidden = hiddenBy(body, tables);
   const own = checked ? problemsOf(body, tables) : {};
   const problems = { ...placed, ...own };
-  const leave = useLeaveGuard(!sameInput(input, opened), LEAVE_ROLE);
+  const leave = useLeaveGuard(!refused && !sameInput(input, opened), LEAVE_ROLE);
   const sorted = [...tables].sort(byName);
 
   useEffect(() => {
@@ -336,10 +348,26 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
     return m[2] === 'records' && /^\d+$/.test(m[3]) && Number(m[3]) < c.records.conditions.length;
   }
 
+  /** What the last Reload said is no longer news once the person changes something or saves. */
+  const clearReadAgain = () => setReadAgain((last) => (last.text === '' ? last : { text: '', n: last.n }));
+
   function changeTable(tableId: string, next: Choice) {
     if (out.current) return;
-    setChoices((all) => ({ ...all, [tableId]: next }));
-    setPlaced((all) => Object.fromEntries(Object.entries(all).filter(([place]) => !place.startsWith(`tables.${tableId}.`))));
+    const all = { ...choices, [tableId]: next };
+    setChoices(all);
+    setPlaced((placedNow) => Object.fromEntries(Object.entries(placedNow).filter(([place]) => !place.startsWith(`tables.${tableId}.`))));
+    clearReadAgain();
+    // A table just ticked shows its fields on the same terms as at the page's first draw.
+    if (next.open && !choices[tableId]?.open) setUnfolded((now) => ({ ...now, [tableId]: firstUnfolded(all, tables)[tableId] ?? false }));
+  }
+
+  /** Unfolds the tables a problem sits in the fields of, so focus can reach it. */
+  function unfoldFor(places: readonly string[]) {
+    const ids = places.flatMap((place) => {
+      const m = PLACE.exec(place);
+      return m && m[2] === 'fields' ? [m[1]!] : [];
+    });
+    if (ids.length > 0) setUnfolded((now) => ({ ...now, ...Object.fromEntries(ids.map((id) => [id, true])) }));
   }
 
   function failed(next: Failure) {
@@ -353,7 +381,10 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
     if (out.current) return;
     setChecked(true);
     setReloadError(null);
-    if (Object.keys(problemsOf(body, tables)).length > 0) {
+    clearReadAgain();
+    const found = problemsOf(body, tables);
+    if (Object.keys(found).length > 0) {
+      unfoldFor(Object.keys(found));
       setPlaced({});
       setFailure(null);
       setToProblems((n) => n + 1);
@@ -369,6 +400,7 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
       navigate(rolesPath(appId), { state: SAVED_ROLE });
     } catch (err) {
       const answer = failureOf(err, hasPlace, tables, role !== null);
+      unfoldFor(Object.keys(answer.places));
       setPlaced(answer.places);
       failed(answer.failure);
       setToProblems((n) => n + 1);
@@ -421,11 +453,31 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
           throw err;
         }
       }
-      await reload();
+      const now = await reload();
       setFailure(null);
-      const names = changed.flatMap((id) => tables.filter((t) => t.id === id).map((t) => t.name));
-      if (names.length > 0) setReadAgain((last) => ({ text: fieldsReadText(names), n: last.n + 1 }));
+      // A rule that names a field now gone must be changed by hand: that is said for its table. Choices for fields gone
+      // are left out of what is sent, and that is said for every other table that changed, and for a ruled one whose
+      // own field choices were dropped.
+      const ruled: string[] = [];
+      const dropped: string[] = [];
+      for (const id of changed) {
+        const was = tables.find((t) => t.id === id);
+        const is = now.find((t) => t.id === id);
+        if (!was) continue;
+        const has = (fieldId: string) => is?.fields.some((f) => f.id === fieldId) ?? false;
+        const c = choices[id];
+        const ruleGone = c?.open === true && c.records.conditions.some((cond) => !has(cond.fieldId));
+        if (ruleGone) ruled.push(was.name);
+        if (!ruleGone || Object.keys(c!.fields).some((fieldId) => !has(fieldId))) dropped.push(was.name);
+      }
+      const said = [...ruled.map(ruleFieldGoneText), ...(dropped.length > 0 ? [fieldsReadText(dropped)] : [])].join(' ');
+      if (said !== '') setReadAgain((last) => ({ text: said, n: last.n + 1 }));
     } catch (err) {
+      // A reader who may no longer design the app is shown what the gate shows them: the page is not there.
+      if (codeOf(err) === 'forbidden') {
+        setRefused(true);
+        return;
+      }
       setReloadError(failureMessage(err));
       setFailures((n) => n + 1);
     } finally {
@@ -435,6 +487,7 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
 
   const hold = holdProps(saving);
   const alert = reloadError ?? failure?.alert ?? null;
+  if (refused) return <NotFound what="page" backTo="/" backLabel="Back to your apps" takeFocus />;
 
   return (
     <section className="page role-editor">
@@ -446,141 +499,34 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
             onChange={(e) => {
               if (out.current) return;
               setName(e.target.value);
+              clearReadAgain();
               setPlaced((all) => Object.fromEntries(Object.entries(all).filter(([place]) => place !== 'name')));
             }} />
         </div>
         <p className="hint">{ROLE_HINT}</p>
         {tables.length === 0 ? <p className="hint">{NO_TABLES}</p> : sorted.map((table) => (
           <TablePart key={table.id} table={table} tables={tables} choice={choices[table.id] ?? NEW_CHOICE} hidden={hidden.get(table.id) ?? new Set()}
-            problems={problems} reports={reports.filter((r) => r.tableId === table.id)} held={saving} onChange={(next) => changeTable(table.id, next)} />
+            problems={problems} reports={reports.filter((r) => r.tableId === table.id)} held={saving} unfolded={unfolded[table.id] === true}
+            onFold={() => setUnfolded((now) => ({ ...now, [table.id]: now[table.id] !== true }))} onChange={(next) => changeTable(table.id, next)} />
         ))}
-        <div ref={bar} className="design-actions">
-          {alert ? (
-            // A new element for each failure, so words that repeat the last ones are said again.
-            <div key={failures} ref={alertBox} role="alert" tabIndex={-1} className="form-alert grid-alert save-alert">
+        {/* In the page, above the bar: the bar itself keeps only Save and its one-line status, so it stays small on a phone. */}
+        {alert ? (
+          // A new element for each failure, so words that repeat the last ones are said again.
+          <div key={failures} ref={alertBox} role="alert" tabIndex={-1} className="form-alert grid-alert save-alert">
               <span>{alert}</span>
               {failure?.overwrite && !reloadError ? <span className="save-over-hint">{SAVE_OVER_HINT}</span> : null}
               {failure?.tryAgain && !reloadError ? <button type="button" {...hold} onClick={() => { if (!saving) void submit(); }}>Try again</button> : null}
               {failure?.overwrite && !reloadError ? <button type="button" {...hold} onClick={() => { if (!saving) void saveOver(); }}>Save over their changes</button> : null}
               {failure?.reload ? <button type="button" {...holdProps(reloading || saving)} onClick={() => void reloadTables()}>Reload</button> : null}
               {failure?.gone && !reloadError ? <Link className="button" to={rolesPath(appId)}>Back to roles</Link> : null}
-            </div>
-          ) : null}
+          </div>
+        ) : null}
+        <div ref={bar} className="design-actions">
           <p role="status" className="list-problem">{saving ? SAVING_ROLE : readAgain.text ? <span key={readAgain.n}>{readAgain.text}</span> : ''}</p>
           <button type="submit" className="primary" {...hold}>Save</button>
         </div>
       </form>
       {leave.prompt}
     </section>
-  );
-}
-
-interface TablePartProps {
-  table: TableDef;
-  /** Every table of the app, for what lookups and rollups read. */
-  tables: readonly TableDef[];
-  choice: Choice;
-  /** The table's fields the role's people do not receive, by its own choice or following from it. */
-  hidden: ReadonlySet<string>;
-  /** Every problem of the role, by place. */
-  problems: Record<string, string>;
-  /** The table's reports. */
-  reports: AppReportSummary[];
-  held: boolean;
-  onChange(next: Choice): void;
-}
-
-const RIGHTS = [['add', 'Add records'], ['change', 'Change records'], ['delete', 'Delete records'], ['export', 'Export and print']] as const;
-
-/** One table's part: whether the role opens it, and when it does, what its people may do, each field, and which records. */
-function TablePart({ table, tables, choice, hidden, problems, reports, held, onChange }: TablePartProps) {
-  const id = useId();
-  const at = `tables.${table.id}`;
-  const hold = holdProps(held);
-  const take = (next: Partial<Choice>) => { if (!held) onChange({ ...choice, ...next }); };
-  const fields = [...table.fields].sort(byPosition);
-  const ruleIds = new Set(ruleFields(table).map((f) => f.id));
-  const alsoHidden = fields.filter((f) => hidden.has(f.id) && choice.fields[f.id] !== 'hidden');
-  const label = table.labelFieldId !== null ? fields.find((f) => f.id === table.labelFieldId) : undefined;
-  const lost = reports.filter((r) => r.uses.some((f) => hidden.has(f)) || (r.kind === 'list' && r.columns.length > 0 && r.columns.every((f) => hidden.has(f))));
-  // A field the role hides is not one its people see filled: the rule can't use it, and says so at Save.
-  const fills = fillsOf(choice.records, table).flatMap((fieldId) => fields.filter((f) => f.id === fieldId && !hidden.has(f.id)).map((f) => f.name));
-  const byId = new Map(tables.map((t) => [t.id, t]));
-  const ruleProblems: Record<string, string> = {};
-  for (const [place, message] of Object.entries(problems)) {
-    if (place === `${at}.records`) ruleProblems.filter = message;
-    else if (place.startsWith(`${at}.records.`)) ruleProblems[`filter.${place.slice(`${at}.records.`.length)}`] = message;
-  }
-  const rightsProblem = problems[`${at}.rights`];
-  const fieldsProblem = problems[`${at}.fields`];
-  const alsoId = `${id}-also`;
-  const deleteHint = choice.delete && hidden.size > 0;
-
-  return (
-    <fieldset className="design-part role-table" data-table={table.id}>
-      <legend>{table.name}</legend>
-      <label className="check role-open">
-        <input type="checkbox" checked={choice.open} {...hold} onChange={(e) => take({ open: e.target.checked })} />
-        Can open this table
-      </label>
-      {choice.open ? (
-        <>
-          <fieldset className="role-rights" data-part="rights" aria-describedby={rightsProblem ? `${id}-rights` : undefined}>
-            <legend>What people may do</legend>
-            {RIGHTS.map(([key, text]) => (
-              <div key={key}>
-                <label className="check">
-                  <input type="checkbox" checked={choice[key]} {...hold} aria-describedby={key === 'delete' && deleteHint ? `${id}-delete` : undefined}
-                    onChange={(e) => take({ [key]: e.target.checked })} />
-                  {text}
-                </label>
-                {key === 'delete' && deleteHint ? <p id={`${id}-delete`} className="hint role-delete-hint">{DELETE_HINT}</p> : null}
-              </div>
-            ))}
-            {rightsProblem ? <p id={`${id}-rights`} className="field-error">{rightsProblem}</p> : null}
-          </fieldset>
-          <h3 id={`${id}-fields`} className="role-caption">Fields</h3>
-          <ul className="role-fields" data-part="fields" aria-labelledby={`${id}-fields`} aria-describedby={fieldsProblem ? `${id}-fields-problem` : undefined}>
-            {fields.map((field) => {
-              const ownRule = choice.fields[field.id];
-              const calculated = isCalculatedFieldType(field.type);
-              const follows = hidden.has(field.id) && ownRule !== 'hidden';
-              const value = follows ? 'hidden' : ownRule === 'hidden' ? 'hidden' : ownRule === 'readOnly' && !calculated ? 'readOnly' : 'shown';
-              const problem = problems[`${at}.fields.${field.id}`];
-              const selectId = `${id}-field-${field.id}`;
-              const described = [problem ? `${selectId}-problem` : null, follows ? alsoId : null].filter(Boolean).join(' ');
-              return (
-                <li key={field.id} data-field={field.id} className="role-field">
-                  <label htmlFor={selectId}>{field.name}</label>
-                  <select id={selectId} value={value} {...holdProps(held || follows)} aria-invalid={problem ? true : undefined}
-                    aria-describedby={described || undefined}
-                    onChange={(e) => {
-                      if (held || follows) return;
-                      const rest = Object.fromEntries(Object.entries(choice.fields).filter(([fid]) => fid !== field.id));
-                      const next = e.target.value;
-                      take({ fields: next === 'readOnly' || next === 'hidden' ? { ...rest, [field.id]: next } : rest });
-                    }}>
-                    <option value="shown">Shown</option>
-                    {calculated ? null : <option value="readOnly">Read-only</option>}
-                    <option value="hidden">Hidden</option>
-                  </select>
-                  {problem ? <p id={`${selectId}-problem`} className="field-error">{problem}</p> : null}
-                </li>
-              );
-            })}
-          </ul>
-          {fieldsProblem ? <p id={`${id}-fields-problem`} className="field-error">{fieldsProblem}</p> : null}
-          {alsoHidden.length > 0 ? <p id={alsoId} className="hint">{alsoHiddenText(alsoHidden.map((f) => f.name))}</p> : null}
-          {label && hidden.has(label.id) ? <p className="hint">{namedByNumberText(label.name)}</p> : null}
-          {lost.length > 0 ? <p className="hint">{reportsLostText(lost.map((r) => r.name))}</p> : null}
-          <div data-part="rule">
-            <FilterBuilder table={table} tables={byId} filter={choice.records} problems={ruleProblems} held={held}
-              onChange={(records) => take({ records })} legend="Which records" emptyHint={RULE_NONE}
-              offer={(f) => ruleIds.has(f.id) && !hidden.has(f.id)} />
-            {fills.map((fieldName) => <p key={fieldName} className="hint">{fillsText(fieldName)}</p>)}
-          </div>
-        </>
-      ) : null}
-    </fieldset>
   );
 }

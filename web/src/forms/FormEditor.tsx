@@ -6,7 +6,7 @@ import { TODAY_DEFAULT, formDesignProblems, isFormInputField } from '@shortline/
 import { rightsOf } from '../access';
 import { ApiFailure, formErrors, UNEXPECTED } from '../api/client';
 import { CellEditor } from '../tables/CellEditor';
-import { holdProps } from '../tables/hold';
+import { holdProps, holdTick } from '../tables/hold';
 import { LinkPicker } from '../tables/LinkPicker';
 import { NotFound } from '../tables/TablePage';
 import { bringIntoView } from '../tables/SaveAlert';
@@ -426,14 +426,14 @@ function DesignLine({ field, line, message, held, first, last, onChange, onMove 
               <>
                 <label className="check">
                   <input type="checkbox" checked={line.required || field.required} disabled={field.required}
-                    aria-describedby={field.required ? `${id}-table-required` : undefined} {...hold}
+                    aria-describedby={field.required ? `${id}-table-required` : undefined} {...holdTick(held)}
                     onChange={(e) => { if (!held) onChange({ required: e.target.checked }); }} />
                   Required
                 </label>
                 {field.required ? <p id={`${id}-table-required`} className="hint">The table requires this field</p> : null}
                 {attachment ? null : (
                   <label className="check">
-                    <input type="checkbox" checked={line.keep} {...hold} onChange={(e) => { if (!held) onChange({ keep: e.target.checked }); }} />
+                    <input type="checkbox" checked={line.keep} {...holdTick(held)} onChange={(e) => { if (!held) onChange({ keep: e.target.checked }); }} />
                     Keep for the next entry
                   </label>
                 )}
@@ -443,7 +443,7 @@ function DesignLine({ field, line, message, held, first, last, onChange, onMove 
           </>
         ) : (
           <label className="check">
-            <input type="checkbox" checked={line.on === 'shown'} {...hold} onChange={(e) => { if (!held) onChange({ on: e.target.checked ? 'shown' : 'off' }); }} />
+            <input type="checkbox" checked={line.on === 'shown'} {...holdTick(held)} onChange={(e) => { if (!held) onChange({ on: e.target.checked ? 'shown' : 'off' }); }} />
             Show
           </label>
         )}
@@ -487,7 +487,7 @@ function DefaultInput({ field, line, held, onChange }: { field: FieldDef; line: 
         readOnly={held} locked={field.type === 'date' && line.today} onCommit={(value) => take({ value })} />
       {field.type === 'date' ? (
         <label className="check">
-          <input type="checkbox" checked={line.today} {...holdProps(held)} onChange={(e) => take({ today: e.target.checked, value: null })} />
+          <input type="checkbox" checked={line.today} {...holdTick(held)} onChange={(e) => take({ today: e.target.checked, value: null })} />
           Today
         </label>
       ) : null}

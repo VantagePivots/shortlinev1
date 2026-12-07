@@ -6,7 +6,7 @@ import { PERSON_MESSAGES } from '@shortline/shared/roles';
 import { AppScope } from '../people/api';
 import { PersonPicker } from '../people/PersonPicker';
 import { LinkPicker } from '../tables/LinkPicker';
-import { holdProps } from '../tables/hold';
+import { holdProps, holdTick } from '../tables/hold';
 
 export interface FilterBuilderProps {
   table: TableDef;
@@ -352,7 +352,7 @@ function ValueInput({ id, kind, op, field, value, held, describe, problem, quiet
             <legend className="field-caption">Choices</legend>
             {shown.map((choice) => (
               <label key={choice} className="check">
-                <input type="checkbox" checked={picked.includes(choice)} {...hold} onChange={(e) => toggle(choice, e.target.checked)} />
+                <input type="checkbox" checked={picked.includes(choice)} {...holdTick(held)} onChange={(e) => toggle(choice, e.target.checked)} />
                 {options.includes(choice) ? choice : `${choice} (no longer a choice)`}
               </label>
             ))}

@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import type { UserValue } from '@shortline/shared';
 import { mockApi, mockApiGated, renderApp } from '../test-utils';
 import { AppScope } from './api';
-import { PersonPicker } from './PersonPicker';
+import { PersonPicker, plainName } from './PersonPicker';
 
 const people = [{ userId: 'u-dana', name: 'Dana Reyes' }, { userId: 'u-miguel', name: 'Miguel Ortiz' }];
 const PEOPLE = 'GET /api/apps/app1/people';
@@ -84,4 +84,12 @@ test('a picker drawn outside an AppScope is a mistake of the page, and says so l
   } finally {
     errors.mockRestore();
   }
+});
+
+test('a bracketed line is a plain name only when another person of the list shares it', () => {
+  const a = { userId: 'u1', name: 'Dana Reyes (dana@example.com)' };
+  const b = { userId: 'u2', name: 'Dana Reyes (dana.r@example.com)' };
+  const own = { userId: 'u3', name: 'Sam (night shift)' };
+  const alone = { userId: 'u4', name: 'Lee Park (lee@example.com)' };
+  expect([a, b, own, alone].map((p) => plainName(p, [a, b, own, alone]))).toEqual(['Dana Reyes', 'Dana Reyes', 'Sam (night shift)', 'Lee Park (lee@example.com)']);
 });

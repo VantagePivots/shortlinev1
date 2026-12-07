@@ -1,6 +1,6 @@
 import { useContext, useId, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import type { UserValue } from '@shortline/shared';
+import type { Person, UserValue } from '@shortline/shared';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { AppScope, fetchPeople, peopleKey } from './api';
@@ -15,6 +15,21 @@ const KEPT_FOR = 5 * 60 * 1000;
 /** The people of an app: read once, kept a while, and shared by every picker and notice of that app. */
 export function usePeople(appId: string) {
   return useQuery({ queryKey: peopleKey(appId), queryFn: () => fetchPeople(appId), staleTime: KEPT_FOR });
+}
+
+/** A line of the people list that tells a person apart by their email: the name, a space, and the email in brackets. */
+const NAMESAKE = /^(.*) \(([^()]*@[^()]*)\)$/;
+
+/**
+ * A person's plain name, as a record holds it. The people list names two people of one name with their emails in
+ * brackets (`Dana Reyes (dana@example.com)`); a name is taken as such only when another line of the list is bracketed
+ * the same way, so a name of someone's own that ends in brackets is kept whole.
+ */
+export function plainName(person: Person, list: readonly Person[]): string {
+  const own = NAMESAKE.exec(person.name);
+  if (!own) return person.name;
+  const name = own[1]!;
+  return list.some((p) => p.userId !== person.userId && NAMESAKE.exec(p.name)?.[1] === name) ? name : person.name;
 }
 
 /** The app whose people a picker lists. A picker drawn outside an `AppScope` is a page that forgot to give one. */
@@ -113,7 +128,8 @@ export function PersonPicker({ value, label, id, required = false, readOnly = fa
     if (chosen === '') return onCommit(null);
     if (value !== null && chosen === value.id) return onCommit(value);
     const person = list.find((p) => p.userId === chosen);
-    if (person) onCommit({ id: person.userId, label: person.name });
+    // The plain name, which is what the record answers once saved: the value reads the same before and after the save.
+    if (person) onCommit({ id: person.userId, label: plainName(person, list) });
   }
 
   return (

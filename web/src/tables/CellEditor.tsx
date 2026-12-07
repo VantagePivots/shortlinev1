@@ -3,7 +3,7 @@ import type { CellValue, FieldDef, LinkValue } from '@shortline/shared';
 import { NUMBER_TEXT } from '@shortline/shared/formula';
 import { PersonPicker } from '../people/PersonPicker';
 import { LinkPicker } from './LinkPicker';
-import { holdProps } from './hold';
+import { holdProps, holdTick } from './hold';
 import { RetryButton } from './RetryButton';
 import { isLinkValue } from './values';
 
@@ -120,8 +120,8 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
     'aria-required': required ? true : undefined,
     'aria-describedby': error ? errorId : undefined,
   };
-  // A read-only list or tick box is kept from changing at the press, so it never shows another value even for a moment;
-  // Tab still moves on.
+  // A read-only list is kept from changing at the press, and a read-only tick box takes nothing at its change (`holdTick`),
+  // so neither shows a value the record does not hold; Tab still moves on.
   const hold = holdProps(readOnly);
   const message = error ? <p id={errorId} className="field-error cell-error">{error}</p> : null;
   const retryButton = onRetry && !locked ? <RetryButton failure={failure} onRetry={onRetry} className="cell-retry" /> : null;
@@ -141,7 +141,7 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
   if (field.type === 'checkbox') {
     return (
       <div className="cell">
-        <input {...common} type="checkbox" className="cell-check" disabled={locked} checked={value === true} onChange={(e) => { if (!readOnly) onCommit(e.target.checked); }} onKeyDown={escape} {...hold} />
+        <input {...common} type="checkbox" className="cell-check" disabled={locked} checked={value === true} onChange={(e) => { if (!readOnly) onCommit(e.target.checked); }} onKeyDown={escape} {...holdTick(readOnly)} />
         {retryButton}
         {message}
       </div>

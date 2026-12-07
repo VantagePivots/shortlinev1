@@ -6,6 +6,7 @@ import { App } from '../App';
 import { peopleKey } from '../people/api';
 import { mockApi, mockApiGated, mockApiHolding, owner, renderApp } from '../test-utils';
 import { roleRoutes } from './fixtures';
+import { PEOPLE_ROLES_STALE, ROLE_BEING_READ } from './PeoplePage';
 
 const members: AppMember[] = [
   { userId: 'u1', name: 'Ben Calaway', email: 'ben@example.com', pending: false, role: 'owner' },
@@ -227,6 +228,8 @@ test('after the apps could not be read, Try again puts focus on the page it draw
   renderApp(<App />, '/apps/app1/people');
   const user = userEvent.setup();
   expect(await screen.findByRole('alert')).toHaveTextContent("Your apps couldn't be read");
+  // A full tap tall, as every Try again is.
+  expect(screen.getByRole('button', { name: 'Try again' })).toHaveClass('tap');
   mockApi(routes);
   await user.click(screen.getByRole('button', { name: 'Try again' }));
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'People' })).toHaveFocus());
@@ -245,4 +248,47 @@ test('a person who has left the account: their line goes, focus goes to the head
   await waitFor(() => expect(screen.queryByLabelText('Role of sam@example.com')).toBeNull());
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'People' })).toHaveFocus());
   expect(screen.getByRole('status')).toHaveTextContent('sam@example.com is no longer in this account.');
+});
+
+test('while Try again reads the roles again, the line over the page still names the roles', async () => {
+  const gate = mockApiGated({ ...routes, [PUT]: { body: { ...members[3]!, role: 'role1' } } }, ['GET /api/apps/app1/roles']);
+  const read = gate('GET /api/apps/app1/roles');
+  read.release();
+  renderApp(<App />, '/apps/app1/people');
+  const user = userEvent.setup();
+  await user.selectOptions(await screen.findByLabelText('Role of sam@example.com'), 'Shop crew');
+  read.after = busy;
+  read.release();
+  expect(await screen.findByRole('alert')).toHaveTextContent(`${PEOPLE_ROLES_STALE} Someone else is changing this app. Try again.`);
+  read.after = null;
+  const retry = screen.getByRole('button', { name: 'Try again' });
+  await user.click(retry);
+  expect(retry).toHaveAttribute('aria-disabled', 'true');
+  expect(screen.getByRole('alert')).toHaveTextContent(`${PEOPLE_ROLES_STALE} Someone else is changing this app. Try again.`);
+  read.release();
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+});
+
+test('a role that neither the roles read again nor the people read again bring is said, with Try again that reads both once more', async () => {
+  const mechanics = [{ id: 'role2', name: 'Office', people: 1 }, { id: 'role1', name: 'Shop crew', people: 3 }, { id: 'role9', name: 'Mechanics', people: 1 }];
+  const gate = mockApiGated({ ...routes, 'GET /api/apps/app1/members': { body: withNine } }, ['GET /api/apps/app1/roles']);
+  const read = gate('GET /api/apps/app1/roles');
+  read.release();
+  read.release();
+  renderApp(<App />, '/apps/app1/people');
+  const user = userEvent.setup();
+  const select = await screen.findByLabelText('Role of Miguel Ortiz');
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(new RegExp(`^${PEOPLE_ROLES_STALE.replace(/[.()]/g, '\\$&')}$`));
+  expect([select.querySelector('option:checked')?.textContent, gets('/api/apps/app1/roles'), gets('/api/apps/app1/members')]).toEqual([ROLE_BEING_READ, 2, 2]);
+  const retry = within(alert.parentElement!).getByRole('button', { name: 'Try again' });
+  expect(retry).toHaveClass('tap');
+  read.after = { body: mechanics };
+  await user.click(retry);
+  expect(retry).toHaveAttribute('aria-disabled', 'true');
+  await user.click(retry);
+  read.release();
+  await waitFor(() => expect(select.querySelector('option:checked')?.textContent).toBe('Mechanics'));
+  expect([screen.queryByRole('alert'), gets('/api/apps/app1/roles'), gets('/api/apps/app1/members')]).toEqual([null, 3, 3]);
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'People' })).toHaveFocus());
 });

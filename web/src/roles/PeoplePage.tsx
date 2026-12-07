@@ -42,6 +42,12 @@ export const roleSavedText = (person: string, place: SavedPlace) =>
       : place.role === null ? `${person} now has a role in this app.`
         : `${person} now has the role ${place.role}.`;
 
+/**
+ * What the page could not read, said over what it still shows: the people or the roles, with the failure, or no failure
+ * when a role a person holds was in neither read again. `at` keys its alert, so each new one is said.
+ */
+interface Unread { error: Error | null; at: number; of: 'people' | 'roles' }
+
 /** A role id a member holds that the roles list as read does not name. */
 const unreadRole = (role: string | null, roles: readonly RoleSummary[]) =>
   role !== null && role !== 'owner' && role !== ADMIN && !roles.some((r) => r.id === role);
@@ -80,8 +86,9 @@ function People({ appId }: { appId: string }) {
   // The last save, keyed so the same words said twice are heard twice.
   const [said, setSaid] = useState<{ text: string; n: number } | null>(null);
   const say = (text: string | null) => setSaid((last) => (text === null ? null : { text, n: (last?.n ?? 0) + 1 }));
-  // The read failure Try again is asking about again: it stays on screen, with its button held, until the reads are answered.
-  const [retrying, setRetrying] = useState<{ error: Error; at: number } | null>(null);
+  // What Try again is asking about again (a read that failed, or a role neither read brought): it stays on screen, with its
+  // button held, until the reads are answered.
+  const [retrying, setRetrying] = useState<Unread | null>(null);
   const focusOnPage = useRef(false);
   const retryButton = useRef<HTMLButtonElement>(null);
   // Set once the page is drawn after the apps list's Try again (its button is gone): the heading takes focus.
@@ -97,6 +104,9 @@ function People({ appId }: { appId: string }) {
   const roleList = roles.data;
   const ready = list !== undefined && roleList !== undefined;
   const unknown = ready ? [...new Set(list.map((m) => m.role).filter((r): r is string => unreadRole(r, roleList)))] : [];
+  // A role held that the roles, and then the people, were read again for and still did not bring: the page says the roles
+  // offered may be out of date, and Try again reads both again.
+  const unbrought = !fetching && unknown.length > 0 && unknown.every((id) => rolesAskedFor.includes(id) && membersAskedFor.includes(id));
 
   // A role held that the list does not name was made after the list was read: the roles are read again, once. If that read
   // does not bring it either, the role is gone and the people list is the older one: the people are read again, once.
@@ -127,7 +137,7 @@ function People({ appId }: { appId: string }) {
     setRetrying(null);
     const active = document.activeElement;
     const stayed = active === null || active === document.body || active === retryButton.current;
-    if (focusOnPage.current && !unread && stayed) heading.current?.focus();
+    if (focusOnPage.current && !unread && !unbrought && stayed) heading.current?.focus();
     focusOnPage.current = false;
   });
 
@@ -145,19 +155,23 @@ function People({ appId }: { appId: string }) {
   if (gate.element) return gate.element;
 
   /** Asks again for what could not be read; while it is asked for, the button is held (focus stays on it). */
+  const rerunning = retrying !== null && fetching;
+  const failure: Unread | null = rerunning ? retrying
+    : unread && !isSessionEnded(unread.error) ? { error: unread.error, at: unread.errorUpdatedAt, of: unread === members ? 'people' : 'roles' }
+      : unbrought ? { error: null, at: members.dataUpdatedAt + roles.dataUpdatedAt, of: 'roles' } : null;
+
+  /** Asks again for what could not be read, or for both when a role held was in neither; once for each press. */
   function tryAgain() {
-    if (retrying || fetching || !unread) return;
+    if (retrying || fetching || !failure) return;
     focusOnPage.current = true;
-    setRetrying({ error: unread.error, at: unread.errorUpdatedAt });
-    if (members.isError) void members.refetch();
-    if (roles.isError) void roles.refetch();
+    setRetrying(failure);
+    if (unbrought || members.isError) void members.refetch();
+    if (unbrought || roles.isError) void roles.refetch();
   }
 
-  const rerunning = retrying !== null && fetching;
-  const failure = rerunning ? retrying
-    : unread && !isSessionEnded(unread.error) ? { error: unread.error, at: unread.errorUpdatedAt, of: unread === members ? 'people' : 'roles' } : null;
   const loading = gate.waiting || (design && !ready && !failure) || rerunning;
-  const stale = failure && 'of' in failure && failure.of === 'roles' ? PEOPLE_ROLES_STALE : PEOPLE_STALE;
+  const stale = failure?.of === 'roles' ? PEOPLE_ROLES_STALE : PEOPLE_STALE;
+  const failureText = failure === null ? '' : failure.error === null ? stale : ready ? `${stale} ${failureMessage(failure.error)}` : failureMessage(failure.error);
   const names = list ? namesOf(list) : new Map<string, string>();
   const isOwner = me?.isOwner === true;
 
@@ -174,8 +188,8 @@ function People({ appId }: { appId: string }) {
       <p role="status" className="hint">{loading ? LOADING : said ? <span key={said.n}>{said.text}</span> : null}</p>
       {failure ? (
         <div className="people-unread">
-          <p key={failure.at} role="alert" className="form-alert">{ready ? `${stale} ${failureMessage(failure.error)}` : failureMessage(failure.error)}</p>
-          <button ref={retryButton} type="button" {...holdProps(rerunning)} onClick={tryAgain}>Try again</button>
+          <p key={failure.at} role="alert" className="form-alert">{failureText}</p>
+          <button ref={retryButton} type="button" className="tap" {...holdProps(rerunning)} onClick={tryAgain}>Try again</button>
         </div>
       ) : null}
       {ready && roleList.length === 0 ? (

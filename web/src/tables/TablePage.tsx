@@ -89,28 +89,31 @@ export function TablePage() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const table = useQuery({ queryKey: tableKey(tableId), queryFn: () => fetchTable(tableId) });
-  // Set once the table is deleted, as the page leaves.
-  const deleted = useRef(false);
+  // The id of the table deleted, set as the page leaves; cleared once its table and records are dropped.
+  const deleted = useRef<string | null>(null);
 
   const remove = useMutation({
-    mutationFn: () => api<void>('DELETE', tablePath(tableId)),
-    onSuccess: async () => {
+    mutationFn: (id: string) => api<void>('DELETE', tablePath(id)),
+    onSuccess: async (_answer, id) => {
       const appId = table.data?.appId;
-      if (appId) await Promise.all([queryClient.invalidateQueries({ queryKey: tablesKey(appId) }), formsOfDeletedTable(queryClient, { id: tableId, appId }),
-        reportsOfDeletedTable(queryClient, { id: tableId, appId })]);
-      deleted.current = true;
+      if (appId) await Promise.all([queryClient.invalidateQueries({ queryKey: tablesKey(appId) }), formsOfDeletedTable(queryClient, { id, appId }),
+        reportsOfDeletedTable(queryClient, { id, appId })]);
+      deleted.current = id;
       navigate(appId ? `/apps/${appId}` : '/', { replace: true });
     },
     onError: (err) => setDeleteError(err instanceof ApiFailure ? err.message : 'Something went wrong. Try again.'),
   });
 
-  // The table and its records went with it; both are dropped once the page that showed them has gone. Dropped any
-  // sooner (the delete's answer is handled before the navigation away finishes), the page still on screen would read the
-  // table again, draw its grid afresh and ask for its records again.
+  // The table and its records went with it; both are dropped once the page that showed them has gone, or has moved on to
+  // another table. Dropped any sooner (the delete's answer is handled before the navigation away finishes), the page still
+  // on screen would read the table again, draw its grid afresh and ask for its records again. The table dropped is the one
+  // deleted, never the one the page shows by then.
   useEffect(() => () => {
-    if (!deleted.current) return;
-    queryClient.removeQueries({ queryKey: tableKey(tableId) });
-    queryClient.removeQueries({ queryKey: recordsKey(tableId) });
+    const id = deleted.current;
+    if (id === null) return;
+    deleted.current = null;
+    queryClient.removeQueries({ queryKey: tableKey(id) });
+    queryClient.removeQueries({ queryKey: recordsKey(id) });
   }, [queryClient, tableId]);
 
   if (table.isPending) return <p role="status" className="page">Loading table...</p>;
@@ -168,10 +171,10 @@ export function TablePage() {
         {rights.design && addingField ? <AddFieldDialog tableId={def.id} appId={def.appId} onClose={() => setAddingField(false)} /> : null}
         {deleting && holdsFiles ? (
           <ConfirmWithFilesDialog name={def.name} tableId={def.id} filesOf={(counts) => counts.total} busy={remove.isPending} error={deleteError}
-            onConfirm={() => remove.mutate()} onCancel={() => setDeleting(false)} />
+            onConfirm={() => remove.mutate(def.id)} onCancel={() => setDeleting(false)} />
         ) : null}
         {deleting && !holdsFiles ? (
-          <ConfirmDialog question={deleteQuestion(def.name)} busy={remove.isPending} error={deleteError} onConfirm={() => remove.mutate()} onCancel={() => setDeleting(false)} />
+          <ConfirmDialog question={deleteQuestion(def.name)} busy={remove.isPending} error={deleteError} onConfirm={() => remove.mutate(def.id)} onCancel={() => setDeleting(false)} />
         ) : null}
       </section>
     </AppScope.Provider>

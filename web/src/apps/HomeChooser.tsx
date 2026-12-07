@@ -7,7 +7,7 @@ import { ApiFailure, UNEXPECTED } from '../api/client';
 import { useBarPadding } from '../forms/FormEditor';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
 import { appReportsKey, fetchAppReports } from '../reports/api';
-import { holdProps } from '../tables/hold';
+import { holdProps, holdTick } from '../tables/hold';
 import { bringIntoView } from '../tables/SaveAlert';
 import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
@@ -338,7 +338,7 @@ function Chooser({ appId, appName, start, reports, focusHeading }: ChooserProps)
                       <fieldset className="design-line home-tick">
                         <legend>{report.name}</legend>
                         <label className="check">
-                          <input type="checkbox" checked={on} {...holdProps(saving || unavailable)}
+                          <input type="checkbox" checked={on} {...holdTick(saving || unavailable)}
                             aria-describedby={unavailable ? limitId : undefined}
                             onChange={(e) => { if (!saving && !unavailable) show(report.id, e.target.checked); }} />
                           Show on home page

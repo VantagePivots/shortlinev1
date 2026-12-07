@@ -196,7 +196,7 @@ export function AppPage() {
     const active = document.activeElement;
     const stayed = active === null || active === document.body || active === appsRetryButton.current;
     if (stayed && apps.data && !apps.isError) heading.current?.focus();
-  });
+  }, [appsRetry, appsFetching, apps.data, apps.isError]);
 
   /** Reads the apps list again; while it is out, the button is held (focus stays on it) and a press sends nothing. */
   function readAppsAgain() {

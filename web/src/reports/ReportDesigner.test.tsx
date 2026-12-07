@@ -287,6 +287,25 @@ test('a total of a field taken off the list is not sent, and comes back when the
   expect(sent('PATCH')[0]).toMatchObject({ columns: ['f_title', 'f_due'], totals: [] });
 });
 
+test('while a save is out a tick box pressed or given Space keeps showing what the report holds, keeps focus and changes nothing', async () => {
+  const gates = gatedPatches(base, [{ body: { ...openByMachine, version: 4 } }]);
+  renderApp(<App />, '/reports/rp1/edit');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Report name'), '!');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(gates).toHaveLength(1));
+  for (const box of [within(group('Title')).getByLabelText('Show'), within(group('Totals of Cost')).getByLabelText('Sum'), within(group('Totals of Cost')).getByLabelText('Average')]) {
+    const was = (box as HTMLInputElement).checked;
+    box.focus();
+    await user.click(box);
+    await user.keyboard(' ');
+    expect([(box as HTMLInputElement).checked, document.activeElement, box.getAttribute('aria-disabled')]).toEqual([was, box, 'true']);
+  }
+  gates[0]!();
+  await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+  expect(sent('PATCH')[0]).toMatchObject({ columns: ['f_title', 'f_due', 'f_cost'], totals: [{ fieldId: 'f_cost', fn: 'sum' }] });
+});
+
 test('while a save is out Preview is held too: a press sends nothing', async () => {
   const gate = { release: () => {} };
   fetchMock.mockResponse(async (req) => {
@@ -964,4 +983,41 @@ test('a designer page drawn for someone who may not design says the page does no
   expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
   // Nothing a designer would need is read for it either: no app tables, no preview.
   expect(fetchMock.mock.calls.map((c) => [c[1]?.method ?? 'GET', String(c[0])]).filter(([, u]) => u !== '/api/me')).toEqual([['GET', '/api/reports/rp1']]);
+});
+
+describe('Try again after the first read failed', () => {
+  const failing = { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } };
+
+  test('the designer drawn after it puts focus on its heading once; a failure again puts it on the new Try again', async () => {
+    mockApi({ ...base, 'GET /api/reports/rp1': failing });
+    renderApp(<App />, '/reports/rp1/edit');
+    const user = userEvent.setup();
+    const first = await screen.findByRole('alert');
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus());
+    mockApi(base);
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    const heading = await screen.findByRole('heading', { level: 1, name: 'Edit Open work orders by machine' });
+    await vi.waitFor(() => expect(heading).toHaveFocus());
+  });
+
+  test('a retry that finds the report gone, or the reader no longer a designer, puts focus on the page that says so', async () => {
+    mockApi({ ...base, 'GET /api/reports/rp1': failing });
+    const first = renderApp(<App />, '/reports/rp1/edit');
+    const user = userEvent.setup();
+    await screen.findByRole('alert');
+    mockApi({ ...base, 'GET /api/reports/rp1': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText("This report doesn't exist or you don't have access to it.")).toBeInTheDocument();
+    await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Not found' })).toHaveFocus());
+    first.unmount();
+    mockApi({ ...base, 'GET /api/reports/rp1': failing });
+    renderApp(<App />, '/reports/rp1/edit');
+    await screen.findByRole('alert');
+    mockApi({ ...base, 'GET /api/reports/rp1': { body: { ...openView, table: { ...openView.table, access: { design: false, add: false, change: false, delete: false, export: true, readOnly: [] } } } } });
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
+    await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Not found' })).toHaveFocus());
+  });
 });

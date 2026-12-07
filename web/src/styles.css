@@ -35,7 +35,7 @@ h2 { font-size: 1.2rem; margin: 0 0 12px; }
 .field { margin-bottom: 16px; }
 .field label, .field-caption { display: block; font-weight: 600; margin-bottom: 4px; }
 input[type='text'], input[type='email'], input[type='password'], input[type='search'], input:not([type]) {
-  display: block; width: 100%; min-height: 44px; padding: 8px 12px;
+  display: block; width: 100%; min-height: var(--tap); padding: 8px 12px;
   font: inherit; font-size: 16px; color: var(--ink); background: var(--paper);
   border: 2px solid var(--line); border-radius: 6px;
 }
@@ -91,12 +91,12 @@ button.danger { color: var(--danger); border-color: var(--danger); }
 .hint { margin-top: 0; }
 
 select, textarea {
-  display: block; width: 100%; min-height: 44px; padding: 8px 12px;
+  display: block; width: 100%; min-height: var(--tap); padding: 8px 12px;
   font: inherit; font-size: 16px; color: var(--ink); background: var(--paper);
   border: 2px solid var(--line); border-radius: 6px;
 }
 input[type='date'], input[type='number'] {
-  display: block; width: 100%; min-height: 44px; padding: 8px 12px;
+  display: block; width: 100%; min-height: var(--tap); padding: 8px 12px;
   font: inherit; font-size: 16px; color: var(--ink); background: var(--paper);
   border: 2px solid var(--line); border-radius: 6px;
 }
@@ -128,7 +128,7 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .head-name { overflow-wrap: anywhere; }
 /* A field records are not sorted by: its name sits where the sort button's text would. */
 .head-plain { flex: 1; padding: 4px 10px; font-size: 16px; font-weight: 600; }
-.icon-button { flex: none; min-width: 44px; padding: 4px; border-color: transparent; background: transparent; font-size: 1.4rem; }
+.icon-button { flex: none; min-width: var(--tap); padding: 4px; border-color: transparent; background: transparent; font-size: 1.4rem; }
 .cell { min-width: 140px; }
 .cell input[type='text'], .cell input[type='date'], .cell select { min-height: var(--tap); }
 .cell-check { width: 28px; height: 28px; margin: 10px 0; }
@@ -156,22 +156,22 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
   .grid th.pin, .grid td.pin { position: sticky; left: 0; z-index: 1; box-shadow: 2px 0 0 var(--line); }
   .grid th, .grid td.pin { min-width: 150px; }
   .grid td { min-height: var(--tap); padding: 12px 8px; overflow-wrap: anywhere; }
-  /* The link's 44 px tap height reaches into the cell padding so its text lines up with the other cells. */
+  /* The link's 48 px tap height reaches into the cell padding so its text lines up with the other cells. */
   .grid td.pin .record-link { margin: -10px 0; }
   .toolbar button { flex: 1; }
 }
 
 /* Link picker and calculated values */
 .grid td.calc { padding-top: 15px; overflow-wrap: anywhere; }
-.calculated { display: block; min-height: 44px; padding: 8px 12px; overflow-wrap: anywhere; background: var(--ground); border: 2px solid var(--line); border-radius: 6px; }
+.calculated { display: block; min-height: var(--tap); padding: 8px 12px; overflow-wrap: anywhere; background: var(--ground); border: 2px solid var(--line); border-radius: 6px; }
 .link-cell { min-width: 140px; }
 .grid td:has(.link-picker) { min-width: 240px; }
 /* Closed, the picker is one line as tall as an input, so a row with a link is no taller than the others. */
 .link-picker { display: flex; align-items: center; gap: 4px; min-height: var(--tap); }
 .link-picker > input[type='search'] { min-height: var(--tap); }
 .link-picker .link-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); font-weight: 600; }
-/* The picker's own buttons stay as tall as an input (44 px), so a grid line with a link is no taller than the others. */
-.link-picker > button { flex: none; min-height: 44px; padding: 4px 8px; }
+/* The picker's own buttons stay as tall as an input (48 px), so a grid line with a link is no taller than the others. */
+.link-picker > button { flex: none; min-height: var(--tap); padding: 4px 8px; }
 .link-cell > button { margin-top: 4px; }
 /* A person field: one list of the app's people, a full tap tall at every width; a long name is cut, never widening the page. */
 .person-picker { min-width: 0; max-width: 100%; }
@@ -631,7 +631,7 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .role-editor .check { width: 100%; }
 fieldset.design-part.role-table { padding: 12px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
 .role-rights { min-width: 0; margin: 0 0 12px; padding: 0; border: 0; }
-.role-rights > legend, .role-caption { padding: 0; margin: 8px 0 4px; font-size: 1.05rem; font-weight: 700; }
+.role-rights > legend { padding: 0; margin: 8px 0 4px; font-size: 1.05rem; font-weight: 700; }
 .role-delete-hint { margin: -4px 0 8px 36px; }
 .role-fields { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
 .role-field { min-width: 0; }
@@ -640,6 +640,10 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .role-table > .hint { margin: 0 0 8px; }
 .role-table .filter-builder { margin-bottom: 8px; }
 .save-over-hint { flex: 1 1 100%; font-weight: 400; }
+/* A table's fields fold behind one full-width line that says what the role limits of them. */
+.role-fold { width: 100%; justify-content: flex-start; margin: 4px 0 8px; text-align: left; overflow-wrap: anywhere; }
+/* A failed save's alert sits in the page above the bar, so the bar stays one status line and Save. */
+.role-editor form > .save-alert { margin: 16px 0 8px; }
 @media (min-width: 640px) {
   .role-name { flex: 1 1 12rem; }
   .role-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 14rem); align-items: center; gap: 0 12px; }

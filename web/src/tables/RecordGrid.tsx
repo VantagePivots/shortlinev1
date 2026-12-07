@@ -48,6 +48,8 @@ export const NO_RECORDS = 'No records yet. Use New record to add the first one.'
 /** For a person who may add but not design: others' records may be out of their sight, so this is not called the first. */
 export const NO_RECORDS_ADD = 'No records yet. Use New record to add one.';
 export const NO_RECORDS_SEEN = 'No records.';
+/** For a person whose role has a record rule on the table: records may be there that are out of their sight. */
+export const NO_RECORDS_RULED = 'No records you can see.';
 export const NO_FIELDS = 'This table has no fields yet. Use Add field to make the first one.';
 export const NO_FIELDS_SEEN = 'This table has no fields yet.';
 
@@ -446,7 +448,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
         </div>
 
         {list.isPending && !list.error ? <p role="status">Loading records...</p> : null}
-        {!list.isPending && !list.error && list.records.length === 0 ? <p className="hint">{!rights.add ? NO_RECORDS_SEEN : rights.design ? NO_RECORDS : NO_RECORDS_ADD}</p> : null}
+        {!list.isPending && !list.error && list.records.length === 0 ? <p className="hint">{rights.ruled ? NO_RECORDS_RULED : !rights.add ? NO_RECORDS_SEEN : rights.design ? NO_RECORDS : NO_RECORDS_ADD}</p> : null}
         {list.hasMore ? (
           <button type="button" className="load-more" disabled={list.isLoadingMore} onClick={list.loadMore}>Load more</button>
         ) : null}

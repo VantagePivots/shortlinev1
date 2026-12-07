@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { Route, Routes, useParams } from 'react-router-dom';
 import type { RecordDto, TableDef } from '@shortline/shared';
 import { RecordGrid } from './RecordGrid';
+import { recordKey } from './useRecords';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
 import { fileValue } from '../files/fakeSends';
 import { ASSIGNED_ID, job, jobs, linkTable, machine, machines, NAME_ID, order, people, record, table, withPerson, workOrder, YEAR_ID } from './fixtures';
@@ -636,6 +637,34 @@ test('a person cell lists the app\'s people and saves the one picked by id', asy
   await vi.waitFor(() => expect(within(cell).getByRole('option', { selected: true })).toHaveTextContent('Miguel O.'));
   expect(cell).toHaveValue('u-miguel');
   expect(cell).toHaveFocus();
+});
+
+test('one of two people with the same name is picked by their bracketed line and shown by their plain name, before and after the save', async () => {
+  const namesakes = [{ userId: 'u-dana', name: 'Dana Reyes (dana@example.com)' }, { userId: 'u-dana2', name: 'Dana Reyes (dana.r@example.com)' }, people[1]!];
+  const PATCH = 'PATCH /api/tables/t1/records/r1';
+  const gate = mockApiGated({
+    'GET /api/me': { body: owner },
+    'GET /api/tables/t1/records': { body: { items: [record(1)], nextCursor: null } },
+    'GET /api/apps/app1/people': { body: namesakes },
+    [PATCH]: { body: { ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: 2001, [ASSIGNED_ID]: { id: 'u-dana2', label: 'Dana Reyes' } }), version: 2 } },
+  }, [PATCH]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderApp(<RecordGrid table={withPerson} />, '/', client);
+  const user = userEvent.setup();
+  const cell = await screen.findByRole('combobox', { name: 'Assigned To for record 1' });
+  await vi.waitFor(() => expect(within(cell).getAllByRole('option').map((o) => o.textContent))
+    .toEqual(['No one', 'Dana Reyes (dana@example.com)', 'Dana Reyes (dana.r@example.com)', 'Miguel Ortiz']));
+  await user.selectOptions(cell, 'Dana Reyes (dana.r@example.com)');
+  // At once, while the save is out, the cell names her as the saved record will.
+  expect(within(cell).getByRole('option', { selected: true })).toHaveTextContent(/^Dana Reyes$/);
+  await vi.waitFor(() => expect(patches()).toHaveLength(1));
+  expect(JSON.parse(String(patches()[0]?.[1]?.body))).toEqual({ version: 1, values: { [ASSIGNED_ID]: 'u-dana2' } });
+  gate(PATCH).release();
+  await vi.waitFor(() => expect(client.getQueryData<RecordDto>(recordKey('t1', 'r1'))?.version).toBe(2));
+  expect(cell).toHaveValue('u-dana2');
+  expect(within(cell).getByRole('option', { selected: true })).toHaveTextContent(/^Dana Reyes$/);
+  // The other Dana keeps the line that tells her apart.
+  expect(within(cell).getByRole('option', { name: 'Dana Reyes (dana@example.com)' })).toBeInTheDocument();
 });
 
 test('a person cell whose save failed is marked, Escape puts it back, and Try saving again resends; after a conflict it takes no pick until Reload', async () => {
