@@ -173,7 +173,7 @@ test('leaving with changes asks first', async () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// Beyond the brief: focus in the designer's own lists, held controls, messages from the server, a session that ends,
+// Focus in the designer's own lists, held controls, messages from the server, a session that ends,
 // a table with no fields, the preview's own status line, and a stored report that no longer fits its table.
 
 test('sorts: Add puts focus on the new sort, stops at 3 and says so; Remove leaves focus on a neighbour in the same group', async () => {
@@ -461,7 +461,7 @@ test('a report that does not exist is not found', async () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// Review round 1: focus while a save is out, a report deleted while it is changed, and the guards.
+// Focus while a save is out, a report deleted while it is changed, and the guards.
 
 const BUSY = { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } };
 const CHANGED = { status: 409, body: { error: { code: 'conflict', message: REPORT_MESSAGES.changed } } };

@@ -103,7 +103,7 @@ test('an abandoned upload leaves no blob and no claim; a blob that cannot be rem
   expect(await blobNames(s.h)).toEqual([fileKey(s.ctx.accountId, second)]);
 });
 
-// ---- Beyond the brief: the recorded file's bytes, the account boundary, cut-off statements and races.
+// ---- The recorded file's bytes, the account boundary, cut-off statements and races.
 
 const putBlob = (s: Hauling, key: string) => s.h.files.put(key, Readable.from([Buffer.from(jpeg())], { objectMode: false }), 10_000);
 const CUT_OFF = { code: '57014', message: 'canceling statement due to statement timeout' };

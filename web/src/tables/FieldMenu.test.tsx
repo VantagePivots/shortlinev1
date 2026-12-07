@@ -462,7 +462,7 @@ test('a session that ends during the count leaves the question warning beneath t
   expect(screen.queryByRole('dialog', { name: SESSION_ENDED_TITLE })).not.toBeInTheDocument();
 });
 
-// A third field, Notes, so that each of the brief's lists can show a field without any report using Title or Photos.
+// A third field, Notes, so that each of the three reports below can show a field without any report using Title or Photos.
 const jobs3: TableDef = { ...jobs, fields: [...jobs.fields, field('f_jnotes', 't8', 'Notes', 'text', null, 2)] };
 // Open jobs shows Title and Photos; Photo check shows Photos and Notes; By notes groups by Notes.
 const jobReports: ReportSummary[] = [

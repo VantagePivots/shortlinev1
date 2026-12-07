@@ -101,7 +101,7 @@ test('records through a form over HTTP; the default form and other accounts are 
     .toEqual({ code: 'invalid', message: 'Some fields need attention' });
 });
 
-// ---- beyond the brief's tests ----
+// ---- formValues, then saves through a form at their edges: changes, deletions, the routes' checks, dates and attachments ----
 
 /** The Load entry form as `readForm` gives it, with the table. */
 async function readLoadEntry() {

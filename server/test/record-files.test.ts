@@ -200,7 +200,7 @@ test('an attachment field cannot be sorted by, and one a person may not see is n
   await refused(blind.update(s.ctx, s.loads, seen.id, 1, { [photos]: [] }), { [photos]: 'Unknown field' });
 });
 
-// ---- Beyond the brief: the other ways to cheat, statement counts, cut-off statements, races and who may read a file.
+// ---- The other ways to cheat, statement counts, cut-off statements, races and who may read a file.
 
 const CUT_OFF = { code: '57014', message: 'canceling statement due to statement timeout' };
 const TOO_SLOW = 'That took too long. Try again. If this table has long formulas, shortening or removing one will help.';
