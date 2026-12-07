@@ -93,7 +93,7 @@ Items deliberately left for later stages.
 - Value labels inside a stacked bar's parts (today a stacked bar carries its group's own value only).
 - A stacked bar with a part below zero is not drawn (the table has every value), and a pie of a value below zero is not drawn either.
 - Two lines or parts whose groups have the same name (two linked records both named `Deere`) share a legend name and differ only by colour and marker.
-- Text in a chart is fitted by a count of characters (7 units each, a capital 8.4, a digit 7.6, a full-width East Asian character 12, and `W`, `M`, `m`, `w`, `@` and `%` their own widths, 9.9 to 12.1), so names in scripts wider than that can run past their space.
+- Text in a chart is fitted by a table of widths: each printable ASCII character at its width in the app's font as Chromium and WebKit draw it at 12 px (measured with Inter, the font the browsers drew with there; where a device's own font is wider or narrower, the table is off by that much), a letter with an accent at its letter's width, a full-width East Asian character 12 units, an emoji 15 and any other character 7, so names in scripts wider than that can run past their space. A name the table says fits is a little narrower than its room (1 to 3.5 % in the 55 names measured), so a name within about that of its room is cut (`September 2026` in a narrow chart's 96 units).
 - A pie slice under about a thousandth of the whole is hidden by the gap between slices; its legend entry and value stay.
 - Lying-down bars on a phone often name only the first and last tick.
 - A line chart draws only the groups the summary has, evenly spaced: a month with no records is left out, not drawn at zero, so the line runs straight from the month before it to the month after.
@@ -111,6 +111,10 @@ Items deliberately left for later stages.
 - A design change cut off by the time limit or ended by a deadlock answers `busy` without a log line of its own.
 - On the page that chooses the home reports, the alert `Choose reports of this app, each once` stays after a report that no longer exists has been taken off the list, until the next `Save`.
 - On paper Chromium repeats a list's last line, the report's `Total`, at the foot of every sheet of the page's table.
+- A list's own page printed from the browser heads a group that runs over pages with its whole count and totals on each page that holds part of it (`Kubota M7 (continued) 83 records` over 50 of them); the line under the stamp says which records the page holds. The print view words a part of a group exactly (`The first 600 of 700 records`).
+- A group in a print that is not cut can read `The first 82 of 83 records` when a record of it is deleted while the print view reads its pages, since a group's count is the one read with its first page.
+- `E2E_API_PORT` is read by every development server of the web workspace (`web/vite.config.ts`), not only the browser tests' one, so a shell that still has it set sends `npm run dev`'s `/api` to that port.
+- An export abandoned while its file is made gives its place back once the batch of records it is reading is in, so an immediate retry while two others are being made can be answered `Other files are being made right now. Try again in a moment.`
 - Reordering the home reports by dragging (today `Move up` and `Move down`).
 
 ## Stage 5 (permission rules)
