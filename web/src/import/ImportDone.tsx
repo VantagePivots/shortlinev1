@@ -24,13 +24,16 @@ function DoneRead({ importId }: { importId: string }) {
   const query = useQuery({ queryKey: importKey(importId), queryFn: () => fetchImport(importId) });
   const read = useReadAgain(query);
   const arrived = useArrived();
+  // An import answered as imported with no result is a failed read; reached from the check, its heading takes focus.
+  const unreadHeading = useRef<HTMLHeadingElement>(null);
+  useFocusOnce(unreadHeading, arrived);
   const view = query.data;
   if (view && view.state !== 'imported') return <Navigate to={view.state === 'importing' ? importCheckPage(importId) : importPage(importId)} replace />;
   if (view?.result) return <DoneShell view={view} result={view.result} focusHeading={arrived || read.retried} />;
   if (view && !query.isError) {
     // Imported with no result: the answer is not what an import answers, so it is a failed read, offered again.
     const failure = { error: new ApiFailure('invalid', UNEXPECTED), at: query.dataUpdatedAt, held: query.isFetching };
-    return <ReadFailure title="Import" failure={failure} onRetry={() => { if (!query.isFetching) void query.refetch(); }} />;
+    return <ReadFailure title="Import" failure={failure} headingRef={unreadHeading} onRetry={() => { if (!query.isFetching) void query.refetch(); }} />;
   }
   if (query.error instanceof ApiFailure && query.error.code === 'not_found') {
     return (

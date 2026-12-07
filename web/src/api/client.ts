@@ -21,6 +21,13 @@ export class ApiFailure extends Error {
   }
 }
 
+/**
+ * True when the server's own error body said it refused, so nothing was done: a 4xx, or its 503 `busy`. Any other failure
+ * (a lost answer, a proxy's page, a body cut short) leaves it unknown whether the request went through.
+ */
+export const refusedByServer = (err: unknown): err is ApiFailure =>
+  err instanceof ApiFailure && err.fromServer && ((err.status >= 400 && err.status < 500) || err.code === 'busy');
+
 const OFFLINE = "Can't reach Shortline. Check your connection and try again.";
 /** The message for a failure the app has nothing more to say about. */
 export const UNEXPECTED = 'Something went wrong. Try again.';

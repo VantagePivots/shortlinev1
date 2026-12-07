@@ -53,9 +53,13 @@ export const unreadOver = (query: UseQueryResult<unknown>): Unread | null =>
  * A failed read's words in an alert keyed by when it failed, so a failure again is said again, and `Try again`, held while
  * the read is out. The button stays the same element through a second failure, so focus stays on it.
  */
-export function ReadFailure({ title, failure, onRetry }: { title: string; failure: { error: unknown; at: number; held: boolean }; onRetry(): void }) {
+export function ReadFailure({ title, failure, onRetry, headingRef }: {
+  title: string; failure: { error: unknown; at: number; held: boolean }; onRetry(): void;
+  /** Given when the page may be reached from a step before, so its heading can take focus. */
+  headingRef?: RefObject<HTMLHeadingElement | null>;
+}) {
   return (
-    <Page title={title}>
+    <Page title={title} headingRef={headingRef}>
       <p key={failure.at} role="alert" className="form-alert">{failureMessage(failure.error)}</p>
       <button type="button" {...holdProps(failure.held)} onClick={() => { if (!failure.held) onRetry(); }}>Try again</button>
     </Page>

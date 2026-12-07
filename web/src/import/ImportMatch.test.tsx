@@ -910,3 +910,28 @@ test('when another source arrives, an alert that is not of a check then out goes
   await vi.waitFor(() => expect(listStatus()).toHaveTextContent(REMATCHED));
   expect(barAlert()).toBeNull();
 });
+
+test('a read of the file again answered by a page that is not the server\'s (an HTML 408) is taken as a lost answer: the import is read again', async () => {
+  const otherSheet: ImportViewWithSeparator = { ...loadsImport, sourceVersion: 2, source: { ...loadsImport.source, sheet: 1 } };
+  let read: ImportViewWithSeparator = loadsImport;
+  fetchMock.mockResponse(async (req) => {
+    const key = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+    if (key === 'GET /api/me') return JSON.stringify(owner);
+    if (key === 'GET /api/apps') return JSON.stringify([{ id: 'app1', name: 'Hauling' }]);
+    if (key === 'GET /api/account/members') return JSON.stringify([]);
+    if (key === 'GET /api/tables/t12') return JSON.stringify(loads);
+    if (key === 'GET /api/imports/imp1') return JSON.stringify(read);
+    if (key === 'PUT /api/imports/imp1/source') return { status: 408, body: '<html><body>Request Timeout</body></html>' };
+    return { status: 404, body: JSON.stringify({ error: { code: 'not_found', message: `unmocked ${key}` } }) };
+  });
+  renderApp(<App />, '/imports/imp1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  const reads = () => sent('GET', '/api/imports/imp1').length;
+  const before = reads();
+  // The server read the other sheet; what came back was a proxy's page.
+  read = otherSheet;
+  await user.selectOptions(within(screen.getByRole('group', { name: 'The file' })).getByLabelText('Sheet'), 'Notes');
+  await vi.waitFor(() => expect(reads()).toBe(before + 1));
+  await vi.waitFor(() => expect(within(screen.getByRole('group', { name: 'The file' })).getByLabelText('Sheet')).toHaveValue('1'));
+});

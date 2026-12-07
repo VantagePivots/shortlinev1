@@ -1,6 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query';
 import type { ImportCheckInput } from '@shortline/shared/import';
-import { ApiFailure } from '../api/client';
+import { ApiFailure, refusedByServer } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import {
   checkImport, discardImport, importKey, readImportAgain, separatorOf, setImportSource, SOURCE_CHANGED, versionOf, type ImportCheckInputWithVersion,
@@ -14,8 +14,11 @@ export const sourceKey = (view: ImportViewWithSeparator): string =>
 /** A view's source, as a page holds it. */
 export const heldOf = (view: ImportViewWithSeparator): Held => ({ source: sourceKey(view), version: view.sourceVersion });
 
-/** A refusal the server stated in its own words: what was asked was not done. Anything else may have been. */
-const statedRefusal = (err: unknown): boolean => err instanceof ApiFailure && err.status >= 400 && err.status < 500;
+/**
+ * A refusal the server stated in its own words: what was asked was not done. Anything else may have been. Unlike
+ * `refusedByServer`, its 503 `busy` is left out: here it is a failure that may go through again, offered as such.
+ */
+const statedRefusal = (err: unknown): boolean => refusedByServer(err) && err.code !== 'busy';
 /** What a check that passed says when the page holds another source than it was made for. */
 const CHECKED_ANOTHER = new ApiFailure('conflict', SOURCE_CHANGED, undefined, 409);
 
