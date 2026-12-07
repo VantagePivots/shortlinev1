@@ -103,6 +103,7 @@ test('every message a person sees is worded here', () => {
     notMonthFirst: 'is not a date: dates are read month first',
     notYesNo: 'is not yes or no',
     notChoice: 'is not one of the choices',
+    importedTable: 'Imported table',
   });
   expect(PROBLEM_COLUMNS).toEqual({ line: 'Line in file', problem: 'What to fix' });
   expect(BY_RECORD_NAME).toBe('Its name');

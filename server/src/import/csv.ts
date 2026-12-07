@@ -1,16 +1,29 @@
 // A CSV file read as the export writes one and as other programs do: its bytes become text by what they are, its
 // separator is found from its first lines, and its lines are given one at a time. A line or a cell is bounded while it
-// is read: a cell past a spreadsheet's own length, or a line past the most columns, refuses the file at once, so a file
-// of separators or one giant cell never becomes millions of cells in memory. Nothing is unguarded here: the cells are
+// is read: a cell past a spreadsheet's own length, or a cell with text past the most columns, refuses the file at once,
+// and empty cells past the most columns are only counted, so a file of separators or one giant cell never becomes
+// millions of cells in memory. Nothing is unguarded here: the cells are
 // the file's, and `plainText` unguards when a value is read.
 import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
 import { AppError } from '../errors.js';
 import { type ImportCell, isBlankLine, refuse, type SheetLine } from './cells.js';
 
-/** A CSV file's bytes as text: UTF-8 with or without its mark (the mark dropped); UTF-16 by its mark; Windows-1252 when the bytes are not well-formed UTF-8. */
+/** Bytes in UTF-16 as text; bytes that are not well-formed UTF-16 (an odd length, half of a pair) are a file that cannot be read. */
+function utf16(bytes: Uint8Array, encoding: 'utf-16le' | 'utf-16be'): string {
+  try {
+    return new TextDecoder(encoding, { fatal: true }).decode(bytes);
+  } catch {
+    throw refuse(IMPORT_MESSAGES.unreadable);
+  }
+}
+
+/**
+ * A CSV file's bytes as text: UTF-8 with or without its mark (the mark dropped); UTF-16 by its mark, refused when it is
+ * not well-formed; Windows-1252 when the bytes are not well-formed UTF-8.
+ */
 export function decodeText(bytes: Uint8Array): string {
-  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
-  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes);
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return utf16(bytes, 'utf-16le');
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) return utf16(bytes, 'utf-16be');
   const hasMark = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
   const body = hasMark ? bytes.subarray(3) : bytes;
   try {
@@ -24,50 +37,69 @@ const CANDIDATES = [',', ';', '\t'] as const;
 /** How many lines (not empty) the separator is found from. */
 const SAMPLE_LINES = 10;
 
-/** One line of cells read from `at`, and where the next line starts. */
-interface Read { cells: ImportCell[]; next: number }
+/** One line of cells read from `at`, how many cells it had (empty ones at its end and past the most columns included), and where the next line starts. */
+interface Read { cells: ImportCell[]; width: number; next: number }
 
 /**
  * Reads one line from `at`: cells split by `sep`; a cell that starts with `"` runs to its closing `"`, with `""` read
  * as one quote, and may hold separators and line breaks; what follows its closing quote, up to the next separator or
  * line end, is added to it as it is; a `"` anywhere else is an ordinary character. The line ends at CRLF, LF, CR or the
- * end of the text. An empty cell is null.
+ * end of the text. An empty cell is null, and the empty cells at the end of a line are left off. A cell of nothing or
+ * white space past `IMPORT_LIMITS.maxColumns` is counted and not kept; a cell with text there refuses the file.
  */
 function readLine(text: string, at: number, sep: string, ends: RegExp): Read {
   const cells: ImportCell[] = [];
+  let width = 0;
+  let filled = 0;   // cells up to and including the last that is not empty
   let pos = at;
   for (;;) {
     let cell = '';
-    if (text[pos] === '"') {
-      pos += 1;
-      for (;;) {
-        const quote = text.indexOf('"', pos);
-        if (quote < 0) throw refuse(IMPORT_MESSAGES.unreadable);   // a quoted cell never closed
-        if (cell.length + (quote - pos) > IMPORT_LIMITS.maxCellChars) throw refuse(IMPORT_MESSAGES.unreadable);
-        cell += text.slice(pos, quote);
-        if (text[quote + 1] === '"') {
-          cell += '"';
-          pos = quote + 2;
-        } else {
-          pos = quote + 1;
-          break;
+    let found: string | undefined;
+    let stop: number;
+    if (text[pos] === sep) {
+      // An empty cell, found without a search: a long run of separators is one quick scan.
+      stop = pos;
+      found = sep;
+    } else {
+      if (text[pos] === '"') {
+        pos += 1;
+        for (;;) {
+          const quote = text.indexOf('"', pos);
+          if (quote < 0) throw refuse(IMPORT_MESSAGES.unreadable);   // a quoted cell never closed
+          if (cell.length + (quote - pos) > IMPORT_LIMITS.maxCellChars) throw refuse(IMPORT_MESSAGES.unreadable);
+          cell += text.slice(pos, quote);
+          if (text[quote + 1] === '"') {
+            cell += '"';
+            pos = quote + 2;
+          } else {
+            pos = quote + 1;
+            break;
+          }
         }
       }
+      ends.lastIndex = pos;
+      const end = ends.exec(text);
+      stop = end === null ? text.length : end.index;
+      found = end?.[0];
+      if (cell.length + (stop - pos) > IMPORT_LIMITS.maxCellChars) throw refuse(IMPORT_MESSAGES.unreadable);
+      cell += text.slice(pos, stop);
     }
-    ends.lastIndex = pos;
-    const end = ends.exec(text);
-    const stop = end === null ? text.length : end.index;
-    if (cell.length + (stop - pos) > IMPORT_LIMITS.maxCellChars) throw refuse(IMPORT_MESSAGES.unreadable);
-    cell += text.slice(pos, stop);
-    if (cells.length >= IMPORT_LIMITS.maxColumns) throw refuse(IMPORT_MESSAGES.tooManyColumns);
-    cells.push(cell === '' ? null : { t: 'text', v: cell });
-    if (end === null) return { cells, next: text.length };
-    const found = end[0];
+    if (width >= IMPORT_LIMITS.maxColumns) {
+      // Past the most columns a cell of nothing or of white space only is counted and not kept.
+      if (cell.trim() !== '') throw refuse(IMPORT_MESSAGES.tooManyColumns);
+    } else if (cell !== '') {
+      while (cells.length < width) cells.push(null);
+      cells.push({ t: 'text', v: cell });
+      filled = cells.length;
+    }
+    width += 1;
     if (found === sep) {
       pos = stop + 1;
       continue;
     }
-    return { cells, next: stop + (found === '\r' && text[stop + 1] === '\n' ? 2 : 1) };
+    cells.length = filled;
+    const next = found === undefined ? text.length : stop + (found === '\r' && text[stop + 1] === '\n' ? 2 : 1);
+    return { cells, width, next };
   }
 }
 
@@ -90,7 +122,7 @@ function findSeparator(text: string, at: number): string {
       while (pos < text.length && counts.length < SAMPLE_LINES) {
         const line = readLine(text, pos, sep, ends);
         pos = line.next;
-        if (!isBlankLine(line.cells)) counts.push(line.cells.length);
+        if (!isBlankLine(line.cells)) counts.push(line.width);
       }
     } catch (err) {
       // A line this separator cannot read (too many cells, one too long, a quote never closed) is not counted.
@@ -112,12 +144,23 @@ function sepLine(text: string, at: number): { sep: string; next: number } | null
   return m?.[1] === undefined ? null : { sep: m[1], next: at + m[0].length };
 }
 
+/** Where a CSV text's sheet starts and the separator its cells are split by: the one a `sep=` line names, else the one its first lines use. */
+function layout(text: string): { sep: string; start: number } {
+  const at = text.startsWith('\uFEFF') ? 1 : 0;
+  const named = sepLine(text, at);
+  return named ? { sep: named.sep, start: named.next } : { sep: findSeparator(text, at), start: at };
+}
+
+/**
+ * The separator a CSV text's cells are split by, as `readCsv` finds it. A caller reading the file's numbers passes
+ * `commaGroups: false` when it is a semicolon: there a comma is a decimal comma.
+ */
+export const csvSeparator = (text: string): string => layout(text).sep;
+
 /** The lines of a CSV text, each numbered from 1 as a spreadsheet numbers them; a line with nothing in it is not given, and keeps its number. */
 export function* readCsv(text: string): Generator<SheetLine> {
-  let pos = text.startsWith('\uFEFF') ? 1 : 0;
-  const named = sepLine(text, pos);
-  const sep = named?.sep ?? findSeparator(text, pos);
-  if (named) pos = named.next;
+  const { sep, start } = layout(text);
+  let pos = start;
   const ends = cellEnds(sep);
   let line = 0;
   while (pos < text.length) {

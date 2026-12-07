@@ -1,4 +1,4 @@
-import { IMPORT_MESSAGES as M } from '@shortline/shared/import';
+import { IMPORT_LIMITS, IMPORT_MESSAGES as M } from '@shortline/shared/import';
 import { guarded, unguarded } from '../src/export/csv.js';
 import { cellText, isBlankLine, plainText, type ImportCell } from '../src/import/cells.js';
 import { plainDecimal, readCheckbox, readChoice, readDate, readNumber, readText, roundDecimal } from '../src/import/values.js';
@@ -87,7 +87,7 @@ test('the hard inputs: each number gives what the stated rules give, and digits 
   ];
   for (const [typed, value] of read) expect([typed, readNumber(text(typed))]).toEqual([typed, ok(value)]);
   // A plus sign, an exponent, a decimal comma, a space between digits, another script's digits, and the words a program writes for no number.
-  for (const typed of ['1.234,50', '1 234', '1e5', '١٢٣', 'NaN', 'Infinity', '-Infinity', '+5', '$5$', '(-5)', '-(5)', '(5)%', '0x1F', '5 5', '.']) {
+  for (const typed of ['1.234,50', '1 234', '1e5', '١٢٣', 'NaN', 'Infinity', '-Infinity', '+-5', '-+5', '$5$', '(-5)', '-(5)', '(5)%', '0x1F', '5 5', '.']) {
     expect([typed, readNumber(text(typed))]).toEqual([typed, no(M.notNumber)]);
   }
   expect(readNumber(text('12345678901234567890'))).toEqual(no(M.numberTooLong));
@@ -112,15 +112,15 @@ test('the hard inputs: each date gives what the stated rules give; a time after 
   expect(readDate(text('3-Jan-2025'))).toEqual(ok('2025-01-03'));
   expect(readDate(text('Jan 3, 2025'))).toEqual(ok('2025-01-03'));
   expect(readDate(text('May 3 2025'))).toEqual(ok('2025-05-03'));
-  // The year-first form is YYYY-MM-DD with two-digit months and days.
-  expect(readDate(text('2025-1-3'))).toEqual(no(M.notDate));
+  // The year-first form takes a month and a day of one digit too: it is never ambiguous.
+  expect(readDate(text('2025-1-3'))).toEqual(ok('2025-01-03'));
   expect(readDate(text('1/2/2025 14:30'))).toEqual(ok('2025-01-02', 'monthFirst'));
   expect(readDate(text('1/2/2025 2:30 PM'))).toEqual(ok('2025-01-02', 'monthFirst'));
   for (const typed of ['2025-10-03T14:30+0530', '2025-10-03 14:30Z', '2025/10/03 2:30pm', '2025-10-03T23:59:59.5', '2025-10-03 12:00 AM', '3 Oct. 2025']) {
     expect([typed, readDate(text(typed))]).toEqual([typed, ok('2025-10-03')]);
   }
   for (const typed of ['10/3/2025 noon', '10/3/2025 garbage', '10/3/2025 13:30 PM', '10/3/2025 0:30 AM', '2025-10-03T24:00', '2025-10-03T10:60', '2025-10-03T10:30:61',
-    '2025-10-03T10:30+2400', '2025-10-03T10', '2025-10-03 14:30 Z', '10/3/2025T14:30', '10/3-2025', '2025-10/03', 'Sept 3, 2025', 'Friday, October 3, 2025', '0/3/2025', '10/0/2025',
+    '2025-10-03T10:30+2400', '2025-10-03T10', '2025-10-03 14:30 Z', '10/3/2025T14:30', '10/3-2025', '2025-10/03', '0/3/2025', '10/0/2025',
     '3 Oct 2025 14:30', '10/3/02025', '10/3/025']) {
     expect([typed, readDate(text(typed))]).toEqual([typed, no(M.notDate)]);
   }
@@ -135,7 +135,9 @@ test('every reader answers every text with a value or a stated problem: never a 
     return seed % n;
   };
   for (let i = 0; i < 20_000; i += 1) {
-    const typed = Array.from({ length: 1 + next(8) }, () => pieces[next(pieces.length)]).join('');
+    // Now and then one piece runs long, up to a cell's limit, so that a pattern that backtracks would show.
+    const long = i % 100 === 0 ? (pieces[next(pieces.length)] ?? ' ').repeat(1 + next(IMPORT_LIMITS.maxCellChars / 4)) : '';
+    const typed = (Array.from({ length: 1 + next(8) }, () => pieces[next(pieces.length)]).join('') + long + (pieces[next(pieces.length)] ?? '')).slice(0, IMPORT_LIMITS.maxCellChars);
     for (const read of [readText, readNumber, readDate, readCheckbox, (c: ImportCell) => readChoice(c, ['Open'])]) {
       const r = read(text(typed));
       if (!r.ok) {
@@ -156,4 +158,61 @@ test('a guarded text read back keeps no white space the guard sheltered', () => 
   expect(plainText(text(guarded('\tindented')))).toBe('indented');
   expect(plainText(text(guarded('\r=x')))).toBe('=x');
   expect(readText(text("'=X"))).toEqual(ok('=X'));
+});
+
+test('a cell of any shape is read in time that grows with its length alone: hostile cells at the length limit each give their stated problem', () => {
+  const most = IMPORT_LIMITS.maxCellChars;
+  const half = (most - 3) / 2;
+  const hostile: [string, string][] = [
+    [`(${' '.repeat(half)}5${' '.repeat(half)}x`, M.notNumber],
+    [`(${' '.repeat(half)}5${' '.repeat(half - 1)})x`, M.notNumber],
+    [`-${' '.repeat(half)}5${' '.repeat(half)}x`, M.notNumber],
+    [`$${' '.repeat(half)}-${' '.repeat(half)}x`, M.notNumber],
+    [`5${' '.repeat(most - 2)}x`, M.notNumber],
+    [`${'1,'.repeat((most - 1) / 2)}x`, M.notNumber],
+    [`${'1,000'.repeat(6553)}x`, M.notNumber],
+    [`${'1'.repeat(most - 1)}x`, M.notNumber],
+    ['1'.repeat(most), M.numberTooLong],
+    [`0.${'1'.repeat(most - 2)}`, ''],
+    ['-'.repeat(most), M.notNumber],
+    [`(${'('.repeat(most - 2)})`, M.notNumber],
+    [`$${' '.repeat(most - 2)}x`, M.notNumber],
+  ];
+  for (const [typed, reason] of hostile) {
+    expect(typed.length).toBeLessThanOrEqual(most);
+    const r = readNumber(text(typed));
+    if (reason === '') expect(r).toMatchObject({ ok: true, note: 'rounded' });
+    else expect(r, typed.slice(0, 20)).toEqual(no(reason));
+    for (const read of [readDate, readCheckbox, readText]) expect(read(text(typed)).ok !== undefined).toBe(true);
+  }
+  const dates: string[] = [`${'1'.repeat(most - 6)}/1/1 x`, `1/1/${'1'.repeat(most - 6)}x`, `2025-01-01T1:00.${'1'.repeat(most - 20)}x`,
+    `3 ${'a'.repeat(most - 8)} 2025`, `Jan ${' '.repeat(most - 10)}3, 2025x`, `${'Friday, '.repeat(4000)}Jan 3, 2025`];
+  for (const typed of dates) expect(readDate(text(typed))).toEqual(no(M.notDate));
+});
+
+test('a decimal comma is never a guess: a first group of 0 is no number anywhere, and a comma is no number at all where commas are not grouping', () => {
+  for (const typed of ['0,145', '00,123', '-0,250', '012,345', '(0,5)', '$0,999']) expect([typed, readNumber(text(typed))]).toEqual([typed, no(M.notNumber)]);
+  expect(readNumber(text('12,345'))).toEqual(ok('12345'));
+  expect(readNumber(text('12,345'), { commaGroups: true })).toEqual(ok('12345'));
+  for (const typed of ['12,345', '1,234.5', '12,5', '0,145', '(1,000)']) {
+    expect([typed, readNumber(text(typed), { commaGroups: false })]).toEqual([typed, no(M.notNumber)]);
+  }
+  expect([readNumber(text('12345.5'), { commaGroups: false }), readNumber({ t: 'number', v: '12.5' }, { commaGroups: false })]).toEqual([ok('12345.5'), ok('12.5')]);
+});
+
+test('unambiguous spellings are read: a plus sign, a one-digit month or day written year first, Sept, a leading weekday and a day\'s ordinal', () => {
+  for (const [typed, value] of [['+5', '5'], ['+ $5', '5'], ['$+5.50', '5.50'], ['+1,250', '1250']] as const) expect([typed, readNumber(text(typed))]).toEqual([typed, ok(value)]);
+  const read: [string, string][] = [
+    ['2025-1-3', '2025-01-03'], ['2025/1/30', '2025-01-30'], ['2025-12-3 14:30', '2025-12-03'], ['Sept 3, 2025', '2025-09-03'], ['3 sept. 2025', '2025-09-03'],
+    ['Friday, October 3, 2025', '2025-10-03'], ['Fri, Oct 3, 2025', '2025-10-03'], ['friday, 3 October 2025', '2025-10-03'],
+    ['January 3rd 2025', '2025-01-03'], ['3rd Jan 2025', '2025-01-03'], ['Jan 1st, 2025', '2025-01-01'], ['Jan 2ND 2025', '2025-01-02'], ['11th Jan 2025', '2025-01-11'],
+    ['Jan 22nd 2025', '2025-01-22'], ['Jan 13th 2025', '2025-01-13'], ['Oct  3,   2025', '2025-10-03'],
+  ];
+  for (const [typed, value] of read) expect([typed, readDate(text(typed))]).toEqual([typed, ok(value)]);
+  for (const typed of ['Jan 3st 2025', 'Jan 11st 2025', '1th Jan 2025', 'Friday October 3, 2025', 'Someday, October 3, 2025', 'Friday, 10/3/2025', 'Sep. 31, 2025',
+    '2025-001-03', 'Septem 3, 2025']) {
+    expect([typed, readDate(text(typed))]).toEqual([typed, no(M.notDate)]);
+  }
+  expect(readDate(text('Friday, Oct 3, 25'))).toEqual(no(M.twoDigitYear));
+  expect(readCheckbox(text('\u2713'))).toEqual(no(M.notYesNo));
 });

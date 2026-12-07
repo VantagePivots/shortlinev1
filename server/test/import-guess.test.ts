@@ -1,6 +1,7 @@
-import type { ImportField } from '@shortline/shared/import';
+import { IMPORT_LIMITS, IMPORT_MESSAGES, type ImportField } from '@shortline/shared/import';
 import type { ImportCell } from '../src/import/cells.js';
 import { checkName } from '../src/lib/common.js';
+import { MAX_OPTION_LENGTH, MAX_OPTIONS } from '../src/schema/service.js';
 import { KindGuess, firstLineIsNames, namedColumns, proposeMatch, proposeNewTable } from '../src/import/guess.js';
 
 const text = (v: string): ImportCell => ({ t: 'text', v });
@@ -117,4 +118,19 @@ test('no column is matched by an empty key, by a problem file\'s column, or to a
   expect(proposeMatch(['Farm', 'Hauled'], ['text', 'date'], [field('Farm', 'link', { link: { tableName: 'Farms', by: [{ fieldId: null, name: 'Its name' }] } })]))
     .toEqual([{ column: 0, fieldId: 'f_farm', by: null }, { column: 1, fieldId: null, by: null }]);
   expect(proposeNewTable('a.csv', ['x', 'y'], ['text', 'user' as 'text']).fields.map((f) => f.kind)).toEqual(['text', 'text']);
+});
+
+test('the guess keeps the designer\'s own limits for a choice list, and names a table with nothing usable in the shared words', () => {
+  expect(MAX_OPTIONS).toBe(IMPORT_LIMITS.maxChoices);
+  const long = 'L'.repeat(MAX_OPTION_LENGTH + 1);
+  expect(guess([long, long, 'a', 'a']).kind()).toBe('text');
+  expect(proposeNewTable('\u0007.csv', ['a'], ['text']).name).toBe(IMPORT_MESSAGES.importedTable);
+});
+
+test('where commas are not grouping, a number with a comma is not a number to the guess or to the first line', () => {
+  const values = ['12,345', '1,250', '7,5'];
+  const g = new KindGuess({ commaGroups: false });
+  for (const v of values) g.add(text(v));
+  expect([guess(['12,345', '1,250']).kind(), g.kind()]).toEqual(['number', 'text']);
+  expect([firstLineIsNames([text('Net'), text('12,345')]), firstLineIsNames([text('Net'), text('12,345')], { commaGroups: false })]).toEqual([false, true]);
 });

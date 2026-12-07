@@ -4,7 +4,9 @@ import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
 import { writeCsv } from '../src/export/csv.js';
 import type { ExportCell } from '../src/export/rows.js';
 import { cellText, plainText } from '../src/import/cells.js';
-import { decodeText, readCsv } from '../src/import/csv.js';
+import { csvSeparator, decodeText, readCsv } from '../src/import/csv.js';
+import { KindGuess } from '../src/import/guess.js';
+import { readNumber } from '../src/import/values.js';
 
 const lines = (text: string) => [...readCsv(text)].map((l) => [l.line, ...l.cells.map(cellText)]);
 /** What `run` throws; null when it throws nothing. */
@@ -99,8 +101,8 @@ test('a line past the most columns, or a cell past a spreadsheet\'s length, refu
   const read = readCsv(`a,b\n${width(IMPORT_LIMITS.maxColumns + 1)}`);
   expect(read.next().value).toMatchObject({ line: 1 });
   expect(thrown(() => read.next())).toMatchObject({ message: IMPORT_MESSAGES.tooManyColumns });
-  // A file of nothing but commas, and one giant cell, quoted or not, never become millions of cells.
-  expect(thrown(() => lines(','.repeat(2_000_000)))).toMatchObject({ message: IMPORT_MESSAGES.tooManyColumns });
+  // A file of nothing but commas is one blank line; one giant cell, quoted or not, is refused before it is kept.
+  expect(lines(','.repeat(2_000_000))).toEqual([]);
   expect(lines(`a,${'x'.repeat(IMPORT_LIMITS.maxCellChars)}`)[0]?.[2]).toHaveLength(IMPORT_LIMITS.maxCellChars);
   expect(lines(`a,"${'x'.repeat(IMPORT_LIMITS.maxCellChars - 1)}"""`)[0]?.[2]).toHaveLength(IMPORT_LIMITS.maxCellChars);
   for (const giant of [`a,${'x'.repeat(IMPORT_LIMITS.maxCellChars + 1)}`, `a,"${'x'.repeat(IMPORT_LIMITS.maxCellChars + 1)}"`, `a,"${'x'.repeat(IMPORT_LIMITS.maxCellChars)}"""`,
@@ -117,4 +119,49 @@ test('bytes to lines: a mark, UTF-16, a Windows code page and an empty file each
   expect(lines(decodeText(new Uint8Array(0)))).toEqual([]);
   // A mark left in the text is not part of the first cell.
   expect(lines('\uFEFFa,b')).toEqual([[1, 'a', 'b']]);
+});
+
+test('empty cells past the most columns are not kept and refuse nothing; a cell with text past them refuses the file; no line ends in empty cells', () => {
+  const thirty = Array.from({ length: 30 }, (_, i) => `c${i}`).join(',');
+  const padded = `${thirty}${','.repeat(672)}`;
+  const read = [...readCsv(`${padded}\r\n${padded}\r\n`)];
+  expect(read.map((l) => [l.line, l.cells.length])).toEqual([[1, 30], [2, 30]]);
+  expect(read[0]?.cells[29]).toEqual({ t: 'text', v: 'c29' });
+  expect(lines('a,b,,\nc,,,\n')).toEqual([[1, 'a', 'b'], [2, 'c']]);
+  expect(lines(`a${','.repeat(IMPORT_LIMITS.maxColumns - 1)}x`)[0]).toHaveLength(IMPORT_LIMITS.maxColumns + 1);
+  for (const wide of [`${','.repeat(250)}x`, `a${','.repeat(IMPORT_LIMITS.maxColumns)}x`, `a${','.repeat(300)}"x"`]) {
+    expect(thrown(() => lines(wide))).toMatchObject({ code: 'invalid', message: IMPORT_MESSAGES.tooManyColumns });
+  }
+  expect(lines(`${','.repeat(500)}"",  ,\n`)).toEqual([]);
+  // A 20 MB line of commas is one scan and a blank line; the separator of a padded semicolon file is still found.
+  expect(lines(','.repeat(IMPORT_LIMITS.maxFileBytes))).toEqual([]);
+  expect(lines(`Name;Net${';'.repeat(400)}\nx;5${';'.repeat(400)}\n`)).toEqual([[1, 'Name', 'Net'], [2, 'x', '5']]);
+});
+
+test('the separator a file uses is told, and a semicolon file\'s commas are decimal commas: never read as grouping', () => {
+  expect([csvSeparator('a,b\n'), csvSeparator('a;b\nc;d\n'), csvSeparator('a\tb\n'), csvSeparator('sep=|\na|b'), csvSeparator('\uFEFFsep=;\na,b'), csvSeparator(''), csvSeparator('one')])
+    .toEqual([',', ';', '\t', '|', ';', ',', ',']);
+  const text = 'Ticket;Net;Moisture\nT1;12,345;0,145\nT2;12,5;0,15\n';
+  expect(csvSeparator(text)).toBe(';');
+  const read = [...readCsv(text)];
+  expect(read.map((l) => l.cells.map(cellText))).toEqual([['Ticket', 'Net', 'Moisture'], ['T1', '12,345', '0,145'], ['T2', '12,5', '0,15']]);
+  const commaGroups = csvSeparator(text) !== ';';
+  expect(read.slice(1).map((l) => readNumber(l.cells[1] ?? null, { commaGroups }))).toEqual([{ ok: false, reason: IMPORT_MESSAGES.notNumber }, { ok: false, reason: IMPORT_MESSAGES.notNumber }]);
+  const guesses = [1, 2].map((column) => {
+    const g = new KindGuess({ commaGroups });
+    for (const l of read.slice(1)) g.add(l.cells[column] ?? null);
+    return g.kind();
+  });
+  expect(guesses).toEqual(['text', 'text']);
+  // The same numbers in a comma file, quoted, are grouped thousands; a first group of 0 is no number there either.
+  const comma = [...readCsv('Ticket,Net,Moisture\nT1,"12,345","0,145"\n')];
+  expect([readNumber(comma[1]?.cells[1] ?? null), readNumber(comma[1]?.cells[2] ?? null)]).toEqual([{ ok: true, value: '12345' }, { ok: false, reason: IMPORT_MESSAGES.notNumber }]);
+});
+
+test('malformed UTF-16 is refused as a file that cannot be read, never turned into replacement characters', () => {
+  for (const bytes of [[0xff, 0xfe, 0x61], [0xfe, 0xff, 0x00], [0xff, 0xfe, 0x00, 0xd8, 0x61, 0x00], [0xfe, 0xff, 0xdc, 0x00, 0x00, 0x61]]) {
+    expect(thrown(() => decodeText(Buffer.from(bytes)))).toMatchObject({ code: 'invalid', message: IMPORT_MESSAGES.unreadable });
+  }
+  expect(decodeText(Buffer.from([0xff, 0xfe, 0x3d, 0xd8, 0x9c, 0xde]))).toBe('\u{1F69C}');
+  expect(decodeText(Buffer.from([0xff, 0xfe]))).toBe('');
 });

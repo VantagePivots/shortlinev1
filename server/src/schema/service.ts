@@ -53,8 +53,8 @@ import { getTable, getTables, withFormulaText, type Queryable } from './load.js'
 export { getTable };
 
 const MAX_FIELDS = 200;
-const MAX_OPTIONS = 100;
-const MAX_OPTION_LENGTH = 80;
+export const MAX_OPTIONS = 100;
+export const MAX_OPTION_LENGTH = 80;
 
 const invalid = (fields: Record<string, string>) => new AppError('invalid', 'Some fields need attention', fields);
 const formsWouldStop = (names: string[]) => invalid({ required: `These forms would stop working: ${names.join(', ')}` });

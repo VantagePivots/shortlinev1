@@ -134,6 +134,7 @@ export const IMPORT_MESSAGES = {
   notMonthFirst: 'is not a date: dates are read month first',
   notYesNo: 'is not yes or no',
   notChoice: 'is not one of the choices',
+  importedTable: 'Imported table',     // a new table's name when the file's name leaves nothing usable
 } as const;
 
 /** `matches no record in Farm Units`; `matches 3 records in Farm Units`. */

@@ -2,17 +2,16 @@
 // first line gives them, and the field of a table each most likely goes into. Only a proposal: the person sees it and
 // changes what is wrong before anything is checked.
 import {
-  type ColumnMatch, columnName, IMPORT_LIMITS, type ImportField, isImportableType, matchKey, type NewField, NEW_FIELD_KINDS, type NewFieldKind, type NewTable,
+  type ColumnMatch, columnName, IMPORT_LIMITS, IMPORT_MESSAGES, type ImportField, isImportableType, matchKey, type NewField, NEW_FIELD_KINDS, type NewFieldKind, type NewTable,
   PROBLEM_COLUMNS,
 } from '@shortline/shared/import';
 import { LONE_SURROGATE } from '@shortline/shared/files';
 import { type ImportCell, plainText } from './cells.js';
-import { readCheckbox, readDate, readNumber } from './values.js';
+import { MAX_OPTION_LENGTH } from '../schema/service.js';
+import { type NumberOptions, readCheckbox, readDate, readNumber } from './values.js';
 
-/** The longest name of a table or field, and the longest choice, the designer allows (in UTF-16 units). */
+/** The longest name of a table or field the designer allows, in UTF-16 units (`checkName`'s limit; the tests check every proposed name with it). */
 const MAX_NAME = 80;
-/** A table's name when the file's name leaves nothing usable. */
-const IMPORTED_TABLE = 'Imported table';
 
 /** Whether a read gave a value (not a problem, not nothing). */
 const reads = (r: { ok: boolean; value?: unknown }): boolean => r.ok && r.value !== null;
@@ -27,18 +26,24 @@ export class KindGuess {
   private longValue = false;
   /** Each different value by `toLowerCase()`, with its first spelling; dropped once there are more than `maxChoices`. */
   private values: Map<string, string> | null = new Map();
+  private readonly numbers: NumberOptions;
+
+  /** `numbers` says how the file writes numbers: `commaGroups: false` for a CSV file whose separator is a semicolon. */
+  constructor(numbers: NumberOptions = {}) {
+    this.numbers = numbers;
+  }
 
   add(cell: ImportCell): void {
     const text = plainText(cell);
     if (text === '') return;
     this.cells += 1;
     if (this.allDates && !reads(readDate(cell))) this.allDates = false;
-    if (this.allNumbers && (!reads(readNumber(cell)) || (cell?.t === 'text' && /^'?0[0-9]/.test(text)))) this.allNumbers = false;
+    if (this.allNumbers && (!reads(readNumber(cell, this.numbers)) || (cell?.t === 'text' && /^'?0[0-9]/.test(text)))) this.allNumbers = false;
     if (this.allYesNo) {
       if (!readCheckbox(cell).ok) this.allYesNo = false;
       else if (text !== '1' && text !== '0') this.aWord = true;
     }
-    if (text.length > MAX_NAME) this.longValue = true;
+    if (text.length > MAX_OPTION_LENGTH) this.longValue = true;
     if (this.values) {
       const key = text.toLowerCase();
       if (!this.values.has(key)) {
@@ -72,11 +77,11 @@ export class KindGuess {
 }
 
 /** Whether a sheet's first line reads as names: a cell at least that is not empty, and every such cell is text that reads as neither a number nor a date. */
-export function firstLineIsNames(first: readonly ImportCell[]): boolean {
+export function firstLineIsNames(first: readonly ImportCell[], numbers: NumberOptions = {}): boolean {
   let names = 0;
   for (const cell of first) {
     if (plainText(cell) === '') continue;
-    if (cell?.t !== 'text' || reads(readNumber(cell)) || reads(readDate(cell))) return false;
+    if (cell?.t !== 'text' || reads(readNumber(cell, numbers)) || reads(readDate(cell))) return false;
     names += 1;
   }
   return names > 0;
@@ -159,7 +164,7 @@ export function proposeMatch(columns: readonly string[], kinds: readonly NewFiel
  */
 export function proposeNewTable(fileName: string, columns: readonly string[], kinds: readonly NewFieldKind[]): NewTable {
   const dot = fileName.lastIndexOf('.');
-  const name = usableName(dot < 0 ? fileName : fileName.slice(0, dot)) || IMPORTED_TABLE;
+  const name = usableName(dot < 0 ? fileName : fileName.slice(0, dot)) || IMPORT_MESSAGES.importedTable;
   const names = namedColumns(columns.map((c): ImportCell => ({ t: 'text', v: c })), columns.length);
   const fields = columns.map((column, i): NewField => {
     const kind = kinds[i];
