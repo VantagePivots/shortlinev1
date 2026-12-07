@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { useNavigate } from 'react-router-dom';
 import { App } from '../App';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
-import { field, formula, job, jobs, linkTable, machine, machines, NAME_ID, order, orders, record, table, workOrder, YEAR_ID } from './fixtures';
+import { field, formula, job, jobs, linkTable, machine, machines, NAME_ID, order, orders, record, table, withPerson, workOrder, YEAR_ID } from './fixtures';
 import { ApiFailure } from '../api/client';
 import { fileValue, gateSends, picked, type Send } from '../files/fakeSends';
 
@@ -960,4 +960,15 @@ describe('a record under a role', () => {
     expect(within(photos).queryAllByRole('button')).toEqual([]);
     expect(screen.getByLabelText('Title')).toHaveValue('Job 1');
   });
+});
+
+test('a record with two person fields says once that the people could not be read', async () => {
+  const twoPeople: TableDef = { ...withPerson, fields: [...withPerson.fields, field('f_checked', 't1', 'Checked By', 'user', null, 3)] };
+  mockApi({ ...base, 'GET /api/tables/t1': { body: twoPeople },
+    'GET /api/apps/app1/people': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  expect(await screen.findByRole('alert')).toHaveTextContent("The people of this app couldn't be read.");
+  expect(screen.getAllByRole('alert')).toHaveLength(1);
+  expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1);
+  expect(screen.getByLabelText('Checked By')).toHaveAttribute('aria-disabled', 'true');
 });

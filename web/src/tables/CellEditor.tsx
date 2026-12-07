@@ -48,6 +48,8 @@ interface Props {
    * value stays while a save of it is out or its record is locked.
    */
   onDiscard?: () => boolean;
+  /** A person field says nothing about reading the app's people: the page says it once for all its person fields. */
+  quiet?: boolean;
 }
 
 const toDraft = (value: CellValue): string => (value === null || typeof value === 'boolean' || isLinkValue(value) ? '' : String(value));
@@ -79,7 +81,7 @@ function parse(field: FieldDef, draft: string, exact = false): CellValue {
 
 const sameLink = (a: LinkValue | null, b: CellValue) => (a === null ? b === null : isLinkValue(b) && b.id === a.id);
 
-export function CellEditor({ field, value, error, onCommit, label, id, live = false, required = false, readOnly = false, exactNumber = false, failure, locked = false, onRetry, onDiscard }: Props) {
+export function CellEditor({ field, value, error, onCommit, label, id, live = false, required = false, readOnly = false, exactNumber = false, failure, locked = false, onRetry, onDiscard, quiet = false }: Props) {
   const generated = useId();
   const inputId = id ?? generated;
   const errorId = `${generated}-error`;
@@ -152,7 +154,7 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
     const cell = (
       <div className="cell" onKeyDown={(e) => { if (e.target instanceof HTMLSelectElement) escape(e); }}>
         <PersonPicker {...(id ? { id } : {})} label={label ?? field.name} value={isLinkValue(value) ? value : null} required={required}
-          readOnly={readOnly} error={error} describedBy={error ? errorId : undefined} onCommit={onCommit} />
+          readOnly={readOnly} error={error} describedBy={error ? errorId : undefined} quiet={quiet} onCommit={onCommit} />
         {retryButton}
         {message}
       </div>

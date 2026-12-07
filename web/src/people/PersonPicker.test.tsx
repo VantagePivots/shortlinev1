@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import type { UserValue } from '@shortline/shared';
 import { mockApi, mockApiGated, renderApp } from '../test-utils';
@@ -69,4 +70,18 @@ test('a list that could not be read says so, and Try again keeps focus while it 
   await waitFor(() => expect(options()).toEqual(['No one', 'Dana Reyes', 'Miguel Ortiz']));
   await vi.waitFor(() => expect(picker()).toHaveFocus());
   expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test('a picker drawn outside an AppScope is a mistake of the page, and says so loudly', () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    expect(() => render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PersonPicker label="Assigned To" value={null} onCommit={() => undefined} />
+      </QueryClientProvider>,
+    )).toThrow('PersonPicker is drawn outside an AppScope');
+    expect(fetchMock.mock.calls).toHaveLength(0);
+  } finally {
+    errors.mockRestore();
+  }
 });

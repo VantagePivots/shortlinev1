@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { Route, Routes, useParams } from 'react-router-dom';
 import type { RecordDto, TableDef } from '@shortline/shared';
 import { RecordGrid } from './RecordGrid';
-import { mockApi, owner, renderApp } from '../test-utils';
+import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
 import { fileValue } from '../files/fakeSends';
 import { ASSIGNED_ID, job, jobs, linkTable, machine, machines, NAME_ID, order, people, record, table, withPerson, workOrder, YEAR_ID } from './fixtures';
 
@@ -671,6 +671,64 @@ test('a person cell whose save failed is marked, Escape puts it back, and Try sa
   expect(cell).toBeDisabled();
   expect(cell).toHaveValue('u-dana');
   expect(within(cell.closest('td')!).queryByRole('button', { name: 'Try saving again' })).not.toBeInTheDocument();
+});
+
+const PEOPLE = 'GET /api/apps/app1/people';
+const BUSY_PEOPLE = { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } };
+const peopleReads = () => fetchMock.mock.calls.filter((c) => new URL(String(c[0]), 'http://localhost').pathname === '/api/apps/app1/people').length;
+const threeRecords = { 'GET /api/me': { body: owner }, 'GET /api/tables/t1/records': { body: { items: [record(1), record(2), record(3)], nextCursor: null } } };
+const personCells = () => [1, 2, 3].map((n) => screen.getByRole('combobox', { name: `Assigned To for record ${n}` }));
+
+test('the grid says once, not in every person cell, while the people are read and when they could not be; Try again reads them once', async () => {
+  const gate = mockApiGated({ ...threeRecords, [PEOPLE]: BUSY_PEOPLE }, [PEOPLE]);
+  renderApp(<RecordGrid table={withPerson} />);
+  const user = userEvent.setup();
+  await screen.findByRole('combobox', { name: 'Assigned To for record 3' });
+  // While they are read: one status for the grid, and each cell holds its value and takes no pick.
+  expect(screen.getAllByText('Loading people...')).toHaveLength(1);
+  expect(screen.getAllByText('Loading people...')[0]).toHaveAttribute('role', 'status');
+  for (const cell of personCells()) {
+    expect(cell).toHaveAttribute('aria-disabled', 'true');
+    expect(within(cell).getAllByRole('option').map((o) => o.textContent)).toEqual(['No one']);
+  }
+  gate(PEOPLE).release();
+  const first = await screen.findByRole('alert');
+  expect(first).toHaveTextContent("The people of this app couldn't be read. Someone else is changing this app. Try again.");
+  expect(screen.getAllByRole('alert')).toHaveLength(1);
+  expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1);
+  expect(screen.queryByText('Loading people...')).not.toBeInTheDocument();
+  const again = screen.getByRole('button', { name: 'Try again' });
+
+  // A failed retry is said again, by a new alert.
+  await user.click(again);
+  expect([again.getAttribute('aria-disabled'), document.activeElement]).toEqual(['true', again]);
+  gate(PEOPLE).release();
+  await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
+  expect(screen.getAllByRole('alert')).toHaveLength(1);
+  expect(again).toHaveFocus();
+  expect(peopleReads()).toBe(2);
+
+  gate(PEOPLE).after = { body: people };
+  await user.click(again);
+  expect(again).toHaveAttribute('aria-disabled', 'true');
+  gate(PEOPLE).release();
+  await vi.waitFor(() => expect(within(personCells()[0]!).getAllByRole('option').map((o) => o.textContent)).toEqual(['No one', 'Dana Reyes', 'Miguel Ortiz']));
+  expect(peopleReads()).toBe(3);
+  expect(screen.queryByRole('alert')).toBeNull();
+  for (const cell of personCells()) expect(cell).not.toHaveAttribute('aria-disabled');
+  await vi.waitFor(() => expect(personCells()[0]).toHaveFocus());
+});
+
+test('the people are read once for every person cell of the grid, and not again when the grid is drawn again soon after', async () => {
+  mockApi({ ...threeRecords, [PEOPLE]: { body: people } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { unmount } = renderApp(<RecordGrid table={withPerson} />, '/', client);
+  await vi.waitFor(() => expect(within(screen.getByRole('combobox', { name: 'Assigned To for record 3' })).getAllByRole('option')).toHaveLength(3));
+  expect(peopleReads()).toBe(1);
+  unmount();
+  renderApp(<RecordGrid table={withPerson} />, '/', client);
+  await vi.waitFor(() => expect(within(screen.getByRole('combobox', { name: 'Assigned To for record 3' })).getAllByRole('option')).toHaveLength(3));
+  expect(peopleReads()).toBe(1);
 });
 
 test('after a version conflict the cell takes no input until Reload', async () => {

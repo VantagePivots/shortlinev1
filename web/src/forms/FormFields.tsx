@@ -41,13 +41,16 @@ function linesOf(form: FormDef, table: TableDef, withCalculated: boolean): Line[
 
 /** One line per field, labels above inputs, in one column; each message sits under its input and describes it. */
 export function FormFields({ table, form, values, errors, onChange, saved, disabled = false, readOnly = false, uploads }: FormFieldsProps) {
+  const lines = linesOf(form, table, saved !== null);
+  // Only the first person line says while the app's people are read and why they could not be; the others are quiet.
+  const speaker = lines.find((l) => l.input && l.field.type === 'user')?.field.id;
   return (
     <fieldset disabled={disabled} className="record-lock form-lines">
-      {linesOf(form, table, saved !== null).map(({ entry, field, input }) => (
+      {lines.map(({ entry, field, input }) => (
         <div className="field" data-field-id={field.id} key={field.id}>
           {input ? (
             <InputLine field={field} required={isRequiredOn(entry, field)} value={values[field.id] ?? null} error={errors[field.id]}
-              readOnly={readOnly} uploads={uploads} onChange={(v) => { if (!readOnly) onChange(field.id, v); }} />
+              readOnly={readOnly} quiet={field.id !== speaker} uploads={uploads} onChange={(v) => { if (!readOnly) onChange(field.id, v); }} />
           ) : (
             <CalculatedLine field={field} value={saved?.values[field.id] ?? null} />
           )}
@@ -83,11 +86,13 @@ interface InputProps {
   value: CellValue;
   error: string | undefined;
   readOnly: boolean;
+  /** A person line that says nothing about reading the app's people (another line says it). */
+  quiet: boolean;
   uploads: Uploads;
   onChange(value: CellValue): void;
 }
 
-function InputLine({ field, required, value, error, readOnly, uploads, onChange }: InputProps) {
+function InputLine({ field, required, value, error, readOnly, quiet, uploads, onChange }: InputProps) {
   const id = useId();
   // A button group has no input to carry aria-required, so it is described by the Required mark.
   const requiredId = `${id}-required`;
@@ -143,7 +148,7 @@ function InputLine({ field, required, value, error, readOnly, uploads, onChange 
   return (
     <>
       <Head field={field} required={required} htmlFor={id} />
-      <CellEditor live id={id} required={required} readOnly={readOnly} field={field} value={value} error={error} onCommit={onChange} />
+      <CellEditor live id={id} required={required} readOnly={readOnly} quiet={quiet} field={field} value={value} error={error} onCommit={onChange} />
     </>
   );
 }

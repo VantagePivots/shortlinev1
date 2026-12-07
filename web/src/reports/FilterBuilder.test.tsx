@@ -362,3 +362,13 @@ test('offer refusing every field leaves Add condition saying there is nothing to
   expect(add).toHaveAccessibleDescription(NO_FILTER_FIELDS);
   expect(newCondition(workOrders, tables, () => false)).toBeNull();
 });
+
+test('two conditions that pick a person say once that the people could not be read', async () => {
+  mockApi({ 'GET /api/me': { body: owner },
+    'GET /api/apps/app1/people': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
+  renderApp(<Holder table={assigned} start={{ match: 'any', conditions: [c('f_assigned', 'isMe'), c('f_assigned', 'is', { id: 'u-dana', label: 'Dana Reyes' }),
+    c('f_assigned', 'isNot', { id: 'u-miguel', label: 'Miguel Ortiz' })] }} />);
+  expect(await within(cond(2)).findByRole('alert')).toHaveTextContent("The people of this app couldn't be read.");
+  expect(screen.getAllByRole('alert')).toHaveLength(1);
+  expect(within(cond(3)).getByRole('combobox', { name: 'Person' })).toHaveValue('u-miguel');
+});

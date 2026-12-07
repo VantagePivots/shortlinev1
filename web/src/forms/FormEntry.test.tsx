@@ -5,7 +5,7 @@ import { App } from '../App';
 import { FormEntry } from './FormEntry';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { FORM_CHANGED, RECORD_CHANGED } from '../tables/saveFailure';
-import { NORTH, driverView, entry, everything, load, loadEntry, loads, loadView, pickerLists, saved1, ticketView } from './fixtures';
+import { NORTH, driverEntry, driverLoads, driverView, entry, everything, load, loadEntry, loads, loadView, pickerLists, saved1, ticketView } from './fixtures';
 import { people } from '../tables/fixtures';
 import { ApiFailure, answerFailure } from '../api/client';
 import { fileValue, gateSends, picked, type Send } from '../files/fakeSends';
@@ -1068,4 +1068,16 @@ test('a person field on a form is a list of the app\'s people, and its pick is s
   expect(await screen.findByText('Saved')).toBeInTheDocument();
   expect(bodies('POST')).toEqual([{ values: { f_unit: '1', f_truck: '5', f_ticket: 'T-101', f_gross: 80000, f_tare: 30000, f_driver: 'u-miguel' } }]);
   expect(screen.getByLabelText('Driver')).toHaveValue('u-miguel');
+});
+
+test('a form with two person fields says once that the people could not be read', async () => {
+  const view = { ...driverView, table: { ...driverLoads, fields: [...driverLoads.fields, { ...driverLoads.fields.at(-1)!, id: 'f_helper', name: 'Helper', position: 9 }] },
+    form: { ...driverEntry, fields: [...driverEntry.fields, entry('f_helper')] } };
+  mockApi({ ...base, 'GET /api/forms/fm4': { body: view },
+    'GET /api/apps/app1/people': { status: 503, body: { error: { code: 'busy', message: BUSY } } } });
+  renderApp(<App />, '/forms/fm4');
+  expect(await screen.findByRole('alert')).toHaveTextContent(`The people of this app couldn't be read. ${BUSY}`);
+  expect(screen.getAllByRole('alert')).toHaveLength(1);
+  expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1);
+  expect(screen.getByLabelText('Helper')).toHaveAttribute('aria-disabled', 'true');
 });

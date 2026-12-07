@@ -6,7 +6,7 @@ import { appFormsKey } from '../forms/api';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { fileCountsKey } from '../files/api';
 import { job, jobs, record, table, YEAR_ID } from './fixtures';
-import { recordsKey } from './useRecords';
+import { recordsKey, tableKey } from './useRecords';
 
 const base = {
   'GET /api/me': { body: owner },
@@ -416,7 +416,37 @@ test('after a table that held files is deleted, neither its records nor a count 
   await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
   await screen.findByRole('button', { name: 'Rename app Shop' });
   expect(client.getQueryCache().findAll({ queryKey: fileCountsKey('t8') })).toEqual([]);
-  expect(client.getQueryCache().findAll({ queryKey: recordsKey('t8') })).toEqual([]);
+  // Dropped as the table's page goes, which may finish just after the app page is drawn.
+  await vi.waitFor(() => expect(client.getQueryCache().findAll({ queryKey: recordsKey('t8') })).toEqual([]));
+});
+
+test('a deleted table and its records are dropped only once its page has gone, so the page never reads them again', async () => {
+  mockApi({ ...jobsPage, 'GET /api/tables/t8/files/count': { body: { total: 1, byField: { f_photos: 1 } } }, 'DELETE /api/tables/t8': { status: 204 },
+    'GET /api/apps': { body: [{ id: 'app1', name: 'Shop' }] }, 'GET /api/account/members': { body: [] }, 'GET /api/apps/app1/tables': { body: [] },
+    'GET /api/apps/app1/forms': { body: [] } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // Whether the grid was still on screen when its records were dropped: a grid drawn again then would ask for them again.
+  const shownWhenDropped: boolean[] = [];
+  const stop = client.getQueryCache().subscribe((event) => {
+    if (event.type === 'removed' && event.query.queryKey[0] === recordsKey('t8')[0] && event.query.queryKey[1] === 't8') {
+      shownWhenDropped.push(screen.queryByLabelText('Title for record 1') !== null);
+    }
+  });
+  try {
+    renderApp(<App />, '/tables/t8', client);
+    const user = userEvent.setup();
+    await screen.findByLabelText('Title for record 1');
+    await user.click(screen.getByRole('button', { name: 'Delete table' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+    await screen.findByRole('button', { name: 'Rename app Shop' });
+    await vi.waitFor(() => expect(shownWhenDropped).not.toEqual([]));
+    expect(shownWhenDropped).toEqual(shownWhenDropped.map(() => false));
+    const reads = (path: string) => calls('GET').filter((c) => new URL(String(c[0]), 'http://localhost').pathname === path);
+    expect([reads('/api/tables/t8').length, reads('/api/tables/t8/records').length]).toEqual([1, 1]);
+    expect(client.getQueryCache().findAll({ queryKey: tableKey('t8') })).toEqual([]);
+  } finally {
+    stop();
+  }
 });
 
 test('a count of the table\'s files already in hand is not shown: the question waits for a new one', async () => {

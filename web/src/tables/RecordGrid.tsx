@@ -4,6 +4,7 @@ import type { CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared
 import { mayWrite, rightsOf } from '../access';
 import { AttachmentCell } from '../files/AttachmentCell';
 import { AppScope } from '../people/api';
+import { PeopleNotice } from '../people/PersonPicker';
 import { usePhone } from '../usePhone';
 import { CellEditor } from './CellEditor';
 import { FieldMenu } from './FieldMenu';
@@ -73,6 +74,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
   // Bumped for the cells a scoped Reload replaced, so just those start again from what the server holds.
   const [resets, setResets] = useState<Record<string, number>>({});
   const resetsRef = useRef(resets);
+  const wrap = useRef<HTMLDivElement>(null);
   // How many saves of each cell are out (sent or waiting their turn, not yet answered) since the cell last started again.
   const [out, setOut] = useState<Record<string, number>>({});
   const outRef = useRef(out);
@@ -318,12 +320,15 @@ export function RecordGrid({ table }: { table: TableDef }) {
   const retryLatest = outside.filter(([, f]) => !(f.kind === 'refused' && f.stuck)).at(-1)?.[1];
   const loadMoreFailure = list.error && list.records.length > 0 ? list.error.message : null;
 
+  // Person cells pick from the app's people; the grid, not each cell, says while they are read and why they could not be.
+  const picksPeople = !phone && fields.some((f) => f.type === 'user' && mayWrite(rights, f.id));
+
   if (fields.length === 0) return <p className="hint">{rights.design ? NO_FIELDS : NO_FIELDS_SEEN}</p>;
 
   return (
     // A person field's cells pick from the people of the table's app.
     <AppScope.Provider value={table.appId}>
-      <div className="grid-wrap">
+      <div ref={wrap} className="grid-wrap">
         {lockedAlert ? (
           <div role="alert" className="form-alert grid-alert">
             <span>{lockedAlert}</span>
@@ -350,6 +355,11 @@ export function RecordGrid({ table }: { table: TableDef }) {
           </div>
         ) : null}
         {loadMoreFailure ? <p role="alert" className="form-alert">{loadMoreFailure}</p> : null}
+        {/* Once the people come after Try again, focus goes to the first person cell. */}
+        {picksPeople ? (
+          <PeopleNotice appId={table.appId} className="grid-people"
+            onRead={() => wrap.current?.querySelector<HTMLSelectElement>('.person-picker select')?.focus()} />
+        ) : null}
 
         <div className="grid-scroll">
           <table className="grid">
@@ -422,6 +432,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
                           onCommit={(v) => save(record, field, v)}
                           onRetry={() => retry(record, field)}
                           onDiscard={() => discard(record, field)}
+                          quiet
                         />
                       </td>
                     );

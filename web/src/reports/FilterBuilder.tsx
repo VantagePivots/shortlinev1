@@ -174,6 +174,8 @@ export function FilterBuilder({ table, tables, filter, problems, held, onChange,
     change(conditions.filter((_, i) => i !== n));
   }
 
+  // Only the first line that picks a person says while the app's people are read and why they could not be.
+  const personLine = conditions.findIndex((c) => !takesNoValue(c.op) && fields.find((f) => f.field.id === c.fieldId)?.kind === 'user');
   const whole = problems.filter;
   const wholeId = `${id}-problem`;
   const addHintId = `${id}-add-hint`;
@@ -198,7 +200,7 @@ export function FilterBuilder({ table, tables, filter, problems, held, onChange,
             {conditions.map((condition, n) => (
               <li key={keys.current.keys[n]}>
                 <ConditionLine n={n} condition={condition} table={table} tables={tables} fields={fields} problem={problems[`filter.${n}`]}
-                  held={held} onChange={(next) => change(conditions.map((c, i) => (i === n ? next : c)))} onRemove={() => remove(n)} />
+                  quietPeople={n !== personLine} held={held} onChange={(next) => change(conditions.map((c, i) => (i === n ? next : c)))} onRemove={() => remove(n)} />
               </li>
             ))}
           </ol>
@@ -222,13 +224,15 @@ interface ConditionLineProps {
   tables: ReadonlyMap<string, TableDef>;
   fields: { field: FieldDef; kind: ValueKind }[];
   problem: string | undefined;
+  /** A person picked on this line says nothing about reading the app's people (another line says it). */
+  quietPeople: boolean;
   held: boolean;
   onChange(condition: Condition): void;
   onRemove(): void;
 }
 
 /** One condition: a group named by its place, holding its field, its condition, the value that needs and Remove. */
-function ConditionLine({ n, condition, table, tables, fields, problem, held, onChange, onRemove }: ConditionLineProps) {
+function ConditionLine({ n, condition, table, tables, fields, problem, quietPeople, held, onChange, onRemove }: ConditionLineProps) {
   const id = useId();
   const hold = holdProps(held);
   const own = fields.find((f) => f.field.id === condition.fieldId);
@@ -282,7 +286,7 @@ function ConditionLine({ n, condition, table, tables, fields, problem, held, onC
         </div>
         {kind && field && !takesNoValue(condition.op) ? (
           <ValueInput id={id} kind={kind} op={condition.op} field={field} value={condition.value} held={held} describe={describe('value')}
-            problem={place === 'value' ? message : undefined} gone={goneNote ? { id: goneId, note: goneNote } : null} onValue={(value) => take({ value })} />
+            problem={place === 'value' ? message : undefined} quietPeople={quietPeople} gone={goneNote ? { id: goneId, note: goneNote } : null} onValue={(value) => take({ value })} />
         ) : null}
         <div className="line-remove">
           <button type="button" aria-label={`Remove condition ${n + 1}`} {...hold} onClick={() => { if (!held) onRemove(); }}>Remove</button>
@@ -304,13 +308,14 @@ interface ValueInputProps {
   describe: { 'aria-describedby'?: string; 'aria-invalid'?: true };
   /** The condition's problem, when it is about its value. */
   problem?: string | undefined;
+  quietPeople: boolean;
   /** The note that the saved record or person is gone, and the id to give it, when it is. */
   gone: { id: string; note: string } | null;
   onValue(value: ConditionValue): void;
 }
 
 /** The input for a condition's value, by the field's kind and the condition's shape of value. */
-function ValueInput({ id, kind, op, field, value, held, describe, problem, gone, onValue }: ValueInputProps) {
+function ValueInput({ id, kind, op, field, value, held, describe, problem, quietPeople, gone, onValue }: ValueInputProps) {
   const hold = holdProps(held);
   const valueId = `${id}-value`;
   switch (kind) {
@@ -386,7 +391,7 @@ function ValueInput({ id, kind, op, field, value, held, describe, problem, gone,
         <div className="field">
           <label htmlFor={`${id}-value`}>Person</label>
           <PersonPicker id={`${id}-value`} label="Person" noNone value={shown} readOnly={held} describedBy={describe['aria-describedby']}
-            error={problem} onCommit={(next) => { if (!held) onValue(next); }} />
+            error={problem} quiet={quietPeople} onCommit={(next) => { if (!held) onValue(next); }} />
           {gone ? <p id={gone.id} className="field-error">{gone.note}</p> : null}
         </div>
       );

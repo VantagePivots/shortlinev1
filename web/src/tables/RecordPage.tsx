@@ -166,6 +166,8 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
   if (fields.length === 0) {
     return <p className="hint">{rights.design ? NO_FIELDS_DESIGN : NO_FIELDS}</p>;
   }
+  // Only the first person field says while the app's people are read and why they could not be; the others are quiet.
+  const speaker = fields.find((f) => f.type === 'user' && writable(f))?.id;
 
   return (
     <form onSubmit={(e) => void submit(e)} noValidate className="record-form">
@@ -214,7 +216,7 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
             <div className="field" key={field.id}>
               <label htmlFor={id}>{field.name}</label>
               <CellEditor live id={id} field={field} value={values[field.id] ?? null} error={errors[field.id]} readOnly={busy}
-                onCommit={(v) => { if (!busy) edit(field.id, v); }} />
+                quiet={field.id !== speaker} onCommit={(v) => { if (!busy) edit(field.id, v); }} />
             </div>
           );
         })}

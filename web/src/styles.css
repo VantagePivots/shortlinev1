@@ -180,7 +180,9 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 .person-unread { margin-top: 4px; }
 .person-unread .form-alert { margin-bottom: 4px; }
 .person-unread button { min-height: var(--tap); }
-.person-picker [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
+.person-picker [aria-disabled='true'], .person-unread [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
+/* The grid's one line about reading the people, with its other messages above the records. */
+.grid-people .person-unread { margin: 0 0 12px; }
 /* Fixed to the screen so the grid's scrolling box cannot clip the list; the script sets its left, top or bottom, width and height. */
 .link-results {
   position: fixed; z-index: 20; overflow-y: auto; padding: 4px;

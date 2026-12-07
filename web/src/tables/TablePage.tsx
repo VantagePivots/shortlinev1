@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { TableDef } from '@shortline/shared';
@@ -79,20 +79,29 @@ export function TablePage() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const table = useQuery({ queryKey: tableKey(tableId), queryFn: () => fetchTable(tableId) });
+  // Set once the table is deleted, as the page leaves.
+  const deleted = useRef(false);
 
   const remove = useMutation({
     mutationFn: () => api<void>('DELETE', tablePath(tableId)),
     onSuccess: async () => {
       const appId = table.data?.appId;
-      queryClient.removeQueries({ queryKey: tableKey(tableId) });
       if (appId) await Promise.all([queryClient.invalidateQueries({ queryKey: tablesKey(appId) }), formsOfDeletedTable(queryClient, { id: tableId, appId }),
         reportsOfDeletedTable(queryClient, { id: tableId, appId })]);
+      deleted.current = true;
       navigate(appId ? `/apps/${appId}` : '/', { replace: true });
-      // Its records went with it; dropped once the page that showed them has gone.
-      queryClient.removeQueries({ queryKey: recordsKey(tableId) });
     },
     onError: (err) => setDeleteError(err instanceof ApiFailure ? err.message : 'Something went wrong. Try again.'),
   });
+
+  // The table and its records went with it; both are dropped once the page that showed them has gone. Dropped any
+  // sooner (the delete's answer is handled before the navigation away finishes), the page still on screen would read the
+  // table again, draw its grid afresh and ask for its records again.
+  useEffect(() => () => {
+    if (!deleted.current) return;
+    queryClient.removeQueries({ queryKey: tableKey(tableId) });
+    queryClient.removeQueries({ queryKey: recordsKey(tableId) });
+  }, [queryClient, tableId]);
 
   if (table.isPending) return <p role="status" className="page">Loading table...</p>;
   if (table.error instanceof ApiFailure && table.error.code === 'not_found') {
