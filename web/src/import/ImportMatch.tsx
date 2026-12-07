@@ -7,12 +7,13 @@ import {
 import { ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { useBarPadding } from '../forms/FormEditor';
+import { useLeaveGuard } from '../forms/useLeaveGuard';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import {
   ARRIVED, checkImport, discardImport, importCheckPage, importKey, importStartPage, type ImportPlace, type ImportViewWithSeparator,
 } from './api';
-import { ImportSource } from './ImportSource';
+import { ImportSource, REMATCHED, separatorOf } from './ImportSource';
 
 export const CHECKING = 'Checking every line...';
 const EXAMPLES_SHOWN = 3;
@@ -22,6 +23,10 @@ export const examplesText = (values: readonly string[]): string => {
   const shown = values.filter((v) => v.trim() !== '').slice(0, EXAMPLES_SHOWN).map(echoCell);
   return shown.length > 0 ? `For example: ${shown.join(', ')}` : 'No values in the first lines.';
 };
+/** Said when the file was read again and some of the person's own choices were kept. */
+export const KEPT = 'The file was read again. Your choices are kept for columns with the same name; check the others.';
+/** Asked before the page is left once the person has changed a choice. */
+export const LEAVE_MATCH = 'Leave this page? The columns you matched will be lost.';
 export const takenFromText = (field: string, from: string): string => `${field} now takes this column; ${from} is skipped.`;
 
 /** The values of one column in the file's first lines. */
@@ -33,6 +38,40 @@ export function startingMatch(view: ImportViewWithSeparator): ColumnMatch[] {
     const proposed = view.match?.find((m) => m.column === column);
     return { column, fieldId: proposed?.fieldId ?? null, by: proposed?.by ?? null };
   });
+}
+
+/** A column's match, and whether the person chose it (rather than it being proposed). */
+interface Entry extends ColumnMatch { own: boolean }
+/** The match and the source it was made for: the columns' names and how the file was read. */
+export interface Matched { source: string; columns: readonly string[]; entries: Entry[] }
+
+/** What a match belongs to: the sheet, the first-line choice, the separator and the columns' names. */
+export const sourceKey = (view: ImportViewWithSeparator): string =>
+  JSON.stringify([view.source.sheet, view.source.firstLineNames, separatorOf(view), view.source.columns]);
+
+/** The view's own proposal, for its source. */
+export const matchedFor = (view: ImportViewWithSeparator): Matched =>
+  ({ source: sourceKey(view), columns: view.source.columns, entries: startingMatch(view).map((m) => ({ ...m, own: false })) });
+
+/**
+ * A match for the view's source, made from one for another: the person's own choices are kept for every column whose
+ * name is in both files exactly once, wherever it now stands; the other columns take what the view proposes, except a
+ * field a kept choice already has. `kept` says whether any choice was kept.
+ */
+export function rematch(previous: Matched, view: ImportViewWithSeparator): { matched: Matched; kept: boolean } {
+  const fresh = matchedFor(view);
+  const once = (names: readonly string[], name: string) => names.indexOf(name) !== -1 && names.indexOf(name) === names.lastIndexOf(name);
+  const kept = new Map<number, Entry>();
+  for (const entry of previous.entries) {
+    const name = previous.columns[entry.column];
+    if (!entry.own || name === undefined || !once(previous.columns, name) || !once(fresh.columns, name)) continue;
+    const column = fresh.columns.indexOf(name);
+    kept.set(column, { ...entry, column });
+  }
+  const keptFields = new Set([...kept.values()].flatMap((e) => (e.fieldId === null ? [] : [e.fieldId])));
+  const entries = fresh.entries.map((e) => kept.get(e.column)
+    ?? (e.fieldId !== null && keptFields.has(e.fieldId) ? { ...e, fieldId: null, by: null } : e));
+  return { matched: { ...fresh, entries }, kept: kept.size > 0 };
 }
 
 const without = (all: Record<number, string>, column: number): Record<number, string> =>
@@ -68,16 +107,23 @@ export function FirstLines({ view }: { view: ImportViewWithSeparator }) {
 
 /**
  * Matching a file's columns to a table's fields: how the file is read, a part for each column with where it goes, the
- * fields that take none, the file's first lines, and Check. A field goes to one column at most.
+ * fields that take none, the file's first lines, and Check. A field goes to one column at most. The match belongs to the
+ * source it was made for: when the import shows another (read again here or anywhere else), it is made again for it.
  */
 export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const statusId = useId();
   const bar = useBarPadding();
-  const [match, setMatch] = useState(() => startingMatch(view));
-  // The latest field taken from another column, each a new piece of text so the same words are said again.
-  const [taken, setTaken] = useState<{ text: string; n: number } | null>(null);
+  const [matched, setMatched] = useState(() => matchedFor(view));
+  // The match as last made, for a read again answered before the page draws.
+  const current = useRef(matched);
+  current.current = matched;
+  // What the last change of source said.
+  const lastRead = useRef(REMATCHED);
+  // The line under the list: a field taken from another column, or the file read again. Each is a new piece of text,
+  // so the same words are said again.
+  const [notice, setNotice] = useState<{ text: string; n: number } | null>(null);
   const [sending, setSending] = useState<'check' | 'discard' | null>(null);
   const out = useRef(false);
   const [reading, setReading] = useState(false);
@@ -85,6 +131,25 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
   const [failure, setFailure] = useState<{ message: string; n: number } | null>(null);
   const failures = useRef(0);
 
+  const say = (text: string) => setNotice((last) => ({ text, n: (last?.n ?? 0) + 1 }));
+
+  /** Makes the match again for a view of another source, and returns what that says; a view of the same source changes nothing. */
+  function adopt(next: ImportViewWithSeparator): string {
+    if (current.current.source === sourceKey(next)) return lastRead.current;
+    const { matched: made, kept } = rematch(current.current, next);
+    current.current = made;
+    lastRead.current = kept ? KEPT : REMATCHED;
+    setMatched(made);
+    setMessages({});
+    setFailure(null);
+    say(lastRead.current);
+    return lastRead.current;
+  }
+  // However another source came under the import's key, the match follows it.
+  if (sourceKey(view) !== matched.source) adopt(view);
+
+  const match = matched.entries;
+  const leave = useLeaveGuard(match.some((m) => m.own), LEAVE_MATCH);
   const fields = fieldsOf(view);
   const cannot = view.target.kind === 'table' ? view.target.cannot : [];
   const byId = new Map(fields.map((f) => [f.id, f]));
@@ -96,20 +161,20 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
       : unmatched.length > 0 ? requiredUnmatchedText(unmatched) : '';
 
   function choose(column: number, fieldId: string | null) {
-    if (held) return;
+    if (held || reading) return;
     const from = fieldId === null ? undefined : match.find((m) => m.fieldId === fieldId && m.column !== column);
-    setMatch((all) => all.map((m) => {
-      if (m.column === column) return { column, fieldId, by: null };
-      if (from && m.column === from.column) return { ...m, fieldId: null, by: null };
+    setMatched((all) => ({ ...all, entries: all.entries.map((m) => {
+      if (m.column === column) return { column, fieldId, by: null, own: true };
+      if (from && m.column === from.column) return { ...m, fieldId: null, by: null, own: true };
       return m;
-    }));
-    if (from) setTaken((last) => ({ text: takenFromText(byId.get(fieldId!)!.name, view.source.columns[from.column] ?? ''), n: (last?.n ?? 0) + 1 }));
-    setMessages((all) => without(all, column));
+    }) }));
+    if (from) say(takenFromText(byId.get(fieldId!)!.name, matched.columns[from.column] ?? ''));
+    setMessages((all) => without(from ? without(all, from.column) : all, column));
   }
 
   function chooseBy(column: number, by: string | null) {
-    if (held) return;
-    setMatch((all) => all.map((m) => (m.column === column ? { ...m, by } : m)));
+    if (held || reading) return;
+    setMatched((all) => ({ ...all, entries: all.entries.map((m) => (m.column === column ? { ...m, by, own: true } : m)) }));
     setMessages((all) => without(all, column));
   }
 
@@ -138,6 +203,7 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
     const sent = match.map((m) => ({ column: m.column, fieldId: m.fieldId, by: m.fieldId !== null && byId.get(m.fieldId)?.type === 'link' ? m.by : null }));
     checkImport(view.id, { match: sent }).then((answer) => {
       queryClient.setQueryData(importKey(view.id), answer);
+      leave.allowLeave();
       navigate(importCheckPage(view.id), { state: ARRIVED });
     }, (err: unknown) => failed(err, true)).finally(() => {
       out.current = false;
@@ -150,9 +216,14 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
     if (out.current || reading) return;
     out.current = true;
     setSending('discard');
-    const leave = () => navigate(importStartPage(placeOf(view)), { state: ARRIVED });
-    discardImport(view.id).then(leave, (err: unknown) => {
-      if (err instanceof ApiFailure && err.code === 'not_found') leave();
+    const gone = () => {
+      // Back to this address reads the import, which is no longer there, instead of drawing it from memory.
+      queryClient.removeQueries({ queryKey: importKey(view.id) });
+      leave.allowLeave();
+      navigate(importStartPage(placeOf(view)), { state: ARRIVED });
+    };
+    discardImport(view.id).then(gone, (err: unknown) => {
+      if (err instanceof ApiFailure && err.code === 'not_found') gone();
       else failed(err, false);
     }).finally(() => {
       out.current = false;
@@ -160,16 +231,9 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
     });
   }
 
-  function read(next: ImportViewWithSeparator) {
-    setMatch(startingMatch(next));
-    setMessages({});
-    setTaken(null);
-    setFailure(null);
-  }
-
   return (
     <>
-      <ImportSource view={view} held={held} onRead={read} onReading={setReading} />
+      <ImportSource view={view} held={held} onRead={adopt} onReading={setReading} />
       <form className="import-match" noValidate onSubmit={check}>
         <ol className="design-lines">
           {view.source.columns.map((name, column) => (
@@ -180,7 +244,7 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
             </li>
           ))}
         </ol>
-        <p role="status" className="hint">{taken ? <span key={taken.n}>{taken.text}</span> : null}</p>
+        <p role="status" className="hint">{notice ? <span key={notice.n}>{notice.text}</span> : null}</p>
         {cannot.length > 0 ? (
           <ul className="import-cannot">
             {cannot.map((c) => <li key={c.name}>{cannotText(c.name, c.why)}</li>)}
@@ -196,6 +260,7 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
           </div>
         </div>
       </form>
+      {leave.prompt}
     </>
   );
 }

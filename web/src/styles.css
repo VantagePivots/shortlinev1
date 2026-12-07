@@ -784,6 +784,7 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .import-start .actions { flex-wrap: wrap; }
 /* Matching a file's columns: every list a full tap tall and the page's width, one under the other; long names wrap */
 .import-page select, .import-page input[type='text'] { display: block; width: 100%; max-width: 100%; min-width: 0; min-height: var(--tap); font-size: 16px; }
+.import-page { overflow-wrap: anywhere; }
 fieldset.import-source { min-width: 0; margin: 0 0 16px; padding: 4px 12px 8px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
 .import-page legend { font-weight: 700; overflow-wrap: anywhere; }
 .import-page .design-line legend { float: none; width: auto; padding: 8px 0 4px; }

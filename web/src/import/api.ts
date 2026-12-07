@@ -32,6 +32,9 @@ export const importPage = (importId: string) => `/imports/${encodeURIComponent(i
 export const importCheckPage = (importId: string) => `${importPage(importId)}/check`;
 export const importDonePage = (importId: string) => `${importPage(importId)}/done`;
 
+/** Said while the server reads a file: after an upload, and when the file is read again. */
+export const READING_FILE = 'Reading the file...';
+
 /** The navigation state of arriving at an import's page from the step before: its heading takes focus, once. */
 export const ARRIVED: { readonly arrived: true } = { arrived: true };
 /** Whether a page was reached with `ARRIVED`. */

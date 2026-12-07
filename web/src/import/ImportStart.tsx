@@ -15,12 +15,11 @@ import { holdProps } from '../tables/hold';
 import { failureMessage, mayGoThroughAgain } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
 import { fetchTable, tableKey } from '../tables/useRecords';
-import { ARRIVED, importKey, importPage, importUploadPath, type ImportPlace, type ImportViewWithSeparator } from './api';
+import { ARRIVED, importKey, READING_FILE, importPage, importUploadPath, type ImportPlace, type ImportViewWithSeparator } from './api';
 import { ReadFailure, useArrived, useFocusOnce, useReadAgain } from './ImportPage';
 
 export const IMPORT_HINT = `Choose a .csv or .xlsx file of up to ${IMPORT_LIMITS.maxFileBytes / 1_048_576} MB and ${
   IMPORT_LIMITS.maxLines.toLocaleString('en-US')} lines. Nothing is added until you have checked it.`;
-export const READING_FILE = 'Reading the file...';
 export const uploadingText = (percent: number): string => `Uploading... ${percent}%`;
 /** Said while a file is sent where the browser cannot keep the screen on, or will not: a locked phone stops the upload. */
 export const KEEP_SCREEN_ON = 'Keep this page open and the screen on until the upload has finished.';
