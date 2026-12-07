@@ -8,8 +8,8 @@ import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { Page } from '../ui';
 import { arrivedWith, fetchImport, importDonePage, importKey, type ImportViewWithSeparator } from './api';
+import { ImportFields } from './ImportFields';
 import { ImportMatch } from './ImportMatch';
-import { ImportSource } from './ImportSource';
 
 export const LOADING_IMPORT = 'Loading the import...';
 
@@ -97,7 +97,7 @@ function ImportRead({ importId }: { importId: string }) {
 
 /**
  * The part every step of an import shares: the way back, the heading, and the file's name and lines; then, for a table,
- * matching the file's columns to its fields, and for a new table how the file is read.
+ * matching the file's columns to its fields, and for a new table the fields its columns become.
  */
 function ImportShell({ view, focusHeading }: { view: ImportViewWithSeparator; focusHeading: boolean }) {
   const heading = useRef<HTMLHeadingElement>(null);
@@ -111,7 +111,7 @@ function ImportShell({ view, focusHeading }: { view: ImportViewWithSeparator; fo
       <Link className="back" to={back.to}>{back.label}</Link>
       <h1 ref={heading} tabIndex={-1}>{target.kind === 'table' ? 'Match columns' : 'New table from a file'}</h1>
       <p className="import-file">{`${view.source.fileName}, ${linesText(view.source.lines)}`}</p>
-      {target.kind === 'table' ? <ImportMatch view={view} /> : <ImportSource view={view} held={false} onRead={() => undefined} />}
+      {target.kind === 'table' ? <ImportMatch view={view} /> : <ImportFields view={view} />}
     </section>
   );
 }

@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
   cannotText, echoCell, IMPORT_MESSAGES, requiredUnmatchedText, type ColumnMatch, type ImportField,
 } from '@shortline/shared/import';
@@ -54,20 +54,31 @@ export const matchedFor = (view: ImportViewWithSeparator): Matched =>
   ({ source: sourceKey(view), columns: view.source.columns, entries: startingMatch(view).map((m) => ({ ...m, own: false })) });
 
 /**
+ * The person's own entries (`own`) that outlive a read of the file again: those of every column whose name is in both
+ * `columns` (before) and `next` (after) exactly once, each moved to its column's new place, by that place.
+ */
+export function keptByName<E extends { column: number; own: boolean }>(
+  columns: readonly string[], entries: readonly E[], next: readonly string[],
+): Map<number, E> {
+  const once = (names: readonly string[], name: string) => names.indexOf(name) !== -1 && names.indexOf(name) === names.lastIndexOf(name);
+  const kept = new Map<number, E>();
+  for (const entry of entries) {
+    const name = columns[entry.column];
+    if (!entry.own || name === undefined || !once(columns, name) || !once(next, name)) continue;
+    const column = next.indexOf(name);
+    kept.set(column, { ...entry, column });
+  }
+  return kept;
+}
+
+/**
  * A match for the view's source, made from one for another: the person's own choices are kept for every column whose
  * name is in both files exactly once, wherever it now stands; the other columns take what the view proposes, except a
  * field a kept choice already has. `kept` says whether any choice was kept.
  */
 export function rematch(previous: Matched, view: ImportViewWithSeparator): { matched: Matched; kept: boolean } {
   const fresh = matchedFor(view);
-  const once = (names: readonly string[], name: string) => names.indexOf(name) !== -1 && names.indexOf(name) === names.lastIndexOf(name);
-  const kept = new Map<number, Entry>();
-  for (const entry of previous.entries) {
-    const name = previous.columns[entry.column];
-    if (!entry.own || name === undefined || !once(previous.columns, name) || !once(fresh.columns, name)) continue;
-    const column = fresh.columns.indexOf(name);
-    kept.set(column, { ...entry, column });
-  }
+  const kept = keptByName(previous.columns, previous.entries, fresh.columns);
   const keptFields = new Set([...kept.values()].flatMap((e) => (e.fieldId === null ? [] : [e.fieldId])));
   const entries = fresh.entries.map((e) => kept.get(e.column)
     ?? (e.fieldId !== null && keptFields.has(e.fieldId) ? { ...e, fieldId: null, by: null } : e));
@@ -82,6 +93,21 @@ const fieldsOf = (view: ImportViewWithSeparator): ImportField[] => (view.target.
 /** Where `Choose another file` goes: choosing a file again for the same table, or the same app's new table. */
 export const placeOf = (view: ImportViewWithSeparator): ImportPlace =>
   (view.target.kind === 'table' ? { tableId: view.target.tableId } : { appId: view.appId });
+
+/**
+ * Lets the import go (`Choose another file`) and forgets it, so going back to its address reads it instead of drawing it
+ * from memory; then `go`. One already gone counts as let go. Any other failure rejects, and nothing is forgotten.
+ */
+export function letGo(view: ImportViewWithSeparator, queryClient: QueryClient, go: () => void): Promise<void> {
+  const gone = () => {
+    queryClient.removeQueries({ queryKey: importKey(view.id) });
+    go();
+  };
+  return discardImport(view.id).then(gone, (err: unknown) => {
+    if (err instanceof ApiFailure && err.code === 'not_found') gone();
+    else throw err;
+  });
+}
 
 /** The heading and box of the file's first lines, the column heads its columns' names; the box scrolls inside itself. */
 export function FirstLines({ view }: { view: ImportViewWithSeparator }) {
@@ -216,16 +242,10 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
     if (out.current || reading) return;
     out.current = true;
     setSending('discard');
-    const gone = () => {
-      // Back to this address reads the import, which is no longer there, instead of drawing it from memory.
-      queryClient.removeQueries({ queryKey: importKey(view.id) });
+    letGo(view, queryClient, () => {
       leave.allowLeave();
       navigate(importStartPage(placeOf(view)), { state: ARRIVED });
-    };
-    discardImport(view.id).then(gone, (err: unknown) => {
-      if (err instanceof ApiFailure && err.code === 'not_found') gone();
-      else failed(err, false);
-    }).finally(() => {
+    }).catch((err: unknown) => failed(err, false)).finally(() => {
       out.current = false;
       setSending(null);
     });
