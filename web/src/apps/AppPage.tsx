@@ -303,7 +303,7 @@ export function AppPage() {
       ) : null}
       {design && !creating ? <button type="button" className="primary" onClick={() => setCreating(true)}>New table</button> : null}
       {design && creating ? <NewTableForm appId={appId} onDone={() => setCreating(false)} /> : null}
-      {design ? <AutomationsSection appId={appId} arrived={fromAutomation} /> : null}
+      {design ? <AutomationsSection appId={appId} arrived={fromAutomation} landing={heading} /> : null}
       {app && design && me?.isOwner ? (
         <div className="danger-zone">
           <button type="button" className="danger" onClick={() => { setDeleteError(null); setDeleting(true); }}>Delete app</button>

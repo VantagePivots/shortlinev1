@@ -59,3 +59,9 @@ export function refreshAutomations(queryClient: QueryClient, appId: string): Pro
     queryClient.invalidateQueries({ queryKey: [...runPagesKey, appId] }),
   ]);
 }
+
+/** After an automation is deleted: what was read of it and its run log's pages for it alone are dropped, so its address says it is gone at once. */
+export function forgetAutomation(queryClient: QueryClient, appId: string, automationId: string): void {
+  queryClient.removeQueries({ queryKey: automationKey(automationId) });
+  queryClient.removeQueries({ queryKey: [...runPagesKey, appId, automationId] });
+}

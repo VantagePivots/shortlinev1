@@ -29,6 +29,8 @@ export const overdue: AutomationDef = { id: 'au3', appId: 'app1', tableId: 't20'
   trigger: { kind: 'schedule', repeat: { every: 'day' }, at: '06:00', each: true },
   filter: { match: 'all', conditions: [{ fieldId: 'f_due', op: 'before', value: { period: 'today' } }, { fieldId: 'f_status', op: 'isNot', value: 'Done' }] },
   actions: [{ id: 'ac1', kind: 'email', to: [{ kind: 'address', address: 'foreman@example.com' }], subject: 'Overdue: {Title}', body: 'Machine: {Equipment}\nDue: {Due}' }] };
+/** The same automation as Shortline leaves it after 20 failed runs in a row: off, for failures. */
+export const overdueTurnedOff: AutomationDef = { ...overdue, enabled: false, offReason: 'failures' };
 /** A record is changed (its status), turned off by a person: an email to the address in a field of the record. */
 export const statusChanged: AutomationDef = { id: 'au4', appId: 'app1', tableId: 't20', version: 2, offReason: null, name: 'Tell the foreman of a new status', enabled: false,
   trigger: { kind: 'changed', fieldIds: ['f_status'] }, filter: none,
@@ -45,9 +47,12 @@ export const view = (automation: AutomationDef): AutomationView =>
   ({ automation, table: farmTables.find((t) => t.id === automation.tableId)!, timeZone: 'America/Los_Angeles' });
 const summary = (a: AutomationDef, tableName: string, extra: Partial<AutomationSummary> = {}): AutomationSummary =>
   ({ id: a.id, tableId: a.tableId, tableName, name: a.name, trigger: a.trigger.kind, enabled: a.enabled, offReason: a.offReason, failedInARow: 0, ...extra });
-/** The section's list: on; on with its last three runs failed; turned off by Shortline after 20 failed runs. */
+/**
+ * The section's list: on; on with its last three runs failed; turned off by Shortline after 20 failed runs. au3's summary
+ * is that of `overdueTurnedOff`; `overdue` itself is on.
+ */
 export const summaries: AutomationSummary[] = [summary(addNet, 'Loads'), summary(closeDone, 'Work Orders', { failedInARow: 3 }),
-  summary(overdue, 'Work Orders', { enabled: false, offReason: 'failures', failedInARow: 20 })];
+  summary(overdueTurnedOff, 'Work Orders', { failedInARow: 20 })];
 
 export function run(id: string, a: AutomationDef, extra: Partial<RunEntry> = {}): RunEntry {
   return { id, automationId: a.id, automationName: a.name, tableId: a.tableId, record: { id: '7', label: 'T-1' }, event: a.trigger.kind, status: 'done',

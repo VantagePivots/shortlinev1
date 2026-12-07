@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AutomationSummary } from '@shortline/shared';
@@ -8,13 +8,18 @@ import { ConfirmDialog } from '../tables/Dialogs';
 import { failureMessage, notSaved } from '../tables/saveFailure';
 import { MoveButtons } from '../ui';
 import {
-  automationsKey, deleteAutomation, editAutomationPage, fetchAutomations, newAutomationPage, orderAutomations, refreshAutomations, runLogPage,
+  automationsKey, deleteAutomation, editAutomationPage, fetchAutomations, forgetAutomation, newAutomationPage, orderAutomations, refreshAutomations,
+  runLogPage,
 } from './api';
 
 const LOADING = 'Loading automations...';
 /** Said before the failure when the list shown is the one read before. */
 export const AUTOMATIONS_STALE = "The automations couldn't be read again, so this list may be out of date.";
 export const NO_AUTOMATIONS = 'No automations yet.';
+/** After a move refused because the app's automations are no longer the ones the list showed (`ids`). */
+export const MOVE_LIST_CHANGED = 'The automations changed since this list was read, so it has been read again. Try the move again.';
+/** On a line whose automation was turned off after failing, or whose last runs failed: to the run log, at its failed runs. */
+export const SEE_FAILED = 'See what failed';
 
 /** The navigation state of arriving from the designer's Save: the app page's Automations heading then takes focus, once. */
 export const SAVED_AUTOMATION: { readonly savedAutomation: true } = { savedAutomation: true };
@@ -29,18 +34,21 @@ export function stateText(a: AutomationSummary): string {
   return a.failedInARow === 1 ? 'On. Its last run failed.' : `On. Its last ${a.failedInARow} runs failed.`;
 }
 
-export const automationDeleteQuestion = (name: string) => `Delete "${name}" and its run log? This can't be undone.`;
+export const automationDeleteQuestion = (name: string) => `Delete "${name}" and its run log? Runs waiting to run will not run. This can't be undone.`;
 export const movedText = (name: string, place: number, of: number) => `${name} moved to position ${place} of ${of}`;
 
 const codeOf = (err: unknown) => (err instanceof ApiFailure ? err.code : null);
+/** What a failed move says: a list the server no longer has is named as such; any other failure in its own words. */
+const moveFailureText = (err: unknown) =>
+  notSaved(err instanceof ApiFailure && err.code === 'invalid' && err.fields?.ids !== undefined ? MOVE_LIST_CHANGED : failureMessage(err));
 
 /**
  * An app's automations in its order, each with its table and whether it is on, to move, change or delete; then the ways to
  * a new one and to the run log. Drawn only for someone who may design the app: a list the server refuses (or does not
  * find) draws nothing. `arrived`: the page was reached from the designer's Save, so the heading takes focus once the list
- * is drawn.
+ * is drawn. `landing`: where focus goes when the section goes away while focus is in it (the reader's rights were taken away).
  */
-export function AutomationsSection({ appId, arrived }: { appId: string; arrived: boolean }) {
+export function AutomationsSection({ appId, arrived, landing }: { appId: string; arrived: boolean; landing?: RefObject<HTMLElement | null> }) {
   const queryClient = useQueryClient();
   const headingId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -60,10 +68,34 @@ export function AutomationsSection({ appId, arrived }: { appId: string; arrived:
   const moving = useRef(false);
   const [held, setHeld] = useState(false);
   const [moved, setMoved] = useState('');
-  const [moveFailure, setMoveFailure] = useState<{ message: string; n: number } | null>(null);
+  // A failed move's alert. It stays through the list read again for it (`readFrom`: how many times the list had been read
+  // when it failed; `shownWith`: the read it is shown over), and goes once the list changes after that.
+  const [moveFailure, setMoveFailure] = useState<{ message: string; n: number; readFrom: number; shownWith: number | null } | null>(null);
+  const reads = queryClient.getQueryState(automationsKey(appId))?.dataUpdateCount ?? 0;
+  if (moveFailure && moveFailure.shownWith === null && reads !== moveFailure.readFrom) setMoveFailure({ ...moveFailure, shownWith: reads });
+  if (moveFailure && moveFailure.shownWith !== null && reads !== moveFailure.shownWith) setMoveFailure(null);
+  const sectionBox = useRef<HTMLElement>(null);
+  const focusIn = useRef(false);
   const [focusAfterMove, setFocusAfterMove] = useState<{ id: string; dir: 'up' | 'down'; n: number } | null>(null);
 
   const shown = list.data !== undefined;
+
+  // The section is taken away (it draws nothing, or its page stops drawing it) with focus in it: once it has gone, focus goes
+  // to `landing` rather than being left on the page body.
+  // `focusIn` is set while focus is in the section; it is cleared only when focus moves to something else, so a removal (which
+  // may or may not blur first) leaves it set.
+  useLayoutEffect(() => {
+    const box = sectionBox.current;
+    return () => {
+      if (!box || !focusIn.current) return;
+      queueMicrotask(() => {
+        const active = document.activeElement;
+        if (box.isConnected || !(active === null || active === document.body)) return;
+        focusIn.current = false;
+        landing?.current?.focus();
+      });
+    };
+  });
   useEffect(() => {
     if (!wantsFocus || !shown) return;
     setWantsFocus(false);
@@ -105,7 +137,9 @@ export function AutomationsSection({ appId, arrived }: { appId: string; arrived:
         if (codeOf(err) !== 'not_found') throw err;
       }
     },
-    onSuccess: async () => {
+    onSuccess: async (_answer, automation) => {
+      forgetAutomation(queryClient, appId, automation.id);
+      setMoveFailure(null);
       await refreshAutomations(queryClient, appId);
       setDeleting(null);
       setRefocus((n) => n + 1);
@@ -146,7 +180,11 @@ export function AutomationsSection({ appId, arrived }: { appId: string; arrived:
       setMoved(movedText(automation.name, place + 1, answer.length));
       setFocusAfterMove((last) => ({ id: automation.id, dir, n: (last?.n ?? 0) + 1 }));
     } catch (err) {
-      setMoveFailure((last) => ({ message: notSaved(failureMessage(err)), n: (last?.n ?? 0) + 1 }));
+      // The order shown is always the server's: whatever the failure (refused, or an answer that never came and may have
+      // been applied), the list is read again. It stays drawn until the new one comes.
+      const readFrom = queryClient.getQueryState(automationsKey(appId))?.dataUpdateCount ?? 0;
+      setMoveFailure((last) => ({ message: moveFailureText(err), n: (last?.n ?? 0) + 1, readFrom, shownWith: null }));
+      void queryClient.invalidateQueries({ queryKey: automationsKey(appId) });
     } finally {
       moving.current = false;
       setHeld(false);
@@ -162,7 +200,8 @@ export function AutomationsSection({ appId, arrived }: { appId: string; arrived:
   const automations = list.data;
 
   return (
-    <section className="forms-section automations-section" aria-labelledby={headingId}>
+    <section ref={sectionBox} className="forms-section automations-section" aria-labelledby={headingId} onFocus={() => { focusIn.current = true; }}
+      onBlur={(e) => { if (e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) focusIn.current = false; }}>
       <h2 id={headingId} ref={heading} tabIndex={-1}>Automations</h2>
       <p role="status" className="hint">{rerunning ? LOADING : ''}</p>
       <p role="status" className="sr-only">{moved}</p>
@@ -185,6 +224,9 @@ export function AutomationsSection({ appId, arrived }: { appId: string; arrived:
                 </span>
                 <MoveButtons first={n === 0} last={n === automations.length - 1} held={held} onMove={(dir) => void move(n, dir)} />
                 <span className="form-row-actions">
+                  {a.offReason === 'failures' || a.failedInARow > 0 ? (
+                    <Link className="button" to={runLogPage(appId, { automation: a.id, result: 'failed' })} aria-label={`${SEE_FAILED} in ${a.name}`}>{SEE_FAILED}</Link>
+                  ) : null}
                   <Link className="button" to={editAutomationPage(a.id)} aria-label={`Edit ${a.name}`}>Edit</Link>
                   <button type="button" className="danger" aria-label={`Delete ${a.name}`} onClick={() => { setDeleteError(null); setDeleting(a); }}>Delete</button>
                 </span>

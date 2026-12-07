@@ -398,12 +398,13 @@ test('the designer\'s Save marker is cleared at once and still puts focus on the
   // The apps list, which says whether the section is drawn at all, is read again and comes only after the marker is gone.
   client.removeQueries({ queryKey: ['apps'] });
   const gate = mockApiGated(routes, ['GET /api/apps']);
-  where.to('/apps/app1', SAVED_AUTOMATION);
+  await act(async () => where.to('/apps/app1', SAVED_AUTOMATION));
   expect(await screen.findByRole('link', { name: 'Tractors' })).toBeInTheDocument();
   await vi.waitFor(() => expect(where.state).toBeNull());
   expect(where.path).toBe('/apps/app1');
   expect(screen.queryByRole('heading', { name: 'Automations' })).toBeNull();
   await act(async () => { gate('GET /api/apps').release(); });
+  await screen.findByRole('group', { name: 'Add net to inventory, place 1 of 3' });
   await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Automations' })).toHaveFocus());
   expect(screen.getByRole('heading', { level: 1 })).not.toHaveFocus();
 });

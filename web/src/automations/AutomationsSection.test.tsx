@@ -1,12 +1,13 @@
-import { act, screen, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
+import { useRef } from 'react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient } from '@tanstack/react-query';
 import type { AutomationSummary } from '@shortline/shared';
 import { checkAutomation, RUN_MESSAGES, TRIGGER_KINDS } from '@shortline/shared/automations';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
-import { appAutomationsPath, automationPath, automationsKey, editAutomationPage, newAutomationPage, runLogPage, runsPath } from './api';
+import { appAutomationsPath, automationKey, automationPath, automationsKey, editAutomationPage, newAutomationPage, runLogPage, runsKey, runsPath } from './api';
 import { AutomationsSection, arrivedFromAutomation, automationDeleteQuestion, SAVED_AUTOMATION, stateText } from './AutomationsSection';
-import { farmAutomations, farmTables, summaries } from './fixtures';
+import { farmAutomations, farmTables, overdueTurnedOff, summaries, view } from './fixtures';
 
 const LIST = 'GET /api/apps/app1/automations';
 const ORDER = 'PUT /api/apps/app1/automations/order';
@@ -63,7 +64,8 @@ test('a list that could not be read says so with Try again, which holds its butt
   expect(again).toHaveAttribute('aria-disabled', 'true');
   expect(again).toHaveFocus();
   expect(screen.getByText('Loading automations...')).toBeInTheDocument();
-  gate.release();
+  await act(async () => { gate.release(); });
+  await screen.findByRole('group', { name: 'Add net to inventory, place 1 of 3' });
   await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Automations' })).toHaveFocus());
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(screen.getAllByRole('group')).toHaveLength(3);
@@ -83,7 +85,7 @@ test('Move down sends the new order, holds every move button until it is answere
   }
   await user.click(down);
   expect(puts()).toHaveLength(1);
-  gate.release();
+  await act(async () => { gate.release(); });
   const now = await screen.findByRole('group', { name: 'Add net to inventory, place 2 of 3' });
   expect(screen.getByText('Add net to inventory moved to position 2 of 3')).toHaveAttribute('role', 'status');
   await vi.waitFor(() => expect(within(now).getByRole('button', { name: 'Move down' })).toHaveFocus());
@@ -114,7 +116,7 @@ test('Delete asks with the run log named, deletes, and leaves focus on the headi
   renderApp(<AutomationsSection appId="app1" arrived={false} />);
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Delete Overdue work orders' }));
-  expect(automationDeleteQuestion('Overdue work orders')).toBe('Delete "Overdue work orders" and its run log? This can\'t be undone.');
+  expect(automationDeleteQuestion('Overdue work orders')).toBe('Delete "Overdue work orders" and its run log? Runs waiting to run will not run. This can\'t be undone.');
   expect(screen.getByRole('alertdialog')).toHaveTextContent(automationDeleteQuestion('Overdue work orders'));
   mockApi({ ...base, [LIST]: { body: summaries.slice(0, 2) }, 'DELETE /api/automations/au3': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
   await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
@@ -126,6 +128,7 @@ test('Delete asks with the run log named, deletes, and leaves focus on the headi
 test('arriving from the designer\'s Save puts focus on the section\'s heading once the list is drawn', async () => {
   mockApi({ ...base, [LIST]: { body: summaries } });
   renderApp(<AutomationsSection appId="app1" arrived />);
+  await screen.findByRole('heading', { name: 'Automations' });
   await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Automations' })).toHaveFocus());
 });
 
@@ -133,6 +136,7 @@ test('arriving from the designer\'s Save takes focus once: a later read of the l
   mockApi({ ...base, [LIST]: { body: summaries } });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   renderApp(<><AutomationsSection appId="app1" arrived /><button type="button">elsewhere</button></>, '/', client);
+  await screen.findByRole('heading', { name: 'Automations' });
   await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Automations' })).toHaveFocus());
   const elsewhere = screen.getByRole('button', { name: 'elsewhere' });
   elsewhere.focus();
@@ -173,7 +177,7 @@ test('request paths keep each id one segment, and the run log is asked for with 
 
 test('the shared automations are each one the check accepts, and between them use every trigger and every action', () => {
   const tables = new Map(farmTables.map((t) => [t.id, t]));
-  for (const a of farmAutomations) {
+  for (const a of [...farmAutomations, overdueTurnedOff]) {
     expect([a.name, checkAutomation(a, tables.get(a.tableId)!, tables, 'save').ok]).toEqual([a.name, true]);
   }
   expect(new Set(farmAutomations.map((a) => a.trigger.kind))).toEqual(new Set(TRIGGER_KINDS));
@@ -181,4 +185,110 @@ test('the shared automations are each one the check accepts, and between them us
   expect(farmAutomations.some((a) => !a.enabled && a.offReason === null)).toBe(true);
   expect(farmAutomations.some((a) => !a.enabled && a.offReason === 'failures')).toBe(true);
   expect(summaries.some((s) => s.enabled && s.failedInARow > 0)).toBe(true);
+});
+
+const changedElsewhere = { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { ids: 'Give every one of this app\'s automations, each once' } } } };
+const listReads = () => fetchMock.mock.calls.filter((c) => (c[1]?.method ?? 'GET') === 'GET' && String(c[0]).endsWith('/automations')).length;
+
+test('a move refused because the list changed elsewhere reads the list again, draws the new order and says to try again', async () => {
+  mockApi({ ...base, [LIST]: { body: summaries } });
+  renderApp(<AutomationsSection appId="app1" arrived={false} />);
+  const user = userEvent.setup();
+  await screen.findByRole('group', { name: 'Add net to inventory, place 1 of 3' });
+  expect(listReads()).toBe(1);
+  // Another designer deleted Close finished work orders meanwhile.
+  const now = [summaries[0]!, summaries[2]!];
+  mockApi({ ...base, [LIST]: { body: now }, [ORDER]: changedElsewhere });
+  await user.click(within(line('Add net to inventory', '1 of 3')).getByRole('button', { name: 'Move down' }));
+  await screen.findByRole('group', { name: 'Overdue work orders, place 2 of 2' });
+  expect(listReads()).toBe(2);
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Not saved. The automations changed since this list was read, so it has been read again. Try the move again.');
+});
+
+test('a move whose answer never came reads the list again, as the server may have made it', async () => {
+  mockApi({ ...base, [LIST]: { body: summaries } });
+  renderApp(<AutomationsSection appId="app1" arrived={false} />);
+  const user = userEvent.setup();
+  await screen.findByRole('group', { name: 'Add net to inventory, place 1 of 3' });
+  const moved = [summaries[1]!, summaries[0]!, summaries[2]!];
+  fetchMock.mockResponse((req) => req.method === 'PUT' ? Promise.reject(new TypeError('Failed to fetch'))
+    : Promise.resolve(new URL(req.url, 'http://localhost').pathname.endsWith('/automations') ? JSON.stringify(moved) : JSON.stringify(owner)));
+  await user.click(within(line('Add net to inventory', '1 of 3')).getByRole('button', { name: 'Move down' }));
+  await screen.findByRole('group', { name: 'Add net to inventory, place 2 of 3' });
+  expect(listReads()).toBe(2);
+  expect(screen.getByRole('alert')).toHaveTextContent(/^Not saved\. /);
+});
+
+test('a move\'s alert goes once the list changes after it: a list read anew, or a delete', async () => {
+  mockApi({ ...base, [LIST]: { body: summaries }, [ORDER]: busy, 'DELETE /api/automations/au3': { status: 204 } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderApp(<AutomationsSection appId="app1" arrived={false} />, '/', client);
+  const user = userEvent.setup();
+  const down = () => within(line('Add net to inventory', '1 of 3')).getByRole('button', { name: 'Move down' });
+  await screen.findByRole('group', { name: 'Add net to inventory, place 1 of 3' });
+  await user.click(down());
+  await screen.findByRole('alert');
+  // The read the failure asked for has come, and the alert is still there over it.
+  await waitFor(() => expect(listReads()).toBe(2));
+  await waitFor(() => expect(client.getQueryState(automationsKey('app1'))?.fetchStatus).toBe('idle'));
+  expect(screen.getByRole('alert')).toBeInTheDocument();
+  await act(() => client.invalidateQueries({ queryKey: automationsKey('app1') }));
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  await user.click(down());
+  await screen.findByRole('alert');
+  await waitFor(() => expect(client.getQueryState(automationsKey('app1'))?.fetchStatus).toBe('idle'));
+  mockApi({ ...base, [LIST]: { body: summaries.slice(0, 2) }, 'DELETE /api/automations/au3': { status: 204 } });
+  await user.click(screen.getByRole('button', { name: 'Delete Overdue work orders' }));
+  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+  await screen.findByRole('group', { name: 'Close finished work orders, place 2 of 2' });
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+test('a deleted automation\'s view and its own run log pages are dropped; the others are kept', async () => {
+  mockApi({ ...base, [LIST]: { body: summaries }, 'DELETE /api/automations/au3': { status: 204 } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(automationKey('au3'), view(overdueTurnedOff));
+  client.setQueryData(automationKey('au1'), view(farmAutomations[0]!));
+  client.setQueryData(runsKey('app1', { automation: 'au3', result: 'failed' }), { pages: [], pageParams: [] });
+  client.setQueryData(runsKey('app1', { automation: 'au1', result: '' }), { pages: [], pageParams: [] });
+  renderApp(<AutomationsSection appId="app1" arrived={false} />, '/', client);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Delete Overdue work orders' }));
+  mockApi({ ...base, [LIST]: { body: summaries.slice(0, 2) } });
+  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+  await screen.findByRole('group', { name: 'Close finished work orders, place 2 of 2' });
+  expect(client.getQueryData(automationKey('au3'))).toBeUndefined();
+  expect(client.getQueryData(runsKey('app1', { automation: 'au3', result: 'failed' }))).toBeUndefined();
+  expect(client.getQueryData(automationKey('au1'))).toBeDefined();
+  expect(client.getQueryData(runsKey('app1', { automation: 'au1', result: '' }))).toBeDefined();
+});
+
+test('a line turned off for failures, or whose last runs failed, leads to the run log at its failed runs; others do not', async () => {
+  mockApi({ ...base, [LIST]: { body: summaries } });
+  renderApp(<AutomationsSection appId="app1" arrived={false} />);
+  await screen.findByRole('group', { name: 'Add net to inventory, place 1 of 3' });
+  expect(within(line('Close finished work orders', '2 of 3')).getByRole('link', { name: 'See what failed in Close finished work orders' }))
+    .toHaveAttribute('href', '/apps/app1/automations/runs?automation=au2&result=failed');
+  expect(within(line('Overdue work orders', '3 of 3')).getByRole('link', { name: 'See what failed in Overdue work orders' }))
+    .toHaveAttribute('href', '/apps/app1/automations/runs?automation=au3&result=failed');
+  expect(within(line('Overdue work orders', '3 of 3')).getByRole('link', { name: 'See what failed in Overdue work orders' })).toHaveTextContent('See what failed');
+  expect(within(line('Add net to inventory', '1 of 3')).queryByRole('link', { name: /See what failed/ })).toBeNull();
+});
+
+/** The section under a page heading, as the app page draws it. */
+function UnderHeading() {
+  const heading = useRef<HTMLHeadingElement>(null);
+  return <><h1 ref={heading} tabIndex={-1}>Shop</h1><AutomationsSection appId="app1" arrived={false} landing={heading} /></>;
+}
+
+test('a section that goes away with focus in it (the reader may no longer design the app) leaves focus on the page heading', async () => {
+  mockApi({ ...base, [LIST]: busy });
+  renderApp(<UnderHeading />);
+  const user = userEvent.setup();
+  await screen.findByRole('alert');
+  mockApi({ ...base, [LIST]: { status: 403, body: { error: { code: 'forbidden', message: "You don't have access to this app" } } } });
+  await user.click(screen.getByRole('button', { name: 'Try again' }));
+  await waitFor(() => expect(screen.queryByRole('heading', { name: 'Automations' })).not.toBeInTheDocument());
+  await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Shop' })).toHaveFocus());
 });
