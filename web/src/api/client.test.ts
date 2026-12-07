@@ -1,4 +1,5 @@
 import { CUT_SHORT, api, download, onUnauthenticated } from './client';
+import { seeAs } from '../roles/seeAs';
 
 test('api throws ApiFailure with the server message', async () => {
   fetchMock.mockResponseOnce(JSON.stringify({ error: { code: 'conflict', message: 'An app named "Shop" already exists' } }), { status: 409 });
@@ -72,6 +73,26 @@ describe('download', () => {
     for (const size of ['', 'abc', '5.0', '-5']) {
       fetchMock.mockResponseOnce('a,b\r\n', { headers: { 'X-File-Size': size } });
       await expect(download('/api/reports/rp1/export?format=csv'), `X-File-Size: ${JSON.stringify(size)}`).rejects.toMatchObject({ code: 'invalid', message: CUT_SHORT });
+    }
+  });
+
+  test('download sends the See-As header while seeing as a role, and never otherwise', async () => {
+    const sentHeader = () => new Headers(fetchMock.mock.calls.at(-1)![1]?.headers).get('x-shortline-see-as');
+    try {
+      fetchMock.mockResponse('a,b\r\n', { headers: sized(5) });
+      await download('/api/reports/rp1/export?format=csv');
+      expect(sentHeader()).toBeNull();
+      seeAs.start({ appId: 'app1', appName: 'Shop', roleId: 'role1', roleName: 'Shop crew', userId: 'u-dana', userName: 'Dana Reyes', people: [], by: 'u1' });
+      await download('/api/reports/rp1/export?format=csv');
+      expect(sentHeader()).toBe('app1/role1/u-dana');
+      // The role is gone: any request answered so ends it, and the next one goes without the header.
+      fetchMock.mockResponseOnce(JSON.stringify({ error: { code: 'conflict', message: 'The role or person you were seeing this app as is no longer there.' } }), { status: 409 });
+      await expect(download('/api/reports/rp1/export?format=csv')).rejects.toMatchObject({ code: 'conflict' });
+      expect(seeAs.current()).toBeNull();
+      await download('/api/reports/rp1/export?format=csv');
+      expect(sentHeader()).toBeNull();
+    } finally {
+      seeAs.stop();
     }
   });
 

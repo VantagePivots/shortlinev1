@@ -673,3 +673,17 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .member-apps { flex-wrap: wrap; margin-bottom: 16px; }
 .member-apps .button { max-width: 100%; overflow-wrap: anywhere; }
 .invite-form [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
+
+/* Seeing an app as a role: a band under the header on every page, kept in view, what is seen above Seeing as and Stop */
+.see-as {
+  position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
+  padding: 4px 16px; background: #fff4d6; color: var(--ink); border-bottom: 3px solid #8a5a00;
+}
+.see-as-text { flex: 1 1 18rem; min-width: 0; margin: 0; font-size: 0.9rem; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.see-as-controls { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; justify-content: flex-end; }
+.see-as-controls label { font-weight: 600; white-space: nowrap; }
+.see-as-controls select { flex: 0 1 14rem; min-width: 0; min-height: var(--tap); text-overflow: ellipsis; font: inherit; font-size: 16px; }
+.see-as-controls button { flex: none; min-height: var(--tap); }
+.role-see-failure { flex: 1 1 100%; margin: 0; }
+.role-list [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
+@media print { .see-as { display: none !important; } }

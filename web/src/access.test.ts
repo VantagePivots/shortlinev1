@@ -1,5 +1,6 @@
 import type { TableDef } from '@shortline/shared';
 import { designsApp, FULL_RIGHTS, mayDesign, mayWrite, rightsOf } from './access';
+import { seeAs } from './roles/seeAs';
 
 test('a table read without rights means every right; an app without a role means a designer', () => {
   const table: TableDef = { id: 't1', appId: 'app1', name: 'Tractors', labelFieldId: null, fields: [] };
@@ -16,6 +17,17 @@ test('an app is designed only once the apps list has come and says so', () => {
   expect([designsApp(undefined, 'b'), designsApp(apps, 'a'), designsApp(apps, 'b'), designsApp(apps, 'c')]).toEqual([false, false, true, true]);
   // An app the list does not hold (a list read before the reader had a place in it) is not one they design.
   expect(designsApp(apps, 'gone')).toBe(false);
+});
+
+test('nobody designs the app the tab is seeing as a role; other apps are designed as ever', () => {
+  const apps = [{ id: 'a', name: 'Shop', role: 'owner' as const }, { id: 'b', name: 'Barn', role: 'admin' as const }];
+  try {
+    seeAs.start({ appId: 'a', appName: 'Shop', roleId: 'r1', roleName: 'Shop crew', userId: null, userName: null, people: [], by: 'u1' });
+    expect([mayDesign(apps[0]), designsApp(apps, 'a'), designsApp(apps, 'b')]).toEqual([false, false, true]);
+  } finally {
+    seeAs.stop();
+  }
+  expect(designsApp(apps, 'a')).toBe(true);
 });
 
 test('a field may be changed only with the right to change and when the role does not make it read-only', () => {

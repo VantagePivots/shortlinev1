@@ -1,4 +1,5 @@
 import type { AppDef, TableDef, TableRights } from '@shortline/shared';
+import { seeAs } from './roles/seeAs';
 
 // What the reader may do, as the server says it. A page draws a control only for someone who may use it; the server is
 // what refuses, so nothing here decides anything the server does not.
@@ -11,8 +12,12 @@ export function rightsOf(table: TableDef): TableRights {
   return table.access ?? FULL_RIGHTS;
 }
 
-/** Whether the reader may change the design of an app: everyone but a member holding a role in it. */
+/**
+ * Whether the reader may change the design of an app: everyone but a member holding a role in it, and nobody while the
+ * tab is seeing that app as a role.
+ */
 export function mayDesign(app: AppDef | undefined): boolean {
+  if (app !== undefined && seeAs.current()?.appId === app.id) return false;
   return app?.role !== 'member';
 }
 

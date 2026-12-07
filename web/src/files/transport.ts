@@ -1,5 +1,6 @@
 import type { AttachmentValue } from '@shortline/shared';
 import { ApiFailure, answerFailure, UNEXPECTED } from '../api/client';
+import { seeAsHeader } from '../roles/seeAs';
 
 /** An upload stopped on purpose (Cancel, leaving the page): never shown as a failure. */
 export class UploadCancelled extends Error {
@@ -17,9 +18,9 @@ export interface SendOptions {
 }
 
 /**
- * Posts one file, and its thumbnail when there is one, with the session cookie, reporting progress as it goes (which
- * `fetch` cannot). Resolves with the file as the server keeps it; rejects with the failure `api` would give for the same
- * answer, or with UploadCancelled when the signal aborts.
+ * Posts one file, and its thumbnail when there is one, with the session cookie (and the See-As header while seeing as a
+ * role), reporting progress as it goes (which `fetch` cannot). Resolves with the file as the server keeps it; rejects
+ * with the failure `api` would give for the same answer, or with UploadCancelled when the signal aborts.
  */
 export function sendFile(path: string, file: File, thumb: Blob | null, { onProgress, signal }: SendOptions): Promise<AttachmentValue> {
   return new Promise<AttachmentValue>((resolve, reject) => {
@@ -55,6 +56,8 @@ export function sendFile(path: string, file: File, thumb: Blob | null, { onProgr
     if (thumb) body.append('thumb', thumb, 'thumb.jpg');
     xhr.open('POST', path);
     xhr.withCredentials = true;
+    // Every request of the tab carries the See-As header while it is seeing an app as a role, uploads too.
+    for (const [name, value] of Object.entries(seeAsHeader())) xhr.setRequestHeader(name, value);
     // No Content-Type of our own: the browser writes the multipart boundary.
     xhr.send(body);
   });

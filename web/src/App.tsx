@@ -17,6 +17,7 @@ import { PrintView } from './reports/PrintView';
 import { PeoplePage } from './roles/PeoplePage';
 import { RoleEditor } from './roles/RoleEditor';
 import { RolesPage } from './roles/RolesPage';
+import { SeeAsBanner } from './roles/SeeAsBanner';
 import { RecordPage } from './tables/RecordPage';
 import { TablePage } from './tables/TablePage';
 
@@ -52,6 +53,7 @@ function Layout() {
   return (
     <>
       <Header />
+      <SeeAsBanner />
       <main><Outlet /></main>
     </>
   );

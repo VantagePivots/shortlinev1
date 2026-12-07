@@ -1,4 +1,6 @@
 import type { ApiError, ErrorCode } from '@shortline/shared';
+import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { seeAs, seeAsHeader } from '../roles/seeAs';
 
 export class ApiFailure extends Error {
   readonly code: ErrorCode;
@@ -42,6 +44,8 @@ export function answerFailure(status: number, body: string, path: string): ApiFa
   try {
     const { error } = JSON.parse(body) as Partial<ApiError>;
     if (error && typeof error.message === 'string' && CODES.includes(error.code as ErrorCode)) {
+      // The role or person the tab was seeing the app as is gone: seeing as it ends here, whatever asked.
+      if (error.code === 'conflict' && error.message === ROLE_MESSAGES.seeAsGone) seeAs.ended();
       return new ApiFailure(error.code as ErrorCode, error.message, error.fields, status);
     }
   } catch {
@@ -50,14 +54,17 @@ export function answerFailure(status: number, body: string, path: string): ApiFa
   return new ApiFailure('invalid', UNEXPECTED, undefined, status);
 }
 
-/** Calls the Shortline API with the session cookie. Throws ApiFailure on any non-2xx answer or lost connection. */
+/**
+ * Calls the Shortline API with the session cookie (and the See-As header while seeing as a role). Throws ApiFailure on
+ * any non-2xx answer or lost connection.
+ */
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
       method,
       credentials: 'include',
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      headers: { ...seeAsHeader(), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
@@ -102,10 +109,10 @@ export function fileNameOf(disposition: string | null): string {
 }
 
 /**
- * Fetches a file with the session cookie and reads it to its end. A lost connection and an answer that is not a success
- * throw what `api` throws. A body that cannot be read to its end, or whose size is not the whole number `X-File-Size`
- * gives, throws `CUT_SHORT`; so does a success answer without that header (the server always sends it, so such an
- * answer is not the file: a network's sign-in page, say). A part of a file, or another answer, is never handed over as
+ * Fetches a file with the session cookie (and the See-As header while seeing as a role) and reads it to its end. A lost
+ * connection and an answer that is not a success throw what `api` throws. A body that cannot be read to its end, or
+ * whose size is not the whole number `X-File-Size` gives, throws `CUT_SHORT`; so does a success answer without that
+ * header (the server always sends it, so such an answer is not the file: a network's sign-in page, say). A part of a file, or another answer, is never handed over as
  * the file. When `signal` is aborted, what it was aborted with is thrown, at whichever step the fetch had reached.
  */
 export async function download(path: string, signal?: AbortSignal): Promise<Download> {
@@ -114,7 +121,7 @@ export async function download(path: string, signal?: AbortSignal): Promise<Down
   };
   let res: Response;
   try {
-    res = await fetch(path, { method: 'GET', credentials: 'include', signal });
+    res = await fetch(path, { method: 'GET', credentials: 'include', headers: seeAsHeader(), signal });
   } catch {
     stopped();
     throw answerFailure(0, '', path);

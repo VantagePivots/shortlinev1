@@ -1,4 +1,5 @@
 import { ApiFailure, onUnauthenticated } from '../api/client';
+import { seeAs } from '../roles/seeAs';
 import { sendFile, UploadCancelled } from './transport';
 
 /** Stands in for the browser's XMLHttpRequest: records what was sent and answers when the test says. */
@@ -14,6 +15,8 @@ class FakeXhr {
   method = '';
   url = '';
   body: FormData | null = null;
+  headers: Record<string, string> = {};
+  setRequestHeader(name: string, value: string) { this.headers[name] = value; }
   open(method: string, url: string) { this.method = method; this.url = url; }
   send(body: FormData) { this.body = body; FakeXhr.last = this; }
   abort() { this.onabort?.(); }
@@ -100,4 +103,21 @@ test('once an upload has ended, aborting its signal touches nothing', async () =
   const early = new AbortController();
   early.abort();
   await expect(sendFile(PATH, photo, null, { onProgress: () => undefined, signal: early.signal })).rejects.toBeInstanceOf(UploadCancelled);
+});
+
+test('an upload carries the See-As header while the tab sees the app as a role, and a gone role ends it as any request does', async () => {
+  try {
+    const plain = start();
+    expect(plain.xhr.headers).toEqual({});
+    plain.xhr.answer(201, saved);
+    await plain.sent;
+    seeAs.start({ appId: 'app1', appName: 'Shop', roleId: 'role1', roleName: 'Shop crew', userId: null, userName: null, people: [], by: 'u1' });
+    const seen = start();
+    expect(seen.xhr.headers).toEqual({ 'x-shortline-see-as': 'app1/role1' });
+    seen.xhr.answer(409, { error: { code: 'conflict', message: 'The role or person you were seeing this app as is no longer there.' } });
+    await expect(seen.sent).rejects.toMatchObject({ code: 'conflict' });
+    expect(seeAs.current()).toBeNull();
+  } finally {
+    seeAs.stop();
+  }
 });

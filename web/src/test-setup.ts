@@ -12,6 +12,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // Nothing a test kept for its tab (seeing an app as a role) is there for the next.
+  sessionStorage.clear();
 });
 
 declare global {

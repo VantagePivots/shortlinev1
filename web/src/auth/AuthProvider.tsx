@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { Me } from '@shortline/shared';
 import { api, ApiFailure, onUnauthenticated, UNEXPECTED } from '../api/client';
 import { allowEveryLeave, askEveryLeaveAgain } from '../forms/useLeaveGuard';
+import { seeAs } from '../roles/seeAs';
 import { SessionDialog } from './SessionDialog';
 
 interface Auth {
@@ -41,10 +42,15 @@ export const appReload = {
 /** The one sign-in request, for the sign-in page and the dialog over an ended session. */
 const logIn = (email: string, password: string) => api('POST', '/api/auth/login', { email, password });
 
-/** Null means nobody is signed in (a 401); any other failure throws. */
+/**
+ * Null means nobody is signed in (a 401); any other failure throws. Seeing an app as a role is kept only for the person
+ * who started it, so it is checked against whoever this finds signed in.
+ */
 async function loadMe(): Promise<Me | null> {
   try {
-    return await api<Me>('GET', '/api/me');
+    const found = await api<Me>('GET', '/api/me');
+    seeAs.signedIn(found.userId);
+    return found;
   } catch (err) {
     if (err instanceof ApiFailure && err.status === 401) return null;
     throw err;
@@ -133,6 +139,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [queryClient]);
 
   const forget = useCallback(() => {
+    seeAs.stop();
     queryClient.clear();
     setMe(null);
     setSessionEnded(false);
@@ -145,6 +152,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // An already-expired session is as good as signed out; anything else means the server may still hold the session.
       if (!(err instanceof ApiFailure && err.code === 'unauthenticated')) throw err;
     }
+    seeAs.stop();
     queryClient.clear();
     setMe(null);
     setSessionEnded(false);

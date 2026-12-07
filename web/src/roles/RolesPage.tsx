@@ -7,12 +7,14 @@ import { designsApp } from '../access';
 import { api, ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { APPS_KEY } from '../apps/AppListPage';
-import { APPS_UNREAD } from '../apps/AppPage';
+import { APPS_UNREAD, SAVED_HOME } from '../apps/AppPage';
+import { useAuth } from '../auth/AuthProvider';
 import { ConfirmDialog } from '../tables/Dialogs';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
-import { deleteRole, fetchRoles, refreshRoles, roleKey, rolesKey } from './api';
+import { deleteRole, fetchMembers, fetchRoles, refreshRoles, roleKey, rolesKey } from './api';
+import { seeAs } from './seeAs';
 
 /** Under `App admin`, the built-in role. */
 export const ADMIN_LINE = 'Can change everything in this app. Given on the People page.';
@@ -53,6 +55,10 @@ function Roles({ appId }: { appId: string }) {
   const app = apps.data?.find((a) => a.id === appId);
   const [deleting, setDeleting] = useState<RoleSummary | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const { me } = useAuth();
+  // The role whose people are being read to see the app as it, and the last failure to read them.
+  const [starting, setStarting] = useState<string | null>(null);
+  const [seeFailure, setSeeFailure] = useState<{ roleId: string; error: Error; at: number } | null>(null);
   // Set when focus is to go to the heading once it is drawn: arriving from a save, after a delete, after a retried read.
   const [focusHeading, setFocusHeading] = useState(() => arrivedFromSave(location.state));
   // The failure Try again is asking about again: it stays on screen, with its button held, until the list is answered.
@@ -126,6 +132,29 @@ function Roles({ appId }: { appId: string }) {
     remove.mutate(deleting);
   }
 
+  /**
+   * Sees the app as `role`: its people are read, the first of them (or the designer, when nobody holds it) is who `is me`
+   * stands for, nothing read as the designer is kept, and the app's page opens with its heading focused. While the people
+   * are read the button is held; a failure is said on the role's line and nothing starts.
+   */
+  async function seeAsRole(role: RoleSummary) {
+    if (starting !== null || !app || !me) return;
+    setStarting(role.id);
+    setSeeFailure(null);
+    try {
+      const members = await fetchMembers(appId);
+      // People invited who have not joined yet are not among those to see as.
+      const people = members.filter((m) => m.role === role.id && !m.pending).map((m) => ({ userId: m.userId, name: m.name }));
+      const first = people[0] ?? null;
+      seeAs.start({ appId, appName: app.name, roleId: role.id, roleName: role.name, userId: first?.userId ?? null, userName: first?.name ?? null, people, by: me.userId });
+      queryClient.clear();
+      navigate(`/apps/${encodeURIComponent(appId)}`, { state: SAVED_HOME });
+    } catch (err) {
+      setStarting(null);
+      if (!isSessionEnded(err)) setSeeFailure({ roleId: role.id, error: err instanceof Error ? err : new Error(String(err)), at: Date.now() });
+    }
+  }
+
   /** Asks for the list again; while it is asked for, the button is held (focus stays on it) and a press sends nothing. */
   function tryAgain() {
     if (retrying || fetching || !roles.error) return;
@@ -165,7 +194,12 @@ function Roles({ appId }: { appId: string }) {
                 <span className="form-row-actions">
                   <Link className="button" to={`/roles/${encodeURIComponent(role.id)}/edit`} aria-label={`Edit ${role.name}`}>Edit</Link>
                   <button type="button" className="danger" aria-label={`Delete ${role.name}`} onClick={() => { setDeleteError(null); setDeleting(role); }}>Delete</button>
+                  <button type="button" aria-label={`See the app as ${role.name}`} {...holdProps(starting === role.id)}
+                    onClick={() => void seeAsRole(role)}>See the app as this role</button>
                 </span>
+                {seeFailure?.roleId === role.id ? (
+                  <p key={seeFailure.at} role="alert" className="form-alert role-see-failure">{failureMessage(seeFailure.error)}</p>
+                ) : null}
               </li>
             ))}
           </ul>
