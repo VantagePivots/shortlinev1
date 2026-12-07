@@ -740,9 +740,9 @@ function groupOn(fieldId: string, kind: ValueKind, bucket: DateBucket | null, di
 }
 
 /** Ties a part's message to it. */
-type Describe = { 'aria-describedby'?: string; 'aria-invalid'?: true };
+export type Describe = { 'aria-describedby'?: string; 'aria-invalid'?: true };
 
-function Part({ place, message, children }: { place: string; message: string | undefined; children(describe: Describe): ReactNode }) {
+export function Part({ place, message, children }: { place: string; message: string | undefined; children(describe: Describe): ReactNode }) {
   const id = useId();
   const describe: Describe = message ? { 'aria-describedby': id, 'aria-invalid': true } : {};
   return (
@@ -789,7 +789,7 @@ function FieldShownLine({ name, on, held, first, last, onShow, onMove }: {
  * A part that is a list of lines (sorts, groupings, values): its message, the lines, and its Add button with a status line
  * that says why Add does nothing at the limit.
  */
-function LinesPart({ legend, part, problem, addLabel, held, full, fullText, none, noneText, onAdd, intro, quietFull, children }: {
+export function LinesPart({ legend, part, problem, addLabel, held, full, fullText, none, noneText, onAdd, intro, quietFull, children }: {
   legend: string; part: string; problem: string | undefined; addLabel: string; held: boolean; full: boolean; fullText: string;
   none: boolean; noneText: string; onAdd(): void; intro?: ReactNode; quietFull?: boolean; children: ReactNode[];
 }) {

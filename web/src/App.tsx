@@ -7,6 +7,7 @@ import { SignInPage } from './auth/SignInPage';
 import { SignUpPage } from './auth/SignUpPage';
 import { VerifyPage } from './auth/VerifyPage';
 import { AppPage } from './apps/AppPage';
+import { AutomationDesigner } from './automations/AutomationDesigner';
 import { HomeChooser } from './apps/HomeChooser';
 import { FormEditor } from './forms/FormEditor';
 import { FormPage } from './forms/FormPage';
@@ -85,6 +86,8 @@ export function App() {
         <Route path="/accept-invite" element={<AcceptInvitePage />} />
         <Route path="/" element={<RequireSignIn><AppListPage /></RequireSignIn>} />
         <Route path="/apps/:appId" element={<RequireSignIn><AppPage /></RequireSignIn>} />
+        <Route path="/apps/:appId/automations/new" element={<RequireSignIn><AutomationDesigner /></RequireSignIn>} />
+        <Route path="/automations/:automationId/edit" element={<RequireSignIn><AutomationDesigner /></RequireSignIn>} />
         <Route path="/apps/:appId/home" element={<RequireSignIn><HomeChooser /></RequireSignIn>} />
         <Route path="/apps/:appId/roles" element={<RequireSignIn><RolesPage /></RequireSignIn>} />
         <Route path="/apps/:appId/roles/new" element={<RequireSignIn><RoleEditor /></RequireSignIn>} />

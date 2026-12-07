@@ -24,6 +24,8 @@ export interface FilterBuilderProps {
   emptyHint?: string;
   /** Which of the fields records can be filtered by are offered: in each Field list, for a new condition and for the no-fields hint. */
   offer?: (field: FieldDef) => boolean;
+  /** Conditions not offered for any field; one already chosen is shown as no longer fitting. */
+  without?: readonly FilterOp[];
 }
 
 const EMPTY_HINT = 'No conditions: every record is in the report.';
@@ -62,14 +64,19 @@ function startValue(kind: ValueKind, op: FilterOp): ConditionValue {
 const offeredFields = (table: TableDef, tables: ReadonlyMap<string, TableDef>, offer?: (field: FieldDef) => boolean) =>
   (offer ? filterFields(table, tables).filter((f) => offer(f.field)) : filterFields(table, tables));
 
+/** The conditions offered for a kind of value: the kind's own, less those left out. */
+const opsOf = (kind: ValueKind, without: readonly FilterOp[] = []): readonly FilterOp[] =>
+  (without.length === 0 ? OPERATORS[kind] : OPERATORS[kind].filter((op) => !without.includes(op)));
+
 /**
- * A condition on the first field records can be filtered by (of those `offer` accepts), with its first operator; null when
- * there is none.
+ * A condition on the first field records can be filtered by (of those `offer` accepts), with its first operator (of those
+ * not left out); null when there is none.
  */
-export function newCondition(table: TableDef, tables: ReadonlyMap<string, TableDef>, offer?: (field: FieldDef) => boolean): Condition | null {
-  const first = offeredFields(table, tables, offer)[0];
+export function newCondition(table: TableDef, tables: ReadonlyMap<string, TableDef>, offer?: (field: FieldDef) => boolean,
+  without?: readonly FilterOp[]): Condition | null {
+  const first = offeredFields(table, tables, offer).find((f) => opsOf(f.kind, without).length > 0);
   if (!first) return null;
-  const op = OPERATORS[first.kind][0]!;
+  const op = opsOf(first.kind, without)[0]!;
   return { fieldId: first.field.id, op, value: startValue(first.kind, op) };
 }
 
@@ -108,7 +115,7 @@ function problemPlace(message: string): 'field' | 'op' | 'value' {
  * Which records a report holds: all or any of up to 20 conditions, each a field, a condition that fits the field and the
  * value it needs. Controlled: the filter comes in and every change goes out whole through `onChange`.
  */
-export function FilterBuilder({ table, tables, filter, problems, held, onChange, legend = 'Filter', emptyHint = EMPTY_HINT, offer }: FilterBuilderProps) {
+export function FilterBuilder({ table, tables, filter, problems, held, onChange, legend = 'Filter', emptyHint = EMPTY_HINT, offer, without }: FilterBuilderProps) {
   const id = useId();
   const fields = offeredFields(table, tables, offer);
   const conditions = filter.conditions;
@@ -158,7 +165,7 @@ export function FilterBuilder({ table, tables, filter, problems, held, onChange,
 
   function addCondition() {
     if (held || full) return;
-    const condition = newCondition(table, tables, offer);
+    const condition = newCondition(table, tables, offer, without);
     if (!condition) {
       setSaid((last) => ({ text: NO_FILTER_FIELDS, n: last.n + 1 }));
       return;
@@ -200,7 +207,7 @@ export function FilterBuilder({ table, tables, filter, problems, held, onChange,
             {conditions.map((condition, n) => (
               <li key={keys.current.keys[n]}>
                 <ConditionLine n={n} condition={condition} table={table} tables={tables} fields={fields} problem={problems[`filter.${n}`]}
-                  quietPeople={n !== personLine} held={held} onChange={(next) => change(conditions.map((c, i) => (i === n ? next : c)))} onRemove={() => remove(n)} />
+                  quietPeople={n !== personLine} without={without} held={held} onChange={(next) => change(conditions.map((c, i) => (i === n ? next : c)))} onRemove={() => remove(n)} />
               </li>
             ))}
           </ol>
@@ -226,19 +233,20 @@ interface ConditionLineProps {
   problem: string | undefined;
   /** A person picked on this line says nothing about reading the app's people (another line says it). */
   quietPeople: boolean;
+  without: readonly FilterOp[] | undefined;
   held: boolean;
   onChange(condition: Condition): void;
   onRemove(): void;
 }
 
 /** One condition: a group named by its place, holding its field, its condition, the value that needs and Remove. */
-function ConditionLine({ n, condition, table, tables, fields, problem, quietPeople, held, onChange, onRemove }: ConditionLineProps) {
+function ConditionLine({ n, condition, table, tables, fields, problem, quietPeople, without, held, onChange, onRemove }: ConditionLineProps) {
   const id = useId();
   const hold = holdProps(held);
   const own = fields.find((f) => f.field.id === condition.fieldId);
   const kind = own?.kind ?? null;
   const field = own?.field ?? table.fields.find((f) => f.id === condition.fieldId);
-  const ops = kind ? OPERATORS[kind] : [];
+  const ops = kind ? opsOf(kind, without) : [];
   const opFits = ops.includes(condition.op);
   const ref = (kind === 'link' || kind === 'user') && !takesNoValue(condition.op) ? linkRef(condition.value) : null;
   // A record that no longer exists, or a person no longer in the app: the note the builder shows under the value.
@@ -247,7 +255,8 @@ function ConditionLine({ n, condition, table, tables, fields, problem, quietPeop
   const message = goneNote !== null && problem === goneNote ? undefined : problem;
   const messageId = `${id}-problem`;
   const goneId = `${id}-gone`;
-  const place = message ? problemPlace(message) : null;
+  // A condition the holder leaves out is what its message is about.
+  const place = message ? (without?.includes(condition.op) && !opFits ? 'op' : problemPlace(message)) : null;
   const describe = (at: 'field' | 'op' | 'value') => (place === at ? { 'aria-describedby': messageId, 'aria-invalid': true as const } : {});
   const groupDescription = [goneNote ? goneId : null, message ? messageId : null].filter(Boolean).join(' ');
   const take = (next: Partial<Condition>) => { if (!held) onChange({ ...condition, ...next }); };
@@ -255,7 +264,8 @@ function ConditionLine({ n, condition, table, tables, fields, problem, quietPeop
   function chooseField(fieldId: string) {
     const next = fields.find((f) => f.field.id === fieldId);
     if (!next || held) return;
-    const op = OPERATORS[next.kind][0]!;
+    const op = opsOf(next.kind, without)[0];
+    if (!op) return;
     onChange({ fieldId, op, value: startValue(next.kind, op) });
   }
 

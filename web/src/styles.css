@@ -714,3 +714,16 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .automation-text .hint { margin: 0; overflow-wrap: anywhere; }
 .automation-line .move-actions { float: none; flex: none; }
 .automations-section .actions { flex-wrap: wrap; }
+
+/* Automations: the designer, built on the report designer's parts */
+.automation-design fieldset { min-width: 0; }
+.automation-design fieldset:not(.design-line):not(.design-part) { margin: 0 0 8px; padding: 0; border: 0; }
+.automation-design textarea { width: 100%; max-width: 100%; min-width: 0; font-size: 16px; }
+.automation-design .automation-table { margin: 0 0 16px; overflow-wrap: anywhere; }
+.automation-design .automation-on { margin: 0 0 16px; }
+.automation-design .automation-on .hint, .automation-design .automation-on .field-error { margin: 4px 0 0; }
+.automation-design [data-place='trigger'] > .hint, .automation-design [data-place='trigger'] > .field-error { margin: 0 0 8px; overflow-wrap: anywhere; }
+.automation-design .action-line .line-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding-right: 0; }
+.automation-design .action-line .line-body > .field { min-width: 0; margin: 0; }
+.automation-design .action-line .line-body > .field-error { margin: 0; overflow-wrap: anywhere; }
+.automation-design .action-line .line-remove { display: flex; justify-content: flex-end; }
