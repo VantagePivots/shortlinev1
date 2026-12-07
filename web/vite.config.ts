@@ -4,7 +4,8 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   plugins: [react()],
   server: {
-    proxy: { '/api': 'http://localhost:3000' },
+    // The API on its usual port; the browser tests may start theirs on another (E2E_API_PORT).
+    proxy: { '/api': `http://localhost:${process.env.E2E_API_PORT || '3000'}` },
   },
   test: {
     globals: true,

@@ -1582,6 +1582,9 @@ test.describe(() => {
     const tiles = page.getByRole('article');
     await expect(tiles).toHaveCount(4);
     await expect(tiles.getByRole('heading', { level: 3 })).toHaveText(['Overdue work orders', 'Loads this month by farm unit', 'Loads by month', 'Open work orders by status']);
+    // The order chosen is the one saved: read again, the page has it.
+    await page.reload();
+    await expect(tiles.getByRole('heading', { level: 3 })).toHaveText(['Overdue work orders', 'Loads this month by farm unit', 'Loads by month', 'Open work orders by status']);
     const list = page.getByRole('article', { name: 'Overdue work orders' });
     await expect(list.getByRole('listitem').filter({ has: page.getByRole('link') })).toHaveText([/Hydraulic leak · /, /Seat cushion · /]);
     await expect(list).toContainText('2 records');
@@ -1640,7 +1643,11 @@ test.describe(() => {
     const exportGroup = page.getByRole('group', { name: 'Export', exact: true });
     const webkit = info.project.name === 'phone-webkit';
     const fetched = async (label: string) => {
+      // Each of the status line's words is an element of its own: the words of an earlier export are marked, so only
+      // this export's own can pass.
+      await page.locator('.export-status > *').evaluateAll((said) => { for (const words of said) words.setAttribute('data-earlier', ''); });
       const [download] = await Promise.all([page.waitForEvent('download'), press(info, exportGroup.getByRole('button', { name: label, exact: true }))]);
+      await expect(page.locator('.export-status > :not([data-earlier])')).toHaveText('The download has started.');
       await expect(page.locator('.export-status')).toHaveText('The download has started.');
       // WebKit's downloads take the name with its spaces written as underscores; Chromium keeps the name as sent.
       const name = download.suggestedFilename();

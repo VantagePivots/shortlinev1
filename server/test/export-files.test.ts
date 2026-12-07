@@ -71,6 +71,17 @@ test('CSV: text that a spreadsheet would run is written with an apostrophe befor
     .toEqual(['"\'=HYPERLINK(""http://x"",""y"")"', '"a,b"', '"say ""hi"""', '"two\nlines"', '"a\rb"', ' padded ']);
 });
 
+test('text made only of digits is written as it is: bare in a CSV file, which other programs read too, and as text in an Excel file, which keeps it exactly', async () => {
+  const cells = [text('12345678901234567890'), text('00123')];
+  expect(cells.map(csvCell)).toEqual(['12345678901234567890', '00123']);
+  const csv = await written((out) => writeCsv(['Serial', 'Part'], [cells], out));
+  expect(csv.toString('utf8')).toBe('\ufeffSerial,Part\r\n12345678901234567890,00123\r\n');
+  const { cells: sheet } = sheetOf(await written((out) => writeXlsx(['Serial', 'Part'], [cells], out)));
+  expect([sheet.get('A2'), sheet.get('B2')]).toEqual([
+    '<c r="A2" t="inlineStr"><is><t xml:space="preserve">12345678901234567890</t></is></c>',
+    '<c r="B2" t="inlineStr"><is><t xml:space="preserve">00123</t></is></c>']);
+});
+
 test('CSV: UTF-8 with a byte-order mark, a header line, CRLF after every line, the last included', async () => {
   const rows: ExportCell[][] = [
     [text('T-1'), { t: 'date', v: '2026-12-01' }, number('50000.1'), text('Yes'), EMPTY],
