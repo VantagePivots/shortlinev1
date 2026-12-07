@@ -4,9 +4,10 @@ import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { authorize } from '../access/authorize.js';
 import { resolveAppContext } from '../access/context.js';
-import { appPeople } from '../accounts/people.js';
+import { appMembers, appPeople, setMemberRole } from '../accounts/people.js';
 import { isUuid, notFound, validateName } from '../lib/common.js';
 import { storeError } from '../records/store.js';
+import { requireDesign } from '../schema/service.js';
 import { readHome, saveHome } from './home.js';
 import {
   addAdmin, createApp, deleteApp, listAdmins, listApps, removeAdmin, renameApp,
@@ -18,7 +19,13 @@ export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool }): v
   const { pool } = deps;
   const guard = { preHandler: app.requireUser };
 
-  app.get('/api/apps', guard, async (req) => listApps(pool, req.me.accountId, req.me.isOwner ? null : req.me.userId));
+  app.get('/api/apps', guard, async (req) => {
+    try {
+      return await listApps(pool, req.me);
+    } catch (err) {
+      throw storeError(err, app.log, 'apps');
+    }
+  });
 
   app.post('/api/apps', guard, async (req, reply) => {
     if (!req.me.isOwner) throw new AppError('forbidden', 'Only the account owner can create apps');
@@ -28,8 +35,7 @@ export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool }): v
 
   app.patch<{ Params: { appId: string } }>('/api/apps/:appId', guard, async (req) => {
     const ctx = await resolveAppContext(pool, req.me, req.params.appId);
-    const decision = await authorize(ctx, 'design', null);
-    if (!decision.allowed) throw new AppError('forbidden', "You don't have access to this app");
+    await requireDesign(ctx, null);
     return renameApp(pool, ctx.appId, validateName(nameOf(req.body), 'App'));
   });
 
@@ -49,6 +55,25 @@ export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool }): v
       return await appPeople(pool, ctx.accountId, ctx.appId);
     } catch (err) {
       throw storeError(err, app.log, 'people');
+    }
+  });
+
+  // Every person of the account with their place in the app, for its designers; and a change of one person's place.
+  app.get<{ Params: { appId: string } }>('/api/apps/:appId/members', guard, async (req) => {
+    const ctx = await resolveAppContext(pool, req.me, req.params.appId);
+    try {
+      return await appMembers(pool, ctx);
+    } catch (err) {
+      throw storeError(err, app.log, 'members');
+    }
+  });
+
+  app.put<{ Params: { appId: string; userId: string } }>('/api/apps/:appId/members/:userId', guard, async (req) => {
+    const ctx = await resolveAppContext(pool, req.me, req.params.appId);
+    try {
+      return await setMemberRole(pool, ctx, req.params.userId, req.body);
+    } catch (err) {
+      throw storeError(err, app.log, 'members');
     }
   });
 

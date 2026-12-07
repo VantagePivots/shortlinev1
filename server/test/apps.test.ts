@@ -22,7 +22,7 @@ test('owner creates, renames, lists and deletes an app', async () => {
 
   await create(h, cookie, 'Barn');
   const list = await h.app.inject({ method: 'GET', url: '/api/apps', headers: { cookie } });
-  expect(list.json()).toEqual([expect.objectContaining({ name: 'Barn' }), { id, name: 'Store' }]);
+  expect(list.json()).toEqual([expect.objectContaining({ name: 'Barn' }), { id, name: 'Store', role: 'owner' }]);
 
   const del = await h.app.inject({ method: 'DELETE', url: `/api/apps/${id}`, headers: { cookie } });
   expect(del.statusCode).toBe(204);

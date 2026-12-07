@@ -207,9 +207,9 @@ test('012 keeps everyone of a stage 4 database where they were: the owner and Ap
   const people = async (cookie: string) => h.app.inject({ method: 'GET', url: `/api/apps/${appId}/people`, headers: { cookie } });
   const expected = [{ userId: admin, name: 'admin@example.com' }, { userId: owner, name: 'owner@example.com' }];
   // The owner and the App admin open the app as before and are its people.
-  for (const email of ['owner@example.com', 'admin@example.com']) {
+  for (const [email, role] of [['owner@example.com', 'owner'], ['admin@example.com', 'admin']] as const) {
     const cookie = await signIn(email);
-    expect(await apps(cookie)).toEqual([{ id: appId, name: 'Shop' }]);
+    expect(await apps(cookie)).toEqual([{ id: appId, name: 'Shop', role }]);
     expect((await people(cookie)).json()).toEqual(expected);
   }
   // The member still opens no app; the invitation still works, and the person who takes it up is not let in either.

@@ -1,20 +1,28 @@
 import { randomUUID } from 'node:crypto';
-import type { AppDef } from '@shortline/shared';
-import { withTransaction, type Pool } from '../db.js';
+import type { AppDef, Me } from '@shortline/shared';
+import { holdPlace } from '../accounts/people.js';
+import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { isUniqueViolation, notFound } from '../lib/common.js';
 import { designTransaction, dropTableInTransaction } from '../schema/service.js';
 
 const duplicate = (name: string) => new AppError('conflict', `An app named "${name}" already exists`);
 
-export async function listApps(pool: Pool, accountId: string, adminUserId: string | null): Promise<AppDef[]> {
-  // adminUserId null means the owner, who sees every app in the account.
+/**
+ * The apps a person may open, each with their place in it: every app of the account for its owner ('owner'); for
+ * anyone else the apps they are an App admin of ('admin') or hold a role in ('member'). By name ignoring case, then id.
+ * It reads the admin and member rows only to list these apps, with the meaning `resolveAppContext` gives them.
+ */
+export async function listApps(pool: Pool, me: Me): Promise<AppDef[]> {
   const { rows } = await pool.query<AppDef>(
-    `select a.id, a.name from core.apps a
-     where a.account_id = $1
-       and ($2::uuid is null or exists (select 1 from core.app_admins d where d.app_id = a.id and d.user_id = $2))
+    `select a.id, a.name, p.role from core.apps a
+     cross join lateral (select case
+       when $2::boolean then 'owner'
+       when exists (select 1 from core.app_admins d where d.app_id = a.id and d.user_id = $3) then 'admin'
+       when exists (select 1 from core.app_members m where m.app_id = a.id and m.user_id = $3) then 'member' end as role) p
+     where a.account_id = $1 and p.role is not null
      order by lower(a.name), a.id`,
-    [accountId, adminUserId],
+    [me.accountId, me.isOwner, me.userId],
   );
   return rows;
 }
@@ -58,11 +66,12 @@ export async function deleteApp(pool: Pool, appId: string): Promise<void> {
 
 /**
  * Makes the person an App admin of the app, and takes away any role they held in it: a person has one place in an app.
- * The insert comes first, so the app row its foreign key reads is reached before any member row, the lock order every
- * design change keeps.
+ * It holds the app's row and the person's first (`holdPlace`), as every change of a person's place does, so it never
+ * runs beside one that would leave them a role as well. The app or the person gone meanwhile is not found.
  */
 export async function addAdmin(pool: Pool, appId: string, userId: string): Promise<void> {
-  await withTransaction(pool, async (c) => {
+  await designTransaction(pool, async (c) => {
+    await holdPlace(c, appId, userId);
     await c.query('insert into core.app_admins (app_id, user_id) values ($1, $2) on conflict do nothing', [appId, userId]);
     await c.query('delete from core.app_members where app_id = $1 and user_id = $2', [appId, userId]);
   });

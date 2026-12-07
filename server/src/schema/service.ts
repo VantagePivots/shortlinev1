@@ -3,8 +3,10 @@
 // rows (core.roles) come after report rows and before home rows, in id order, and member rows (core.app_members,
 // core.app_admins) after them: a role save takes every core.tables row of its app in id order and then its own row; a
 // field delete takes its app's role rows after its reports' rows, a table delete before it drops the table; a change of
-// a person's role takes the role's row and then the member rows. No call takes a role row and then a table, form, field
-// or report row. Every call that writes core.roles or core.app_members takes the app's row first (`for key share`), as
+// a person's place in an app (a role, App admin, or none) takes the app's row, then the person's core.users row (`for
+// no key update`), then the role's row (`for key share`), then the member rows, so two changes of one person's place
+// come one after the other. No call takes a role row and then a table, form, field or report row, nor a member row and
+// then a users row. Every call that writes core.roles or core.app_members takes the app's row first (`for key share`), as
 // their foreign keys would take it anyway; a field or table delete, whose role writes change no key, does not (taking
 // it there, after its table rows, would break the order). A save of an app's home list takes the app's row, then the
 // chosen reports' rows in id order, then its home rows; a report, table or app delete reaches home rows last, through
