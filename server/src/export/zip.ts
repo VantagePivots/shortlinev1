@@ -2,65 +2,12 @@
 // data descriptor after the data (so nothing is held back to be measured first), then the central directory. No ZIP64
 // records: an entry or a file past 4 GB is refused, and a report's workbook is far smaller.
 import type { Writable } from 'node:stream';
-import { finished, pipeline } from 'node:stream/promises';
+import { pipeline } from 'node:stream/promises';
 import { crc32, createDeflateRaw } from 'node:zlib';
+import { Sink } from './sink.js';
 
 /** The most a size or an offset of a zip without ZIP64 records can be. */
 const MOST = 0xffff_ffff;
-
-/**
- * A stream written with back-pressure: a write that is not taken at once waits for `drain`, and a wait ends on the
- * stream's `error` or `close` too, rejecting with the stream's error, so a file that fails ends its writer rather than
- * leaving it waiting. The stream's `error` is listened for from the moment it is given, so no error of it goes unheard.
- */
-export class Sink {
-  private failure: Error | null = null;
-
-  constructor(private readonly out: Writable) {
-    out.on('error', (err: Error) => {
-      this.failure ??= err;
-    });
-  }
-
-  /** The stream's error, or one that says it closed, when it can no longer be written. */
-  private refusal(): Error | null {
-    if (this.failure) return this.failure;
-    if (this.out.errored) return this.out.errored;
-    if (this.out.destroyed || this.out.writableEnded) return new Error('The file was closed before it was written whole');
-    return null;
-  }
-
-  async write(chunk: string | Buffer): Promise<void> {
-    const refused = this.refusal();
-    if (refused) throw refused;
-    if (this.out.write(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk)) return;
-    const out = this.out;
-    await new Promise<void>((resolve, reject) => {
-      const settle = (err: Error | null): void => {
-        out.off('drain', onDrain);
-        out.off('error', onError);
-        out.off('close', onClose);
-        if (err) reject(err);
-        else resolve();
-      };
-      const onDrain = (): void => settle(null);
-      const onError = (err: Error): void => settle(err);
-      const onClose = (): void => settle(this.refusal() ?? new Error('The file was closed before it was written whole'));
-      out.on('drain', onDrain);
-      out.on('error', onError);
-      out.on('close', onClose);
-    });
-  }
-
-  /** Ends the stream and waits until it has finished, rejecting with its error when it failed. */
-  async end(): Promise<void> {
-    const refused = this.refusal();
-    if (refused) throw refused;
-    this.out.end();
-    await finished(this.out, { readable: false });
-    if (this.failure) throw this.failure;
-  }
-}
 
 interface Entry { name: Buffer; offset: number; crc: number; packed: number; size: number }
 

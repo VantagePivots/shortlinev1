@@ -120,6 +120,8 @@ test('.xlsx: characters XML cannot carry are written as spreadsheets write them;
   expect(xmlText('a\u0001b\rc\u000bd￾')).toBe('a_x0001_b_x000D_c_x000B_d_xFFFE_');
   expect(xmlText('_x0041_ is not A, and _x12 is itself')).toBe('_x005F_x0041_ is not A, and _x12 is itself');
   expect(['1900-03-01', '1970-01-01', '2026-12-01', '9999-12-31', '1900-02-28', '0001-01-01'].map(dateSerial)).toEqual([61, 25569, 46357, 2958465, null, null]);
+  // Text that is not a real day has no serial number.
+  expect(['2026-02-30', '2026-13-01', '2026-1-1', ''].map(dateSerial)).toEqual([null, null, null, null]);
   expect([0, 25, 26, 27, 30, 701, 702].map(columnLetters)).toEqual(['A', 'Z', 'AA', 'AB', 'AE', 'ZZ', 'AAA']);
 });
 

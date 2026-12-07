@@ -2,7 +2,7 @@
 // cells and CRLF after every line. Text a spreadsheet would run as a formula is written with an apostrophe before it.
 import type { Writable } from 'node:stream';
 import type { ExportCell } from './rows.js';
-import { Sink } from './zip.js';
+import { Sink } from './sink.js';
 
 const BYTE_ORDER_MARK = '﻿';
 /** Lines are written a chunk at a time: at most this many, or once the chunk is this long. */

@@ -36,12 +36,14 @@ try {
 }
 await runMigrations(startup);
 await startup.end();
-// Files an export was making when the server last stopped are left in the temporary directory; none is wanted now.
-await clearExports(tmpdir());
 
 const pool = createPool(config.databaseUrl, onError, { statementTimeoutMs: config.statementTimeoutMs });
 const server = buildApp({ pool, mailer: new ConsoleMailer(), config, files }, { logger: true });
 app = server;
+// Folders an export left in the temporary directory when a server stopped while making it: those more than an hour
+// old are removed (a live export, this server's or another's, is seconds old). One that cannot be is logged, and the server
+// starts all the same.
+await clearExports(tmpdir(), { log: (code, name) => server.log.warn({ code, name }, 'export folder not cleared') });
 
 await server.listen({ port: config.port, host: '0.0.0.0' });
 const sweeper = startSweeper((signal) => sweepOnce(pool, files, server.log, { signal }), SWEEP_EVERY_MS);

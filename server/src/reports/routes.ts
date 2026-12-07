@@ -1,4 +1,4 @@
-import { createReadStream } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import type { FastifyInstance } from 'fastify';
 import type { ExportFormat, Me, ReportView } from '@shortline/shared';
@@ -11,7 +11,7 @@ import { AppError } from '../errors.js';
 import { contentDisposition } from '../files/routes.js';
 import { notFound } from '../lib/common.js';
 import { RecordStore } from '../records/store.js';
-import { EXPORT_FORMATS, exportReport } from './export.js';
+import { EXPORT_FORMATS, exportReport, exportUnmade } from './export.js';
 import {
   createReport, deleteReport, listAppReports, listReports, previewReport, readReport, reorderReports, runReport,
   tableIdOfReport, updateReport,
@@ -104,18 +104,32 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
     return runReport(pool, store, ctx, req.params.reportId, page, size);
   });
 
-  // The whole file is made before any of it is sent, so every failure is the usual JSON answer, with no file headers.
-  // Once the file is sent, or its answer abandoned, the file is removed.
+  // The whole file is made, and opened, before any header of it is set, so every failure is the usual JSON answer with
+  // no file headers. Once the file is sent, or its answer abandoned, its stream closes the file and the file is removed.
   app.get<{ Params: { reportId: string } }>('/api/reports/:reportId/export', guard, async (req, reply) => {
     const format = formatOf(req.query);
     const ctx = await reportContext(req.me, req.params.reportId);
     const file = await exportReport(pool, store, ctx, req.params.reportId, format, { dir: exportDir });
-    const body = createReadStream(file.path);
-    body.once('close', () => {
-      file.remove().catch((err: unknown) => {
-        app.log.warn({ code: (err as { code?: unknown }).code }, 'reports export file not removed');
-      });
+    const removeFile = (): Promise<void> => file.remove().catch((err: unknown) => {
+      app.log.warn({ code: (err as { code?: unknown }).code }, 'reports export file not removed');
     });
+    let handle: fs.FileHandle;
+    try {
+      handle = await fs.open(file.path, 'r');
+    } catch (err) {
+      await removeFile();
+      throw exportUnmade(err, store.log);
+    }
+    let body: ReturnType<fs.FileHandle['createReadStream']>;
+    try {
+      body = handle.createReadStream();
+    } catch (err) {
+      await handle.close().catch(() => undefined);
+      await removeFile();
+      throw err;
+    }
+    // The stream closes the file when it ends or is destroyed, the answer abandoned included.
+    body.once('close', () => void removeFile());
     const size = String(file.size);
     return reply.headers({
       'content-type': file.contentType,

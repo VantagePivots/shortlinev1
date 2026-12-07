@@ -348,3 +348,29 @@ test('an export whose answer is abandoned after its first part removes its file 
   expect(first.got).toBeLessThan(Number(first.size));
   await vi.waitFor(async () => expect(await readdir(s.h.exportDir)).toEqual([]));
 });
+
+test('a file that is gone before it can be sent answers busy as JSON, with none of a file\'s headers, and leaves nothing behind', async () => {
+  const s = await setup();
+  const id = (await s.call('POST', `/api/tables/${s.orders}/reports`, s.body)).json().id as string;
+  const { promises: fs } = await import('node:fs');
+  const warned: unknown[] = [];
+  const warn = vi.spyOn(s.h.app.log, 'warn').mockImplementation(((...args: unknown[]) => { warned.push(args); }) as never);
+  const original = fs.open;
+  // The file made for the answer is removed just before it is opened, as a cleaner of the temporary directory might.
+  const open = vi.spyOn(fs, 'open').mockImplementation((async (path: string, ...rest: unknown[]) => {
+    if (String(path).includes('shortline-export-')) await fs.rm(String(path));
+    return (original as (...a: unknown[]) => unknown)(path, ...rest);
+  }) as typeof fs.open);
+  try {
+    const res = await s.call('GET', `/api/reports/${id}/export?format=csv`);
+    expect([res.statusCode, res.headers['content-type'], res.json()]).toEqual([503, 'application/json; charset=utf-8',
+      { error: { code: 'busy', message: "The file couldn't be made right now. Try again later." } }]);
+    for (const header of ['content-disposition', 'x-file-size', 'cache-control', 'x-content-type-options']) expect([header, res.headers[header]]).toEqual([header, undefined]);
+    expect(open).toHaveBeenCalledTimes(1);
+  } finally {
+    open.mockRestore();
+    warn.mockRestore();
+  }
+  expect(warned).toEqual([[{ pgCode: '', pgMessage: 'ENOENT' }, 'reports export answered busy']]);
+  expect(await fs.readdir(s.h.exportDir)).toEqual([]);
+});

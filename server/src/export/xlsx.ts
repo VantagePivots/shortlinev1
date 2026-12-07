@@ -3,6 +3,7 @@
 // run; a number is its decimal text as the database gave it; a day is a date. The worksheet is written to the zip as
 // its lines come, a chunk at a time.
 import type { Writable } from 'node:stream';
+import { isDay } from '@shortline/shared/dates';
 import type { ExportCell } from './rows.js';
 import { ZipWriter } from './zip.js';
 
@@ -87,12 +88,13 @@ const DAY_MS = 86_400_000;
 const EPOCH = Date.UTC(1899, 11, 30);
 
 /**
- * A day's serial number, the days since 1899-12-30; null before 1900-03-01, since spreadsheets count a leap day in
- * 1900 that never was, so no serial number of theirs before it names the right day.
+ * A day's serial number, the days since 1899-12-30; null for text that is not a real day (`isDay`), and before
+ * 1900-03-01, since spreadsheets count a leap day in 1900 that never was, so no serial number of theirs before it
+ * names the right day.
  */
 export function dateSerial(day: string): number | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
-  if (!m || day < '1900-03-01') return null;
+  if (!m || !isDay(day) || day < '1900-03-01') return null;
   return Math.round((Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) - EPOCH) / DAY_MS);
 }
 

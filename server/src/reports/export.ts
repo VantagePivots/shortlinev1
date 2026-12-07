@@ -3,8 +3,7 @@
 // (a report that no longer fits its table, too many records, a summary cut short, a statement cut off, a full disk) is
 // answered plainly and a file that is sent is whole. The folder is removed on every path: by the caller once the file
 // is sent, and here before any failure is passed on.
-import { createWriteStream } from 'node:fs';
-import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { createWriteStream, promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import type { Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
@@ -44,16 +43,41 @@ export function exportFileName(reportName: string, day: string, format: ExportFo
   return `${cleanFileName(plain, 'Report')} ${day}.${format}`;
 }
 
-/** Removes every folder an export left in `dir` (its name starts `shortline-export-`); nothing else, and nothing for a `dir` that is not there. */
-export async function clearExports(dir: string): Promise<void> {
+/** How old a folder an export left must be before a start-up clears it: an export takes seconds, so one this old is no live one's. */
+export const STALE_EXPORT_MS = 3_600_000;
+
+/** What `clearExports` is told: how old a folder must be, the clock, and where an entry it could not clear is told of. */
+export interface ClearOptions { olderThanMs?: number; now?: () => Date; log?: (code: string, name: string) => void }
+
+/**
+ * Removes the folders exports left in `dir`: those whose name starts `shortline-export-` and that last changed more than
+ * `olderThanMs` (`STALE_EXPORT_MS`) ago, so another server making a file in the same directory keeps its own. Nothing
+ * else is touched. Each entry is cleared on its own: one that cannot be read or removed is passed to `log` with its
+ * error's code and the rest go on. It never rejects: a `dir` that is not there is nothing to clear, and one that cannot
+ * be read is logged under its own path.
+ */
+export async function clearExports(dir: string, opts: ClearOptions = {}): Promise<void> {
+  const olderThanMs = opts.olderThanMs ?? STALE_EXPORT_MS;
+  const now = (opts.now ?? (() => new Date()))().getTime();
+  const log = opts.log ?? (() => undefined);
+  const codeOf = (err: unknown): string => String((err as { code?: unknown } | null)?.code ?? 'unknown');
   let names: string[];
   try {
-    names = await readdir(dir);
+    names = await fs.readdir(dir);
   } catch (err) {
-    if ((err as { code?: unknown }).code === 'ENOENT') return;
-    throw err;
+    if (codeOf(err) !== 'ENOENT') log(codeOf(err), dir);
+    return;
   }
-  await Promise.all(names.filter((n) => n.startsWith(FOLDER_PREFIX)).map((n) => rm(join(dir, n), { recursive: true, force: true })));
+  await Promise.all(names.filter((n) => n.startsWith(FOLDER_PREFIX)).map(async (n) => {
+    const path = join(dir, n);
+    try {
+      const { mtimeMs } = await fs.stat(path);
+      if (now - mtimeMs <= olderThanMs) return;
+      await fs.rm(path, { recursive: true, force: true });
+    } catch (err) {
+      log(codeOf(err), n);
+    }
+  }));
 }
 
 /**
@@ -76,15 +100,30 @@ async function writeFile(path: string, format: ExportFormat, header: string[], r
   }
 }
 
-/** Whether an error is the file system's (it names the call that failed): the folder could not be made, the disk is full. */
+/**
+ * Whether an error is the file system's (it names the call that failed): the folder could not be made, the disk is
+ * full. A lost database connection names one too, and lands here as well: it answers the same `busy`, which a retry can
+ * fix, and its code is in the log line.
+ */
 const isFileSystemError = (err: unknown): err is { code?: unknown; syscall: string } =>
   typeof err === 'object' && err !== null && typeof (err as { syscall?: unknown }).syscall === 'string';
 
-/** A file system failure as the export answers it: `busy`, logged with its code only. Anything else as it is. */
-function answered(err: unknown, log: StoreLog): unknown {
-  if (!isFileSystemError(err)) return err;
-  log.warn({ pgCode: '', pgMessage: String(err.code ?? '') }, 'reports export answered busy');
+/** A file that could not be made, written or opened, as an export answers it: `busy`, logged with its code only. */
+export function exportUnmade(err: unknown, log: StoreLog): AppError {
+  log.warn({ pgCode: '', pgMessage: String((err as { code?: unknown } | null)?.code ?? '') }, 'reports export answered busy');
   return new AppError('busy', REPORT_MESSAGES.exportUnmade);
+}
+
+/** A file system failure as the export answers it (`exportUnmade`); anything else as it is. */
+const answered = (err: unknown, log: StoreLog): unknown => (isFileSystemError(err) ? exportUnmade(err, log) : err);
+
+/** Removes a folder an export made, after a failure; a removal that fails is logged with its code, and the next start clears it. */
+async function removeAfterFailure(folder: string, log: StoreLog): Promise<void> {
+  try {
+    await fs.rm(folder, { recursive: true, force: true });
+  } catch (err) {
+    log.warn({ pgCode: '', pgMessage: String((err as { code?: unknown } | null)?.code ?? '') }, 'reports export folder not removed');
+  }
 }
 
 /**
@@ -103,8 +142,8 @@ export async function exportReport(
     const day = todayIn(await accountTimeZone(pool, ctx.accountId), now());
     let folder: string | null = null;
     try {
-      await mkdir(opts.dir, { recursive: true });
-      folder = await mkdtemp(join(opts.dir, FOLDER_PREFIX));
+      await fs.mkdir(opts.dir, { recursive: true });
+      folder = await fs.mkdtemp(join(opts.dir, FOLDER_PREFIX));
       const path = join(folder, `report.${format}`);
       if (body.kind === 'list') {
         await store.reportRecords(ctx, table, body, async (records) => {
@@ -122,14 +161,14 @@ export async function exportReport(
         const { header, rows } = summaryLines(body, table, kinds, result);
         await writeFile(path, format, header, rows);
       }
-      const { size } = await stat(path);
+      const { size } = await fs.stat(path);
       const made = folder;
       return {
         path, name: exportFileName(name, day, format), size, contentType: CONTENT_TYPES[format],
-        remove: () => rm(made, { recursive: true, force: true }),
+        remove: () => fs.rm(made, { recursive: true, force: true }),
       };
     } catch (err) {
-      if (folder !== null) await rm(folder, { recursive: true, force: true }).catch(() => undefined);
+      if (folder !== null) await removeAfterFailure(folder, store.log);
       throw answered(err, store.log);
     }
   });

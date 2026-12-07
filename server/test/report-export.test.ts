@@ -1,10 +1,11 @@
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { promises as fs } from 'node:fs';
+import { mkdir, readFile, readdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { strFromU8, unzipSync } from 'fflate';
 import type { ReportBody } from '@shortline/shared';
 import { authorize } from '../src/access/authorize.js';
 import { RecordStore } from '../src/records/store.js';
-import { clearExports, exportFileName, exportReport } from '../src/reports/export.js';
+import { STALE_EXPORT_MS, clearExports, exportFileName, exportReport } from '../src/reports/export.js';
 import { createReport } from '../src/reports/service.js';
 import { addField } from '../src/schema/service.js';
 import { storedFile } from './files.js';
@@ -106,13 +107,42 @@ test('a file\'s name is the report\'s name made safe for a file system, the day 
   expect([exportFileName('///', '2026-12-08', 'csv'), exportFileName('...', '2026-12-08', 'csv')]).toEqual(['Report 2026-12-08.csv', 'Report 2026-12-08.csv']);
   expect(exportFileName('Café ✓ 東京', '2026-12-08', 'csv')).toBe('Café ✓ 東京 2026-12-08.csv');
 
+  // A folder left more than an hour ago is cleared; one made just now may be another server's file in the making, and
+  // stays; nothing else is touched, however old.
   const h = await makeHarness();
   await mkdir(join(h.exportDir, 'shortline-export-abc123'), { recursive: true });
   await writeFile(join(h.exportDir, 'shortline-export-abc123', 'report.csv'), 'x');
+  await mkdir(join(h.exportDir, 'shortline-export-live'));
   await mkdir(join(h.exportDir, 'something-else'));
+  const longAgo = new Date(Date.now() - STALE_EXPORT_MS - 60_000);
+  for (const name of ['shortline-export-abc123', 'something-else']) await utimes(join(h.exportDir, name), longAgo, longAgo);
   await clearExports(h.exportDir);
+  expect((await readdir(h.exportDir)).sort()).toEqual(['shortline-export-live', 'something-else']);
+  // Seen from more than an hour later, the live one is left over too.
+  await clearExports(h.exportDir, { now: () => new Date(Date.now() + STALE_EXPORT_MS + 60_000) });
   expect(await readdir(h.exportDir)).toEqual(['something-else']);
-  await clearExports(join(h.exportDir, 'does-not-exist'));
+  await expect(clearExports(join(h.exportDir, 'does-not-exist'))).resolves.toBeUndefined();
+});
+
+test('a folder a start-up cannot clear is told of and passed over: the others are cleared and the start goes on', async () => {
+  const h = await makeHarness();
+  const longAgo = new Date(Date.now() - STALE_EXPORT_MS - 60_000);
+  for (const name of ['shortline-export-stuck', 'shortline-export-old']) {
+    await mkdir(join(h.exportDir, name), { recursive: true });
+    await utimes(join(h.exportDir, name), longAgo, longAgo);
+  }
+  const original = fs.rm;
+  const rm = vi.spyOn(fs, 'rm').mockImplementation(((path: string, options?: object) => (String(path).endsWith('stuck')
+    ? Promise.reject(Object.assign(new Error('operation not permitted'), { code: 'EPERM' }))
+    : original(path, options))) as typeof fs.rm);
+  const told: [string, string][] = [];
+  try {
+    await expect(clearExports(h.exportDir, { log: (code, name) => { told.push([code, name]); } })).resolves.toBeUndefined();
+  } finally {
+    rm.mockRestore();
+  }
+  expect(told).toEqual([['EPERM', 'shortline-export-stuck']]);
+  expect(await readdir(h.exportDir)).toEqual(['shortline-export-stuck']);
 });
 
 test('text a spreadsheet would run is guarded from every source: a linked record\'s name, a choice, a file\'s name, a text formula, a field\'s name and a group\'s name', async () => {
