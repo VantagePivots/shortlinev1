@@ -5,6 +5,7 @@ import { AppError } from '../errors.js';
 import { authorize } from '../access/authorize.js';
 import { resolveAppContext } from '../access/context.js';
 import { isUuid, notFound, validateName } from '../lib/common.js';
+import { readHome, saveHome } from './home.js';
 import {
   addAdmin, createApp, deleteApp, listAdmins, listApps, removeAdmin, renameApp,
 } from './service.js';
@@ -36,6 +37,13 @@ export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool }): v
     await deleteApp(pool, ctx.appId);
     return reply.status(204).send();
   });
+
+  // The reports the app's home page shows: read by anyone who can open the app, changed by its designers.
+  app.get<{ Params: { appId: string } }>('/api/apps/:appId/home', guard, async (req) =>
+    readHome(pool, await resolveAppContext(pool, req.me, req.params.appId), app.log));
+
+  app.put<{ Params: { appId: string } }>('/api/apps/:appId/home', guard, async (req) =>
+    saveHome(pool, await resolveAppContext(pool, req.me, req.params.appId), req.body, app.log));
 
   app.get<{ Params: { appId: string } }>('/api/apps/:appId/admins', guard, async (req) => {
     const ctx = await resolveAppContext(pool, req.me, req.params.appId);

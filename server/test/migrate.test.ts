@@ -7,7 +7,7 @@ test('migrations create the core tables and are safe to rerun', async () => {
   const h = await makeHarness();                       // already ran them once
   const { rows } = await h.pool.query(`select table_name from information_schema.tables where table_schema = 'core'`);
   expect(rows.map((r) => r.table_name as string).sort()).toEqual([
-    'accounts', 'app_admins', 'apps', 'email_tokens', 'fields', 'file_removals', 'files', 'form_fields', 'forms',
+    'accounts', 'app_admins', 'app_home_reports', 'apps', 'email_tokens', 'fields', 'file_removals', 'files', 'form_fields', 'forms',
     'login_failures', 'reports', 'sessions', 'tables', 'users']);
   expect(await runMigrations(h.pool)).toEqual([]);
 });
