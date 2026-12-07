@@ -2,6 +2,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import type { AppReportSummary, ReportBody, ReportDef, ReportInput, ReportResult, ReportSummary, ReportView } from '@shortline/shared';
 import { REPORT_LIMITS } from '@shortline/shared/reports';
 import { api } from '../api/client';
+import { homeKey } from '../apps/homeApi';
 import { tablePath } from '../tables/useRecords';
 
 export const reportsKey = (tableId: string) => ['reports', tableId] as const;
@@ -34,13 +35,15 @@ export const updateReport = (reportId: string, input: ReportInput & { version: n
 export const deleteReport = (reportId: string) => api<void>('DELETE', reportPath(reportId));
 
 /**
- * After a report is saved or deleted, or its table's design changes: the table's and the app's lists of reports, every
- * report as read and every run are fetched again where shown.
+ * After a report is saved or deleted, or its table's design changes: the table's and the app's lists of reports, the
+ * app's home list (a deleted report leaves it), every report as read and every run (of any page and size) are fetched
+ * again where shown.
  */
 export function refreshReports(queryClient: QueryClient, table: { id: string; appId: string }): Promise<unknown> {
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: reportsKey(table.id) }),
     queryClient.invalidateQueries({ queryKey: appReportsKey(table.appId) }),
+    queryClient.invalidateQueries({ queryKey: homeKey(table.appId) }),
     queryClient.invalidateQueries({ queryKey: reportViewsKey }),
     queryClient.invalidateQueries({ queryKey: reportRunsKey }),
   ]);

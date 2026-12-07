@@ -1,0 +1,84 @@
+import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { ApiFailure } from '../api/client';
+import { ReportTile } from '../reports/ReportTile';
+import { failureMessage } from '../tables/saveFailure';
+import { chooseHomePath, fetchHome, homeKey } from './homeApi';
+
+export const HOME_INVITE = 'Choose reports to show here.';
+export const HOME_UNREAD = "The reports for this page couldn't be read.";
+
+const codeOf = (err: unknown) => (err instanceof ApiFailure ? err.code : null);
+/** Failures the home page says nothing about: an app that is gone or not this person's, and a session that ended (the sign-in dialog is up). */
+const SILENT = ['not_found', 'forbidden', 'unauthenticated'];
+
+/**
+ * The reports an app's home page shows, at the top of the app page: each a tile, in the order chosen, then the way to
+ * choose them; with none chosen, one line inviting the choice. Nothing until the list has come, or for an app that is
+ * gone. A list that could not be read says so, over the app's own lists, with Try again.
+ */
+export function HomeTiles({ appId }: { appId: string }) {
+  const headingId = useId();
+  const home = useQuery({ queryKey: homeKey(appId), queryFn: () => fetchHome(appId) });
+  // The failure Try again is asking about again: it stays on screen, with its button held, until the list is answered.
+  const [retrying, setRetrying] = useState<{ error: Error; at: number } | null>(null);
+  // Set by Try again: once the list it asked for has come, its button is gone and focus goes to Choose reports.
+  const focusChoose = useRef(false);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const choose = useRef<HTMLAnchorElement>(null);
+  const fetching = home.isFetching;
+
+  // Only when the retry worked and focus is still where the press left it (the button, or the page once the button has
+  // gone): a failure again keeps focus on Try again, and a person who has moved on keeps their place.
+  useLayoutEffect(() => {
+    if (!retrying || fetching) return;
+    setRetrying(null);
+    const active = document.activeElement;
+    const stayed = active === null || active === document.body || active === retryButton.current;
+    if (focusChoose.current && home.data && !home.isError && stayed) choose.current?.focus();
+    focusChoose.current = false;
+  });
+
+  /** Asks for the list again; while it is asked for, the button is held (focus stays on it) and a press sends nothing. */
+  function tryAgain() {
+    if (retrying || fetching || !home.error) return;
+    focusChoose.current = true;
+    setRetrying({ error: home.error, at: home.errorUpdatedAt });
+    void home.refetch();
+  }
+
+  const rerunning = retrying !== null && fetching;
+  const failedNow = home.isError && !SILENT.includes(codeOf(home.error) ?? '');
+  const failure = rerunning ? retrying : failedNow ? { error: home.error, at: home.errorUpdatedAt } : null;
+  // A list read before is not drawn under a failure to read it again: it may no longer be the one chosen.
+  const ids = failure === null && !home.isError ? home.data?.reportIds : undefined;
+  if (failure === null && ids === undefined) return null;
+  const chooseLink = <Link ref={choose} className="button" to={chooseHomePath(appId)}>Choose reports</Link>;
+
+  return (
+    <section className="home-tiles" aria-labelledby={ids && ids.length > 0 ? headingId : undefined}>
+      {failure ? (
+        <>
+          <p key={failure.at} role="alert" className="form-alert">{`${HOME_UNREAD} ${failureMessage(failure.error)}`}</p>
+          <button ref={retryButton} type="button" aria-disabled={rerunning || undefined} onClick={tryAgain}>Try again</button>
+        </>
+      ) : null}
+      {ids && ids.length === 0 ? (
+        <div className="home-invite">
+          <p className="hint">{HOME_INVITE}</p>
+          {chooseLink}
+        </div>
+      ) : null}
+      {ids && ids.length > 0 ? (
+        <>
+          <h2 id={headingId} className="sr-only">Chosen reports</h2>
+          <ul className="tiles">
+            {ids.map((id) => <ReportTile key={id} reportId={id} />)}
+          </ul>
+          {chooseLink}
+        </>
+      ) : null}
+    </section>
+  );
+}

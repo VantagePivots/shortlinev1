@@ -35,7 +35,8 @@ export const valueName = (value: { fieldId: string; fn: TotalFn }, table: TableD
 const totalText = (total: TotalValue) => `${fnName(total.fn)} ${total.value ?? '—'}`;
 /** A total with the field it totals: `Sum of Cost 1550.6`; `Average of Cost —` when there was nothing to total. */
 export const totalWords = (total: TotalValue, table: TableDef): string => `${valueName(total, table)} ${total.value ?? '—'}`;
-const recordPath = (table: TableDef, record: RecordDto) => `/tables/${encodeURIComponent(table.id)}/records/${encodeURIComponent(record.id)}`;
+/** The address of a record of the report's table. */
+export const recordPath = (table: TableDef, record: { id: string }): string => `/tables/${encodeURIComponent(table.id)}/records/${encodeURIComponent(record.id)}`;
 
 /** A group of the page's records, or every record on the page when the report is not grouped. */
 interface Part { group: ListGroupHead | null; records: RecordDto[] }
@@ -189,9 +190,9 @@ function RecordCard({ table, fields, name, record }: { table: TableDef; fields: 
 }
 
 /** A count as text with thousands separated by commas. */
-const countText = (n: number | string) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+export const countText = (n: number | string): string => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 /** A value as it arrived (nothing parsed or rounded); `—` for none. */
-const valueText = (v: string | null) => v ?? '—';
+export const valueText = (v: string | null): string => v ?? '—';
 
 /**
  * A summary report's result, read-only, as one table on every screen: each first-level group a line with its count and

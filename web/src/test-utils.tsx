@@ -37,6 +37,37 @@ export function mockApiHolding(routes: Routes, held: string): { release(): void 
   return gate;
 }
 
+/** One held route of `mockApiGated`: `release()` answers every request to it that is waiting; `after`, when set, is its answer. */
+export interface Gate { release(): void; after: { status?: number; body?: unknown } | null }
+
+/**
+ * As `mockApi`, but each request to one of `held` ("METHOD /path") waits for its own gate's `release()`, then is answered
+ * with the gate's `after` when it is set and from `routes` otherwise. Returns the gate of a held route by its key.
+ */
+export function mockApiGated(routes: Routes, held: string[]): (key: string) => Gate {
+  const gates = new Map<string, Gate & { waiting: (() => void)[] }>();
+  for (const key of held) {
+    const gate = {
+      waiting: [] as (() => void)[],
+      after: null as Gate['after'],
+      release() { for (const resolve of gate.waiting.splice(0)) resolve(); },
+    };
+    gates.set(key, gate);
+  }
+  fetchMock.mockResponse(async (req) => {
+    const key = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+    const gate = gates.get(key);
+    if (!gate) return answer(routes, key);
+    await new Promise<void>((resolve) => { gate.waiting.push(resolve); });
+    return gate.after ? answer({ [key]: gate.after }, key) : answer(routes, key);
+  });
+  return (key) => {
+    const gate = gates.get(key);
+    if (!gate) throw new Error(`${key} is not held`);
+    return gate;
+  };
+}
+
 /** A page that failed while drawing is thrown on, so the test fails, where the app would show its error page. */
 function Rethrow(): null {
   throw useRouteError();

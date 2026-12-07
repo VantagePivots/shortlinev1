@@ -1,7 +1,7 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AppDef, TableDef } from '@shortline/shared';
+import type { AppDef, AppReportSummary, TableDef } from '@shortline/shared';
 import { api, ApiFailure } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { appFormsKey, fetchAppForms } from '../forms/api';
@@ -11,6 +11,7 @@ import { ConfirmDialog, deleteQuestion } from '../tables/Dialogs';
 import { tablesKey } from '../tables/TablePage';
 import { fetchAppTables } from '../tables/useRecords';
 import { APPS_KEY } from './AppListPage';
+import { HomeTiles } from './HomeTiles';
 
 function NewTableForm({ appId, onDone }: { appId: string; onDone(): void }) {
   const queryClient = useQueryClient();
@@ -90,6 +91,58 @@ function RenameAppForm({ app, onDone }: { app: AppDef; onDone(): void }) {
   );
 }
 
+/** How many of the app's reports the list shows before `Show all`. */
+const FIRST_REPORTS = 10;
+
+/**
+ * The app's reports as a compact list, in the order the server gives, under the name of each one's table: the first 10,
+ * then `Show all`, which brings in the rest and puts focus on the first of them.
+ */
+function ReportLinks({ reports }: { reports: AppReportSummary[] }) {
+  const [all, setAll] = useState(false);
+  const [focusNew, setFocusNew] = useState(false);
+  const firstNew = useRef<HTMLAnchorElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const shown = all ? reports : reports.slice(0, FIRST_REPORTS);
+  // The reports of each table together, the tables in the order their first report comes.
+  const byTable = new Map<string, { name: string; reports: { report: AppReportSummary; n: number }[] }>();
+  shown.forEach((report, n) => {
+    const entry = byTable.get(report.tableId) ?? { name: report.tableName, reports: [] };
+    entry.reports.push({ report, n });
+    byTable.set(report.tableId, entry);
+  });
+
+  // The button is gone once pressed: focus goes to the first report it brought in, or to the heading if there is none.
+  useEffect(() => {
+    if (!focusNew) return;
+    setFocusNew(false);
+    (firstNew.current ?? heading.current)?.focus();
+  }, [focusNew]);
+
+  return (
+    <section className="app-reports report-links" aria-labelledby="app-reports-heading">
+      <h2 id="app-reports-heading" ref={heading} tabIndex={-1}>Reports</h2>
+      {[...byTable].map(([tableId, table]) => (
+        <div key={tableId}>
+          <h3>{table.name}</h3>
+          <ul>
+            {table.reports.map(({ report, n }) => (
+              <li key={report.id}>
+                <Link ref={n === FIRST_REPORTS ? firstNew : undefined} to={`/reports/${encodeURIComponent(report.id)}`} aria-label={`Open ${report.name}`}>
+                  {report.name}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+      {!all && reports.length > FIRST_REPORTS ? (
+        <button type="button" onClick={() => { setAll(true); setFocusNew(true); }}>{`Show all ${reports.length} reports`}</button>
+      ) : null}
+    </section>
+  );
+}
+
 export function AppPage() {
   const { appId = '' } = useParams();
   const { me } = useAuth();
@@ -118,7 +171,7 @@ export function AppPage() {
   });
 
   return (
-    <section className="page">
+    <section className="page wide app-page">
       <Link className="back" to="/">Back to your apps</Link>
       {app && renaming ? (
         <RenameAppForm app={app} onDone={() => setRenaming(false)} />
@@ -131,6 +184,7 @@ export function AppPage() {
           </h1>
         </div>
       )}
+      <HomeTiles appId={appId} />
       {forms.data && forms.data.length > 0 ? (
         <section aria-labelledby="app-forms-heading">
           <h2 id="app-forms-heading">Forms</h2>
@@ -146,21 +200,7 @@ export function AppPage() {
           </ul>
         </section>
       ) : null}
-      {reports.data && reports.data.length > 0 ? (
-        <section aria-labelledby="app-reports-heading">
-          <h2 id="app-reports-heading">Reports</h2>
-          <ul className="cards">
-            {reports.data.map((r) => (
-              <li key={r.id}>
-                <Link className="card form-card" to={`/reports/${r.id}`} aria-label={`Open ${r.name}`} aria-describedby={`report-table-${r.id}`}>
-                  <span>{r.name}</span>
-                  <span id={`report-table-${r.id}`} className="form-card-table">{r.tableName}</span>
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
+      {reports.data && reports.data.length > 0 ? <ReportLinks reports={reports.data} /> : null}
       <h2>Tables</h2>
       {tables.isPending ? <p role="status">Loading your tables...</p> : null}
       {tables.isError ? <p role="alert" className="form-alert">{tables.error.message}</p> : null}

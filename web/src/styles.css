@@ -454,3 +454,39 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
   .chart { padding: 12px 0; border: 0; border-radius: 0; }
   .chart-legend, .chart .chart-note { padding: 0 8px; }
 }
+
+/* The app's home page: its chosen reports as tiles, two or three across where there is room and one under another on a
+   phone. A tile keeps its height while it loads, so the page does not jump when its report comes. A tile's inner width
+   is at least 296 px at every screen width (on a 360 px phone the page leaves 328 px, less 14 px of padding and border a
+   side), so a narrow chart in it is drawn at its own size or larger and its text is never under 12 px. */
+.app-page .cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); }
+.home-tiles { margin: 0 0 24px; }
+.home-tiles .button, .home-tiles button, .app-reports button { min-height: var(--tap); }
+.home-tiles [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
+.tiles { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); }
+.tiles > li { min-width: 0; }
+.tile { min-width: 0; min-height: 240px; height: 100%; padding: 12px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+.tile h3 { margin: 0; font-size: 1.1rem; overflow-wrap: anywhere; }
+.tile h3 a { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--accent); }
+.tile .tile-table { margin: 0 0 8px; color: var(--muted); overflow-wrap: anywhere; }
+.tile .hint:empty { margin: 0; }
+/* The tile is the chart's box: the chart has no padding, border or corner of its own here, at any screen width. */
+.home-tile .chart { margin: 0; padding: 0; border: 0; border-radius: 0; }
+.home-tile .chart-legend, .home-tile .chart .chart-note { padding: 0; }
+.tile-records { list-style: none; margin: 0 0 8px; padding: 0; }
+.tile-records a { display: flex; align-items: center; min-height: var(--tap); color: var(--accent); font-weight: 600; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
+.tile-groups { width: 100%; border-collapse: collapse; }
+.tile-groups th, .tile-groups td { padding: 4px 6px; text-align: left; vertical-align: top; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
+.tile-groups tfoot th, .tile-groups tfoot td { border-top: 3px solid var(--line); border-bottom: 0; font-weight: 700; }
+/* On a phone the count keeps its heading and number whole, and a group's name has room for a date before it wraps. */
+.tile-groups th:nth-child(2), .tile-groups td:nth-child(2) { width: 1%; white-space: nowrap; }
+.tile-groups tbody th { min-width: 6.5em; }
+.tile-problem, .tile-empty, .tile-note { margin: 0 0 8px; overflow-wrap: anywhere; }
+.tile-problem[role='alert'] { color: var(--danger); font-weight: 600; }
+.home-invite { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.home-invite .hint { margin: 0; }
+/* The app's reports as a compact list: each name a line a finger can press. */
+.app-reports { margin: 0 0 16px; }
+.report-links h3 { margin: 8px 0 0; font-size: 1rem; color: var(--muted); overflow-wrap: anywhere; }
+.report-links ul { list-style: none; margin: 0 0 8px; padding: 0; }
+.report-links a { display: flex; align-items: center; min-height: var(--tap); color: var(--accent); font-weight: 600; overflow-wrap: anywhere; }

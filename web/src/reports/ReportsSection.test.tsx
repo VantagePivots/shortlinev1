@@ -334,7 +334,7 @@ test('the app page lists its reports after its forms and before its tables, each
   renderApp(<App />, '/apps/app1');
   const link = await screen.findByRole('link', { name: 'Open Overdue work orders' });
   expect(link).toHaveAttribute('href', '/reports/rp3');
-  expect(link).toHaveAccessibleDescription('Work Orders');
+  expect(within(screen.getByRole('region', { name: 'Reports' })).getByRole('heading', { level: 3, name: 'Work Orders' })).toBeInTheDocument();
   expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Forms', 'Reports', 'Tables']);
 });
 
