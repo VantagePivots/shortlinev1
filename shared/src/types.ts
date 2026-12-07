@@ -1,5 +1,5 @@
 export type PlainFieldType = 'text' | 'number' | 'date' | 'checkbox' | 'choice';
-export type FieldType = PlainFieldType | 'link' | 'lookup' | 'rollup' | 'formula' | 'attachment';
+export type FieldType = PlainFieldType | 'link' | 'lookup' | 'rollup' | 'formula' | 'attachment' | 'user';
 export type RollupFn = 'count' | 'sum' | 'avg' | 'min' | 'max';
 export type FormulaType = 'number' | 'text' | 'date' | 'checkbox';          // checkbox = yes/no
 export type FormulaOp = 'or' | 'and' | '=' | '!=' | '<' | '<=' | '>' | '>=' | '&' | '+' | '-' | '*' | '/';
@@ -29,9 +29,18 @@ export interface FieldDef {
   required: boolean; position: number; options: string[] | null; // options: choice only
   config: FieldConfig | null;                                     // null for the five plain types
 }
-export interface TableDef { id: string; appId: string; name: string; labelFieldId: string | null; fields: FieldDef[] }
+/** What the reader may do with a table and its records. `readOnly`: ids of the fields they receive and may not change. */
+export interface TableRights { design: boolean; add: boolean; change: boolean; delete: boolean; export: boolean; readOnly: string[] }
+/** `access`: always sent by the routes that answer a table. */
+export interface TableDef { id: string; appId: string; name: string; labelFieldId: string | null; fields: FieldDef[]; access?: TableRights }
 export interface LinkValue { id: string; label: string }
-export interface AppDef { id: string; name: string }
+/** A person field's value as read: the person's id and name, in the shape of a link's value. Written as the id, or null. */
+export type UserValue = LinkValue;
+/** A person as others in an app see them: their name, or their email while they have given none. */
+export interface Person { userId: string; name: string }
+export type AppRole = 'owner' | 'admin' | 'member';
+/** `role`: always sent by GET /api/apps. */
+export interface AppDef { id: string; name: string; role?: AppRole }
 /** One file of an attachment field as a record carries it. `contentType` is what the server found the file to be. */
 export interface AttachmentValue { id: string; name: string; size: number; contentType: string; hasThumb: boolean }
 export type CellValue = string | number | boolean | LinkValue | AttachmentValue[] | null; // date travels as 'YYYY-MM-DD'
@@ -50,8 +59,8 @@ export interface Me { userId: string; email: string; accountId: string; accountN
 /**
  * One entry of a form as it is written and stored. `default` by the field's kind: text and choice a string; number a
  * decimal string (a number is accepted on write and stored as its decimal string); date `YYYY-MM-DD` or the keyword
- * 'today'; checkbox true or false; link the target record's id as a string. Calculated fields (lookup, rollup, formula)
- * are entries only as read-only lines: hidden, required and keep false, default null.
+ * 'today'; checkbox true or false; link the target record's id as a string; a person field takes none. Calculated
+ * fields (lookup, rollup, formula) are entries only as read-only lines: hidden, required and keep false, default null.
  */
 export interface FormFieldInput { fieldId: string; hidden: boolean; required: boolean; default: string | boolean | null; keep: boolean }
 /** One entry as read: a link default comes with its record's name; a default no longer valid for its field reads null. */
@@ -63,12 +72,13 @@ export interface FormView { form: FormDef; table: TableDef; timeZone: string }
 export interface FormInput { name: string; fields: FormFieldInput[] }        // POST body; PATCH takes either key
 
 /** What a field holds, for filtering, grouping and totals: a lookup, rollup or formula takes the kind of its result. */
-export type ValueKind = 'text' | 'number' | 'date' | 'checkbox' | 'choice' | 'link' | 'attachment';
+export type ValueKind = 'text' | 'number' | 'date' | 'checkbox' | 'choice' | 'link' | 'attachment' | 'user';
 export type FilterOp =
   | 'is' | 'isNot' | 'contains' | 'notContains' | 'startsWith' | 'empty' | 'notEmpty'
   | 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte'
   | 'before' | 'after' | 'onOrBefore' | 'onOrAfter'
-  | 'checked' | 'notChecked' | 'anyOf';
+  | 'checked' | 'notChecked' | 'anyOf'
+  | 'isMe' | 'isNotMe';                                       // a person field's; neither takes a value
 export type PeriodName = 'today' | 'yesterday' | 'tomorrow' | 'thisWeek' | 'lastWeek' | 'thisMonth' | 'lastMonth'
   | 'thisYear' | 'lastYear' | 'lastDays' | 'nextDays';
 /** A date condition's value: one day, or a named period worked out when the report runs (`days` only for lastDays and nextDays). */
@@ -127,3 +137,16 @@ export type ReportResult = ListResult | SummaryResult;
 /** The reports an app's home page shows, in order, and the version a change of the list starts from. */
 export interface AppHome { reportIds: string[]; version: number }
 export type ExportFormat = 'csv' | 'xlsx';
+
+/** How a role treats a field of a table it names; a field not named is shown. */
+export type FieldRule = 'readOnly' | 'hidden';
+/** What a role allows on one table it names (a table it does not name cannot be viewed). `records`: null for every record. */
+export interface TableRule { add: boolean; change: boolean; delete: boolean; export: boolean; fields: Record<string, FieldRule>; records: Filter | null }
+/** A role's tables, by table id. */
+export interface RoleBody { tables: Record<string, TableRule> }
+/** A role as written (POST body; PATCH adds `version`). */
+export type RoleInput = { name: string } & RoleBody;
+export type RoleDef = { id: string; appId: string; version: number } & RoleInput;
+export interface RoleSummary { id: string; name: string; people: number }
+/** A member of the account as an app's designers see them. `role`: 'owner', 'admin', a role's id, or null for none. */
+export interface AppMember { userId: string; name: string; email: string; pending: boolean; role: string | null }

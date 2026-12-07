@@ -33,11 +33,14 @@ export const FILTER_MESSAGES = {
   choiceGone: "That choice is no longer one of this field's choices",
   record: 'Choose a record',
   recordGone: 'That record no longer exists',
+  person: 'Choose a person',
 } as const;
 
 /** What a condition on a field that is no longer in the table, and a link to a record that is gone, read as. */
 export const FIELD_GONE_NAME = 'A field no longer in this table';
 export const RECORD_GONE_NAME = 'a record that no longer exists';
+/** What a condition on a person who is no longer a person of the app reads as. */
+export const PERSON_GONE_NAME = 'a person no longer in this app';
 
 export type CheckMode = 'save' | 'run';
 
@@ -49,6 +52,7 @@ export function fieldValueKind(field: FieldDef, scope: Scope): ValueKind | null 
   switch (field.type) {
     case 'text': case 'number': case 'date': case 'checkbox': case 'choice': case 'link': case 'attachment':
       return field.type;
+    case 'user': return 'user';
     case 'lookup': case 'rollup': case 'formula': {
       const kind = fieldFormulaType(field, scope);
       return kind === 'text' || kind === 'number' || kind === 'date' || kind === 'checkbox' ? kind : null;
@@ -65,17 +69,18 @@ export const OPERATORS: Readonly<Record<ValueKind, readonly FilterOp[]>> = {
   choice: ['is', 'isNot', 'anyOf', 'empty', 'notEmpty'],
   link: ['is', 'isNot', 'empty', 'notEmpty'],
   attachment: ['empty', 'notEmpty'],
+  user: ['isMe', 'isNotMe', 'is', 'isNot', 'empty', 'notEmpty'],
 };
 
 export const OP_NAMES: Record<FilterOp, string> = {
   is: 'is', isNot: 'is not', contains: 'contains', notContains: 'does not contain', startsWith: 'starts with',
   empty: 'is empty', notEmpty: 'is not empty', eq: '=', ne: '≠', gt: '>', gte: '≥', lt: '<', lte: '≤',
   before: 'is before', after: 'is after', onOrBefore: 'is on or before', onOrAfter: 'is on or after',
-  checked: 'is checked', notChecked: 'is not checked', anyOf: 'is any of',
+  checked: 'is checked', notChecked: 'is not checked', anyOf: 'is any of', isMe: 'is me', isNotMe: 'is not me',
 };
 
-const NO_VALUE: ReadonlySet<FilterOp> = new Set<FilterOp>(['empty', 'notEmpty', 'checked', 'notChecked']);
-/** The four operators that are the whole condition and take no value. */
+const NO_VALUE: ReadonlySet<FilterOp> = new Set<FilterOp>(['empty', 'notEmpty', 'checked', 'notChecked', 'isMe', 'isNotMe']);
+/** The six operators that are the whole condition and take no value. */
 export const takesNoValue = (op: FilterOp): boolean => NO_VALUE.has(op);
 
 /**
@@ -83,7 +88,7 @@ export const takesNoValue = (op: FilterOp): boolean => NO_VALUE.has(op);
  * records with no value included: `Status is not Done` lists work orders with no status.
  */
 export const NEGATED: Partial<Record<FilterOp, FilterOp>> = {
-  isNot: 'is', notContains: 'contains', ne: 'eq', notEmpty: 'empty', notChecked: 'checked',
+  isNot: 'is', notContains: 'contains', ne: 'eq', notEmpty: 'empty', notChecked: 'checked', isNotMe: 'isMe',
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -98,6 +103,10 @@ const MAX_RECORD_ID = 9223372036854775807n;
 const RECORD_ID = /^[1-9]\d{0,18}$/;
 /** True for the id of a record: digits with no leading zero, no more than the database's largest whole number. */
 export const isRecordId = (v: unknown): v is string => typeof v === 'string' && RECORD_ID.test(v) && BigInt(v) <= MAX_RECORD_ID;
+
+/** A person's id: a uuid, in any capitals. */
+const PERSON_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isPersonId = (v: unknown): v is string => typeof v === 'string' && PERSON_ID.test(v);
 
 /** Text the database can hold: no NUL and no half of a surrogate pair. */
 const HALF_PAIR = new RegExp(LONE_SURROGATE.source);   // without the `g` flag, so `test` keeps no position between calls
@@ -160,6 +169,7 @@ function valueProblem(kind: ValueKind, op: FilterOp, value: unknown, field: Fiel
     case 'date': return dateProblem(value);
     case 'choice': return op === 'anyOf' ? choicesProblem(value, field, mode) : choiceProblem(value, field, mode, FILTER_MESSAGES.choice);
     case 'link': return isObject(value) && isRecordId(own(value, 'id')) ? null : FILTER_MESSAGES.record;
+    case 'user': return isObject(value) && isPersonId(own(value, 'id')) ? null : FILTER_MESSAGES.person;
     default: return null;   // checkbox and attachment have only operators that take no value
   }
 }
@@ -210,6 +220,7 @@ function cleanValue(kind: ValueKind | null, op: FilterOp, value: unknown): Condi
     case 'choice': return Array.isArray(value) ? value.map(String) : typeof value === 'string' ? value : null;
     case 'date': return readDateValue(value);
     case 'link': return isObject(value) ? { id: String(own(value, 'id')), label: null } : null;
+    case 'user': return isObject(value) ? { id: String(own(value, 'id')).toLowerCase(), label: null } : null;
     default: return null;
   }
 }
@@ -221,7 +232,8 @@ const kindOf = (fieldId: string, scope: Scope): ValueKind | null => {
 
 /**
  * The filter as it is stored, once `filterProblems` found nothing: only `match`, and for each condition only its field,
- * operator and value, the value built from its field's kind alone (a link as `{ id, label: null }`, text trimmed).
+ * operator and value, the value built from its field's kind alone (a link or a person as `{ id, label: null }`, a person's
+ * id in lower case, text trimmed).
  */
 export function cleanFilter(filter: Filter, scope: Scope): Filter {
   return {
@@ -232,23 +244,38 @@ export function cleanFilter(filter: Filter, scope: Scope): Filter {
 
 const isLinkValue = (v: unknown): v is { id: string; label?: string | null } => isObject(v) && typeof own(v, 'id') === 'string';
 
+/** The values of a filter's conditions on fields of one kind that name something by id, with the field each is named under. */
+function namedBy(kind: 'link' | 'user', filter: Filter, scope: Scope): { fieldId: string; id: string }[] {
+  const named: { fieldId: string; id: string }[] = [];
+  for (const c of filter.conditions) {
+    if (!takesNoValue(c.op) && kindOf(c.fieldId, scope) === kind && isLinkValue(c.value)) named.push({ fieldId: c.fieldId, id: c.value.id });
+  }
+  return named;
+}
+
 /** Each record a filter's link conditions name, with the field it is named under; only a condition on a link field names one. */
 export function filterLinks(filter: Filter, scope: Scope): { fieldId: string; id: string }[] {
-  const links: { fieldId: string; id: string }[] = [];
-  for (const c of filter.conditions) {
-    if (!takesNoValue(c.op) && kindOf(c.fieldId, scope) === 'link' && isLinkValue(c.value)) links.push({ fieldId: c.fieldId, id: c.value.id });
-  }
-  return links;
+  return namedBy('link', filter, scope);
+}
+
+/** Each person a filter's person conditions name, with the field they are named under; only a condition on a person field names one. */
+export function filterPeople(filter: Filter, scope: Scope): { fieldId: string; id: string }[] {
+  return namedBy('user', filter, scope);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // In words
 
-/** A value in words. A date or link field reads its own kind; for the rest (a lookup can be either) a date is tried first. */
+/**
+ * A value in words. A date, link or person field reads its own kind; for the rest (a lookup can be either) a date is
+ * tried first.
+ */
 function valueText(value: unknown, field: FieldDef | undefined): string {
   if (typeof value === 'string') return value;
   if (Array.isArray(value)) return value.map(String).join(', ');
-  const link = (): string => (isLinkValue(value) ? (typeof value.label === 'string' ? value.label : RECORD_GONE_NAME) : '');
+  const named = (gone: string): string => (isLinkValue(value) ? (typeof value.label === 'string' ? value.label : gone) : '');
+  const link = (): string => named(RECORD_GONE_NAME);
+  if (field?.type === 'user') return named(PERSON_GONE_NAME);
   if (field?.type === 'link') return link();
   const date = readDateValue(value);
   if (date) return dateValueText(date);

@@ -120,3 +120,16 @@ test('an attachment field is a form input that can be shown and required, never 
     expect(formDesignProblems([...base, entry('photos', extra)], table)).toEqual({ photos: "An attachment field can't be hidden, kept or given a default" });
   }
 });
+
+test('a person field is a form\'s input; it may be required or kept but not hidden or given a default', () => {
+  const who = field('lo', 'who', 'Driver', 'user', null, 10);
+  const table: TableDef = { ...loads, fields: [...loads.fields, who] };
+  expect(isFormInputField(who)).toBe(true);
+  expect(defaultForm(table).fields.at(-1)).toEqual(entry('who'));
+  const base = [entry('unit'), entry('truck')];
+  expect(formDesignProblems([...base, entry('who', { required: true, keep: true })], table)).toEqual({});
+  expect(ids(formInputs([...base, entry('who', { required: true, keep: true })], table))).toEqual(['unit', 'truck', 'who']);
+  for (const extra of [{ hidden: true, default: null }, { default: '0b9f6c1e-5d7a-4c1b-9a51-0c2f4d6e8a10' }, { hidden: true, default: '0b9f6c1e-5d7a-4c1b-9a51-0c2f4d6e8a10' }]) {
+    expect(formDesignProblems([...base, entry('who', extra)], table)).toEqual({ who: "A person field can't be hidden or given a default" });
+  }
+});

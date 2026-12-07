@@ -481,3 +481,14 @@ test('an attachment field cannot be used in a formula, shown by a lookup or tota
   for (const fn of ['sum', 'avg', 'min', 'max'] as const) expect(rollupTargetProblem(fn, photos, w.fields)).toBe("An attachment field can't be totalled by a rollup");
   expect(recordNameField([photos, ...orders.fields.map((f) => ({ ...f, position: f.position + 1 }))], 'photos')?.id).toBe('hours');
 });
+
+test('a formula can\'t use a person field, and a lookup or rollup can\'t show or total one', () => {
+  const assigned: FieldDef = { id: 'assigned', tableId: 'wo', name: 'Assigned To', type: 'user', required: false, position: 20, options: null, config: null };
+  const w = withFields(orders, assigned);
+  expect(problem('[Assigned To]', scopeOf(w))).toBe('"Assigned To" holds a person, so a formula can\'t use it (at character 1)');
+  expect(problem('[Hours] & [assigned to]', scopeOf(w))).toBe('"Assigned To" holds a person, so a formula can\'t use it (at character 11)');
+  expect(fieldFormulaType(assigned, scopeOf(w))).toBeNull();
+  expect(lookupTargetProblem(assigned, w.fields)).toBe("A person field can't be shown by a lookup");
+  for (const fn of ['sum', 'avg', 'min', 'max'] as const) expect(rollupTargetProblem(fn, assigned, w.fields)).toBe("A person field can't be totalled by a rollup");
+  expect(recordNameField([assigned, ...orders.fields.map((f) => ({ ...f, position: f.position + 1 }))], 'assigned')?.id).toBe('hours');
+});

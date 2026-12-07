@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import {
-  FILTER_LIMITS, FILTER_MESSAGES, NEGATED, OPERATORS, OP_NAMES, cleanFilter, conditionProblem, fieldValueKind, filterLinks, filterProblems,
-  conditionText, filterText, takesNoValue,
+  FILTER_LIMITS, FILTER_MESSAGES, NEGATED, OPERATORS, OP_NAMES, PERSON_GONE_NAME, cleanFilter, conditionProblem, fieldValueKind, filterLinks,
+  filterPeople, filterProblems, conditionText, filterText, takesNoValue,
 } from '../src/filter.js';
 import type { Condition, FieldDef, Filter } from '../src/types.js';
 import { equipment, field, orders, scopeOf, withFields } from './scope.js';
@@ -33,6 +33,7 @@ test('the limits and every message a filter gives are stated once', () => {
     choiceGone: "That choice is no longer one of this field's choices",
     record: 'Choose a record',
     recordGone: 'That record no longer exists',
+    person: 'Choose a person',
   });
 });
 
@@ -55,9 +56,11 @@ test('the operators of each kind, in the order offered, and how each reads', () 
     choice: ['is', 'is not', 'is any of', 'is empty', 'is not empty'],
     link: ['is', 'is not', 'is empty', 'is not empty'],
     attachment: ['is empty', 'is not empty'],
+    user: ['is me', 'is not me', 'is', 'is not', 'is empty', 'is not empty'],
   });
-  expect(['empty', 'notEmpty', 'checked', 'notChecked', 'is', 'anyOf'].map((op) => takesNoValue(op as Condition['op']))).toEqual([true, true, true, true, false, false]);
-  expect(NEGATED).toEqual({ isNot: 'is', notContains: 'contains', ne: 'eq', notEmpty: 'empty', notChecked: 'checked' });
+  expect(['empty', 'notEmpty', 'checked', 'notChecked', 'isMe', 'isNotMe', 'is', 'anyOf'].map((op) => takesNoValue(op as Condition['op'])))
+    .toEqual([true, true, true, true, true, true, false, false]);
+  expect(NEGATED).toEqual({ isNot: 'is', notContains: 'contains', ne: 'eq', notEmpty: 'empty', notChecked: 'checked', isNotMe: 'isMe' });
 });
 
 test('a condition fits when its field, operator and value fit, and each misfit says what to fix', () => {
@@ -254,4 +257,24 @@ test('a text value is judged and stored without the spaces around it', () => {
   const f: Filter = { match: 'all', conditions: ['is', 'isNot', 'contains', 'notContains', 'startsWith'].map((op) => c('notes', op as Condition['op'], ' Done ')) };
   expect(cleanFilter(f, scope).conditions.map((x) => x.value)).toEqual(['Done', 'Done', 'Done', 'Done', 'Done']);
   expect(cleanFilter({ match: 'all', conditions: [c('serial', 'is', ' KB1 ')] }, scope).conditions[0]!.value).toBe('KB1');
+});
+
+const assigned = field('wo', 'assigned', 'Assigned To', 'user', null, 12);
+const withPerson = scopeOf(withFields(wo, assigned));
+const DANA = '0b9f6c1e-5d7a-4c1b-9a51-0c2f4d6e8a10';
+
+test('a person field: is me and is not me take no value, is takes a person, and each reads as words', () => {
+  expect(fieldValueKind(assigned, withPerson)).toBe('user');
+  const p = (op: Condition['op'], value: unknown = null) => conditionProblem(c('assigned', op, value), withPerson, 'save');
+  expect([p('isMe'), p('isNotMe'), p('empty'), p('notEmpty'), p('is', { id: DANA }), p('isNot', { id: DANA.toUpperCase(), label: 'Dana' })]).toEqual([null, null, null, null, null, null]);
+  expect([p('isMe', 'x'), p('contains', 'x'), p('anyOf', [DANA])]).toEqual([FILTER_MESSAGES.op, FILTER_MESSAGES.op, FILTER_MESSAGES.op]);
+  for (const bad of [null, DANA, {}, { id: 7 }, { id: '12' }, { id: `${DANA}x` }]) expect(p('is', bad)).toBe(FILTER_MESSAGES.person);
+  const filter: Filter = { match: 'all', conditions: [c('assigned', 'isMe', 'left over'), c('assigned', 'isNot', { id: DANA.toUpperCase(), label: 'Dana', extra: 1 })] };
+  expect(cleanFilter(filter, withPerson)).toEqual({ match: 'all', conditions: [c('assigned', 'isMe'), c('assigned', 'isNot', { id: DANA, label: null })] });
+  expect(filterPeople(cleanFilter(filter, withPerson), withPerson)).toEqual([{ fieldId: 'assigned', id: DANA }]);
+  expect(filterLinks(filter, withPerson)).toEqual([]);
+  const fields = withPerson.fields;
+  expect(filterText({ match: 'any', conditions: [c('assigned', 'isMe'), c('assigned', 'is', { id: DANA, label: 'Dana Reyes' })] }, fields)).toBe('Assigned To is me or Assigned To is Dana Reyes');
+  expect(conditionText(c('assigned', 'isNot', { id: DANA, label: null }), fields)).toBe(`Assigned To is not ${PERSON_GONE_NAME}`);
+  expect(PERSON_GONE_NAME).toBe('a person no longer in this app');
 });
