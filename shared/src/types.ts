@@ -88,7 +88,10 @@ export type TotalFn = 'sum' | 'avg' | 'min' | 'max';
 export interface ReportTotal { fieldId: string; fn: TotalFn }
 export type ReportKind = 'list' | 'summary';
 export interface ListParts { kind: 'list'; columns: string[]; sort: SortLevel[]; groupBy: ReportGroup | null; totals: ReportTotal[] }
-export interface SummaryParts { kind: 'summary'; groups: ReportGroup[]; values: ReportTotal[] }
+export type ChartType = 'bar' | 'line' | 'pie';
+/** How a summary is drawn: `value` 0 draws the count of records, n (from 1) the summary's nth value. */
+export interface ReportChart { type: ChartType; value: number }
+export interface SummaryParts { kind: 'summary'; groups: ReportGroup[]; values: ReportTotal[]; chart?: ReportChart }
 /** What a report shows, without its name: what the store runs and the designer previews. */
 export type ReportBody = { filter: Filter } & (ListParts | SummaryParts);
 /** A report as written (POST body; PATCH adds `version`). */
@@ -120,3 +123,7 @@ export interface SummaryLine { count: number; values: (string | null)[] }   // v
 export interface SummaryGroup extends SummaryLine { value: GroupValue; label: string; groups: SummaryGroup[] | null }
 export interface SummaryResult { kind: 'summary'; groups: SummaryGroup[]; total: SummaryLine; truncated: boolean }
 export type ReportResult = ListResult | SummaryResult;
+
+/** The reports an app's home page shows, in order, and the version a change of the list starts from. */
+export interface AppHome { reportIds: string[]; version: number }
+export type ExportFormat = 'csv' | 'xlsx';

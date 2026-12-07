@@ -1,7 +1,7 @@
 // shared/test/reports.test.ts
 import { expect, test } from 'vitest';
 import {
-  EMPTY_GROUP, REPORT_LIMITS, REPORT_MESSAGES, TOTAL_NAMES, checkReport, describeReport, groupLabel, problemPlace, reportFieldUses,
+  CHART_NAMES, CHART_TYPES, COUNT_NAME, EMPTY_GROUP, HOME_MESSAGES, REPORT_LIMITS, REPORT_MESSAGES, TOTAL_NAMES, checkReport, describeReport, groupLabel, problemPlace, reportFieldUses,
   reportNameTaken, reportsUseField,
 } from '../src/reports.js';
 import type { ReportBody } from '../src/types.js';
@@ -17,7 +17,11 @@ const open: ReportBody = {
 };
 
 test('the limits and messages of reports are stated once', () => {
-  expect(REPORT_LIMITS).toEqual({ maxReports: 100, maxColumns: 30, maxSortLevels: 3, maxTotals: 20, maxGroupLevels: 2, maxValues: 5, maxGroups: 1000, pageSize: 100 });
+  expect(REPORT_LIMITS).toEqual({
+    maxReports: 100, maxColumns: 30, maxSortLevels: 3, maxTotals: 20, maxGroupLevels: 2, maxValues: 5, maxGroups: 1000, pageSize: 100,
+    chartGroups: 50, chartSeries: 8, chartAcross: 12, homeReports: 8, tileRecords: 5, tileGroups: 8,
+    maxExportRecords: 50_000, exportBatch: 500, maxPrintRecords: 2_000,
+  });
   expect(REPORT_MESSAGES).toEqual({
     kind: 'Choose a list or a summary', columns: 'Choose the fields to show', columnGone: 'A field shown is no longer in this table.',
     columnsTooMany: 'Show up to 30 fields',
@@ -30,7 +34,16 @@ test('the limits and messages of reports are stated once', () => {
     changed: 'Someone else saved this report while you were changing it.', tooManyReports: 'A table can have up to 100 reports',
     truncated: 'Showing the first 1,000 groups. Narrow the filter to see the rest.', noRecords: 'No records match this report.',
     order: "Give every one of this table's reports, each once", page: 'Choose a page number from 1',
+    chartType: 'Choose a bar, line or pie chart', chartValue: 'Choose what the chart shows',
+    chartPieGroups: 'A pie chart needs a summary with one grouping', chartPieValue: 'A pie chart can show the count or a sum',
+    chartStack: 'With two groupings a bar chart can show the count or a sum', size: 'Choose a page size from 1 to 100',
+    exportFormat: 'Choose a CSV file or an Excel file',
+    exportTooMany: 'This report has more than 50,000 records, which is the most one file can hold. Narrow its filter and try again.',
+    exportTruncated: "This summary has more than 1,000 groups, so it can't be exported whole. Narrow its filter and try again.",
+    exportUnmade: "The file couldn't be made right now. Try again later.",
   });
+  expect(HOME_MESSAGES).toEqual({ reports: 'Choose reports of this app, each once', tooMany: 'Show up to 8 reports on the home page', changed: 'Someone else changed the home page while you were choosing.' });
+  expect([CHART_TYPES.map((t) => CHART_NAMES[t]), COUNT_NAME]).toEqual([['Bar chart', 'Line chart', 'Pie chart'], 'Count of records']);
   expect([reportNameTaken('Open work orders'), reportsUseField(['Open work orders', 'Overdue'])])
     .toEqual(['A report named "Open work orders" already exists', 'Reports depend on this field: Open work orders, Overdue']);
   expect(TOTAL_NAMES).toEqual({ sum: 'Sum', avg: 'Average', min: 'Smallest', max: 'Largest' });
@@ -170,4 +183,68 @@ test('every place a problem can come from has words, and a descending date reads
     .toBe('Work Orders, grouped by Opened (by month, descending) and A field no longer in this table, showing the count');
   expect(describeReport({ kind: 'summary', filter: none as ReportBody['filter'], groups: [{ fieldId: 'machine', bucket: null, dir: 'asc' }], values: [{ fieldId: 'hours', fn: 'min' }, { fieldId: 'hours', fn: 'max' }] }, wo))
     .toBe('Work Orders, grouped by Equipment, showing the count, the smallest of Hours and the largest of Hours');
+});
+
+// A summary's chart.
+const byMachine = { kind: 'summary', filter: none, groups: [{ fieldId: 'machine', bucket: null, dir: 'asc' }],
+  values: [{ fieldId: 'total', fn: 'sum' }, { fieldId: 'total', fn: 'avg' }] };
+const twoLevels = { ...byMachine, groups: [...byMachine.groups, { fieldId: 'opened', bucket: 'month', dir: 'asc' }] };
+
+test('a summary can be drawn as a bar, line or pie chart of its count or of one of its values', () => {
+  for (const type of ['bar', 'line', 'pie'] as const) {
+    for (const value of [0, 1]) expect(check({ ...byMachine, chart: { type, value } })).toEqual({ ok: true, report: { ...byMachine, chart: { type, value } } });
+  }
+  // The average can be a bar or a line; with two groupings a line has one line for each second-level group.
+  expect(check({ ...byMachine, chart: { type: 'bar', value: 2 } }).ok).toBe(true);
+  expect(check({ ...twoLevels, chart: { type: 'line', value: 2 } }).ok).toBe(true);
+  expect(check({ ...twoLevels, chart: { type: 'bar', value: 1 } }).ok).toBe(true);
+  // Only the chart's own keys are stored, and a summary with no chart is stored without one.
+  expect(check({ ...byMachine, chart: { type: 'bar', value: 0, colour: 'red' } })).toEqual({ ok: true, report: { ...byMachine, chart: { type: 'bar', value: 0 } } });
+  for (const chart of [undefined, null]) {
+    expect(check({ ...byMachine, chart })).toEqual({ ok: true, report: byMachine });
+  }
+  // A list has no chart: one sent with it is not kept.
+  const out = check({ ...open, chart: { type: 'pie', value: 9 } });
+  expect(out).toEqual({ ok: true, report: open });
+});
+
+test('a chart that does not fit its summary is refused under the Chart part', () => {
+  const refusals: [unknown, unknown, string][] = [
+    [byMachine, { type: 'area', value: 0 }, REPORT_MESSAGES.chartType],
+    [byMachine, 'bar', REPORT_MESSAGES.chartType],
+    [byMachine, ['bar'], REPORT_MESSAGES.chartType],
+    [byMachine, 7, REPORT_MESSAGES.chartType],
+    [byMachine, { type: 'constructor', value: 0 }, REPORT_MESSAGES.chartType],
+    [byMachine, Object.create({ type: 'bar', value: 0 }), REPORT_MESSAGES.chartType],
+    [byMachine, { type: 'bar' }, REPORT_MESSAGES.chartValue],
+    [byMachine, { type: 'bar', value: 3 }, REPORT_MESSAGES.chartValue],       // the summary has two values
+    [byMachine, { type: 'bar', value: -1 }, REPORT_MESSAGES.chartValue],
+    [byMachine, { type: 'bar', value: 1.5 }, REPORT_MESSAGES.chartValue],
+    [byMachine, { type: 'bar', value: '1' }, REPORT_MESSAGES.chartValue],
+    [byMachine, { type: 'bar', value: NaN }, REPORT_MESSAGES.chartValue],
+    [byMachine, { type: 'bar', value: 6 }, REPORT_MESSAGES.chartValue],
+    [byMachine, Object.assign(Object.create({ value: 0 }), { type: 'bar' }), REPORT_MESSAGES.chartValue],
+    [{ ...byMachine, values: [] }, { type: 'line', value: 1 }, REPORT_MESSAGES.chartValue],
+    [twoLevels, { type: 'pie', value: 0 }, REPORT_MESSAGES.chartPieGroups],
+    [byMachine, { type: 'pie', value: 2 }, REPORT_MESSAGES.chartPieValue],    // an average
+    [{ ...byMachine, values: [{ fieldId: 'total', fn: 'min' }] }, { type: 'pie', value: 1 }, REPORT_MESSAGES.chartPieValue],
+    [{ ...byMachine, values: [{ fieldId: 'total', fn: 'max' }] }, { type: 'pie', value: 1 }, REPORT_MESSAGES.chartPieValue],
+    [twoLevels, { type: 'bar', value: 2 }, REPORT_MESSAGES.chartStack],       // a stack of averages adds up to nothing
+  ];
+  for (const [body, chart, message] of refusals) {
+    for (const mode of ['save', 'run'] as const) {
+      expect(checkReport({ ...(body as object), chart }, wo, tables, mode), JSON.stringify(chart)).toEqual({ ok: false, problems: { chart: message } });
+    }
+  }
+  expect(problemPlace('chart')).toBe('Chart');
+});
+
+test('a chart is judged against its groupings and values only where those are sound, and is reported beside their problems', () => {
+  // The value the chart draws is not a number field: the value's own problem is given, and the chart's type is still judged.
+  expect(check({ ...byMachine, values: [{ fieldId: 'opened', fn: 'sum' }], chart: { type: 'pie', value: 1 } }))
+    .toEqual({ ok: false, problems: { 'values.0': REPORT_MESSAGES.totalField } });
+  expect(check({ ...byMachine, values: [{ fieldId: 'opened', fn: 'sum' }], chart: { type: 'cake', value: 1 } }))
+    .toEqual({ ok: false, problems: { 'values.0': REPORT_MESSAGES.totalField, chart: REPORT_MESSAGES.chartType } });
+  expect(check({ ...byMachine, groups: [], chart: { type: 'pie', value: 7 } }))
+    .toEqual({ ok: false, problems: { groups: REPORT_MESSAGES.groupsNeeded, chart: REPORT_MESSAGES.chartValue } });
 });

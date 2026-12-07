@@ -2,7 +2,7 @@ import { BUCKETS, bucketLabel, isDay } from './dates.js';
 import { FIELD_GONE_NAME, cleanFilter, fieldValueKind, filterProblems, filterText } from './filter.js';
 import type { CheckMode } from './filter.js';
 import type {
-  DateBucket, FieldDef, Filter, GroupValue, ListParts, ReportBody, ReportGroup, ReportTotal, SortDir, SortLevel, SummaryParts, TableDef, TotalFn, ValueKind,
+  ChartType, DateBucket, FieldDef, Filter, GroupValue, ListParts, ReportBody, ReportChart, ReportGroup, ReportTotal, SortDir, SortLevel, SummaryParts, TableDef, TotalFn, ValueKind,
 } from './types.js';
 
 // The rules of a report, stated once. `checkReport` takes `unknown`, because what it reads is a request body or a
@@ -11,10 +11,18 @@ import type {
 
 export const REPORT_LIMITS = {
   maxReports: 100, maxColumns: 30, maxSortLevels: 3, maxTotals: 20, maxGroupLevels: 2, maxValues: 5, maxGroups: 1000, pageSize: 100,
+  chartGroups: 50, chartSeries: 8, chartAcross: 12,          // first-level groups drawn; series or slices drawn; the most groups a standing bar chart has
+  homeReports: 8, tileRecords: 5, tileGroups: 8,              // reports on a home page; a list tile's records; a summary tile's groups
+  maxExportRecords: 50_000, exportBatch: 500, maxPrintRecords: 2_000,
 } as const;
 
 export const TOTAL_FNS: readonly TotalFn[] = ['sum', 'avg', 'min', 'max'];
 export const TOTAL_NAMES: Record<TotalFn, string> = { sum: 'Sum', avg: 'Average', min: 'Smallest', max: 'Largest' };
+
+export const CHART_TYPES: readonly ChartType[] = ['bar', 'line', 'pie'];
+export const CHART_NAMES: Record<ChartType, string> = { bar: 'Bar chart', line: 'Line chart', pie: 'Pie chart' };
+/** What a chart's value 0 draws. */
+export const COUNT_NAME = 'Count of records';
 
 /** The name of the group of records that have no value. */
 export const EMPTY_GROUP = '(empty)';
@@ -46,6 +54,22 @@ export const REPORT_MESSAGES = {
   noRecords: 'No records match this report.',
   order: "Give every one of this table's reports, each once",
   page: 'Choose a page number from 1',
+  chartType: 'Choose a bar, line or pie chart',
+  chartValue: 'Choose what the chart shows',
+  chartPieGroups: 'A pie chart needs a summary with one grouping',
+  chartPieValue: 'A pie chart can show the count or a sum',
+  chartStack: 'With two groupings a bar chart can show the count or a sum',
+  size: 'Choose a page size from 1 to 100',
+  exportFormat: 'Choose a CSV file or an Excel file',
+  exportTooMany: 'This report has more than 50,000 records, which is the most one file can hold. Narrow its filter and try again.',
+  exportTruncated: "This summary has more than 1,000 groups, so it can't be exported whole. Narrow its filter and try again.",
+  exportUnmade: "The file couldn't be made right now. Try again later.",
+} as const;
+
+export const HOME_MESSAGES = {
+  reports: 'Choose reports of this app, each once',
+  tooMany: 'Show up to 8 reports on the home page',
+  changed: 'Someone else changed the home page while you were choosing.',
 } as const;
 
 export const reportNameTaken = (name: string): string => `A report named "${name}" already exists`;
@@ -121,6 +145,28 @@ function checkList<T>(
   return fits ? items : null;
 }
 
+/**
+ * A summary's chart: its own type and value, then the value against the summary's values and the type against its groupings. The
+ * groupings and values are read only where they were sound (`groups` and `values` are null otherwise); one message at most.
+ */
+function checkChart(
+  raw: unknown, groups: readonly ReportGroup[] | null, values: readonly ReportTotal[] | null,
+): Checked<ReportChart | null> {
+  if (raw === undefined || raw === null) return { problem: null, value: null };
+  if (!isObject(raw)) return { problem: REPORT_MESSAGES.chartType };
+  const type = own(raw, 'type');
+  if (!isOneOf(CHART_TYPES, type)) return { problem: REPORT_MESSAGES.chartType };
+  const value = own(raw, 'value');
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > REPORT_LIMITS.maxValues) return { problem: REPORT_MESSAGES.chartValue };
+  if (values && value > values.length) return { problem: REPORT_MESSAGES.chartValue };
+  const shown = values && value > 0 ? values[value - 1]! : null;   // the value drawn; null for the count
+  if (type === 'pie') {
+    if (groups && groups.length !== 1) return { problem: REPORT_MESSAGES.chartPieGroups };
+    if (shown && shown.fn !== 'sum') return { problem: REPORT_MESSAGES.chartPieValue };
+  } else if (type === 'bar' && groups && groups.length === 2 && shown && shown.fn !== 'sum') return { problem: REPORT_MESSAGES.chartStack };
+  return { problem: null, value: { type, value } };
+}
+
 const hasRepeat = (totals: readonly ReportTotal[]): boolean => new Set(totals.map((t) => `${t.fieldId}\0${t.fn}`)).size !== totals.length;
 
 function checkColumns(raw: unknown, scope: Scope, problems: Record<string, string>): string[] | null {
@@ -176,7 +222,11 @@ export function checkReport(
     else groups = checkList(rawGroups, 'groups', REPORT_LIMITS.maxGroupLevels, REPORT_MESSAGES.groupsNeeded, (g) => grouping(g, scope), problems);
     const values = checkList(own(raw, 'values'), 'values', REPORT_LIMITS.maxValues, REPORT_MESSAGES.valuesTooMany, (v) => totalOf(v, scope), problems);
     if (values && hasRepeat(values)) problems.values = REPORT_MESSAGES.totalOnce;
-    if (groups && values && Object.keys(problems).length === 0) body = { kind: 'summary', groups, values };
+    const chart = checkChart(own(raw, 'chart'), groups, values);
+    if (chart.problem !== null) problems.chart = chart.problem;
+    if (groups && values && chart.problem === null && Object.keys(problems).length === 0) {
+      body = chart.value ? { kind: 'summary', groups, values, chart: chart.value } : { kind: 'summary', groups, values };
+    }
   }
 
   if (!body || Object.keys(problems).length > 0) return { ok: false, problems };
@@ -243,7 +293,7 @@ export function describeReport(report: ReportBody, table: TableDef): string {
 }
 
 const PLACES: Record<string, string> = {
-  kind: 'Kind', filter: 'Filter', columns: 'Fields shown', sort: 'Sorting', groupBy: 'Grouping', totals: 'Totals', groups: 'Groupings', values: 'Values',
+  kind: 'Kind', filter: 'Filter', columns: 'Fields shown', sort: 'Sorting', groupBy: 'Grouping', totals: 'Totals', groups: 'Groupings', values: 'Values', chart: 'Chart',
 };
 const PLACE_LINES: Record<string, string> = { filter: 'Condition', sort: 'Sort', totals: 'Total', groups: 'Grouping', values: 'Value' };
 

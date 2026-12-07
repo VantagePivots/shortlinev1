@@ -478,3 +478,33 @@ function failFirst(match: RegExp, error: object) {
   } as never);
 }
 
+
+test('a summary keeps its chart: stored as checked, read back, and run as the summary it is; a chart that does not fit is refused under chart', async () => {
+  const w = await buildWorkshop(makeHarness);
+  await w.order({ title: 'a', status: 'Open', cost: '0.1' });
+  await w.order({ title: 'b', status: 'Done', cost: '0.2' });
+  const parts = summary({ groups: [{ fieldId: w.f.status, bucket: null, dir: 'asc' }], values: [{ fieldId: w.f.cost, fn: 'sum' }, { fieldId: w.f.cost, fn: 'avg' }] });
+  const byStatus = { name: 'Cost by status', ...parts };
+  const stored = async (id: string) => (await w.h.pool.query<{ definition: Record<string, unknown> }>('select definition from core.reports where id = $1', [id])).rows[0]!.definition;
+
+  const made = await createReport(w.h.pool, w.store, w.ctx, w.workOrders.id, { ...byStatus, chart: { type: 'pie', value: 1, colour: 'red' } });
+  expect(made).toEqual({ id: made.id, tableId: w.workOrders.id, version: 1, ...byStatus, chart: { type: 'pie', value: 1 } });
+  expect((await stored(made.id)).chart).toEqual({ type: 'pie', value: 1 });
+  expect((await readReport(w.h.pool, w.store, w.ctx, made.id)).report).toEqual(made);
+  // A chart asks the database for nothing more: the run is the summary's own result.
+  expect(await runReport(w.h.pool, w.store, w.ctx, made.id, 1)).toEqual(await w.store.summarise(w.ctx, w.workOrders, parts));
+
+  // Saved again without a chart, nothing of it is left.
+  const plain = await updateReport(w.h.pool, w.store, w.ctx, made.id, { ...byStatus, version: 1 });
+  expect([Object.hasOwn(plain, 'chart'), Object.hasOwn(await stored(made.id), 'chart')]).toEqual([false, false]);
+
+  await refused(updateReport(w.h.pool, w.store, w.ctx, made.id, { ...byStatus, chart: { type: 'pie', value: 2 }, version: 2 }), { chart: 'A pie chart can show the count or a sum' });
+  await refused(previewReport(w.h.pool, w.store, w.ctx, w.workOrders.id, { ...parts, chart: { type: 'bar', value: 3 } }, 1), { chart: 'Choose what the chart shows' });
+  await refused(createReport(w.h.pool, w.store, w.ctx, w.workOrders.id, { ...byStatus, name: 'Other', chart: { type: 'area', value: 0 } }), { chart: 'Choose a bar, line or pie chart' });
+  expect((await readReport(w.h.pool, w.store, w.ctx, made.id)).report.version).toBe(2);
+
+  // A stored chart that no longer fits (only a damaged definition can hold one) stops the run with its place, never a wrong drawing.
+  await w.h.pool.query(`update core.reports set definition = jsonb_set(definition, '{chart}', '{"type":"pie","value":4}') where id = $1`, [made.id]);
+  await expect(runReport(w.h.pool, w.store, w.ctx, made.id, 1)).rejects.toMatchObject({
+    code: 'invalid', message: 'This report needs changing before it can run.', fields: { chart: 'Choose what the chart shows' } });
+});
