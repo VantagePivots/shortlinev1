@@ -281,18 +281,21 @@ function clusters(text: string): string[] {
   return Array.from(new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(text), (s) => s.segment);
 }
 
+/** Widths are sums of tenths, which floating point adds a hair off: a text this little over its room still fits it. */
+const HAIR = 1e-6;
+
 /**
  * `text` as it fits `width` by `textWidth`: whole when it does, else as many whole characters as leave room for `…` after
  * them, never cut inside a character a reader sees as one; nothing when none fits.
  */
 export function fitText(text: string, width: number): string {
   if (!(width > 0)) return '';
-  if (textWidth(text) <= width) return text;
+  if (textWidth(text) <= width + HAIR) return text;
   let kept = '';
   let used = 0;
   for (const cluster of clusters(text)) {
     used += clusterWidth(cluster);
-    if (used + ELLIPSIS_WIDTH > width) break;
+    if (used + ELLIPSIS_WIDTH > width + HAIR) break;
     kept += cluster;
   }
   return kept === '' ? '' : `${kept}…`;

@@ -52,6 +52,11 @@ test('on a phone the bars lie down in 296 units: each name beside its bar, cut w
   sound(root);
 });
 
+test('lying down, short names that set the width of the names\' room are drawn whole', () => {
+  const root = draw(chartModel(loadsByUnitResult, { type: 'bar', value: 1 }, names), true);
+  expect(texts(root, '.chart-name')).toEqual(['North 40', 'South 80']);
+});
+
 test('more than 12 groups lie down on a desktop too', () => {
   const twelve = draw(chartModel(manyGroups(12), { type: 'bar', value: 1 }, names));
   expect(twelve.querySelector('svg')!.getAttribute('data-orient')).toBe('vertical');

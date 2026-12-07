@@ -308,6 +308,11 @@ test('a name too long for its room is cut with an ellipsis', () => {
   expect([fitText('North 40', 70), fitText('North 40 and the lower meadow', 70), fitText('North 40', 10), fitText('🚜🚜🚜🚜', 45)]).toEqual(['North 40', 'North 40…', '', '🚜🚜…']);
 });
 
+test('a name exactly as wide as its room is kept whole, however its widths add up', () => {
+  // 8.4 + 7 + 7 + 7 + 7 + 7 + 7.6 + 7.6 is 58.6, and (58.6 + 8) - 8 is a hair under it in floating point.
+  for (const name of ['North 40', 'South 80']) expect(fitText(name, textWidth(name) + 8 - 8)).toBe(name);
+});
+
 test('a name is cut between whole characters as a reader sees them, never inside one', () => {
   const family = '👨‍👩‍👧';
   // The family is five code points drawn as one emoji, so it takes the room of one emoji (15); the ellipsis takes 10.5.
