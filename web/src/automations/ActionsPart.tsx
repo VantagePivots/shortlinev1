@@ -4,9 +4,18 @@ import { AUTOMATION_LIMITS, AUTOMATION_MESSAGES, automationPlace } from '@shortl
 import { LinesPart } from '../reports/ReportDesigner';
 import { holdProps } from '../tables/hold';
 import { MoveButtons } from '../ui';
-import { drawnByEditor, RecordEditor, type FocusLater, type FocusTarget, type Memory } from './RecordActionEditor';
+import { EmailEditor, emailControl, emailDrawn, type RecipientMemory } from './EmailActionEditor';
+import { actionControl as recordControl, drawnByEditor, RecordEditor, type FocusLater, type FocusTarget, type Memory } from './RecordActionEditor';
 
-export { actionControl, FIELDS_WAIT, goneRecords, NO_MORE_FIELDS, REQUIRED_HINT, TABLE_GONE_NAME } from './RecordActionEditor';
+export { FIELDS_WAIT, goneRecords, NO_MORE_FIELDS, REQUIRED_HINT, TABLE_GONE_NAME } from './RecordActionEditor';
+
+/**
+ * The control a message about a place inside an action is about, in the action's line (`line`, keyed `key`): the email's
+ * recipients, subject or message, or what a record action writes. Null when the line draws no such control.
+ */
+export function actionControl(line: Element | null, key: number, place: readonly string[]): HTMLElement | null {
+  return emailControl(line, key, place) ?? recordControl(line, key, place);
+}
 
 /** A line of the designer's list of actions, with a key that stays with it while lines before it are removed or moved. */
 export type Keyed<T> = T & { key: number };
@@ -21,10 +30,13 @@ const KINDS: readonly ActionKind[] = ['email', 'add', 'update'];
 const isKind = (v: string): v is ActionKind => (KINDS as readonly string[]).includes(v);
 const sentence = (text: string) => (text.endsWith('.') ? text : `${text}.`);
 
-/** A new action of a kind, with nothing chosen yet (the server gives it its id); a change of a record is of this record. */
+/**
+ * A new action of a kind, with nothing chosen yet (the server gives it its id): an email with one address line, nothing
+ * typed; a change of a record is of this record.
+ */
 export function newAction(kind: ActionKind): Keyed<AutomationAction> {
   switch (kind) {
-    case 'email': return keyed<AutomationAction>({ id: '', kind, to: [], subject: '', body: '' });
+    case 'email': return keyed<AutomationAction>({ id: '', kind, to: [{ kind: 'address', address: '' }], subject: '', body: '' });
     case 'add': return keyed<AutomationAction>({ id: '', kind, tableId: '', values: [] });
     default: return keyed<AutomationAction>({ id: '', kind: 'update', linkFieldId: null, values: [] });
   }
@@ -57,6 +69,7 @@ export function ActionsPart({ table, tables, actions, problems, held, hasRecord,
   // Each line's last action of each kind it has been, so changing `Does` and back brings back what was chosen.
   const drafts = useRef(new Map<number, Partial<Record<ActionKind, Keyed<AutomationAction>>>>());
   const memory = useRef<Memory>({ targets: new Map(), sources: new Map() });
+  const recipients = useRef<RecipientMemory>(new Map());
 
   useEffect(() => {
     if (!focusTo) return;
@@ -116,7 +129,10 @@ export function ActionsPart({ table, tables, actions, problems, held, hasRecord,
         <li key={action.key} data-line={`actions-${action.key}`}>
           <ActionLine n={n} action={action} count={actions.length} problems={problems} held={held}
             onKind={(kind) => changeKind(n, kind)} onMove={(dir) => move(n, dir)} onRemove={() => remove(n)}>
-            {action.kind === 'email' ? null : (
+            {action.kind === 'email' ? (
+              <EmailEditor n={n} action={action} table={table} tables={tables} problems={problems} held={held} hasRecord={hasRecord}
+                memory={recipients.current} focusLater={focusLater} onChange={(next) => changeAction(n, next)} />
+            ) : (
               <RecordEditor n={n} action={action} table={table} tables={tables} problems={problems} held={held} hasRecord={hasRecord}
                 memory={memory.current} focusLater={focusLater} onChange={(next) => changeAction(n, next)} />
             )}
@@ -150,7 +166,8 @@ function ActionLine({ n, action, count, problems, held, onKind, onMove, onRemove
   const place = `actions.${n}`;
   const message = problems[place];
   const messageId = `${id}-problem`;
-  const inside = Object.entries(problems).filter(([key]) => key.startsWith(`${place}.`) && !drawnByEditor(action, place, key));
+  const drawn = (key: string) => (action.kind === 'email' ? emailDrawn(action, place, key) : drawnByEditor(action, place, key));
+  const inside = Object.entries(problems).filter(([key]) => key.startsWith(`${place}.`) && !drawn(key));
   return (
     <fieldset className="design-line action-line" aria-describedby={message ? messageId : undefined}>
       <legend>{`Action ${n + 1}`}</legend>

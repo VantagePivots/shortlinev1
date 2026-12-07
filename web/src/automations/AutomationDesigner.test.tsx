@@ -260,7 +260,10 @@ test('what the check says of a part not yet drawn is shown in that part: a trigg
   await user.click(screen.getByRole('button', { name: 'Add action' }));
   expect(within(group('Action 1')).getByRole('group', { name: 'Fields to set' })).toHaveAccessibleDescription(AUTOMATION_MESSAGES.valuesNeeded);
   await user.selectOptions(within(group('Action 1')).getByLabelText('Does'), 'Send an email');
-  expect(within(group('Action 1')).getByText(`Action 1, To: ${AUTOMATION_MESSAGES.toNeeded}.`)).toBeInTheDocument();
+  // A new email has one address line, nothing typed: each box says what it needs.
+  expect(within(group('Action 1')).getByLabelText('Address')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.address);
+  expect(within(group('Action 1')).getByLabelText('Subject')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.subject);
+  expect(within(group('Action 1')).getByLabelText('Message')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.body);
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
 });
 
