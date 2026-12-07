@@ -16,7 +16,7 @@ import { appReportsKey, fetchAppReports } from '../reports/api';
 import { FilterBuilder } from '../reports/FilterBuilder';
 import { holdProps } from '../tables/hold';
 import { bringIntoView } from '../tables/SaveAlert';
-import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
+import { failureMessage, listNames, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
 import { fetchAppTables, tablesKey } from '../tables/useRecords';
 import { Page, TextField } from '../ui';
@@ -41,9 +41,19 @@ export const namedByNumberText = (field: string) =>
 export const reportsLostText = (names: readonly string[]) =>
   `People with this role will not see these reports, which use a hidden field: ${names.join(', ')}.`;
 export const fillsText = (name: string) => `A new record is given its maker in ${name} when they set no one.`;
+/** A save of a role that is no longer there (deleted while the page was open); the way back to the roles comes with it. */
+export const ROLE_GONE = 'Not saved. This role was deleted while you were changing it. Your choices are still here: copy what you need, then go back to the roles.';
+/** Over Save when the server finds fields of these tables gone (deleted while the page was open); Reload comes with it. */
+export const fieldsChangedText = (tables: readonly string[]) =>
+  `The fields of ${listNames(tables)} have changed since this page was opened. Reload to carry on; your choices are kept.`;
+/** Said once Reload has read the tables again after `fieldsChangedText`. */
+export const fieldsReadText = (tables: readonly string[]) =>
+  `The fields of ${listNames(tables)} were read again. Choices for fields no longer there are left out.`;
 
 const LOADING = 'Loading role...';
 const codeOf = (err: unknown) => (err instanceof ApiFailure ? err.code : null);
+/** A problem's place in a role: a table's rights, fields or rule, and the field or condition within. */
+const PLACE = /^tables\.(.+?)\.(rights|fields|records)(?:\.(.+))?$/;
 const byPosition = (a: FieldDef, b: FieldDef) => a.position - b.position;
 const byName = (a: TableDef, b: TableDef) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || (a.id < b.id ? -1 : 1);
 
@@ -192,17 +202,29 @@ function AppPart({ appId, role, retried: retriedRole = false }: { appId: string;
 }
 
 /** What the last failed save shows in the bar beside Save, and what it offers. */
-interface Failure { alert: string | null; tryAgain: boolean; overwrite: boolean; reload: boolean }
+interface Failure {
+  alert: string | null; tryAgain: boolean; overwrite: boolean; reload: boolean;
+  /** The role is no longer there: the way back is offered, and nothing that cannot work. */
+  gone: boolean;
+  /** Ids of the tables whose fields the server found changed, said again once Reload has read them. */
+  changed: string[];
+}
+
+const NO_FAILURE: Failure = { alert: null, tryAgain: false, overwrite: false, reload: false, gone: false, changed: [] };
+const ROLE_GONE_FAILURE: Failure = { ...NO_FAILURE, alert: ROLE_GONE, gone: true };
 
 /**
  * Sorts a failed save. One that may go through if sent again says Not saved and offers Try again; another person's save
  * of the role offers to save over it; a taken name goes under the name. Messages the page has a place for go there; any
  * other (the app's tables as a whole, the version, the most roles an app can have, a table or field the page does not
- * show) is said over Save with Reload, which reads the app's tables again.
+ * show) is said over Save with Reload, which reads the app's tables again. A message about a table's fields as a whole
+ * can only mean a field of it is gone (the page never sends anything else there): it names the table, with Reload. A
+ * role that is no longer there says so (`not_found` on a role being changed).
  */
-function failureOf(err: unknown, hasPlace: (place: string) => boolean): { failure: Failure; places: Record<string, string> } {
-  const none: Failure = { alert: null, tryAgain: false, overwrite: false, reload: false };
+function failureOf(err: unknown, hasPlace: (place: string) => boolean, tables: readonly TableDef[], changing: boolean): { failure: Failure; places: Record<string, string> } {
+  const none = NO_FAILURE;
   if (!(err instanceof ApiFailure) || mayGoThroughAgain(err)) return { failure: { ...none, alert: notSaved(failureMessage(err)), tryAgain: true }, places: {} };
+  if (err.code === 'not_found' && changing) return { failure: ROLE_GONE_FAILURE, places: {} };
   if (err.code === 'conflict') {
     if (err.message === ROLE_MESSAGES.changed) return { failure: { ...none, alert: err.message, overwrite: true }, places: {} };
     return { failure: none, places: { name: err.message } };
@@ -210,11 +232,18 @@ function failureOf(err: unknown, hasPlace: (place: string) => boolean): { failur
   if (err.code === 'invalid') {
     const places: Record<string, string> = {};
     const others: string[] = [];
+    const changed: string[] = [];
     for (const [place, message] of Object.entries(err.fields ?? {})) {
-      if (hasPlace(place)) places[place] = message;
+      const m = PLACE.exec(place);
+      const table = m ? tables.find((t) => t.id === m[1]) : undefined;
+      if (m && table && m[2] === 'fields' && m[3] === undefined) {
+        if (!changed.includes(table.id)) changed.push(table.id);
+      } else if (hasPlace(place)) places[place] = message;
       else if (!others.includes(message)) others.push(message);
     }
-    if (others.length > 0) return { failure: { ...none, alert: notSaved(others.join(' ')), reload: true }, places };
+    const names = changed.map((id) => tables.find((t) => t.id === id)!.name);
+    if (changed.length > 0) others.unshift(fieldsChangedText(names));
+    if (others.length > 0) return { failure: { ...none, alert: notSaved(others.join(' ')), reload: true, changed }, places };
     if (Object.keys(places).length > 0) return { failure: none, places };
     if (err.message === ROLE_MESSAGES.tooMany) return { failure: { ...none, alert: notSaved(err.message), reload: true }, places };
   }
@@ -225,7 +254,7 @@ function failureOf(err: unknown, hasPlace: (place: string) => boolean): { failur
 function controlFor(place: string): HTMLElement | null {
   const q = (selector: string) => document.querySelector<HTMLElement>(`.role-editor ${selector}`);
   if (place === 'name') return q('[data-role-name] input');
-  const m = /^tables\.(.+?)\.(rights|fields|records)(?:\.(.+))?$/.exec(place);
+  const m = PLACE.exec(place);
   if (!m) return null;
   const table = `[data-table="${CSS.escape(m[1]!)}"]`;
   const [, , part, rest] = m;
@@ -273,6 +302,8 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
   const alertBox = useRef<HTMLDivElement>(null);
   const [reloading, setReloading] = useState(false);
   const [reloadError, setReloadError] = useState<string | null>(null);
+  // What the last Reload read again, said in the bar's status line; keyed, so the same words are said again.
+  const [readAgain, setReadAgain] = useState({ text: '', n: 0 });
   const bar = useBarPadding();
 
   const body = bodyOf(choices, tables);
@@ -298,7 +329,7 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
   /** True when the page shows a place for a problem: the name, a part of a ticked table, a field of it, a condition of its rule. */
   function hasPlace(place: string): boolean {
     if (place === 'name') return true;
-    const m = /^tables\.(.+?)\.(rights|fields|records)(?:\.(.+))?$/.exec(place);
+    const m = PLACE.exec(place);
     if (!m) return false;
     const table = tables.find((t) => t.id === m[1]);
     const c = table ? choices[table.id] : undefined;
@@ -340,7 +371,7 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
       leave.allowLeave();
       navigate(rolesPath(appId), { state: SAVED_ROLE });
     } catch (err) {
-      const answer = failureOf(err, hasPlace);
+      const answer = failureOf(err, hasPlace, tables, role !== null);
       setPlaced(answer.places);
       failed(answer.failure);
       setToProblems((n) => n + 1);
@@ -358,9 +389,11 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
     try {
       now = await queryClient.fetchQuery({ queryKey: roleKey(role.id), queryFn: () => fetchRole(role.id), staleTime: 0 });
     } catch (err) {
-      const next = failureOf(err, () => false).failure;
-      // A read that may go through if asked again is offered again as it was asked for.
-      failed(next.tryAgain ? { ...next, tryAgain: false, overwrite: true } : next);
+      // A read that may go through if asked again is offered again as it was asked for; a role that is gone, or one the
+      // reader may no longer design, offers nothing that cannot work.
+      if (mayGoThroughAgain(err)) failed({ ...NO_FAILURE, alert: notSaved(failureMessage(err)), overwrite: true });
+      else if (err instanceof ApiFailure && err.code === 'not_found') failed(ROLE_GONE_FAILURE);
+      else failed({ ...NO_FAILURE, alert: notSaved(failureMessage(err)) });
       out.current = false;
       setToProblems((n) => n + 1);
       return;
@@ -370,14 +403,31 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
     await submit(now.version);
   }
 
-  /** Reads the app's tables again; every choice is kept, and those of a table or field now gone are not sent. */
+  /**
+   * Reads the role and the app's tables again; every choice is kept, and those of a table or field now gone are not sent.
+   * The tables whose fields had changed are named once they are read.
+   */
   async function reloadTables() {
     if (reloading || saving) return;
     setReloading(true);
     setReloadError(null);
+    const changed = failure?.changed ?? [];
     try {
+      if (role) {
+        try {
+          await queryClient.fetchQuery({ queryKey: roleKey(role.id), queryFn: () => fetchRole(role.id), staleTime: 0 });
+        } catch (err) {
+          if (err instanceof ApiFailure && err.code === 'not_found') {
+            failed(ROLE_GONE_FAILURE);
+            return;
+          }
+          throw err;
+        }
+      }
       await reload();
       setFailure(null);
+      const names = changed.flatMap((id) => tables.filter((t) => t.id === id).map((t) => t.name));
+      if (names.length > 0) setReadAgain((last) => ({ text: fieldsReadText(names), n: last.n + 1 }));
     } catch (err) {
       setReloadError(failureMessage(err));
       setFailures((n) => n + 1);
@@ -416,9 +466,10 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
               {failure?.tryAgain && !reloadError ? <button type="button" {...hold} onClick={() => { if (!saving) void submit(); }}>Try again</button> : null}
               {failure?.overwrite && !reloadError ? <button type="button" {...hold} onClick={() => { if (!saving) void saveOver(); }}>Save over their changes</button> : null}
               {failure?.reload ? <button type="button" {...holdProps(reloading || saving)} onClick={() => void reloadTables()}>Reload</button> : null}
+              {failure?.gone && !reloadError ? <Link className="button" to={rolesPath(appId)}>Back to roles</Link> : null}
             </div>
           ) : null}
-          <p role="status" className="list-problem">{saving ? SAVING_ROLE : ''}</p>
+          <p role="status" className="list-problem">{saving ? SAVING_ROLE : readAgain.text ? <span key={readAgain.n}>{readAgain.text}</span> : ''}</p>
           <button type="submit" className="primary" {...hold}>Save</button>
         </div>
       </form>
@@ -455,7 +506,8 @@ function TablePart({ table, tables, choice, hidden, problems, reports, held, onC
   const alsoHidden = fields.filter((f) => hidden.has(f.id) && choice.fields[f.id] !== 'hidden');
   const label = table.labelFieldId !== null ? fields.find((f) => f.id === table.labelFieldId) : undefined;
   const lost = reports.filter((r) => r.uses.some((f) => hidden.has(f)) || (r.kind === 'list' && r.columns.length > 0 && r.columns.every((f) => hidden.has(f))));
-  const fills = fillsOf(choice.records, table).flatMap((fieldId) => fields.filter((f) => f.id === fieldId).map((f) => f.name));
+  // A field the role hides is not one its people see filled: the rule can't use it, and says so at Save.
+  const fills = fillsOf(choice.records, table).flatMap((fieldId) => fields.filter((f) => f.id === fieldId && !hidden.has(f.id)).map((f) => f.name));
   const byId = new Map(tables.map((t) => [t.id, t]));
   const ruleProblems: Record<string, string> = {};
   for (const [place, message] of Object.entries(problems)) {

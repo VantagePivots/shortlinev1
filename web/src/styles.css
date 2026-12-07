@@ -623,6 +623,8 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .roles-unread { margin-bottom: 16px; }
 .roles-unread .form-alert { margin-bottom: 8px; }
 .role-links { flex-wrap: wrap; margin-bottom: 16px; }
+.roles-page h1, .roles-page .back, .role-editor h1, .role-editor .back { overflow-wrap: anywhere; }
+.roles-page .back, .role-editor .back { max-width: 100%; }
 
 /* The role editor: every select and tick a full-width line a finger can hit; a field's name above its select */
 .role-editor select { min-height: var(--tap); }

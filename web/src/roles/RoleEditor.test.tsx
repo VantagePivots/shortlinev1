@@ -3,8 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { App } from '../App';
 import { mockApi, mockApiHolding, renderApp } from '../test-utils';
-import { EQ, F, WO, roleRoutes, shopCrew } from './fixtures';
-import { DELETE_HINT, LEAVE_ROLE, NO_TABLES } from './RoleEditor';
+import { EQ, F, WO, machines, roleRoutes, shopCrew, workOrders } from './fixtures';
+import { DELETE_HINT, LEAVE_ROLE, NO_TABLES, ROLE_GONE, fieldsChangedText, fieldsReadText, fillsText } from './RoleEditor';
 
 const sent = (method: string) => fetchMock.mock.calls.filter((c) => c[1]?.method === method).map((c) => JSON.parse(String(c[1]?.body)));
 // A role query's name given as text is matched whole, so `part('Equipment')` is the table's part, never a group whose name holds it.
@@ -201,9 +201,9 @@ test('the server\'s problems stand at their parts; one about the app\'s tables i
   await waitFor(() => expect(screen.getByLabelText('Role name')).toHaveAccessibleDescription(ROLE_MESSAGES.reserved));
   const wo = part('Work Orders');
   expect(within(wo).getByRole('group', { name: 'What people may do' })).toHaveAccessibleDescription(ROLE_MESSAGES.rights);
-  expect(within(wo).getByRole('list', { name: 'Fields' })).toHaveAccessibleDescription(ROLE_MESSAGES.fields);
   expect(how('Work Orders', 'Status')).toHaveAccessibleDescription(ROLE_MESSAGES.fieldRule);
-  expect(screen.getByRole('alert')).toHaveTextContent(`Not saved. ${ROLE_MESSAGES.tables}`);
+  // A message about a table's fields as a whole means one is gone: it names the table over Save, with Reload.
+  expect(screen.getByRole('alert')).toHaveTextContent(`Not saved. ${fieldsChangedText(['Work Orders'])} ${ROLE_MESSAGES.tables}`);
   await vi.waitFor(() => expect(screen.getByLabelText('Role name')).toHaveFocus());
   const reads = () => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/apps/app1/tables')).length;
   const before = reads();
@@ -224,4 +224,79 @@ test('an app at its most roles says so over Save, and focus goes to it', async (
   expect(alert).toHaveTextContent(`Not saved. ${ROLE_MESSAGES.tooMany}`);
   await vi.waitFor(() => expect(alert).toHaveFocus());
   expect(screen.getByLabelText('Role name')).toHaveValue('Night shift');
+});
+
+const conflict = { status: 409, body: { error: { code: 'conflict', message: ROLE_MESSAGES.changed } } };
+
+test('a role deleted after another person\'s save is said so, with the way back and no Save over that cannot work', async () => {
+  mockApi({ ...roleRoutes, 'PATCH /api/roles/role1': conflict });
+  renderApp(<App />, '/roles/role1/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Shop crew' });
+  await user.click(within(part('Work Orders')).getByLabelText('Add records'));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await user.click(await screen.findByRole('button', { name: 'Save over their changes' }));
+  // Read again, the role is gone.
+  mockApi({ ...roleRoutes, 'GET /api/roles/role1': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
+  await user.click(screen.getByRole('button', { name: 'Save over their changes' }));
+  const alert = await screen.findByRole('alert');
+  await waitFor(() => expect(alert).toHaveTextContent(ROLE_GONE));
+  expect(within(screen.getByRole('alert')).queryByRole('button')).toBeNull();
+  expect(within(screen.getByRole('alert')).getByRole('link', { name: 'Back to roles' })).toHaveAttribute('href', '/apps/app1/roles');
+  expect(within(part('Work Orders')).getByLabelText('Add records')).toBeChecked();
+  expect(sent('PATCH')).toHaveLength(2);
+});
+
+test('a designer who may no longer design is told in the server\'s words, with no Save over', async () => {
+  mockApi({ ...roleRoutes, 'PATCH /api/roles/role1': conflict });
+  renderApp(<App />, '/roles/role1/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Shop crew' });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('button', { name: 'Save over their changes' });
+  mockApi({ ...roleRoutes, 'GET /api/roles/role1': { status: 403, body: { error: { code: 'forbidden', message: "You don't have access to this app" } } } });
+  await user.click(screen.getByRole('button', { name: 'Save over their changes' }));
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("Not saved. You don't have access to this app"));
+  expect(within(screen.getByRole('alert')).queryByRole('button')).toBeNull();
+});
+
+test('a save of a role deleted meanwhile says so, with no Try again', async () => {
+  mockApi({ ...roleRoutes, 'PATCH /api/roles/role1': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
+  renderApp(<App />, '/roles/role1/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Shop crew' });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(ROLE_GONE);
+  expect(within(alert).queryByRole('button')).toBeNull();
+});
+
+test('a field deleted under the open page leads to Reload, which says which table changed and leaves the gone field out of the next save', async () => {
+  mockApi({ ...roleRoutes, 'PATCH /api/roles/role1': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { [`tables.${WO}.fields`]: ROLE_MESSAGES.fields } } } } });
+  renderApp(<App />, '/roles/role1/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Shop crew' });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(`Not saved. ${fieldsChangedText(['Work Orders'])}`);
+  await vi.waitFor(() => expect(alert).toHaveFocus());
+  // Due (read-only in the role) is deleted from Work Orders meanwhile.
+  const woNow = { ...workOrders, fields: workOrders.fields.filter((f) => f.id !== F.due) };
+  mockApi({ ...roleRoutes, 'GET /api/apps/app1/tables': { body: [machines, woNow] }, 'PATCH /api/roles/role1': { body: { ...shopCrew, version: 5 } } });
+  await user.click(within(alert).getByRole('button', { name: 'Reload' }));
+  expect(await screen.findByText(fieldsReadText(['Work Orders']))).toBeInTheDocument();
+  expect(within(part('Work Orders')).queryByLabelText('Due', { exact: true })).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(sent('PATCH')).toHaveLength(2));
+  expect(sent('PATCH')[1].tables[WO].fields).toEqual({ [F.cost]: 'hidden' });
+});
+
+test('a fill is not promised through a field the role hides', async () => {
+  mockApi(roleRoutes);
+  renderApp(<App />, '/roles/role1/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Shop crew' });
+  expect(within(part('Work Orders')).getByText(fillsText('Assigned To'))).toBeInTheDocument();
+  await user.selectOptions(how('Work Orders', 'Assigned To'), 'Hidden');
+  expect(within(part('Work Orders')).queryByText(fillsText('Assigned To'))).toBeNull();
 });
