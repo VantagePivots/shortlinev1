@@ -130,6 +130,8 @@ export class ZipFile {
       for (const piece of pieces(data)) {
         count(piece);
         yield piece;
+        // A stored entry is all in memory already: give the event loop a turn between pieces, as inflating does.
+        await new Promise(setImmediate);
       }
     } else {
       const feed = Readable.from(pieces(data));

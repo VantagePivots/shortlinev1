@@ -12,6 +12,8 @@ export type XmlEvent =
 
 /** The longest tag, comment or processing instruction read. */
 const MOST_TAG = 65_536;
+/** The most elements open inside one another; a spreadsheet's parts nest a handful deep. */
+const MOST_DEPTH = 256;
 /** The longest entity, `&#x10FFFF;`, and a little more. */
 const MOST_ENTITY = 12;
 const NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
@@ -53,29 +55,40 @@ const lineEnds = (raw: string): string => (raw.includes('\r') ? raw.replace(/\r\
 
 /** What ends a tag, or opens a quoted value inside one. */
 const MARKUP_END = /["'>]/g;
-const ATTRIBUTE = /([^\s=/]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+/**
+ * One attribute, read from exactly where the last one ended (`y`): white space, a name, `=` and a quoted value. The
+ * name, the white space and the value take different characters, so a tag is read in time that grows with its length.
+ */
+const ATTRIBUTE = /\s+([^\s=/"'<>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/y;
+const NAME = /^[^\s/>"'=]+/;
 
-/** A tag's inside, between `<` and `>`, as an event. */
-function tag(body: string): XmlEvent {
+/** A tag's inside, between `<` and `>`, as an event, with its name as written (prefix and all) for matching its close. */
+function tag(body: string): { event: XmlEvent; written: string } {
   if (body.startsWith('/')) {
-    const name = body.slice(1).trim();
-    if (name === '') throw unreadable();
-    return { t: 'close', name: local(name) };
+    const written = body.slice(1).trim();
+    if (written === '') throw unreadable();
+    return { event: { t: 'close', name: local(written) }, written };
   }
   const empty = body.endsWith('/');
   const inner = empty ? body.slice(0, -1) : body;
-  const m = /^[^\s/>]+/.exec(inner);
+  const m = NAME.exec(inner);
   if (!m) throw unreadable();
   const attrs: Record<string, string> = {};
-  ATTRIBUTE.lastIndex = m[0].length;
-  for (let a = ATTRIBUTE.exec(inner); a !== null; a = ATTRIBUTE.exec(inner)) {
+  let at = m[0].length;
+  for (;;) {
+    ATTRIBUTE.lastIndex = at;
+    const a = ATTRIBUTE.exec(inner);
+    if (a === null) break;
+    at = ATTRIBUTE.lastIndex;
     const full = a[1] ?? '';
     const key = local(full);
     // A namespace's declaration never takes the place of an attribute of the same local name.
     if ((full === 'xmlns' || full.startsWith('xmlns:')) && key in attrs) continue;
     attrs[key] = entities((a[2] ?? a[3] ?? '').replace(/[\t\r\n]/g, ' '));
   }
-  return { t: 'open', name: local(m[0]), attrs, empty };
+  // After the last attribute only white space: anything else is not XML, and is not looked through for more.
+  if (inner.slice(at).trim() !== '') throw unreadable();
+  return { event: { t: 'open', name: local(m[0]), attrs, empty }, written: m[0] };
 }
 
 /**
@@ -83,8 +96,9 @@ function tag(body: string): XmlEvent {
  * is `row`). The five named entities and numeric ones are read; CDATA is text; comments and processing instructions
  * are passed over. Refused (`IMPORT_MESSAGES.unreadable`): a `<!DOCTYPE` (so no entity is ever defined by the file), an
  * entity it does not know, a tag longer than 65,536 characters, a run of text between two tags (character data,
- * entities and CDATA together) longer than `maxText` (the count starts again at every tag), and text that ends inside
- * a tag.
+ * entities and CDATA together) longer than `maxText` (the count starts again at every tag), a tag holding anything
+ * but attributes after its name, an element closed out of order or never closed, elements nested more than 256 deep,
+ * and text that ends inside a tag.
  */
 export class XmlScanner {
   /** What is not yet read: an unfinished tag, comment, CDATA or entity, from its start. */
@@ -94,6 +108,8 @@ export class XmlScanner {
   private quote = '';
   /** Characters of text since the last tag. */
   private run = 0;
+  /** The elements open, outermost first, by their names as written. */
+  private readonly open: string[] = [];
 
   constructor(private readonly maxText: number) {}
 
@@ -104,7 +120,7 @@ export class XmlScanner {
 
   end(): XmlEvent[] {
     const events = this.scan(true);
-    if (this.rest !== '') throw unreadable();
+    if (this.rest !== '' || this.open.length > 0) throw unreadable();
     return events;
   }
 
@@ -218,7 +234,14 @@ export class XmlScanner {
         break;
       }
       if (end - pos + 1 > MOST_TAG) throw unreadable();
-      out.push(tag(s.slice(pos + 1, end)));
+      const { event, written } = tag(s.slice(pos + 1, end));
+      if (event.t === 'close') {
+        if (this.open.pop() !== written) throw unreadable();
+      } else if (event.t === 'open' && !event.empty) {
+        if (this.open.length >= MOST_DEPTH) throw unreadable();
+        this.open.push(written);
+      }
+      out.push(event);
       this.run = 0;
       pos = end + 1;
     }

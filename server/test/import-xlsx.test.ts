@@ -513,3 +513,99 @@ test('any bytes give lines or a refusal in words: a good workbook cut short at 2
   expect(results.filter((r) => r !== 'read' && r !== 'refused')).toEqual([]);
   expect(results.slice(0, 200).every((r) => r === 'refused')).toBe(true);
 });
+
+// Every pattern and loop over a file's content takes time that grows with the content's length, not its square:
+// each test below puts content at its limit through one of them.
+
+test('a cell\'s number is read by its spelling only, and a cell of the longest length that is almost a number is read as text at once', async () => {
+  const spellings = ['1', '1.', '.5', '1.5e-7', '+.5', '-0', '1e400', '0x1F', '', '.', '1.2.3'];
+  const cells = spellings.map((v, i) => `<c r="${'ABCDEFGHIJK'[i]}1"><v>${v}</v></c>`).join('');
+  const [line] = await all((await openWorkbook(await workbook({ sheets: { S: `<row r="1">${cells}</row>` } }))).lines(0));
+  expect(line!.cells).toEqual([
+    { t: 'number', v: '1' }, { t: 'number', v: '1' }, { t: 'number', v: '0.5' }, { t: 'number', v: '0.00000015' }, { t: 'number', v: '0.5' },
+    { t: 'number', v: '0' }, { t: 'text', v: '1e400' }, { t: 'text', v: '0x1F' }, null, { t: 'text', v: '.' }, { t: 'text', v: '1.2.3' },
+  ]);
+  const long = `${'1'.repeat(IMPORT_LIMITS.maxCellChars - 1)}x`;
+  const rows = Array.from({ length: 12 }, (_, i) => `<row r="${i + 1}"><c r="A${i + 1}"><v>${long}</v></c></row>`).join('');
+  const read = await all((await openWorkbook(await workbook({ sheets: { S: rows } }))).lines(0));
+  expect(read.map((l) => [l.line, l.cells[0]?.t, cellText(l.cells[0] ?? null).length])).toEqual(Array.from({ length: 12 }, (_, i) => [i + 1, 'text', IMPORT_LIMITS.maxCellChars]));
+});
+
+test('a tag of the longest length is read at once when it is attributes, and refused at once when it is not', () => {
+  const MOST_TAG = 65_536;
+  const scan = (xml: string) => {
+    const scanner = new XmlScanner(100);
+    return [...scanner.push(xml), ...scanner.end()];
+  };
+  const noValue = `<a ${'b'.repeat(MOST_TAG - 5)}/>`;
+  expect(noValue).toHaveLength(MOST_TAG);
+  expect(() => scan(noValue)).toThrow(expect.objectContaining(refusal(M.unreadable)));
+  let attrs = '';
+  for (let i = 0; attrs.length < MOST_TAG - 20; i += 1) attrs += ` b${i}="${i}"`;
+  const valid = `<a${attrs}/>`;
+  const [open] = scan(valid);
+  expect([valid.length <= MOST_TAG, open?.t === 'open' && Object.keys(open.attrs).length]).toEqual([true, attrs.split('=').length - 1]);
+  // After its attributes a tag holds only white space: anything else is not XML.
+  for (const bad of ['<a b="1" c/>', '<a b="1"c="2"/>', '<a b="1" "x"/>', '<a b=1/>']) {
+    expect([bad, (() => { try { scan(bad); return null; } catch (err) { return err; } })()]).toEqual([bad, expect.objectContaining(refusal(M.unreadable))]);
+  }
+  expect(scan('<a  b = "1"\n\tc=\'2\'  />')[0]).toEqual({ t: 'open', name: 'a', attrs: { b: '1', c: '2' }, empty: true });
+});
+
+test('a number format is worked out once, however many cell formats use it; a code longer than a spreadsheet allows shows no day', async () => {
+  const day255 = `yyyy-mm-dd${'\\x'.repeat(122)}d`;
+  expect([day255.length, isDayFormat(day255), isDayFormat(`${day255}d`)]).toEqual([255, true, false]);
+  const read = async (code: string) => {
+    const styles = `<numFmts count="1"><numFmt numFmtId="164" formatCode="${code}"/></numFmts><cellXfs count="20000">${'<xf numFmtId="164"/>'.repeat(20_000)}</cellXfs>`;
+    const book = await openWorkbook(await workbook({ styles, sheets: { S: '<row r="1"><c r="A1" s="0"><v>45933</v></c><c r="B1" s="19999"><v>45933</v></c></row>' } }));
+    return (await all(book.lines(0)))[0]!.cells.map(cellText);
+  };
+  expect(await read(day255)).toEqual(['2025-10-03', '2025-10-03']);
+  expect(await read(`yyyy${'\\x'.repeat(30_000)}`)).toEqual(['45933', '45933']);
+});
+
+test('text broken up by tags is held to a cell\'s length as it grows, so a long run is refused after reading little of it', async () => {
+  const piece = `${'x'.repeat(50)}<b/>`;
+  const sheet = Buffer.from(`<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${piece.repeat(20_000)}</t></is></c></row></sheetData></worksheet>`);
+  const strings = Buffer.from(`<sst><si><t>${piece.repeat(20_000)}</t></si></sst>`);
+  let taken = 0;
+  async function* counted(bytes: Buffer): AsyncGenerator<Buffer> {
+    for await (const p of inPieces(bytes, 1024)) {
+      taken += p.length;
+      yield p;
+    }
+  }
+  const book: WorkbookParts = { strings: [], dateStyles: [], date1904: false, maxCellChars: 100 };
+  await expect(all(sheetLines(counted(sheet), book))).rejects.toMatchObject(refusal(M.unreadable));
+  expect([taken < 2048, sheet.length]).toEqual([true, sheet.length]);
+  taken = 0;
+  await expect(sharedStrings(counted(strings), 100)).rejects.toMatchObject(refusal(M.unreadable));
+  expect(taken).toBeLessThan(2048);
+});
+
+test('a stored entry is read in more than one turn of the event loop, as an inflated one is', async () => {
+  const zip = ZipFile.open(storedZip('s.txt', Buffer.alloc(20_000, 0x61)));
+  let turned = false;
+  setImmediate(() => { turned = true; });
+  const seen: boolean[] = [];
+  for await (const piece of zip.read('s.txt', 100_000, () => new Error('over'))) seen.push(turned && piece.length > 0);
+  expect([seen.length > 1, seen[0], seen[seen.length - 1]]).toEqual([true, false, true]);
+});
+
+test('elements must close in order and all close: a line inside a line, a close of another element, and a part that stops inside one are refused', async () => {
+  const scan = (xml: string) => {
+    const scanner = new XmlScanner(100);
+    return [...scanner.push(xml), ...scanner.end()];
+  };
+  for (const bad of ['<a></b>', '<a><b></a>', '</a>', '<a><b/>', '<x:a></y:a>']) {
+    expect([bad, (() => { try { scan(bad); return null; } catch (err) { return err; } })()]).toEqual([bad, expect.objectContaining(refusal(M.unreadable))]);
+  }
+  expect(scan('<x:a><b/></x:a>')).toHaveLength(3);
+  const part = (rows: string) => bare(`<worksheet><sheetData>${rows}</sheetData></worksheet>`);
+  await expect(all((await openWorkbook(await part('<row r="1"><c r="A1"><v>1</v></c><row r="2"><c r="A2"><v>2</v></c></row></row>'))).lines(0)))
+    .rejects.toMatchObject(refusal(M.unreadable));
+  await expect(all((await openWorkbook(await part('<row r="1"><c r="A1"><c r="B1"><v>2</v></c><v>1</v></c></row>'))).lines(0)))
+    .rejects.toMatchObject(refusal(M.unreadable));
+  await expect(all((await openWorkbook(await bare('<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c>'))).lines(0)))
+    .rejects.toMatchObject(refusal(M.unreadable));
+});

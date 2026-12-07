@@ -84,6 +84,7 @@ class RichText {
       }
     } else if (this.t !== null) {
       this.t += e.text;
+      if ((this.text?.length ?? 0) + this.t.length > this.maxChars) throw unreadable();
     }
   }
   finish(): string {
@@ -113,6 +114,9 @@ export async function sharedStrings(xml: AsyncIterable<Uint8Array>, maxCellChars
   return strings;
 }
 
+/** The longest number format a spreadsheet allows; a longer code is not one it wrote, and shows no day. */
+const MOST_FORMAT = 255;
+
 /** Built-in number formats that show a day: 14 to 22, 27 to 36, 45, 47 and 50 to 58 (46 is a length of time). */
 const BUILT_IN_DAYS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 45, 47, 50, 51, 52, 53, 54, 55, 56, 57, 58]);
 
@@ -122,6 +126,7 @@ const BUILT_IN_DAYS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 28, 29, 3
  * `General`. A code with `[h]`, `[mm]` or `[ss]` (any case, any count) is a length of time, not a day.
  */
 export function isDayFormat(code: string): boolean {
+  if (code.length > MOST_FORMAT) return false;
   let length = false;
   const left = code.replace(/"[^"]*"?|\\.|[_*].|\[[^\]]*\]?/g, (part) => {
     if (/^\[(h+|m+|s+)\]$/i.test(part)) length = true;
@@ -130,25 +135,22 @@ export function isDayFormat(code: string): boolean {
   return !length && !/general/i.test(left) && /[ydmhs]/i.test(left);
 }
 
-/** For each cell format of `cellXfs`, in order, whether it shows a day. Only `numFmt`s of `styleSheet/numFmts` are read. */
+/** For each cell format of `cellXfs`, in order, whether it shows a day. Only `numFmt`s of `styleSheet/numFmts` are read, each worked out once as it is met. */
 async function dateStyles(xml: AsyncIterable<Uint8Array>, maxText: number): Promise<boolean[]> {
-  const formats = new Map<number, string>();
+  const formats = new Map<number, boolean>();
   const ids: number[] = [];
   const path = new Path();
   for await (const events of xmlEvents(xml, maxText)) {
     for (const e of events) {
       if (path.step(e) && e.t === 'open' && path.names.length === 2) {
         const id = Number(e.attrs.numFmtId ?? '0');
-        if (path.parent === 'numFmts' && e.name === 'numFmt') formats.set(id, e.attrs.formatCode ?? '');
+        if (path.parent === 'numFmts' && e.name === 'numFmt') formats.set(id, isDayFormat(e.attrs.formatCode ?? ''));
         if (path.parent === 'cellXfs' && e.name === 'xf') ids.push(id);
       }
       path.enter(e);
     }
   }
-  return ids.map((id) => {
-    const code = formats.get(id);
-    return code === undefined ? BUILT_IN_DAYS.has(id) : isDayFormat(code);
-  });
+  return ids.map((id) => formats.get(id) ?? BUILT_IN_DAYS.has(id));
 }
 
 const DAY_MS = 86_400_000;
@@ -167,8 +169,12 @@ function serialDay(n: number, date1904: boolean): string | null {
   return ms > LAST_DAY ? null : new Date(ms).toISOString().slice(0, 10);
 }
 
-/** A cell's number as a spreadsheet writes it: decimal digits with a sign, a point and an exponent; nothing else (no hex, no `Infinity`). */
-const NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+/**
+ * A cell's number as a spreadsheet writes it: decimal digits with a sign, a point and an exponent; nothing else (no
+ * hex, no `Infinity`). No two neighbouring quantifiers take the same characters, so it reads a cell in time that grows
+ * with the cell's length.
+ */
+const NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}(T|$)/;
 
 const textCell = (text: string): ImportCell => (text === '' ? null : { t: 'text', v: text });
@@ -273,6 +279,7 @@ export async function* sheetLines(xml: AsyncIterable<Uint8Array>, book: Workbook
       }
       if (e.t === 'open') {
         if (e.name === 'row') {
+          if (cells !== null) throw unreadable();   // a line inside a line
           const r = e.attrs.r;
           if (r !== undefined && /^\d+$/.test(r)) {
             line = r.length > 8 ? Infinity : Number(r);
@@ -284,6 +291,7 @@ export async function* sheetLines(xml: AsyncIterable<Uint8Array>, book: Workbook
           cells = e.empty ? null : [];
           col = -1;
         } else if (e.name === 'c' && cells !== null) {
+          if (cell !== null) throw unreadable();   // a cell inside a cell
           col = (e.attrs.r === undefined ? null : columnOf(e.attrs.r)) ?? col + 1;
           cell = { type: e.attrs.t ?? 'n', style: e.attrs.s, outside: col >= LAST_COLUMN };
           v = null;
