@@ -1,4 +1,5 @@
 import type { AttachmentValue } from '@shortline/shared';
+import { SEE_AS_HEADER } from '@shortline/shared/roles';
 import { ApiFailure, answerFailure, UNEXPECTED } from '../api/client';
 import { seeAsHeader } from '../roles/seeAs';
 
@@ -29,6 +30,7 @@ export function sendFile(path: string, file: File, thumb: Blob | null, { onProgr
       return;
     }
     const xhr = new XMLHttpRequest();
+    const seeing = seeAsHeader();
     const stop = () => xhr.abort();
     const settle = (finish: () => void) => {
       signal.removeEventListener('abort', stop);
@@ -39,7 +41,7 @@ export function sendFile(path: string, file: File, thumb: Blob | null, { onProgr
     xhr.upload.onprogress = (e) => onProgress(e.loaded, e.total > 0 ? e.total : bodyBytes);
     xhr.onload = () => settle(() => {
       if (xhr.status !== 201) {
-        reject(answerFailure(xhr.status, xhr.responseText, path));
+        reject(answerFailure(xhr.status, xhr.responseText, path, seeing[SEE_AS_HEADER] ?? null));
         return;
       }
       try {
@@ -57,7 +59,7 @@ export function sendFile(path: string, file: File, thumb: Blob | null, { onProgr
     xhr.open('POST', path);
     xhr.withCredentials = true;
     // Every request of the tab carries the See-As header while it is seeing an app as a role, uploads too.
-    for (const [name, value] of Object.entries(seeAsHeader())) xhr.setRequestHeader(name, value);
+    for (const [name, value] of Object.entries(seeing)) xhr.setRequestHeader(name, value);
     // No Content-Type of our own: the browser writes the multipart boundary.
     xhr.send(body);
   });

@@ -8,6 +8,7 @@ import { useAuth } from '../auth/AuthProvider';
 import { isSessionEnded } from '../auth/session';
 import { appFormsKey, fetchAppForms } from '../forms/api';
 import { appReportsKey, fetchAppReports } from '../reports/api';
+import { useSeeingAs } from '../roles/seeAs';
 import { FormAlert, TextField } from '../ui';
 import { ConfirmDialog, deleteQuestion } from '../tables/Dialogs';
 import { holdProps } from '../tables/hold';
@@ -178,7 +179,9 @@ export function AppPage() {
   // The reports likewise: shown after the forms once they have come, and left out while they load or if they cannot.
   const reports = useQuery({ queryKey: appReportsKey(appId), queryFn: () => fetchAppReports(appId) });
   const app = apps.data?.find((a) => a.id === appId);
-  // No design control is drawn, and no design request sent, until the apps list says the reader may design this app.
+  // No design control is drawn, and no design request sent, until the apps list says the reader may design this app; nor
+  // while the tab is seeing this app as a role (the page is drawn again when that changes).
+  useSeeingAs();
   const design = designsApp(apps.data, appId);
   // The failure Try again is asking about again: it stays on screen, with its button held, until the list is answered.
   const [appsRetry, setAppsRetry] = useState<{ error: Error; at: number } | null>(null);

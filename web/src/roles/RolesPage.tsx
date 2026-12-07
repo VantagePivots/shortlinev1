@@ -66,9 +66,12 @@ function Roles({ appId }: { appId: string }) {
   const fetching = roles.isFetching;
   const drawn = design && (roles.data !== undefined || roles.isError);
 
-  // The marker of a save is used once, so coming Back to this page, or loading it again, is an ordinary arrival.
+  // The marker of a save (or of `Stop` in the banner) is used once, so coming Back to this page, or loading it again, is an
+  // ordinary arrival. It may come while the page is already drawn (`Stop` pressed here): focus goes to the heading then too.
   useEffect(() => {
-    if (arrivedFromSave(location.state)) navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });
+    if (!arrivedFromSave(location.state)) return;
+    setFocusHeading(true);
+    navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });
   }, [location.state, location.pathname, location.search, navigate]);
 
   // After the apps list's Try again (its button is gone), the heading takes focus once the page is drawn.

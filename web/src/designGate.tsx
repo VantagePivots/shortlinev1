@@ -2,6 +2,7 @@ import { useState, type ReactElement } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import type { AppDef } from '@shortline/shared';
 import { designsApp } from './access';
+import { useSeeingAs } from './roles/seeAs';
 import { api } from './api/client';
 import { isSessionEnded } from './auth/session';
 import { APPS_KEY } from './apps/AppListPage';
@@ -49,6 +50,8 @@ export interface DesignGate {
 export function useDesignGate(appId: string, { title, retried: retriedBefore = false, busy = false, alsoRetry }: DesignGateOptions): DesignGate {
   const apps = useQuery({ queryKey: APPS_KEY, queryFn: () => api<AppDef[]>('GET', '/api/apps') });
   const [retried, setRetried] = useState(retriedBefore);
+  // Whether the reader designs the app also follows what the tab is seeing it as: the page is drawn again when that changes.
+  useSeeingAs();
   const design = designsApp(apps.data, appId);
   const app = apps.data?.find((a) => a.id === appId);
   const fetching = apps.isFetching || busy;

@@ -1,5 +1,5 @@
 import type { ApiError, ErrorCode } from '@shortline/shared';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { ROLE_MESSAGES, SEE_AS_HEADER } from '@shortline/shared/roles';
 import { seeAs, seeAsHeader } from '../roles/seeAs';
 
 export class ApiFailure extends Error {
@@ -35,17 +35,19 @@ export function onUnauthenticated(listener: () => void): () => void {
 
 /**
  * What an answer that is not a success means, for a request and an upload alike. Status 0 is a lost connection; a 401
- * outside /api/auth/ (a session that ended) tells the listeners; a body in the ApiError shape gives its code, message and
- * fields; anything else (a proxy's error page, say) is the plain message with its status.
+ * outside /api/auth/ (a session that ended) tells the listeners; `seeAsGone` ends the seeing as a role that `sent` (the
+ * See-As header's value the request went with, or null) names, if it is still the one being seen; a body in the ApiError
+ * shape gives its code, message and fields; anything else (a proxy's error page, say) is the plain message with its
+ * status.
  */
-export function answerFailure(status: number, body: string, path: string): ApiFailure {
+export function answerFailure(status: number, body: string, path: string, sent: string | null = null): ApiFailure {
   if (status === 0) return new ApiFailure('invalid', OFFLINE);
   if (status === 401 && !path.startsWith('/api/auth/')) for (const listener of [...unauthenticatedListeners]) listener();
   try {
     const { error } = JSON.parse(body) as Partial<ApiError>;
     if (error && typeof error.message === 'string' && CODES.includes(error.code as ErrorCode)) {
       // The role or person the tab was seeing the app as is gone: seeing as it ends here, whatever asked.
-      if (error.code === 'conflict' && error.message === ROLE_MESSAGES.seeAsGone) seeAs.ended();
+      if (error.code === 'conflict' && error.message === ROLE_MESSAGES.seeAsGone) seeAs.ended(sent);
       return new ApiFailure(error.code as ErrorCode, error.message, error.fields, status);
     }
   } catch {
@@ -59,18 +61,20 @@ export function answerFailure(status: number, body: string, path: string): ApiFa
  * any non-2xx answer or lost connection.
  */
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const seeing = seeAsHeader();
+  const sent = seeing[SEE_AS_HEADER] ?? null;
   let res: Response;
   try {
     res = await fetch(path, {
       method,
       credentials: 'include',
-      headers: { ...seeAsHeader(), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      headers: { ...seeing, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
     throw answerFailure(0, '', path);
   }
-  if (!res.ok) throw answerFailure(res.status, await res.text().catch(() => ''), path);
+  if (!res.ok) throw answerFailure(res.status, await res.text().catch(() => ''), path, sent);
   if (res.status === 204) return undefined as T;
   try {
     return (await res.json()) as T;
@@ -112,16 +116,18 @@ export function fileNameOf(disposition: string | null): string {
  * Fetches a file with the session cookie (and the See-As header while seeing as a role) and reads it to its end. A lost
  * connection and an answer that is not a success throw what `api` throws. A body that cannot be read to its end, or
  * whose size is not the whole number `X-File-Size` gives, throws `CUT_SHORT`; so does a success answer without that
- * header (the server always sends it, so such an answer is not the file: a network's sign-in page, say). A part of a file, or another answer, is never handed over as
- * the file. When `signal` is aborted, what it was aborted with is thrown, at whichever step the fetch had reached.
+ * header (the server always sends it, so such an answer is not the file: a network's sign-in page, say). A part of a
+ * file, or another answer, is never handed over as the file. When `signal` is aborted, what it was aborted with is
+ * thrown, at whichever step the fetch had reached.
  */
 export async function download(path: string, signal?: AbortSignal): Promise<Download> {
   const stopped = () => {
     if (signal?.aborted) throw signal.reason;
   };
+  const seeing = seeAsHeader();
   let res: Response;
   try {
-    res = await fetch(path, { method: 'GET', credentials: 'include', headers: seeAsHeader(), signal });
+    res = await fetch(path, { method: 'GET', credentials: 'include', headers: seeing, signal });
   } catch {
     stopped();
     throw answerFailure(0, '', path);
@@ -129,7 +135,7 @@ export async function download(path: string, signal?: AbortSignal): Promise<Down
   if (!res.ok) {
     const text = await res.text().catch(() => '');
     stopped();
-    throw answerFailure(res.status, text, path);
+    throw answerFailure(res.status, text, path, seeing[SEE_AS_HEADER] ?? null);
   }
   let blob: Blob;
   try {

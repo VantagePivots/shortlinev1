@@ -4,12 +4,16 @@ import { SEE_AS_HEADER } from '@shortline/shared/roles';
 
 /**
  * A designer seeing an app as one of its roles: the app and the role, the person `is me` stands for (null: the designer
- * themself), the role's people to choose from, and `by`, the designer, so nobody else who signs in on the tab inherits it.
+ * themself), the role's people to choose from, and `by`, the designer, so nobody else who signs in on the tab inherits
+ * it.
  */
 export interface SeeingAs { appId: string; appName: string; roleId: string; roleName: string; userId: string | null; userName: string | null; people: Person[]; by: string }
 
-/** What the tab is seeing, and how many times seeing has ended by itself (and in which app, the last time). */
-export interface SeeAsState { seeing: SeeingAs | null; endings: number; endedApp: string | null }
+/**
+ * What the tab is seeing; how many times seeing has ended by itself (and in which app, the last time); and how many
+ * times it was started or its person changed on this page, each of which the banner says once.
+ */
+export interface SeeAsState { seeing: SeeingAs | null; endings: number; endedApp: string | null; announcements: number }
 
 const KEY = 'shortline.seeAs';
 
@@ -54,15 +58,16 @@ function parse(raw: string | null): SeeingAs | null {
 const listeners = new Set<() => void>();
 let endings = 0;
 let endedApp: string | null = null;
+let announcements = 0;
 let lastRaw: string | null | undefined;
-let state: SeeAsState = { seeing: null, endings: 0, endedApp: null };
+let state: SeeAsState = { seeing: null, endings: 0, endedApp: null, announcements: 0 };
 
 /** The state as kept now; the same object for as long as nothing changes, as `useSyncExternalStore` needs. */
 function read(): SeeAsState {
   const raw = readRaw();
-  if (raw !== lastRaw || state.endings !== endings) {
+  if (raw !== lastRaw || state.endings !== endings || state.announcements !== announcements) {
     lastRaw = raw;
-    state = { seeing: parse(raw), endings, endedApp };
+    state = { seeing: parse(raw), endings, endedApp, announcements };
   }
   return state;
 }
@@ -73,27 +78,36 @@ function save(next: SeeingAs | null): void {
   for (const fn of [...listeners]) fn();
 }
 
-/** What the app is being seen as, for this tab: kept in sessionStorage (`shortline.seeAs`), so a reload keeps it and another tab does not have it. */
+/**
+ * What the app is being seen as, for this tab: kept in sessionStorage (`shortline.seeAs`), so a reload keeps it and
+ * another tab does not have it.
+ */
 export const seeAs = {
   current(): SeeingAs | null {
     return read().seeing;
   },
   start(next: SeeingAs): void {
+    announcements += 1;
     save(next);
   },
   /** Who `is me` stands for: one of the role's people, or the designer themself (null). */
   as(person: Person | null): void {
     const now = read().seeing;
     if (!now) return;
+    announcements += 1;
     save({ ...now, userId: person?.userId ?? null, userName: person?.name ?? null });
   },
   stop(): void {
     if (readRaw() !== null) save(null);
   },
-  /** The server said the role or person is no longer there: seeing stops, and is counted as having ended by itself. */
-  ended(): void {
+  /**
+   * The server said the role or person is no longer there, in answer to a request sent with the header value `sent`:
+   * the seeing that request was sent under stops, and is counted as having ended by itself. An answer to a request of an
+   * earlier seeing (or of none) ends nothing.
+   */
+  ended(sent: string | null): void {
     const now = read().seeing;
-    if (!now) return;
+    if (!now || sent === null || headerValue(now) !== sent) return;
     endings += 1;
     endedApp = now.appId;
     save(null);
@@ -114,6 +128,9 @@ export const seeAs = {
 
 const snapshot = () => read();
 
+/** The header's value for what is seen: `<appId>/<roleId>`, and `/<userId>` when a person is chosen. */
+const headerValue = (now: SeeingAs) => [now.appId, now.roleId, ...(now.userId ? [now.userId] : [])].join('/');
+
 /** The whole state, for the banner, which also says when seeing ended by itself. */
 export function useSeeAsState(): SeeAsState {
   return useSyncExternalStore(seeAs.subscribe, snapshot);
@@ -127,5 +144,5 @@ export function useSeeingAs(): SeeingAs | null {
 export function seeAsHeader(): Record<string, string> {
   const now = read().seeing;
   if (!now) return {};
-  return { [SEE_AS_HEADER]: [now.appId, now.roleId, ...(now.userId ? [now.userId] : [])].join('/') };
+  return { [SEE_AS_HEADER]: headerValue(now) };
 }

@@ -2,7 +2,8 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { App } from '../App';
-import { mockApi, mockApiHolding, renderApp } from '../test-utils';
+import { appReload } from '../auth/AuthProvider';
+import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { api } from '../api/client';
 import { record, table } from '../tables/fixtures';
 import { RecordGrid } from '../tables/RecordGrid';
@@ -43,7 +44,7 @@ test('See the app as this role opens the app as the first person who holds it, u
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'See the app as Shop crew' }));
   const banner = await screen.findByRole('region', { name: 'Seeing as a role' });
-  expect(banner).toHaveTextContent('Seeing Shop as Shop crew, as Dana Reyes. Nothing can be changed.');
+  expect(banner).toHaveTextContent('Seeing Shop as Shop crew, as Dana Reyes. Nothing in Shop can be changed until you stop.');
   // The app page, as its owner would never see it: no design control, although the apps list still says owner.
   expect(await screen.findByRole('heading', { level: 1, name: 'Shop' })).toBeInTheDocument();
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Shop' })).toHaveFocus());
@@ -55,7 +56,7 @@ test('See the app as this role opens the app as the first person who holds it, u
   await user.selectOptions(who, 'Miguel Ortiz');
   await waitFor(() => expect(headerOf('/api/apps/app1/tables')).toBe('app1/role1/u-miguel'));
   await user.selectOptions(who, 'Yourself');
-  expect(banner).toHaveTextContent('Seeing Shop as Shop crew. Nothing can be changed.');
+  expect(banner).toHaveTextContent('Seeing Shop as Shop crew. Nothing in Shop can be changed until you stop.');
   await waitFor(() => expect(headerOf('/api/apps/app1/tables')).toBe('app1/role1'));
   await user.click(within(banner).getByRole('button', { name: 'Stop' }));
   expect(await screen.findByRole('heading', { level: 1, name: 'Roles' })).toBeInTheDocument();
@@ -82,7 +83,7 @@ test('a role nobody holds is seen as yourself; while its people are read the but
   mockApi(routes);
   await user.click(office);
   const banner = await screen.findByRole('region', { name: 'Seeing as a role' });
-  expect(banner).toHaveTextContent('Seeing Shop as Office. Nothing can be changed.');
+  expect(banner).toHaveTextContent('Seeing Shop as Office. Nothing in Shop can be changed until you stop.');
   expect([...within(banner).getByLabelText('Seeing as').querySelectorAll('option')].map((o) => o.textContent)).toEqual(['Yourself']);
   await waitFor(() => expect(headerOf('/api/apps/app1/tables')).toBe('app1/role2'));
 });
@@ -96,7 +97,7 @@ test('a designer page reached by its address while seeing as a role is not there
   expect(screen.getByRole('region', { name: 'Seeing as a role' })).toBeInTheDocument();
   first.unmount();
   renderApp(<App />, '/apps/app2');
-  expect(await screen.findByRole('region', { name: 'Seeing as a role' })).toHaveTextContent('Seeing Shop as Shop crew.');
+  expect(await screen.findByRole('region', { name: 'Seeing as a role' })).toHaveTextContent('Seeing Shop as Shop crew. Nothing in Shop can be changed until you stop.');
   // Another app is designed as ever: the server ignores the header there.
   expect(await screen.findByRole('button', { name: 'New table' })).toBeInTheDocument();
 });
@@ -123,7 +124,7 @@ test('a reload keeps it for this tab; signing out ends it', async () => {
   seeAs.subscribe(() => undefined)();        // any reader finds what the tab kept
   mockApi({ ...routes, 'POST /api/auth/logout': { status: 204 } });
   renderApp(<App />, '/apps/app1');
-  expect(await screen.findByRole('region', { name: 'Seeing as a role' })).toHaveTextContent('Seeing Shop as Shop crew. Nothing can be changed.');
+  expect(await screen.findByRole('region', { name: 'Seeing as a role' })).toHaveTextContent('Seeing Shop as Shop crew. Nothing in Shop can be changed until you stop.');
   await userEvent.setup().click(screen.getByRole('button', { name: 'Sign out' }));
   await waitFor(() => expect(sessionStorage.getItem('shortline.seeAs')).toBeNull());
 });
@@ -157,4 +158,128 @@ test('while seeing, a record of a table the role may not change has no Save, and
   expect(await screen.findByRole('alert')).toHaveTextContent('You are seeing this app as a role, so nothing can be changed.');
   expect(headerOf('/api/tables/t1/records/r1')).toBe('app1/role1');
   expect(screen.getByLabelText('Name for record 1')).toHaveValue('Tractor 1');
+});
+
+test('Stop pressed on the app\'s Roles page, reached while seeing, puts focus on its heading', async () => {
+  seeAs.start(shopCrew);
+  mockApi(routes);
+  renderApp(<App />, '/apps/app1/roles');
+  expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  const banner = screen.getByRole('region', { name: 'Seeing as a role' });
+  await userEvent.setup().click(within(banner).getByRole('button', { name: 'Stop' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'Roles' })).toBeInTheDocument();
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Roles' })).toHaveFocus());
+  expect(seeAs.current()).toBeNull();
+});
+
+test('a late answer that the role is gone, to a request of an earlier seeing, does not end the one after it', async () => {
+  let release = () => undefined as void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const gone = JSON.stringify({ error: { code: 'conflict', message: ROLE_MESSAGES.seeAsGone } });
+  fetchMock.mockResponse(async () => {
+    await held;
+    return { status: 409, body: gone };
+  });
+  seeAs.start(shopCrew);
+  const late = api('GET', '/api/apps/app1/tables');
+  // Stop, and see the app as another role, while the first request is still out.
+  seeAs.stop();
+  seeAs.start({ ...shopCrew, roleId: 'role2', roleName: 'Office' });
+  release();
+  await expect(late).rejects.toMatchObject({ code: 'conflict' });
+  expect(seeAs.current()).toMatchObject({ roleId: 'role2' });
+  // An answer to a request of this seeing ends it.
+  await expect(api('GET', '/api/apps/app1/tables')).rejects.toMatchObject({ code: 'conflict' });
+  expect(seeAs.current()).toBeNull();
+});
+
+test('starting, and choosing a person, is said once in the banner\'s status, not again as pages change', async () => {
+  mockApi(routes);
+  renderApp(<App />, '/apps/app1/roles');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'See the app as Shop crew' }));
+  const status = await screen.findByRole('status', { name: 'Seeing as a role' });
+  await waitFor(() => expect(status).toHaveTextContent('Seeing Shop as Shop crew, as Dana Reyes. Nothing in Shop can be changed until you stop.'));
+  await user.selectOptions(within(screen.getByRole('region', { name: 'Seeing as a role' })).getByLabelText('Seeing as'), 'Miguel Ortiz');
+  await waitFor(() => expect(status).toHaveTextContent('Seeing Shop as Shop crew, as Miguel Ortiz. Nothing in Shop can be changed until you stop.'));
+  // Another page: the same status element, its words unchanged, so nothing is said again.
+  await user.click(screen.getByRole('link', { name: 'Back to your apps' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'Your apps' })).toBeInTheDocument();
+  expect(screen.getByRole('status', { name: 'Seeing as a role' })).toBe(status);
+  expect(status).toHaveTextContent('Seeing Shop as Shop crew, as Miguel Ortiz.');
+});
+
+test('the banner shows the whole sentence for a screen reader and, beside it, the short words a phone shows', async () => {
+  seeAs.start({ ...shopCrew, userId: 'u-dana', userName: 'Dana Reyes' });
+  mockApi(routes);
+  renderApp(<App />, '/apps/app1');
+  const banner = await screen.findByRole('region', { name: 'Seeing as a role' });
+  const text = banner.querySelector('.see-as-text')!;
+  expect(text.querySelector('.see-as-full')).toHaveTextContent(/^Seeing Shop as Shop crew, as Dana Reyes\. Nothing in Shop can be changed until you stop\.$/);
+  const short = text.querySelector('.see-as-short')!;
+  expect([short.textContent, short.getAttribute('aria-hidden')]).toEqual(['Seeing as Shop crew', 'true']);
+});
+
+test('Stop held by a leave question on another app\'s page: Stay keeps seeing and the page as they were; Leave stops it', async () => {
+  seeAs.start(shopCrew);
+  const barnTable = { ...table, appId: 'app2' };
+  mockApi({ ...routes, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'owner' }, { id: 'app2', name: 'Barn', role: 'owner' }] },
+    'GET /api/apps/app2/tables': { body: [barnTable] }, 'GET /api/tables/t1': { body: barnTable }, 'GET /api/tables/t1/records/r1': { body: record(1) },
+    'GET /api/tables/t1/records': { body: { items: [record(1)], nextCursor: null } }, 'GET /api/tables/t1/forms': { body: [{ id: 'default', tableId: 't1', name: 'All fields' }] } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const user = userEvent.setup();
+  const name = await screen.findByLabelText('Name');
+  await user.clear(name);
+  await user.type(name, 'Tractor one');
+  const banner = screen.getByRole('region', { name: 'Seeing as a role' });
+  await user.click(within(banner).getByRole('button', { name: 'Stop' }));
+  const question = await screen.findByRole('alertdialog');
+  await user.click(within(question).getByRole('button', { name: 'Stay' }));
+  expect(seeAs.current()).toMatchObject({ roleId: 'role1' });
+  expect(screen.getByLabelText('Name')).toHaveValue('Tractor one');
+  expect(screen.getByRole('region', { name: 'Seeing as a role' })).toBeInTheDocument();
+  await user.click(within(screen.getByRole('region', { name: 'Seeing as a role' })).getByRole('button', { name: 'Stop' }));
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Leave' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'Roles' })).toBeInTheDocument();
+  expect(seeAs.current()).toBeNull();
+});
+
+const SIGNED_OUT = { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in to continue' } } };
+
+test('the session ends and the same person signs in through the dialog: seeing goes on', async () => {
+  seeAs.start(shopCrew);
+  mockApi({ ...routes, 'GET /api/apps/app1/tables': SIGNED_OUT });
+  renderApp(<App />, '/apps/app1');
+  const dialog = await screen.findByRole('dialog', { name: 'Your session ended' });
+  mockApi({ ...routes, 'POST /api/auth/login': { body: {} } });
+  const user = userEvent.setup();
+  await user.type(within(dialog).getByLabelText('Password'), 'correct horse 1');
+  await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(seeAs.current()).toMatchObject({ roleId: 'role1', by: 'u1' });
+  expect(screen.getByRole('region', { name: 'Seeing as a role' })).toBeInTheDocument();
+  await waitFor(() => expect(headerOf('/api/apps/app1/tables')).toBe('app1/role1'));
+});
+
+test('the session ends and someone else signs in through the dialog: seeing ends before anything of the first is shown', async () => {
+  const reload = vi.spyOn(appReload, 'to').mockImplementation(() => undefined);
+  try {
+    seeAs.start(shopCrew);
+    mockApi({ ...routes, 'GET /api/apps/app1/tables': SIGNED_OUT });
+    renderApp(<App />, '/apps/app1');
+    const dialog = await screen.findByRole('dialog', { name: 'Your session ended' });
+    mockApi({ 'POST /api/auth/login': { body: {} }, 'GET /api/me': { body: { ...owner, userId: 'u2', email: 'sam@example.com' } } });
+    const user = userEvent.setup();
+    const email = within(dialog).getByLabelText('Email');
+    await user.clear(email);
+    await user.type(email, 'sam@example.com');
+    await user.type(within(dialog).getByLabelText('Password'), 'correct horse 1');
+    await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledWith('/'));
+    // Removed before the reload, so the page loaded for the next person has nothing of it.
+    expect([seeAs.current(), sessionStorage.getItem('shortline.seeAs')]).toEqual([null, null]);
+    expect(screen.queryByRole('region', { name: 'Seeing as a role' })).toBeNull();
+  } finally {
+    reload.mockRestore();
+  }
 });
