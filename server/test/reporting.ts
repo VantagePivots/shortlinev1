@@ -5,7 +5,8 @@ import { authorize, type AccessContext, type Authorize } from '../src/access/aut
 import { resolveAppContext } from '../src/access/context.js';
 import { RecordStore } from '../src/records/store.js';
 import { addField, createTable, getTable } from '../src/schema/service.js';
-import type { Pool } from '../src/db.js';
+import type { Pool, PoolClient } from '../src/db.js';
+import type { MockInstance } from 'vitest';
 import type { Harness } from './harness.js';
 
 export interface Workshop {
@@ -119,4 +120,43 @@ export async function plant(w: Workshop, n: number, row: (i: number) => { machin
      select $1, $1, 'WO ' || u.i, u.machine, u.status, u.due, u.cost
        from unnest($2::int[], $3::bigint[], $4::text[], $5::date[], $6::numeric[]) as u(i, machine, status, due, cost)`,
     [w.ctx.userId, rows.map((_, i) => i + 1), rows.map((r) => r.machine), rows.map((r) => r.status), rows.map((r) => r.due), rows.map((r) => r.cost)]);
+}
+
+/**
+ * Watches every connection the pool hands out through `connect()`: each statement sent on one is recorded, and `before`
+ * may act on a statement (or refuse it) before it is sent. `release` records what each connection was given back with.
+ * `restore` puts back what it replaced.
+ */
+export function watchConnections(w: { h: { pool: Pool } }, before: (sql: string) => Promise<void> = async () => undefined) {
+  const connect = w.h.pool.connect.bind(w.h.pool) as (...args: unknown[]) => Promise<PoolClient>;
+  const sent: string[] = [];
+  const released: unknown[] = [];
+  const spies = new Map<PoolClient, MockInstance>();
+  const spy = vi.spyOn(w.h.pool, 'connect').mockImplementation((async (...args: unknown[]) => {
+    if (args.length > 0) return connect(...args);
+    const client = await connect();
+    // A connection given out again is watched already: spying on it twice would make it call itself.
+    if (!spies.has(client)) {
+      const query = client.query.bind(client) as (...a: unknown[]) => Promise<unknown>;
+      spies.set(client, vi.spyOn(client, 'query').mockImplementation((async (...a: unknown[]) => {
+        sent.push(String(a[0]));
+        await before(String(a[0]));
+        return query(...a);
+      }) as never));
+    }
+    // The pool gives each checkout a release of its own, so this one is not put back.
+    const release = client.release.bind(client);
+    client.release = (err?: Error | boolean) => {
+      released.push(err);
+      release(err);
+    };
+    return client;
+  }) as never);
+  return {
+    sent, released,
+    restore() {
+      spy.mockRestore();
+      for (const s of spies.values()) s.mockRestore();
+    },
+  };
 }

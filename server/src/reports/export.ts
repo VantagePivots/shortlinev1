@@ -51,15 +51,22 @@ export interface ClearOptions { olderThanMs?: number; now?: () => Date; log?: (c
 
 /**
  * Removes the folders exports left in `dir`: those whose name starts `shortline-export-` and that last changed more than
- * `olderThanMs` (`STALE_EXPORT_MS`) ago, so another server making a file in the same directory keeps its own. Nothing
- * else is touched. Each entry is cleared on its own: one that cannot be read or removed is passed to `log` with its
- * error's code and the rest go on. It never rejects: a `dir` that is not there is nothing to clear, and one that cannot
- * be read is logged under its own path.
+ * `olderThanMs` (`STALE_EXPORT_MS`) ago, so another server making a file in the same directory keeps its own. An entry
+ * is judged by itself, not by what it points to, so a link of that name is removed whether or not its target is there.
+ * Nothing else is touched. Each entry is cleared on its own: one that cannot be read or removed is passed to `log` with
+ * its error's code and the rest go on. It never rejects: a `dir` that is not there is nothing to clear, one that cannot
+ * be read is logged under its own path, and a `log` that throws is passed over.
  */
 export async function clearExports(dir: string, opts: ClearOptions = {}): Promise<void> {
   const olderThanMs = opts.olderThanMs ?? STALE_EXPORT_MS;
   const now = (opts.now ?? (() => new Date()))().getTime();
-  const log = opts.log ?? (() => undefined);
+  const log = (code: string, name: string): void => {
+    try {
+      opts.log?.(code, name);
+    } catch {
+      // Clearing goes on whatever the log does.
+    }
+  };
   const codeOf = (err: unknown): string => String((err as { code?: unknown } | null)?.code ?? 'unknown');
   let names: string[];
   try {
@@ -71,7 +78,7 @@ export async function clearExports(dir: string, opts: ClearOptions = {}): Promis
   await Promise.all(names.filter((n) => n.startsWith(FOLDER_PREFIX)).map(async (n) => {
     const path = join(dir, n);
     try {
-      const { mtimeMs } = await fs.stat(path);
+      const { mtimeMs } = await fs.lstat(path);
       if (now - mtimeMs <= olderThanMs) return;
       await fs.rm(path, { recursive: true, force: true });
     } catch (err) {
@@ -132,16 +139,23 @@ async function removeAfterFailure(folder: string, log: StoreLog): Promise<void> 
  * written as its records are read, inside the record store's one read of them (`reportRecords`); a summary is run
  * (`summarise`) and refused when it was cut short, then written from its groups with each grouping's kind worked out as
  * the store works it out. The file is `report.<format>` in a folder of its own made in `opts.dir`.
+ *
+ * Once `opts.signal` is aborted (its request was abandoned) the export stops at the next step it can: a list before
+ * its next batch of records, a summary once it has been run; it then throws the signal's reason, its read is rolled
+ * back and its folder removed as for any failure.
  */
 export async function exportReport(
-  pool: Pool, store: RecordStore, ctx: AccessContext, reportId: string, format: ExportFormat, opts: { dir: string; now?: () => Date },
+  pool: Pool, store: RecordStore, ctx: AccessContext, reportId: string, format: ExportFormat,
+  opts: { dir: string; now?: () => Date; signal?: AbortSignal },
 ): Promise<ExportFile> {
   const now = opts.now ?? (() => new Date());
+  const { signal } = opts;
   return plainlyReports(store.log, 'read', async () => {
     const { name, body, table } = await storedReport(pool, ctx, reportId);
     const day = todayIn(await accountTimeZone(pool, ctx.accountId), now());
     let folder: string | null = null;
     try {
+      signal?.throwIfAborted();
       await fs.mkdir(opts.dir, { recursive: true });
       folder = await fs.mkdtemp(join(opts.dir, FOLDER_PREFIX));
       const path = join(folder, `report.${format}`);
@@ -149,9 +163,10 @@ export async function exportReport(
         await store.reportRecords(ctx, table, body, async (records) => {
           const { header, rows } = listLines(records);
           await writeFile(path, format, header, rows);
-        });
+        }, { signal });
       } else {
         const result = await store.summarise(ctx, table, body);
+        signal?.throwIfAborted();
         if (result.truncated) throw new AppError('invalid', REPORT_MESSAGES.exportTruncated);
         const scope = { fields: table.fields, tables: await scopeOf(pool, table) };
         const kinds = body.groups.map((g): ValueKind | null => {

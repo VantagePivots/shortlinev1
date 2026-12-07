@@ -1,5 +1,6 @@
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { REPORT_MESSAGES } from '@shortline/shared/reports';
 import { CUT_SHORT, fileNameOf } from '../api/client';
 import { App } from '../App';
 import { mockApiGated, owner, renderApp } from '../test-utils';
@@ -146,6 +147,21 @@ test('a file that did not arrive whole is not saved, and the page says so; a los
   await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("Can't reach Shortline. Check your connection and try again."));
   expect(saved).toEqual([]);
   expect(CUT_SHORT).toBe("The file didn't arrive whole, so it was not saved. Try again.");
+});
+
+test('a server making as many files as it makes at once refuses another in its own words, saving nothing; the button is free to press again', async () => {
+  const gate = exporting(json(503, { code: 'busy', message: REPORT_MESSAGES.exportBusy }));
+  renderApp(<App />, '/reports/rp1');
+  const user = userEvent.setup();
+  await screen.findByRole('table');
+  const csv = within(exportGroup()).getByRole('button', { name: 'CSV file' });
+  await user.click(csv);
+  await act(async () => { gate.release(); });
+  expect(await screen.findByRole('alert')).toHaveTextContent('Other files are being made right now. Try again in a moment.');
+  expect([saved, made]).toEqual([[], []]);
+  expect(statusLine()).toBeEmptyDOMElement();
+  expect(csv).toHaveFocus();
+  expect(csv).not.toHaveAttribute('aria-disabled');
 });
 
 test('a session that ended opens the sign-in dialog and shows no alert; nothing is saved, and the button is there to press again', async () => {

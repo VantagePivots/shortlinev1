@@ -20,7 +20,7 @@ test('the limits and messages of reports are stated once', () => {
   expect(REPORT_LIMITS).toEqual({
     maxReports: 100, maxColumns: 30, maxSortLevels: 3, maxTotals: 20, maxGroupLevels: 2, maxValues: 5, maxGroups: 1000, pageSize: 100,
     chartGroups: 50, chartSeries: 8, chartAcross: 12, homeReports: 8, tileRecords: 5, tileGroups: 8,
-    maxExportRecords: 50_000, exportBatch: 500, maxPrintRecords: 2_000,
+    maxExportRecords: 50_000, exportBatch: 500, maxPrintRecords: 2_000, exportsAtOnce: 3,
   });
   expect(REPORT_MESSAGES).toEqual({
     kind: 'Choose a list or a summary', columns: 'Choose the fields to show', columnGone: 'A field shown is no longer in this table.',
@@ -41,6 +41,7 @@ test('the limits and messages of reports are stated once', () => {
     exportTooMany: 'This report has more than 50,000 records, which is the most one file can hold. Narrow its filter and try again.',
     exportTruncated: "This summary has more than 1,000 groups, so it can't be exported whole. Narrow its filter and try again.",
     exportUnmade: "The file couldn't be made right now. Try again later.",
+    exportBusy: 'Other files are being made right now. Try again in a moment.',
   });
   expect(HOME_MESSAGES).toEqual({ reports: 'Choose reports of this app, each once', tooMany: 'Show up to 8 reports on the home page', changed: 'Someone else changed the home page while you were choosing.' });
   expect([CHART_TYPES.map((t) => CHART_NAMES[t]), COUNT_NAME]).toEqual([['Bar chart', 'Line chart', 'Pie chart'], 'Count of records']);

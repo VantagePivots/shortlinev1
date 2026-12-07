@@ -1,5 +1,9 @@
 import type { AppReportSummary, ListResult, ReportView, SummaryResult } from '@shortline/shared';
+import { promises as fs } from 'node:fs';
+import { request } from 'node:http';
+import { columnName, qualified, quoteIdent } from '../src/tenant/names.js';
 import { trackHarnesses } from './harness.js';
+import { watchConnections } from './reporting.js';
 
 const makeHarness = trackHarnesses();
 
@@ -373,4 +377,167 @@ test('a file that is gone before it can be sent answers busy as JSON, with none 
   }
   expect(warned).toEqual([[{ pgCode: '', pgMessage: 'ENOENT' }, 'reports export answered busy']]);
   expect(await fs.readdir(s.h.exportDir)).toEqual([]);
+});
+
+/** Open work orders added straight to the table, `n` of them. */
+async function moreOrders(s: Awaited<ReturnType<typeof setup>>, n: number) {
+  await s.h.pool.query(
+    `insert into ${qualified(s.o.accountId, s.orders)} (created_by, updated_by, ${quoteIdent(columnName(s.title))}, ${quoteIdent(columnName(s.status))}, ${quoteIdent(columnName(s.cost))})
+     select $1, $1, 'Work order ' || i, 'Open', 1 from generate_series(1, $2::int) as i`, [s.o.userId, n]);
+}
+
+const BEGIN = 'begin transaction isolation level repeatable read read only';
+const BUSY_FILES = { error: { code: 'busy', message: 'Other files are being made right now. Try again in a moment.' } };
+
+/** Holds each file's read at its start, until `release`; `waiting` is how many are held. `restore` puts back what it replaced. */
+function holdFiles(s: Awaited<ReturnType<typeof setup>>) {
+  const waiting: (() => void)[] = [];
+  const watch = watchConnections(s, async (sql) => {
+    if (sql === BEGIN) await new Promise<void>((resolve) => { waiting.push(resolve); });
+  });
+  return { watch, waiting, release: () => { for (const go of waiting.splice(0)) go(); } };
+}
+
+test('at most three files are made at once: a fourth is answered busy at once, as JSON, reading nothing; once they end new ones are taken', async () => {
+  const s = await setup();
+  const id = (await s.call('POST', `/api/tables/${s.orders}/reports`, s.body)).json().id as string;
+  const url = `/api/reports/${id}/export?format=csv`;
+  const hold = holdFiles(s);
+  try {
+    const three = [s.call('GET', url), s.call('GET', url), s.call('GET', url)];
+    await vi.waitFor(() => expect(hold.waiting.length).toBe(3));
+    const sent = hold.watch.sent.length;
+    const fourth = await s.call('GET', url);
+    expect([fourth.statusCode, fourth.headers['content-type'], fourth.json(), fourth.headers['content-disposition']])
+      .toEqual([503, 'application/json; charset=utf-8', BUSY_FILES, undefined]);
+    // Nothing was read for it on a connection of its own.
+    expect(hold.watch.sent.length).toBe(sent);
+    hold.release();
+    expect((await Promise.all(three)).map((r) => [r.statusCode, r.body])).toEqual(Array.from({ length: 3 }, () => [200, '﻿Title,Cost\r\nLeak,0.1\r\n']));
+    // Each file's place is given back as its file is removed, once it is sent.
+    await vi.waitFor(async () => expect(await fs.readdir(s.h.exportDir)).toEqual([]));
+    const again = [s.call('GET', url), s.call('GET', url), s.call('GET', url)];
+    await vi.waitFor(() => expect(hold.waiting.length).toBe(3));
+    hold.release();
+    expect((await Promise.all(again)).map((r) => r.statusCode)).toEqual([200, 200, 200]);
+  } finally {
+    hold.watch.restore();
+  }
+});
+
+test('every way an export ends gives its place back: a refused format, a report not found, a failed read of the report, a report that needs changing and a file that cannot be opened', async () => {
+  const s = await setup();
+  const id = (await s.call('POST', `/api/tables/${s.orders}/reports`, s.body)).json().id as string;
+  const url = `/api/reports/${id}/export?format=csv`;
+  expect((await s.call('GET', `/api/reports/${id}/export?format=pdf`)).statusCode).toBe(422);
+  expect((await s.call('GET', '/api/reports/00000000-0000-4000-8000-000000000000/export?format=csv')).statusCode).toBe(404);
+  // The report's own read, after it was found, meets a deadlock.
+  const query = s.h.pool.query.bind(s.h.pool) as (...a: unknown[]) => Promise<unknown>;
+  let failed = false;
+  const read = vi.spyOn(s.h.pool, 'query').mockImplementation((async (...a: unknown[]) => {
+    if (!failed && String(a[0]).includes('r.definition')) {
+      failed = true;
+      throw Object.assign(new Error('deadlock detected'), { code: '40P01' });
+    }
+    return query(...a);
+  }) as never);
+  try {
+    expect((await s.call('GET', url)).json()).toEqual({ error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } });
+  } finally {
+    read.mockRestore();
+  }
+  expect(failed).toBe(true);
+  const original = fs.open;
+  const open = vi.spyOn(fs, 'open').mockImplementation((async (path: string, ...rest: unknown[]) => {
+    if (String(path).includes('shortline-export-')) throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+    return (original as (...a: unknown[]) => unknown)(path, ...rest);
+  }) as typeof fs.open);
+  try {
+    expect((await s.call('GET', url)).json()).toEqual({ error: { code: 'busy', message: "The file couldn't be made right now. Try again later." } });
+  } finally {
+    open.mockRestore();
+  }
+  const total = (await s.call('POST', `/api/tables/${s.orders}/fields`, { name: 'Twice', type: 'formula', config: { expression: '[Cost] * 2' } })).json().id as string;
+  const broken = (await s.call('POST', `/api/tables/${s.orders}/reports`, { ...s.body, name: 'Twice', columns: [s.title, total], totals: [{ fieldId: total, fn: 'sum' }] })).json().id as string;
+  expect((await s.call('PATCH', `/api/fields/${total}`, { config: { expression: '"x"' } })).statusCode).toBe(200);
+  expect((await s.call('GET', `/api/reports/${broken}/export?format=csv`)).statusCode).toBe(422);
+  // Every place is free: three files are made at once, and a fourth waits for none of them.
+  const hold = holdFiles(s);
+  try {
+    const three = [s.call('GET', url), s.call('GET', url), s.call('GET', url)];
+    await vi.waitFor(() => expect(hold.waiting.length).toBe(3));
+    expect((await s.call('GET', url)).json()).toEqual(BUSY_FILES);
+    hold.release();
+    expect((await Promise.all(three)).map((r) => r.statusCode)).toEqual([200, 200, 200]);
+  } finally {
+    hold.watch.restore();
+  }
+});
+
+test('an export abandoned while its file is made stops: no batch after the one being read, its read rolled back, its connection and place given back, nothing left and nothing logged above info; one answered in full is not abandoned', async () => {
+  const s = await setup();
+  await moreOrders(s, 1200);
+  const id = (await s.call('POST', `/api/tables/${s.orders}/reports`, s.body)).json().id as string;
+  const path = `/api/reports/${id}/export?format=csv`;
+  await s.h.app.listen({ port: 0, host: '127.0.0.1' });
+  const { port } = s.h.app.server.address() as { port: number };
+  const info = vi.spyOn(s.h.app.log, 'info');
+  const louder = (['warn', 'error', 'fatal'] as const).map((level) => vi.spyOn(s.h.app.log, level));
+  const batch = (sql: string) => sql.includes('= any(');
+  // The client's side of the request asked for, and every connection the server takes.
+  let asking: ReturnType<typeof request> | null = null;
+  const sockets: import('node:net').Socket[] = [];
+  s.h.app.server.on('connection', (socket) => sockets.push(socket));
+  const watch = watchConnections(s, async (sql) => {
+    if (!batch(sql) || asking === null) return;
+    // As the first batch is read, the person goes away: the connection is closed, as the server sees it, before the
+    // batch is answered.
+    const going = asking;
+    asking = null;
+    going.destroy();
+    await vi.waitFor(() => expect(sockets.at(-1)!.destroyed).toBe(true));
+  });
+  try {
+    // In full first: every byte, read inside one transaction that is committed.
+    const whole = await new Promise<{ status: number | undefined; size: number }>((resolve, reject) => {
+      const req = request({ port, host: '127.0.0.1', path, headers: { cookie: s.o.cookie } }, (res) => {
+        let size = 0;
+        res.on('data', (chunk: Buffer) => { size += chunk.length; });
+        res.on('end', () => resolve({ status: res.statusCode, size }));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(whole.status).toBe(200);
+    expect(whole.size).toBeGreaterThan(1200 * 10);
+    expect([watch.sent.filter(batch).length, watch.sent.at(-1)]).toEqual([3, 'commit']);
+    await vi.waitFor(async () => expect(await fs.readdir(s.h.exportDir)).toEqual([]));
+    expect(info.mock.calls.filter((c) => c.includes('reports export abandoned'))).toEqual([]);
+
+    watch.sent.length = 0;
+    asking = request({ port, host: '127.0.0.1', path, headers: { cookie: s.o.cookie, connection: 'close' } });
+    asking.on('error', () => undefined);
+    asking.end();
+    await vi.waitFor(() => expect(info.mock.calls.filter((c) => c.includes('reports export abandoned'))).toHaveLength(1));
+    expect([watch.sent.filter(batch).length, watch.sent.at(-1)]).toEqual([1, 'rollback']);
+  } finally {
+    watch.restore();
+    info.mockRestore();
+    for (const spy of louder) spy.mockRestore();
+  }
+  expect(s.h.pool.totalCount - s.h.pool.idleCount).toBe(0);
+  expect(await fs.readdir(s.h.exportDir)).toEqual([]);
+  expect(louder.map((spy) => spy.mock.calls)).toEqual([[], [], []]);
+  // Its place was given back: three more are made at once.
+  const url = path;
+  const hold = holdFiles(s);
+  try {
+    const three = [s.call('GET', url), s.call('GET', url), s.call('GET', url)];
+    await vi.waitFor(() => expect(hold.waiting.length).toBe(3));
+    expect((await s.call('GET', url)).json()).toEqual(BUSY_FILES);
+    hold.release();
+    expect((await Promise.all(three)).map((r) => r.statusCode)).toEqual([200, 200, 200]);
+  } finally {
+    hold.watch.restore();
+  }
 });

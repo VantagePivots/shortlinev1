@@ -1,5 +1,5 @@
 import { promises as fs } from 'node:fs';
-import { mkdir, readFile, readdir, utimes, writeFile } from 'node:fs/promises';
+import { lutimes, mkdir, readFile, readdir, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { strFromU8, unzipSync } from 'fflate';
 import type { ReportBody } from '@shortline/shared';
@@ -10,7 +10,7 @@ import { createReport } from '../src/reports/service.js';
 import { addField } from '../src/schema/service.js';
 import { storedFile } from './files.js';
 import { trackHarnesses } from './harness.js';
-import { NOW, buildWorkshop, list, plant, summary, type Workshop } from './reporting.js';
+import { NOW, buildWorkshop, list, plant, summary, watchConnections, type Workshop } from './reporting.js';
 
 const makeHarness = trackHarnesses();
 
@@ -143,6 +143,75 @@ test('a folder a start-up cannot clear is told of and passed over: the others ar
   }
   expect(told).toEqual([['EPERM', 'shortline-export-stuck']]);
   expect(await readdir(h.exportDir)).toEqual(['shortline-export-stuck']);
+});
+
+test('a link left with a folder\'s name is judged by itself and removed, whether or not what it points to is there', async () => {
+  const h = await makeHarness();
+  const longAgo = new Date(Date.now() - STALE_EXPORT_MS - 60_000);
+  await mkdir(h.exportDir, { recursive: true });
+  await symlink(join(h.exportDir, 'gone-long-ago'), join(h.exportDir, 'shortline-export-dangling'));
+  await lutimes(join(h.exportDir, 'shortline-export-dangling'), longAgo, longAgo);
+  const told: [string, string][] = [];
+  await clearExports(h.exportDir, { log: (code, name) => { told.push([code, name]); } });
+  expect([told, await readdir(h.exportDir)]).toEqual([[], []]);
+});
+
+test('a log that throws cannot stop the clearing: every other folder is cleared and it still resolves', async () => {
+  const h = await makeHarness();
+  const longAgo = new Date(Date.now() - STALE_EXPORT_MS - 60_000);
+  for (const name of ['shortline-export-stuck', 'shortline-export-old']) {
+    await mkdir(join(h.exportDir, name), { recursive: true });
+    await utimes(join(h.exportDir, name), longAgo, longAgo);
+  }
+  const original = fs.rm;
+  const rm = vi.spyOn(fs, 'rm').mockImplementation(((path: string, options?: object) => (String(path).endsWith('stuck')
+    ? Promise.reject(Object.assign(new Error('operation not permitted'), { code: 'EPERM' }))
+    : original(path, options))) as typeof fs.rm);
+  try {
+    await expect(clearExports(h.exportDir, { log: () => { throw new Error('the log is gone'); } })).resolves.toBeUndefined();
+    await expect(clearExports(join(h.exportDir, 'shortline-export-stuck', 'not-a-dir', 'x'), { log: () => { throw new Error('the log is gone'); } })).resolves.toBeUndefined();
+  } finally {
+    rm.mockRestore();
+  }
+  expect(await readdir(h.exportDir)).toEqual(['shortline-export-stuck']);
+});
+
+test('an export whose request is abandoned after its first batch asks for no other: its read is rolled back, its connection given back and its folder removed', async () => {
+  const w = await buildWorkshop(makeHarness);
+  await plant(w, 1200, () => ({ machine: null, status: 'Open', due: null, cost: '1' }));
+  const report = await createReport(w.h.pool, w.store, w.ctx, w.workOrders.id, { name: 'Every order', ...list({ columns: [w.f.title, w.f.cost] }) });
+  const abandon = new AbortController();
+  const batch = (sql: string) => sql.includes('= any(');
+  const watch = watchConnections(w, async (sql) => {
+    if (batch(sql)) abandon.abort();
+  });
+  try {
+    await expect(exportReport(w.h.pool, w.store, w.ctx, report.id, 'xlsx', { ...opts(w), signal: abandon.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect([watch.sent.filter(batch).length, watch.sent.at(-1)]).toEqual([1, 'rollback']);
+  } finally {
+    watch.restore();
+  }
+  expect(w.h.pool.totalCount - w.h.pool.idleCount).toBe(0);
+  expect(await readdir(w.h.exportDir)).toEqual([]);
+});
+
+test('a summary whose request is abandoned while it runs writes nothing and leaves no folder', async () => {
+  const w = await buildWorkshop(makeHarness);
+  await w.order({ title: 'a', status: 'Open' });
+  const report = await createReport(w.h.pool, w.store, w.ctx, w.workOrders.id, { name: 'By status', ...summary({ groups: [{ fieldId: w.f.status, bucket: null, dir: 'asc' }] }) });
+  const abandon = new AbortController();
+  const summarise = w.store.summarise.bind(w.store);
+  const run = vi.spyOn(w.store, 'summarise').mockImplementation(async (...args) => {
+    const result = await summarise(...args);
+    abandon.abort();
+    return result;
+  });
+  try {
+    await expect(exportReport(w.h.pool, w.store, w.ctx, report.id, 'csv', { ...opts(w), signal: abandon.signal })).rejects.toMatchObject({ name: 'AbortError' });
+  } finally {
+    run.mockRestore();
+  }
+  expect(await readdir(w.h.exportDir)).toEqual([]);
 });
 
 test('text a spreadsheet would run is guarded from every source: a linked record\'s name, a choice, a file\'s name, a text formula, a field\'s name and a group\'s name', async () => {

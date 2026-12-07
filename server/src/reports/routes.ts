@@ -11,7 +11,7 @@ import { AppError } from '../errors.js';
 import { contentDisposition } from '../files/routes.js';
 import { notFound } from '../lib/common.js';
 import { RecordStore } from '../records/store.js';
-import { EXPORT_FORMATS, exportReport, exportUnmade } from './export.js';
+import { EXPORT_FORMATS, exportReport, exportUnmade, type ExportFile } from './export.js';
 import {
   createReport, deleteReport, listAppReports, listReports, previewReport, readReport, reorderReports, runReport,
   tableIdOfReport, updateReport,
@@ -55,6 +55,8 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
   const exportDir = deps.exportDir ?? tmpdir();
   const store = new RecordStore(pool, authorize, { log: app.log });
   const guard = { preHandler: app.requireUser };
+  // Files being made or sent by this server, at most `REPORT_LIMITS.exportsAtOnce`.
+  let exporting = 0;
 
   /** The caller's context for the table a report belongs to; not_found for any id that names no report. */
   async function reportContext(me: Me, reportId: string) {
@@ -106,10 +108,39 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
 
   // The whole file is made, and opened, before any header of it is set, so every failure is the usual JSON answer with
   // no file headers. Once the file is sent, or its answer abandoned, its stream closes the file and the file is removed.
+  // A file takes one of the server's places for files from once its report is found until then, or until it fails; when
+  // every place is taken the request is answered busy at once. A request abandoned while its file is made (its
+  // connection closed before the answer was sent) stops the making: nothing is left, and it is no failure.
   app.get<{ Params: { reportId: string } }>('/api/reports/:reportId/export', guard, async (req, reply) => {
     const format = formatOf(req.query);
     const ctx = await reportContext(req.me, req.params.reportId);
-    const file = await exportReport(pool, store, ctx, req.params.reportId, format, { dir: exportDir });
+    if (exporting >= REPORT_LIMITS.exportsAtOnce) throw new AppError('busy', REPORT_MESSAGES.exportBusy);
+    exporting += 1;
+    let placeHeld = true;
+    const givePlaceBack = () => {
+      if (placeHeld) exporting -= 1;
+      placeHeld = false;
+    };
+    // The answer's 'close' comes once it is sent, or when its connection closes first: only the second is abandoning it.
+    const abandon = new AbortController();
+    const closed = () => {
+      if (!reply.raw.writableFinished) abandon.abort();
+    };
+    reply.raw.once('close', closed);
+    // Gone already, while the report was found.
+    if (req.raw.socket.destroyed) abandon.abort();
+    let file: ExportFile;
+    try {
+      file = await exportReport(pool, store, ctx, req.params.reportId, format, { dir: exportDir, signal: abandon.signal });
+    } catch (err) {
+      givePlaceBack();
+      if (!abandon.signal.aborted) throw err;
+      app.log.info('reports export abandoned');
+      // Nobody is waiting for an answer.
+      return reply.hijack();
+    } finally {
+      reply.raw.off('close', closed);
+    }
     const removeFile = (): Promise<void> => file.remove().catch((err: unknown) => {
       app.log.warn({ code: (err as { code?: unknown }).code }, 'reports export file not removed');
     });
@@ -117,6 +148,7 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
     try {
       handle = await fs.open(file.path, 'r');
     } catch (err) {
+      givePlaceBack();
       await removeFile();
       throw exportUnmade(err, store.log);
     }
@@ -124,12 +156,16 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
     try {
       body = handle.createReadStream();
     } catch (err) {
+      givePlaceBack();
       await handle.close().catch(() => undefined);
       await removeFile();
       throw err;
     }
     // The stream closes the file when it ends or is destroyed, the answer abandoned included.
-    body.once('close', () => void removeFile());
+    body.once('close', () => {
+      givePlaceBack();
+      void removeFile();
+    });
     const size = String(file.size);
     return reply.headers({
       'content-type': file.contentType,

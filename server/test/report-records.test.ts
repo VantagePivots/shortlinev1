@@ -8,7 +8,7 @@ import { storedFile } from './files.js';
 import { columnName, qualified, quoteIdent } from '../src/tenant/names.js';
 import { trackHarnesses } from './harness.js';
 import { byTable, hide } from './shop.js';
-import { NOW, buildWorkshop, list, plant, summary, type Workshop } from './reporting.js';
+import { NOW, buildWorkshop, list, plant, summary, watchConnections, type Workshop } from './reporting.js';
 
 const makeHarness = trackHarnesses();
 const col = (id: string) => quoteIdent(columnName(id));
@@ -230,45 +230,6 @@ test('a field dropped just before the records are chosen answers that someone is
   expect(w.h.pool.totalCount - w.h.pool.idleCount).toBe(0);
 });
 
-/**
- * Watches every connection the pool hands out through `connect()`: each statement sent on one is recorded, and `before`
- * may act on a statement (or refuse it) before it is sent. `release` records what each connection was given back with.
- * `restore` puts back what it replaced.
- */
-function watchConnections(w: Workshop, before: (sql: string) => Promise<void> = async () => undefined) {
-  const connect = w.h.pool.connect.bind(w.h.pool) as (...args: unknown[]) => Promise<PoolClient>;
-  const sent: string[] = [];
-  const released: unknown[] = [];
-  const spies = new Map<PoolClient, MockInstance>();
-  const spy = vi.spyOn(w.h.pool, 'connect').mockImplementation((async (...args: unknown[]) => {
-    if (args.length > 0) return connect(...args);
-    const client = await connect();
-    // A connection given out again is watched already: spying on it twice would make it call itself.
-    if (!spies.has(client)) {
-      const query = client.query.bind(client) as (...a: unknown[]) => Promise<unknown>;
-      spies.set(client, vi.spyOn(client, 'query').mockImplementation((async (...a: unknown[]) => {
-        sent.push(String(a[0]));
-        await before(String(a[0]));
-        return query(...a);
-      }) as never));
-    }
-    // The pool gives each checkout a release of its own, so this one is not put back.
-    const release = client.release.bind(client);
-    client.release = (err?: Error | boolean) => {
-      released.push(err);
-      release(err);
-    };
-    return client;
-  }) as never);
-  return {
-    sent, released,
-    restore() {
-      spy.mockRestore();
-      for (const s of spies.values()) s.mockRestore();
-    },
-  };
-}
-
 const ENDED = 'The records of a report were asked for after its read had ended';
 
 describe('the records of a file are read while its read is open, and never after', () => {
@@ -315,6 +276,71 @@ describe('the records of a file are read while its read is open, and never after
       expect(watch.sent.at(-1)).toBe('rollback');
       await expect(kept!.next()).rejects.toThrow(ENDED);
       expect(watch.sent.length).toBe(sent);
+    } finally {
+      watch.restore();
+    }
+    expect(w.h.pool.totalCount - w.h.pool.idleCount).toBe(0);
+  });
+});
+
+describe('a batch being read as the read ends sends nothing after it', () => {
+  test('a batch asked for and not waited for: its records\' statement is answered, then nothing more is sent, not even its files', async () => {
+    const w = await buildWorkshop(makeHarness);
+    const photo = (await addField(w.h.pool, w.ctx, w.workOrders.id, { name: 'Photo', type: 'attachment' })).id;
+    await w.reload();
+    await w.order({ title: 'a' });
+    const watch = watchConnections(w);
+    let pending: Promise<unknown> | null = null;
+    try {
+      await w.store.reportRecords(w.ctx, w.workOrders, list({ columns: [w.f.title, photo] }), async (r) => {
+        pending = r.batches().next();
+        // It settles while the commit is out, before this test looks at it.
+        pending.catch(() => undefined);
+      });
+      await expect(pending).rejects.toThrow(ENDED);
+      // The records' statement went out before the commit, and nothing after it.
+      const commit = watch.sent.indexOf('commit');
+      expect([watch.sent.filter((sql) => sql.includes('= any(')).length, commit, watch.sent.length]).toEqual([1, watch.sent.length - 1, commit + 1]);
+    } finally {
+      watch.restore();
+    }
+    expect(w.h.pool.totalCount - w.h.pool.idleCount).toBe(0);
+  });
+
+  test('the read has ended before its commit is sent: batches asked for then are refused', async () => {
+    const w = await buildWorkshop(makeHarness);
+    await w.order({ title: 'a' });
+    let held: ReportRecords | null = null;
+    let atCommit = '';
+    const watch = watchConnections(w, async (sql) => {
+      if (sql !== 'commit') return;
+      try {
+        held!.batches();
+        atCommit = 'given';
+      } catch (err) {
+        atCommit = (err as Error).message;
+      }
+    });
+    try {
+      await w.store.reportRecords(w.ctx, w.workOrders, list({ columns: [w.f.title] }), async (r) => {
+        held = r;
+      });
+    } finally {
+      watch.restore();
+    }
+    expect(atCommit).toBe(ENDED);
+  });
+
+  test('a read whose request is abandoned: the next batch asked for throws the signal\'s reason and nothing more is read', async () => {
+    const w = await buildWorkshop(makeHarness);
+    await plant(w, 1200, () => ({ machine: null, status: 'Open', due: null, cost: '1' }));
+    const abandon = new AbortController();
+    const watch = watchConnections(w);
+    try {
+      await expect(w.store.reportRecords(w.ctx, w.workOrders, list({ columns: [w.f.title] }), async (r) => {
+        for await (const _ of r.batches()) abandon.abort();
+      }, { signal: abandon.signal })).rejects.toMatchObject({ name: 'AbortError' });
+      expect([watch.sent.filter((sql) => sql.includes('= any(')).length, watch.sent.at(-1)]).toEqual([1, 'rollback']);
     } finally {
       watch.restore();
     }

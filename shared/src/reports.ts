@@ -14,6 +14,7 @@ export const REPORT_LIMITS = {
   chartGroups: 50, chartSeries: 8, chartAcross: 12,          // first-level groups drawn; series or slices drawn; the most groups a standing bar chart has
   homeReports: 8, tileRecords: 5, tileGroups: 8,              // reports on a home page; a list tile's records; a summary tile's groups
   maxExportRecords: 50_000, exportBatch: 500, maxPrintRecords: 2_000,
+  exportsAtOnce: 3,                                            // files a server process makes at once
 } as const;
 
 export const TOTAL_FNS: readonly TotalFn[] = ['sum', 'avg', 'min', 'max'];
@@ -64,6 +65,7 @@ export const REPORT_MESSAGES = {
   exportTooMany: 'This report has more than 50,000 records, which is the most one file can hold. Narrow its filter and try again.',
   exportTruncated: "This summary has more than 1,000 groups, so it can't be exported whole. Narrow its filter and try again.",
   exportUnmade: "The file couldn't be made right now. Try again later.",
+  exportBusy: 'Other files are being made right now. Try again in a moment.',
 } as const;
 
 export const HOME_MESSAGES = {

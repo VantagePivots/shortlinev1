@@ -606,10 +606,13 @@ export class RecordStore {
     return this.readIdsOn(this.pool, ctx, table, start, ids, rowToDto);
   }
 
-  /** As `readInOrder`, read on `q`, each record made by `make` from its row. */
+  /**
+   * As `readInOrder`, read on `q`, each record made by `make` from its row. `between` is called after the records are
+   * read and before their files are: it throws to send nothing more.
+   */
   private async readIdsOn<R extends { id: string; values: Record<string, unknown> }>(
     q: Queryable, ctx: AccessContext, table: TableDef, start: ReportStart, ids: readonly string[],
-    make: (plan: ReadPlan, row: Row) => R,
+    make: (plan: ReadPlan, row: Row) => R, between: () => void = () => undefined,
   ): Promise<R[]> {
     if (ids.length === 0) return [];
     const { full, decision } = start;
@@ -622,6 +625,7 @@ export class RecordStore {
       `select ${full.select} from ${qualified(ctx.accountId, table.id)} as r${full.from} where ${where.join(' and ')}`, this.bound(p));
     const byId = new Map(rows.map((row) => [String(row.id), make(full, row)]));
     const records = ids.map((id) => byId.get(id)).filter((r): r is R => r !== undefined);
+    between();
     return this.fillFiles(q, ctx, table, full, records);
   }
 
@@ -795,12 +799,16 @@ export class RecordStore {
    * before `use` is called. The transaction is committed once `use` returns and rolled back when anything throws; the
    * connection is given back either way (with the rollback's error when that failed, so the pool drops it). The records
    * are `use`'s to read before it settles: `batches()`, or a batch of it, asked for after that throws a plain `Error`,
-   * a mistake in the caller, and sends nothing on the connection it no longer holds. Each statement runs under the pool's time limit, and errors are answered as a
-   * run's are (`reportGuarded`).
+   * a mistake in the caller, and sends nothing on the connection it no longer holds; a batch whose records were being
+   * read when `use` settled sends nothing after them. Once `signal` is aborted (the file's request was abandoned) a batch
+   * asked for throws the signal's reason, before each of its statements, and the read ends as any failure does. Each
+   * statement runs under the pool's time limit, and errors are answered as a run's are (`reportGuarded`).
    */
   async reportRecords<T>(
     ctx: AccessContext, table: TableDef, body: { filter: Filter } & ListParts, use: (records: ReportRecords) => Promise<T>,
+    opts: { signal?: AbortSignal } = {},
   ): Promise<T> {
+    const { signal } = opts;
     return this.reportGuarded(async () => {
       const start = await this.reportStart(ctx, table, body);
       const { report, chooseParams: p } = start;
@@ -832,10 +840,15 @@ export class RecordStore {
         const chosen = (await client.query<{ _rid: string }>(sql, values)).rows.map((r) => r._rid);
         if (chosen.length > most) throw new AppError('invalid', REPORT_MESSAGES.exportTooMany);
         const size = REPORT_LIMITS.exportBatch;
-        const read = (batch: readonly string[]) => this.readIdsOn(client, ctx, table, start, batch, rowToExport);
+        // Before each statement of a batch: nothing is sent once the read has ended or its request was abandoned.
+        const goOn = () => {
+          if (ended) throw over();
+          signal?.throwIfAborted();
+        };
+        const read = (batch: readonly string[]) => this.readIdsOn(client, ctx, table, start, batch, rowToExport, goOn);
         async function* batches(): AsyncGenerator<ExportRecord[]> {
           for (let at = 0; at < chosen.length; at += size) {
-            if (ended) throw over();
+            goOn();
             yield await read(chosen.slice(at, at + size));
           }
         }
