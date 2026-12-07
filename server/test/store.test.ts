@@ -282,7 +282,7 @@ test('a record filter with several placeholders is renumbered correctly alongsid
   expect(names).toEqual(['e', 'd', 'c', 'b', 'a']);
 });
 
-test('authorize is asked for view, view, add, change, delete in that order', async () => {
+test('authorize is asked for what each call needs: a write asks for its own decision and then for view, which its answer is read under', async () => {
   const seen: Action[] = [];
   const spy: Authorize = async (_c, action) => { seen.push(action); return allowAll()(_c, action, null); };
   const { h, ctx, table, name } = await setup();
@@ -292,19 +292,18 @@ test('authorize is asked for view, view, add, change, delete in that order', asy
   await s.get(ctx, table, r.id);
   await s.update(ctx, table, r.id, 1, {});
   await s.delete(ctx, table, r.id);
-  expect(seen).toEqual(['add', 'view', 'view', 'change', 'delete']);
+  expect(seen).toEqual(['add', 'view', 'view', 'view', 'change', 'view', 'delete']);
 });
 
 test('a denied decision is forbidden for every method', async () => {
   const { h, ctx, table, store, name } = await setup();
   const r = await store.create(ctx, table, { [name]: 'x' });
   const s = new RecordStore(h.pool, deny);
-  const msg = "You don't have access to this table";
-  const calls: Array<Promise<unknown>> = [
-    s.list(ctx, table, {}), s.get(ctx, table, r.id), s.create(ctx, table, { [name]: 'y' }),
-    s.update(ctx, table, r.id, 1, { [name]: 'z' }), s.delete(ctx, table, r.id),
-  ];
-  for (const c of calls) await expect(c).rejects.toMatchObject({ code: 'forbidden', message: msg });
+  await expect(s.list(ctx, table, {})).rejects.toMatchObject({ code: 'forbidden', message: "You don't have access to this table" });
+  await expect(s.get(ctx, table, r.id)).rejects.toMatchObject({ code: 'forbidden', message: "You don't have access to this table" });
+  await expect(s.create(ctx, table, { [name]: 'y' })).rejects.toMatchObject({ code: 'forbidden', message: "Your role can't add records to this table." });
+  await expect(s.update(ctx, table, r.id, 1, { [name]: 'z' })).rejects.toMatchObject({ code: 'forbidden', message: "Your role can't change records in this table." });
+  await expect(s.delete(ctx, table, r.id)).rejects.toMatchObject({ code: 'forbidden', message: "Your role can't delete records in this table." });
   expect((await store.get(ctx, table, r.id)).values[name]).toBe('x');
 });
 

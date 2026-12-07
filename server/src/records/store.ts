@@ -1,13 +1,13 @@
 import type {
-  FieldDef, Filter, GroupValue, ListGroupHead, ListParts, ListResult, Page, RecordDto, ReportBody, ReportGroup, SummaryGroup, SummaryParts, SummaryResult,
+  FieldDef, Filter, GroupValue, LinkConfig, ListGroupHead, ListParts, ListResult, Page, RecordDto, ReportBody, ReportGroup, SummaryGroup, SummaryParts, SummaryResult,
   TableDef, TotalValue, ValueKind,
 } from '@shortline/shared';
 import type { AccessContext, Action, Authorize, Decision } from '../access/authorize.js';
 import { meOf } from '../access/context.js';
 import { FILTER_MESSAGES, fieldValueKind, isRecordId } from '@shortline/shared/filter';
-import { todayIn } from '@shortline/shared/forms';
+import { UNKNOWN_FIELD, todayIn } from '@shortline/shared/forms';
 import { EMPTY_GROUP, REPORT_LIMITS, REPORT_MESSAGES, checkReport, groupLabel, reportFieldUses } from '@shortline/shared/reports';
-import { PERSON_MESSAGES } from '@shortline/shared/roles';
+import { PERSON_MESSAGES, ROLE_MESSAGES, linkedFromText } from '@shortline/shared/roles';
 import { peopleOfApp } from '../accounts/people.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
@@ -22,7 +22,7 @@ import { Params } from './params.js';
 import type { ExportRecord } from '../export/rows.js';
 import { ValueLevel, foldText, groupSql, totalSql, type GroupSql } from './reportSql.js';
 import { buildReadPlan, relatedTableIds, rowToDto, rowToExport, type ReadPlan, type Related, type RelatedTable, type SortCast } from './readPlan.js';
-import { checkValue, validateRecordInput } from './validate.js';
+import { FIELD_REQUIRED, checkFileIds, checkValue, isMissingInput, validateRecordInput, type Validated } from './validate.js';
 
 export interface ListOptions {
   limit?: number; cursor?: string; sort?: string; dir?: 'asc' | 'desc';   // sort: field id or 'id'
@@ -38,6 +38,22 @@ const SORT_NUMBER_RE = /^-?\d{1,30}(\.\d{1,6})?$/;
 const MAX_SEARCH = 100;
 
 const badCursor = () => new AppError('invalid', 'That page link is no longer valid');
+
+/** What a refused action answers: a read in the words it always had, a write or an export in the role's own. */
+const REFUSED: Record<Action, string> = {
+  view: "You don't have access to this table",
+  design: "You don't have access to this table",
+  add: ROLE_MESSAGES.cantAdd,
+  change: ROLE_MESSAGES.cantChange,
+  delete: ROLE_MESSAGES.cantDelete,
+  export: ROLE_MESSAGES.cantExport,
+};
+
+/** Left out of a save, or sent as nothing: undefined, null or ''. */
+const leftEmpty = (input: Record<string, unknown>, id: string): boolean =>
+  !Object.hasOwn(input, id) || input[id] === undefined || input[id] === null || input[id] === '';
+
+const LINK_GONE = 'That record no longer exists';
 
 /** The most values Postgres takes bound to one statement. */
 export const MAX_BOUND_VALUES = 65_535;
@@ -217,8 +233,8 @@ export class RecordStore {
    * all when there are any; gives the checked values otherwise.
    */
   private async checkedInput(
-    ctx: AccessContext, fields: FieldDef[], input: Record<string, unknown>, checked: ReturnType<typeof validateRecordInput>,
-  ): Promise<Extract<ReturnType<typeof validateRecordInput>, { ok: true }>> {
+    ctx: AccessContext, fields: FieldDef[], input: Record<string, unknown>, checked: Validated,
+  ): Promise<Extract<Validated, { ok: true }>> {
     const problems: Record<string, string> = checked.ok ? {} : { ...checked.fields };
     const sent = new Map<string, string>();
     for (const f of fields) {
@@ -234,10 +250,10 @@ export class RecordStore {
     return checked;
   }
 
-  /** Asks `authorize` first, then refuses a table that is not in the caller's app. */
+  /** Asks `authorize` first, refusing in the action's own words (`REFUSED`), then refuses a table that is not in the caller's app. */
   private async decide(ctx: AccessContext, table: TableDef, action: Action): Promise<Decision> {
     const decision = await this.authorize(ctx, action, table.id);
-    if (!decision.allowed) throw new AppError('forbidden', "You don't have access to this table");
+    if (!decision.allowed) throw new AppError('forbidden', REFUSED[action]);
     if (table.appId !== ctx.appId) throw notFound();
     return decision;
   }
@@ -416,33 +432,38 @@ export class RecordStore {
   }
 
   /**
-   * Runs a write that returns only the record id, then reads that record back on the same client, so a failed
-   * read-back leaves nothing written and a self-link rollup sees the row just written. The read-back is not
-   * filtered by the record filter, as stage 1's `returning` was not. Resolves to undefined when the write matched nothing.
-   * The write may change the record's files after its row (see `saveFiles`); the read-back reads them on the same client.
+   * Runs a write that returns only the record id, then reads that record back on the same client as a read: with the
+   * plan of the writer's `view` decision and under its record filter. A failed read-back leaves nothing written, and a
+   * self-link rollup sees the row just written. When the row was written and the read-back finds nothing, the record as
+   * saved is one its writer cannot see: the whole write is rolled back and answered `ROLE_MESSAGES.outOfSight`.
+   * Resolves to undefined when the write matched nothing. The write may change the record's files after its row (see
+   * `saveFiles`); the read-back reads them on the same client.
    */
   private async writeAndRead(
-    ctx: AccessContext, table: TableDef, decision: Decision, write: (c: PoolClient) => Promise<Row | undefined>,
+    ctx: AccessContext, table: TableDef, view: Decision, write: (c: PoolClient) => Promise<Row | undefined>,
   ): Promise<RecordDto | undefined> {
     // Built before the transaction so that no second connection is taken while this one is held.
     const p = new Params();
-    const plan = await this.plan(ctx, table, decision, p);
-    // Checked before anything is written; the read-back binds one value more, the record's id.
-    if (p.values.length + 1 > this.limits.boundValues) throw appChanging();
+    const plan = await this.plan(ctx, table, view, p);
+    // Checked before anything is written; the read-back binds the record's id and the record filter's values more.
+    if (p.values.length + 1 + (view.recordFilter?.params.length ?? 0) > this.limits.boundValues) throw appChanging();
     try {
       return await withTransaction(this.pool, async (c) => {
         const written = await write(c);
         if (!written) return undefined;
+        const where = [`r.id = ${p.add(written.id)}::bigint`];
+        if (view.recordFilter) where.push(p.fragment(view.recordFilter));
         const { rows } = await c.query<Row>(
-          `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r${plan.from} where r.id = ${p.add(written.id)}::bigint`,
+          `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r${plan.from} where ${where.join(' and ')}`,
           this.bound(p));
-        const [record] = await this.fillFiles(c, ctx, table, plan, [rowToDto(plan, rows[0]!)]);
+        if (!rows[0]) throw new AppError('invalid', ROLE_MESSAGES.outOfSight);
+        const [record] = await this.fillFiles(c, ctx, table, plan, [rowToDto(plan, rows[0])]);
         return record;
       });
     } catch (err) {
       const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
       if (fieldId !== null && table.fields.some((f) => f.id === fieldId && f.type === 'link')) {
-        throw new AppError('invalid', 'Some fields need attention', { [fieldId]: 'That record no longer exists' });
+        throw new AppError('invalid', 'Some fields need attention', { [fieldId]: LINK_GONE });
       }
       throw storeError(err, this.log);
     }
@@ -458,37 +479,137 @@ export class RecordStore {
     if (Object.keys(problems).length > 0) throw new AppError('invalid', 'Some fields need attention', problems);
   }
 
-  async create(ctx: AccessContext, table: TableDef, input: Record<string, unknown>): Promise<RecordDto> {
+  /**
+   * Refuses a link to a record its writer may not see. For each table the saved links point at whose `view` decision
+   * has a record filter, one statement finds which of the sent ids pass it; a sent id that does not, or that names
+   * nothing, gets the words a link to a deleted record gets. A table the writer may not view at all lets no id
+   * through. Made once, before the write, as the people check is: a record changed in the moment between is linked.
+   */
+  private async linksInSight(ctx: AccessContext, table: TableDef, values: Record<string, string | boolean | null>): Promise<void> {
+    const byTarget = new Map<string, Map<string, string>>();   // target table -> link field -> sent id
+    for (const f of table.fields) {
+      const id = values[f.id];
+      if (f.type !== 'link' || f.config?.kind !== 'link' || typeof id !== 'string') continue;
+      const target = (f.config as LinkConfig).targetTableId;
+      byTarget.set(target, (byTarget.get(target) ?? new Map<string, string>()).set(f.id, id));
+    }
+    const problems: Record<string, string> = {};
+    for (const [target, sent] of byTarget) {
+      const view = await this.authorize(ctx, 'view', target);
+      if (view.allowed && !view.recordFilter) continue;
+      let seen = new Set<string>();
+      if (view.allowed && view.recordFilter) {
+        const p = new Params();
+        const ids = p.add([...new Set(sent.values())]);
+        const filter = p.fragment(view.recordFilter);
+        const { rows } = await this.guarded(() => this.pool.query<{ id: string }>(
+          `select id::text as id from ${qualified(ctx.accountId, target)} where id = any(${ids}::bigint[]) and ${filter}`, this.bound(p)));
+        seen = new Set(rows.map((r) => r.id));
+      }
+      for (const [fieldId, id] of sent) if (!seen.has(id)) problems[fieldId] = LINK_GONE;
+    }
+    if (Object.keys(problems).length > 0) throw new AppError('invalid', 'Some fields need attention', problems);
+  }
+
+  /**
+   * Values the server gives a new record itself (a form's hidden defaults), checked as values against every field of
+   * the table that holds one, but not against what their writer may see or change. A required one must have a value.
+   */
+  private givenValues(table: TableDef, set: Record<string, unknown>) {
+    const values: Record<string, string | boolean | null> = {};
+    const files: Record<string, string[]> = {};
+    const problems: Record<string, string> = {};
+    for (const [id, raw] of Object.entries(set)) {
+      if (raw === undefined) continue;
+      const field = table.fields.find((f) => f.id === id);
+      if (!field) { problems[id] = UNKNOWN_FIELD; continue; }
+      if (field.required && isMissingInput(field, raw)) { problems[id] = FIELD_REQUIRED; continue; }
+      if (field.type === 'attachment') {
+        const ids = raw === null ? { ids: [] } : checkFileIds(raw);
+        if ('error' in ids) problems[id] = ids.error;
+        else files[id] = ids.ids;
+        continue;
+      }
+      const checked = raw === null ? { value: null } : checkValue(field, raw);
+      if ('error' in checked) problems[id] = checked.error;
+      else values[id] = checked.value;
+    }
+    return { values, files, problems };
+  }
+
+  /**
+   * A new record. Its writer sends `input`, which is checked against what their `add` decision lets them see and
+   * change; `opts.set` holds values the server gives the record itself (a form's hidden defaults), checked as values but
+   * not against what their writer may see or change, and merged over the input. A person field the role's rule fills
+   * (`Decision.fill`) that neither gives is the maker's: when the writer may change it, before Required is asked, so the
+   * fill meets it; when it is read-only, after. The record is read back under the writer's `view` decision, so it must
+   * be one they can see.
+   */
+  async create(ctx: AccessContext, table: TableDef, input: Record<string, unknown>, opts: { set?: Record<string, unknown> } = {}): Promise<RecordDto> {
     const decision = await this.decide(ctx, table, 'add');
+    const view = await this.decide(ctx, table, 'view');
     const fields = this.visibleFields(table, decision);
-    const checked = await this.checkedInput(ctx, fields, input, validateRecordInput(fields, input, 'create', decision.readOnlyFieldIds));
+    const set = opts.set ?? {};
+    const given = this.givenValues(table, set);
+    const setIds = Object.keys(set).filter((id) => set[id] !== undefined);
+    // A field the server gives a value is not the writer's to write: a value they send for it is refused as read-only.
+    const fixed = new Set([...decision.readOnlyFieldIds, ...setIds]);
+
+    // The maker goes in now where the writer could have filled it in, so Required is met; where they could not, after.
+    const fill = decision.fill;
+    const sent: Record<string, unknown> = { ...input };
+    const fillLater: string[] = [];
+    for (const id of fill?.fieldIds ?? []) {
+      if (!leftEmpty(input, id) || setIds.includes(id)) continue;
+      if (fields.some((f) => f.id === id) && !fixed.has(id)) sent[id] = fill?.userId;
+      // A value sent for a read-only field, even an empty one, is refused by the check below.
+      else if (!Object.hasOwn(input, id) || input[id] === undefined) fillLater.push(id);
+    }
+
+    const validated = validateRecordInput(fields, sent, 'create', fixed);
+    const merged: Validated = Object.keys(given.problems).length === 0 ? validated
+      : { ok: false, fields: { ...(validated.ok ? {} : validated.fields), ...given.problems } };
+    const checked = await this.checkedInput(ctx, fields, sent, merged);
+    await this.linksInSight(ctx, table, checked.values);
+
+    const values: Record<string, string | boolean | null> = { ...checked.values };
+    if (fill) for (const id of fillLater) values[id] = fill.userId;
+    Object.assign(values, given.values);
+    const files = checked.files || Object.keys(given.files).length > 0 ? { ...checked.files, ...given.files } : undefined;
 
     const p = new Params();
     const cols = ['created_by', 'updated_by'];
     const user = p.add(ctx.userId);
     const vals = [user, user];
-    for (const [fieldId, value] of Object.entries(checked.values)) {
+    for (const [fieldId, value] of Object.entries(values)) {
       cols.push(quoteIdent(columnName(fieldId)));
       vals.push(p.add(value));
     }
     const sql = `insert into ${qualified(ctx.accountId, table.id)} (${cols.join(', ')}) values (${vals.join(', ')}) returning id::text as id`;
-    return (await this.writeAndRead(ctx, table, decision, async (c) => {
+    return (await this.writeAndRead(ctx, table, view, async (c) => {
       const row = (await c.query<Row>(sql, this.bound(p))).rows[0]!;
-      await this.saveFiles(c, ctx, table, String(row.id), checked.files);
+      await this.saveFiles(c, ctx, table, String(row.id), files);
       return row;
     }))!;
   }
 
+  /**
+   * A change to a record the writer's `change` decision lets them reach: a record outside its record filter is
+   * `not_found` before anything is written. The record is read back under their `view` decision, so a change that would
+   * take it out of their sight is refused and writes nothing.
+   */
   async update(
     ctx: AccessContext, table: TableDef, id: string, version: number, input: Record<string, unknown>,
   ): Promise<RecordDto> {
     const decision = await this.decide(ctx, table, 'change');
+    const view = await this.decide(ctx, table, 'view');
     const rid = recordId(id);
     if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version > MAX_VERSION) {
       throw new AppError('invalid', 'Reload the record and try again');
     }
     const fields = this.visibleFields(table, decision);
     const checked = await this.checkedInput(ctx, fields, input, validateRecordInput(fields, input, 'update', decision.readOnlyFieldIds));
+    await this.linksInSight(ctx, table, checked.values);
 
     const target = qualified(ctx.accountId, table.id);
     const p = new Params();
@@ -506,7 +627,7 @@ export class RecordStore {
     const sql = changes
       ? `update ${target} as r set ${sets.join(', ')} where ${where.join(' and ')} returning r.id::text as id`
       : `select r.id::text as id from ${target} as r where ${where.join(' and ')}`;
-    const written = await this.writeAndRead(ctx, table, decision, async (c) => {
+    const written = await this.writeAndRead(ctx, table, view, async (c) => {
       const row = (await c.query<Row>(sql, this.bound(p))).rows[0];
       if (row) await this.saveFiles(c, ctx, table, rid, checked.files);
       return row;
@@ -1018,9 +1139,12 @@ export class RecordStore {
   }
 
   /**
-   * Why a delete was refused: how many records of the linking table still point at this one through the link field.
-   * The linking table's row and then the field's row are held `for key share` (the design lock order: table, then
-   * field) so neither can be dropped while the count runs. If the link or the linking records went away first, the
+   * Why a delete was refused: how many records of the linking table still point at this one through the link field,
+   * told as its reader may see them. The linking table's row and then the field's row are held `for key share` (the
+   * design lock order: table, then field) so neither can be dropped while the count runs. The reader's `view` decision
+   * for the linking table says which they see: none when the table or the link field is hidden from them; otherwise
+   * those its record filter lets through, counted beside all in one statement. Those they cannot see are told only as
+   * a number, and the table is named only when they see some. If the link or the linking records went away first, the
    * clash is reported as one.
    */
   private async linkedFrom(ctx: AccessContext, fieldId: string, rid: string): Promise<AppError> {
@@ -1033,13 +1157,19 @@ export class RecordStore {
       if (!child) return appChanging();
       const link = await c.query('select 1 from core.fields where id = $1 and table_id = $2 for key share', [fieldId, child.id]);
       if (!link.rowCount) return appChanging();
-      const { rows } = await c.query<{ n: string }>(
-        `select count(*)::text as n from ${qualified(ctx.accountId, child.id)} where ${quoteIdent(columnName(fieldId))} = $1::bigint`,
-        [rid],
+      const view = await this.authorize(ctx, 'view', child.id);
+      const sees = view.allowed && !view.hiddenFieldIds.has(fieldId);
+      const p = new Params();
+      const linking = `${quoteIdent(columnName(fieldId))} = ${p.add(rid)}::bigint`;
+      const seenSql = !sees ? '0' : view.recordFilter ? `count(*) filter (where ${p.fragment(view.recordFilter)})` : 'count(*)';
+      const { rows } = await c.query<{ n: string; seen: string }>(
+        `select count(*)::text as n, (${seenSql})::text as seen from ${qualified(ctx.accountId, child.id)} where ${linking}`,
+        this.bound(p),
       );
-      const n = rows[0]!.n;
-      if (n === '0') return appChanging();
-      return new AppError('conflict', `This record is linked from ${n} ${n === '1' ? 'record' : 'records'} in ${child.name}. Remove those links first.`);
+      const n = Number(rows[0]!.n);
+      if (n === 0) return appChanging();
+      const seen = Number(rows[0]!.seen);
+      return new AppError('conflict', linkedFromText(seen, seen > 0 ? child.name : null, n - seen));
     }));
   }
 }

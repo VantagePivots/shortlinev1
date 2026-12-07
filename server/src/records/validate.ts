@@ -149,7 +149,8 @@ export function validateRecordInput(
       values[id] = false;
       continue;
     }
-    if (field.required && isMissingInput(field, raw)) {
+    // Required is asked only of what the writer can write; a hidden field is not among `fields` at all.
+    if (field.required && !readOnlyFieldIds.has(id) && isMissingInput(field, raw)) {
       problems[id] = FIELD_REQUIRED;
       continue;
     }

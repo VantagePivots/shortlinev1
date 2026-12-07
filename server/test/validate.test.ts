@@ -40,6 +40,11 @@ test('read-only fields are refused', () => {
   expect(validateRecordInput(fields, { n: 5 }, 'update', new Set(['n'])))
     .toEqual({ ok: false, fields: { n: "You can't change this field" } });
 });
+test('required is not asked of a field the writer may not change', () => {
+  const requiredText = F('r', 'text', { required: true });
+  expect(validateRecordInput([requiredText], {}, 'create', new Set([requiredText.id]))).toEqual({ ok: true, values: {} });
+  expect(validateRecordInput([requiredText], {}, 'create', new Set())).toEqual({ ok: false, fields: { [requiredText.id]: 'This field is required' } });
+});
 
 describe('number conversion', () => {
   test.each([
