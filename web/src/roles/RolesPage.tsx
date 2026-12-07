@@ -1,18 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AppDef, RoleSummary } from '@shortline/shared';
+import type { RoleSummary } from '@shortline/shared';
 import { ADMIN_ROLE_NAME } from '@shortline/shared/roles';
-import { designsApp } from '../access';
-import { api, ApiFailure } from '../api/client';
+import { ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';
-import { APPS_KEY } from '../apps/AppListPage';
-import { APPS_UNREAD, SAVED_HOME } from '../apps/AppPage';
+import { SAVED_HOME } from '../apps/AppPage';
 import { useAuth } from '../auth/AuthProvider';
 import { ConfirmDialog } from '../tables/Dialogs';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
+import { useDesignGate } from '../designGate';
 import { deleteRole, fetchMembers, fetchRoles, refreshRoles, roleKey, rolesKey } from './api';
 import { seeAs } from './seeAs';
 
@@ -48,11 +47,10 @@ function Roles({ appId }: { appId: string }) {
   const navigate = useNavigate();
   const location = useLocation();
   const heading = useRef<HTMLHeadingElement>(null);
-  const apps = useQuery({ queryKey: APPS_KEY, queryFn: () => api<AppDef[]>('GET', '/api/apps') });
-  const design = designsApp(apps.data, appId);
+  const gate = useDesignGate(appId, { title: 'Roles' });
+  const { design, app } = gate;
   // A design route: asked for only once the apps say the reader may design this app.
   const roles = useQuery({ queryKey: rolesKey(appId), queryFn: () => fetchRoles(appId), enabled: design });
-  const app = apps.data?.find((a) => a.id === appId);
   const [deleting, setDeleting] = useState<RoleSummary | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const { me } = useAuth();
@@ -72,6 +70,13 @@ function Roles({ appId }: { appId: string }) {
   useEffect(() => {
     if (arrivedFromSave(location.state)) navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });
   }, [location.state, location.pathname, location.search, navigate]);
+
+  // After the apps list's Try again (its button is gone), the heading takes focus once the page is drawn.
+  const [afterGate, setAfterGate] = useState(false);
+  if (gate.retried && !afterGate && !gate.element) {
+    setAfterGate(true);
+    setFocusHeading(true);
+  }
 
   useEffect(() => {
     if (!focusHeading || !heading.current) return;
@@ -111,20 +116,7 @@ function Roles({ appId }: { appId: string }) {
   if (roles.error instanceof ApiFailure && roles.error.code === 'not_found') {
     return <NotFound what="app" backTo="/" backLabel="Back to your apps" />;
   }
-  if (apps.data && !design) {
-    // An app the reader holds no place in is not there for them; in one they hold a role in, this page is not.
-    const held = apps.data.some((a) => a.id === appId);
-    return <NotFound what={held ? 'page' : 'app'} backTo="/" backLabel="Back to your apps" />;
-  }
-  if (apps.isError && !apps.data && !isSessionEnded(apps.error)) {
-    return (
-      <section className="page">
-        <h1>Roles</h1>
-        <p key={apps.errorUpdatedAt} role="alert" className="form-alert">{`${APPS_UNREAD} ${failureMessage(apps.error)}`}</p>
-        <button type="button" {...holdProps(apps.isFetching)} onClick={() => { if (!apps.isFetching) void apps.refetch(); }}>Try again</button>
-      </section>
-    );
-  }
+  if (gate.element) return gate.element;
 
   function confirm() {
     if (!deleting || remove.isPending) return;

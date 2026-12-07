@@ -1,18 +1,16 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import type { AppDef, AppMember, RoleSummary } from '@shortline/shared';
+import type { AppMember, RoleSummary } from '@shortline/shared';
 import { ADMIN_ROLE_NAME } from '@shortline/shared/roles';
-import { designsApp } from '../access';
-import { api, ApiFailure } from '../api/client';
+import { ApiFailure } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { isSessionEnded } from '../auth/session';
-import { APPS_KEY } from '../apps/AppListPage';
-import { APPS_UNREAD } from '../apps/AppPage';
 import { peopleKey } from '../people/api';
 import { holdProps } from '../tables/hold';
 import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
+import { useDesignGate } from '../designGate';
 import { fetchMembers, fetchRoles, membersKey, rolesKey, setMemberRole } from './api';
 import { rolesPath } from './RolesPage';
 
@@ -22,20 +20,31 @@ export const PEOPLE_HINT = 'The owner and App admins can change everything in th
 export const NO_ROLES_YET = 'Make a role first, then give it to people here.';
 /** Said before the failure when the people shown are the ones read before. */
 export const PEOPLE_STALE = "The people couldn't be read again, so this list may be out of date.";
+/** Said before the failure when the roles offered are the ones read before. */
+export const PEOPLE_ROLES_STALE = "The roles couldn't be read again, so the roles offered may be out of date.";
+/** In a person's list while the role they hold is one the page has not read yet (it is read again). */
+export const ROLE_BEING_READ = 'Role being read...';
+/** The status line when a save found the person gone from the account and their line went. */
+export const personLeftText = (person: string) => `${person} is no longer in this account.`;
 const LOADING = 'Loading people...';
 
 /** What a select on the page holds: no role, App admin, or a role's id. */
 const NO_ROLE = '';
 const ADMIN = 'admin';
 
-/** A person's place in an app after a save: App admin, a role (by its name), or none. */
-export type SavedPlace = 'admin' | { role: string } | null;
+/** A person's place in an app after a save: App admin, a role (by its name, null when the page has not read it), or none. */
+export type SavedPlace = 'admin' | { role: string | null } | null;
 
 /** The status line after a person's place is saved. */
 export const roleSavedText = (person: string, place: SavedPlace) =>
   place === 'admin' ? `${person} is now an ${ADMIN_ROLE_NAME}.`
     : place === null ? `${person} now has no role in this app.`
-      : `${person} now has the role ${place.role}.`;
+      : place.role === null ? `${person} now has a role in this app.`
+        : `${person} now has the role ${place.role}.`;
+
+/** A role id a member holds that the roles list as read does not name. */
+const unreadRole = (role: string | null, roles: readonly RoleSummary[]) =>
+  role !== null && role !== 'owner' && role !== ADMIN && !roles.some((r) => r.id === role);
 
 /** After a person's place is saved or refused: the app's members, its roles (their counts) and its people (person pickers) are read again. */
 function refreshPeople(queryClient: QueryClient, appId: string): Promise<unknown> {
@@ -61,21 +70,56 @@ export function PeoplePage() {
 
 function People({ appId }: { appId: string }) {
   const { me } = useAuth();
+  const queryClient = useQueryClient();
   const heading = useRef<HTMLHeadingElement>(null);
-  const apps = useQuery({ queryKey: APPS_KEY, queryFn: () => api<AppDef[]>('GET', '/api/apps') });
-  const design = designsApp(apps.data, appId);
+  const gate = useDesignGate(appId, { title: 'People' });
+  const { design, app } = gate;
   // Design routes: asked for only once the apps say the reader may design this app.
   const members = useQuery({ queryKey: membersKey(appId), queryFn: () => fetchMembers(appId), enabled: design });
   const roles = useQuery({ queryKey: rolesKey(appId), queryFn: () => fetchRoles(appId), enabled: design });
-  const app = apps.data?.find((a) => a.id === appId);
   // The last save, keyed so the same words said twice are heard twice.
   const [said, setSaid] = useState<{ text: string; n: number } | null>(null);
+  const say = (text: string | null) => setSaid((last) => (text === null ? null : { text, n: (last?.n ?? 0) + 1 }));
   // The read failure Try again is asking about again: it stays on screen, with its button held, until the reads are answered.
   const [retrying, setRetrying] = useState<{ error: Error; at: number } | null>(null);
   const focusOnPage = useRef(false);
   const retryButton = useRef<HTMLButtonElement>(null);
+  // Set once the page is drawn after the apps list's Try again (its button is gone): the heading takes focus.
+  const [afterGate, setAfterGate] = useState(false);
+  // A person whose save found them gone from the account: once the people read again leave them out, the page says so.
+  const [leaving, setLeaving] = useState<{ userId: string; who: string } | null>(null);
+  // The role ids the roles, and then the people, were read again for, because a person holds a role the list did not name.
+  const [rolesAskedFor, setRolesAskedFor] = useState<readonly string[]>([]);
+  const [membersAskedFor, setMembersAskedFor] = useState<readonly string[]>([]);
   const fetching = members.isFetching || roles.isFetching;
   const unread = members.isError ? members : roles.isError ? roles : null;
+  const list = members.data;
+  const roleList = roles.data;
+  const ready = list !== undefined && roleList !== undefined;
+  const unknown = ready ? [...new Set(list.map((m) => m.role).filter((r): r is string => unreadRole(r, roleList)))] : [];
+
+  // A role held that the list does not name was made after the list was read: the roles are read again, once. If that read
+  // does not bring it either, the role is gone and the people list is the older one: the people are read again, once.
+  useEffect(() => {
+    if (unknown.length === 0 || fetching) return;
+    const forRoles = unknown.filter((id) => !rolesAskedFor.includes(id));
+    if (forRoles.length > 0) {
+      setRolesAskedFor((asked) => [...asked, ...forRoles]);
+      void queryClient.invalidateQueries({ queryKey: rolesKey(appId) });
+      return;
+    }
+    const forMembers = unknown.filter((id) => !membersAskedFor.includes(id));
+    if (forMembers.length > 0) {
+      setMembersAskedFor((asked) => [...asked, ...forMembers]);
+      void queryClient.invalidateQueries({ queryKey: membersKey(appId) });
+    }
+  });
+
+  if (gate.retried && !afterGate && !gate.element) setAfterGate(true);
+  // Once the page is drawn after the apps list's Try again, its heading takes focus.
+  useEffect(() => {
+    if (afterGate) heading.current?.focus();
+  }, [afterGate]);
 
   // Only when the retry worked and focus is still where the press left it: a failure again keeps focus on Try again.
   useLayoutEffect(() => {
@@ -87,22 +131,18 @@ function People({ appId }: { appId: string }) {
     focusOnPage.current = false;
   });
 
+  // A person gone from the account: their line, and the select or alert that had focus, went with the people read again.
+  useLayoutEffect(() => {
+    if (!leaving || !list || list.some((m) => m.userId === leaving.userId)) return;
+    setLeaving(null);
+    say(personLeftText(leaving.who));
+    const active = document.activeElement;
+    if (active === null || active === document.body) heading.current?.focus();
+  });
+
   const gone = [members.error, roles.error].some((err) => err instanceof ApiFailure && err.code === 'not_found');
   if (gone) return <NotFound what="app" backTo="/" backLabel="Back to your apps" />;
-  if (apps.data && !design) {
-    // An app the reader holds no place in is not there for them; in one they hold a role in, this page is not.
-    const held = apps.data.some((a) => a.id === appId);
-    return <NotFound what={held ? 'page' : 'app'} backTo="/" backLabel="Back to your apps" />;
-  }
-  if (apps.isError && !apps.data && !isSessionEnded(apps.error)) {
-    return (
-      <section className="page">
-        <h1>People</h1>
-        <p key={apps.errorUpdatedAt} role="alert" className="form-alert">{`${APPS_UNREAD} ${failureMessage(apps.error)}`}</p>
-        <button type="button" {...holdProps(apps.isFetching)} onClick={() => { if (!apps.isFetching) void apps.refetch(); }}>Try again</button>
-      </section>
-    );
-  }
+  if (gate.element) return gate.element;
 
   /** Asks again for what could not be read; while it is asked for, the button is held (focus stays on it). */
   function tryAgain() {
@@ -113,13 +153,11 @@ function People({ appId }: { appId: string }) {
     if (roles.isError) void roles.refetch();
   }
 
-  const list = members.data;
-  const roleList = roles.data;
-  const ready = list !== undefined && roleList !== undefined;
   const rerunning = retrying !== null && fetching;
   const failure = rerunning ? retrying
-    : unread && !isSessionEnded(unread.error) ? { error: unread.error, at: unread.errorUpdatedAt } : null;
-  const loading = (design && !ready && !failure) || rerunning;
+    : unread && !isSessionEnded(unread.error) ? { error: unread.error, at: unread.errorUpdatedAt, of: unread === members ? 'people' : 'roles' } : null;
+  const loading = gate.waiting || (design && !ready && !failure) || rerunning;
+  const stale = failure && 'of' in failure && failure.of === 'roles' ? PEOPLE_ROLES_STALE : PEOPLE_STALE;
   const names = list ? namesOf(list) : new Map<string, string>();
   const isOwner = me?.isOwner === true;
 
@@ -128,13 +166,15 @@ function People({ appId }: { appId: string }) {
       <Link className="back" to={`/apps/${encodeURIComponent(appId)}`}>{app ? `Back to ${app.name}` : 'Back to the app'}</Link>
       <h1 ref={heading} tabIndex={-1}>People</h1>
       <p className="hint">{PEOPLE_HINT}</p>
-      <div className="actions people-links">
-        <Link className="button" to={rolesPath(appId)}>Roles</Link>
-      </div>
+      {design ? (
+        <div className="actions people-links">
+          <Link className="button" to={rolesPath(appId)}>Roles</Link>
+        </div>
+      ) : null}
       <p role="status" className="hint">{loading ? LOADING : said ? <span key={said.n}>{said.text}</span> : null}</p>
       {failure ? (
         <div className="people-unread">
-          <p key={failure.at} role="alert" className="form-alert">{ready ? `${PEOPLE_STALE} ${failureMessage(failure.error)}` : failureMessage(failure.error)}</p>
+          <p key={failure.at} role="alert" className="form-alert">{ready ? `${stale} ${failureMessage(failure.error)}` : failureMessage(failure.error)}</p>
           <button ref={retryButton} type="button" {...holdProps(rerunning)} onClick={tryAgain}>Try again</button>
         </div>
       ) : null}
@@ -143,12 +183,13 @@ function People({ appId }: { appId: string }) {
       ) : null}
       {ready ? (
         <ul className="people-list">
-          {list.map((member) => (
-            <PersonLine key={member.userId} appId={appId} member={member} who={names.get(member.userId) ?? member.name}
-              roles={roleList} byOwner={isOwner}
-              onSaved={(text) => setSaid((last) => ({ text, n: (last?.n ?? 0) + 1 }))}
-              onRefused={() => setSaid(null)} />
-          ))}
+          {list.map((member) => {
+            const who = names.get(member.userId) ?? member.name;
+            return (
+              <PersonLine key={member.userId} appId={appId} member={member} who={who} roles={roleList} byOwner={isOwner}
+                onSaved={say} onRefused={() => say(null)} onGone={() => setLeaving({ userId: member.userId, who })} />
+            );
+          })}
         </ul>
       ) : null}
     </section>
@@ -165,10 +206,12 @@ interface PersonLineProps {
   byOwner: boolean;
   onSaved(text: string): void;
   onRefused(): void;
+  /** The save found the person no longer in the account. */
+  onGone(): void;
 }
 
 /** One person: their name, email and badges, and the place they hold, saved as soon as it is chosen. */
-function PersonLine({ appId, member, who, roles, byOwner, onSaved, onRefused }: PersonLineProps) {
+function PersonLine({ appId, member, who, roles, byOwner, onSaved, onRefused, onGone }: PersonLineProps) {
   const queryClient = useQueryClient();
   const id = useId();
   const select = useRef<HTMLSelectElement>(null);
@@ -184,6 +227,8 @@ function PersonLine({ appId, member, who, roles, byOwner, onSaved, onRefused }: 
   const admin = member.role === ADMIN;
   const changeable = !owner && (byOwner || !admin);
   const stored = member.role ?? NO_ROLE;
+  // A role the page has not read yet: shown as being read, and held, until the roles are read again (never as No role).
+  const unnamed = unreadRole(member.role, roles);
 
   const save = useMutation({
     mutationFn: (value: string) => setMemberRole(appId, member.userId, value === NO_ROLE ? null : value),
@@ -191,12 +236,13 @@ function PersonLine({ appId, member, who, roles, byOwner, onSaved, onRefused }: 
       queryClient.setQueryData<AppMember[]>(membersKey(appId), (list) => list?.map((m) => (m.userId === answer.userId ? answer : m)));
       setFailure(null);
       const held = answer.role ?? NO_ROLE;
-      const role = roles.find((r) => r.id === held) ?? roles.find((r) => r.id === value);
-      onSaved(roleSavedText(who, held === NO_ROLE ? null : held === ADMIN ? 'admin' : { role: role?.name ?? '' }));
+      const role = roles.find((r) => r.id === held) ?? (held === value ? roles.find((r) => r.id === value) : undefined);
+      onSaved(roleSavedText(who, held === NO_ROLE ? null : held === ADMIN ? 'admin' : { role: role?.name ?? null }));
     },
     onError: (err, value) => {
       setFailure((last) => ({ message: notSaved(refusalOf(err)), n: (last?.n ?? 0) + 1, again: mayGoThroughAgain(err) ? value : null }));
       onRefused();
+      if (err instanceof ApiFailure && err.code === 'not_found') onGone();
     },
     onSettled: () => {
       setOut(null);
@@ -213,7 +259,7 @@ function PersonLine({ appId, member, who, roles, byOwner, onSaved, onRefused }: 
   });
 
   function send(value: string) {
-    if (out !== null) return;
+    if (out !== null || unnamed) return;
     setOut(value);
     save.mutate(value);
   }
@@ -228,6 +274,7 @@ function PersonLine({ appId, member, who, roles, byOwner, onSaved, onRefused }: 
     { value: NO_ROLE, label: 'No role' },
     ...roles.map((r) => ({ value: r.id, label: r.name })),
     ...(byOwner ? [{ value: ADMIN, label: ADMIN_ROLE_NAME }] : []),
+    ...(unnamed ? [{ value: stored, label: ROLE_BEING_READ }] : []),
   ];
 
   return (
@@ -246,8 +293,8 @@ function PersonLine({ appId, member, who, roles, byOwner, onSaved, onRefused }: 
       {changeable ? (
         <div className="field people-role">
           <label htmlFor={id}>Role<span className="sr-only"> of {who}</span></label>
-          <select ref={select} id={id} value={out ?? stored} {...holdProps(out !== null)}
-            onChange={(e) => { if (out === null) send(e.target.value); }}>
+          <select ref={select} id={id} value={out ?? stored} {...holdProps(out !== null || unnamed)}
+            onChange={(e) => { if (out === null && !unnamed) send(e.target.value); }}>
             {offered.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
           </select>
         </div>

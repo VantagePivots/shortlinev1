@@ -1,14 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query';
-import type { AppDef, AppReportSummary, FieldDef, FieldRule, Filter, RoleBody, RoleDef, RoleInput, TableDef, TableRule } from '@shortline/shared';
+import type { AppReportSummary, FieldDef, FieldRule, Filter, RoleBody, RoleDef, RoleInput, TableDef, TableRule } from '@shortline/shared';
 import { isCalculatedFieldType } from '@shortline/shared/formula';
 import { ROLE_MESSAGES, checkRole, fillsOf, hiddenBy, ruleFields } from '@shortline/shared/roles';
-import { designsApp } from '../access';
-import { api, ApiFailure } from '../api/client';
+import { ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';
-import { APPS_KEY } from '../apps/AppListPage';
-import { APPS_UNREAD } from '../apps/AppPage';
 import { useBarPadding } from '../forms/FormEditor';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
 import { AppScope } from '../people/api';
@@ -18,6 +15,7 @@ import { holdProps } from '../tables/hold';
 import { bringIntoView } from '../tables/SaveAlert';
 import { failureMessage, listNames, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
+import { useDesignGate } from '../designGate';
 import { fetchAppTables, tablesKey } from '../tables/useRecords';
 import { Page, TextField } from '../ui';
 import { createRole, fetchRole, refreshRoles, roleKey, updateRole } from './api';
@@ -162,15 +160,16 @@ function EditRolePage({ roleId }: { roleId: string }) {
 
 /** The app's side of the editor: whether the reader designs it, its tables and its reports, before anything is drawn. */
 function AppPart({ appId, role, retried: retriedRole = false }: { appId: string; role: RoleDef | null; retried?: boolean }) {
-  const apps = useQuery({ queryKey: APPS_KEY, queryFn: () => api<AppDef[]>('GET', '/api/apps') });
   const tables = useQuery({ queryKey: tablesKey(appId), queryFn: () => fetchAppTables(appId) });
   const reports = useQuery({ queryKey: appReportsKey(appId), queryFn: () => fetchAppReports(appId) });
   const fresh = useReadBefore([tablesKey(appId), appReportsKey(appId)]);
-  const [retried, setRetried] = useState(retriedRole);
+  const retryOthers = () => {
+    for (const q of [tables, reports]) if (q.isError) void q.refetch();
+  };
+  const gate = useDesignGate(appId, { title: 'Role', retried: retriedRole, busy: tables.isFetching || reports.isFetching, alsoRetry: retryOthers });
   // Once drawn the editor stays drawn: a later read in the background, failed or not, never takes away what is chosen.
   const [drawn, setDrawn] = useState(false);
-  const design = designsApp(apps.data, appId);
-  const ready = design && tables.data && reports.data && fresh(0, tables.dataUpdatedAt) && fresh(1, reports.dataUpdatedAt);
+  const ready = gate.design && tables.data && reports.data && fresh(0, tables.dataUpdatedAt) && fresh(1, reports.dataUpdatedAt);
   if (!drawn && ready) setDrawn(true);
   if ((drawn || ready) && tables.data && reports.data) {
     const reload = async () => {
@@ -180,23 +179,21 @@ function AppPart({ appId, role, retried: retriedRole = false }: { appId: string;
     };
     return (
       <AppScope.Provider value={appId}>
-        <Editor appId={appId} role={role} tables={tables.data} reports={reports.data} focusHeading={retried} reload={reload} />
+        <Editor appId={appId} role={role} tables={tables.data} reports={reports.data} focusHeading={gate.retried} reload={reload} />
       </AppScope.Provider>
     );
   }
   if ([codeOf(tables.error), codeOf(reports.error)].includes('not_found')) return <NotFound what="app" backTo="/" backLabel="Back to your apps" />;
-  if (apps.data && !design) {
-    const held = apps.data.some((a) => a.id === appId);
-    return <NotFound what={held ? 'page' : 'app'} backTo="/" backLabel="Back to your apps" takeFocus={retried} />;
-  }
-  const failed = [apps, tables, reports].find((q) => q.isError && !isSessionEnded(q.error));
+  if (gate.element) return gate.element;
+  const failed = [tables, reports].find((q) => q.isError && !isSessionEnded(q.error));
   if (!failed) return <p role="status" className="page">{LOADING}</p>;
-  const fetching = apps.isFetching || tables.isFetching || reports.isFetching;
+  const fetching = gate.apps.isFetching || tables.isFetching || reports.isFetching;
   return (
-    <ReadFailure message={failed === apps ? `${APPS_UNREAD} ${failureMessage(failed.error)}` : failureMessage(failed.error)} at={failed.errorUpdatedAt} fetching={fetching}
+    <ReadFailure message={failureMessage(failed.error)} at={failed.errorUpdatedAt} fetching={fetching}
       onRetry={() => {
-        setRetried(true);
-        for (const q of [apps, tables, reports]) if (q.isError) void q.refetch();
+        gate.markRetried();
+        if (gate.apps.isError) void gate.apps.refetch();
+        retryOthers();
       }} />
   );
 }

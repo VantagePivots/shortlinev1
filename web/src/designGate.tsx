@@ -1,0 +1,78 @@
+import { useState, type ReactElement } from 'react';
+import { useQuery, type UseQueryResult } from '@tanstack/react-query';
+import type { AppDef } from '@shortline/shared';
+import { designsApp } from './access';
+import { api } from './api/client';
+import { isSessionEnded } from './auth/session';
+import { APPS_KEY } from './apps/AppListPage';
+import { APPS_UNREAD } from './apps/AppPage';
+import { holdProps } from './tables/hold';
+import { failureMessage } from './tables/saveFailure';
+import { NotFound } from './tables/TablePage';
+import { Page } from './ui';
+
+export interface DesignGateOptions {
+  /** The heading of the page while the apps list cannot be read. */
+  title: string;
+  /** Set when the page was reached by a Try again of its own (its button is gone): focus goes to what is drawn next. */
+  retried?: boolean;
+  /** Other reads of the page that are out: the apps' Try again is held while they are, too. */
+  busy?: boolean;
+  /** Reads the page's other failed reads again with the apps list. */
+  alsoRetry?(): void;
+}
+
+export interface DesignGate {
+  apps: UseQueryResult<AppDef[]>;
+  /** The app as the apps list names it, once read. */
+  app: AppDef | undefined;
+  /** Whether the reader designs the app (`designsApp`): false until the apps list has been read. */
+  design: boolean;
+  /** Whether the apps list is still being read for the first time. */
+  waiting: boolean;
+  /** Set once a Try again of the page was pressed: the page puts focus on its heading when it is drawn. */
+  retried: boolean;
+  /** A Try again of the page's own reads was pressed. */
+  markRetried(): void;
+  /**
+   * What the page draws in its place, or null: `NotFound` to someone who does not design the app (`page` for an app
+   * they hold a role in, `app` otherwise), taking focus after a Try again; or, while the apps list cannot be read, the
+   * failure with a held Try again.
+   */
+  element: ReactElement | null;
+}
+
+/**
+ * The gate of a design page of an app: the apps list says whether the reader designs it. Until it has been read no design
+ * control is drawn and no design request is sent; a reader who does not design the app is told the page is not there.
+ */
+export function useDesignGate(appId: string, { title, retried: retriedBefore = false, busy = false, alsoRetry }: DesignGateOptions): DesignGate {
+  const apps = useQuery({ queryKey: APPS_KEY, queryFn: () => api<AppDef[]>('GET', '/api/apps') });
+  const [retried, setRetried] = useState(retriedBefore);
+  const design = designsApp(apps.data, appId);
+  const app = apps.data?.find((a) => a.id === appId);
+  const fetching = apps.isFetching || busy;
+
+  let element: ReactElement | null = null;
+  if (apps.data && !design) {
+    // An app the reader holds no place in is not there for them; in one they hold a role in, this page is not.
+    const held = apps.data.some((a) => a.id === appId);
+    element = <NotFound what={held ? 'page' : 'app'} backTo="/" backLabel="Back to your apps" takeFocus={retried} />;
+  } else if (apps.isError && !apps.data && !isSessionEnded(apps.error)) {
+    const tryAgain = () => {
+      if (fetching) return;
+      setRetried(true);
+      void apps.refetch();
+      alsoRetry?.();
+    };
+    element = (
+      <Page title={title}>
+        {/* A new alert for each failure, so the same words are said again. */}
+        <p key={apps.errorUpdatedAt} role="alert" className="form-alert">{`${APPS_UNREAD} ${failureMessage(apps.error)}`}</p>
+        <button type="button" {...holdProps(fetching)} onClick={tryAgain}>Try again</button>
+      </Page>
+    );
+  }
+
+  return { apps, app, design, waiting: apps.data === undefined && !apps.isError, retried, markRetried: () => setRetried(true), element };
+}

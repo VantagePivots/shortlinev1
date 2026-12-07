@@ -1,10 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AppDef, AppHome, AppReportSummary } from '@shortline/shared';
+import type { AppHome, AppReportSummary } from '@shortline/shared';
 import { HOME_MESSAGES, REPORT_LIMITS } from '@shortline/shared/reports';
-import { designsApp } from '../access';
-import { api, ApiFailure, UNEXPECTED } from '../api/client';
+import { ApiFailure, UNEXPECTED } from '../api/client';
 import { useBarPadding } from '../forms/FormEditor';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
 import { appReportsKey, fetchAppReports } from '../reports/api';
@@ -13,8 +12,8 @@ import { bringIntoView } from '../tables/SaveAlert';
 import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
 import { MoveButtons, Page } from '../ui';
-import { APPS_KEY } from './AppListPage';
-import { APPS_UNREAD, SAVED_HOME } from './AppPage';
+import { useDesignGate } from '../designGate';
+import { SAVED_HOME } from './AppPage';
 import { fetchHome, homeKey, saveHome } from './homeApi';
 
 export const LEAVE_HOME = 'Leave this page? The changes to the home page will be lost.';
@@ -49,7 +48,6 @@ export function HomeChooser() {
 
 /** What the page shows until the home list and the app's reports have both come: loading, not found, or a failure. */
 function ChooserPage({ appId }: { appId: string }) {
-  const apps = useQuery({ queryKey: APPS_KEY, queryFn: () => api<AppDef[]>('GET', '/api/apps') });
   const queryClient = useQueryClient();
   // How many times each list had been read when this page first drew, the reads kept from earlier pages included. A
   // read counts as this visit's only once its data lands after that: a failed read never does.
@@ -59,9 +57,14 @@ function ChooserPage({ appId }: { appId: string }) {
   }));
   const home = useQuery({ queryKey: homeKey(appId), queryFn: () => fetchHome(appId) });
   const reports = useQuery({ queryKey: appReportsKey(appId), queryFn: () => fetchAppReports(appId) });
-  // Set by Try again: once the page can be drawn, focus goes to its heading (the button is gone with the failure).
-  const [retried, setRetried] = useState(false);
-  const appName = apps.data?.find((a) => a.id === appId)?.name ?? null;
+  const fetching = home.isFetching || reports.isFetching;
+  const retryOthers = () => {
+    if (home.isError) void home.refetch();
+    if (reports.isError) void reports.refetch();
+  };
+  // After a Try again (its button is gone with the failure), focus goes to the heading once the page can be drawn.
+  const gate = useDesignGate(appId, { title: 'Home page', busy: fetching, alsoRetry: retryOthers });
+  const appName = gate.app?.name ?? null;
 
   // The starting choice and its version come from reads made for this visit, never from a list kept from an earlier one
   // (it may be older than another person's save). Until both have come, a failed read is shown as a failure, never the
@@ -71,39 +74,30 @@ function ChooserPage({ appId }: { appId: string }) {
   const homeFresh = readNow(homeKey(appId), home.dataUpdatedAt) > readBefore.home;
   const reportsFresh = readNow(appReportsKey(appId), reports.dataUpdatedAt) > readBefore.reports;
   // The choice is drawn, and so can be saved, only once the apps say the reader may design this one.
-  const design = designsApp(apps.data, appId);
   // A data count never falls, so once drawn the page stays drawn through a later failed read in the background.
-  if (design && home.data && reports.data && homeFresh && reportsFresh) {
-    return <Chooser appId={appId} appName={appName} start={home.data} reports={reports.data} focusHeading={retried} />;
+  if (gate.design && home.data && reports.data && homeFresh && reportsFresh) {
+    return <Chooser appId={appId} appName={appName} start={home.data} reports={reports.data} focusHeading={gate.retried} />;
   }
   const codes = [codeOf(home.error), codeOf(reports.error)];
   if (codes.includes('not_found')) return <NotFound what="app" backTo="/" backLabel="Back to your apps" />;
-  if (apps.data && !design) {
-    // An app the reader holds no place in is not there for them; in one they hold a role in, this page is not.
-    const held = apps.data.some((a) => a.id === appId);
-    // Reached by Try again, whose button it replaces: its heading takes focus.
-    return <NotFound what={held ? 'page' : 'app'} backTo="/" backLabel="Back to your apps" takeFocus={retried} />;
-  }
-  const failed = [apps, home, reports].find((q) => q.isError && codeOf(q.error) !== 'unauthenticated');
+  if (gate.element) return gate.element;
+  const failed = [home, reports].find((q) => q.isError && codeOf(q.error) !== 'unauthenticated');
   // Still coming, or a session that ended (the sign-in dialog is over the page, and the reads go again once it closes).
   if (!failed) return <p role="status" className="page">{LOADING}</p>;
-  const fetching = apps.isFetching || home.isFetching || reports.isFetching;
+  const busy = fetching || gate.apps.isFetching;
 
   /** Reads what failed again; while it is out, the button is held (focus stays on it) and a press sends nothing. */
   function tryAgain() {
-    if (fetching) return;
-    setRetried(true);
-    if (apps.isError) void apps.refetch();
-    if (home.isError) void home.refetch();
-    if (reports.isError) void reports.refetch();
+    if (busy) return;
+    gate.markRetried();
+    if (gate.apps.isError) void gate.apps.refetch();
+    retryOthers();
   }
 
   return (
     <Page title="Home page">
-      <p key={failed.errorUpdatedAt} role="alert" className="form-alert">
-        {failed === apps ? `${APPS_UNREAD} ${failed.error?.message || UNEXPECTED}` : failed.error?.message || UNEXPECTED}
-      </p>
-      <button type="button" className="tap" aria-disabled={fetching || undefined} onClick={tryAgain}>Try again</button>
+      <p key={failed.errorUpdatedAt} role="alert" className="form-alert">{failed.error?.message || UNEXPECTED}</p>
+      <button type="button" className="tap" aria-disabled={busy || undefined} onClick={tryAgain}>Try again</button>
     </Page>
   );
 }
