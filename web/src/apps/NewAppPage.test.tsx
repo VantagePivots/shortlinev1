@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { TemplateSummary } from '@shortline/shared/templates';
 import { App } from '../App';
@@ -315,6 +315,71 @@ test('after a lost answer, a press refused for a name an app already had before 
   await screen.findByText('An app named "Loads" already exists');
   expect(name).toHaveAccessibleDescription('An app named "Loads" already exists');
   expect(screen.getByRole('heading', { name: 'New app' })).toBeInTheDocument();
+});
+
+test('two presses of Create in one moment read the list once and send one Create', async () => {
+  const gate = mockApiGated({ ...base, 'POST /api/apps': { status: 201, body: made } }, ['POST /api/apps']);
+  renderApp(<App />, '/apps/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('App name'), 'Loads');
+  const create = screen.getByRole('button', { name: 'Create' });
+  fireEvent.click(create);
+  fireEvent.click(create);
+  await waitFor(() => expect(posts()).toHaveLength(1));
+  expect(appsReads()).toBe(1);
+  gate('POST /api/apps').release();
+  await screen.findByRole('button', { name: 'Rename app Loads' });
+  expect(posts()).toHaveLength(1);
+});
+
+test('Enter twice in one moment reads the list once and sends one Create', async () => {
+  const gate = mockApiGated({ ...base, 'POST /api/apps': { status: 201, body: made } }, ['POST /api/apps']);
+  renderApp(<App />, '/apps/new');
+  const user = userEvent.setup();
+  const name = await screen.findByLabelText('App name');
+  await user.type(name, 'Loads');
+  const form = name.closest('form')!;
+  fireEvent.submit(form);
+  fireEvent.submit(form);
+  await waitFor(() => expect(posts()).toHaveLength(1));
+  // One read before the press; the other is the read on the way to the app.
+  expect(appsReads()).toBe(1);
+  gate('POST /api/apps').release();
+  await screen.findByRole('button', { name: 'Rename app Loads' });
+  expect(posts()).toHaveLength(1);
+});
+
+test('two lost answers in a row: the second press\'s read again finds the app the first press made, and lands on it', async () => {
+  mockApi({ ...base, 'GET /api/apps': { body: [] }, 'POST /api/apps': lostPost });
+  renderApp(<App />, '/apps/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('App name'), 'Loads');
+  const create = screen.getByRole('button', { name: 'Create' });
+  await user.click(create);
+  expect(await screen.findByRole('alert')).toHaveTextContent(APP_NOT_THERE_YET);
+  // The first press's app was committed late: the second press's list already holds it, and its answer is lost too.
+  mockApi({ ...base, 'POST /api/apps': lostPost });
+  await user.click(create);
+  expect(await screen.findByRole('button', { name: 'Rename app Loads' })).toBeInTheDocument();
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+  expect(posts()).toHaveLength(2);
+});
+
+test('a refused name (422) takes focus to the name box with the message as its description; another refusal leaves focus on Create', async () => {
+  mockApi({ ...base, 'POST /api/apps': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { name: 'App name can\'t be blank' } } } } });
+  renderApp(<App />, '/apps/new');
+  const user = userEvent.setup();
+  const name = await screen.findByLabelText('App name');
+  const create = screen.getByRole('button', { name: 'Create' });
+  await user.click(create);
+  await screen.findByText("App name can't be blank");
+  expect(name).toHaveAccessibleDescription("App name can't be blank");
+  await vi.waitFor(() => expect(name).toHaveFocus());
+  mockApi({ ...base, 'POST /api/apps': { status: 403, body: { error: { code: 'forbidden', message: 'Only the account owner can create apps' } } } });
+  await user.type(name, 'Shop');
+  await user.click(create);
+  expect(await screen.findByRole('alert')).toHaveTextContent(`${APP_NOT_MADE} Only the account owner can create apps`);
+  expect(create).toHaveFocus();
 });
 
 test('a session that ended while making the app shows no alert of its own, and what was typed stays', async () => {

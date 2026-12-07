@@ -82,7 +82,7 @@ interface ConfirmProps {
   busyText?: string;
   /** Changes with each failure, so the same words said again are a new alert. */
   errorKey?: number;
-  /** A `Try again` under the alert, for a failure that a read (not the step itself) settles; held while that read is out. */
+  /** A `Try again` under the alert (or alone), for a failure that a read (not the step itself) settles; held while that read is out. */
   retry?: { held: boolean; onRetry(): void };
   /** The button that goes ahead, for a caller that puts focus back on it. */
   confirmRef?: Ref<HTMLButtonElement>;
@@ -105,7 +105,7 @@ export function ConfirmDialog({
       {counting ? <p role="status" className={waiting ? undefined : 'sr-only'}>{waiting ? 'Counting attached files...' : question}</p> : null}
       {busyText === undefined ? null : <p role="status" className="confirm-status">{busy ? busyText : ''}</p>}
       {waiting || busy ? null : <FormAlert key={errorKey} message={error} />}
-      {retry && error && !waiting && !busy ? (
+      {retry && !waiting && !busy ? (
         <button type="button" className="confirm-retry" onClick={() => { if (!retry.held) retry.onRetry(); }} {...holdProps(retry.held)}>Try again</button>
       ) : null}
       <div className="actions">

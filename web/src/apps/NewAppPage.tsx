@@ -122,10 +122,13 @@ function NewAppForm() {
     return queryClient.fetchQuery({ queryKey: APPS_KEY, queryFn: fetchApps, staleTime: 0 });
   }
 
-  /** The app of `name` in a fresh list that `before` did not hold: null when there is none, 'unknown' when the list cannot be read. */
-  async function newAppNamed(name: string, before: ReadonlySet<string>): Promise<AppDef | null | 'unknown'> {
+  /**
+   * The app of `name` in a fresh list that one of `befores` did not hold: null when there is none, 'unknown' when the list
+   * cannot be read.
+   */
+  async function newAppNamed(name: string, befores: readonly ReadonlySet<string>[]): Promise<AppDef | null | 'unknown'> {
     try {
-      return (await freshList()).find((a) => sameName(a.name, name) && !before.has(a.id)) ?? null;
+      return (await freshList()).find((a) => sameName(a.name, name) && befores.some((before) => !before.has(a.id))) ?? null;
     } catch {
       return 'unknown';
     }
@@ -133,9 +136,11 @@ function NewAppForm() {
 
   /** Settles a Create whose answer was lost: lands on the app it made, says it is not there yet, or says it cannot yet tell. */
   async function settle(sent: Sent, err: unknown): Promise<Outcome> {
-    const made = await newAppNamed(sent.name, sent.before);
+    // An earlier press of the name whose answer was also lost may be the one that made it, after this press's list was read.
+    const first = lost.current.get(nameKey(sent.name));
+    const made = await newAppNamed(sent.name, first ? [sent.before, first] : [sent.before]);
     if (made && made !== 'unknown') return arrive(made.id, true);
-    if (!lost.current.has(nameKey(sent.name))) lost.current.set(nameKey(sent.name), sent.before);
+    if (!first) lost.current.set(nameKey(sent.name), sent.before);
     if (made === 'unknown') return { kind: 'unsure', sent, err, n: next() };
     return { kind: 'failed', message: APP_NOT_THERE_YET, n: next() };
   }
@@ -166,7 +171,7 @@ function NewAppForm() {
       // name that was not there before that press.
       const lostBefore = err.code === 'conflict' ? lost.current.get(nameKey(sent.name)) : undefined;
       if (lostBefore) {
-        const made = await newAppNamed(sent.name, lostBefore);
+        const made = await newAppNamed(sent.name, [lostBefore]);
         if (made && made !== 'unknown') return arrive(made.id, true);
       }
       // A taken name is about the name box, so it shows there even though the server sends no field key for it.
@@ -177,9 +182,16 @@ function NewAppForm() {
     }
   }
 
-  const create = useMutation({ mutationFn: send });
+  // Set in the moment Create is pressed, before the mutation's own state reaches the page (a task later), so a second press
+  // in that moment sends nothing; let go once the press's outcome is known. While it is unsure Create stays held anyway.
+  const pressed = useRef(false);
+  const known = (outcome: Outcome) => {
+    if (outcome.kind !== 'unsure') pressed.current = false;
+    return outcome;
+  };
+  const create = useMutation({ mutationFn: async (input: { name: string; template: TemplateId | null }) => known(await send(input)) });
   // Try again after a lost answer that the list could not settle: it reads the list again, and never sends the app again.
-  const recheck = useMutation({ mutationFn: (unsure: { sent: Sent; err: unknown }) => settle(unsure.sent, unsure.err) });
+  const recheck = useMutation({ mutationFn: async (unsure: { sent: Sent; err: unknown }) => known(await settle(unsure.sent, unsure.err)) });
   const last = recheck.submittedAt > create.submittedAt ? recheck : create;
   const outcome = last.data;
   const reading = last === recheck && recheck.isPending;
@@ -222,8 +234,9 @@ function NewAppForm() {
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    // Create is held while a press is out or its outcome unknown (`holdProps` on the button); Enter in the box asks the same.
-    if (held) return;
+    // One press at a time: `pressed` covers the moment after a press, the hold (`holdProps` on the button) what follows.
+    if (pressed.current || held) return;
+    pressed.current = true;
     create.mutate({ name, template: choice });
   }
 

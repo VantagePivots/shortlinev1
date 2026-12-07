@@ -57,12 +57,13 @@ export function Examples({ appId, landing }: { appId: string; landing: RefObject
   }
 
   /** Reads the count again (the part follows it) and every other read of the page, whose records may have changed. */
-  async function readAgain(): Promise<ExamplesState | null> {
+  async function readAgain(): Promise<ExamplesState | null | 'ended'> {
     const key = examplesKey(appId);
     void queryClient.invalidateQueries({ predicate: (q) => q.queryHash !== hashKey(key) });
     await queryClient.invalidateQueries({ queryKey: key, exact: true });
     const state = queryClient.getQueryState<ExamplesState>(key);
-    return state?.status === 'success' ? state.data ?? null : null;
+    if (state?.status === 'success') return state.data ?? null;
+    return isSessionEnded(state?.error) ? 'ended' : null;
   }
 
   /** Closes the dialog and says `text`; `left` is the count read again, or null when it could not be read (the part stays). */
@@ -73,12 +74,16 @@ export function Examples({ appId, landing }: { appId: string; landing: RefObject
     setLand(left && left.count === 0 ? 'landing' : 'button');
   }
 
-  /** After a lost answer: what the server's count, read again, says. Returns whether the words now point to Remove. */
-  function settle(now: ExamplesState | null): boolean {
-    if (now && now.count === 0) done(EXAMPLES_NONE_LEFT, now);
+  /**
+   * After a lost answer: what the server's count, read again, says. Returns whether the words now point to Remove. A
+   * session that ended while counting says nothing (the sign-in dialog does); Try again is offered for after it.
+   */
+  function settle(now: ExamplesState | null | 'ended'): boolean {
+    if (now === 'ended') setError((e) => ({ text: '', n: (e?.n ?? 0) + 1, recount: true }));
+    else if (now && now.count === 0) done(EXAMPLES_NONE_LEFT, now);
     else if (now) fail(examplesUnsureText(now.count));
     else fail(EXAMPLES_UNCOUNTED, true);
-    return now !== null && now.count > 0;
+    return now !== null && now !== 'ended' && now.count > 0;
   }
 
   // Sent once: while it is out the dialog's buttons are held and Escape does nothing (`ConfirmDialog`'s `busy`).
@@ -86,7 +91,8 @@ export function Examples({ appId, landing }: { appId: string; landing: RefObject
     setBusy(true);
     try {
       const answer = await removeExamples(appId);
-      done(examplesRemovedText(answer), await readAgain());
+      const now = await readAgain();
+      done(examplesRemovedText(answer), now === 'ended' ? null : now);
     } catch (err) {
       if (isSessionEnded(err)) {
         // The sign-in dialog says so; Remove can be pressed again once signed in.
@@ -123,7 +129,7 @@ export function Examples({ appId, landing }: { appId: string; landing: RefObject
       <p role="status" className="examples-status">{said ? <span key={said.n}>{said.text}</span> : null}</p>
       {asking ? (
         <ConfirmDialog question={TEMPLATE_MESSAGES.question} confirmLabel="Remove" busyText={TEMPLATE_MESSAGES.removing} busy={busy}
-          error={error?.text ?? null} errorKey={error?.n} confirmRef={confirm}
+          error={error?.text || null} errorKey={error?.n} confirmRef={confirm}
           retry={error?.recount ? { held: counting, onRetry: () => void countAgain() } : undefined}
           onConfirm={() => void remove()} onCancel={() => setAsking(false)} />
       ) : null}

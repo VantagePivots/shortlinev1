@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
@@ -196,4 +196,57 @@ test('a session that ends during Remove: the dialog stays and the page says noth
   await user.click(remove);
   expect(await screen.findByText('Removed 8 example records.')).toBeInTheDocument();
   expect(removes()).toBe(2);
+});
+
+test('two presses of Remove in one moment send one removal', async () => {
+  const gate = mockApiGated({ ...base, 'GET /api/apps/app1/examples': { body: { count: 8 } },
+    'POST /api/apps/app1/examples/remove': { body: { removed: 8, changed: 0, linked: 0 } } }, ['POST /api/apps/app1/examples/remove']);
+  renderApp(<App />, '/apps/app1');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Remove the example records' }));
+  const remove = within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' });
+  fireEvent.click(remove);
+  fireEvent.click(remove);
+  gate('POST /api/apps/app1/examples/remove').release();
+  expect(await screen.findByText('Removed 8 example records.')).toBeInTheDocument();
+  expect(removes()).toBe(1);
+});
+
+test('a session that ends while Try again counts the examples: the dialog says nothing of its own, and once signed in Try again is free', async () => {
+  const routes: Record<string, { status?: number; body?: unknown }> = {
+    ...base, 'GET /api/apps/app1/examples': { body: { count: 8 } }, 'POST /api/apps/app1/examples/remove': lost,
+  };
+  let ended = false;
+  fetchMock.mockResponse(async (req) => {
+    const key = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+    const json = (status: number, value: unknown) => ({ status, body: JSON.stringify(value) });
+    if (key === 'POST /api/auth/login') {
+      ended = false;
+      return json(200, {});
+    }
+    if (ended) return json(401, { error: { code: 'unauthenticated', message: 'Sign in to continue' } });
+    const hit = routes[key];
+    return hit ? json(hit.status ?? 200, hit.body ?? {}) : json(404, { error: { code: 'not_found', message: `unmocked ${key}` } });
+  });
+  renderApp(<App />, '/apps/app1');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Remove the example records' }));
+  routes['GET /api/apps/app1/examples'] = lost;
+  const dialog = screen.getByRole('alertdialog', { name: QUESTION });
+  await user.click(within(dialog).getByRole('button', { name: 'Remove' }));
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(EXAMPLES_UNCOUNTED);
+  ended = true;
+  await user.click(within(dialog).getByRole('button', { name: 'Try again' }));
+  const signIn = await screen.findByRole('dialog', { name: 'Your session ended' });
+  await waitFor(() => expect(within(dialog).queryByRole('alert')).toBeNull());
+  expect(dialog).not.toHaveTextContent(EXAMPLES_UNCOUNTED);
+  await user.type(within(signIn).getByLabelText('Password'), 'correct horse 1');
+  await user.click(within(signIn).getByRole('button', { name: 'Sign in' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Your session ended' })).toBeNull());
+  const retry = within(dialog).getByRole('button', { name: 'Try again' });
+  expect(retry).not.toHaveAttribute('aria-disabled');
+  routes['GET /api/apps/app1/examples'] = { body: { count: 2 } };
+  await user.click(retry);
+  await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent(examplesUnsureText(2)));
+  expect(removes()).toBe(1);
 });
