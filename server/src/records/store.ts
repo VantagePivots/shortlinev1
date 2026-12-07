@@ -5,7 +5,7 @@ import type {
 import type { AccessContext, Action, Authorize, Decision } from '../access/authorize.js';
 import { meOf } from '../access/context.js';
 import { FILTER_MESSAGES, fieldValueKind, isRecordId } from '@shortline/shared/filter';
-import { UNKNOWN_FIELD, todayIn } from '@shortline/shared/forms';
+import { GIVEN_VALUE_BROKEN, UNKNOWN_FIELD, todayIn } from '@shortline/shared/forms';
 import { EMPTY_GROUP, REPORT_LIMITS, REPORT_MESSAGES, checkReport, groupLabel, reportFieldUses } from '@shortline/shared/reports';
 import { PERSON_MESSAGES, ROLE_MESSAGES, linkedFromText } from '@shortline/shared/roles';
 import { peopleOfApp } from '../accounts/people.js';
@@ -49,7 +49,10 @@ const REFUSED: Record<Action, string> = {
   export: ROLE_MESSAGES.cantExport,
 };
 
-/** Left out of a save, or sent as nothing: undefined, null or ''. */
+/**
+ * Left out of a save, or sent as nothing: undefined, null or ''. Narrower than `isMissingInput` on purpose: text of only
+ * spaces, or an empty list, is something the writer sent, which the fill must not overwrite.
+ */
 const leftEmpty = (input: Record<string, unknown>, id: string): boolean =>
   !Object.hasOwn(input, id) || input[id] === undefined || input[id] === null || input[id] === '';
 
@@ -249,16 +252,29 @@ export class RecordStore {
   }
 
   /**
-   * A save's field messages: those `validateRecordInput` found (`checked`), with those of `unknownPeople`, so every
-   * message of a save is told at once, even when it has other problems. Throws them all when there are any; gives the
-   * checked values otherwise.
+   * A save's messages, told at once even when it has other problems: those `validateRecordInput` found (`checked`),
+   * those of `unknownPeople`, a link to a record the writer may not see (`linksInSight`), and `given`, the problems of
+   * values the server gives the record under fields the writer receives. With `broken` (a value the server gives does
+   * not fit a field the writer does not receive) the answer's own message is `GIVEN_VALUE_BROKEN`, with `fields` only
+   * when there are messages under fields they receive. Throws when there is anything to tell; gives the checked values
+   * otherwise.
    */
   private async checkedInput(
-    ctx: AccessContext, fields: FieldDef[], input: Record<string, unknown>, checked: Validated,
+    ctx: AccessContext, table: TableDef, fields: FieldDef[], input: Record<string, unknown>, checked: Validated,
+    given: { problems?: Record<string, string>; broken?: boolean } = {},
   ): Promise<Extract<Validated, { ok: true }>> {
-    const problems: Record<string, string> = checked.ok ? {} : { ...checked.fields };
+    const problems: Record<string, string> = { ...(checked.ok ? {} : checked.fields), ...given.problems };
     Object.assign(problems, await this.unknownPeople(ctx, fields, input, new Set(Object.keys(problems))));
-    if (!checked.ok || Object.keys(problems).length > 0) throw new AppError('invalid', 'Some fields need attention', problems);
+    const links = new Map<string, string>();
+    for (const f of fields) {
+      if (f.type !== 'link' || Object.hasOwn(problems, f.id) || !Object.hasOwn(input, f.id) || input[f.id] === undefined) continue;
+      const value = checkValue(f, input[f.id]);
+      if ('value' in value && typeof value.value === 'string') links.set(f.id, value.value);
+    }
+    Object.assign(problems, await this.linksInSight(ctx, table, links));
+    const any = Object.keys(problems).length > 0;
+    if (given.broken) throw any ? new AppError('invalid', GIVEN_VALUE_BROKEN, problems) : new AppError('invalid', GIVEN_VALUE_BROKEN);
+    if (!checked.ok || any) throw new AppError('invalid', 'Some fields need attention', problems);
     return checked;
   }
 
@@ -475,6 +491,8 @@ export class RecordStore {
     } catch (err) {
       const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
       if (fieldId !== null && table.fields.some((f) => f.id === fieldId && f.type === 'link')) {
+        // Only a value the server gave can be under a link its writer does not receive.
+        if (view.hiddenFieldIds.has(fieldId)) throw new AppError('invalid', GIVEN_VALUE_BROKEN);
         throw new AppError('invalid', 'Some fields need attention', { [fieldId]: LINK_GONE });
       }
       throw storeError(err, this.log);
@@ -492,35 +510,36 @@ export class RecordStore {
   }
 
   /**
-   * Refuses a link to a record its writer may not see. For each table the saved links point at whose `view` decision
-   * has a record filter, one statement finds which of the sent ids pass it; a sent id that does not, or that names
-   * nothing, gets the words a link to a deleted record gets. A table the writer may not view at all lets no id
-   * through. Made once, before the write, as the people check is: a record changed in the moment between is linked.
+   * The messages for links to records their writer may not see, from `sent` (link field -> record id). For each table
+   * the links point at whose `view` decision has a record filter, one statement finds which of the sent ids pass it; a
+   * sent id that does not, or that names nothing, gets the words a link to a deleted record gets. A table the writer
+   * may not view at all lets no id through. Made once, before the write, as the people check is: a record changed in
+   * the moment between is linked.
    */
-  private async linksInSight(ctx: AccessContext, table: TableDef, values: Record<string, string | boolean | null>): Promise<void> {
+  private async linksInSight(ctx: AccessContext, table: TableDef, sent: ReadonlyMap<string, string>): Promise<Record<string, string>> {
     const byTarget = new Map<string, Map<string, string>>();   // target table -> link field -> sent id
     for (const f of table.fields) {
-      const id = values[f.id];
-      if (f.type !== 'link' || f.config?.kind !== 'link' || typeof id !== 'string') continue;
+      const id = sent.get(f.id);
+      if (f.type !== 'link' || f.config?.kind !== 'link' || id === undefined) continue;
       const target = (f.config as LinkConfig).targetTableId;
       byTarget.set(target, (byTarget.get(target) ?? new Map<string, string>()).set(f.id, id));
     }
     const problems: Record<string, string> = {};
-    for (const [target, sent] of byTarget) {
+    for (const [target, links] of byTarget) {
       const view = await this.authorize(ctx, 'view', target);
       if (view.allowed && !view.recordFilter) continue;
       let seen = new Set<string>();
       if (view.allowed && view.recordFilter) {
         const p = new Params();
-        const ids = p.add([...new Set(sent.values())]);
+        const ids = p.add([...new Set(links.values())]);
         const filter = p.fragment(view.recordFilter);
         const { rows } = await this.guarded(() => this.pool.query<{ id: string }>(
           `select id::text as id from ${qualified(ctx.accountId, target)} where id = any(${ids}::bigint[]) and ${filter}`, this.bound(p)));
         seen = new Set(rows.map((r) => r.id));
       }
-      for (const [fieldId, id] of sent) if (!seen.has(id)) problems[fieldId] = LINK_GONE;
+      for (const [fieldId, id] of links) if (!seen.has(id)) problems[fieldId] = LINK_GONE;
     }
-    if (Object.keys(problems).length > 0) throw new AppError('invalid', 'Some fields need attention', problems);
+    return problems;
   }
 
   /**
@@ -542,7 +561,8 @@ export class RecordStore {
         else files[id] = ids.ids;
         continue;
       }
-      const checked = raw === null ? { value: null } : checkValue(field, raw);
+      // As the writer's own values: a checkbox given nothing is unticked.
+      const checked = raw === null ? { value: field.type === 'checkbox' ? false : null } : checkValue(field, raw);
       if ('error' in checked) problems[id] = checked.error;
       else values[id] = checked.value;
     }
@@ -578,11 +598,16 @@ export class RecordStore {
       else if (!Object.hasOwn(input, id) || input[id] === undefined) fillLater.push(id);
     }
 
-    const validated = validateRecordInput(fields, sent, 'create', fixed);
-    const merged: Validated = Object.keys(given.problems).length === 0 ? validated
-      : { ok: false, fields: { ...(validated.ok ? {} : validated.fields), ...given.problems } };
-    const checked = await this.checkedInput(ctx, fields, sent, merged);
-    await this.linksInSight(ctx, table, checked.values);
+    // A given value's problem is told under its field only to a writer who receives that field; anyone else is told
+    // the app needs mending, never which field.
+    const received = new Set(fields.map((f) => f.id));
+    const shown: Record<string, string> = {};
+    let broken = false;
+    for (const [id, message] of Object.entries(given.problems)) {
+      if (received.has(id)) shown[id] = message;
+      else broken = true;
+    }
+    const checked = await this.checkedInput(ctx, table, fields, sent, validateRecordInput(fields, sent, 'create', fixed), { problems: shown, broken });
 
     const values: Record<string, string | boolean | null> = { ...checked.values };
     if (fill) for (const id of fillLater) values[id] = fill.userId;
@@ -620,8 +645,7 @@ export class RecordStore {
       throw new AppError('invalid', 'Reload the record and try again');
     }
     const fields = this.visibleFields(table, decision);
-    const checked = await this.checkedInput(ctx, fields, input, validateRecordInput(fields, input, 'update', decision.readOnlyFieldIds));
-    await this.linksInSight(ctx, table, checked.values);
+    const checked = await this.checkedInput(ctx, table, fields, input, validateRecordInput(fields, input, 'update', decision.readOnlyFieldIds));
 
     const target = qualified(ctx.accountId, table.id);
     const p = new Params();

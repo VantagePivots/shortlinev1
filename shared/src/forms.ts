@@ -10,6 +10,11 @@ export const FORM_LIMITS = { maxForms: 50 } as const;
 export const NOT_ON_FORM = 'This field is not on this form';
 /** The field message for a value sent for a field the table does not have (the record store's answer). */
 export const UNKNOWN_FIELD = 'Unknown field';
+/**
+ * The record store's answer when a value the app gives a new record itself (a form's hidden default) no longer fits a
+ * field its writer does not receive: the field is not named, and only someone who designs the app can mend it.
+ */
+export const GIVEN_VALUE_BROKEN = 'A value this app fills in for you no longer works. Ask the person who set up the app to fix it.';
 
 /** A plain field, a link, an attachment or a person field: a form can take a value for it. */
 export function isFormInputField(field: FieldDef): boolean {

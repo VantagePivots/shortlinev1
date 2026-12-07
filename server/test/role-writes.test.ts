@@ -1,13 +1,31 @@
+import { GIVEN_VALUE_BROKEN } from '@shortline/shared/forms';
+import { PERSON_MESSAGES } from '@shortline/shared/roles';
 import { RecordStore } from '../src/records/store.js';
 import { authorize } from '../src/access/authorize.js';
 import { updateRole } from '../src/roles/service.js';
-import { updateField } from '../src/schema/service.js';
+import { createForm } from '../src/forms/service.js';
+import { addField, updateField } from '../src/schema/service.js';
+import { columnName, qualified, quoteIdent } from '../src/tenant/names.js';
+import { storedFile } from './files.js';
+import { entry } from './hauling.js';
 import { buildCrew } from './crew.js';
 import { trackHarnesses } from './harness.js';
-import { NOW } from './reporting.js';
+import { NOW, watchConnections } from './reporting.js';
 
 const makeHarness = trackHarnesses();
 const OUT = 'Not saved: with these values this would no longer be a record you can see.';
+const ATTENTION = 'Some fields need attention';
+
+/** A refused call's answer as the routes send it: its code, its message and, only when it has them, its fields. */
+async function answer(call: Promise<unknown>) {
+  try {
+    await call;
+  } catch (err) {
+    const e = err as { code: string; message: string; fields?: Record<string, string> };
+    return { code: e.code, message: e.message, ...(e.fields ? { fields: e.fields } : {}) };
+  }
+  throw new Error('expected the call to be refused');
+}
 
 /** The crew, with a store that decides as the app does, and Shop crew allowed to add and delete as well. */
 async function setup(over: object = { add: true, delete: true }) {
@@ -155,8 +173,20 @@ test('values the server gives a new record are checked as values, may fill what 
   expect(Object.keys(made.values).includes(f.cost)).toBe(false);
   const count = async () => (await k.w.store.list(k.w.ctx, t, { limit: 200 })).items.length;
   const before = await count();
-  await expect(store.create(miguel, t, { [f.title]: 'x' }, { set: { [f.status]: 'Nope', [f.cost]: 'many' } }))
-    .rejects.toMatchObject({ code: 'invalid', fields: { [f.status]: 'Pick one of the listed choices', [f.cost]: 'Enter a number' } });
+  // A given value that does not fit is told under its field only to a writer who receives the field. Cost is hidden from
+  // him, and so is Doubled, a formula over Cost: he is told the app needs mending, and which field never.
+  expect(await answer(store.create(miguel, t, { [f.title]: 'x' }, { set: { [f.status]: 'Nope', [f.cost]: 'many' } })))
+    .toEqual({ code: 'invalid', message: GIVEN_VALUE_BROKEN, fields: { [f.status]: 'Pick one of the listed choices' } });
+  for (const set of [{ [f.cost]: 'many' }, { [f.doubled]: '3' }, { 'not-a-field': 'x' }]) {
+    expect(await answer(store.create(miguel, t, { [f.title]: 'x' }, { set }))).toEqual({ code: 'invalid', message: GIVEN_VALUE_BROKEN });
+  }
+  // With a problem of his own as well, both are told at once.
+  expect(await answer(store.create(miguel, t, { [f.title]: 'x', [f.status]: 'Nope' }, { set: { [f.cost]: 'many' } })))
+    .toEqual({ code: 'invalid', message: GIVEN_VALUE_BROKEN, fields: { [f.status]: 'Pick one of the listed choices' } });
+  // The owner receives every field, and is told each under its field as before.
+  expect(await answer(k.w.store.create(k.w.ctx, t, { [f.title]: 'x' }, { set: { [f.status]: 'Nope', [f.cost]: 'many', [f.doubled]: '3' } })))
+    .toEqual({ code: 'invalid', message: ATTENTION,
+      fields: { [f.status]: 'Pick one of the listed choices', [f.cost]: 'Enter a number', [f.doubled]: 'This field is calculated' } });
   await expect(store.create(miguel, t, { [f.title]: 'x' }, { set: { [k.assigned]: k.people.dana.userId } }))
     .rejects.toMatchObject({ code: 'invalid', message: OUT });
   expect(await count()).toBe(before);
@@ -201,4 +231,142 @@ test('through the record routes: a refused right is 403 in the role\'s words, a 
     .toEqual([404, { code: 'not_found', message: 'Not found' }]);
   expect(await whole(k.o.leak.id)).toEqual(before);
   expect((await whole(k.o.seat.id)).values[f.status]).toBe('Open');
+});
+
+test('a given checkbox of nothing is unticked, as a sent one is', async () => {
+  const { store, miguel, whole, f, t } = await setup();
+  const made = await store.create(miguel, t, { [f.title]: 'x' }, { set: { [f.done]: null } });
+  expect((await whole(made.id)).values[f.done]).toBe(false);
+});
+
+/** Shop crew with Work Orders' Equipment link hidden as well as Cost, adding and deleting as `setup` gives them. */
+async function machineHidden(base: Awaited<ReturnType<typeof setup>>, more: object = {}) {
+  const { k, f, t } = base;
+  const crew = k.roles.crew;
+  await updateRole(k.w.h.pool, k.w.ctx, crew.id, { ...crew, version: 2, tables: { ...crew.tables,
+    [t.id]: { ...crew.tables[t.id]!, add: true, delete: true, fields: { [f.cost]: 'hidden', [f.machine]: 'hidden' } }, ...more } });
+  return k.ctxOf(k.people.miguel);
+}
+
+test('a given link to a record since deleted names the link only to a writer who receives it', async () => {
+  const base = await setup();
+  const { k, store, f, t } = base;
+  const miguel = await machineHidden(base);
+  await k.w.store.delete(k.w.ctx, k.w.equipment, k.w.m.case.id);
+  const count = async () => (await k.w.store.list(k.w.ctx, t, { limit: 200 })).items.length;
+  const before = await count();
+  expect(await answer(store.create(miguel, t, { [f.title]: 'x' }, { set: { [f.machine]: k.w.m.case.id } })))
+    .toEqual({ code: 'invalid', message: GIVEN_VALUE_BROKEN });
+  expect(await answer(k.w.store.create(k.w.ctx, t, { [f.title]: 'x' }, { set: { [f.machine]: k.w.m.case.id } })))
+    .toEqual({ code: 'invalid', message: ATTENTION, fields: { [f.machine]: 'That record no longer exists' } });
+  expect(await count()).toBe(before);
+});
+
+test('through a form: a hidden default gone stale tells a role holder the app needs mending, and the owner what it always did', async () => {
+  const base = await setup();
+  const { k, f, t } = base;
+  const form = (await createForm(k.w.h.pool, k.w.store, k.w.ctx, t.id, { name: 'New job',
+    fields: [entry(f.title, { required: true }), entry(f.machine, { hidden: true, default: k.w.m.case.id })] })).id;
+  await machineHidden(base);
+  // A form reads a default whose record is gone as none, so the default goes stale between the form's read and the
+  // save: the default's machine is deleted just before each save's insert.
+  const insert = `insert into ${qualified(k.w.ctx.accountId, t.id)}`;
+  const machines = qualified(k.w.ctx.accountId, k.w.equipment.id);
+  const watch = watchConnections(k.w, async (sql) => {
+    if (!sql.startsWith(insert)) return;
+    await k.w.h.pool.query(`delete from ${machines} where id = $1`, [k.w.m.case.id]);
+  });
+  const post = async (who: Parameters<typeof k.as>[0]) => {
+    await k.w.h.pool.query(`insert into ${machines} (id, created_by, updated_by) overriding system value values ($1, $2, $2) on conflict (id) do nothing`, [k.w.m.case.id, k.w.ctx.userId]);
+    const res = await k.as(who)('POST', `/api/forms/${form}/records`, { values: { [f.title]: 'Belt' } });
+    return [res.statusCode, res.body];
+  };
+  try {
+    expect(await post(k.people.miguel)).toEqual([422, JSON.stringify({ error: { code: 'invalid', message: GIVEN_VALUE_BROKEN } })]);
+    expect(await post(k.w)).toEqual([422,
+      JSON.stringify({ error: { code: 'invalid', message: ATTENTION, fields: { [f.machine]: 'That record no longer exists' } } })]);
+  } finally {
+    watch.restore();
+  }
+});
+
+test('a link out of sight is told together with the save\'s other problems', async () => {
+  const { k, store, f, t } = await setup({ fields: {} });
+  const crew = k.roles.crew;
+  const eq = k.w.equipment.id;
+  await updateRole(k.w.h.pool, k.w.ctx, crew.id, { ...crew, version: 2, tables: { ...crew.tables, [t.id]: { ...crew.tables[t.id]!, fields: {} },
+    [eq]: { ...crew.tables[eq]!, records: { match: 'all', conditions: [{ fieldId: f.make, op: 'isNot', value: 'Kubota' }] } } } });
+  const miguel = await k.ctxOf(k.people.miguel);
+  expect(await answer(store.update(miguel, t, k.o.leak.id, 1, { [f.status]: 'Nope', [f.machine]: k.w.m.kubota.id, [k.assigned]: 'nobody' })))
+    .toEqual({ code: 'invalid', message: ATTENTION, fields: { [f.status]: 'Pick one of the listed choices', [f.machine]: 'That record no longer exists',
+      [k.assigned]: PERSON_MESSAGES.pick } });
+});
+
+test('a save refused as out of sight attaches no file: the claim on a pending file is rolled back with the record', async () => {
+  const { k, store, whole, f } = await setup({ add: true, fields: {} });
+  const photos = (await addField(k.w.h.pool, k.w.ctx, k.w.workOrders.id, { name: 'Photos', type: 'attachment' })).id;
+  await k.w.reload();
+  const t = k.w.workOrders;
+  const miguel = await k.ctxOf(k.people.miguel);
+  const file = await storedFile(k.w.h, { accountId: k.w.ctx.accountId, tableId: t.id, fieldId: photos, uploadedBy: k.people.miguel.userId });
+  const claim = async () => (await k.w.h.pool.query('select record_id::text as r from core.files where id = $1', [file])).rows[0]!.r;
+  const before = await whole(k.o.leak.id);
+  for (const call of [
+    store.update(miguel, t, k.o.leak.id, before.version, { [photos]: [file], [k.assigned]: k.people.dana.userId }),
+    store.create(miguel, t, { [f.title]: 'x', [photos]: [file], [k.assigned]: k.people.dana.userId }),
+  ]) await expect(call).rejects.toMatchObject({ code: 'invalid', message: OUT });
+  expect([await claim(), (await whole(k.o.leak.id)).version]).toEqual([null, before.version]);
+  await store.update(miguel, t, k.o.leak.id, before.version, { [photos]: [file] });
+  expect(await claim()).toBe(k.o.leak.id);
+});
+
+test('a record others link to through a link hidden from the reader: every linking record is one they cannot see', async () => {
+  const base = await setup();
+  const { k } = base;
+  const eq = k.w.equipment.id;
+  await machineHidden(base, { [eq]: { ...k.roles.crew.tables[eq]!, delete: true } });
+  // Both work orders on the JD are Miguel's, but the link that ties them to it is hidden from him.
+  const res = await k.as(k.people.miguel)('DELETE', `/api/tables/${eq}/records/${k.w.m.jd.id}`);
+  expect([res.statusCode, res.json().error]).toEqual([409, { code: 'conflict', message: "This record is linked from 2 other records you can't see, so it can't be deleted." }]);
+});
+
+test('a delete outside the rule answers through the route exactly as a record that does not exist', async () => {
+  const { k, t } = await setup();
+  const del = async (id: string) => {
+    const res = await k.as(k.people.miguel)('DELETE', `/api/tables/${t.id}/records/${id}`);
+    const headers = Object.fromEntries(Object.entries(res.headers).filter(([name]) => !/^(date|x-request-id)$/i.test(name)));
+    return { status: res.statusCode, body: res.body, headers };
+  };
+  const outside = await del(k.o.seat.id);
+  expect(outside.status).toBe(404);
+  expect(outside).toEqual(await del('999999'));
+  expect((await k.w.store.get(k.w.ctx, t, k.o.seat.id)).id).toBe(k.o.seat.id);
+});
+
+test('a change racing the owner\'s: reassigned away under it is not found, a plain clash is a clash, and the owner\'s change stands', async () => {
+  for (const reassign of [true, false]) {
+    const { k, store, miguel, whole, f, t } = await setup();
+    const col = (id: string) => quoteIdent(columnName(id));
+    const owner = await k.w.h.pool.connect();
+    try {
+      await owner.query('begin');
+      await owner.query(`update ${qualified(k.w.ctx.accountId, t.id)} set ${col(reassign ? k.assigned : f.title)} = $1, version = version + 1 where id = $2`,
+        [reassign ? k.people.dana.userId : 'Owner title', k.o.leak.id]);
+      const his = answer(store.update(miguel, t, k.o.leak.id, 1, { [f.status]: 'Done' }));
+      // His change waits on the owner's row until the owner commits.
+      for (;;) {
+        const { rows } = await k.w.h.pool.query<{ n: number }>(
+          `select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query like $1`, [`update ${qualified(k.w.ctx.accountId, t.id)}%`]);
+        if (rows[0]!.n > 0) break;
+        await new Promise((r) => setImmediate(r));
+      }
+      await owner.query('commit');
+      expect(await his).toEqual(reassign ? { code: 'not_found', message: 'Not found' }
+        : { code: 'conflict', message: 'Someone else changed this record. Reload to see their changes.' });
+    } finally {
+      owner.release();
+    }
+    const now = (await whole(k.o.leak.id)).values;
+    expect([now[f.status], now[reassign ? f.title : k.assigned]]).toEqual(['Open', reassign ? 'Hydraulic leak' : { id: k.people.miguel.userId, label: 'Miguel Ortiz' }]);
+  }
 });
