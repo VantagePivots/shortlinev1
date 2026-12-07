@@ -131,7 +131,9 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .icon-button { flex: none; min-width: var(--tap); padding: 4px; border-color: transparent; background: transparent; font-size: 1.4rem; }
 .cell { min-width: 140px; }
 .cell input[type='text'], .cell input[type='date'], .cell select { min-height: var(--tap); }
-.cell-check { width: 28px; height: 28px; margin: 10px 0; }
+.cell-check { width: 28px; height: 28px; margin: 0; }
+/* The grid's tick box is drawn 28 px; the label round it is a full tap square, so a tap beside the box still ticks it. */
+.cell-check-hit { display: inline-flex; align-items: center; justify-content: center; min-width: var(--tap); min-height: var(--tap); cursor: pointer; }
 .cell-error { margin: 2px 0 4px; font-size: 0.9rem; }
 .cell-retry { margin-top: 4px; }
 /* After a conflict a cell takes no input until Reload, and looks it. */
@@ -642,8 +644,6 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .save-over-hint { flex: 1 1 100%; font-weight: 400; }
 /* A table's fields fold behind one full-width line that says what the role limits of them. */
 .role-fold { width: 100%; justify-content: flex-start; margin: 4px 0 8px; text-align: left; overflow-wrap: anywhere; }
-/* A failed save's alert sits in the page above the bar, so the bar stays one status line and Save. */
-.role-editor form > .save-alert { margin: 16px 0 8px; }
 @media (min-width: 640px) {
   .role-name { flex: 1 1 12rem; }
   .role-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 14rem); align-items: center; gap: 0 12px; }

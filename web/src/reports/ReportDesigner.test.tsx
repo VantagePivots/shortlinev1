@@ -7,7 +7,7 @@ import { FIELD_GONE_NAME } from '@shortline/shared/filter';
 import { REPORT_MESSAGES } from '@shortline/shared/reports';
 import { App } from '../App';
 import { machine } from '../tables/fixtures';
-import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
+import { mockApi, mockApiGated, mockApiHolding, owner, renderApp } from '../test-utils';
 import { appTables, loadsByUnit, loadsByUnitResult, loadsByUnitView, loadsResult, loadsThisMonth, loadsView, openByMachine, openPage1, openView, workOrders } from './fixtures';
 import { FIX_PARTS, NO_ORDER_FIELDS, NO_REPORT_FIELDS, PREVIEW_STALE, REPORT_DELETED, SAVING_REPORT, TABLE_DELETED, previewShowsText } from './ReportDesigner';
 
@@ -988,16 +988,25 @@ test('a designer page drawn for someone who may not design says the page does no
 describe('Try again after the first read failed', () => {
   const failing = { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } };
 
-  test('the designer drawn after it puts focus on its heading once; a failure again puts it on the new Try again', async () => {
-    mockApi({ ...base, 'GET /api/reports/rp1': failing });
+  test('Try again is held and keeps focus while it reads; a failure again is a new alert, and the designer then drawn puts focus on its heading once', async () => {
+    const READ = 'GET /api/reports/rp1';
+    const gate = mockApiGated(base, [READ]);
+    const read = gate(READ);
+    read.after = failing;
+    read.release();
     renderApp(<App />, '/reports/rp1/edit');
     const user = userEvent.setup();
     const first = await screen.findByRole('alert');
-    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    const retry = screen.getByRole('button', { name: 'Try again' });
+    await user.click(retry);
+    expect([retry.getAttribute('aria-disabled'), document.activeElement, screen.getByRole('alert')]).toEqual(['true', retry, first]);
+    read.release();
     await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
-    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus());
-    mockApi(base);
-    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect([retry.getAttribute('aria-disabled'), document.activeElement]).toEqual([null, retry]);
+    read.after = null;
+    await user.click(retry);
+    expect([retry.getAttribute('aria-disabled'), document.activeElement]).toEqual(['true', retry]);
+    read.release();
     const heading = await screen.findByRole('heading', { level: 1, name: 'Edit Open work orders by machine' });
     await vi.waitFor(() => expect(heading).toHaveFocus());
   });

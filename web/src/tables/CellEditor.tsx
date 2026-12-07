@@ -141,7 +141,10 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
   if (field.type === 'checkbox') {
     return (
       <div className="cell">
-        <input {...common} type="checkbox" className="cell-check" disabled={locked} checked={value === true} onChange={(e) => { if (!readOnly) onCommit(e.target.checked); }} onKeyDown={escape} {...holdTick(readOnly)} />
+        {/* The box is drawn 28 px; the label round it is the full tap target, a tap anywhere on it ticks the box. */}
+        <label className="cell-check-hit">
+          <input {...common} type="checkbox" className="cell-check" disabled={locked} checked={value === true} onChange={(e) => { if (!readOnly) onCommit(e.target.checked); }} onKeyDown={escape} {...holdTick(readOnly)} />
+        </label>
         {retryButton}
         {message}
       </div>

@@ -141,6 +141,14 @@ test('date, checkbox and choice cells use their own controls', async () => {
   await user.click(screen.getByRole('checkbox', { name: 'Done' }));
   expect(onCommit).toHaveBeenLastCalledWith(true);
   checked.unmount();
+  // A tap beside the box, on its full-size target, ticks it too; the target adds nothing to the box's name.
+  const target = render(<CellEditor field={checkField} value={false} error={undefined} onCommit={onCommit} />);
+  const hit = screen.getByRole('checkbox', { name: 'Done' }).closest('label.cell-check-hit')!;
+  expect(hit).not.toBeNull();
+  onCommit.mockClear();
+  await user.click(hit);
+  expect(onCommit).toHaveBeenLastCalledWith(true);
+  target.unmount();
 
   render(<CellEditor field={choiceField} value={null} error={undefined} onCommit={onCommit} />);
   const select = screen.getByRole('combobox', { name: 'Kind' });

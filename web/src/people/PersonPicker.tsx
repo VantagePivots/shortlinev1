@@ -22,14 +22,16 @@ const NAMESAKE = /^(.*) \(([^()]*@[^()]*)\)$/;
 
 /**
  * A person's plain name, as a record holds it. The people list names two people of one name with their emails in
- * brackets (`Dana Reyes (dana@example.com)`); a name is taken as such only when another line of the list is bracketed
- * the same way, so a name of someone's own that ends in brackets is kept whole.
+ * brackets (`Dana Reyes (dana@example.com)`), whatever the capitals of each name, as the server does; a name is taken as
+ * such only when another line of the list is bracketed the same way, so a name of someone's own that ends in brackets is
+ * kept whole.
  */
 export function plainName(person: Person, list: readonly Person[]): string {
   const own = NAMESAKE.exec(person.name);
   if (!own) return person.name;
   const name = own[1]!;
-  return list.some((p) => p.userId !== person.userId && NAMESAKE.exec(p.name)?.[1] === name) ? name : person.name;
+  const same = name.toLowerCase();
+  return list.some((p) => p.userId !== person.userId && NAMESAKE.exec(p.name)?.[1]?.toLowerCase() === same) ? name : person.name;
 }
 
 /** The app whose people a picker lists. A picker drawn outside an `AppScope` is a page that forgot to give one. */

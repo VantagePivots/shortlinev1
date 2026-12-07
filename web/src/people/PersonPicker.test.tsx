@@ -92,4 +92,7 @@ test('a bracketed line is a plain name only when another person of the list shar
   const own = { userId: 'u3', name: 'Sam (night shift)' };
   const alone = { userId: 'u4', name: 'Lee Park (lee@example.com)' };
   expect([a, b, own, alone].map((p) => plainName(p, [a, b, own, alone]))).toEqual(['Dana Reyes', 'Dana Reyes', 'Sam (night shift)', 'Lee Park (lee@example.com)']);
+  // Names that differ only in capitals are bracketed as one name, as the server does.
+  const lower = { userId: 'u5', name: 'dana reyes (dr@example.com)' };
+  expect([a, lower].map((p) => plainName(p, [a, lower]))).toEqual(['Dana Reyes', 'dana reyes']);
 });

@@ -1,7 +1,7 @@
 import { fireEvent, screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
-import { Route, Routes, useNavigate } from 'react-router-dom';
+import { Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { App } from '../App';
 import { NO_RECORDS_RULED } from './RecordGrid';
 import { TablePage } from './TablePage';
@@ -9,7 +9,7 @@ import { appFormsKey } from '../forms/api';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { fileCountsKey } from '../files/api';
 import { job, jobs, record, table, YEAR_ID } from './fixtures';
-import { recordsKey, tableKey } from './useRecords';
+import { recordsKey, tableKey, tablesKey } from './useRecords';
 
 const base = {
   'GET /api/me': { body: owner },
@@ -629,19 +629,25 @@ describe('a person who holds a role', () => {
   });
 });
 
-test('a table deleted while the page moved on to another table drops the deleted table, not the one now shown', async () => {
-  const gate = mockApiHolding({ ...base, 'GET /api/tables/t8': { body: jobs }, 'GET /api/tables/t8/records': { body: { items: [job(1)], nextCursor: null } },
-    'GET /api/tables/t8/forms': { body: [] }, 'DELETE /api/tables/t1': { status: 204 }, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop' }] },
-    'GET /api/apps/app1/tables': { body: [] } }, 'DELETE /api/tables/t1');
+test('a table deleted while the page moved on to a table of another app drops the deleted table and its app\'s list, and goes to its app', async () => {
+  const other = { ...jobs, appId: 'app2' };
+  const gate = mockApiHolding({ ...base, 'GET /api/tables/t8': { body: other }, 'GET /api/tables/t8/records': { body: { items: [job(1)], nextCursor: null } },
+    'GET /api/tables/t8/forms': { body: [] }, 'DELETE /api/tables/t1': { status: 204 } }, 'DELETE /api/tables/t1');
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(tablesKey('app1'), [table]);
+  client.setQueryData(tablesKey('app2'), [other]);
   function Moves() {
     const navigate = useNavigate();
     return <button type="button" onClick={() => navigate('/tables/t8')}>Go to Jobs</button>;
   }
+  function AppShown() {
+    const { appId } = useParams();
+    return <h1>{`App ${appId}`}</h1>;
+  }
   renderApp(
     <Routes>
       <Route path="/tables/:tableId" element={<><Moves /><TablePage /></>} />
-      <Route path="/apps/:appId" element={<h1>The app</h1>} />
+      <Route path="/apps/:appId" element={<AppShown />} />
     </Routes>, '/tables/t1', client);
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Delete table' }));
@@ -649,7 +655,9 @@ test('a table deleted while the page moved on to another table drops the deleted
   fireEvent.click(screen.getByRole('button', { name: 'Go to Jobs' }));
   await screen.findByRole('button', { name: 'Rename table Jobs' });
   gate.release();
-  await screen.findByRole('heading', { name: 'The app' });
+  // The deleted table's app, not the one the page had moved on to.
+  await screen.findByRole('heading', { name: 'App app1' });
+  expect([client.getQueryState(tablesKey('app1'))?.isInvalidated, client.getQueryState(tablesKey('app2'))?.isInvalidated]).toEqual([true, false]);
   expect(client.getQueryData(tableKey('t1'))).toBeUndefined();
-  expect(client.getQueryData(tableKey('t8'))).toEqual(jobs);
+  expect(client.getQueryData(tableKey('t8'))).toEqual(other);
 });

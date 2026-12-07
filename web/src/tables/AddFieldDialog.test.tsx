@@ -3,7 +3,7 @@ import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { AddFieldDialog } from './AddFieldDialog';
 import { RecordGrid } from './RecordGrid';
-import { mockApi, owner, renderApp, typeText } from '../test-utils';
+import { mockApi, mockApiHolding, owner, renderApp, typeText } from '../test-utils';
 import type { TableDef } from '@shortline/shared';
 import { equipment, field, jobs, machines, orders, visits, workOrder, workOrders } from './fixtures';
 
@@ -58,6 +58,28 @@ test('the kind Person makes a person field with no settings', async () => {
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
   expect(postedBody()).toEqual({ name: 'Assigned To', type: 'user', required: false });
+});
+
+test('while the save is out Save is held and keeps focus, a second press sends nothing, and Required shows what will be sent', async () => {
+  const gate = mockApiHolding({ 'GET /api/me': { body: owner }, 'POST /api/tables/t1/fields': { status: 201, body: saved } }, 'POST /api/tables/t1/fields');
+  const onClose = open();
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Field name'), 'Colour');
+  await user.click(screen.getByLabelText('Required'));
+  const save = screen.getByRole('button', { name: 'Save' });
+  await user.click(save);
+  expect([save.getAttribute('aria-disabled'), document.activeElement]).toEqual(['true', save]);
+  expect(save).not.toBeDisabled();
+  await user.click(save);
+  await user.keyboard('{Enter}');
+  const required = screen.getByLabelText('Required');
+  expect(required).toHaveAttribute('aria-disabled', 'true');
+  await user.click(required);
+  expect(required).toBeChecked();
+  gate.release();
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'POST')).toHaveLength(1);
+  expect(postedBody()).toEqual({ name: 'Colour', type: 'text', required: true });
 });
 
 test('saving a choice field sends the trimmed options and closes', async () => {

@@ -1,4 +1,4 @@
-import { useId, type InputHTMLAttributes, type ReactNode, type Ref } from 'react';
+import { useEffect, useId, useRef, type InputHTMLAttributes, type ReactNode, type Ref } from 'react';
 
 interface TextFieldProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'id'> {
   label: string;
@@ -50,4 +50,16 @@ export function MoveButtons({ first, last, held, onMove }: { first: boolean; las
       {button('down', 'Move down', '↓', last)}
     </div>
   );
+}
+
+/**
+ * A page's loading line. With `takeFocus` it takes focus once as it is drawn: it stands in for a Try again that had focus
+ * and is gone, so focus is never left on the page body while the read is out.
+ */
+export function LoadingLine({ text, takeFocus = false }: { text: string; takeFocus?: boolean }) {
+  const line = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (takeFocus) line.current?.focus();
+  }, []); // once, as the line is drawn
+  return <p ref={line} role="status" className="page" tabIndex={takeFocus ? -1 : undefined}>{text}</p>;
 }

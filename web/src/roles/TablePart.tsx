@@ -16,10 +16,11 @@ export const namedByNumberText = (field: string) =>
 export const reportsLostText = (names: readonly string[]) =>
   `People with this role will not see these reports, which use a hidden field: ${names.join(', ')}.`;
 export const fillsText = (name: string) => `A new record is given its maker in ${name} when they set no one.`;
-/** The line a table's fields fold behind: what the role limits of them. */
-export const fieldsSummaryText = (readOnly: number, hidden: number) => {
+/** The line a table's fields fold behind: what the role limits of them, and how many of them have a problem. */
+export const fieldsSummaryText = (readOnly: number, hidden: number, attention = 0) => {
   const limits = [readOnly > 0 ? `${readOnly} read-only` : null, hidden > 0 ? `${hidden} hidden` : null].filter(Boolean);
-  return `Fields: ${limits.length > 0 ? limits.join(', ') : 'all shown'}`;
+  const needs = attention > 0 ? `. ${attention} ${attention === 1 ? 'needs' : 'need'} attention` : '';
+  return `Fields: ${limits.length > 0 ? limits.join(', ') : 'all shown'}${needs}`;
 };
 
 /**
@@ -84,6 +85,8 @@ export function TablePart({ table, tables, choice, hidden, problems, reports, he
   const alsoId = `${id}-also`;
   const deleteHint = choice.delete && hidden.size > 0;
   const limits = limitsOf(table, choice, hidden);
+  // Problems in the fields, so a folded part still says one needs attention.
+  const attention = Object.keys(problems).filter((place) => place === `${at}.fields` || place.startsWith(`${at}.fields.`)).length;
 
   return (
     <fieldset className="design-part role-table" data-table={table.id}>
@@ -111,7 +114,7 @@ export function TablePart({ table, tables, choice, hidden, problems, reports, he
           {/* Folding takes and changes nothing, so it is never held. */}
           <button type="button" id={`${id}-fold`} className="role-fold" aria-expanded={unfolded} aria-controls={`${id}-fields`} onClick={onFold}>
             <span className="sr-only">{`${table.name},`}</span>
-            {` ${fieldsSummaryText(limits.readOnly, limits.hidden)}`}
+            {` ${fieldsSummaryText(limits.readOnly, limits.hidden, attention)}`}
           </button>
           <div id={`${id}-fields`}>
             {unfolded ? (

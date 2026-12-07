@@ -19,7 +19,7 @@ import { bringIntoView } from '../tables/SaveAlert';
 import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
 import { fetchAppTables, fetchTable, tableKey, tablesKey } from '../tables/useRecords';
-import { MoveButtons, Page, TextField } from '../ui';
+import { LoadingLine, MoveButtons, Page, TextField } from '../ui';
 import { createReport, fetchReport, previewReport, refreshReports, reportKey, updateReport } from './api';
 import { AppScope } from '../people/api';
 import { FilterBuilder, filterFields } from './FilterBuilder';
@@ -148,39 +148,48 @@ export function ReportDesigner() {
 }
 
 /**
- * What the page shows until its design can be drawn: loading, not found, or a failure to try again. Once Try again was
- * pressed (`retried`), what is drawn in its place takes focus: the failure's Try again again, or the page that says what
- * is not there; the designer puts it on its heading.
+ * What the page shows until its design can be drawn: loading, not found, or a failure to try again. A first read asked
+ * again has no data and goes back to loading, so the failure Try again asks about stays on screen, its button held and
+ * keeping focus, until the read is answered. Once Try again was pressed, what is drawn next takes focus: the loading
+ * line, the page that says what is not there, a new failure's Try again; the designer puts it on its heading.
  */
-function waiting(query: UseQueryResult<unknown>, what: 'table' | 'report', retry: Retry): ReactNode {
+function waiting(query: UseQueryResult<unknown>, what: 'table' | 'report', retry: Retry, name: string): ReactNode {
   if (query.data) return null;
-  if (query.isPending && query.fetchStatus !== 'idle') return <p role="status" className="page">{`Loading ${what}...`}</p>;
+  const asked = retry.asked[name];
+  if (asked && query.isFetching) return <ReadFailure message={asked.message} at={asked.at} fetching retried onRetry={() => undefined} />;
+  if (query.isPending && query.fetchStatus !== 'idle') return <LoadingLine text={`Loading ${what}...`} takeFocus={retry.retried} />;
   if (query.error instanceof ApiFailure && query.error.code === 'not_found') return <NotFound what={what} backTo="/" backLabel="Back to your apps" takeFocus={retry.retried} />;
-  if (query.error instanceof ApiFailure && query.error.code === 'unauthenticated') return <p role="status" className="page">{`Loading ${what}...`}</p>;
-  if (!query.error) return <p role="status" className="page">{`Loading ${what}...`}</p>;
-  // A new element for each failure, so the same words are said again.
-  return <ReadFailure key={query.errorUpdatedAt} message={query.error.message || UNEXPECTED} retry={retry} onRetry={() => void query.refetch()} />;
+  if (query.error instanceof ApiFailure && query.error.code === 'unauthenticated') return <LoadingLine text={`Loading ${what}...`} takeFocus={retry.retried} />;
+  if (!query.error) return <LoadingLine text={`Loading ${what}...`} takeFocus={retry.retried} />;
+  const failure = { message: query.error.message || UNEXPECTED, at: query.errorUpdatedAt };
+  return <ReadFailure message={failure.message} at={failure.at} fetching={query.isFetching} retried={retry.retried}
+    onRetry={() => { retry.markRetried(name, failure); void query.refetch(); }} />;
 }
 
-function ReadFailure({ message, retry, onRetry }: { message: string; retry: Retry; onRetry(): void }) {
+function ReadFailure({ message, at, fetching, retried, onRetry }: { message: string; at: number; fetching: boolean; retried: boolean; onRetry(): void }) {
   const button = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (retry.retried) button.current?.focus();
-  }, []); // once, as the failure is drawn
+    if (retried) button.current?.focus();
+  }, []); // once, as the failure is drawn in place of something else
   return (
     <Page title="Report">
-      <p role="alert" className="form-alert">{message}</p>
-      <button ref={button} type="button" className="tap" onClick={() => { retry.markRetried(); onRetry(); }}>Try again</button>
+      {/* A new alert for each failure, so the same words are said again. */}
+      <p key={at} role="alert" className="form-alert">{message}</p>
+      <button ref={button} type="button" className="tap" {...holdProps(fetching)} onClick={() => { if (!fetching) onRetry(); }}>Try again</button>
     </Page>
   );
 }
 
-/** Whether a Try again of the page's reads was pressed: what is drawn in its place then takes focus. */
-interface Retry { retried: boolean; markRetried(): void }
+/** Whether a Try again of the page's reads was pressed, and the failure each read was asked again about. */
+interface Retry {
+  retried: boolean;
+  asked: Record<string, { message: string; at: number }>;
+  markRetried(name: string, failure: { message: string; at: number }): void;
+}
 
 function useRetry(): Retry {
-  const [retried, setRetried] = useState(false);
-  return { retried, markRetried: () => setRetried(true) };
+  const [asked, setAsked] = useState<Retry['asked'] | null>(null);
+  return { retried: asked !== null, asked: asked ?? {}, markRetried: (name, failure) => setAsked((now) => ({ ...now, [name]: failure })) };
 }
 
 /** The app's tables, which give lookups and rollups their kinds; the page's own table as it was read stands for itself. */
@@ -204,10 +213,10 @@ function NewReportPage({ tableId }: { tableId: string }) {
   const table = useQuery({ queryKey: tableKey(tableId), queryFn: () => fetchTable(tableId) });
   const tables = useTables(table.data);
   const retry = useRetry();
-  const wait = waiting(table, 'table', retry);
+  const wait = waiting(table, 'table', retry, 'table');
   if (wait || !table.data) return wait;
   if (!rightsOf(table.data).design) return <NoDesign takeFocus={retry.retried} />;
-  const waitTables = waiting(tables, 'table', retry);
+  const waitTables = waiting(tables, 'table', retry, 'tables');
   if (waitTables || !tables.data) return waitTables;
   return <Designer table={table.data} tables={tablesMap(table.data, tables.data)} report={null} focusHeading={retry.retried}
     save={(input) => createReport(tableId, input)} />;
@@ -218,10 +227,10 @@ function EditReportPage({ reportId }: { reportId: string }) {
   const view = useQuery({ queryKey: reportKey(reportId), queryFn: () => fetchReport(reportId) });
   const tables = useTables(view.data?.table);
   const retry = useRetry();
-  const wait = waiting(view, 'report', retry);
+  const wait = waiting(view, 'report', retry, 'report');
   if (wait || !view.data) return wait;
   if (!rightsOf(view.data.table).design) return <NoDesign takeFocus={retry.retried} />;
-  const waitTables = waiting(tables, 'table', retry);
+  const waitTables = waiting(tables, 'table', retry, 'tables');
   if (waitTables || !tables.data) return waitTables;
   const { report, table } = view.data;
   return <Designer table={table} tables={tablesMap(table, tables.data)} report={report} focusHeading={retry.retried}

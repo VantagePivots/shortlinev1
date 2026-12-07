@@ -16,7 +16,7 @@ import { failureMessage, listNames, mayGoThroughAgain, notSaved } from '../table
 import { NotFound } from '../tables/TablePage';
 import { useDesignGate } from '../designGate';
 import { fetchAppTables, tablesKey } from '../tables/useRecords';
-import { Page, TextField } from '../ui';
+import { LoadingLine, Page, TextField } from '../ui';
 import { createRole, fetchRole, refreshRoles, roleKey, updateRole } from './api';
 import { SAVED_ROLE, rolesPath } from './RolesPage';
 import { TablePart, byPosition, limitsOf, type Choice } from './TablePart';
@@ -151,13 +151,18 @@ function EditRolePage({ roleId }: { roleId: string }) {
   // up by Save over their changes, or a role deleted meanwhile) never takes the page away.
   const [opened, setOpened] = useState<RoleDef | null>(null);
   const [retried, setRetried] = useState(false);
+  // The failure Try again is asking about again: a first read asked again has no data and goes back to loading, so the
+  // failure stays on screen, its button held and keeping focus, until the read is answered.
+  const [retrying, setRetrying] = useState<{ message: string; at: number } | null>(null);
   if (!opened && role.data && fresh(0, role.dataUpdatedAt)) setOpened(role.data);
   if (opened) return <AppPart appId={opened.appId} role={opened} retried={retried} />;
   // A role of an app the reader may not design is answered forbidden; one that is not there, not found: neither is there.
   const code = codeOf(role.error);
   if (code === 'not_found' || code === 'forbidden') return <NotFound what="page" backTo="/" backLabel="Back to your apps" takeFocus={retried} />;
-  if (!role.isError || isSessionEnded(role.error)) return <p role="status" className="page">{LOADING}</p>;
-  return <ReadFailure message={failureMessage(role.error)} at={role.errorUpdatedAt} fetching={role.isFetching} onRetry={() => { setRetried(true); void role.refetch(); }} />;
+  if (retrying && role.isFetching) return <ReadFailure message={retrying.message} at={retrying.at} fetching onRetry={() => undefined} />;
+  if (!role.isError || isSessionEnded(role.error)) return <LoadingLine text={LOADING} takeFocus={retried} />;
+  const failed = { message: failureMessage(role.error), at: role.errorUpdatedAt };
+  return <ReadFailure message={failed.message} at={failed.at} fetching={role.isFetching} onRetry={() => { setRetried(true); setRetrying(failed); void role.refetch(); }} />;
 }
 
 /** The app's side of the editor: whether the reader designs it, its tables and its reports, before anything is drawn. */
@@ -165,6 +170,8 @@ function AppPart({ appId, role, retried: retriedRole = false }: { appId: string;
   const tables = useQuery({ queryKey: tablesKey(appId), queryFn: () => fetchAppTables(appId) });
   const reports = useQuery({ queryKey: appReportsKey(appId), queryFn: () => fetchAppReports(appId) });
   const fresh = useReadBefore([tablesKey(appId), appReportsKey(appId)]);
+  // As on the role's own read: the failure Try again asks about again stays on screen, held, until it is answered.
+  const [retrying, setRetrying] = useState<{ message: string; at: number } | null>(null);
   const retryOthers = () => {
     for (const q of [tables, reports]) if (q.isError) void q.refetch();
   };
@@ -189,12 +196,15 @@ function AppPart({ appId, role, retried: retriedRole = false }: { appId: string;
   if ([codeOf(tables.error), codeOf(reports.error)].includes('not_found')) return <NotFound what="app" backTo="/" backLabel="Back to your apps" />;
   if (gate.element) return gate.element;
   const failed = [tables, reports].find((q) => q.isError && !isSessionEnded(q.error));
-  if (!failed) return <p role="status" className="page">{LOADING}</p>;
   const fetching = gate.apps.isFetching || tables.isFetching || reports.isFetching;
+  if (retrying && fetching) return <ReadFailure message={retrying.message} at={retrying.at} fetching onRetry={() => undefined} />;
+  if (!failed) return <LoadingLine text={LOADING} takeFocus={gate.retried} />;
+  const shown = { message: failureMessage(failed.error), at: failed.errorUpdatedAt };
   return (
-    <ReadFailure message={failureMessage(failed.error)} at={failed.errorUpdatedAt} fetching={fetching}
+    <ReadFailure message={shown.message} at={shown.at} fetching={fetching}
       onRetry={() => {
         gate.markRetried();
+        setRetrying(shown);
         if (gate.apps.isError) void gate.apps.refetch();
         retryOthers();
       }} />
@@ -327,6 +337,17 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
     if (focusHeading) heading.current?.focus();
   }, []);
 
+  // A problem that comes to sit in a table's fields opens them, also one the page's own check finds as choices change.
+  // A part folded again while its problem stands stays folded; its summary line says how many need attention.
+  const fieldProblems = Object.keys(problems).filter((place) => PLACE.exec(place)?.[2] === 'fields').sort().join('\n');
+  const seenProblems = useRef<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    const places = fieldProblems === '' ? [] : fieldProblems.split('\n');
+    const fresh = places.filter((place) => !seenProblems.current.has(place));
+    seenProblems.current = new Set(places);
+    unfoldFor(fresh);
+  }, [fieldProblems]);
+
   useEffect(() => {
     if (toProblems === 0) return;
     const controls = Object.keys(problems).map(controlFor).filter((el): el is HTMLElement => el !== null);
@@ -353,12 +374,13 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
 
   function changeTable(tableId: string, next: Choice) {
     if (out.current) return;
-    const all = { ...choices, [tableId]: next };
-    setChoices(all);
+    setChoices((now) => ({ ...now, [tableId]: next }));
     setPlaced((placedNow) => Object.fromEntries(Object.entries(placedNow).filter(([place]) => !place.startsWith(`tables.${tableId}.`))));
     clearReadAgain();
     // A table just ticked shows its fields on the same terms as at the page's first draw.
-    if (next.open && !choices[tableId]?.open) setUnfolded((now) => ({ ...now, [tableId]: firstUnfolded(all, tables)[tableId] ?? false }));
+    if (next.open && !choices[tableId]?.open) {
+      setUnfolded((now) => ({ ...now, [tableId]: firstUnfolded({ ...choices, [tableId]: next }, tables)[tableId] ?? false }));
+    }
   }
 
   /** Unfolds the tables a problem sits in the fields of, so focus can reach it. */
@@ -471,6 +493,8 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
         if (!ruleGone || Object.keys(c!.fields).some((fieldId) => !has(fieldId))) dropped.push(was.name);
       }
       const said = [...ruled.map(ruleFieldGoneText), ...(dropped.length > 0 ? [fieldsReadText(dropped)] : [])].join(' ');
+      // The alert and its Reload are gone: focus goes to the heading, and what was read is said after that.
+      heading.current?.focus();
       if (said !== '') setReadAgain((last) => ({ text: said, n: last.n + 1 }));
     } catch (err) {
       // A reader who may no longer design the app is shown what the gate shows them: the page is not there.

@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { App } from '../App';
-import { mockApi, mockApiHolding, renderApp } from '../test-utils';
+import { mockApi, mockApiGated, mockApiHolding, renderApp } from '../test-utils';
 import { EQ, F, WO, machines, roleRoutes, shopCrew, workOrders } from './fixtures';
 import { DELETE_HINT, LEAVE_ROLE, NO_TABLES, ROLE_GONE, fieldsChangedText, fieldsReadText, fieldsSummaryText, fillsText, ruleFieldGoneText } from './RoleEditor';
 
@@ -440,4 +440,79 @@ test('a Reload answered that the reader may no longer design the app leaves no R
   // Leaving asks nothing: there is nothing to save.
   await user.click(screen.getByRole('link', { name: 'Back to your apps' }));
   expect(screen.queryByRole('alertdialog')).toBeNull();
+});
+
+test('Try again on a role that could not be read is held and keeps focus while it reads; the editor then drawn puts focus on its heading', async () => {
+  const READ = 'GET /api/roles/role1';
+  const gate = mockApiGated(roleRoutes, [READ]);
+  const read = gate(READ);
+  read.after = { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } };
+  read.release();
+  renderApp(<App />, '/roles/role1/edit');
+  const user = userEvent.setup();
+  const alert = await screen.findByRole('alert');
+  const retry = screen.getByRole('button', { name: 'Try again' });
+  read.after = null;
+  await user.click(retry);
+  expect([retry.getAttribute('aria-disabled'), document.activeElement, screen.getByRole('alert')]).toEqual(['true', retry, alert]);
+  read.release();
+  const heading = await screen.findByRole('heading', { level: 1, name: 'Shop crew' });
+  await vi.waitFor(() => expect(heading).toHaveFocus());
+});
+
+test('the server\'s problem in folded fields opens them and takes focus there', async () => {
+  mockApi({ ...roleRoutes, 'GET /api/roles/role1': { body: allShown },
+    'PATCH /api/roles/role1': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { [`tables.${WO}.fields.${F.status}`]: ROLE_MESSAGES.fieldRule } } } } });
+  renderApp(<App />, '/roles/role1/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Shop crew' });
+  expect(fold('Work Orders')).toHaveAttribute('aria-expanded', 'false');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(fold('Work Orders')).toHaveAttribute('aria-expanded', 'true'));
+  await vi.waitFor(() => expect(how('Work Orders', 'Status')).toHaveFocus());
+  expect(how('Work Orders', 'Status')).toHaveAccessibleDescription(ROLE_MESSAGES.fieldRule);
+});
+
+test('the only table opened shows its fields even when the role limits none of them', async () => {
+  // Equipment with its name alone reads nothing of Work Orders, so opening it alone hides nothing.
+  const nameOnly = { ...machines, fields: machines.fields.filter((f) => f.id === F.name) };
+  mockApi({ ...roleRoutes, 'GET /api/apps/app1/tables': { body: [nameOnly, workOrders] },
+    'GET /api/roles/role1': { body: { ...shopCrew, tables: { [EQ]: shopCrew.tables[EQ]! } } } });
+  renderApp(<App />, '/roles/role1/edit');
+  await screen.findByRole('heading', { level: 1, name: 'Shop crew' });
+  expect(fold('Equipment')).toHaveAccessibleName('Equipment, Fields: all shown');
+  expect(fold('Equipment')).toHaveAttribute('aria-expanded', 'true');
+  expect(how('Equipment', 'Name')).toBeInTheDocument();
+});
+
+test('a problem the page\'s own check finds in folded fields opens them; folded again, its summary says it needs attention', async () => {
+  expect([fieldsSummaryText(1, 0, 1), fieldsSummaryText(0, 0, 2)]).toEqual(['Fields: 1 read-only. 1 needs attention', 'Fields: all shown. 2 need attention']);
+  mockApi({ ...roleRoutes, 'GET /api/roles/role1': { body: allShown },
+    'PATCH /api/roles/role1': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
+  renderApp(<App />, '/roles/role1/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Shop crew' });
+  // After a first Save (here not saved), the page's own check is shown as choices change.
+  await user.click(fold('Work Orders'));
+  await user.selectOptions(how('Work Orders', 'Title'), 'Read-only');
+  await user.click(fold('Work Orders'));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('alert');
+  expect(fold('Work Orders')).toHaveAttribute('aria-expanded', 'false');
+  // Add records makes Title, which is required and read-only, a problem: the part opens.
+  await user.click(within(part('Work Orders')).getByLabelText('Add records'));
+  await vi.waitFor(() => expect(fold('Work Orders')).toHaveAttribute('aria-expanded', 'true'));
+  expect(how('Work Orders', 'Title')).toHaveAccessibleDescription(/must be shown and not read-only/);
+  await user.click(fold('Work Orders'));
+  expect(fold('Work Orders')).toHaveAttribute('aria-expanded', 'false');
+  expect(fold('Work Orders')).toHaveAccessibleName('Work Orders, Fields: 1 read-only. 1 needs attention');
+});
+
+test('after a Reload that works focus goes to the heading, and what was read is said', async () => {
+  const { user, alert } = await toReload();
+  mockApi({ ...roleRoutes, 'GET /api/apps/app1/tables': { body: [machines, { ...workOrders, fields: workOrders.fields.filter((f) => f.id !== F.due) }] } });
+  await user.click(within(alert).getByRole('button', { name: 'Reload' }));
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Shop crew' })).toHaveFocus());
+  expect(screen.getAllByRole('status').at(-1)).toHaveTextContent(fieldsReadText(['Work Orders']));
+  expect(screen.queryByRole('alert')).toBeNull();
 });

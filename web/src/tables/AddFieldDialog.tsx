@@ -10,6 +10,7 @@ import { checkFormulaIn, FormulaEditor } from './FormulaEditor';
 import { refreshForms } from '../forms/api';
 import { fetchAppTables, recordsKey, tableKey, tablePath, tablesKey } from './useRecords';
 import { offersRequired } from './values';
+import { holdProps, holdTick } from './hold';
 
 const KINDS: { type: FieldType; label: string }[] = [
   { type: 'text', label: 'Text' },
@@ -208,13 +209,14 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
         ) : null}
         {hasRequired ? (
           <label className="check">
-            <input type="checkbox" checked={required} onChange={(e) => setRequired(e.target.checked)} />
+            <input type="checkbox" checked={required} {...holdTick(save.isPending)} onChange={(e) => { if (!save.isPending) setRequired(e.target.checked); }} />
             Required
           </label>
         ) : null}
         <FormAlert message={general} />
         <div className="actions">
-          <button type="submit" className="primary" disabled={!ready || save.isPending}>Save</button>
+          {/* Unavailable until the field is whole; held, keeping focus, while its save is out. */}
+          <button type="submit" className="primary" disabled={!ready} {...holdProps(save.isPending)}>Save</button>
           <button type="button" onClick={onClose}>Cancel</button>
         </div>
       </form>

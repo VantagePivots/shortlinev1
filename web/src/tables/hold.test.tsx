@@ -35,3 +35,13 @@ test('a held tick box keeps showing what the design holds after a click and a Sp
 test('not held, it adds nothing', () => {
   expect(holdTick(false)).toEqual({});
 });
+
+test('a held tick box clicked from elsewhere leaves focus where it was', async () => {
+  render(<><button type="button">Save</button><Held onChange={() => undefined} /></>);
+  const user = userEvent.setup();
+  const save = screen.getByRole('button', { name: 'Save' });
+  save.focus();
+  await user.click(screen.getByRole('checkbox', { name: 'Show' }));
+  expect(save).toHaveFocus();
+  expect(screen.getByRole('checkbox', { name: 'Show' })).toBeChecked();
+});

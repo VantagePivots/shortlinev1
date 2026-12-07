@@ -93,13 +93,13 @@ export function TablePage() {
   const deleted = useRef<string | null>(null);
 
   const remove = useMutation({
-    mutationFn: (id: string) => api<void>('DELETE', tablePath(id)),
-    onSuccess: async (_answer, id) => {
-      const appId = table.data?.appId;
-      if (appId) await Promise.all([queryClient.invalidateQueries({ queryKey: tablesKey(appId) }), formsOfDeletedTable(queryClient, { id, appId }),
+    // The table deleted and its app, as they were when Delete was pressed: the page may have moved on by the answer.
+    mutationFn: ({ id }: { id: string; appId: string }) => api<void>('DELETE', tablePath(id)),
+    onSuccess: async (_answer, { id, appId }) => {
+      await Promise.all([queryClient.invalidateQueries({ queryKey: tablesKey(appId) }), formsOfDeletedTable(queryClient, { id, appId }),
         reportsOfDeletedTable(queryClient, { id, appId })]);
       deleted.current = id;
-      navigate(appId ? `/apps/${appId}` : '/', { replace: true });
+      navigate(`/apps/${appId}`, { replace: true });
     },
     onError: (err) => setDeleteError(err instanceof ApiFailure ? err.message : 'Something went wrong. Try again.'),
   });
@@ -171,10 +171,10 @@ export function TablePage() {
         {rights.design && addingField ? <AddFieldDialog tableId={def.id} appId={def.appId} onClose={() => setAddingField(false)} /> : null}
         {deleting && holdsFiles ? (
           <ConfirmWithFilesDialog name={def.name} tableId={def.id} filesOf={(counts) => counts.total} busy={remove.isPending} error={deleteError}
-            onConfirm={() => remove.mutate(def.id)} onCancel={() => setDeleting(false)} />
+            onConfirm={() => remove.mutate({ id: def.id, appId: def.appId })} onCancel={() => setDeleting(false)} />
         ) : null}
         {deleting && !holdsFiles ? (
-          <ConfirmDialog question={deleteQuestion(def.name)} busy={remove.isPending} error={deleteError} onConfirm={() => remove.mutate(def.id)} onCancel={() => setDeleting(false)} />
+          <ConfirmDialog question={deleteQuestion(def.name)} busy={remove.isPending} error={deleteError} onConfirm={() => remove.mutate({ id: def.id, appId: def.appId })} onCancel={() => setDeleting(false)} />
         ) : null}
       </section>
     </AppScope.Provider>
