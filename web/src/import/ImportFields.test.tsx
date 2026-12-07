@@ -1,13 +1,14 @@
 import { screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
-import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
+import { IMPORT_MESSAGES } from '@shortline/shared/import';
 import { App } from '../App';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
-import { importKey, type ImportViewWithSeparator } from './api';
+import { importKey, SOURCE_CHANGED, type ImportViewWithSeparator } from './api';
 import { newImport } from './fixtures';
-import { CHOICE_TOO_LONG, choiceProblem, LEAVE_FIELDS } from './ImportFields';
+import { CHOICE_TOO_LONG, choiceProblem, LEAVE_FIELDS, NAMED_BY_NUMBER, recordNamedByText } from './ImportFields';
 import { KEPT } from './ImportMatch';
+import { REMATCHED } from './ImportSource';
 
 const base = {
   'GET /api/me': { body: owner }, 'GET /api/apps': { body: [{ id: 'app1', name: 'Hauling' }] }, 'GET /api/account/members': { body: [] },
@@ -52,12 +53,12 @@ test('a refused check says what is wrong at the table\'s name and at each field,
   await screen.findByRole('heading', { name: 'New table from a file' });
   const hauled = within(column('Hauled')).getByLabelText('Field name');
   await user.clear(hauled);
-  await user.type(hauled, 'Ticket');
+  await user.type(hauled, 'Load ticket');
   await user.click(screen.getByRole('button', { name: 'Check' }));
   await vi.waitFor(() => expect(screen.getByLabelText('Table name')).toHaveAccessibleDescription("Table name can't be blank"));
   expect(hauled).toHaveAccessibleDescription(IMPORT_MESSAGES.newName);
   expect(within(column('Crop')).getByLabelText('Field name')).toHaveAccessibleDescription(IMPORT_MESSAGES.tooManyChoices);
-  expect(hauled).toHaveValue('Ticket');
+  expect(hauled).toHaveValue('Load ticket');
   for (const col of ['Ticket', 'Hauled', 'Crop', 'Tons', 'Paid']) await user.click(within(column(col)).getByLabelText('Skip this column'));
   expect(document.querySelector('.design-actions [role="status"]')).toHaveTextContent(IMPORT_MESSAGES.newNothing);
   expect(screen.getByRole('button', { name: 'Check' })).toHaveAttribute('aria-disabled', 'true');
@@ -217,11 +218,179 @@ test('a column whose first lines cannot make a choice list says so when Choice l
   expect(kind).not.toHaveAccessibleDescription(CHOICE_TOO_LONG);
 });
 
-test('a choice list holds at most the designer\'s number of choices, none longer than 80 characters, compared without case and white space at either end', () => {
+test('a choice is at most the designer\'s 80 characters, counted without white space at either end', () => {
   expect(CHOICE_TOO_LONG).toBe("A value in this column is longer than 80 characters, so it can't be a choice list. Make it text.");
-  expect(choiceProblem(['Potatoes', ' potatoes ', '', 'x'.repeat(80)])).toBeNull();
+  expect(choiceProblem(['Potatoes', ' potatoes ', '', ` ${'x'.repeat(80)} `])).toBeNull();
   expect(choiceProblem([` ${'x'.repeat(81)}`])).toBe(CHOICE_TOO_LONG);
-  const many = Array.from({ length: IMPORT_LIMITS.maxChoices }, (_, i) => `v${i}`);
-  expect(choiceProblem([...many, 'V0'])).toBeNull();
-  expect(choiceProblem([...many, 'another'])).toBe(IMPORT_MESSAGES.tooManyChoices);
+});
+
+const listStatus = () => document.querySelector('.import-fields > [role="status"]')!;
+const testClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+const getCount = () => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/imports/imp2') && (c[1]?.method ?? 'GET') === 'GET').length;
+const flipped = (view: ImportViewWithSeparator): ImportViewWithSeparator => ({ ...view,
+  source: { ...view.source, columns: [...view.source.columns].reverse(), sample: view.source.sample.map((l) => [...l].reverse()) },
+  newTable: { ...view.newTable!, fields: [...view.newTable!.fields].reverse().map((f, column) => ({ ...f, column })) } });
+/** The same file read since with semicolons: its columns the other way round, a newer version of the source. */
+const otherRead: ImportViewWithSeparator = { ...flipped(newImport), sourceVersion: 2, source: { ...flipped(newImport).source, separator: ';' } };
+const renameCrop = async (user: ReturnType<typeof userEvent.setup>) => {
+  const crop = within(column('Crop')).getByLabelText('Field name');
+  await user.clear(crop);
+  await user.type(crop, 'Variety');
+};
+const FLIPPED_FIELDS = [
+  { column: 0, skip: false, name: 'Paid', kind: 'checkbox' }, { column: 1, skip: false, name: 'Tons', kind: 'number' }, { column: 2, skip: false, name: 'Variety', kind: 'choice' },
+  { column: 3, skip: false, name: 'Hauled', kind: 'date' }, { column: 4, skip: false, name: 'Ticket', kind: 'text' }];
+
+test('a read of the file again whose answer is lost reads the import again and holds Check until it has: Check then sends fields that fit the source the server holds', async () => {
+  const routes: Parameters<typeof mockApi>[0] = { ...base, 'PUT /api/imports/imp2/source': { status: 500, body: { error: { code: 'internal', message: 'Something went wrong' } } } };
+  const gate = mockApiGated(routes, ['GET /api/imports/imp2']);
+  gate('GET /api/imports/imp2').release();
+  renderApp(<App />, '/imports/imp2');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  await renameCrop(user);
+  // The server read the file with semicolons, and its answer never came.
+  routes['GET /api/imports/imp2'] = { body: otherRead };
+  await user.selectOptions(within(screen.getByRole('group', { name: 'The file' })).getByLabelText('Separated by'), 'Semicolons');
+  await vi.waitFor(() => expect(getCount()).toBe(2));
+  const check = screen.getByRole('button', { name: 'Check' });
+  expect(check).toHaveAttribute('aria-disabled', 'true');
+  await user.click(check);
+  expect(checks()).toEqual([]);
+  gate('GET /api/imports/imp2').release();
+  await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
+  expect(listStatus()).toHaveTextContent(KEPT);
+  await user.click(check);
+  await vi.waitFor(() => expect(checks()).toHaveLength(1));
+  expect(checks()[0]).toEqual({ sourceVersion: 2, newTable: { name: 'Deliveries 2025', fields: FLIPPED_FIELDS } });
+});
+
+test('with the first line not names, a column\'s letter is its place: a field named for Column C is not kept when the file is read another way', async () => {
+  const unnamedNew: ImportViewWithSeparator = { ...unnamed, sourceVersion: 1 };
+  mockApi({ ...base, 'GET /api/imports/imp2': { body: unnamedNew }, 'PUT /api/imports/imp2/source': { body: { ...unnamedNew, sourceVersion: 2, source: { ...unnamedNew.source, separator: ';' } } } });
+  renderApp(<App />, '/imports/imp2');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  const name = within(column('Column C')).getByLabelText('Field name');
+  await user.clear(name);
+  await user.type(name, 'Crop');
+  const part = screen.getByRole('group', { name: 'The file' });
+  await user.selectOptions(within(part).getByLabelText('Separated by'), 'Semicolons');
+  await vi.waitFor(() => expect(within(part).getByRole('status')).toHaveTextContent(REMATCHED));
+  expect(within(column('Column C')).getByLabelText('Field name')).toHaveValue('Column C');
+});
+
+test('messages of a check answered after the source changed are not drawn on the new columns', async () => {
+  const gate = mockApiGated({ ...base, 'POST /api/imports/imp2/check': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention',
+    fields: { 'fields.2': IMPORT_MESSAGES.tooManyChoices } } } } }, ['POST /api/imports/imp2/check']);
+  const client = testClient();
+  renderApp(<App />, '/imports/imp2', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  client.setQueryData(importKey('imp2'), otherRead);
+  await vi.waitFor(() => expect(fieldNames()[0]).toBe('Paid'));
+  gate('POST /api/imports/imp2/check').release();
+  await screen.findByRole('alert');
+  expect(document.querySelectorAll('[aria-invalid="true"]')).toHaveLength(0);
+  expect(screen.queryByText(IMPORT_MESSAGES.tooManyChoices)).toBeNull();
+});
+
+test('Check answered that the file was read again since reads the import again, keeps what was changed for columns of the same name and says so; the next check carries the new version', async () => {
+  const routes: Parameters<typeof mockApi>[0] = { ...base,
+    'POST /api/imports/imp2/check': { status: 409, body: { error: { code: 'conflict', message: SOURCE_CHANGED } } } };
+  mockApi(routes);
+  renderApp(<App />, '/imports/imp2');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  await renameCrop(user);
+  routes['GET /api/imports/imp2'] = { body: otherRead };
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(SOURCE_CHANGED);
+  expect(fieldNames()).toEqual(['Paid', 'Tons', 'Variety', 'Hauled', 'Ticket']);
+  expect(listStatus()).toHaveTextContent(KEPT);
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  await vi.waitFor(() => expect(checks()).toHaveLength(2));
+  expect(checks().map((c) => c.sourceVersion)).toEqual([1, 2]);
+  expect(checks()[1].newTable.fields).toEqual(FLIPPED_FIELDS);
+});
+
+test('two fields may not share a name: the later one says so under its name, and Check sends nothing and puts focus there', async () => {
+  mockApi(base);
+  renderApp(<App />, '/imports/imp2');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  const hauled = within(column('Hauled')).getByLabelText('Field name');
+  await user.clear(hauled);
+  await user.type(hauled, ' ticket ');
+  expect(hauled).toHaveAccessibleDescription(IMPORT_MESSAGES.newName);
+  expect(hauled).toHaveAttribute('aria-invalid', 'true');
+  expect(within(column('Ticket')).getByLabelText('Field name')).not.toHaveAttribute('aria-invalid');
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  expect(hauled).toHaveFocus();
+  expect(checks()).toEqual([]);
+  // A skipped column's field is not made, so its name is free.
+  await user.click(within(column('Ticket')).getByLabelText('Skip this column'));
+  expect(hauled).not.toHaveAttribute('aria-invalid');
+});
+
+test('after the file is read again, a name the person typed wins: a proposal of the same name is the one that says so', async () => {
+  const withDate: ImportViewWithSeparator = { ...newImport, sourceVersion: 2,
+    source: { ...newImport.source, separator: ';', columns: ['Date', ...newImport.source.columns.slice(0, 4)], sample: newImport.source.sample.map((l) => ['2025-10-03', ...l.slice(0, 4)]) },
+    newTable: { name: 'Deliveries 2025', fields: [{ column: 0, skip: false, name: 'Date', kind: 'date' }, ...newImport.newTable!.fields.slice(0, 4).map((f) => ({ ...f, column: f.column + 1 }))] } };
+  mockApi({ ...base, 'PUT /api/imports/imp2/source': { body: withDate } });
+  renderApp(<App />, '/imports/imp2');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  const hauled = within(column('Hauled')).getByLabelText('Field name');
+  await user.clear(hauled);
+  await user.type(hauled, 'Date');
+  const part = screen.getByRole('group', { name: 'The file' });
+  await user.selectOptions(within(part).getByLabelText('Separated by'), 'Semicolons');
+  await vi.waitFor(() => expect(within(part).getByRole('status')).toHaveTextContent(KEPT));
+  expect(fieldNames()).toEqual(['Date', 'Ticket', 'Date', 'Crop', 'Tons']);
+  expect(within(column('Hauled')).getByLabelText('Field name')).not.toHaveAttribute('aria-invalid');
+  expect(within(column('Date')).getByLabelText('Field name')).toHaveAccessibleDescription(IMPORT_MESSAGES.newName);
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  expect(within(column('Date')).getByLabelText('Field name')).toHaveFocus();
+  expect(checks()).toEqual([]);
+});
+
+test('the page says which field will name each record, and follows every rename and skip', async () => {
+  mockApi(base);
+  renderApp(<App />, '/imports/imp2');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  const line = () => document.querySelector('.import-record-name')!;
+  expect(line()).toHaveTextContent('Each record will be named by its Ticket. You can change this later in the table\'s design.');
+  const ticket = within(column('Ticket')).getByLabelText('Field name');
+  await user.clear(ticket);
+  await user.type(ticket, 'Load');
+  expect(line()).toHaveTextContent(recordNamedByText('Load'));
+  await user.click(within(column('Ticket')).getByLabelText('Skip this column'));
+  expect(line()).toHaveTextContent(recordNamedByText('Hauled'));
+  for (const col of ['Hauled', 'Crop', 'Tons', 'Paid']) await user.click(within(column(col)).getByLabelText('Skip this column'));
+  expect(line()).toHaveTextContent('Records will be named by their number until a text field is added.');
+  expect(NAMED_BY_NUMBER).toBe('Records will be named by their number until a text field is added.');
+});
+
+test('a check that fails, refused by a busy server or lost on the way, keeps what was typed and says why; pressed again it sends the same', async () => {
+  mockApi({ ...base, 'POST /api/imports/imp2/check': { status: 503, body: { error: { code: 'busy', message: IMPORT_MESSAGES.busy } } } });
+  renderApp(<App />, '/imports/imp2');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  await renameCrop(user);
+  await user.selectOptions(within(column('Tons')).getByLabelText('Kind'), 'Text');
+  const check = screen.getByRole('button', { name: 'Check' });
+  await user.click(check);
+  const first = await screen.findByRole('alert');
+  expect(first).toHaveTextContent(IMPORT_MESSAGES.busy);
+  fetchMock.mockReject(new TypeError('Failed to fetch'));
+  await user.click(check);
+  await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("Can't reach Shortline. Check your connection and try again."));
+  expect(within(column('Crop')).getByLabelText('Field name')).toHaveValue('Variety');
+  expect((within(column('Tons')).getByLabelText('Kind') as HTMLSelectElement).value).toBe('text');
+  expect(checks()).toHaveLength(2);
+  expect(checks()[1]).toEqual(checks()[0]);
+  expect(checks()[0].newTable.fields[2]).toEqual({ column: 2, skip: false, name: 'Variety', kind: 'choice' });
 });

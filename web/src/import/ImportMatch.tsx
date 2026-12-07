@@ -2,7 +2,7 @@ import { useId, useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
-  cannotText, columnName, echoCell, IMPORT_MESSAGES, requiredUnmatchedText, type ColumnMatch, type ImportField,
+  cannotText, columnName, echoCell, IMPORT_MESSAGES, requiredUnmatchedText, type ColumnMatch, type ImportCheckInput, type ImportField,
 } from '@shortline/shared/import';
 import { ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';
@@ -11,8 +11,8 @@ import { useLeaveGuard } from '../forms/useLeaveGuard';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import {
-  ARRIVED, checkImport, discardImport, importCheckPage, importKey, importStartPage, readImportAgain, type ImportPlace,
-  type ImportViewWithSeparator,
+  ARRIVED, checkImport, discardImport, importCheckPage, importKey, importStartPage, readImportAgain, type ImportCheckInputWithVersion,
+  type ImportPlace, type ImportViewWithSeparator,
 } from './api';
 import { ImportSource, REMATCHED, separatorOf } from './ImportSource';
 
@@ -149,55 +149,71 @@ export function FirstLines({ view }: { view: ImportViewWithSeparator }) {
   );
 }
 
+/** What a page made for one source of the file holds about it: the source's key and version, and its columns' names. */
+export interface SourceBound { source: string; version: number | undefined; columns: readonly string[] }
+
+/** How a page's own state is made for a source, made again for another, and judged; what it asks before it is left. */
+export interface SourceBoundWays<S extends SourceBound> {
+  /** The view's own proposal, for its source. */
+  make(view: ImportViewWithSeparator): S;
+  /** The state for the view's source, made from one for another; `kept` says whether any of the person's own changes was kept. */
+  remake(previous: S, view: ImportViewWithSeparator): { made: S; kept: boolean };
+  /** The state was made again for another source: what the page said about the old one (messages, its alert) goes. */
+  onAdopt(): void;
+  /** Whether the person changed anything, so leaving asks `leaveQuestion` first. */
+  dirty(state: S): boolean;
+  leaveQuestion: string;
+}
+
 /**
- * Matching a file's columns to a table's fields: how the file is read, a part for each column with where it goes, the
- * fields that take none, the file's first lines, and Check. A field goes to one column at most. The match belongs to the
- * source it was made for: when the import shows another (read again here or anywhere else), it is made again for it.
+ * A page's state tied to the source of the file it was made for, as both an import's pages hold it.
+ * - However another source came under the import's key (the page's own read of the file, or anywhere else), the state is
+ *   made again for it (`remake`), once, and said: in the line under the list (`notice`) for a source from elsewhere, in
+ *   the source part for the page's own read.
+ * - `put` changes the state ahead of the draw, so a read's answer drawn before its state is made again from the latest.
+ * - `check` sends a check of the state as it now stands with its source's version, held while out or while the file is
+ *   read again. Its answer is put under the import's key (after any read still out) and the page goes to the check. A
+ *   `conflict` (the file read again meanwhile) reads the import again and adopts it. A failure is given to the page's
+ *   handler with whether the state is still the one the check was made for, so messages about its places are put only then.
+ * - `chooseAnother` lets the import go and goes back to choosing a file.
+ * - Leaving after a change asks first (`prompt`); the two moves above go through unasked on success only.
  */
-export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
+export function useSourceBound<S extends SourceBound>(view: ImportViewWithSeparator, ways: SourceBoundWays<S>) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const statusId = useId();
-  const bar = useBarPadding();
-  const [matched, setMatched] = useState(() => matchedFor(view));
-  // The match as last made, ahead of the state when a read's answer is drawn before the state that goes with it.
-  const current = useRef(matched);
-  const put = (change: (all: Matched) => Matched) => {
+  const [state, setState] = useState(() => ways.make(view));
+  // The state as last made, ahead of the draw when a read's answer is drawn before the state that goes with it.
+  const current = useRef(state);
+  const put = (change: (all: S) => S) => {
     current.current = change(current.current);
-    setMatched(current.current);
+    setState(current.current);
   };
   // What the last change of source said.
   const lastRead = useRef(REMATCHED);
-  // The line under the list: a field taken from another column, or the file read again. Each is a new piece of text,
-  // so the same words are said again.
+  // The line under the list. Each is a new piece of text, so the same words are said again.
   const [notice, setNotice] = useState<{ text: string; n: number } | null>(null);
+  const say = (text: string) => setNotice((last) => ({ text, n: (last?.n ?? 0) + 1 }));
   const [sending, setSending] = useState<'check' | 'discard' | null>(null);
   const out = useRef(false);
   const [reading, setReading] = useState(false);
-  const [messages, setMessages] = useState<Record<number, string>>({});
-  const [failure, setFailure] = useState<{ message: string; n: number } | null>(null);
-  const failures = useRef(0);
-
-  const say = (text: string) => setNotice((last) => ({ text, n: (last?.n ?? 0) + 1 }));
 
   /**
-   * Makes the match again for a view of another source, and returns what that says; a view of the same source changes
+   * Makes the state again for a view of another source, and returns what that says; a view of the same source changes
    * nothing. The line under the list says it only for a source that came from elsewhere (`announce`): the page's own read
    * of the file is said by the part that read it.
    */
   function adopt(next: ImportViewWithSeparator, announce = true): string {
     if (current.current.source === sourceKey(next)) return lastRead.current;
-    const { matched: made, kept } = rematch(current.current, next);
+    const { made, kept } = ways.remake(current.current, next);
     put(() => made);
     lastRead.current = kept ? KEPT : REMATCHED;
-    setMessages({});
-    setFailure(null);
+    ways.onAdopt();
     if (announce) say(lastRead.current);
     else setNotice(null);
     return lastRead.current;
   }
-  // However another source came under the import's key, the match follows it.
-  // Judged against the import as last seen, not against the match: the page's own read is taken before the import's
+  // However another source came under the import's key, the state follows it.
+  // Judged against the import as last seen, not against the state: the page's own read is taken before the import's
   // readers see it, so a draw in between still shows the import as it was.
   const seen = useRef(sourceKey(view));
   if (sourceKey(view) !== seen.current) {
@@ -205,20 +221,89 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
     adopt(view);
   }
 
+  const leave = useLeaveGuard(ways.dirty(state), ways.leaveQuestion);
+  const held = sending !== null;
+
+  function check(body: (made: S) => ImportCheckInput, failed: (err: unknown, stillCurrent: boolean) => void) {
+    if (out.current || reading) return;
+    out.current = true;
+    setSending('check');
+    const made = current.current;
+    const input: ImportCheckInputWithVersion = { ...versionOf(made.version), ...body(made) };
+    checkImport(view.id, input).then(async (answer) => {
+      // A read of the import still out would put the import as it was back over the answer.
+      await queryClient.cancelQueries({ queryKey: importKey(view.id) });
+      queryClient.setQueryData(importKey(view.id), answer);
+      leave.allowLeave();
+      navigate(importCheckPage(view.id), { state: ARRIVED });
+    }, async (err: unknown) => {
+      // The file was read again since the state was made: the import is read again, the state made again for it (the
+      // person's changes kept by name), and the server's words said.
+      if (err instanceof ApiFailure && err.code === 'conflict') {
+        const fresh = await readImportAgain(queryClient, view.id);
+        if (fresh) adopt(fresh);
+      }
+      failed(err, made.source === current.current.source);
+    }).finally(() => {
+      out.current = false;
+      setSending(null);
+    });
+  }
+
+  /** Lets the import go and goes back to choosing a file for its place; one already gone counts as let go. */
+  function chooseAnother(failed: (err: unknown) => void) {
+    if (out.current || reading) return;
+    out.current = true;
+    setSending('discard');
+    letGo(view, queryClient, () => {
+      leave.allowLeave();
+      navigate(importStartPage(placeOf(view)), { state: ARRIVED });
+    }).catch(failed).finally(() => {
+      out.current = false;
+      setSending(null);
+    });
+  }
+
+  return {
+    state, put, notice, say, sending, reading,
+    /** A check, a discard or a read of the file again is out: the page's controls keep focus but take no change. */
+    locked: held || reading,
+    /** What the source part is given: held while a check or discard is out; its reads adopted and said there. */
+    sourceProps: { held, onRead: (next: ImportViewWithSeparator) => adopt(next, false), onReading: setReading },
+    check, chooseAnother, prompt: leave.prompt,
+  };
+}
+
+/**
+ * Matching a file's columns to a table's fields: how the file is read, a part for each column with where it goes, the
+ * fields that take none, the file's first lines, and Check. A field goes to one column at most. The match belongs to the
+ * source it was made for: when the import shows another (read again here or anywhere else), it is made again for it.
+ */
+export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
+  const statusId = useId();
+  const bar = useBarPadding();
+  const [messages, setMessages] = useState<Record<number, string>>({});
+  const [failure, setFailure] = useState<{ message: string; n: number } | null>(null);
+  const failures = useRef(0);
+  const bound = useSourceBound(view, {
+    make: matchedFor, remake: (previous, next) => { const { matched, kept } = rematch(previous, next); return { made: matched, kept }; },
+    onAdopt: () => { setMessages({}); setFailure(null); },
+    dirty: (made) => made.entries.some((m) => m.own), leaveQuestion: LEAVE_MATCH,
+  });
+  const { state: matched, put, say, notice, locked } = bound;
+
   const match = matched.entries;
-  const leave = useLeaveGuard(match.some((m) => m.own), LEAVE_MATCH);
   const fields = fieldsOf(view);
   const cannot = view.target.kind === 'table' ? view.target.cannot : [];
   const byId = new Map(fields.map((f) => [f.id, f]));
-  const held = sending !== null;
   const allSkipped = match.every((m) => m.fieldId === null);
   const unmatched = fields.filter((f) => f.required && !match.some((m) => m.fieldId === f.id)).map((f) => f.name);
-  const status = sending === 'check' ? CHECKING
+  const status = bound.sending === 'check' ? CHECKING
     : allSkipped ? IMPORT_MESSAGES.nothingMatched
       : unmatched.length > 0 ? requiredUnmatchedText(unmatched) : '';
 
   function choose(column: number, fieldId: string | null) {
-    if (held || reading) return;
+    if (locked) return;
     const from = fieldId === null ? undefined : match.find((m) => m.fieldId === fieldId && m.column !== column);
     put((all) => ({ ...all, entries: all.entries.map((m) => {
       if (m.column === column) return { column, fieldId, by: null, own: true };
@@ -230,18 +315,18 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
   }
 
   function chooseBy(column: number, by: string | null) {
-    if (held || reading) return;
+    if (locked) return;
     put((all) => ({ ...all, entries: all.entries.map((m) => (m.column === column ? { ...m, by, own: true } : m)) }));
     setMessages((all) => without(all, column));
   }
 
-  /** `madeFor` is the source the failed request was made for: messages about its columns are dropped once it has gone. */
-  function failed(err: unknown, fieldMessages: boolean, madeFor = current.current.source) {
+  /** `stillCurrent` says the failed request was made for the source the page holds now: messages about its columns are dropped otherwise. */
+  function failed(err: unknown, fieldMessages: boolean, stillCurrent: boolean) {
     // A session that ended says nothing here: the sign-in dialog is over the page, and Check can be pressed again after.
     if (isSessionEnded(err)) return;
     const atColumns: Record<number, string> = {};
     const others: string[] = [];
-    if (fieldMessages && err instanceof ApiFailure && madeFor === current.current.source) {
+    if (fieldMessages && err instanceof ApiFailure && stillCurrent) {
       for (const [key, message] of Object.entries(err.fields ?? {})) {
         const column = /^match\.(\d+)$/.exec(key);
         if (column && Number(column[1]) < match.length) atColumns[Number(column[1])] = message;
@@ -255,57 +340,23 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
 
   function check(e: FormEvent) {
     e.preventDefault();
-    if (out.current || reading || allSkipped) return;
-    out.current = true;
-    setSending('check');
-    const made = current.current;
+    if (allSkipped) return;
     // Only fields the page offers are sent, as the lists show them.
-    const sent = made.entries.map((m) => {
+    bound.check((made) => ({ match: made.entries.map((m) => {
       const field = m.fieldId === null ? undefined : byId.get(m.fieldId);
       return { column: m.column, fieldId: field ? field.id : null, by: field?.type === 'link' ? m.by : null };
-    });
-    checkImport(view.id, { ...versionOf(made.version), match: sent }).then(async (answer) => {
-      await queryClient.cancelQueries({ queryKey: importKey(view.id) });
-      queryClient.setQueryData(importKey(view.id), answer);
-      leave.allowLeave();
-      navigate(importCheckPage(view.id), { state: ARRIVED });
-    }, async (err: unknown) => {
-      // The file was read again since the match was made: the import is read again, the match made again for it (the
-      // person's choices kept by name), and the server's words said.
-      if (err instanceof ApiFailure && err.code === 'conflict') {
-        const fresh = await readImportAgain(queryClient, view.id);
-        if (fresh) adopt(fresh);
-      }
-      failed(err, true, made.source);
-    }).finally(() => {
-      out.current = false;
-      setSending(null);
-    });
-  }
-
-  /** Lets the import go and goes back to choosing a file; one already gone counts as let go. */
-  function chooseAnother() {
-    if (out.current || reading) return;
-    out.current = true;
-    setSending('discard');
-    letGo(view, queryClient, () => {
-      leave.allowLeave();
-      navigate(importStartPage(placeOf(view)), { state: ARRIVED });
-    }).catch((err: unknown) => failed(err, false)).finally(() => {
-      out.current = false;
-      setSending(null);
-    });
+    }) }), (err, stillCurrent) => failed(err, true, stillCurrent));
   }
 
   return (
     <>
-      <ImportSource view={view} held={held} onRead={(next) => adopt(next, false)} onReading={setReading} />
+      <ImportSource view={view} {...bound.sourceProps} />
       <form className="import-match" noValidate onSubmit={check}>
         <ol className="design-lines">
           {view.source.columns.map((name, column) => (
             <li key={column}>
               <ColumnPart name={name} examples={examplesText(columnValues(view.source.sample, column))} fields={fields}
-                entry={match[column] ?? { column, fieldId: null, by: null }} message={messages[column]} held={held || reading}
+                entry={match[column] ?? { column, fieldId: null, by: null }} message={messages[column]} held={locked}
                 onField={(fieldId) => choose(column, fieldId)} onBy={(by) => chooseBy(column, by)} />
             </li>
           ))}
@@ -321,12 +372,12 @@ export function ImportMatch({ view }: { view: ImportViewWithSeparator }) {
           {failure ? <p key={failure.n} role="alert" className="form-alert save-alert">{failure.message}</p> : null}
           <p id={statusId} role="status" className="hint list-problem">{status}</p>
           <div className="actions">
-            <button type="submit" className="primary" aria-describedby={allSkipped ? statusId : undefined} {...holdProps(held || reading || allSkipped)}>Check</button>
-            <button type="button" {...holdProps(held || reading)} onClick={chooseAnother}>Choose another file</button>
+            <button type="submit" className="primary" aria-describedby={allSkipped ? statusId : undefined} {...holdProps(locked || allSkipped)}>Check</button>
+            <button type="button" {...holdProps(locked)} onClick={() => bound.chooseAnother((err) => failed(err, false, true))}>Choose another file</button>
           </div>
         </div>
       </form>
-      {leave.prompt}
+      {bound.prompt}
     </>
   );
 }

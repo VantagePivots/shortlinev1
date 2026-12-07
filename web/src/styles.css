@@ -798,4 +798,4 @@ fieldset.import-source { min-width: 0; margin: 0 0 16px; padding: 4px 12px 8px; 
 /* A new table's fields from a file: the bar's buttons one under the other, and empty status lines take no room */
 .import-fields .design-actions .actions { flex-direction: column; gap: 8px; }
 .import-fields .design-actions button { width: 100%; }
-.import-fields > [role='status']:empty, .import-column .field-error:empty { margin: 0; }
+.import-fields > [role='status']:empty, .import-column .hint:empty { margin: 0; }
