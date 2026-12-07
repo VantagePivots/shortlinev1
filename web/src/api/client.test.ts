@@ -65,6 +65,25 @@ describe('download', () => {
     await expect(download('/api/reports/rp1/export?format=csv')).rejects.toMatchObject({ code: 'invalid', message: CUT_SHORT });
   });
 
+  test('a success answer without a whole-number X-File-Size is not the file: no header, an empty one or another word is CUT_SHORT', async () => {
+    const page = '<html><body>Sign in to the network</body></html>';
+    fetchMock.mockResponseOnce(page, { headers: { 'Content-Type': 'text/html' } });
+    await expect(download('/api/reports/rp1/export?format=csv')).rejects.toMatchObject({ code: 'invalid', message: CUT_SHORT });
+    for (const size of ['', 'abc', '5.0', '-5']) {
+      fetchMock.mockResponseOnce('a,b\r\n', { headers: { 'X-File-Size': size } });
+      await expect(download('/api/reports/rp1/export?format=csv'), `X-File-Size: ${JSON.stringify(size)}`).rejects.toMatchObject({ code: 'invalid', message: CUT_SHORT });
+    }
+  });
+
+  test('a fetch whose signal is aborted throws what it was aborted with, not a failure to show', async () => {
+    const stop = new AbortController();
+    fetchMock.mockResponseOnce(() => new Promise((resolve) => { stop.signal.addEventListener('abort', () => resolve('a,b')); }));
+    const fetching = download('/api/reports/rp1/export?format=csv', stop.signal);
+    stop.abort();
+    await expect(fetching).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock.mock.calls[0]![1]).toMatchObject({ signal: stop.signal });
+  });
+
   test('a failure answer is thrown as api throws it, a session that ended telling its listeners; a lost connection says so', async () => {
     const heard = vi.fn();
     const stop = onUnauthenticated(heard);

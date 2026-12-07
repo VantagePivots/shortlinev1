@@ -29,38 +29,42 @@ export function ReportExport({ reportId }: { reportId: string }) {
   const count = useRef(0);
   // The address of the last file handed over, given up when the next one is handed over and when the page is left.
   const address = useRef<string | null>(null);
-  const shown = useRef(false);
+  // Stops the file being fetched when the page is left, so the rest of it is not pulled down only to be thrown away.
+  const leaving = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    shown.current = true;
+    const left = new AbortController();
+    leaving.current = left;
     return () => {
-      shown.current = false;
+      left.abort();
       if (address.current) URL.revokeObjectURL(address.current);
       address.current = null;
     };
   }, []);
 
   async function start(format: ExportFormat) {
-    if (outNow.current) return;
+    const left = leaving.current;
+    // Set at once, so a second press in the same moment (before the buttons are drawn held) sends nothing either.
+    if (outNow.current || !left || left.signal.aborted) return;
     outNow.current = true;
     setOut(true);
     setFailure(null);
     setSaid({ text: EXPORT_PREPARING, n: ++count.current });
     try {
-      const file = await exportReport(reportId, format);
-      // A file that arrives after the page was left is not handed over: nothing would be left to give its address up.
-      if (!shown.current) return;
+      const file = await exportReport(reportId, format, left.signal);
+      if (left.signal.aborted) return;
       if (address.current) URL.revokeObjectURL(address.current);
       address.current = saveDownload(file);
       setSaid({ text: EXPORT_STARTED, n: ++count.current });
     } catch (error) {
-      if (!shown.current) return;
+      // Left while it was fetched: the page is gone, so nothing is said and nothing is set.
+      if (left.signal.aborted) return;
       setSaid(null);
       // A session that ended opens the sign-in dialog over the page; once signed in the person presses again.
       if (!isSessionEnded(error)) setFailure({ error, n: ++count.current });
     } finally {
       outNow.current = false;
-      if (shown.current) setOut(false);
+      if (!left.signal.aborted) setOut(false);
     }
   }
 

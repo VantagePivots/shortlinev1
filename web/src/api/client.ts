@@ -103,25 +103,37 @@ export function fileNameOf(disposition: string | null): string {
 
 /**
  * Fetches a file with the session cookie and reads it to its end. A lost connection and an answer that is not a success
- * throw what `api` throws; a body that cannot be read to its end, or whose size is not the one `X-File-Size` gives,
- * throws `CUT_SHORT`, so a part of a file is never handed over as if it were whole.
+ * throw what `api` throws. A body that cannot be read to its end, or whose size is not the whole number `X-File-Size`
+ * gives, throws `CUT_SHORT`; so does a success answer without that header (the server always sends it, so such an
+ * answer is not the file: a network's sign-in page, say). A part of a file, or another answer, is never handed over as
+ * the file. When `signal` is aborted, what it was aborted with is thrown, at whichever step the fetch had reached.
  */
-export async function download(path: string): Promise<Download> {
+export async function download(path: string, signal?: AbortSignal): Promise<Download> {
+  const stopped = () => {
+    if (signal?.aborted) throw signal.reason;
+  };
   let res: Response;
   try {
-    res = await fetch(path, { method: 'GET', credentials: 'include' });
+    res = await fetch(path, { method: 'GET', credentials: 'include', signal });
   } catch {
+    stopped();
     throw answerFailure(0, '', path);
   }
-  if (!res.ok) throw answerFailure(res.status, await res.text().catch(() => ''), path);
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    stopped();
+    throw answerFailure(res.status, text, path);
+  }
   let blob: Blob;
   try {
     blob = await res.blob();
   } catch {
+    stopped();
     throw new ApiFailure('invalid', CUT_SHORT);
   }
+  stopped();
   const size = res.headers.get(FILE_SIZE_HEADER);
-  if (size !== null && Number(size) !== blob.size) throw new ApiFailure('invalid', CUT_SHORT);
+  if (size === null || !/^\d+$/.test(size) || Number(size) !== blob.size) throw new ApiFailure('invalid', CUT_SHORT);
   return { blob, name: fileNameOf(res.headers.get('Content-Disposition')) };
 }
 

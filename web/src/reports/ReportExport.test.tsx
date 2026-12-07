@@ -2,7 +2,7 @@ import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { CUT_SHORT, fileNameOf } from '../api/client';
 import { App } from '../App';
-import { owner, renderApp } from '../test-utils';
+import { mockApiGated, owner, renderApp } from '../test-utils';
 import { openPage1, openView } from './fixtures';
 
 const CSV = '﻿Title,Due,Cost\r\nBelt,2026-11-20,1250.5\r\n';
@@ -13,7 +13,7 @@ const fileAnswer = (body = CSV, size = new Blob([body]).size): Answer => ({ body
 
 /** Answers the report page's reads; each export waits for `gate.release()` and is then answered with `gate.answer`. */
 function exporting(answer: Answer) {
-  const gate = { release: () => {}, answer, asked: [] as string[] };
+  const gate = { release: () => {}, answer, asked: [] as string[], signals: [] as AbortSignal[] };
   fetchMock.mockResponse(async (req) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/api/me') return JSON.stringify(owner);
@@ -21,6 +21,7 @@ function exporting(answer: Answer) {
     if (url.pathname === '/api/reports/rp1/run') return JSON.stringify(openPage1);
     if (url.pathname === '/api/reports/rp1/export') {
       gate.asked.push(`${url.pathname}${url.search}`);
+      gate.signals.push(req.signal);
       await new Promise<void>((resolve) => { gate.release = resolve; });
       return { status: gate.answer.status ?? 200, body: gate.answer.body, headers: gate.answer.headers ?? {} };
     }
@@ -148,12 +149,15 @@ test('a file that did not arrive whole is not saved, and the page says so; a los
 });
 
 test('a session that ended opens the sign-in dialog and shows no alert; nothing is saved, and the button is there to press again', async () => {
-  const gate = exporting(json(401, { code: 'unauthenticated', message: 'Sign in to continue' }));
+  const gate = mockApiGated({
+    'GET /api/me': { body: owner }, 'GET /api/reports/rp1': { body: openView }, 'GET /api/reports/rp1/run': { body: openPage1 },
+    'GET /api/reports/rp1/export': { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in to continue' } } },
+  }, ['GET /api/reports/rp1/export']);
   renderApp(<App />, '/reports/rp1');
   const user = userEvent.setup();
   await screen.findByRole('table');
   await user.click(within(exportGroup()).getByRole('button', { name: 'CSV file' }));
-  await act(async () => { gate.release(); });
+  await act(async () => { gate('GET /api/reports/rp1/export').release(); });
   expect(await screen.findByRole('dialog', { name: 'Your session ended' })).toBeInTheDocument();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(saved).toEqual([]);
@@ -192,15 +196,39 @@ test('while a file is out, Enter and Space on either button send nothing, and fo
   expect(xlsx).not.toHaveAttribute('aria-disabled');
 });
 
-test('a file that arrives after the page was left is not handed over', async () => {
+test('leaving the page while a file is out stops its fetch: nothing is handed over, said or set', async () => {
   const gate = exporting(fileAnswer());
-  const view = renderApp(<App />, '/reports/rp1');
-  const user = userEvent.setup();
+  const errors = vi.spyOn(console, 'error');
+  try {
+    const view = renderApp(<App />, '/reports/rp1');
+    const user = userEvent.setup();
+    await screen.findByRole('table');
+    await user.click(within(exportGroup()).getByRole('button', { name: 'CSV file' }));
+    expect(gate.signals).toHaveLength(1);
+    expect(gate.signals[0]!.aborted).toBe(false);
+    const fetched = fetchMock.mock.results.at(-1)!.value as Promise<Response>;
+    view.unmount();
+    expect(gate.signals[0]!.aborted).toBe(true);
+    await act(async () => { gate.release(); });
+    await expect(fetched).rejects.toMatchObject({ name: 'AbortError' });
+    await act(async () => {});
+    expect([saved, made, revoked]).toEqual([[], [], []]);
+    expect(errors).not.toHaveBeenCalled();
+  } finally {
+    errors.mockRestore();
+  }
+});
+
+test('two presses in the same moment, before the buttons are drawn held, send one request', async () => {
+  const gate = exporting(fileAnswer());
+  renderApp(<App />, '/reports/rp1');
   await screen.findByRole('table');
-  await user.click(within(exportGroup()).getByRole('button', { name: 'CSV file' }));
-  view.unmount();
+  const csv = within(exportGroup()).getByRole('button', { name: 'CSV file' });
+  const xlsx = within(exportGroup()).getByRole('button', { name: 'Excel file (.xlsx)' });
+  // A script or an assistive tool can press twice in one go; the second press must find the first already out.
+  act(() => { csv.click(); xlsx.click(); });
+  expect(gate.asked).toEqual(['/api/reports/rp1/export?format=csv']);
   await act(async () => { gate.release(); });
-  await vi.waitFor(() => expect(fetchMock.mock.results.at(-1)?.type).toBe('return'));
-  await act(async () => { await (fetchMock.mock.results.at(-1)!.value as Promise<Response>); });
-  expect([saved, made, revoked]).toEqual([[], [], []]);
+  await vi.waitFor(() => expect(saved).toHaveLength(1));
+  expect(gate.asked).toHaveLength(1);
 });

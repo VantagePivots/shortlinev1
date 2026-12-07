@@ -352,13 +352,14 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .report-words { margin: 0 0 12px; overflow-wrap: anywhere; }
 /* The report page's actions in one line that wraps: Edit report, Print, and Export with its two files. The export's
    status line and its alert take lines of their own beneath them. */
-.report-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; }
+.report-actions { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; }
 .report-export { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .report-export-label { font-weight: 600; }
 .report-actions > .export-status, .report-actions > .form-alert { flex: 1 0 100%; min-width: 0; margin: 0; }
 .export-status { color: var(--muted); }
-/* An empty status line takes no room: the gap above it is given back. */
-.report-actions > .export-status:empty { margin-top: -8px; }
+/* An empty status line takes no room: out of the flow it makes no line of its own and adds no gap, yet it stays on the
+   page, so the words it is given later are announced. */
+.report-actions > .export-status:empty { position: absolute; }
 .report-page .button, .report-page button { min-height: var(--tap); font-size: 16px; }
 .report-page [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .report-range { margin: 0 0 8px; color: var(--muted); }

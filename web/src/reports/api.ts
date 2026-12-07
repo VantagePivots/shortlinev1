@@ -37,8 +37,9 @@ export const fetchReport = (reportId: string) => api<ReportView>('GET', reportPa
 export const fetchReports = (tableId: string) => api<ReportSummary[]>('GET', tableReportsPath(tableId));
 export const fetchAppReports = (appId: string) => api<AppReportSummary[]>('GET', appReportsPath(appId));
 export const runReport = (reportId: string, page: number, size?: number) => api<ReportResult>('GET', reportRunPath(reportId, page, size));
-/** The whole report as a file, read to its end (see `download`). */
-export const exportReport = (reportId: string, format: ExportFormat): Promise<Download> => download(reportExportPath(reportId, format));
+/** The whole report as a file, read to its end (see `download`); `signal` stops it. */
+export const exportReport = (reportId: string, format: ExportFormat, signal?: AbortSignal): Promise<Download> =>
+  download(reportExportPath(reportId, format), signal);
 export const previewReport = (tableId: string, body: ReportBody) => api<ReportResult>('POST', previewPath(tableId), body);
 export const createReport = (tableId: string, input: ReportInput) => api<ReportDef>('POST', tableReportsPath(tableId), input);
 export const updateReport = (reportId: string, input: ReportInput & { version: number }) => api<ReportDef>('PATCH', reportPath(reportId), input);
