@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import {
   AUTOMATION_LIMITS, AUTOMATION_MESSAGES, RESULT_NAMES, RUN_MESSAGES, TRIGGER_KINDS, TRIGGER_NAMES, WEEKDAY_NAMES, automationNameTaken,
   automationsUseField, automationsUseTable, dueDays, fillTemplate, isEmailAddress, isTimeOfDay, mailFooter, noSuchField, parseTemplate,
-  printTemplate, requiredMissing, roundPlaces, runWords, subjectLine, wallClock,
+  namedInTemplate, printTemplate, requiredMissing, roundPlaces, runWords, subjectLine, wallClock,
 } from '../src/automations.js';
 import { monthLength, weekdayOf } from '../src/dates.js';
 import { FIELD_GONE_NAME } from '../src/filter.js';
@@ -180,7 +180,7 @@ test('what a person typed is read in time that grows with its length, however it
 
 test('an address is one plain address: no second recipient, no header syntax, nothing outside ASCII', () => {
   for (const good of ['dave@farm.example', 'd.ortiz+loads@mail.farm.example', 'A_B-c@x-y.co', "o'neil!#$%&*/=?^_`{|}~-@b.co",
-    `${'a'.repeat(64)}@b.co`, `a@${'b'.repeat(249)}.co`]) expect(isEmailAddress(good), good).toBe(true);
+    `${'a'.repeat(64)}@b.co`, `a@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(63)}.${'e'.repeat(60)}`]) expect(isEmailAddress(good), good).toBe(true);
   const refused = [
     // What a mail header would read as more than one address, or as other syntax.
     'x,y@b.com', 'a@b.com,x', 'x;y@b.com', 'Dave<d@b.com>', '<d@b.com>', 'd@b.com>', '"d"@b.com', 'a(x)@b.com', 'a@b.com:25', 'a@b,c.com',
@@ -189,7 +189,7 @@ test('an address is one plain address: no second recipient, no header syntax, no
     'a\u0001b@c.com', 'a@b.com\u007f', 'a@b.com\u0085Bcc', 'a\u0000@b.com', 'a\u200b@b.com',
     // Dots and hyphens out of place, and parts too long.
     '.a@b.com', 'a.@b.com', 'a..b@c.com', 'a@b..com', 'a@b.com.', 'a@.b.com', 'a@-b.com', 'a@b-.com', 'a@b.-com', 'a@b.com-', 'a@com',
-    `${'a'.repeat(65)}@b.co`, `a@${'b'.repeat(250)}.co`,
+    `${'a'.repeat(65)}@b.co`, `a@${'b'.repeat(250)}.co`, `a@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(63)}.${'e'.repeat(61)}`,
     // Already refused, still refused.
     'a\r@b.com', 'a@b.com\n', 'a\u2028@b.com', 'a\u00a0@b.com', '\ufeffa@b.com', 'a b@c.com', 'a@b@c.com', 'Dave Smith <d@b.com>',
     // Outside ASCII: a stated limit.
@@ -240,4 +240,62 @@ test('the edges of the clock, the calendar and rounding', () => {
 test('a name in braces that is no field\'s is repeated trimmed and cut short', () => {
   expect(parseTemplate(`{  ${'x'.repeat(9_000)}  }`, orders.fields)).toEqual({ ok: false, problem: noSuchField(`${'x'.repeat(40)}…`) });
   expect(parseTemplate('{ Cost }', orders.fields)).toEqual({ ok: false, problem: 'There is no field named "Cost" in this table' });
+});
+
+test('one rule says which field can be named in a template, and a reprint reads back to the same field or to a problem', () => {
+  for (const name of ['Notes', ' Notes ', 'Cost (USD)', 'a\tb', 'Field no longer in this table']) expect(namedInTemplate(name), JSON.stringify(name)).toBe(true);
+  for (const name of ['a{b', 'x}y', '{Title}', 'a\nb', 'a\rb', 'a\u2028b', 'a\u2029b', FIELD_GONE_NAME, ` ${FIELD_GONE_NAME.toUpperCase()} `]) {
+    expect(namedInTemplate(name), JSON.stringify(name)).toBe(false);
+  }
+  // A line or paragraph separator in a field's name prints as a field that is gone, never as text.
+  for (const sep of ['\u2028', '\u2029']) {
+    const fields = orders.fields.map((f) => (f.id === 'notes' ? { ...f, name: `a${sep}b` } : f));
+    expect(printTemplate([{ f: 'notes' }], fields)).toBe(`{${FIELD_GONE_NAME}}`);
+    expect(parseTemplate(printTemplate([{ f: 'notes' }], fields), fields)).toEqual({ ok: false, problem: noSuchField(FIELD_GONE_NAME) });
+  }
+  // Names made of hard pieces, every field renamed at once: each reprint reads back to the same fields or to a problem.
+  const pieces = ['a', 'B', ' ', '{', '}', '\n', '\r', '\u2028', '\u2029', '\t', 'notes', 'NOTES', FIELD_GONE_NAME, 'x}y', '{ }'];
+  let seed = 7;
+  const next = (n: number) => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return seed % n; };
+  const ids = orders.fields.map((f) => f.id);
+  let readBack = 0;
+  for (let round = 0; round < 400; round++) {
+    const used = new Set<string>();
+    const fields = orders.fields.map((f) => {
+      let name = '';
+      for (let k = 1 + next(3); k > 0; k--) name += pieces[next(pieces.length)];
+      name = name.trim() || f.name;
+      // Names are unique by their lower case, as the database keeps them.
+      while (used.has(name.trim().toLowerCase())) name += 'z';
+      used.add(name.trim().toLowerCase());
+      return { ...f, name };
+    });
+    const parts = [{ t: 'Hi ' }, { f: ids[next(ids.length)]! }, { t: ' and ' }, { f: ids[next(ids.length)]! }, { t: '.' }];
+    const again = parseTemplate(printTemplate(parts, fields), fields);
+    if (again.ok) {
+      expect(again.parts, JSON.stringify(fields.map((f) => f.name))).toEqual(parts);
+      readBack += 1;
+    } else expect(again.problem).toBe(noSuchField(FIELD_GONE_NAME));
+  }
+  expect(readBack).toBeGreaterThan(20);
+  expect(readBack).toBeLessThan(400);
+});
+
+test('a template is told from its parts by what each part holds itself', () => {
+  let shown: unknown[] = [];
+  try {
+    Object.defineProperty(Object.prototype, 't', { value: 'inherited', configurable: true, writable: true });
+    shown = [printTemplate([{ f: 'notes' }], orders.fields), fillTemplate([{ f: 'notes' }], { notes: 'v' }), parseTemplate('{Notes} after', orders.fields)];
+  } finally {
+    delete (Object.prototype as Record<string, unknown>).t;
+  }
+  expect(shown).toEqual(['{Notes}', 'v', { ok: true, parts: [{ f: 'notes' }, { t: ' after' }] }]);
+});
+
+test('a subject reads as its text, and a domain label is 1 to 63 characters', () => {
+  expect(subjectLine('a\u00adb\u2060c\u200ed\u200fe\u202af\u202bg\u202ch\u202di\u202ej\u2066k\u2067l\u2068m\u2069n')).toBe('abcdefghijklmn');
+  expect(isEmailAddress(`a@${'b'.repeat(63)}.co`)).toBe(true);
+  expect(isEmailAddress(`a@co.${'b'.repeat(63)}`)).toBe(true);
+  expect(isEmailAddress(`a@${'b'.repeat(64)}.co`)).toBe(false);
+  expect(isEmailAddress(`a@co.${'b'.repeat(64)}`)).toBe(false);
 });

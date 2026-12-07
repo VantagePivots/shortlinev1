@@ -156,8 +156,12 @@ const MAX_NUMBER_TEXT = 40;
 const DECIMAL = /^(-?)(\d+)(?:\.(\d+))?$/;
 /** A pair of braces on one line with no brace inside: the quantifier stops at the next brace or line break. */
 const PLACEHOLDER = /\{([^{}\n\r\u2028\u2029]*)\}/g;
-/** Control characters other than white space and U+0085, and characters of no width: a single class, no quantifier. */
-const UNSEEN = /[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x9f\u200b-\u200d\ufeff]/g;
+/**
+ * Control characters other than white space and U+0085, characters of no width, and the marks that change which way
+ * text reads or where it breaks (U+00AD, U+200E, U+200F, U+202A-U+202E, U+2060, U+2066-U+2069): a single class, no
+ * quantifier.
+ */
+const UNSEEN = /[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x9f\xad\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g;
 /** A run of white space or line breaks: one quantifier, and a match always ends where they do. */
 const WHITE_SPACE = /[\s\u0085]+/g;
 
@@ -167,13 +171,13 @@ export const isTimeOfDay = (v: unknown): v is string => typeof v === 'string' &&
 /**
  * One plain address mail can be sent to, at most 254 characters: a mailbox name of 1 to 64 ASCII letters, digits and
  * ``.!#$%&'*+/=?^_`{|}~-``, not starting or ending with a dot and with no two dots together; one `@`; and a domain of two
- * or more labels of letters, digits and hyphens joined by single dots, no label starting or ending with a hyphen.
+ * or more labels of 1 to 63 letters, digits and hyphens joined by single dots, no label starting or ending with a hyphen.
  */
 export function isEmailAddress(v: unknown): v is string {
   if (typeof v !== 'string' || v.length > 254) return false;
   const at = v.indexOf('@');
   if (at < 1 || at > 64 || !ADDRESS.test(v)) return false;
-  return v.slice(at + 1).split('.').every((label) => !label.startsWith('-') && !label.endsWith('-'));
+  return v.slice(at + 1).split('.').every((label) => label.length <= 63 && !label.startsWith('-') && !label.endsWith('-'));
 }
 
 /**
@@ -200,8 +204,16 @@ export function roundPlaces(text: string, places = 6): string {
 export type TemplatePart = { t: string } | { f: string };
 
 const GONE_LOWER = FIELD_GONE_NAME.toLowerCase();
-/** A field's name can be written in braces when it holds no brace. */
-const fitsBraces = (name: string): boolean => !name.includes('{') && !name.includes('}');
+/** What a placeholder's name cannot hold: the characters `PLACEHOLDER`'s class leaves out. */
+const NOT_IN_PLACEHOLDER = ['{', '}', '\n', '\r', '\u2028', '\u2029'];
+/**
+ * Whether a field of this name can be named in a template and read back as that field: its name holds no brace and no
+ * line or paragraph break, and is not the name a field that is gone is printed with. Every place that prints a field
+ * into a template, or offers one for it, asks this.
+ */
+export function namedInTemplate(name: string): boolean {
+  return !NOT_IN_PLACEHOLDER.some((c) => name.includes(c)) && name.trim().toLowerCase() !== GONE_LOWER;
+}
 
 /**
  * The field a name in braces means: matched exactly once trimmed, then ignoring case. The name a field that is gone is
@@ -214,10 +226,13 @@ function fieldNamed(name: string, fields: readonly FieldDef[]): FieldDef | undef
   return fields.find((f) => f.name.trim() === wanted) ?? fields.find((f) => f.name.trim().toLowerCase() === lower);
 }
 
+/** A text part, told by what the part holds itself, never by what it inherits. */
+const isText = (p: TemplatePart): p is { t: string } => Object.hasOwn(p, 't');
+
 function pushText(parts: TemplatePart[], text: string): void {
   if (text === '') return;
   const last = parts[parts.length - 1];
-  if (last && 't' in last) last.t += text;
+  if (last && isText(last)) last.t += text;
   else parts.push({ t: text });
 }
 
@@ -239,20 +254,20 @@ export function parseTemplate(text: string, fields: readonly FieldDef[]): { ok: 
 }
 
 /**
- * The parts as text again, each field by its name as it is now. A field no longer in the table, or one whose name now
- * holds a brace, reads `{A field no longer in this table}`, which never parses as a field.
+ * The parts as text again, each field by its name as it is now. A field no longer in the table, or one whose name cannot
+ * be named in a template (`namedInTemplate`), reads `{A field no longer in this table}`, which never parses as a field.
  */
 export function printTemplate(parts: readonly TemplatePart[], fields: readonly FieldDef[]): string {
   const nameOf = (id: string): string => {
     const name = fields.find((f) => f.id === id)?.name;
-    return name !== undefined && fitsBraces(name) ? name : FIELD_GONE_NAME;
+    return name !== undefined && namedInTemplate(name) ? name : FIELD_GONE_NAME;
   };
-  return parts.map((p) => ('t' in p ? p.t : `{${nameOf(p.f)}}`)).join('');
+  return parts.map((p) => (isText(p) ? p.t : `{${nameOf(p.f)}}`)).join('');
 }
 
 /** The parts with each field replaced by its text in `values` (by field id; nothing for a field it does not hold). What is put in is never read again. */
 export function fillTemplate(parts: readonly TemplatePart[], values: Readonly<Record<string, string>>): string {
-  return parts.map((p) => ('t' in p ? p.t : (Object.hasOwn(values, p.f) ? values[p.f]! : ''))).join('');
+  return parts.map((p) => (isText(p) ? p.t : (Object.hasOwn(values, p.f) ? values[p.f]! : ''))).join('');
 }
 
 /**
@@ -500,12 +515,13 @@ function readFilter(raw: unknown, reaches: boolean, ctx: Context, problems: Prob
 }
 
 /** The field ids of a template's field parts, in order. */
-const fieldIdsOf = (parts: readonly TemplatePart[]): string[] => parts.flatMap((p) => ('f' in p ? [p.f] : []));
+const fieldIdsOf = (parts: readonly TemplatePart[]): string[] => parts.flatMap((p) => (isText(p) ? [] : [p.f]));
 
 /**
  * A subject or message, typed as text or stored as parts. Stored parts are printed with the fields' names now and the
  * printed text is judged as typed text is, so a stored template passes exactly when it reads back to the same fields: a
- * part that is neither text nor a field's id, or a field that is gone or whose name holds a brace, is no field's name.
+ * part that is neither text nor a field's id, or a field that is gone or cannot be named in a template
+ * (`namedInTemplate`, through `printTemplate`), is no field's name.
  * Text over its limit is refused for its length and not read further.
  */
 function readTemplate(raw: unknown, place: string, which: 'subject' | 'body', ctx: Context, problems: Problems): TemplatePart[] | null {

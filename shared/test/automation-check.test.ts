@@ -247,6 +247,8 @@ test('a stored template reads back to the same fields, or the check says what is
   for (const [what, on, body] of [
     ['a field since gone', { ...wo, fields: wo.fields.filter((f) => f.id !== 'notes') }, parts],
     ['a field whose name now holds a brace', braced, parts],
+    ['a field whose name now holds a line separator', { ...wo, fields: wo.fields.map((f) => (f.id === 'notes' ? { ...f, name: 'Notes\u2028old' } : f)) }, parts],
+    ['a field whose name now holds a paragraph separator', { ...wo, fields: wo.fields.map((f) => (f.id === 'notes' ? { ...f, name: 'Notes\u2029old' } : f)) }, parts],
     ['a part that is neither text nor a field', wo, [{ t: 'See ' }, { x: 'notes' }]],
     ['a part that is both', wo, [{ t: 'See ', f: 'notes' }]],
     ['a part that is not an object', wo, ['See']],
@@ -416,20 +418,28 @@ test('any value at all is answered with problems or the automation as stored, an
   expect(passed).toBeGreaterThan(50);
   // An object's own keys are read, never those it inherits.
   const keys = ['trigger', 'kind', 'fieldIds', 'fieldId', 'days', 'at', 'repeat', 'every', 'each', 'filter', 'match', 'conditions', 'op', 'value', 'actions', 'id',
-    'to', 'address', 'subject', 'body', 'tableId', 'linkFieldId', 'values', 'source', 'from'];
+    'to', 'address', 'subject', 'body', 'tableId', 'linkFieldId', 'values', 'source', 'from', 't', 'f'];
   const inherited = { kind: 'added', every: 'day', at: '06:00', match: 'all', conditions: [], actions: [addNet.actions[0]], to: [{ kind: 'address', address: 'a@b.co' }],
     address: 'a@b.co', subject: 'x', body: 'x', tableId: 'lo', linkFieldId: null, values: addNet.actions[0]!.values, source: { from: 'today' }, from: 'today',
-    fieldId: 'gross', fieldIds: [], days: 0, id: 'a1', each: true, op: 'empty', value: null, trigger: { kind: 'added' }, filter: none, repeat: { every: 'day' } };
+    fieldId: 'gross', fieldIds: [], days: 0, id: 'a1', each: true, op: 'empty', value: null, trigger: { kind: 'added' }, filter: none, repeat: { every: 'day' },
+    t: 'inherited', f: 'ticket' };
   let results: unknown[] = [];
   try {
     for (const key of keys) Object.defineProperty(Object.prototype, key, { value: (inherited as Record<string, unknown>)[key], configurable: true, writable: true });
     results = [checkAutomation({}, loads, all, 'save'), checkAutomation({ trigger: {}, actions: [{}] }, loads, all, 'save'),
-      checkAutomation({ trigger: { kind: 'date' }, actions: [{ kind: 'update', values: [{}] }] }, loads, all, 'save')];
+      checkAutomation({ trigger: { kind: 'date' }, actions: [{ kind: 'update', values: [{}] }] }, loads, all, 'save'),
+      checkAutomation({ trigger: { kind: 'added' }, actions: [{ kind: 'email', to: [{ kind: 'address', address: 'a@b.co' }], subject: [{}], body: [{ f: 'ticket' }] }] },
+        loads, all, 'save'),
+      checkAutomation({ trigger: { kind: 'added' }, actions: [{ id: 'm1', kind: 'email', to: [{ kind: 'address', address: 'a@b.co' }], subject: 'Load {Ticket} in',
+        body: [{ t: 'Ticket ' }, { f: 'ticket' }] }] }, loads, all, 'save')];
   } finally {
     for (const key of keys) delete (Object.prototype as Record<string, unknown>)[key];
   }
   expect(results).toEqual([
     { ok: false, problems: { trigger: M.trigger, actions: M.actionsNeeded } },
     { ok: false, problems: { trigger: M.trigger, 'actions.0': M.actionKind } },
-    { ok: false, problems: { 'trigger.fieldId': M.dateField, 'trigger.days': M.days, 'trigger.at': M.at, 'actions.0.linkFieldId': M.linkField } }]);
+    { ok: false, problems: { 'trigger.fieldId': M.dateField, 'trigger.days': M.days, 'trigger.at': M.at, 'actions.0.linkFieldId': M.linkField } },
+    { ok: false, problems: { 'actions.0.subject': noSuchField(FIELD_GONE_NAME) } },
+    { ok: true, automation: { trigger: { kind: 'added' }, filter: none, actions: [{ id: 'm1', kind: 'email', to: [{ kind: 'address', address: 'a@b.co' }],
+      subject: [{ t: 'Load ' }, { f: 'ticket' }, { t: ' in' }], body: [{ t: 'Ticket ' }, { f: 'ticket' }] }] } }]);
 });
