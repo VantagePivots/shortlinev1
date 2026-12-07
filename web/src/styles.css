@@ -614,3 +614,33 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .title-links .button { min-height: var(--tap); }
 .apps-unread { margin-bottom: 16px; }
 .apps-unread .form-alert { margin-bottom: 8px; }
+
+/* The Roles page */
+.role-list { list-style: none; margin: 0 0 16px; padding: 0; }
+.role-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.role-name { flex: 1 1 100%; font-weight: 700; overflow-wrap: anywhere; }
+.role-about { flex: 1 1 12rem; min-width: 0; color: var(--muted); }
+.roles-unread { margin-bottom: 16px; }
+.roles-unread .form-alert { margin-bottom: 8px; }
+.role-links { flex-wrap: wrap; margin-bottom: 16px; }
+
+/* The role editor: every select and tick a full-width line a finger can hit; a field's name above its select */
+.role-editor select { min-height: var(--tap); }
+.role-editor .check { width: 100%; }
+fieldset.design-part.role-table { padding: 12px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+.role-rights { min-width: 0; margin: 0 0 12px; padding: 0; border: 0; }
+.role-rights > legend, .role-caption { padding: 0; margin: 8px 0 4px; font-size: 1.05rem; font-weight: 700; }
+.role-delete-hint { margin: -4px 0 8px 36px; }
+.role-fields { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+.role-field { min-width: 0; }
+.role-field label { display: block; margin-bottom: 4px; font-weight: 600; overflow-wrap: anywhere; }
+.role-field .field-error { margin: 4px 0 0; }
+.role-table > .hint { margin: 0 0 8px; }
+.role-table .filter-builder { margin-bottom: 8px; }
+.save-over-hint { flex: 1 1 100%; font-weight: 400; }
+@media (min-width: 640px) {
+  .role-name { flex: 1 1 12rem; }
+  .role-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 14rem); align-items: center; gap: 0 12px; }
+  .role-field label { margin: 0; }
+  .role-field .field-error { grid-column: 1 / -1; }
+}
