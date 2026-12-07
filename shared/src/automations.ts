@@ -1,12 +1,20 @@
-import { DATE_LIMITS, addDays, monthLength, weekdayOf } from './dates.js';
-import { FIELD_GONE_NAME } from './filter.js';
-import { echoText } from './formula/limits.js';
+import { DATE_LIMITS, addDays, isDay, monthLength, weekdayOf } from './dates.js';
+import { LONE_SURROGATE } from './files.js';
+import { FIELD_GONE_NAME, FILTER_MESSAGES, cleanFilter, fieldValueKind, filterProblems, isRecordId } from './filter.js';
+import type { CheckMode } from './filter.js';
+import type { FormulaScope } from './formula/check.js';
+import { isPlainFieldType } from './formula/fields.js';
+import { NUMBER_TEXT, echoText } from './formula/limits.js';
 import { EMPTY_GROUP } from './reports.js';
-import type { AutomationTrigger, FieldDef, RunStatus, ScheduleRepeat, TriggerKind } from './types.js';
+import type {
+  AutomationAction, AutomationBody, AutomationTrigger, FieldDef, FieldSetting, Filter, LinkRef, MailTo, RunStatus, ScheduleRepeat, TableDef,
+  TriggerKind, ValueSource,
+} from './types.js';
 
-// Automations: the limits, the words both the server and the web app show, and the small rules both apply — a template
-// in an email, an address mail can be sent to, a number rounded as the database rounds it, and the days a trigger falls
-// due. Nothing here reads the clock: every function that needs a time is given it.
+// Automations: the limits, the words both the server and the web app show, and the rules both apply — what an
+// automation may be (`checkAutomation`) and what it uses, a template in an email, an address mail can be sent to, a number
+// rounded as the database rounds it, and the days a trigger falls due. Nothing here reads the clock: every function that
+// needs a time is given it.
 
 export const AUTOMATION_LIMITS = {
   maxAutomations: 50, maxActions: 5, maxRecipients: 10, maxSettings: 50, maxSubject: 200, maxBody: 10_000, maxDays: DATE_LIMITS.maxDays,
@@ -308,4 +316,528 @@ export function dueDays(trigger: Extract<AutomationTrigger, { kind: 'date' | 'sc
     day = next;
   }
   return due;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The one check of an automation
+
+/** An action as stored: an email's subject and body as parts, a fixed link as `{ id, label: null }`; everything else as written. */
+export type StoredAction =
+  | { id: string; kind: 'email'; to: MailTo[]; subject: TemplatePart[]; body: TemplatePart[] }
+  | Exclude<AutomationAction, { kind: 'email' }>;
+export interface StoredAutomation { trigger: AutomationTrigger; filter: Filter; actions: StoredAction[] }
+
+type Scope = Pick<FormulaScope, 'fields' | 'tables'>;
+type Problems = Record<string, string>;
+type Obj = Record<string, unknown>;
+
+const M = AUTOMATION_MESSAGES;
+const isObject = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** A key the value holds itself: never one inherited, so `__proto__` or `constructor` read as nothing, and nothing is read from what is not an object. */
+const own = (v: unknown, key: string): unknown => (isObject(v) && Object.hasOwn(v, key) ? v[key] : undefined);
+/** An item of a list, read only where the list holds one: a hole reads as nothing. */
+const item = (list: readonly unknown[], i: number): unknown => (Object.hasOwn(list, i) ? list[i] : undefined);
+const fieldOf = (fields: readonly FieldDef[], id: unknown): FieldDef | undefined =>
+  (typeof id === 'string' ? fields.find((f) => f.id === id) : undefined);
+
+/** Half of a surrogate pair, without the `g` flag so `test` keeps no position between calls. A single class each side: linear. */
+const HALF_PAIR = new RegExp(LONE_SURROGATE.source);
+/** Text the database can hold: no NUL and no half of a surrogate pair. */
+const canStore = (text: string): boolean => !text.includes('\0') && !HALF_PAIR.test(text);
+/**
+ * True when the text has more than `limit` characters, a surrogate pair counting once (as `subjectLine` cuts). The length
+ * alone decides when the text is short, or more than twice the limit; otherwise each character is counted once, stopping
+ * past the limit.
+ */
+function longerThan(text: string, limit: number): boolean {
+  if (text.length <= limit) return false;
+  if (text.length > limit * 2) return true;
+  let n = 0;
+  for (const _ of text) if (++n > limit) return true;
+  return false;
+}
+
+/** An action's id as kept: 1 to 64 letters, digits or hyphens. The quantifier is bounded, so a long text fails at its 65th character. */
+const ACTION_ID = /^[A-Za-z0-9-]{1,64}$/;
+const MAX_FIXED_TEXT = 10_000;
+const NO_CONDITIONS: Filter = { match: 'all', conditions: [] };
+const isWhole = (v: unknown, low: number, high: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= low && v <= high;
+
+/** The fields of a table an action can give a value: its plain fields and its links, in position order. A person field is not one. */
+export function settableFields(table: TableDef): FieldDef[] {
+  return table.fields.filter((f) => isPlainFieldType(f.type) || f.type === 'link').sort((a, b) => a.position - b.position);
+}
+
+/**
+ * Whether the value of `source`, a field of the automation's table (`scope`), fits `target`, a field an action sets: text
+ * takes text, a choice, a number, a date, a link (the linked record's name) and a person (their name); a number a number;
+ * a date a date; a checkbox a checkbox; a choice a choice or text; a link a link to the same table.
+ */
+export function sourceFits(source: FieldDef, target: FieldDef, scope: Scope): boolean {
+  const kind = fieldValueKind(source, scope);
+  switch (target.type) {
+    case 'text': return kind === 'text' || kind === 'choice' || kind === 'number' || kind === 'date' || kind === 'link' || kind === 'user';
+    case 'number': case 'date': case 'checkbox': return kind === target.type;
+    case 'choice': return kind === 'choice' || kind === 'text';
+    case 'link':
+      return source.type === 'link' && source.config?.kind === 'link' && target.config?.kind === 'link'
+        && source.config.targetTableId === target.config.targetTableId;
+    default: return false;
+  }
+}
+
+/** What one check reads against: the automation's table, the app's tables, the mode, and whether it runs with no record. */
+interface Context { table: TableDef; tables: ReadonlyMap<string, TableDef>; scope: Scope; mode: CheckMode; noRecord: boolean }
+
+function readTrigger(raw: unknown, ctx: Context, problems: Problems): AutomationTrigger | null {
+  const kind = own(raw, 'kind');
+  if (typeof kind !== 'string' || !(TRIGGER_KINDS as readonly string[]).includes(kind)) {
+    problems.trigger = M.trigger;
+    return null;
+  }
+  if (kind === 'added' || kind === 'reaches') return { kind };
+  if (kind === 'changed') {
+    const ids = own(raw, 'fieldIds');
+    if (ids === undefined) return { kind, fieldIds: [] };
+    // The fields a person fills in, and the person fields: as many as an action can set.
+    const watched = [...settableFields(ctx.table), ...ctx.table.fields.filter((f) => f.type === 'user')];
+    const fieldIds: string[] = [];
+    if (Array.isArray(ids) && ids.length <= L.maxSettings) {
+      for (let i = 0; i < ids.length; i++) {
+        const field = fieldOf(watched, item(ids, i));
+        if (!field || fieldIds.includes(field.id)) break;
+        fieldIds.push(field.id);
+      }
+    }
+    if (!Array.isArray(ids) || fieldIds.length !== ids.length) {
+      problems['trigger.fieldIds'] = M.changedFields;
+      return null;
+    }
+    return { kind, fieldIds };
+  }
+  const at = own(raw, 'at');
+  if (kind === 'date') {
+    const field = fieldOf(ctx.table.fields, own(raw, 'fieldId'));
+    const days = own(raw, 'days');
+    const sound = [
+      ['trigger.fieldId', field !== undefined && fieldValueKind(field, ctx.scope) === 'date', M.dateField],
+      ['trigger.days', isWhole(days, -L.maxDays, L.maxDays), M.days],
+      ['trigger.at', isTimeOfDay(at), M.at],
+    ] as const;
+    for (const [place, fits, message] of sound) if (!fits) problems[place] = message;
+    // `days || 0`: minus zero is stored as zero.
+    return sound.every(([, fits]) => fits) ? { kind, fieldId: field!.id, days: (days as number) || 0, at: at as string } : null;
+  }
+  const repeat = readRepeat(own(raw, 'repeat'), problems);
+  if (!isTimeOfDay(at)) problems['trigger.at'] = M.at;
+  const each = own(raw, 'each') ?? true;
+  if (typeof each !== 'boolean') problems['trigger.each'] = M.each;
+  return repeat && isTimeOfDay(at) && typeof each === 'boolean' ? { kind: 'schedule', repeat, at, each } : null;
+}
+
+function readRepeat(raw: unknown, problems: Problems): ScheduleRepeat | null {
+  const every = own(raw, 'every');
+  if (every === 'day') return { every };
+  if (every === 'week') {
+    const days = own(raw, 'days');
+    const chosen: number[] = [];
+    if (Array.isArray(days) && days.length >= 1 && days.length <= 7) {
+      for (let i = 0; i < days.length; i++) {
+        const day = item(days, i);
+        if (!isWhole(day, 0, 6) || chosen.includes(day)) break;
+        chosen.push(day);
+      }
+    }
+    if (Array.isArray(days) && days.length >= 1 && chosen.length === days.length) return { every, days: chosen.sort((a, b) => a - b) };
+    problems['trigger.repeat'] = M.weekdays;
+    return null;
+  }
+  if (every === 'month') {
+    const day = own(raw, 'day');
+    if (isWhole(day, 1, 31)) return { every, day };
+    problems['trigger.repeat'] = M.monthDay;
+    return null;
+  }
+  problems['trigger.repeat'] = M.repeat;
+  return null;
+}
+
+/**
+ * The conditions: none when absent; otherwise `filterProblems`, then `is me` and `is not me`, which an automation cannot
+ * judge (it is no person). A run with no record takes no condition; `reaches` needs one.
+ */
+function readFilter(raw: unknown, reaches: boolean, ctx: Context, problems: Problems): Filter | null {
+  if (raw === undefined) {
+    if (reaches) problems.filter = M.reachesNeeds;
+    return reaches ? null : { ...NO_CONDITIONS, conditions: [] };
+  }
+  const found = filterProblems(raw, ctx.scope, ctx.mode);
+  if (Object.hasOwn(found, 'filter')) {
+    problems.filter = found.filter!;
+    return null;
+  }
+  const conditions = own(raw, 'conditions') as unknown[];
+  if (ctx.noRecord && conditions.length > 0) {
+    problems.filter = M.noRecordFilter;
+    return null;
+  }
+  let sound = true;
+  for (let n = 0; n < conditions.length; n++) {
+    const place = `filter.${n}`;
+    const op = own(item(conditions, n), 'op');
+    const problem = !Object.hasOwn(conditions, n) ? FILTER_MESSAGES.field
+      : Object.hasOwn(found, place) ? found[place]! : op === 'isMe' || op === 'isNotMe' ? M.noMe : null;
+    if (problem) {
+      problems[place] = problem;
+      sound = false;
+    }
+  }
+  if (sound && conditions.length === 0 && reaches) {
+    problems.filter = M.reachesNeeds;
+    return null;
+  }
+  return sound ? cleanFilter(raw as Filter, ctx.scope) : null;
+}
+
+/** The field ids of a template's field parts, in order. */
+const fieldIdsOf = (parts: readonly TemplatePart[]): string[] => parts.flatMap((p) => ('f' in p ? [p.f] : []));
+
+/**
+ * A subject or message, typed as text or stored as parts. Stored parts are printed with the fields' names now and the
+ * printed text is judged as typed text is, so a stored template passes exactly when it reads back to the same fields: a
+ * part that is neither text nor a field's id, or a field that is gone or whose name holds a brace, is no field's name.
+ * Text over its limit is refused for its length and not read further.
+ */
+function readTemplate(raw: unknown, place: string, which: 'subject' | 'body', ctx: Context, problems: Problems): TemplatePart[] | null {
+  const [empty, long, limit] = which === 'subject' ? [M.subject, M.subjectLong, L.maxSubject] : [M.body, M.bodyLong, L.maxBody];
+  const refuse = (message: string): null => {
+    problems[place] = message;
+    return null;
+  };
+  let text = '';
+  let stored: TemplatePart[] | null = null;
+  if (typeof raw === 'string') text = raw;
+  else if (Array.isArray(raw)) {
+    if (raw.length > limit) return refuse(long);
+    stored = [];
+    let units = 0;
+    for (let i = 0; i < raw.length; i++) {
+      const part = item(raw, i);
+      const t = own(part, 't');
+      const f = own(part, 'f');
+      if (typeof t === 'string' && f === undefined) {
+        stored.push({ t });
+        units += t.length;
+      } else if (typeof f === 'string' && t === undefined) stored.push({ f });
+      else return refuse(noSuchField(FIELD_GONE_NAME));
+      if (units > limit * 2) return refuse(long);
+    }
+    text = printTemplate(stored, ctx.table.fields);
+  }
+  if (text.trim() === '') return refuse(empty);
+  if (longerThan(text, limit)) return refuse(long);
+  if (!canStore(text)) return refuse(FILTER_MESSAGES.textChar);
+  const parsed = parseTemplate(text, ctx.table.fields);
+  if (!parsed.ok) return refuse(parsed.problem);
+  const ids = fieldIdsOf(parsed.parts);
+  if (stored && fieldIdsOf(stored).join('\n') !== ids.join('\n')) return refuse(noSuchField(FIELD_GONE_NAME));
+  if (ctx.noRecord && ids.length > 0) return refuse(M.noRecord);
+  if (ids.some((id) => fieldOf(ctx.table.fields, id)?.type === 'attachment')) return refuse(M.templateField);
+  return stored ?? parsed.parts;
+}
+
+function readRecipient(raw: unknown, ctx: Context): MailTo | string {
+  const kind = own(raw, 'kind');
+  if (kind === 'field' || kind === 'person') {
+    if (ctx.noRecord) return M.noRecord;
+    const field = fieldOf(ctx.table.fields, own(raw, 'fieldId'));
+    if (kind === 'field') return field && fieldValueKind(field, ctx.scope) === 'text' ? { kind, fieldId: field.id } : M.toField;
+    return field?.type === 'user' ? { kind, fieldId: field.id } : M.toPerson;
+  }
+  const given = own(raw, 'address');
+  if (kind !== 'address' || typeof given !== 'string') return M.address;
+  const address = given.trim();
+  if (!canStore(address)) return FILTER_MESSAGES.textChar;
+  return isEmailAddress(address) ? { kind, address } : M.address;
+}
+
+function readRecipients(raw: unknown, place: string, ctx: Context, problems: Problems): MailTo[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) problems[place] = M.toNeeded;
+  else if (raw.length > L.maxRecipients) problems[place] = M.toTooMany;
+  if (!Array.isArray(raw) || Object.hasOwn(problems, place)) return null;
+  const to: MailTo[] = [];
+  for (let m = 0; m < raw.length; m++) {
+    const read = readRecipient(item(raw, m), ctx);
+    if (typeof read === 'string') problems[`${place}.${m}`] = read;
+    else to.push(read);
+  }
+  return to.length === raw.length ? to : null;
+}
+
+/** A typed value, by the type of the field it is given to; its problem when it does not fit. */
+function readFixed(value: unknown, target: FieldDef, mode: CheckMode): { value: string | boolean | LinkRef | null } | string {
+  if (value === null) return { value };
+  switch (target.type) {
+    case 'text':
+      if (typeof value !== 'string' || longerThan(value, MAX_FIXED_TEXT)) return M.fixed;
+      return canStore(value) ? { value } : FILTER_MESSAGES.textChar;
+    case 'number': return typeof value === 'string' && NUMBER_TEXT.test(value) ? { value } : M.fixed;
+    case 'date': return isDay(value) ? { value } : M.fixed;
+    case 'checkbox': return typeof value === 'boolean' ? { value } : M.fixed;
+    case 'choice':
+      // A choice since removed is the store's to refuse as the automation runs, in its own words.
+      if (typeof value !== 'string' || value === '') return M.fixed;
+      if (!canStore(value)) return FILTER_MESSAGES.textChar;
+      return mode === 'run' || (target.options ?? []).includes(value) ? { value } : M.fixed;
+    case 'link': {
+      const id = own(value, 'id');
+      return isRecordId(id) ? { value: { id, label: null } } : M.fixed;
+    }
+    default: return M.fixed;
+  }
+}
+
+/** Where a value comes from, judged against the field it is given to; its problem when it does not fit. */
+function readSource(raw: unknown, target: FieldDef, adding: boolean, ctx: Context): ValueSource | string {
+  const from = own(raw, 'from');
+  if (from === 'fixed') {
+    const read = readFixed(own(raw, 'value'), target, ctx.mode);
+    return typeof read === 'string' ? read : { from, value: read.value };
+  }
+  if (from === 'today') return target.type === 'date' ? { from } : M.today;
+  if (from === 'field') {
+    if (ctx.noRecord) return M.noRecord;
+    const source = fieldOf(ctx.table.fields, own(raw, 'fieldId'));
+    if (!source || !fieldValueKind(source, ctx.scope)) return M.sourceField;
+    return sourceFits(source, target, ctx.scope) ? { from, fieldId: source.id } : M.sourceKind;
+  }
+  if (from === 'increase' || from === 'decrease') {
+    if (adding) return M.stepOnAdd;
+    if (ctx.noRecord) return M.noRecord;
+    const source = fieldOf(ctx.table.fields, own(raw, 'fieldId'));
+    return target.type === 'number' && source && fieldValueKind(source, ctx.scope) === 'number' ? { from, fieldId: source.id } : M.step;
+  }
+  return M.source;
+}
+
+/**
+ * The fields an action sets on its target table. The list's own problem (none, too many, a field twice, a required field
+ * left out of a new record) comes before its lines' problems; a list too long or too short has only that problem.
+ */
+function readValues(raw: unknown, place: string, target: TableDef, adding: boolean, ctx: Context, problems: Problems): FieldSetting[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) problems[place] = M.valuesNeeded;
+  else if (raw.length > L.maxSettings) problems[place] = M.valuesTooMany;
+  if (!Array.isArray(raw) || Object.hasOwn(problems, place)) return null;
+  const settable = settableFields(target);
+  const lines: Problems = {};
+  const values: FieldSetting[] = [];
+  const named = new Set<string>();
+  let twice = false;
+  for (let m = 0; m < raw.length; m++) {
+    const setting = item(raw, m);
+    const field = fieldOf(settable, own(setting, 'fieldId'));
+    if (!field) {
+      lines[`${place}.${m}`] = M.valueField;
+      continue;
+    }
+    if (named.has(field.id)) twice = true;
+    named.add(field.id);
+    const source = readSource(own(setting, 'source'), field, adding, ctx);
+    if (typeof source === 'string') lines[`${place}.${m}`] = source;
+    else values.push({ fieldId: field.id, source });
+  }
+  const missing = adding ? settable.filter((f) => f.required && f.type !== 'checkbox' && !named.has(f.id)) : [];
+  if (twice) problems[place] = M.valueOnce;
+  else if (missing.length > 0) problems[place] = requiredMissing(missing.map((f) => f.name));
+  Object.assign(problems, lines);
+  return values.length === raw.length && !Object.hasOwn(problems, place) ? values : null;
+}
+
+function readAction(raw: unknown, place: string, id: string, ctx: Context, problems: Problems): StoredAction | null {
+  const kind = own(raw, 'kind');
+  if (kind === 'email') {
+    const to = readRecipients(own(raw, 'to'), `${place}.to`, ctx, problems);
+    const subject = readTemplate(own(raw, 'subject'), `${place}.subject`, 'subject', ctx, problems);
+    const body = readTemplate(own(raw, 'body'), `${place}.body`, 'body', ctx, problems);
+    return to && subject && body ? { id, kind, to, subject, body } : null;
+  }
+  if (kind === 'add') {
+    const tableId = own(raw, 'tableId');
+    const target = typeof tableId === 'string' ? ctx.tables.get(tableId) : undefined;
+    if (!target || target.id !== tableId || target.appId !== ctx.table.appId) {
+      problems[`${place}.tableId`] = M.addTable;
+      return null;
+    }
+    const values = readValues(own(raw, 'values'), `${place}.values`, target, true, ctx, problems);
+    return values ? { id, kind, tableId, values } : null;
+  }
+  if (kind === 'update') {
+    if (ctx.noRecord) {
+      problems[place] = M.noRecord;
+      return null;
+    }
+    const linkFieldId = own(raw, 'linkFieldId');
+    let target: TableDef | undefined = ctx.table;
+    if (linkFieldId !== null) {
+      const link = fieldOf(ctx.table.fields, linkFieldId);
+      target = link?.type === 'link' && link.config?.kind === 'link' ? ctx.tables.get(link.config.targetTableId) : undefined;
+      if (target && target.appId !== ctx.table.appId) target = undefined;
+    }
+    if (!target) {
+      problems[`${place}.linkFieldId`] = M.linkField;
+      return null;
+    }
+    const values = readValues(own(raw, 'values'), `${place}.values`, target, false, ctx, problems);
+    return values ? { id, kind, linkFieldId: linkFieldId as string | null, values } : null;
+  }
+  problems[place] = M.actionKind;
+  return null;
+}
+
+/**
+ * What an automation may be: the one check of a save (`mode` 'save') and of a stored automation before it runs ('run').
+ * It reads any value at all, never throws, and reads only the keys an object holds itself. It gives every problem that
+ * can be judged, keyed by place in the order of the automation (trigger, conditions, then each action), or the automation
+ * as it is stored: only its own keys; templates as parts; an address trimmed; a week's days in order; a fixed link as
+ * `{ id, label: null }`; an action's id kept when it is 1 to 64 letters, digits or hyphens and no earlier action kept it,
+ * else `''`.
+ */
+export function checkAutomation(raw: unknown, table: TableDef, tables: ReadonlyMap<string, TableDef>, mode: CheckMode):
+  { ok: true; automation: StoredAutomation } | { ok: false; problems: Record<string, string> } {
+  const problems: Problems = {};
+  const rawTrigger = own(raw, 'trigger');
+  const ctx: Context = {
+    table, tables, mode, scope: { fields: table.fields, tables },
+    noRecord: own(rawTrigger, 'kind') === 'schedule' && own(rawTrigger, 'each') === false,
+  };
+  const trigger = readTrigger(rawTrigger, ctx, problems);
+  const filter = readFilter(own(raw, 'filter'), own(rawTrigger, 'kind') === 'reaches', ctx, problems);
+  const rawActions = own(raw, 'actions');
+  const actions: StoredAction[] = [];
+  if (!Array.isArray(rawActions) || rawActions.length === 0) problems.actions = M.actionsNeeded;
+  else if (rawActions.length > L.maxActions) problems.actions = M.actionsTooMany;
+  else {
+    const kept = new Set<string>();
+    for (let n = 0; n < rawActions.length; n++) {
+      const action = item(rawActions, n);
+      const given = own(action, 'id');
+      const id = typeof given === 'string' && ACTION_ID.test(given) && !kept.has(given) ? given : '';
+      if (id) kept.add(id);
+      const read = readAction(action, `actions.${n}`, id, ctx, problems);
+      if (read) actions.push(read);
+    }
+  }
+  if (Object.keys(problems).length > 0 || !trigger || !filter) return { ok: false, problems };
+  return { ok: true, automation: { trigger, filter, actions } };
+}
+
+/** The stored automation as the designer shows it: each email's subject and message printed with the fields' names now; nothing else changed. */
+export function shownAutomation(stored: StoredAutomation, table: TableDef): AutomationBody {
+  const print = (parts: TemplatePart[] | string): string => (Array.isArray(parts) ? printTemplate(parts, table.fields) : parts);
+  return {
+    trigger: stored.trigger,
+    filter: stored.filter,
+    actions: stored.actions.map((a) => (a.kind === 'email' ? { ...a, subject: print(a.subject), body: print(a.body) } : a)),
+  };
+}
+
+/**
+ * Every field an automation names (the trigger's, each condition's, each recipient's, each template's, each change's link,
+ * each set field and each field a value comes from) and every table it reads or writes: its own, each added to and each
+ * changed. `tables` is the app's tables, as `checkAutomation` takes them.
+ */
+export function automationUses(a: StoredAutomation, table: TableDef, _tables: ReadonlyMap<string, TableDef>): { fields: Set<string>; tables: Set<string> } {
+  const fields = new Set<string>();
+  const used = new Set<string>([table.id]);
+  if (a.trigger.kind === 'changed') for (const id of a.trigger.fieldIds) fields.add(id);
+  if (a.trigger.kind === 'date') fields.add(a.trigger.fieldId);
+  for (const c of a.filter.conditions) fields.add(c.fieldId);
+  const settings = (values: readonly FieldSetting[]) => {
+    for (const { fieldId, source } of values) {
+      fields.add(fieldId);
+      if (source.from === 'field' || source.from === 'increase' || source.from === 'decrease') fields.add(source.fieldId);
+    }
+  };
+  for (const action of a.actions) {
+    if (action.kind === 'email') {
+      for (const to of action.to) if (to.kind !== 'address') fields.add(to.fieldId);
+      for (const id of [...fieldIdsOf(action.subject), ...fieldIdsOf(action.body)]) fields.add(id);
+    } else if (action.kind === 'add') {
+      used.add(action.tableId);
+      settings(action.values);
+    } else {
+      if (action.linkFieldId === null) used.add(table.id);
+      else {
+        fields.add(action.linkFieldId);
+        const link = table.fields.find((f) => f.id === action.linkFieldId);
+        if (link?.config?.kind === 'link') used.add(link.config.targetTableId);
+      }
+      settings(action.values);
+    }
+  }
+  return { fields, tables: used };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// In words
+
+const TRIGGER_PARTS = new Set(['fieldIds', 'fieldId', 'days', 'at', 'repeat', 'each']);
+const ACTION_PARTS: Readonly<Record<string, string>> = {
+  to: 'To', subject: 'Subject', body: 'Message', tableId: 'Table', linkFieldId: 'Record', values: 'Fields',
+};
+/** A position in a list as people count it, from 1; null for what is not a position. */
+const counted = (part: string | undefined): number | null => (part !== undefined && /^(?:0|[1-9]\d{0,5})$/.test(part) ? Number(part) + 1 : null);
+
+/** Where a problem is, as people read it (`Action 2, field 3`); a key that is not a place is returned as it is. */
+export function automationPlace(key: string): string {
+  const parts = key.split('.');
+  const [head, second, third, fourth] = parts;
+  if (key === 'name') return 'Automation name';
+  if (key === 'enabled') return 'On';
+  if (head === 'trigger' && (parts.length === 1 || (parts.length === 2 && TRIGGER_PARTS.has(second!)))) return 'Trigger';
+  if (head === 'filter') {
+    if (parts.length === 1) return 'Conditions';
+    const n = counted(second);
+    if (parts.length === 2 && n !== null) return `Condition ${n}`;
+  }
+  if (head === 'actions') {
+    if (parts.length === 1) return 'Actions';
+    const n = counted(second);
+    if (n === null) return key;
+    if (parts.length === 2) return `Action ${n}`;
+    if (!Object.hasOwn(ACTION_PARTS, third!)) return key;
+    if (parts.length === 3) return `Action ${n}, ${ACTION_PARTS[third!]}`;
+    const m = counted(fourth);
+    if (parts.length === 4 && m !== null && third === 'to') return `Action ${n}, To`;
+    if (parts.length === 4 && m !== null && third === 'values') return `Action ${n}, field ${m}`;
+  }
+  return key;
+}
+
+/** Names as a list in words: `A`, `A or B`, `A, B or C`. */
+const listed = (names: readonly string[], last: 'or' | 'and'): string =>
+  (names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} ${last} ${names[names.length - 1]}`);
+
+/** The trigger in words: `When Status or Opened is changed`, `2 days before Opened, at 06:00`; a field no longer in the table reads as `A field no longer in this table`. */
+export function triggerText(trigger: AutomationTrigger, table: TableDef): string {
+  const nameOf = (id: string): string => table.fields.find((f) => f.id === id)?.name ?? FIELD_GONE_NAME;
+  switch (trigger.kind) {
+    case 'added': return 'When a record is added';
+    case 'reaches': return 'When a record comes to meet the conditions';
+    case 'changed':
+      return trigger.fieldIds.length === 0 ? 'When a record is changed' : `When ${listed(trigger.fieldIds.map(nameOf), 'or')} is changed`;
+    case 'date': {
+      const name = nameOf(trigger.fieldId);
+      if (trigger.days === 0) return `On ${name}, at ${trigger.at}`;
+      const days = Math.abs(trigger.days);
+      return `${count(days)} ${days === 1 ? 'day' : 'days'} ${trigger.days < 0 ? 'before' : 'after'} ${name}, at ${trigger.at}`;
+    }
+    case 'schedule': {
+      const { repeat, at } = trigger;
+      if (repeat.every === 'day') return `Every day at ${at}`;
+      if (repeat.every === 'week') return `On ${listed(repeat.days.map((d) => WEEKDAY_NAMES[d] ?? String(d)), 'and')} at ${at}`;
+      return `On day ${repeat.day} of each month at ${at}`;
+    }
+    default: return '';
+  }
 }
