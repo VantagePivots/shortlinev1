@@ -281,14 +281,15 @@ export function summaryNames(body: ReportBody, table: TableDef): { groups: strin
 /**
  * How many records the report holds and, for a list, each of its totals, in words: drawn near the top of a report so
  * they are read before its records. A summary's count is its grand total's. Nothing when the report holds no record.
+ * `heading` words the count otherwise (a cut print's `All 2,100 records`).
  */
-export function ReportTotals({ table, result }: { table: TableDef; result: ReportResult }) {
+export function ReportTotals({ table, result, heading }: { table: TableDef; result: ReportResult; heading?: string }) {
   const records = result.kind === 'list' ? result.total : result.total.count;
   if (records === 0) return null;
   const totals = result.kind === 'list' ? result.totals : [];
   return (
     <div className="report-totals-block">
-      <p className="report-count">{recordsText(records)}</p>
+      <p className="report-count">{heading ?? recordsText(records)}</p>
       {totals.length > 0 ? (
         <ul className="report-totals" aria-label="Totals">
           {totals.map((t) => <li key={`${t.fieldId}:${t.fn}`}>{totalWords(t, table)}</li>)}

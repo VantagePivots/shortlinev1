@@ -1797,4 +1797,36 @@ test.describe(() => {
       await page.emulateMedia({ media: null });
     }
   });
+  test('a print on Letter: a field named by one long word does not make a table wider than the sheet', async ({ page, request }, info) => {
+    test.skip(info.project.name === 'phone-webkit', 'Chromium prints here');
+    await page.addInitScript(() => { window.print = () => {}; });
+    await signUpAndOpenShop(page, request, info);
+    await page.waitForURL(/\/apps\/[^/?#]+$/);
+    const app = /\/apps\/([^/?#]+)/.exec(page.url())![1]!;
+    const jobs = (await api<Made>(page, 'POST', `/api/apps/${app}/tables`, { name: 'Jobs' })).id;
+    const field = async (body: object) => (await api<Made>(page, 'POST', `/api/tables/${jobs}/fields`, body)).id;
+    const longName = 'Maintenanceworkorderidentificationtitles';
+    expect(longName.length).toBe(40);
+    const title = await field({ name: longName, type: 'text' });
+    const machine = await field({ name: 'Machine', type: 'text' });
+    const date = await field({ name: 'Date', type: 'date' });
+    const gross = await field({ name: 'Gross', type: 'number' });
+    const tare = await field({ name: 'Tare', type: 'number' });
+    const cost = await field({ name: 'Cost', type: 'number' });
+    for (let i = 1; i <= 4; i++) {
+      await api(page, 'POST', `/api/tables/${jobs}/records`, { values: { [title]: `Job ${i}`, [machine]: i < 3 ? 'JD 8245R' : 'Kubota M7', [date]: '2026-12-07', [gross]: '80000.25', [tare]: '30000.5', [cost]: '1250.75' } });
+    }
+    const list = await api<Made>(page, 'POST', `/api/tables/${jobs}/reports`, { name: 'Every job', kind: 'list', filter: noFilter, columns: [title, machine, date, gross, tare, cost],
+      sort: [], groupBy: { fieldId: machine, bucket: null, dir: 'asc' }, totals: [{ fieldId: cost, fn: 'sum' }] });
+    await page.goto(`/reports/${list.id}/print`);
+    await expect(page.locator('.print-view .report-range')).toHaveText('All 4 records are ready to print.');
+    // Six fields print on a portrait sheet: Letter's width less the usual margins is 717 px.
+    await page.setViewportSize({ width: 717, height: 1000 });
+    await page.emulateMedia({ media: 'print' });
+    await expect(page.locator('.print-group thead th').filter({ hasText: longName })).toHaveCount(2);
+    const tables = await page.locator('table.print-table').evaluateAll((all) => all.map((table) => ({ table: Math.round(table.getBoundingClientRect().width), section: table.closest('section')!.clientWidth })));
+    expect(tables.length).toBe(2);
+    for (const t of tables) expect(t.table).toBeLessThanOrEqual(t.section);
+    await page.emulateMedia({ media: null });
+  });
 });

@@ -4,9 +4,9 @@ import userEvent from '@testing-library/user-event';
 import type { ListResult } from '@shortline/shared';
 import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { JD, KUBOTA, loadsByUnitResult, loadsByUnitView, openView, order } from './fixtures';
+import { JD, KUBOTA, loadsByUnitResult, loadsByUnitView, openView, order, workOrders } from './fixtures';
 import { printedText } from './print';
-import { PRINT_UNREAD_TEXT, wholeWordLength } from './PrintView';
+import { PRINT_UNREAD_TEXT, printAllText, printGroupCountText, printGroupTotalText, wholeWordLength } from './PrintView';
 
 const BUSY = { status: 503, body: { error: { code: 'busy', message: 'This report took too long to run. Narrow its filter and try again.' } } };
 /**
@@ -27,13 +27,13 @@ function page(n: number, total: number): ListResult {
 
 type Answer = { status: number; body: unknown };
 /** Answers the print view's reads; each run waits for `next()`, which answers it with `answers[page]` when given, else the page itself. */
-function reading(total: number, answers: Record<number, Answer[]> = {}) {
+function reading(total: number, answers: Record<number, Answer[]> = {}, view = openView) {
   const waiting: (() => void)[] = [];
   const asked: number[] = [];
   fetchMock.mockResponse(async (req) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/api/me') return JSON.stringify(owner);
-    if (url.pathname === '/api/reports/rp1') return JSON.stringify(openView);
+    if (url.pathname === '/api/reports/rp1') return JSON.stringify(view);
     if (url.pathname === '/api/reports/rp1/run') {
       const n = Number(url.searchParams.get('page'));
       asked.push(n);
@@ -372,4 +372,61 @@ test('on paper a group\'s name in its continued line cannot widen its table, and
   // `Job 1` is short words (kept whole); `2026-12-04` and `1` are a date and a number (whole on one line).
   expect(Array.from(first.querySelectorAll('td')).map((td) => td.className)).toEqual(['print-short', 'print-whole', 'print-whole']);
   expect([3, 6, 7, 12, 16].map(wholeWordLength)).toEqual([25, 11, 14, 7, 7]);
+});
+
+test('a print cut at 2,000 records: the last group says how many of its records are on the paper and that its totals are the whole group\'s, and the closing totals are headed as the whole report\'s', async () => {
+  const { next } = reading(2100);
+  renderApp(<App />, '/reports/rp1/print');
+  await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' });
+  for (let n = 1; n <= 20; n++) await next();
+  await vi.waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+  const groups = Array.from(document.querySelectorAll('.print-group'));
+  expect(groups.map((g) => [g.querySelector('.print-group-head p')!.textContent, g.querySelectorAll('tbody tr:not(.total-row)').length, g.querySelector('.total-row')!.textContent]))
+    .toEqual([['3 records', 3, 'Total for JD 8245RSum 3'], ['The first 1,997 of 2,097 records', 1997, 'Total for Kubota M7, all 2,097 recordsSum 2097']]);
+  // The heading of a group's totals is a block of its own that may break anywhere (styles.css, `.print-total-name`).
+  expect(Array.from(document.querySelectorAll('.print-group .total-row th')).map((th) => th.firstElementChild!.className)).toEqual(['print-total-name', 'print-total-name']);
+  expect(Array.from(document.querySelectorAll('.print-view .report-totals-block p, .print-view .report-totals-block li')).map((e) => e.textContent)).toEqual(['All 2,100 records', 'Sum of Cost 2100']);
+}, 20_000);
+
+test('the words of a cut print\'s last group and closing totals', () => {
+  expect(printGroupCountText(600, 700)).toBe('The first 600 of 700 records');
+  expect(printGroupCountText(700, 700)).toBe('700 records');
+  expect(printGroupCountText(1, 1)).toBe('1 record');
+  expect(printGroupTotalText('wheat', 600, 700)).toBe('Total for wheat, all 700 records');
+  expect(printGroupTotalText('wheat', 700, 700)).toBe('Total for wheat');
+  expect(printAllText(2100)).toBe('All 2,100 records');
+});
+
+test('while Try again reads, the paper holds no records, only the unread line, and the alert stays on screen', async () => {
+  const { next } = reading(250, { 3: [BUSY] });
+  renderApp(<App />, '/reports/rp1/print');
+  await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' });
+  const records = () => document.querySelector('.print-view .print-records')!;
+  const unread = () => document.querySelector('.print-view .print-unread');
+  await next();
+  await next();
+  await next();
+  expect(await screen.findByRole('alert')).toHaveTextContent('Only the first 200 of 250 records were read.');
+  expect([unread(), records().classList.contains('print-pending')]).toEqual([null, false]);
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }));
+  // The read Try again asked for is out.
+  await vi.waitFor(() => expect(unread()).toHaveTextContent(PRINT_UNREAD_TEXT));
+  expect(records()).toHaveClass('print-pending');
+  expect(screen.getByRole('alert')).toHaveTextContent('Only the first 200 of 250 records were read.');
+  await next();
+  await vi.waitFor(() => expect(statusLine()).toHaveTextContent('All 250 records are ready to print.'));
+  expect([unread(), records().classList.contains('print-pending'), print.mock.calls.length]).toEqual([null, false, 1]);
+});
+
+test('on paper a field\'s name breaks only between words, unless one word is longer than the fields leave room for', async () => {
+  const longWord = 'Maintenanceworkorderidentificationtitle';
+  const table = { ...workOrders, fields: workOrders.fields.map((f) => (f.id === 'f_title' ? { ...f, name: longWord } : f.id === 'f_due' ? { ...f, name: 'Due on the day the work was promised' } : f)) };
+  const { next } = reading(3, {}, { ...openView, table });
+  renderApp(<App />, '/reports/rp1/print');
+  await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' });
+  await next();
+  await vi.waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+  expect(longWord.length).toBeGreaterThan(wholeWordLength(3));
+  const names = Array.from(document.querySelectorAll('.print-group thead tr:not(.print-continued)')[0]!.querySelectorAll('th'));
+  expect(names.map((th) => [th.textContent, th.className])).toEqual([[longWord, 'print-long'], ['Due on the day the work was promised', ''], ['Cost', '']]);
 });

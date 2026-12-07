@@ -540,6 +540,8 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .print-table { width: 100%; background: var(--paper); }
 .print-table th, .print-table td { min-width: 0; max-width: none; overflow-wrap: break-word; }
 .report-table td.print-whole { white-space: nowrap; overflow-wrap: normal; }
+/* The heading of a group's totals may break anywhere, so a group named by one long word never widens its table. */
+.print-total-name { display: block; overflow-wrap: anywhere; }
 /* A total may wrap between its name and its value (`Sum` over `68780.5`), never inside the value. */
 .report-table td.print-words { overflow-wrap: normal; }
 /* The row that names a group again is as tall as the overlap below, and sits under the group's own heading where the
@@ -568,8 +570,10 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
   a { color: inherit; text-decoration: none; }
   .report-scroll { overflow: visible; border: 0; }
   .report-table th, .report-table td { min-width: 0; max-width: none; overflow-wrap: anywhere; }
-  /* A field's name breaks only between its words; a long value gives way first. */
+  /* A field's name breaks only between its words, unless one of them is longer than the fields leave room for; a long
+     value gives way first. */
   .print-table thead th { overflow-wrap: break-word; }
+  .print-table thead th.print-long { overflow-wrap: anywhere; }
   .report-table thead { display: table-header-group; }
   /* A value whose words are short for the number of fields keeps them whole; a long value elsewhere gives way first. */
   .report-table td.print-short { overflow-wrap: normal; }
@@ -581,7 +585,8 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
   .chart-svg, .chart-legend svg { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .print-landscape { page: wide; }
 }
-/* A small sheet (A6, say): smaller type, and any value may break, so a group's table is never wider than the sheet. */
+/* Print is built for Letter and A4. On a smaller sheet (A6, say) the type is smaller and any value may break; where whole
+   names, dates and totals still do not fit, the browser shrinks the sheet to fit them. */
 @media print and (max-width: 5in) {
   .print-table { font-size: 11px; }
   .report-table td.print-short { overflow-wrap: anywhere; }

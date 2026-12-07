@@ -23,7 +23,7 @@ const PORTRAIT_FIELDS = 6;
 /** Up to this many fields (as many as a landscape sheet holds) a list prints in the page's type; past it, in smaller type. */
 const FULL_TYPE_FIELDS = 12;
 /**
- * The longest word a value of a list with `n` fields keeps whole on paper. Every field gets an equal share of the sheet's
+ * The longest word a value or a field's name of a list with `n` fields keeps whole on paper. Every field gets an equal share of the sheet's
  * width (Letter or A4 with the usual margins: 717 px portrait, 979 px landscape) less its cell's padding, counted in
  * characters of the type (a character taken at 0.55 of its size), so whole words alone can never make a table wider than
  * the sheet. A longer word may break, so long text gives way before short values do.
@@ -49,6 +49,13 @@ export const printReadyText = (read: number, total: number): string => {
 };
 /** Printed above the records when the report holds more than were read. */
 export const printCutText = (read: number, total: number): string => `The first ${ofTotal(read, total)}. Export the report for the rest.`;
+/** A group's count under its name: `700 records`, or `The first 600 of 700 records` when a cut print holds part of it. */
+export const printGroupCountText = (read: number, count: number): string => (read < count ? `The first ${ofTotal(read, count)}` : recordsText(count));
+/** The heading of a group's totals: `Total for wheat`, or `Total for wheat, all 700 records` when a cut print holds part of it. */
+export const printGroupTotalText = (label: string, read: number, count: number): string =>
+  (read < count ? `Total for ${label}, all ${recordsText(count)}` : `Total for ${label}`);
+/** The heading of the totals at the end of a cut print, which are the whole report's: `All 2,100 records`. */
+export const printAllText = (total: number): string => `All ${recordsText(total)}`;
 /** What a failed read begins with: what was read before it, or that nothing was. The failure's message follows. */
 export const printPartText = (read: number, total: number | null): string =>
   read > 0 && total !== null ? `Only the first ${ofTotal(read, total)} were read.` : "The report couldn't be read.";
@@ -182,7 +189,9 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
   const places = failure ? placesOf(failure.error) : null;
   const failureText = failure ? `${printPartText(failure.read, failure.total)} ${failureMessage(failure.error)}` : '';
   const landscape = fields.length > PORTRAIT_FIELDS;
-  const unread = phase === 'reading' && failure === null;
+  // Whenever a read is out, the first one or a Try again's, the paper holds no records, only a line saying so.
+  const unread = phase === 'reading';
+  const cut = phase === 'done' && readCount < total;
 
   return (
     <section className={`page wide print-view${landscape ? ' print-landscape' : ''}${fields.length > FULL_TYPE_FIELDS ? ' print-dense' : ''}`}>
@@ -206,15 +215,16 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
         </div>
       ) : null}
       {unread ? <p className="print-only print-unread">{PRINT_UNREAD_TEXT}</p> : null}
-      {/* While the pages are read (and none has failed) the records show on screen as they arrive but are not printed:
-          a list part read would pass on paper for the whole of it. After a failure its alert says what was read. */}
+      {/* While a page is being read the records show on screen as they arrive but are not printed: a list part read
+          would pass on paper for the whole of it. After a failure, with no read out, its alert says what was read. */}
       <div className={unread ? 'print-records print-pending' : 'print-records'}>
-        {phase === 'done' && readCount < total ? <p className="print-cut">{printCutText(readCount, total)}</p> : null}
+        {cut ? <p className="print-cut">{printCutText(readCount, total)}</p> : null}
         {phase === 'done' && readCount === 0 ? <p className="report-empty">{REPORT_MESSAGES.noRecords}</p> : null}
         {first && readCount > 0 ? (
           <>
             <PrintRecords fields={fields} pages={pages} name={report.name} />
-            <ReportTotals table={table} result={first} />
+            {/* A cut print's totals are the whole report's, and are headed so. */}
+            <ReportTotals table={table} result={first} heading={cut ? printAllText(total) : undefined} />
           </>
         ) : null}
       </div>
@@ -222,7 +232,10 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
   );
 }
 
-/** A group as printed: its head as the server gave it (its whole count and totals) and every record of it that was read. */
+/**
+ * A group as printed: its head as the server gave it (its whole count and totals) and every record of it that was read.
+ * In a cut print the last group may hold fewer records than its count; its heading and totals then say so.
+ */
 interface PrintGroup { head: ListGroupHead; records: RecordDto[] }
 
 /**
@@ -272,7 +285,7 @@ function PrintGroupSection({ fields, group }: { fields: FieldDef[]; group: Print
     <section className="print-group" aria-labelledby={id}>
       <div className="print-group-head">
         <h2 id={id}>{head.label}</h2>
-        <p>{recordsText(head.count)}</p>
+        <p>{printGroupCountText(records.length, head.count)}</p>
       </div>
       <div className="report-scroll print-scroll">
         <table className="report-table print-table" aria-labelledby={id}>
@@ -291,7 +304,7 @@ function PrintGroupSection({ fields, group }: { fields: FieldDef[]; group: Print
                 {fields.map((f, n) => {
                   const totals = head.totals.filter((t) => t.fieldId === f.id).map((t) => <div key={t.fn}>{totalText(t)}</div>);
                   return n === 0
-                    ? <th key={f.id} scope="row">{`Total for ${head.label}`}{totals}</th>
+                    ? <th key={f.id} scope="row"><span className="print-total-name">{printGroupTotalText(head.label, records.length, head.count)}</span>{totals}</th>
                     : <td key={f.id} className="print-words">{totals}</td>;
                 })}
               </tr>
@@ -312,8 +325,10 @@ function cellClass(f: FieldDef, text: string, wordLength: number) {
   return longestWord(text) <= wordLength ? 'print-short' : undefined;
 }
 
+/** The fields' names. On paper a name breaks only between its words, unless a word is longer than the fields leave room for. */
 function FieldNames({ fields }: { fields: FieldDef[] }) {
-  return <tr>{fields.map((f) => <th key={f.id} scope="col">{f.name}</th>)}</tr>;
+  const wordLength = wholeWordLength(fields.length);
+  return <tr>{fields.map((f) => <th key={f.id} scope="col" className={longestWord(f.name) > wordLength ? 'print-long' : undefined}>{f.name}</th>)}</tr>;
 }
 
 /** A record's values as the grid shows them, with no link: on paper there is nothing to open. */
