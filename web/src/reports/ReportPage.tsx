@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReportResult } from '@shortline/shared';
 import { REPORT_MESSAGES, describeReport, problemPlace } from '@shortline/shared/reports';
@@ -39,6 +39,7 @@ export function ReportPage() {
 function ReportScreen({ reportId }: { reportId: string }) {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
+  const navigate = useNavigate();
   const page = pageParam(params.get('page'));
   const queryClient = useQueryClient();
   const view = useQuery({ queryKey: reportKey(reportId), queryFn: () => fetchReport(reportId) });
@@ -61,6 +62,13 @@ function ReportScreen({ reportId }: { reportId: string }) {
   const runCode = codeOf(run.error);
   // The last run failed, whether or not an earlier result is still held to draw beneath the failure.
   const failedNow = run.isError && runCode !== 'unauthenticated';
+
+  // The marker is used once: coming Back to this page, or loading it again, is an ordinary arrival (the place on the page
+  // is kept and focus is not taken). Replacing the entry keeps the address, `?page=` included, so nothing runs again.
+  const savedArrival = arrivedFromSave(location.state);
+  useEffect(() => {
+    if (savedArrival) navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });
+  }, [savedArrival, navigate, location.pathname, location.search]);
 
   useLayoutEffect(() => {
     if (settled) lastShown.current = run.data;

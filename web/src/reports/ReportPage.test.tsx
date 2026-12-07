@@ -7,6 +7,7 @@ import { App } from '../App';
 import { loads } from '../forms/fixtures';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { loadsResult, loadsThisMonth, loadsView, openPage1, openPage2, openView, order } from './fixtures';
+import { SAVED_ARRIVAL } from './ReportPage';
 import { ReportResultView, pageText, rangeText } from './ReportResult';
 
 const base = { 'GET /api/me': { body: owner }, 'GET /api/reports/rp1': { body: openView } };
@@ -14,13 +15,14 @@ const rowTexts = (table: HTMLElement) => within(table).getAllByRole('row').map((
 const runsAsked = () => fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/run'));
 
 /** Where the page is, and a way to move through its history as the browser's Back does. */
-const where = { path: '', go: (_n: number) => {}, to: (_path: string) => {} };
+const where = { path: '', state: null as unknown, go: (_n: number) => {}, to: (_path: string, _state?: unknown) => {} };
 function Where() {
   const location = useLocation();
   const navigate = useNavigate();
   where.path = `${location.pathname}${location.search}`;
+  where.state = location.state;
   where.go = (n) => void navigate(n);
-  where.to = (path) => void navigate(path);
+  where.to = (path, state) => void navigate(path, { state });
   return null;
 }
 const renderAt = (path: string) => renderApp(<><App /><Where /></>, path);
@@ -650,4 +652,24 @@ test('coming back to a report shows its records as they are now', async () => {
   where.go(-1);
   expect(await screen.findByRole('link', { name: 'Open Belt and pulley' })).toBeInTheDocument();
   expect(runsAsked()).toEqual(['/api/reports/rp1/run?page=1', '/api/reports/rp1/run?page=1']);
+});
+
+test('the Save marker is used once: Back to the report, after it was reached from Save, is an ordinary arrival', async () => {
+  gatedRun('none');
+  renderAt('/tables/t20');
+  where.to('/reports/rp1?page=2', SAVED_ARRIVAL);
+  expect(await screen.findByRole('link', { name: 'Open Kubota job 98' })).toBeInTheDocument();
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+  // The marker is taken from the entry, and the address keeps its page; the report is not run again for it.
+  await vi.waitFor(() => expect(where.state).toBeNull());
+  expect(where.path).toBe('/reports/rp1?page=2');
+  expect(runsAsked()).toEqual(['/api/reports/rp1/run?page=2']);
+  where.to('/tables/t20');
+  await vi.waitFor(() => expect(screen.queryByRole('heading', { level: 1, name: 'Open work orders by machine' })).not.toBeInTheDocument());
+  where.go(-1);
+  await vi.waitFor(() => expect(runsAsked()).toHaveLength(2));
+  await vi.waitFor(() => expect(screen.getByRole('table').closest('.report-result')).not.toHaveAttribute('aria-busy'));
+  expect(screen.getByRole('link', { name: 'Open Kubota job 98' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { level: 1 })).not.toHaveFocus();
+  expect(where.path).toBe('/reports/rp1?page=2');
 });
