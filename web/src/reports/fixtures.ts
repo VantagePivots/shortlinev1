@@ -70,3 +70,25 @@ export const loadsResult: SummaryResult = {
       { value: '2026-12-02', label: '2026-12-02', count: 1, values: ['30999.5', '30999.5'], groups: null }] },
   ],
 };
+
+/** Loads this month by farm unit with one grouping, drawn as a bar chart of the sum of Net weight. */
+export const loadsByUnit: ReportDef = {
+  id: 'rp3', tableId: 't12', version: 1, name: 'Loads this month by farm unit', kind: 'summary',
+  filter: { match: 'all', conditions: [{ fieldId: 'f_date', op: 'is', value: { period: 'thisMonth' } }] },
+  groups: [{ fieldId: 'f_unit', bucket: null, dir: 'asc' }],
+  values: [{ fieldId: 'f_net', fn: 'sum' }, { fieldId: 'f_net', fn: 'avg' }],
+  chart: { type: 'bar', value: 1 },
+};
+export const loadsByUnitView: ReportView = { report: loadsByUnit, table: loads, timeZone: 'America/Los_Angeles' };
+export const loadsByUnitResult: SummaryResult = {
+  kind: 'summary', truncated: false, total: { count: 4, values: ['180999.8', '45249.95'] },
+  groups: [
+    { value: '1', label: 'North 40', count: 3, values: ['150000.3', '50000.1'], groups: null },
+    { value: '3', label: 'South 80', count: 1, values: ['30999.5', '30999.5'], groups: null },
+  ],
+};
+/** A summary result of `n` groups named `G1` to `Gn`, the nth with the count n and the one value `value(n)`. */
+export const manyGroups = (n: number, value: (i: number) => string | null = (i) => String(i)): SummaryResult => ({
+  kind: 'summary', truncated: false, total: { count: (n * (n + 1)) / 2, values: [null] },
+  groups: Array.from({ length: n }, (_, i) => ({ value: `g${i + 1}`, label: `G${i + 1}`, count: i + 1, values: [value(i + 1)], groups: null })),
+});
