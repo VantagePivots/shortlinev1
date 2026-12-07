@@ -1,0 +1,412 @@
+// An Excel workbook (.xlsx) as Excel, LibreOffice, Google Sheets, Numbers and this product's own export write one:
+// its sheets' names, and the lines of the one chosen, read as its part inflates. Only the parts needed are read: the
+// workbook and its relationships, the shared text, the styles (for which numbers are days), and the chosen sheet.
+// Every part is held to a limit while it inflates, and a cell, a line and the whole are bounded as they are read, so a
+// crafted file is refused in words before it can take the server's memory. A formula is never worked out: the value
+// the spreadsheet kept with it is read.
+import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
+import { AppError } from '../errors.js';
+import { type ImportCell, isBlankLine, refuse, type SheetLine } from './cells.js';
+import type { OpenSheet } from './sheet.js';
+import { plainDecimal, readDate } from './values.js';
+import { type XmlEvent, XmlScanner } from './xml.js';
+import { ZipFile } from './zipRead.js';
+
+export type WorkbookLimits = Record<'maxSheetBytes' | 'maxStringsBytes' | 'maxPartBytes' | 'maxCellChars' | 'maxSheets', number>;
+
+/** What a sheet's cells are read with: the shared text (null when the workbook has none), which cell formats are a day's, and where its days are counted from. */
+export interface WorkbookParts { strings: string[] | null; dateStyles: boolean[]; date1904: boolean; maxCellChars: number }
+
+const unreadable = () => refuse(IMPORT_MESSAGES.unreadable);
+/** Anything that went wrong while a file was read, in words: a refusal as it is, anything else as a file that cannot be read. */
+const worded = (err: unknown): AppError => (err instanceof AppError ? err : unreadable());
+
+/** The most columns and lines a spreadsheet has. */
+const LAST_COLUMN = 16_384;
+const LAST_LINE = 1_048_576;
+
+/** A part's XML events, a batch for each piece of its bytes as they inflate. Bytes that are not UTF-8 are `unreadable`. */
+async function* xmlEvents(bytes: AsyncIterable<Uint8Array>, maxText: number): AsyncGenerator<XmlEvent[]> {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const scanner = new XmlScanner(maxText);
+  try {
+    for await (const piece of bytes) yield scanner.push(decoder.decode(piece, { stream: true }));
+    yield [...scanner.push(decoder.decode()), ...scanner.end()];
+  } catch (err) {
+    if (err instanceof TypeError) throw unreadable();
+    throw err;
+  }
+}
+
+/** Text as a spreadsheet stores it, with `_xHHHH_` read as the character of that code (the reverse of the export's `xmlText`). */
+const unescaped = (text: string): string =>
+  (text.includes('_x') ? text.replace(/_x([0-9A-Fa-f]{4})_/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))) : text);
+
+/** The elements open at a point of a part, outermost first. */
+class Path {
+  readonly names: string[] = [];
+  /** Follows an event; true when it opens an element (and then `names` ends with that element's parent). */
+  step(e: XmlEvent): boolean {
+    if (e.t === 'close') this.names.pop();
+    return e.t === 'open';
+  }
+  enter(e: XmlEvent): void {
+    if (e.t === 'open' && !e.empty) this.names.push(e.name);
+  }
+  get parent(): string | undefined {
+    return this.names[this.names.length - 1];
+  }
+}
+
+/** The text of every `t` of an `si` or `is` (its own and its runs'), leaving out phonetic runs, bounded by `maxChars`. */
+class RichText {
+  private text: string | null = null;
+  private t: string | null = null;
+  private phonetic = 0;
+  constructor(private readonly maxChars: number) {}
+  start(): void {
+    this.text = '';
+    this.phonetic = 0;
+  }
+  get open(): boolean {
+    return this.text !== null;
+  }
+  event(e: XmlEvent): void {
+    if (e.t === 'open') {
+      if (e.name === 'rPh' || e.name === 'phoneticPr') this.phonetic += e.empty ? 0 : 1;
+      else if (e.name === 't' && this.phonetic === 0) this.t = e.empty ? null : '';
+    } else if (e.t === 'close') {
+      if (e.name === 'rPh' || e.name === 'phoneticPr') this.phonetic = Math.max(0, this.phonetic - 1);
+      else if (e.name === 't' && this.t !== null) {
+        this.text = (this.text ?? '') + unescaped(this.t);
+        this.t = null;
+        if (this.text.length > this.maxChars) throw unreadable();
+      }
+    } else if (this.t !== null) {
+      this.t += e.text;
+    }
+  }
+  finish(): string {
+    const text = this.text ?? '';
+    this.text = null;
+    this.t = null;
+    return text;
+  }
+}
+
+/** The workbook's shared text: one string for each `si`. */
+export async function sharedStrings(xml: AsyncIterable<Uint8Array>, maxCellChars: number): Promise<string[]> {
+  const strings: string[] = [];
+  const rich = new RichText(maxCellChars);
+  for await (const events of xmlEvents(xml, maxCellChars)) {
+    for (const e of events) {
+      if (e.t === 'open' && e.name === 'si') {
+        rich.start();
+        if (e.empty) strings.push(rich.finish());
+      } else if (e.t === 'close' && e.name === 'si') {
+        strings.push(rich.finish());
+      } else if (rich.open) {
+        rich.event(e);
+      }
+    }
+  }
+  return strings;
+}
+
+/** Built-in number formats that show a day: 14 to 22, 27 to 36, 45, 47 and 50 to 58 (46 is a length of time). */
+const BUILT_IN_DAYS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 45, 47, 50, 51, 52, 53, 54, 55, 56, 57, 58]);
+
+/**
+ * Whether a custom number format shows a day: with its quoted text, its backslash-escaped characters, its `_x` and
+ * `*x` pairs and its bracketed parts (`[Red]`, `[$-409]`) taken out, it holds `y`, `d`, `m`, `h` or `s` and no
+ * `General`. A code with `[h]`, `[mm]` or `[ss]` (any case, any count) is a length of time, not a day.
+ */
+export function isDayFormat(code: string): boolean {
+  let length = false;
+  const left = code.replace(/"[^"]*"?|\\.|[_*].|\[[^\]]*\]?/g, (part) => {
+    if (/^\[(h+|m+|s+)\]$/i.test(part)) length = true;
+    return '';
+  });
+  return !length && !/general/i.test(left) && /[ydmhs]/i.test(left);
+}
+
+/** For each cell format of `cellXfs`, in order, whether it shows a day. Only `numFmt`s of `styleSheet/numFmts` are read. */
+async function dateStyles(xml: AsyncIterable<Uint8Array>, maxText: number): Promise<boolean[]> {
+  const formats = new Map<number, string>();
+  const ids: number[] = [];
+  const path = new Path();
+  for await (const events of xmlEvents(xml, maxText)) {
+    for (const e of events) {
+      if (path.step(e) && e.t === 'open' && path.names.length === 2) {
+        const id = Number(e.attrs.numFmtId ?? '0');
+        if (path.parent === 'numFmts' && e.name === 'numFmt') formats.set(id, e.attrs.formatCode ?? '');
+        if (path.parent === 'cellXfs' && e.name === 'xf') ids.push(id);
+      }
+      path.enter(e);
+    }
+  }
+  return ids.map((id) => {
+    const code = formats.get(id);
+    return code === undefined ? BUILT_IN_DAYS.has(id) : isDayFormat(code);
+  });
+}
+
+const DAY_MS = 86_400_000;
+const LAST_DAY = Date.UTC(9999, 11, 31);
+
+/**
+ * The day a serial number names in a day's format: its whole part counted from 1899-12-30, or from 1904-01-01 in a
+ * workbook that counts from 1904. Null for one that names no day rightly: before 1900-03-01 (a spreadsheet counts a
+ * 29 February 1900 that never was), 0 in a 1904 workbook (a time of day alone among them), a negative one, and one on
+ * or after 10000-01-01.
+ */
+function serialDay(n: number, date1904: boolean): string | null {
+  const whole = Math.floor(n);
+  if (whole < (date1904 ? 1 : 61)) return null;
+  const ms = (date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30)) + whole * DAY_MS;
+  return ms > LAST_DAY ? null : new Date(ms).toISOString().slice(0, 10);
+}
+
+/** A cell's number as a spreadsheet writes it: decimal digits with a sign, a point and an exponent; nothing else (no hex, no `Infinity`). */
+const NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}(T|$)/;
+
+const textCell = (text: string): ImportCell => (text === '' ? null : { t: 'text', v: text });
+
+/** A cell's value from its type (`t`), its format (`s`), its value (`v`) and its inline text (`is`). */
+function cellValue(type: string, style: string | undefined, v: string | null, inline: string | null, book: WorkbookParts): ImportCell {
+  if (inline !== null && (type === 'inlineStr' || v === null)) return textCell(inline);
+  if (v === null || v.trim() === '') return null;
+  switch (type) {
+    case 's': {
+      const at = v.trim();
+      const text = /^\d+$/.test(at) ? book.strings?.[Number(at)] : undefined;
+      if (text === undefined) throw unreadable();
+      return textCell(text);
+    }
+    case 'str':
+    case 'inlineStr':
+      return textCell(unescaped(v));
+    case 'e':
+      return textCell(v);
+    case 'b': {
+      const yes = v.trim().toLowerCase();
+      if (yes === '1' || yes === 'true') return { t: 'bool', v: true };
+      if (yes === '0' || yes === 'false') return { t: 'bool', v: false };
+      return textCell(v);
+    }
+    case 'd': {
+      const read = ISO_DAY.test(v.trim()) ? readDate({ t: 'text', v: v.trim() }) : null;
+      return read?.ok && typeof read.value === 'string' ? { t: 'date', v: read.value } : textCell(v);
+    }
+    default: {
+      const n = NUMBER.test(v) ? Number(v) : NaN;
+      const text = plainDecimal(n);
+      if (text === null) return textCell(v);
+      if (style !== undefined && /^\d+$/.test(style) && book.dateStyles[Number(style)] === true) {
+        const day = serialDay(n, book.date1904);
+        if (day !== null) return { t: 'date', v: day };
+      }
+      return { t: 'number', v: text };
+    }
+  }
+}
+
+/** A column's index (A is 0) from the letters of a cell's reference, or null when it has none; past the last column it is `LAST_COLUMN`. */
+function columnOf(ref: string): number | null {
+  let col = 0;
+  let i = 0;
+  for (; i < ref.length; i += 1) {
+    const c = ref.charCodeAt(i) | 0x20;
+    if (c < 97 || c > 122) break;
+    col = Math.min(col * 26 + (c - 96), LAST_COLUMN + 1);
+  }
+  return i === 0 ? null : col - 1;
+}
+
+/**
+ * The lines of a sheet's XML as it comes, one at each `</row>`: its number as the spreadsheet shows it and its cells
+ * by column, with nothing at the end of a line left off. A line of nothing is not given. A cell with a value in a
+ * column past `IMPORT_LIMITS.maxColumns` is `tooManyColumns` at once; a column or line no spreadsheet has, a cell
+ * longer than `maxCellChars` and a shared text that is not there are `unreadable`.
+ */
+export async function* sheetLines(xml: AsyncIterable<Uint8Array>, book: WorkbookParts): AsyncGenerator<SheetLine> {
+  let inData = false;
+  let line = 0;
+  let cells: ImportCell[] | null = null;
+  let col = -1;
+  let cell: { type: string; style: string | undefined; outside: boolean } | null = null;
+  let v: string | null = null;
+  let inV = false;
+  let inline: string | null = null;
+  const rich = new RichText(book.maxCellChars);
+
+  const finishCell = (): void => {
+    if (cell === null || cells === null) return;
+    const value = cellValue(cell.type, cell.style, v, inline, book);
+    if (value !== null && col >= IMPORT_LIMITS.maxColumns) throw refuse(IMPORT_MESSAGES.tooManyColumns);
+    if (cell.outside) throw unreadable();
+    if (value !== null) {
+      while (cells.length < col) cells.push(null);
+      cells[col] = value;
+    }
+    cell = null;
+  };
+
+  for await (const events of xmlEvents(xml, book.maxCellChars)) {
+    for (const e of events) {
+      if (!inData) {
+        if (e.t === 'open' && e.name === 'sheetData' && !e.empty) inData = true;
+        continue;
+      }
+      if (rich.open) {
+        if (e.t === 'close' && e.name === 'is') inline = rich.finish();
+        else rich.event(e);
+        continue;
+      }
+      if (e.t === 'text') {
+        if (inV && v !== null) {
+          v += e.text;
+          if (v.length > book.maxCellChars) throw unreadable();
+        }
+        continue;
+      }
+      if (e.t === 'open') {
+        if (e.name === 'row') {
+          const r = e.attrs.r;
+          if (r !== undefined && /^\d+$/.test(r)) {
+            line = r.length > 8 ? Infinity : Number(r);
+            if (line < 1 || line > LAST_LINE) throw unreadable();
+          } else {
+            line += 1;
+            if (line > LAST_LINE) throw unreadable();
+          }
+          cells = e.empty ? null : [];
+          col = -1;
+        } else if (e.name === 'c' && cells !== null) {
+          col = (e.attrs.r === undefined ? null : columnOf(e.attrs.r)) ?? col + 1;
+          cell = { type: e.attrs.t ?? 'n', style: e.attrs.s, outside: col >= LAST_COLUMN };
+          v = null;
+          inline = null;
+          if (e.empty) finishCell();
+        } else if (e.name === 'v' && cell !== null) {
+          v = '';
+          inV = !e.empty;
+        } else if (e.name === 'is' && cell !== null) {
+          rich.start();
+          if (e.empty) inline = rich.finish();
+        }
+        continue;
+      }
+      if (e.name === 'v') inV = false;
+      else if (e.name === 'c') finishCell();
+      else if (e.name === 'row' && cells !== null) {
+        while (cells.length > 0 && cells[cells.length - 1] === null) cells.pop();
+        const done = cells;
+        cells = null;
+        if (!isBlankLine(done)) yield { line, cells: done };
+      } else if (e.name === 'sheetData') {
+        inData = false;
+      }
+    }
+  }
+}
+
+interface Relationship { type: string; target: string }
+interface SheetEntry { name: string; part: string; hidden: boolean }
+
+/** A relationship's target as a part's name: under `xl/`, or from the top when it starts with `/`; null when it climbs out. */
+function partName(target: string): string | null {
+  const segments: string[] = [];
+  for (const seg of (target.startsWith('/') ? target : `xl/${target}`).split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') {
+      if (segments.pop() === undefined) return null;
+    } else {
+      segments.push(seg);
+    }
+  }
+  return segments.join('/');
+}
+
+async function open(bytes: Buffer, limits: WorkbookLimits): Promise<OpenSheet> {
+  const zip = ZipFile.open(bytes);
+  const small = (name: string) => zip.read(name, limits.maxPartBytes, unreadable);
+
+  // The workbook: its sheets in order, and the day it counts from.
+  const listed: { name: string; id: string; hidden: boolean }[] = [];
+  let date1904 = false;
+  const path = new Path();
+  for await (const events of xmlEvents(small('xl/workbook.xml'), limits.maxCellChars)) {
+    for (const e of events) {
+      if (path.step(e) && e.t === 'open') {
+        if (e.name === 'sheet' && path.parent === 'sheets') {
+          if (listed.length >= limits.maxSheets) throw unreadable();
+          const state = e.attrs.state ?? 'visible';
+          listed.push({ name: e.attrs.name ?? '', id: e.attrs.id ?? '', hidden: state === 'hidden' || state === 'veryHidden' });
+        } else if (e.name === 'workbookPr') {
+          date1904 = /^(1|true)$/i.test((e.attrs.date1904 ?? '').trim());
+        }
+      }
+      path.enter(e);
+    }
+  }
+
+  // Its relationships: which part each sheet is, and where the shared text and the styles are.
+  const rels = new Map<string, Relationship>();
+  for await (const events of xmlEvents(small('xl/_rels/workbook.xml.rels'), limits.maxCellChars)) {
+    for (const e of events) {
+      if (e.t !== 'open' || e.name !== 'Relationship' || e.attrs.TargetMode === 'External') continue;
+      const id = e.attrs.Id;
+      if (id !== undefined && !rels.has(id)) rels.set(id, { type: e.attrs.Type ?? '', target: e.attrs.Target ?? '' });
+    }
+  }
+  const partOf = (rel: Relationship): string => {
+    const name = partName(rel.target);
+    if (name === null || !zip.has(name)) throw unreadable();
+    return name;
+  };
+
+  // Only worksheets are listed (a chart sheet holds no lines); the hidden ones after the others.
+  const sheets: SheetEntry[] = [];
+  for (const s of listed) {
+    const rel = rels.get(s.id);
+    if (rel === undefined) throw unreadable();
+    if (rel.type.endsWith('/worksheet')) sheets.push({ name: s.name, part: partOf(rel), hidden: s.hidden });
+  }
+  if (sheets.length === 0) throw unreadable();
+  const ordered = [...sheets.filter((s) => !s.hidden), ...sheets.filter((s) => s.hidden)];
+
+  const byType = (end: string): Relationship | undefined => [...rels.values()].find((r) => r.type.endsWith(end));
+  const stringsRel = byType('/sharedStrings');
+  const stylesRel = byType('/styles');
+  const book: WorkbookParts = {
+    strings: stringsRel === undefined ? null
+      : await sharedStrings(zip.read(partOf(stringsRel), limits.maxStringsBytes, () => refuse(IMPORT_MESSAGES.tooMuchText)), limits.maxCellChars),
+    dateStyles: stylesRel === undefined ? [] : await dateStyles(small(partOf(stylesRel)), limits.maxCellChars),
+    date1904,
+    maxCellChars: limits.maxCellChars,
+  };
+
+  return {
+    sheets: ordered.map((s) => s.name),
+    async *lines(sheet: number): AsyncGenerator<SheetLine> {
+      const chosen = Number.isInteger(sheet) ? ordered[sheet] : undefined;
+      if (chosen === undefined) throw refuse(IMPORT_MESSAGES.sheet);
+      try {
+        yield* sheetLines(zip.read(chosen.part, limits.maxSheetBytes, () => refuse(IMPORT_MESSAGES.tooManyLines)), book);
+      } catch (err) {
+        throw worded(err);
+      }
+    },
+  };
+}
+
+/** A workbook's sheet names, and the lines of one of them read as the sheet inflates. `limits` is `IMPORT_LIMITS` unless a test gives smaller ones. */
+export async function openWorkbook(bytes: Buffer, limits: WorkbookLimits = IMPORT_LIMITS): Promise<OpenSheet> {
+  try {
+    return await open(bytes, limits);
+  } catch (err) {
+    throw worded(err);
+  }
+}

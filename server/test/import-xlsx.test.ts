@@ -1,0 +1,515 @@
+import { PassThrough, Readable } from 'node:stream';
+import { buffer } from 'node:stream/consumers';
+import { crc32 } from 'node:zlib';
+import { IMPORT_LIMITS, IMPORT_MESSAGES as M } from '@shortline/shared/import';
+import { AppError } from '../src/errors.js';
+import type { ExportCell } from '../src/export/rows.js';
+import { writeXlsx } from '../src/export/xlsx.js';
+import { FileMissing, type FileStore } from '../src/files/store.js';
+import { cellText, type SheetLine } from '../src/import/cells.js';
+import { openBytes, openSheet } from '../src/import/sheet.js';
+import { XmlScanner, type XmlEvent } from '../src/import/xml.js';
+import { isDayFormat, openWorkbook, sharedStrings, sheetLines, type WorkbookLimits, type WorkbookParts } from '../src/import/xlsx.js';
+import { ZipFile } from '../src/import/zipRead.js';
+import { csvOf, exported, MAIN, workbook, zipOf } from './sheets.js';
+
+const all = async (lines: AsyncGenerator<SheetLine>) => {
+  const out: SheetLine[] = [];
+  for await (const line of lines) out.push(line);
+  return out;
+};
+const refusal = (message: string) => ({ code: 'invalid', message });
+/** A workbook of one sheet named S whose part is exactly `part`; with null the part is left out. */
+const bare = (part: string | null) => zipOf({
+  'xl/workbook.xml': `<workbook xmlns="${MAIN}"><sheets><sheet name="S" sheetId="1" id="r1"/></sheets></workbook>`,
+  'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="r1" Type="x/worksheet" Target="worksheets/s.xml"/></Relationships>',
+  ...(part === null ? {} : { 'xl/worksheets/s.xml': part }),
+});
+const SMALL: WorkbookLimits = { ...IMPORT_LIMITS, maxSheetBytes: 4096, maxStringsBytes: 2048, maxPartBytes: 4096, maxCellChars: 100, maxSheets: 3 };
+
+test('what the export wrote, the import reads back: text, numbers as their digits, days, long numbers kept as text, and nothing where there was nothing', async () => {
+  const rows: ExportCell[][] = [
+    [{ t: 'text', v: 'T-1 <&> "quoted"' }, { t: 'number', v: '80000.1' }, { t: 'date', v: '2025-10-03' }, { t: 'empty' }, { t: 'digits', v: '12345678901234567890' }],
+    [{ t: 'text', v: '=HYPERLINK("x")' }, { t: 'number', v: '-0.000001' }, { t: 'date', v: '1899-12-31' }, { t: 'text', v: 'tab\there _x0041_' }, { t: 'empty' }],
+  ];
+  const book = await openWorkbook(await exported(['Ticket', 'Gross', 'Date', 'Blank', 'Long'], rows));
+  expect(book.sheets).toEqual(['Report']);
+  expect(await all(book.lines(0))).toEqual([
+    { line: 1, cells: ['Ticket', 'Gross', 'Date', 'Blank', 'Long'].map((v) => ({ t: 'text', v })) },
+    { line: 2, cells: [{ t: 'text', v: 'T-1 <&> "quoted"' }, { t: 'number', v: '80000.1' }, { t: 'date', v: '2025-10-03' }, null, { t: 'text', v: '12345678901234567890' }] },
+    { line: 3, cells: [{ t: 'text', v: '=HYPERLINK("x")' }, { t: 'number', v: '-0.000001' }, { t: 'text', v: '1899-12-31' }, { t: 'text', v: 'tab\there _x0041_' }] },
+  ]);
+});
+
+test('a workbook as spreadsheet programs write one: shared and rich text, entities, numbers as doubles, ticks, errors, cells and lines left out, a second sheet', async () => {
+  const bytes = await workbook({
+    strings: ['<si><t>Ticket</t></si>', '<si><r><rPr><b/></rPr><t xml:space="preserve">North </t></r><r><t>40</t></r><rPh><t>ignored</t></rPh></si>',
+      '<si><t>Fish &amp; Chips &#169; &#x1F69C; line_x000A_two</t></si>', '<si><t/></si>'],
+    sheets: {
+      Loads: '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="inlineStr"><is><t>Net</t></is></c></row>'
+        + '<row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2"><v>80000.100000000006</v></c><c r="C2"><v>1.5E-7</v></c><c r="D2" t="b"><v>1</v></c>'
+        + '<c r="E2" t="e"><v>#DIV/0!</v></c><c r="F2" t="str"><f>A2&amp;"x"</f><v>North 40x</v></c><c r="G2" t="s"><v>3</v></c><c r="H2"/></row>'
+        + '<row r="5"><c t="s"><v>2</v></c><c><v>7</v></c></row><row><c r="C6" t="b"><v>0</v></c></row><row r="9"><c r="A9"/></row>',
+      'Second sheet': '<x:row xmlns:x="' + MAIN + '" r="1"><x:c r="B1"><x:v>2</x:v></x:c></x:row>',
+    },
+  });
+  const book = await openWorkbook(bytes);
+  expect(book.sheets).toEqual(['Loads', 'Second sheet']);
+  expect((await all(book.lines(0))).map((l) => [l.line, ...l.cells.map(cellText)])).toEqual([
+    [1, 'Ticket', '', 'Net'],
+    [2, 'North 40', '80000.1', '0.00000015', 'Yes', '#DIV/0!', 'North 40x'],
+    [5, 'Fish & Chips © \u{1F69C} line\ntwo', '7'],
+    [6, '', '', 'No'],
+  ]);
+  // Text of no characters and a cell with nothing in it are nothing, and nothing at the end of a line is not kept.
+  expect((await all(book.lines(0)))[1]!.cells.map((c) => c?.t)).toEqual(['text', 'number', 'number', 'bool', 'text', 'text']);
+  expect(await all(book.lines(1))).toEqual([{ line: 1, cells: [null, { t: 'number', v: '2' }] }]);
+  await expect(all(book.lines(2))).rejects.toThrow();
+});
+
+test('a workbook\'s date cells: a number is a day only in a date\'s format, counted from the workbook\'s own first day, with its time of day dropped and never a day out', async () => {
+  const styles = '<numFmts count="3"><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/><numFmt numFmtId="165" formatCode="[h]:mm"/>'
+    + '<numFmt numFmtId="166" formatCode="0.00 &quot;days&quot;"/></numFmts>'
+    + '<cellXfs count="6"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="166"/><xf numFmtId="22"/></cellXfs>';
+  const cells = (serial: string) => [0, 1, 2, 3, 4, 5].map((s, i) => `<c r="${'ABCDEF'[i]}1" s="${s}"><v>${serial}</v></c>`).join('');
+  const row = async (serial: string, date1904 = false) =>
+    (await all((await openWorkbook(await workbook({ styles, date1904, sheets: { S: `<row r="1">${cells(serial)}</row>` } }))).lines(0)))[0]!.cells.map(cellText);
+  // 45933 is 2025-10-03; with a time of day it is the same day.
+  expect(await row('45933')).toEqual(['45933', '2025-10-03', '2025-10-03', '45933', '45933', '2025-10-03']);
+  expect(await row('45933.999988426')).toEqual(['45933.999988426', '2025-10-03', '2025-10-03', '45933.999988426', '45933.999988426', '2025-10-03']);
+  // 61 is 1900-03-01, the first day a serial number names rightly; 60 and a time of day alone stay numbers.
+  expect((await row('61')).slice(1, 3)).toEqual(['1900-03-01', '1900-03-01']);
+  expect((await row('60')).slice(1, 3)).toEqual(['60', '60']);
+  expect((await row('0.5')).slice(1, 3)).toEqual(['0.5', '0.5']);
+  expect((await row('2958465')).slice(1, 3)).toEqual(['9999-12-31', '9999-12-31']);
+  expect((await row('2958466')).slice(1, 3)).toEqual(['2958466', '2958466']);
+  // A workbook counted from 1904: the same number is four years and a day later.
+  expect((await row('44471', true)).slice(1, 3)).toEqual(['2025-10-03', '2025-10-03']);
+  const iso = await openWorkbook(await workbook({ sheets: { S: '<row r="1"><c r="A1" t="d"><v>2025-10-03T14:30:00</v></c><c r="B1" t="d"><v>not a day</v></c></row>' } }));
+  expect((await all(iso.lines(0)))[0]!.cells).toEqual([{ t: 'date', v: '2025-10-03' }, { t: 'text', v: 'not a day' }]);
+});
+
+test('the XML scanner gives elements, attributes and text however the pieces fall, and refuses what could define or hide anything', () => {
+  const xml = '<?xml version="1.0"?><!-- note --><a:root xmlns:a="u" n="1 &lt; 2"><b x=\'y"z\'/>t&amp;x<![CDATA[<raw>]]>&#65;</a:root>';
+  /** The events with text that came in pieces joined, as a reader joins it. */
+  const joined = (events: XmlEvent[]): XmlEvent[] => {
+    const out: XmlEvent[] = [];
+    for (const e of events) {
+      const last = out[out.length - 1];
+      if (e.t === 'text' && last?.t === 'text') last.text += e.text;
+      else out.push({ ...e });
+    }
+    return out;
+  };
+  const whole = new XmlScanner(100);
+  const expected: XmlEvent[] = [
+    { t: 'open', name: 'root', attrs: { a: 'u', n: '1 < 2' }, empty: false }, { t: 'open', name: 'b', attrs: { x: 'y"z' }, empty: true },
+    { t: 'text', text: 't&x<raw>A' }, { t: 'close', name: 'root' }];
+  expect(joined([...whole.push(xml), ...whole.end()])).toEqual(expected);
+  // One character at a time, the same events.
+  const pieces = new XmlScanner(100);
+  expect(joined([...Array.from(xml).flatMap((c) => pieces.push(c)), ...pieces.end()])).toEqual(expected);
+  const refused = (text: string, max = 100) => {
+    let caught: unknown = null;
+    try {
+      const scanner = new XmlScanner(max);
+      scanner.push(text);
+      scanner.end();
+    } catch (err) {
+      caught = err;
+    }
+    expect([text.slice(0, 20), caught]).toEqual([text.slice(0, 20), expect.objectContaining(refusal(M.unreadable))]);
+  };
+  refused('<!DOCTYPE a [<!ENTITY x "y">]><a>&x;</a>');
+  refused('<a>&nope;</a>');
+  refused('<a>&#xFFFFFFFF;</a>');
+  refused(`<a>${'x'.repeat(101)}</a>`);
+  refused(`<a ${'b'.repeat(70_000)}="1"/>`);
+  refused('<a><b');
+});
+
+test('a workbook that is not one, or is built to exhaust the reader, is refused in words that say what to do', async () => {
+  const sheet = (rows: string) => workbook({ sheets: { S: rows } });
+  const lines = async (bytes: Buffer, limits: WorkbookLimits = SMALL) => all((await openWorkbook(bytes, limits)).lines(0));
+  // Not a zip; a zip that is no workbook; a workbook cut short; no sheets; too many sheets; a sheet whose part is missing.
+  await expect(openWorkbook(Buffer.from('Ticket,Net\nT-1,5\n'))).rejects.toMatchObject(refusal(M.unreadable));
+  await expect(openWorkbook(await zipOf({ 'word/document.xml': '<w/>' }))).rejects.toMatchObject(refusal(M.unreadable));
+  const good = await sheet('<row r="1"><c r="A1"><v>1</v></c></row>');
+  await expect(openWorkbook(good.subarray(0, good.length - 30))).rejects.toMatchObject(refusal(M.unreadable));
+  await expect(openWorkbook(await workbook({ sheets: {} }))).rejects.toMatchObject(refusal(M.unreadable));
+  await expect(openWorkbook(await workbook({ sheets: { A: '', B: '', C: '', D: '' } }), SMALL)).rejects.toMatchObject(refusal(M.unreadable));
+  await expect(lines(await bare(null))).rejects.toMatchObject(refusal(M.unreadable));
+  expect(await lines(await bare('<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>'))).toEqual([{ line: 1, cells: [{ t: 'number', v: '1' }] }]);
+
+  // A sheet that inflates past its limit, whatever the zip says its size is: stopped while it inflates.
+  const big = `<row r="1"><c r="A1" t="inlineStr"><is><t>${'x'.repeat(90)}</t></is></c></row>`.repeat(100);
+  await expect(lines(await sheet(big))).rejects.toMatchObject(refusal(M.tooManyLines));
+  const lying = await sheet(big);
+  const at = lying.lastIndexOf(Buffer.from('xl/worksheets/sheet1.xml')) - 46;
+  lying.writeUInt32LE(10, at + 24);   // the directory's size of the sheet, uncompressed
+  await expect(lines(lying)).rejects.toMatchObject(refusal(M.tooManyLines));
+  // Shared text past its limit; a small part past its limit.
+  await expect(openWorkbook(await workbook({ strings: Array.from({ length: 200 }, (_, i) => `<si><t>text ${i} ${'y'.repeat(20)}</t></si>`), sheets: { S: '' } }), SMALL))
+    .rejects.toMatchObject(refusal(M.tooMuchText));
+  await expect(openWorkbook(await workbook({ styles: `<x>${'z'.repeat(5000)}</x>`, sheets: { S: '' } }), SMALL)).rejects.toMatchObject(refusal(M.unreadable));
+  // One cell longer than a cell may be; a DOCTYPE in a part; a column and a line no sheet has.
+  await expect(lines(await sheet(`<row r="1"><c r="A1" t="inlineStr"><is><t>${'x'.repeat(101)}</t></is></c></row>`))).rejects.toMatchObject(refusal(M.unreadable));
+  await expect(lines(await bare('<!DOCTYPE worksheet [<!ENTITY a "aaaaaaaaaa">]><worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>&a;</t></is></c></row></sheetData></worksheet>')))
+    .rejects.toMatchObject(refusal(M.unreadable));
+  // A value in a column past the most a sheet may have is too many columns, checked first; an empty cell in a column no spreadsheet has is a damaged file.
+  await expect(lines(await sheet('<row r="1"><c r="XFE1"><v>1</v></c></row>'))).rejects.toMatchObject(refusal(M.tooManyColumns));
+  await expect(lines(await sheet('<row r="1"><c r="A1"><v>1</v></c><c r="XFE1"/></row>'))).rejects.toMatchObject(refusal(M.unreadable));
+  await expect(lines(await sheet('<row r="1048577"><c><v>1</v></c></row>'))).rejects.toMatchObject(refusal(M.unreadable));
+  // Bytes that are damaged: a checksum that is not the content's; an entry said to be encrypted; a packing no workbook uses.
+  const damaged = await sheet('<row r="1"><c r="A1"><v>1</v></c></row>');
+  const dir = damaged.lastIndexOf(Buffer.from('xl/worksheets/sheet1.xml')) - 46;
+  const crc = Buffer.from(damaged);
+  crc.writeUInt32LE(crc.readUInt32LE(dir + 16) ^ 1, dir + 16);
+  await expect(lines(crc)).rejects.toMatchObject(refusal(M.unreadable));
+  const locked = Buffer.from(damaged);
+  locked.writeUInt16LE(locked.readUInt16LE(dir + 8) | 1, dir + 8);
+  await expect(lines(locked)).rejects.toMatchObject(refusal(M.unreadable));
+  const packed = Buffer.from(damaged);
+  packed.writeUInt16LE(14, dir + 10);
+  await expect(lines(packed)).rejects.toMatchObject(refusal(M.unreadable));
+  // After every refusal the reader reads a good workbook: nothing of a refused one is kept.
+  expect(await lines(good)).toEqual([{ line: 1, cells: [{ t: 'number', v: '1' }] }]);
+});
+
+test('a zip is read by its directory: stored and deflated entries, names in UTF-8, and nothing past what was asked for', async () => {
+  const zip = ZipFile.open(await zipOf({ 'a.txt': 'alpha', 'dir/β.txt': Buffer.from('beta') }));
+  expect([zip.has('a.txt'), zip.has('dir/β.txt'), zip.has('nope')]).toEqual([true, true, false]);
+  expect(await zip.text('dir/β.txt', 10, () => new Error('over'))).toBe('beta');
+  await expect(zip.text('a.txt', 4, () => new Error('over'))).rejects.toThrow('over');
+  await expect(zip.text('nope', 10, () => new Error('over'))).rejects.toMatchObject(refusal(M.unreadable));
+  // A stored entry (not deflated), as some programs write small parts, made by hand.
+  const name = Buffer.from('s.txt');
+  const data = Buffer.from('stored');
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt32LE(crc32(data), 14); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(name.length, 26);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6); central.writeUInt32LE(crc32(data), 16); central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(name.length, 28);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(46 + name.length, 12); end.writeUInt32LE(30 + name.length + data.length, 16);
+  const stored = ZipFile.open(Buffer.concat([local, name, data, central, name, end]));
+  expect(await stored.text('s.txt', 100, () => new Error('over'))).toBe('stored');
+});
+
+test('a CSV file and a workbook open the same way: sheets, and the lines of one', async () => {
+  const csv = await openBytes(csvOf(['Ticket', 'Net'], [['T-1', '5']]), 'csv');
+  expect([csv.sheets, await all(csv.lines(0))]).toEqual([[], [{ line: 1, cells: [{ t: 'text', v: 'Ticket' }, { t: 'text', v: 'Net' }] }, { line: 2, cells: [{ t: 'text', v: 'T-1' }, { t: 'text', v: '5' }] }]]);
+  const book = await openBytes(await exported(['Ticket'], [[{ t: 'text', v: 'T-1' }]]), 'xlsx');
+  expect([book.sheets, (await all(book.lines(0))).length]).toEqual([['Report'], 2]);
+});
+
+const REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+/** Each line as its number and its cells' text. */
+const texts = async (bytes: Buffer, sheet = 0, limits?: WorkbookLimits) =>
+  (await all((await openWorkbook(bytes, limits)).lines(sheet))).map((l) => [l.line, ...l.cells.map(cellText)]);
+/** A workbook of one sheet S whose workbook part is `workbookXml`'s. */
+const withWorkbook = (workbookXml: string, o: { styles?: string; sheet: string }) => workbook({
+  styles: o.styles, sheets: { S: o.sheet },
+  extra: { 'xl/workbook.xml': `<workbook xmlns="${MAIN}" xmlns:r="${REL_NS}">${workbookXml}<sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>` },
+});
+
+test('a day only where the format shows one: 1904 workbooks however the flag is written, a time alone, numbers below zero, lengths of time, colours, pads and locales', async () => {
+  const codes = ['[Red]0.00', '[mm]:ss', '0_m', '[$-409]d-mmm-yyyy', '[HH]:MM', 'h:mm AM/PM', '"Year "0', 'General', '0.00*s', '\\d0', 'yyyy-mm-dd'];
+  expect(codes.map(isDayFormat)).toEqual([false, false, false, true, false, true, false, false, false, false, true]);
+  // A conditional format's own numFmt (inside dxfs) is not a cell format, even with an id a cell format uses.
+  const styles = `<numFmts count="${codes.length}">${codes.map((c, i) => `<numFmt numFmtId="${170 + i}" formatCode="${c.replace(/"/g, '&quot;')}"/>`).join('')}</numFmts>`
+    + `<cellXfs count="${codes.length + 3}">${codes.map((_, i) => `<xf numFmtId="${170 + i}"/>`).join('')}<xf numFmtId="46"/><xf numFmtId="45"/><xf numFmtId="14"/></cellXfs>`
+    + '<dxfs count="1"><dxf><numFmt numFmtId="170" formatCode="yyyy-mm-dd"/></dxf></dxfs>';
+  const row = (serial: string) => `<row r="1">${Array.from({ length: codes.length + 3 }, (_, i) => `<c s="${i}"><v>${serial}</v></c>`).join('')}</row>`;
+  const read = async (serial: string, workbookPr = '') => (await texts(await withWorkbook(workbookPr, { styles, sheet: row(serial) })))[0]!.slice(1);
+  const n = '45933';
+  const d = '2025-10-03';
+  expect(await read(n)).toEqual([n, n, n, d, n, d, n, n, n, n, d, n, d, d]);
+  // The 1904 flag is 1 or true, in any case; anything else counts from 1900.
+  for (const flag of ['1', 'true', 'TRUE']) expect((await read('44471', `<workbookPr date1904="${flag}"/>`))[13]).toBe(d);
+  for (const flag of ['0', 'false', '']) expect((await read('45933', `<workbookPr date1904="${flag}"/>`))[13]).toBe(d);
+  // A time of day alone, and a number below zero, are never a day: in a 1904 workbook 0 would be its first day.
+  expect((await read('0.5', '<workbookPr date1904="1"/>'))[13]).toBe('0.5');
+  expect((await read('1', '<workbookPr date1904="1"/>'))[13]).toBe('1904-01-02');
+  expect((await read('-1'))[13]).toBe('-1');
+  expect((await read('-1', '<workbookPr date1904="true"/>'))[13]).toBe('-1');
+});
+
+test('the sheets listed are the worksheets, the hidden after the others, each found by its relationship; hidden lines and merged cells read as they are', async () => {
+  const sheetPart = (rows: string) => `<worksheet xmlns="${MAIN}"><sheetData>${rows}</sheetData><mergeCells count="1"><mergeCell ref="A2:B2"/></mergeCells></worksheet>`;
+  const bytes = await zipOf({
+    '[Content_Types].xml': '<Types/>',
+    'xl/workbook.xml': `<workbook xmlns="${MAIN}" xmlns:r="${REL_NS}"><sheets>`
+      + '<sheet name="Lookup" sheetId="1" state="hidden" r:id="rId1"/><sheet name="Chart" sheetId="2" r:id="rId3"/>'
+      + '<sheet name="Loads" sheetId="3" r:id="rId2"/><sheet name="Secret" sheetId="4" state="veryHidden" r:id="rId4"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships>'
+      + `<Relationship Id="rId1" Type="${REL_NS}/worksheet" Target="worksheets/sheet2.xml"/>`
+      + `<Relationship Id="rId2" Type="${REL_NS}/worksheet" Target="/xl/worksheets/sheet1.xml"/>`
+      + `<Relationship Id="rId3" Type="${REL_NS}/chartsheet" Target="chartsheets/sheet1.xml"/>`
+      + `<Relationship Id="rId4" Type="${REL_NS}/worksheet" Target="./worksheets/../worksheets/Sheet3.XML"/></Relationships>`,
+    'xl/worksheets/sheet1.xml': sheetPart('<row r="1" hidden="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Merged</t></is></c><c r="B2"/></row>'),
+    'xl/worksheets/sheet2.xml': sheetPart('<row r="1"><c r="A1" t="inlineStr"><is><t>lookup</t></is></c></row>'),
+    'xl/worksheets/sheet3.xml': sheetPart('<row r="1"><c r="A1" t="inlineStr"><is><t>secret</t></is></c></row>'),
+    'xl/chartsheets/sheet1.xml': '<chartsheet/>',
+  });
+  const book = await openWorkbook(bytes);
+  expect(book.sheets).toEqual(['Loads', 'Lookup', 'Secret']);
+  expect([await texts(bytes, 0), await texts(bytes, 1), await texts(bytes, 2)]).toEqual([[[1, '1'], [2, 'Merged']], [[1, 'lookup']], [[1, 'secret']]]);
+  for (const sheet of [3, -1, 0.5]) await expect(all(book.lines(sheet))).rejects.toMatchObject(refusal(M.sheet));
+  // A sheet whose relationship is not there is a damaged workbook; a workbook of only a chart has no sheet to read.
+  const noRel = await zipOf({ 'xl/workbook.xml': '<workbook><sheets><sheet name="A" id="rId9"/></sheets></workbook>', 'xl/_rels/workbook.xml.rels': '<Relationships/>' });
+  await expect(openWorkbook(noRel)).rejects.toMatchObject(refusal(M.unreadable));
+  const onlyChart = await zipOf({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="C" id="rId1"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': `<Relationships><Relationship Id="rId1" Type="${REL_NS}/chartsheet" Target="chartsheets/sheet1.xml"/></Relationships>`,
+    'xl/chartsheets/sheet1.xml': '<chartsheet/>',
+  });
+  await expect(openWorkbook(onlyChart)).rejects.toMatchObject(refusal(M.unreadable));
+});
+
+test('cells as programs write them: quotes of either kind, CDATA, comments, cells and lines left out, empty values, numbers that are not numbers, formulas\' kept values, ticks, errors and days', async () => {
+  const bytes = await workbook({
+    strings: ['<si><t xml:space="preserve">  padded  </t></si>', '<si><t><![CDATA[<b>&]]></t></si>'],
+    sheets: {
+      S: '<!-- made by hand --><?pi x?>'
+        + "<row r='1'><c r='A1' t='s'><v>0</v></c><c r='AA1'><v>3</v></c></row>"
+        + '<row r="2"><c r="A2"><v></v></c><c r="B2"><v> </v></c><c r="C2"><v/></c><c r="D2"/></row>'
+        + '<row r="3"><c r="A3"><v>0x1F</v></c><c r="B3"><v>Infinity</v></c><c r="C3"><v>1e400</v></c><c r="D3"><v>+.5</v></c><c r="E3" t="s"><v>1</v></c><c r="F3"><v>-0</v></c></row>'
+        + '<row r="4"><c r="B4" t="str"><f>X</f><v>a_x0009_b</v></c><c r="C4" t="b"><v>true</v></c><c r="D4" t="b"><v>maybe</v></c>'
+        + '<c r="E4" t="e"><f>1/0</f><v>#N/A</v></c><c r="F4" t="d"><v>2025-02-30</v></c><c r="G4" t="d"><v>2025-10-03T00:00:00.000Z</v></c><c r="H4"><f>NOW()</f></c></row>',
+    },
+  });
+  const read = await all((await openWorkbook(bytes)).lines(0));
+  expect(read.map((l) => [l.line, ...l.cells.map(cellText)])).toEqual([
+    [1, '  padded  ', ...Array.from({ length: 25 }, () => ''), '3'],
+    [3, '0x1F', 'Infinity', '1e400', '0.5', '<b>&', '0'],
+    [4, '', 'a\tb', 'Yes', 'maybe', '#N/A', '2025-02-30', '2025-10-03'],
+  ]);
+  expect(read[1]!.cells.map((c) => c?.t)).toEqual(['text', 'text', 'text', 'number', 'text', 'number']);
+  expect(read[2]!.cells.map((c) => c?.t)).toEqual([undefined, 'text', 'bool', 'text', 'text', 'text', 'date']);
+  // A shared text that is not there: past the end of the list, or in a workbook with no shared text at all.
+  await expect(texts(await workbook({ strings: ['<si><t>a</t></si>'], sheets: { S: '<row r="1"><c r="A1" t="s"><v>1</v></c></row>' } }))).rejects.toMatchObject(refusal(M.unreadable));
+  await expect(texts(await bare('<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>'))).rejects.toMatchObject(refusal(M.unreadable));
+});
+
+test('a line is bounded as it is read: a value past the 200th column is refused when it is met, and empty formatted cells far to the right are passed over', async () => {
+  const sheet = (rows: string) => workbook({ sheets: { S: rows } });
+  // GR is the 200th column, GS the 201st.
+  const wide = await texts(await sheet('<row r="1"><c r="GR1"><v>1</v></c><c r="ZZ1" s="0"/><c r="XFD1"/></row>'));
+  expect([wide[0]!.length, wide[0]![200]]).toEqual([201, '1']);
+  const lines: number[] = [];
+  const refused = async () => {
+    for await (const l of (await openWorkbook(await sheet('<row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="GS2"><v>1</v></c></row>'))).lines(0)) lines.push(l.line);
+  };
+  await expect(refused()).rejects.toMatchObject(refusal(M.tooManyColumns));
+  expect(lines).toEqual([1]);
+  await expect(texts(await sheet(`<row r="1">${'<c><v>1</v></c>'.repeat(201)}</row>`))).rejects.toMatchObject(refusal(M.tooManyColumns));
+  expect((await texts(await sheet(`<row r="1">${'<c><v>1</v></c>'.repeat(200)}</row>`)))[0]!.length).toBe(201);
+});
+
+test('the XML scanner: white space between lines is not one long text, a > inside a value or a comment ends nothing, line ends are read as XML reads them', () => {
+  const scan = (xml: string, max = 100) => {
+    const scanner = new XmlScanner(max);
+    return [...scanner.push(xml), ...scanner.end()];
+  };
+  expect(scan(`<a>${' '.repeat(60)}<b/>${' '.repeat(60)}</a>`).filter((e) => e.t !== 'text')).toHaveLength(3);
+  expect(scan('<b x="a>b"/>')).toEqual([{ t: 'open', name: 'b', attrs: { x: 'a>b' }, empty: true }]);
+  expect(scan('<a><!-- a > b --></a>')).toEqual([{ t: 'open', name: 'a', attrs: {}, empty: false }, { t: 'close', name: 'a' }]);
+  expect(scan('<a>x\r\ny\rz&#13;</a>')[1]).toEqual({ t: 'text', text: 'x\ny\nz\r' });
+  // A namespace's declaration does not take the place of an attribute with the same local name, before or after it.
+  expect(scan('<c xmlns:r="ns" r="A1"/>')[0]).toMatchObject({ attrs: { r: 'A1' } });
+  expect(scan('<c r="A1" xmlns:r="ns"/>')[0]).toMatchObject({ attrs: { r: 'A1' } });
+  for (const bad of ['<a>&#0;</a>', '<a>& b</a>', '<a>a & b;</a>', '<a>&#xD800;</a>', '< a>', '<a><!ELEMENT a ANY></a>', '<a><!-- never closed']) {
+    expect([bad, (() => { try { scan(bad); return null; } catch (err) { return err; } })()]).toEqual([bad, expect.objectContaining(refusal(M.unreadable))]);
+  }
+});
+
+/** Bytes in pieces of `size`, as an inflater might give them. */
+async function* inPieces(bytes: Buffer, size: number): AsyncGenerator<Buffer> {
+  for (let at = 0; at < bytes.length; at += size) yield bytes.subarray(at, at + size);
+}
+
+test('a sheet and its shared text read the same however their bytes fall: tags, entities, CDATA and characters of several bytes split anywhere', async () => {
+  const strings = Buffer.from('<?xml version="1.0"?>\n<sst><si><t>zero</t></si><si><r><t>line_x000D__x000A_</t></r><r><rPr><b/></rPr><t>two ✓</t></r></si><si><t>cr\r\nlf</t></si></sst>');
+  const sheet = Buffer.from(`<?xml version="1.0" encoding="UTF-8"?>\r\n<x:worksheet xmlns:x="${MAIN}"><x:sheetData>\r\n`
+    + '  <x:row r="1"><x:c r="A1" t="inlineStr"><x:is><x:r><x:t xml:space=\'preserve\'>Caf&#233; é </x:t></x:r><x:r><x:t>🚜&amp;中</x:t></x:r>'
+    + '<x:rPh sb="0" eb="1"><x:t>フ</x:t></x:rPh></x:is></x:c><x:c r="B1" s="1"><x:v>45933.5</x:v></x:c><x:c r="C1"><x:v>-1.25E+3</x:v></x:c></x:row>\r\n'
+    + '  <x:row r="3"><x:c r="B3" t="s"><x:v>1</x:v></x:c><!-- a <comment> --><x:c r="C3" t="str"><x:v><![CDATA[a]]]]><![CDATA[>b]]></x:v></x:c></x:row>\r\n'
+    + '</x:sheetData></x:worksheet>');
+  const expected: SheetLine[] = [
+    { line: 1, cells: [{ t: 'text', v: 'Café é 🚜&中' }, { t: 'date', v: '2025-10-03' }, { t: 'number', v: '-1250' }] },
+    { line: 3, cells: [null, { t: 'text', v: 'line\r\ntwo ✓' }, { t: 'text', v: 'a]]>b' }] },
+  ];
+  for (const size of [1, 2, 3, 7, 4096]) {
+    const book: WorkbookParts = { strings: await sharedStrings(inPieces(strings, size), 100), dateStyles: [false, true], date1904: false, maxCellChars: 100 };
+    expect([size, book.strings]).toEqual([size, ['zero', 'line\r\ntwo ✓', 'cr\nlf']]);
+    expect([size, await all(sheetLines(inPieces(sheet, size), book))]).toEqual([size, expected]);
+  }
+  // Through the zip: more than 64 KB of cells of characters of two and four bytes, so the inflater's pieces split some.
+  const words = Array.from({ length: 4000 }, (_, i) => `é${i}🚜中`);
+  const bytes = await workbook({ sheets: { S: words.map((w, i) => `<row r="${i + 1}"><c r="A${i + 1}" t="inlineStr"><is><t>${w}</t></is></c></row>`).join('') } });
+  expect((await texts(bytes)).map((l) => l[1])).toEqual(words);
+});
+
+/** A zip of one stored entry made by hand; `localExtra` is an extra field only the local header has. */
+function storedZip(name: string, data: Buffer, o: { localExtra?: Buffer; size?: number; comment?: string } = {}): Buffer {
+  const nameBytes = Buffer.from(name);
+  const extra = o.localExtra ?? Buffer.alloc(0);
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt32LE(crc32(data), 14);
+  local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(nameBytes.length, 26); local.writeUInt16LE(extra.length, 28);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6); central.writeUInt32LE(crc32(data), 16);
+  central.writeUInt32LE(data.length, 20); central.writeUInt32LE(o.size ?? data.length, 24); central.writeUInt16LE(nameBytes.length, 28);
+  const comment = Buffer.from(o.comment ?? '');
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(46 + nameBytes.length, 12);
+  end.writeUInt32LE(30 + nameBytes.length + extra.length + data.length, 16); end.writeUInt16LE(comment.length, 20);
+  return Buffer.concat([local, nameBytes, extra, data, central, nameBytes, end, comment]);
+}
+
+test('a zip that is not what a workbook is, or not a zip at all, is refused; one with a comment or a local header of its own is read', async () => {
+  const over = () => new Error('over');
+  const unreadable = expect.objectContaining(refusal(M.unreadable));
+  const opened = (bytes: Buffer) => { try { ZipFile.open(bytes); return null; } catch (err) { return err; } };
+  // An .xls file (or a workbook saved with a password) renamed .xlsx, no bytes, a CSV file.
+  const ole = Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(1024)]);
+  expect([opened(ole), opened(Buffer.alloc(0)), opened(Buffer.from('a,b\n1,2\n'))]).toEqual([unreadable, unreadable, unreadable]);
+  const good = await zipOf({ 'a.txt': 'alpha', 'b.txt': 'beta' });
+  const end = good.length - 22;
+  const changed = (at: number, write: (b: Buffer) => void) => { const b = Buffer.from(good); write(b); return opened(b); };
+  // ZIP64's markers, in the end record and in an entry; more entries than a workbook has; a directory outside the bytes.
+  expect(changed(end, (b) => { b.writeUInt16LE(0xffff, end + 8); b.writeUInt16LE(0xffff, end + 10); })).toEqual(unreadable);
+  const first = good.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  expect(changed(first, (b) => b.writeUInt32LE(0xffffffff, first + 24))).toEqual(unreadable);
+  expect(changed(end, (b) => { b.writeUInt16LE(10_001, end + 8); b.writeUInt16LE(10_001, end + 10); })).toEqual(unreadable);
+  expect(changed(end, (b) => b.writeUInt32LE(good.length, end + 16))).toEqual(unreadable);
+  const locator = Buffer.alloc(20);
+  locator.writeUInt32LE(0x07064b50, 0);
+  expect(opened(Buffer.concat([good.subarray(0, end), locator, good.subarray(end)]))).toEqual(unreadable);
+  // The same name twice, in other capitals: part names are matched ignoring case.
+  expect(opened(await zipOf({ 'xl/workbook.xml': '<a/>', 'XL/Workbook.xml': '<b/>' }))).toEqual(unreadable);
+  const zip = ZipFile.open(await zipOf({ 'XL/WorkBook.xml': '<a/>', '../../outside.txt': 'x' }));
+  expect([zip.has('xl/workbook.xml'), zip.has('../../outside.txt'), zip.has('outside.txt')]).toEqual([true, true, false]);
+  // A comment after the end record; an extra field in the local header only; a local header that is not one.
+  const data = Buffer.from('stored');
+  expect(await ZipFile.open(storedZip('s.txt', data, { comment: 'made by hand PK\u0005\u0006' })).text('s.txt', 100, over)).toBe('stored');
+  expect(await ZipFile.open(storedZip('s.txt', data, { localExtra: Buffer.alloc(9, 1) })).text('s.txt', 100, over)).toBe('stored');
+  const notLocal = storedZip('s.txt', data);
+  notLocal.writeUInt32LE(0, 0);
+  await expect(ZipFile.open(notLocal).text('s.txt', 100, over)).rejects.toEqual(unreadable);
+  // A stored entry whose size the directory gets wrong: past the limit, the limit is what is said; within it, the file is damaged.
+  const lying = ZipFile.open(storedZip('s.txt', data, { size: 3 }));
+  await expect(lying.text('s.txt', 4, over)).rejects.toThrow('over');
+  await expect(lying.text('s.txt', 100, over)).rejects.toEqual(unreadable);
+  // Text that is not UTF-8.
+  await expect(ZipFile.open(storedZip('s.txt', Buffer.from([0x61, 0xff, 0x62]))).text('s.txt', 100, over)).rejects.toEqual(unreadable);
+});
+
+test('a reader stopped early lets go of its sheet, and the same workbook reads again whole', async () => {
+  const book = await openWorkbook(await workbook({ sheets: { S: '<row r="1"><c><v>1</v></c></row><row r="2"><c><v>2</v></c></row><row r="3"><c><v>3</v></c></row>' } }));
+  for await (const line of book.lines(0)) {
+    expect(line.line).toBe(1);
+    break;
+  }
+  expect((await all(book.lines(0))).map((l) => l.line)).toEqual([1, 2, 3]);
+});
+
+test('a stored import file is opened from the file store: a file that is gone, and one larger than an import file can be, are refused', async () => {
+  const store = (bytes: Buffer | null, size = bytes?.length ?? 0): FileStore => ({
+    get: async () => {
+      if (bytes === null) throw new FileMissing();
+      return { stream: Readable.from([bytes]), size };
+    },
+    put: async () => { throw new Error('not used'); },
+    delete: async () => {},
+    exists: async () => bytes !== null,
+  });
+  const csv = await openSheet(store(csvOf(['Ticket'], [['T-1']])), 'k', 'csv');
+  expect([csv.sheets, (await all(csv.lines(0))).length]).toEqual([[], 2]);
+  await expect(all(csv.lines(1))).rejects.toMatchObject(refusal(M.sheet));
+  const book = await openSheet(store(await exported(['Ticket'], [[{ t: 'text', v: 'T-1' }]])), 'k', 'xlsx');
+  expect(await all(book.lines(0))).toHaveLength(2);
+  await expect(openSheet(store(null), 'k', 'csv')).rejects.toMatchObject({ code: 'not_found', message: M.gone });
+  await expect(openSheet(store(Buffer.alloc(10), IMPORT_LIMITS.maxFileBytes + 1), 'k', 'csv')).rejects.toMatchObject(refusal(M.unreadable));
+  await expect(openSheet(store(Buffer.alloc(IMPORT_LIMITS.maxFileBytes + 1), 10), 'k', 'csv')).rejects.toMatchObject(refusal(M.unreadable));
+});
+
+// 50,000 lines are written and read back whole; on a busy machine that can take well past the default 20 s.
+test('the export\'s own workbook of 50,000 lines of every kind of cell reads back exactly as it was written', { timeout: 180_000 }, async () => {
+  const LINES = IMPORT_LIMITS.maxLines;
+  const first = Date.UTC(2000, 0, 1);
+  const day = (i: number) => new Date(first + i * 86_400_000).toISOString().slice(0, 10);
+  const row = (i: number): ExportCell[] => [
+    { t: 'text', v: `T-${i} <&> "q" é🚜 _x0041_ ${i % 2 ? '=SUM(A1)' : ''}` },
+    { t: 'number', v: `${i}.25` },
+    { t: 'number', v: String(-i) },
+    { t: 'date', v: i % 1000 === 0 ? '1899-12-31' : day(i) },
+    i % 3 === 0 ? { t: 'empty' } : { t: 'digits', v: `000${i}` },
+    { t: 'text', v: 'end' },
+  ];
+  const expected = (i: number): SheetLine => ({
+    line: i + 1,
+    cells: [
+      { t: 'text', v: `T-${i} <&> "q" é🚜 _x0041_ ${i % 2 ? '=SUM(A1)' : ''}` },
+      { t: 'number', v: `${i}.25` },
+      { t: 'number', v: String(-i) },
+      i % 1000 === 0 ? { t: 'text', v: '1899-12-31' } : { t: 'date', v: day(i) },
+      i % 3 === 0 ? null : { t: 'text', v: `000${i}` },
+      { t: 'text', v: 'end' },
+    ],
+  });
+  function* rows(): Generator<ExportCell[]> {
+    for (let i = 1; i <= LINES; i += 1) yield row(i);
+  }
+  const out = new PassThrough();
+  const [, bytes] = await Promise.all([writeXlsx(['Ticket', 'Net', 'Less', 'Date', 'Long', 'End'], rows(), out), buffer(out)]);
+  const book = await openWorkbook(bytes);
+  let count = 0;
+  const wrong: unknown[] = [];
+  for await (const line of book.lines(0)) {
+    count += 1;
+    if (line.line === 1) continue;
+    const want = expected(line.line - 1);
+    if (JSON.stringify(line) !== JSON.stringify(want) && wrong.length < 3) wrong.push([line, want]);
+  }
+  expect([count, wrong]).toEqual([LINES + 1, []]);
+});
+
+test('any bytes give lines or a refusal in words: a good workbook cut short at 200 places and with bytes changed at 200', async () => {
+  const good = await workbook({
+    strings: ['<si><t>Ticket</t></si>', '<si><r><t>North </t></r><r><t>40</t></r></si>'],
+    styles: '<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs>',
+    sheets: {
+      Loads: '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><t>Date</t></is></c></row>'
+        + '<row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2" s="1"><v>45933</v></c><c r="C2" t="b"><v>1</v></c></row>',
+      Other: '<row r="1"><c r="A1"><v>2</v></c></row>',
+    },
+  });
+  let seed = 20251003;
+  const random = (below: number) => {
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+    return Math.floor((seed / 2_147_483_648) * below);
+  };
+  const words = new Set<string>(Object.values(M));
+  const outcome = async (bytes: Buffer): Promise<unknown> => {
+    try {
+      const book = await openWorkbook(bytes);
+      for (let i = 0; i < book.sheets.length; i += 1) await all(book.lines(i));
+      return 'read';
+    } catch (err) {
+      return err instanceof AppError && err.code === 'invalid' && words.has(err.message) ? 'refused' : err;
+    }
+  };
+  const results: unknown[] = [];
+  for (let i = 0; i < 200; i += 1) results.push(await outcome(good.subarray(0, random(good.length))));
+  for (let i = 0; i < 200; i += 1) {
+    const changed = Buffer.from(good);
+    for (let k = 0; k <= random(3); k += 1) {
+      const at = random(changed.length);
+      changed[at] = changed[at]! ^ (1 + random(255));
+    }
+    results.push(await outcome(changed));
+  }
+  expect(results.filter((r) => r !== 'read' && r !== 'refused')).toEqual([]);
+  expect(results.slice(0, 200).every((r) => r === 'refused')).toBe(true);
+});
