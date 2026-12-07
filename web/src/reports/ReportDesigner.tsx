@@ -2,12 +2,14 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import type {
-  DateBucket, FieldDef, Filter, ListResult, ReportBody, ReportDef, ReportGroup, ReportInput, ReportKind, ReportResult, ReportTotal,
+  ChartType, DateBucket, FieldDef, Filter, ListResult, ReportBody, ReportDef, ReportGroup, ReportInput, ReportKind, ReportResult, ReportTotal,
   ReportView, SortDir, SortLevel, TableDef, TotalFn, ValueKind,
 } from '@shortline/shared';
 import { BUCKETS, BUCKET_NAMES } from '@shortline/shared/dates';
 import { FIELD_GONE_NAME } from '@shortline/shared/filter';
-import { REPORT_LIMITS, REPORT_MESSAGES, TOTAL_FNS, TOTAL_NAMES, checkReport, problemPlace } from '@shortline/shared/reports';
+import {
+  CHART_NAMES, CHART_TYPES, COUNT_NAME, REPORT_LIMITS, REPORT_MESSAGES, TOTAL_FNS, TOTAL_NAMES, checkReport, problemPlace,
+} from '@shortline/shared/reports';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { useBarPadding } from '../forms/FormEditor';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
@@ -79,6 +81,11 @@ interface Design {
   totals: ReportTotal[];
   groups: Keyed<ReportGroup>[];
   values: Keyed<ReportTotal>[];
+  /**
+   * A summary's chart: no type is Table only; no value key is the count, otherwise the key of the line in `values` the
+   * chart shows, so the choice stays with its line while lines before it are removed (a key no line has: its line is gone).
+   */
+  chart: { type: ChartType | null; valueKey: number | null };
 }
 
 const byPosition = (a: FieldDef, b: FieldDef) => a.position - b.position;
@@ -98,7 +105,7 @@ const listOf = <T,>(raw: T[] | null | undefined): T[] => (Array.isArray(raw) ? r
 /** A new report, or a stored one as the designer holds it; a stored list shows its fields first, then the others. */
 function startingDesign(table: TableDef, report: ReportDef | null): Design {
   const empty: Design = { name: '', kind: 'list', filter: { match: 'all', conditions: [] }, fields: newFieldLines(table), sort: [], groupBy: null,
-    totals: [], groups: [], values: [] };
+    totals: [], groups: [], values: [], chart: { type: null, valueKey: null } };
   if (!report) return empty;
   const design: Design = { ...empty, name: report.name, kind: report.kind, filter: report.filter ?? empty.filter };
   if (report.kind === 'list') {
@@ -106,7 +113,11 @@ function startingDesign(table: TableDef, report: ReportDef | null): Design {
     return { ...design, fields: fieldLinesFor(columns.map((fieldId) => ({ fieldId, on: true })), table), sort: listOf(report.sort).map(keyed),
       groupBy: report.groupBy ?? null, totals: listOf(report.totals) };
   }
-  return { ...design, groups: listOf(report.groups).map(keyed), values: listOf(report.values).map(keyed) };
+  const values = listOf(report.values).map(keyed);
+  const chart = report.chart ?? null;
+  // A stored chart's value is the count (0) or a line's place from 1; a place no line has is a line that is gone.
+  const valueKey = !chart || chart.value === 0 ? null : (values[chart.value - 1]?.key ?? -1);
+  return { ...design, groups: listOf(report.groups).map(keyed), values, chart: { type: chart?.type ?? null, valueKey } };
 }
 
 /** What the design would check, preview and save: a list's totals only of fields it shows. */
@@ -115,7 +126,12 @@ function bodyOf(d: Design): ReportBody {
     const columns = d.fields.filter((l) => l.on).map((l) => l.fieldId);
     return { filter: d.filter, kind: 'list', columns, sort: d.sort.map(unkeyed), groupBy: d.groupBy, totals: d.totals.filter((t) => columns.includes(t.fieldId)) };
   }
-  return { filter: d.filter, kind: 'summary', groups: d.groups.map(unkeyed), values: d.values.map(unkeyed) };
+  const summary: ReportBody = { filter: d.filter, kind: 'summary', groups: d.groups.map(unkeyed), values: d.values.map(unkeyed) };
+  const { type, valueKey } = d.chart;
+  if (!type) return summary;
+  // The count is 0 and a line its place from 1; a line that is gone is -1, which the check refuses until another is chosen.
+  const value = valueKey === null ? 0 : d.values.findIndex((v) => v.key === valueKey) + 1 || -1;
+  return { ...summary, chart: { type, value } };
 }
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -180,7 +196,7 @@ function EditReportPage({ reportId }: { reportId: string }) {
 // Failures
 
 /** The places a save's field messages can name, as the report's check gives them. */
-const PART_KEY = /^(kind|filter|columns|sort|groupBy|totals|groups|values)(\.\d+)?$/;
+const PART_KEY = /^(kind|filter|columns|sort|groupBy|totals|groups|values|chart)(\.\d+)?$/;
 
 /** What the last failed save shows: messages by place, the alert above Save, and what it offers. */
 interface Failure {
@@ -627,6 +643,8 @@ function Designer({ table, tables, report, save, create, readAgain }: DesignerPr
                     </li>
                   ))}
                 </LinesPart>
+                <ChartPart table={table} chart={design.chart} values={design.values} problem={shownProblems.chart} held={held}
+                  onChange={(chart) => change((d) => ({ ...d, chart }))} />
               </>
             )}
           </>
@@ -913,6 +931,60 @@ function ValueLine({ n, table, fields, value, problem, held, onRemove, onChange 
         <div className="line-remove">
           <button type="button" aria-label={`Remove value ${n + 1}`} {...holdProps(held)} onClick={() => { if (!held) onRemove(); }}>Remove</button>
         </div>
+        {problem ? <p id={messageId} className="field-error">{problem}</p> : null}
+      </div>
+    </fieldset>
+  );
+}
+
+/**
+ * A summary's chart: Show as (Table only or a kind of chart) and, once a chart is chosen, Chart shows (the count or one of
+ * the values, held by its line's key, with an empty choice only while its line is gone). The part's message is tied to
+ * Chart shows when it asks what the chart shows, and to Show as otherwise.
+ */
+function ChartPart({ table, chart, values, problem, held, onChange }: {
+  table: TableDef; chart: Design['chart']; values: Keyed<ReportTotal>[]; problem: string | undefined; held: boolean;
+  onChange(chart: Design['chart']): void;
+}) {
+  const id = useId();
+  const messageId = `${id}-problem`;
+  const tied: Describe = problem ? { 'aria-describedby': messageId, 'aria-invalid': true } : {};
+  const aboutValue = problem === REPORT_MESSAGES.chartValue;
+  const gone = chart.valueKey !== null && !values.some((v) => v.key === chart.valueKey);
+  const shows = chart.valueKey === null ? 'count' : gone ? '' : String(chart.valueKey);
+  return (
+    <fieldset className="design-part" data-place="chart" tabIndex={-1} aria-describedby={problem ? messageId : undefined}>
+      <legend>Chart</legend>
+      <div className="line-body">
+        <div className="field">
+          <label htmlFor={`${id}-type`}>Show as</label>
+          <select id={`${id}-type`} value={chart.type ?? ''} {...holdProps(held)} {...(aboutValue ? {} : tied)}
+            onChange={(e) => {
+              if (held) return;
+              const type = CHART_TYPES.find((t) => t === e.target.value) ?? null;
+              onChange({ ...chart, type });
+            }}>
+            <option value="">Table only</option>
+            {CHART_TYPES.map((t) => <option key={t} value={t}>{CHART_NAMES[t]}</option>)}
+          </select>
+        </div>
+        {chart.type ? (
+          <div className="field">
+            <label htmlFor={`${id}-value`}>Chart shows</label>
+            <select id={`${id}-value`} value={shows} {...holdProps(held)} {...(aboutValue ? tied : {})}
+              onChange={(e) => {
+                if (held) return;
+                const next = e.target.value;
+                if (next === 'count') onChange({ ...chart, valueKey: null });
+                const line = values.find((v) => String(v.key) === next);
+                if (line) onChange({ ...chart, valueKey: line.key });
+              }}>
+              {gone ? <option value="" /> : null}
+              <option value="count">{COUNT_NAME}</option>
+              {values.map((v) => <option key={v.key} value={String(v.key)}>{`${TOTAL_NAMES[v.fn] ?? v.fn} of ${fieldName(table, v.fieldId)}`}</option>)}
+            </select>
+          </div>
+        ) : null}
         {problem ? <p id={messageId} className="field-error">{problem}</p> : null}
       </div>
     </fieldset>

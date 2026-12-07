@@ -2,11 +2,11 @@ import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
-import type { ListResult, SummaryResult } from '@shortline/shared';
+import type { ListResult, ReportChart, SummaryResult } from '@shortline/shared';
 import { App } from '../App';
 import { loads } from '../forms/fixtures';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { loadsResult, loadsThisMonth, loadsView, openPage1, openPage2, openView, order } from './fixtures';
+import { loadsByUnit, loadsByUnitResult, loadsByUnitView, loadsResult, loadsThisMonth, loadsView, openPage1, openPage2, openView, order } from './fixtures';
 import { SAVED_ARRIVAL } from './ReportPage';
 import { ReportResultView, pageText, rangeText } from './ReportResult';
 
@@ -696,4 +696,69 @@ test('the Save marker is used once: Back to the report, after it was reached fro
   expect(screen.getByRole('link', { name: 'Open Kubota job 98' })).toBeInTheDocument();
   expect(screen.getByRole('heading', { level: 1 })).not.toHaveFocus();
   expect(where.path).toBe('/reports/rp1?page=2');
+});
+
+describe('a summary shown as a chart', () => {
+  const charted = (result: SummaryResult, chart: ReportChart = { type: 'bar', value: 1 }) => mockApi({ 'GET /api/me': { body: owner },
+    'GET /api/reports/rp3': { body: { ...loadsByUnitView, report: { ...loadsByUnit, chart } } }, 'GET /api/reports/rp3/run': { body: result } });
+
+  test('the chart is drawn above the table from the one run, named by the report and described in words; the table beneath is whole', async () => {
+    charted(loadsByUnitResult);
+    renderApp(<App />, '/reports/rp3');
+    const chart = await screen.findByRole('img', { name: 'Loads this month by farm unit, bar chart' });
+    expect(chart).toHaveAccessibleDescription('Sum of Net weight by Farm unit. 2 groups. Largest: North 40, 150000.3.');
+    expect(chart).toHaveAttribute('data-orient', 'vertical');
+    const table = screen.getByRole('table', { name: 'Loads this month by farm unit' });
+    expect(chart.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(rowTexts(table)).toEqual([
+      ['Farm unit', 'Count', 'Sum of Net weight', 'Average of Net weight'],
+      ['North 40', '3', '150000.3', '50000.1'], ['South 80', '1', '30999.5', '30999.5'], ['Total', '4', '180999.8', '45249.95']]);
+    // The chart asks the server for nothing: the report was read once and run once.
+    expect(fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.startsWith('/api/reports/'))).toEqual(['/api/reports/rp3', '/api/reports/rp3/run?page=1']);
+  });
+
+  test('a summary with no chart draws none', async () => {
+    mockApi({ 'GET /api/me': { body: owner }, 'GET /api/reports/rp2': { body: loadsView }, 'GET /api/reports/rp2/run': { body: loadsResult } });
+    renderApp(<App />, '/reports/rp2');
+    await screen.findByRole('table');
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+  });
+
+  test('a pie with a value below zero is not drawn and says why; the table is as it was', async () => {
+    charted({ ...loadsByUnitResult, groups: [loadsByUnitResult.groups[0]!, { ...loadsByUnitResult.groups[1]!, values: ['-5', '-5'] }] }, { type: 'pie', value: 1 });
+    renderApp(<App />, '/reports/rp3');
+    const table = await screen.findByRole('table');
+    expect(screen.getByText("A pie chart can't show a value below zero, so the chart is not drawn. The table has every value.")).toBeInTheDocument();
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    expect(rowTexts(table)[2]).toEqual(['South 80', '1', '-5', '-5']);
+  });
+
+  test('a cut-off summary draws no chart and says the filter must be narrowed first, with the table and its own cut-off line', async () => {
+    charted({ ...loadsByUnitResult, truncated: true });
+    renderApp(<App />, '/reports/rp3');
+    await screen.findByRole('table');
+    expect(screen.getByText('This summary has more than 1,000 groups, so its chart is not drawn. Narrow the filter first.')).toBeInTheDocument();
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('status').map((el) => el.textContent)).toContain('Showing the first 1,000 groups. Narrow the filter to see the rest.');
+  });
+
+  describe('on a phone', () => {
+    const original = window.matchMedia;
+    beforeEach(() => {
+      window.matchMedia = ((query: string) => ({
+        matches: query === '(max-width: 639px)', media: query, addEventListener: () => {}, removeEventListener: () => {},
+      })) as unknown as typeof window.matchMedia;
+    });
+    afterEach(() => {
+      window.matchMedia = original;
+    });
+
+    test('the bars lie down in a drawing 328 units wide, and the table is still beneath', async () => {
+      charted(loadsByUnitResult);
+      renderApp(<App />, '/reports/rp3');
+      const chart = await screen.findByRole('img', { name: 'Loads this month by farm unit, bar chart' });
+      expect([chart.getAttribute('data-orient'), chart.getAttribute('width')]).toEqual(['horizontal', '328']);
+      expect(screen.getByRole('table', { name: 'Loads this month by farm unit' })).toBeInTheDocument();
+    });
+  });
 });

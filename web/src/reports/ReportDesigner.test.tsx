@@ -7,8 +7,8 @@ import { FIELD_GONE_NAME } from '@shortline/shared/filter';
 import { REPORT_MESSAGES } from '@shortline/shared/reports';
 import { App } from '../App';
 import { machine } from '../tables/fixtures';
-import { mockApi, owner, renderApp } from '../test-utils';
-import { appTables, loadsResult, loadsThisMonth, loadsView, openByMachine, openPage1, openView, workOrders } from './fixtures';
+import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
+import { appTables, loadsByUnit, loadsByUnitResult, loadsByUnitView, loadsResult, loadsThisMonth, loadsView, openByMachine, openPage1, openView, workOrders } from './fixtures';
 import { FIX_PARTS, NO_ORDER_FIELDS, NO_REPORT_FIELDS, PREVIEW_STALE, REPORT_DELETED, SAVING_REPORT, TABLE_DELETED, previewShowsText } from './ReportDesigner';
 
 const base = {
@@ -817,4 +817,123 @@ test('saving as a new report when the table is gone too says so, offers no save,
   expect(screen.getByLabelText('Report name')).toHaveValue('Open work orders by machine!?');
   expect(sent('POST')).toHaveLength(1);
   expect(sent('PATCH')).toHaveLength(1);
+});
+
+describe('a summary shown as a chart', () => {
+  const loadsBase = { 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { body: appTables }, 'GET /api/reports/rp2': { body: loadsView },
+    'GET /api/reports/rp2/run': { body: loadsResult }, 'GET /api/reports/rp3': { body: loadsByUnitView }, 'GET /api/reports/rp3/run': { body: loadsByUnitResult } };
+  const chartPart = () => group('Chart');
+  const showAs = () => within(chartPart()).getByLabelText('Show as');
+  const chartShows = () => within(chartPart()).getByLabelText('Chart shows');
+
+  test('Show as and Chart shows: a chart that does not fit the summary is marked under Chart, and the chart that fits is sent with the report', async () => {
+    mockApi({ ...loadsBase, 'PATCH /api/reports/rp2': { body: loadsThisMonth } });
+    renderApp(<App />, '/reports/rp2/edit');
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { level: 1, name: 'Edit Loads this month by farm unit' });
+    expect(Array.from((showAs() as HTMLSelectElement).options).map((o) => o.text)).toEqual(['Table only', 'Bar chart', 'Line chart', 'Pie chart']);
+    expect(showAs()).toHaveValue('');
+    expect(within(chartPart()).queryByLabelText('Chart shows')).not.toBeInTheDocument();
+    await user.selectOptions(showAs(), 'Bar chart');
+    expect(Array.from((chartShows() as HTMLSelectElement).options).map((o) => o.text)).toEqual(['Count of records', 'Sum of Net weight', 'Average of Net weight']);
+    expect(chartShows()).toHaveValue('count');
+    // A stack of averages adds up to nothing: said under Chart, tied to Show as, and Save says a part needs fixing.
+    await user.selectOptions(chartShows(), 'Average of Net weight');
+    expect(within(chartPart()).getByText('With two groupings a bar chart can show the count or a sum')).toBeInTheDocument();
+    expect(showAs()).toHaveAccessibleDescription('With two groupings a bar chart can show the count or a sum');
+    expect(showAs()).toBeInvalid();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(announced()).toContain('Fix the parts marked above.');
+    await user.selectOptions(chartShows(), 'Sum of Net weight');
+    expect(showAs()).toBeValid();
+    await user.selectOptions(showAs(), 'Pie chart');
+    expect(within(chartPart()).getByText('A pie chart needs a summary with one grouping')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Remove grouping 2' }));
+    expect(within(chartPart()).queryByText('A pie chart needs a summary with one grouping')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+    expect(sent('PATCH')[0]).toMatchObject({ kind: 'summary', groups: [{ fieldId: 'f_unit', bucket: null, dir: 'asc' }], chart: { type: 'pie', value: 1 } });
+  });
+
+  test('a stored chart opens as saved, the preview draws it above the table, and Table only takes it off what is sent', async () => {
+    mockApi({ ...loadsBase, 'POST /api/tables/t12/reports/preview': { body: loadsByUnitResult }, 'PATCH /api/reports/rp3': { body: loadsByUnit } });
+    renderApp(<App />, '/reports/rp3/edit');
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { level: 1, name: 'Edit Loads this month by farm unit' });
+    expect(showAs()).toHaveValue('bar');
+    expect((chartShows() as HTMLSelectElement).selectedOptions[0]!.text).toBe('Sum of Net weight');
+    const preview = screen.getByRole('region', { name: 'Preview' });
+    await user.click(within(preview).getByRole('button', { name: 'Preview' }));
+    const chart = await within(preview).findByRole('img', { name: 'Loads, bar chart' });
+    expect(chart).toHaveAccessibleDescription('Sum of Net weight by Farm unit. 2 groups. Largest: North 40, 150000.3.');
+    expect(chart.compareDocumentPosition(within(preview).getByRole('table')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(sent('POST', '/api/tables/t12/reports/preview')[0]).toMatchObject({ chart: { type: 'bar', value: 1 } });
+    // Another kind of chart is a change to the design: the preview stays as it was run and says so.
+    await user.selectOptions(showAs(), 'Line chart');
+    expect(announced()).toContain(PREVIEW_STALE);
+    expect(within(preview).getByRole('img', { name: 'Loads, bar chart' })).toBeInTheDocument();
+    await user.selectOptions(showAs(), 'Table only');
+    expect(within(chartPart()).queryByLabelText('Chart shows')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+    expect(Object.hasOwn(sent('PATCH')[0], 'chart')).toBe(false);
+  });
+
+  test('the chart keeps the value it shows while a line before it is removed; when its own line is removed the part asks what the chart shows', async () => {
+    mockApi({ ...loadsBase, 'PATCH /api/reports/rp2': { body: loadsThisMonth } });
+    renderApp(<App />, '/reports/rp2/edit');
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { level: 1, name: 'Edit Loads this month by farm unit' });
+    await user.selectOptions(showAs(), 'Line chart');
+    await user.selectOptions(chartShows(), 'Average of Net weight');
+    await user.click(screen.getByRole('button', { name: 'Remove value 1' }));
+    expect((chartShows() as HTMLSelectElement).selectedOptions[0]!.text).toBe('Average of Net weight');
+    await user.click(screen.getByRole('button', { name: 'Remove value 1' }));
+    expect(within(chartPart()).getByText('Choose what the chart shows')).toBeInTheDocument();
+    expect(chartShows()).toHaveAccessibleDescription('Choose what the chart shows');
+    expect((chartShows() as HTMLSelectElement).selectedOptions[0]!.text).toBe('');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    // A value added now is not the one the chart showed.
+    await user.click(screen.getByRole('button', { name: 'Add value' }));
+    expect(within(chartPart()).getByText('Choose what the chart shows')).toBeInTheDocument();
+    await user.selectOptions(chartShows(), 'Sum of Gross');
+    expect(within(chartPart()).queryByText('Choose what the chart shows')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+    expect(sent('PATCH')[0]).toMatchObject({ values: [{ fieldId: 'f_gross', fn: 'sum' }], chart: { type: 'line', value: 1 } });
+  });
+
+  test('switching the kind to List keeps the chart choice and does not send it; Summary brings it back', async () => {
+    mockApi({ ...loadsBase, 'POST /api/tables/t12/reports/preview': { body: loadsByUnitResult } });
+    renderApp(<App />, '/reports/rp3/edit');
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { level: 1, name: 'Edit Loads this month by farm unit' });
+    await user.selectOptions(screen.getByLabelText('Kind'), 'List');
+    expect(screen.queryByRole('group', { name: 'Chart' })).not.toBeInTheDocument();
+    const preview = screen.getByRole('region', { name: 'Preview' });
+    await user.click(within(preview).getByRole('button', { name: 'Preview' }));
+    await vi.waitFor(() => expect(sent('POST', '/api/tables/t12/reports/preview')).toHaveLength(1));
+    expect(Object.hasOwn(sent('POST', '/api/tables/t12/reports/preview')[0], 'chart')).toBe(false);
+    await user.selectOptions(screen.getByLabelText('Kind'), 'Summary');
+    expect(showAs()).toHaveValue('bar');
+    expect((chartShows() as HTMLSelectElement).selectedOptions[0]!.text).toBe('Sum of Net weight');
+  });
+
+  test('a message from the server about the chart goes under Chart, is said beside Save and takes focus on Show as; while a save is out both lists are held', async () => {
+    const refusal = { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { chart: 'A pie chart can show the count or a sum' } } } };
+    const gate = mockApiHolding({ ...loadsBase, 'PATCH /api/reports/rp3': refusal }, 'PATCH /api/reports/rp3');
+    renderApp(<App />, '/reports/rp3/edit');
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { level: 1, name: 'Edit Loads this month by farm unit' });
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(showAs()).toHaveAttribute('aria-disabled', 'true'));
+    expect(chartShows()).toHaveAttribute('aria-disabled', 'true');
+    await user.selectOptions(showAs(), 'Pie chart');
+    expect(showAs()).toHaveValue('bar');
+    await act(async () => { gate.release(); });
+    expect(await within(chartPart()).findByText('A pie chart can show the count or a sum')).toBeInTheDocument();
+    expect(announced()).toContain('Chart: A pie chart can show the count or a sum.');
+    await vi.waitFor(() => expect(showAs()).toHaveFocus());
+    expect(showAs()).not.toHaveAttribute('aria-disabled');
+  });
 });

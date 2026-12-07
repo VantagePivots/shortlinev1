@@ -5,6 +5,8 @@ import { FIELD_GONE_NAME } from '@shortline/shared/filter';
 import { REPORT_MESSAGES, TOTAL_NAMES } from '@shortline/shared/reports';
 import { usePhone } from '../usePhone';
 import { displayText, namesWithNumbers } from '../tables/values';
+import { chartModel } from './chartModel';
+import { ChartView } from './Charts';
 
 const counted = new Intl.NumberFormat('en-US');
 const count = (n: number) => counted.format(n);
@@ -234,16 +236,30 @@ export function SummaryResultView({ result, groupNames, valueNames, name }: { re
 }
 
 /**
- * A report's result as its kind draws it; a summary's headings come from the report as run. `name` names the table for a
- * screen reader (the report's name; the table's when not given, as in the designer's preview).
+ * A summary's headings as the report as run names them: its groupings' fields, then each value as `Sum of Net weight`. The
+ * table and the chart of one result are named by the same words.
+ */
+export function summaryNames(body: ReportBody, table: TableDef): { groups: string[]; values: string[] } {
+  if (body.kind !== 'summary') return { groups: [], values: [] };
+  const fieldName = (id: string) => table.fields.find((f) => f.id === id)?.name ?? FIELD_GONE_NAME;
+  return { groups: body.groups.map((g) => fieldName(g.fieldId)), values: body.values.map((v) => `${TOTAL_NAMES[v.fn]} of ${fieldName(v.fieldId)}`) };
+}
+
+/**
+ * A report's result as its kind draws it; a summary's headings come from the report as run, and a summary with a chart
+ * draws the chart above its table from the same result. `name` names the table and the chart for a screen reader (the
+ * report's name; the table's when not given, as in the designer's preview). On a phone the chart is drawn narrow.
  */
 export function ReportResultView({ table, body, result, name }: { table: TableDef; body: ReportBody; result: ReportResult; name?: string }) {
+  const phone = usePhone();
   if (result.kind === 'list') return <ListResultView table={table} result={result} name={name} />;
-  const fieldName = (id: string) => table.fields.find((f) => f.id === id)?.name ?? FIELD_GONE_NAME;
-  const groups = body.kind === 'summary' ? body.groups : [];
-  const values = body.kind === 'summary' ? body.values : [];
+  const names = summaryNames(body, table);
+  const shownName = name ?? table.name;
+  const chart = body.kind === 'summary' ? body.chart : undefined;
   return (
-    <SummaryResultView result={result} name={name ?? table.name} groupNames={groups.map((g) => fieldName(g.fieldId))}
-      valueNames={values.map((v) => `${TOTAL_NAMES[v.fn]} of ${fieldName(v.fieldId)}`)} />
+    <>
+      {chart ? <ChartView model={chartModel(result, chart, names)} name={shownName} narrow={phone} /> : null}
+      <SummaryResultView result={result} name={shownName} groupNames={names.groups} valueNames={names.values} />
+    </>
   );
 }
