@@ -46,33 +46,43 @@ const WIDE = /[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF
 const NO_ROOM = /[\u200B-\u200D\uFE00-\uFE0F\p{Mn}\p{Me}]/u;
 const ELLIPSIS_WIDTH = 10.5;
 /**
- * Each printable ASCII character's room at the chart's 12 units, by the width it is drawn at in the app's font (the
- * advance `getComputedTextLength` gives in Chromium and WebKit, the larger of the two, alone and in a run, at weight 400
- * and at the value labels' 600 over 1.1), rounded up to the next tenth with a little to spare. Characters of one width
- * are listed together.
+ * Each character's room at the chart's 12 units, by the width it is drawn at in the app's font (the advance
+ * `getComputedTextLength` gives in Chromium and WebKit, the larger of the two, alone and in a run, at weight 400 and at
+ * the value labels' 600 over 1.1), rounded up to the next tenth with a little to spare: every printable ASCII
+ * character, then the letters and signs of Latin-1 and Latin Extended-A and the common signs after them that are not
+ * a letter of this table with an accent (the accented ones measured no wider than their letter, but for those listed).
+ * Characters of one width are listed together.
  */
-const ASCII_WIDTHS: Readonly<Record<string, number>> = Object.fromEntries(([
+const WIDTHS: Readonly<Record<string, number>> = Object.fromEntries(([
   [3, 'ijl'], [3.3, 'I'], [3.4, ' '], [3.6, '!,.:'], [3.7, "';"], [3.9, '`'], [4, 't'], [4.1, '|'], [4.4, '/\\'],
   [4.5, '()[]f'], [4.8, 'r'], [5, '1'], [5.2, '{}'], [5.6, '-_'], [5.7, '^'], [5.8, '"'], [6.1, '*'], [6.2, '?'], [6.4, 's'],
   [6.6, 'x'], [6.7, 'kz'], [6.8, 'avy'], [6.9, 'JLc'], [7.1, '7e'], [7.2, 'Fhnu'], [7.3, 'Eo'], [7.4, '25bdgpq'],
   [7.5, '3689'], [7.6, '0Z'], [7.7, '#P'], [7.8, '4$&RST'], [7.9, 'B'], [8, '+<=>~'], [8.1, 'K'], [8.2, 'Y'], [8.3, 'X'],
   [8.5, 'AV'], [8.7, 'D'], [8.8, 'C'], [9, 'GHU'], [9.1, 'N'], [9.3, 'OQ'], [9.9, 'w'], [10.6, 'm'], [10.9, 'M'],
   [11.7, '@'], [11.9, '%'], [12.2, 'W'],
+  [2.9, '′'], [3, 'ıł'], [3.1, '‚'], [3.3, '‘’'], [3.4, '\u00A0ĩĭ'], [3.5, '¦ï'], [3.6, '¡·'], [3.7, '¸¹'], [3.9, '´ſ'],
+  [4, 'ŧ'], [4.2, 'ľ'], [4.5, 'ī'], [4.6, 'ŀ'], [4.7, 'ť‹›'], [5.3, '„'], [5.4, '²³'], [5.5, 'ª°º'], [5.6, '“”'], [5.7, '″'],
+  [5.8, '¯'], [5.9, 'ĳ'], [6.1, '–†‡'], [6.2, '¿'], [6.4, 'ĸ'], [6.7, '¥§ŉ'], [6.8, 'Ŀ•'], [6.9, '¢'], [7.1, '«µ»ð'],
+  [7.2, '¨ħŁŋ'], [7.3, '¶ø'], [7.4, '£þđ™'], [7.5, 'ß'], [7.7, 'Þ'], [7.8, 'Ŧ'], [8, '¬±×÷'], [8.1, '®€'], [8.6, 'ď'],
+  [8.7, 'Đ'], [8.8, '¤'], [8.9, 'Ð'], [9.1, 'Ŋ'], [9.3, 'Ø'], [9.4, 'Ħ'], [9.7, '¼'], [10.1, 'Ĳ'], [10.2, '½'], [10.7, '¾'],
+  [11, '©'], [11.1, 'æ'], [12, 'Æ'], [12.1, 'Œœ—'], [16.1, '‰'],
 ] as const).flatMap(([width, chars]) => Array.from(chars, (c) => [c, width])));
+/** A character the table does not hold takes the room of the widest Latin letter, `W`: too much, never too little. */
+const OTHER_WIDTH = 12.2;
 
 /**
  * The room one code point takes at the chart's 12 units, at least what it takes in the app's font: a full width East
- * Asian character 12, a printable ASCII character its own width (`ASCII_WIDTHS`), a letter with an accent its letter's
- * width, the ellipsis 10.5, a joiner or a combining mark nothing, any other character 7.
+ * Asian character 12, a character of the table its own width (`WIDTHS`), a letter with an accent whose letter is
+ * printable ASCII its letter's width, the ellipsis 10.5, a joiner or a combining mark nothing, any other character 12.2.
  */
 function charWidth(c: string): number {
   if (NO_ROOM.test(c)) return 0;
   if (WIDE.test(c)) return 12;
-  const ascii = ASCII_WIDTHS[c];
-  if (ascii !== undefined) return ascii;
+  const known = WIDTHS[c];
+  if (known !== undefined) return known;
   if (c === '…') return ELLIPSIS_WIDTH;
   const [letter = '', ...marks] = c.normalize('NFD');
-  return marks.length > 0 ? (ASCII_WIDTHS[letter] ?? 7) : 7;
+  return marks.length > 0 && letter.charCodeAt(0) < 0x7f ? (WIDTHS[letter] ?? OTHER_WIDTH) : OTHER_WIDTH;
 }
 
 /** The room a character as a reader sees it takes: an emoji, however many code points it joins, 15. */

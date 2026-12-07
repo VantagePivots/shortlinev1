@@ -340,6 +340,22 @@ test('ordinary names are measured as the browser draws them, never under and at 
   for (const name of ['December 2026', 'November 2026', 'Williams Farm', 'Emma Williams', 'Wahluke Slope']) expect(fitText(name, 96)).toBe(name);
 });
 
+test('Latin letters and signs beyond ASCII take at least the room they are drawn in, and a character not measured takes more', () => {
+  // Each drawn at 12 px in Chromium and WebKit with the app's font, in units: the larger of the two.
+  const glyphs: [string, number][] = [
+    ['æ', 11.02], ['œ', 12], ['Æ', 11.94], ['Œ', 12.06], ['—', 12], ['½', 10.17], ['€', 8], ['×', 7.95], ['ß', 7.41], ['ø', 7.2],
+    ['đ', 7.36], ['þ', 7.36], ['Ŋ', 9.05], ['ẞ', 8.25], ['Ж', 11.6],
+  ];
+  for (const [glyph, width] of glyphs) expect([glyph, textWidth(glyph) >= width]).toEqual([glyph, true]);
+  const names: [string, number][] = [['Ærøskøbing Æble', 100.55], ['Œuvre — ½', 66.14], ['Æsir Farm', 57.81]];
+  for (const [name, width] of names) expect([name, textWidth(name) >= width]).toEqual([name, true]);
+  // A narrow chart's names have 96 units: this one is wider, so it is cut, and what is drawn fits.
+  expect(fitText('Ærøskøbing Æble', 96)).toBe('Ærøskøbing Æ…');
+  expect(textWidth('Ærøskøbing Æ…')).toBeLessThanOrEqual(96);
+  // An accented letter takes its letter's room; a character the table does not hold takes the widest letter's, W's.
+  expect([textWidth('é'), textWidth('Å'), textWidth('ẁ'), textWidth('Ж'), textWidth('ẞ')]).toEqual([7.1, 8.5, 9.9, 12.2, 12.2]);
+});
+
 test('black is the last of the chart colours, after the seven that are told apart by colour', () => {
   expect(CHART_COLOURS.at(-1)).toBe('#000000');
   expect(CHART_COLOURS.slice(0, -1)).not.toContain('#000000');

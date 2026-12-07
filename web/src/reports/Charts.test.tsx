@@ -52,6 +52,15 @@ test('on a phone the bars lie down in 296 units: each name beside its bar, cut w
   sound(root);
 });
 
+test('on a phone a name of wide Latin letters too long for its room is cut, and starts inside the drawing', () => {
+  const nordic = result([group('Ærøskøbing Æble', 2, ['40']), group('Æsir Farm', 1, ['12'])]);
+  const root = draw(chartModel(nordic, { type: 'bar', value: 1 }, names), true);
+  expect(texts(root, '.chart-name')).toEqual(['Ærøskøbing Æ…', 'Æsir Farm']);
+  // Each name is drawn ending at its x: it starts at x less its width, which is never left of the drawing.
+  for (const t of root.querySelectorAll('.chart-name')) expect(num(t, 'x') - textWidth(t.textContent ?? '')).toBeGreaterThanOrEqual(0);
+  sound(root);
+});
+
 test('lying down, short names that set the width of the names\' room are drawn whole', () => {
   const root = draw(chartModel(loadsByUnitResult, { type: 'bar', value: 1 }, names), true);
   expect(texts(root, '.chart-name')).toEqual(['North 40', 'South 80']);
