@@ -129,25 +129,40 @@ export const runWords = {
 
 /** `HH:MM`, fixed length. */
 const TIME_OF_DAY = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
-/** Before the `@` no `@` (so the first quantifier stops at the one `@`); after it, a first part with no dot (so it stops at
- * the first dot), the dot, then the rest. */
-const ADDRESS = /^[^\s@]+@[^\s@.]+\.[^\s@]+$/;
+/**
+ * One plain address in ASCII: dot-separated runs of the characters a mailbox name may hold, `@`, then two or more
+ * dot-separated labels of letters, digits and hyphens. No class holds a dot or an `@`, so each run stops at the one
+ * character that may follow it. Addresses with accented letters or a non-ASCII domain are refused: a stated limit, since
+ * not every mail server takes them.
+ */
+const ADDRESS = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 /** A decimal number: the digits stop at the point, which is not a digit. */
 const DECIMAL = /^(-?)(\d+)(?:\.(\d+))?$/;
 /** A pair of braces on one line with no brace inside: the quantifier stops at the next brace or line break. */
-const PLACEHOLDER = /\{([^{}\n]*)\}/g;
-/** A run of white space: one quantifier, and a match always ends where white space does. */
-const WHITE_SPACE = /\s+/g;
+const PLACEHOLDER = /\{([^{}\n\r\u2028\u2029]*)\}/g;
+/** Control characters other than white space and U+0085, and characters of no width: a single class, no quantifier. */
+const UNSEEN = /[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x9f\u200b-\u200d\ufeff]/g;
+/** A run of white space or line breaks: one quantifier, and a match always ends where they do. */
+const WHITE_SPACE = /[\s\u0085]+/g;
 
 /** A time of day as it is written: `06:00`, `23:59`. */
 export const isTimeOfDay = (v: unknown): v is string => typeof v === 'string' && TIME_OF_DAY.test(v);
 
-/** An address mail can be sent to: at most 254 characters, no white space, one `@` with something before it and a dotted name after it. */
-export const isEmailAddress = (v: unknown): v is string => typeof v === 'string' && v.length <= 254 && ADDRESS.test(v);
+/**
+ * One plain address mail can be sent to, at most 254 characters: a mailbox name of 1 to 64 ASCII letters, digits and
+ * ``.!#$%&'*+/=?^_`{|}~-``, not starting or ending with a dot and with no two dots together; one `@`; and a domain of two
+ * or more labels of letters, digits and hyphens joined by single dots, no label starting or ending with a hyphen.
+ */
+export function isEmailAddress(v: unknown): v is string {
+  if (typeof v !== 'string' || v.length > 254) return false;
+  const at = v.indexOf('@');
+  if (at < 1 || at > 64 || !ADDRESS.test(v)) return false;
+  return v.slice(at + 1).split('.').every((label) => !label.startsWith('-') && !label.endsWith('-'));
+}
 
-/** Decimal text rounded to `places` decimal places, halves away from zero, as the database rounds a number it stores; text that is not a decimal number is returned as it is. */
+/** Decimal text rounded to `places` (a whole number from 0 up) decimal places, halves away from zero, as the database rounds a number it stores; text that is not a decimal number is returned as it is. */
 export function roundPlaces(text: string, places = 6): string {
-  const m = DECIMAL.exec(text);
+  const m = Number.isInteger(places) && places >= 0 ? DECIMAL.exec(text) : null;
   if (!m) return text;
   const [, sign, whole, frac = ''] = m;
   const kept = frac.slice(0, places).padEnd(places, '0');
@@ -164,10 +179,18 @@ export function roundPlaces(text: string, places = 6): string {
 
 export type TemplatePart = { t: string } | { f: string };
 
-/** The field a name in braces means: matched exactly once trimmed, then ignoring case. */
+const GONE_LOWER = FIELD_GONE_NAME.toLowerCase();
+/** A field's name can be written in braces when it holds no brace. */
+const fitsBraces = (name: string): boolean => !name.includes('{') && !name.includes('}');
+
+/**
+ * The field a name in braces means: matched exactly once trimmed, then ignoring case. The name a field that is gone is
+ * printed with never means a field, even one so named, so a printed template reads back to the same fields or fails.
+ */
 function fieldNamed(name: string, fields: readonly FieldDef[]): FieldDef | undefined {
   const wanted = name.trim();
   const lower = wanted.toLowerCase();
+  if (lower === GONE_LOWER) return undefined;
   return fields.find((f) => f.name.trim() === wanted) ?? fields.find((f) => f.name.trim().toLowerCase() === lower);
 }
 
@@ -195,9 +218,16 @@ export function parseTemplate(text: string, fields: readonly FieldDef[]): { ok: 
   return { ok: true, parts };
 }
 
-/** The parts as text again, each field by its name as it is now; a field no longer in the table reads `{A field no longer in this table}`. */
+/**
+ * The parts as text again, each field by its name as it is now. A field no longer in the table, or one whose name now
+ * holds a brace, reads `{A field no longer in this table}`, which never parses as a field.
+ */
 export function printTemplate(parts: readonly TemplatePart[], fields: readonly FieldDef[]): string {
-  return parts.map((p) => ('t' in p ? p.t : `{${fields.find((f) => f.id === p.f)?.name ?? FIELD_GONE_NAME}}`)).join('');
+  const nameOf = (id: string): string => {
+    const name = fields.find((f) => f.id === id)?.name;
+    return name !== undefined && fitsBraces(name) ? name : FIELD_GONE_NAME;
+  };
+  return parts.map((p) => ('t' in p ? p.t : `{${nameOf(p.f)}}`)).join('');
 }
 
 /** The parts with each field replaced by its text in `values` (by field id; nothing for a field it does not hold). What is put in is never read again. */
@@ -205,15 +235,25 @@ export function fillTemplate(parts: readonly TemplatePart[], values: Readonly<Re
   return parts.map((p) => ('t' in p ? p.t : (Object.hasOwn(values, p.f) ? values[p.f]! : ''))).join('');
 }
 
-/** A subject as one line: every run of white space, line breaks included, one space; none at either end; at most 200 characters. */
+/**
+ * A subject as one line of plain text: control characters and characters of no width removed; every run of white
+ * space, line breaks included, one space; none at either end; at most 200 characters.
+ */
 export function subjectLine(text: string): string {
-  const line = text.replace(WHITE_SPACE, ' ').trim();
+  const line = text.replace(UNSEEN, '').replace(WHITE_SPACE, ' ').trim();
   const chars = Array.from(line);
   return chars.length <= L.maxSubject ? line : chars.slice(0, L.maxSubject).join('').trimEnd();
 }
 
-/** The wall clock of an instant in a time zone: its day, and the minutes since that day's midnight. UTC for a zone the runtime does not know. */
+const NO_TIME = { day: '0001-01-01', minutes: 0 } as const;
+
+/**
+ * The wall clock of an instant in a time zone: its day, and the minutes since that day's midnight. UTC for a zone the
+ * runtime does not know; the first minute of the first day for a date that is no instant (`dueDays` finds nothing due
+ * with one).
+ */
 export function wallClock(timeZone: string, at: Date): { day: string; minutes: number } {
+  if (Number.isNaN(at.getTime())) return { ...NO_TIME };
   try {
     if (typeof timeZone !== 'string') throw new TypeError('time zone');
     const parts = new Intl.DateTimeFormat('en-US', {
@@ -240,16 +280,18 @@ function repeats(repeat: ScheduleRepeat, day: string): boolean {
  * trigger is due on every such day: the records it runs for are found by their date when it runs.
  */
 export function dueDays(trigger: Extract<AutomationTrigger, { kind: 'date' | 'schedule' }>, timeZone: string, from: Date, to: Date): string[] {
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return [];
   const start = wallClock(timeZone, from);
   const end = wallClock(timeZone, to);
   const at = minutesOf(trigger.at);
   const after = (clock: { day: string; minutes: number }, day: string) => day > clock.day || (day === clock.day && at > clock.minutes);
   const due: string[] = [];
   // The window is never more than a few days; the count only bounds a clock set far wrong.
-  for (let day = start.day, n = 0; day <= end.day && n < 400; day = addDays(day, 1), n += 1) {
-    if (!after(start, day) || after(end, day)) continue;
-    if (trigger.kind === 'schedule' && !repeats(trigger.repeat, day)) continue;
-    due.push(day);
+  for (let day = start.day, n = 0; day <= end.day && n < 400; n += 1) {
+    if (after(start, day) && !after(end, day) && (trigger.kind === 'date' || repeats(trigger.repeat, day))) due.push(day);
+    const next = addDays(day, 1);
+    if (next === day) break;   // the last day that can be written
+    day = next;
   }
   return due;
 }

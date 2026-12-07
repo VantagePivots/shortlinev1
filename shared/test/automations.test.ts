@@ -5,6 +5,7 @@ import {
   printTemplate, requiredMissing, roundPlaces, runWords, subjectLine, wallClock,
 } from '../src/automations.js';
 import { monthLength, weekdayOf } from '../src/dates.js';
+import { FIELD_GONE_NAME } from '../src/filter.js';
 import type { AutomationTrigger } from '../src/types.js';
 import { orders } from './scope.js';
 
@@ -82,7 +83,7 @@ test('what a run did, in words', () => {
 });
 
 test('an address, a time of day, and a number rounded as the database rounds it', () => {
-  for (const good of ['foreman@example.com', 'a.b+c@farm.co.nz', `${'a'.repeat(242)}@example.com`]) expect(isEmailAddress(good), good).toBe(true);
+  for (const good of ['foreman@example.com', 'a.b+c@farm.co.nz', `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(57)}.com`]) expect(isEmailAddress(good), good).toBe(true);
   for (const bad of ['', 'ask Dave', 'a@b', '@b.com', 'a@.com', 'a @b.com', 'a@b.com ', 'a@b@c.com', `${'a'.repeat(243)}@example.com`, null, 7]) {
     expect(isEmailAddress(bad), String(bad)).toBe(false);
   }
@@ -168,4 +169,63 @@ test('what a person typed is read in time that grows with its length, however it
   expect(roundPlaces(`${'0'.repeat(maxBody)}.1`)).toBe('0.1');
   expect(roundPlaces(`1${'0'.repeat(maxBody)}x`)).toBe(`1${'0'.repeat(maxBody)}x`);
   expect(roundPlaces(`1.${'0'.repeat(maxBody)}1`)).toBe('1');
+});
+
+test('an address is one plain address: no second recipient, no header syntax, nothing outside ASCII', () => {
+  for (const good of ['dave@farm.example', 'd.ortiz+loads@mail.farm.example', 'A_B-c@x-y.co', "o'neil!#$%&*/=?^_`{|}~-@b.co",
+    `${'a'.repeat(64)}@b.co`, `a@${'b'.repeat(249)}.co`]) expect(isEmailAddress(good), good).toBe(true);
+  const refused = [
+    // What a mail header would read as more than one address, or as other syntax.
+    'x,y@b.com', 'a@b.com,x', 'x;y@b.com', 'Dave<d@b.com>', '<d@b.com>', 'd@b.com>', '"d"@b.com', 'a(x)@b.com', 'a@b.com:25', 'a@b,c.com',
+    'a\\b@c.com',
+    // Control and invisible characters.
+    'a\u0001b@c.com', 'a@b.com\u007f', 'a@b.com\u0085Bcc', 'a\u0000@b.com', 'a\u200b@b.com',
+    // Dots and hyphens out of place, and parts too long.
+    '.a@b.com', 'a.@b.com', 'a..b@c.com', 'a@b..com', 'a@b.com.', 'a@.b.com', 'a@-b.com', 'a@b-.com', 'a@b.-com', 'a@b.com-', 'a@com',
+    `${'a'.repeat(65)}@b.co`, `a@${'b'.repeat(250)}.co`,
+    // Already refused, still refused.
+    'a\r@b.com', 'a@b.com\n', 'a\u2028@b.com', 'a\u00a0@b.com', '\ufeffa@b.com', 'a b@c.com', 'a@b@c.com', 'Dave Smith <d@b.com>',
+    // Outside ASCII: a stated limit.
+    'jos\u00e9@b.com', 'a@b\u00fccher.de',
+  ];
+  for (const bad of refused) expect(isEmailAddress(bad), JSON.stringify(bad)).toBe(false);
+});
+
+test('a placeholder reads back to the same field or to an error, never to another field', () => {
+  // A field renamed so its name holds a brace is printed as a field that is gone, which no field can take.
+  const renamed = orders.fields.map((f) => (f.id === 'notes' ? { ...f, name: 'x}y' } : f.id === 'paid' ? { ...f, name: 'x' } : f));
+  const printed = printTemplate([{ t: 'a ' }, { f: 'notes' }, { t: ' ' }, { f: 'paid' }], renamed);
+  expect(printed).toBe(`a {${FIELD_GONE_NAME}} {x}`);
+  expect(parseTemplate(printed, renamed)).toEqual({ ok: false, problem: noSuchField(FIELD_GONE_NAME) });
+  expect(printTemplate([{ f: 'notes' }], orders.fields.map((f) => (f.id === 'notes' ? { ...f, name: 'a{b' } : f)))).toBe(`{${FIELD_GONE_NAME}}`);
+  // A field that is itself so named is never bound by that placeholder, in any case.
+  const gone = orders.fields.map((f) => (f.id === 'notes' ? { ...f, name: FIELD_GONE_NAME } : f));
+  expect(parseTemplate(`{${FIELD_GONE_NAME}}`, gone)).toEqual({ ok: false, problem: noSuchField(FIELD_GONE_NAME) });
+  expect(parseTemplate(`{ ${FIELD_GONE_NAME.toUpperCase()} }`, gone)).toEqual({ ok: false, problem: noSuchField(FIELD_GONE_NAME.toUpperCase()) });
+  expect(printTemplate([{ f: 'notes' }], gone)).toBe(`{${FIELD_GONE_NAME}}`);
+  // A placeholder stays on one line, whichever line break ends it.
+  for (const text of ['{Ti\rtle}', '{No\u2028tes}', '{No\u2029tes}', '{No\ntes}']) {
+    expect(parseTemplate(text, orders.fields), JSON.stringify(text)).toEqual({ ok: true, parts: [{ t: text }] });
+  }
+});
+
+test('a subject is one line of plain text', () => {
+  expect(subjectLine('x\r\nBcc: e@x.com\u0085y\u0000w\u001fq')).toBe('x Bcc: e@x.com ywq');
+  expect(subjectLine('a\u2028b\u2029c\u000bd\u000ce\u00a0f')).toBe('a b c d e f');
+  expect(subjectLine('\ufeffO\u200bver\u200cd\u200due\u007f\u0080\u009f \u0001')).toBe('Overdue');
+});
+
+test('the edges of the clock, the calendar and rounding', () => {
+  const six: Due = { kind: 'schedule', repeat: { every: 'day' }, at: '06:00', each: true };
+  // The last day that can be written is due once, not once for each pass the loop could make.
+  expect(dueDays(six, 'UTC', at('9999-12-30T12:00:00Z'), at('9999-12-31T23:00:00Z'))).toEqual(['9999-12-31']);
+  // An instant that is no time at all reads as the first minute of the first day, and nothing falls due with it.
+  const invalid = new Date(Number.NaN);
+  expect(wallClock(LA, invalid)).toEqual({ day: '0001-01-01', minutes: 0 });
+  expect(wallClock('Nowhere/Zone', invalid)).toEqual({ day: '0001-01-01', minutes: 0 });
+  expect(dueDays(six, LA, invalid, at('2026-12-10T14:30:00Z'))).toEqual([]);
+  expect(dueDays(six, LA, at('2026-12-08T15:00:00Z'), invalid)).toEqual([]);
+  // Places are a whole number from 0 up; anything else leaves the text as it is.
+  for (const places of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) expect(roundPlaces('1.55', places), String(places)).toBe('1.55');
+  expect([roundPlaces('1.55', 0), roundPlaces('1.55', 1), roundPlaces('1.55', 2)]).toEqual(['2', '1.6', '1.55']);
 });
