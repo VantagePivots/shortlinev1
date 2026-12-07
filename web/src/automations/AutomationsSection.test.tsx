@@ -206,6 +206,30 @@ test('a move refused because the list changed elsewhere reads the list again, dr
     'Not saved. The automations changed since this list was read, so it has been read again. Try the move again.');
 });
 
+test('a move refused whose automation is gone once the list is read again puts focus on the section\'s heading', async () => {
+  mockApi({ ...base, [LIST]: { body: summaries } });
+  renderApp(<AutomationsSection appId="app1" arrived={false} />);
+  const user = userEvent.setup();
+  await screen.findByRole('group', { name: 'Close finished work orders, place 2 of 3' });
+  // Another designer deleted Close finished work orders, the one being moved.
+  mockApi({ ...base, [LIST]: { body: [summaries[0]!, summaries[2]!] }, [ORDER]: changedElsewhere });
+  await user.click(within(line('Close finished work orders', '2 of 3')).getByRole('button', { name: 'Move down' }));
+  await screen.findByRole('group', { name: 'Overdue work orders, place 2 of 2' });
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Automations' })).toHaveFocus());
+  expect(screen.getByRole('alert')).toHaveTextContent('Not saved. The automations changed since this list was read');
+});
+
+test('a move refused whose automation is still there once the list is read again leaves focus on the button pressed', async () => {
+  mockApi({ ...base, [LIST]: { body: summaries } });
+  renderApp(<AutomationsSection appId="app1" arrived={false} />);
+  const user = userEvent.setup();
+  await screen.findByRole('group', { name: 'Close finished work orders, place 2 of 3' });
+  mockApi({ ...base, [LIST]: { body: [summaries[1]!, summaries[2]!] }, [ORDER]: changedElsewhere });
+  await user.click(within(line('Close finished work orders', '2 of 3')).getByRole('button', { name: 'Move down' }));
+  await screen.findByRole('group', { name: 'Close finished work orders, place 1 of 2' });
+  expect(within(line('Close finished work orders', '1 of 2')).getByRole('button', { name: 'Move down' })).toHaveFocus();
+});
+
 test('a move whose answer never came reads the list again, as the server may have made it', async () => {
   mockApi({ ...base, [LIST]: { body: summaries } });
   renderApp(<AutomationsSection appId="app1" arrived={false} />);

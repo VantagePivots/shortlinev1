@@ -13,12 +13,17 @@ import type { FocusLater } from './RecordActionEditor';
 /** Under `Message`. */
 export const PLACEHOLDER_HINT = "A field's name in braces, like {Title}, is replaced by its value on the record.";
 /** Under `Message`, when the table has a field whose name cannot be written in braces and read back. */
-export const TEMPLATE_NAME_HINT = "A field whose name contains { or } can't be used here.";
+export const TEMPLATE_NAME_HINT = "A field whose name contains {, } or a line break can't be used here.";
+/** The status line beside `Insert`, when it is pressed with no field chosen. */
+export const CHOOSE_FIELD_TO_INSERT = 'Choose a field to insert.';
+/** The first option of `Field to insert`. */
+const CHOOSE_A_FIELD = 'Choose a field';
 
 export type EmailAction = Extract<AutomationAction, { kind: 'email' }>;
 type ToKind = MailTo['kind'];
 type Box = 'subject' | 'body';
 
+const BOX_NAMES: Record<Box, string> = { subject: 'Subject', body: 'Message' };
 const TO_KINDS: readonly ToKind[] = ['address', 'field', 'person'];
 const TO_NAMES: Record<ToKind, string> = { address: 'An address', field: 'An address held in a field', person: 'The person in a field' };
 const isToKind = (v: string): v is ToKind => (TO_KINDS as readonly string[]).includes(v);
@@ -90,8 +95,9 @@ interface EmailEditorProps {
 }
 
 /**
- * `To`, a line for each recipient with `Add address`; `Subject` and `Message`, each with a list that puts a field's name
- * in braces at the box's caret. What is typed is kept and sent as typed: the check (`checkAutomation`) says what does not fit.
+ * `To`, a line for each recipient with `Add address`; `Subject` and `Message`, then `Field to insert` and `Insert`, which
+ * puts the field chosen, its name in braces, at the caret of the box that last had focus (the message when neither has).
+ * What is typed is kept and sent as typed: the check (`checkAutomation`) says what does not fit.
  */
 export function EmailEditor({ n, action, table, tables, problems, held, hasRecord, memory, focusLater, onChange }: EmailEditorProps) {
   const id = useId();
@@ -108,6 +114,11 @@ export function EmailEditor({ n, action, table, tables, problems, held, hasRecor
   const boxes = { subject: useRef<HTMLInputElement>(null), body: useRef<HTMLTextAreaElement>(null) };
   // Whether a box has had focus while the editor is drawn: one that has not takes a field at its end.
   const focused = useRef<Record<Box, boolean>>({ subject: false, body: false });
+  // The box that last had focus, which `Insert` puts the field in.
+  const [into, setInto] = useState<Box>('body');
+  const [chosen, setChosen] = useState('');
+  // `Insert` pressed with no field chosen: said in its status line, afresh each time.
+  const [unchosen, setUnchosen] = useState(0);
   const [caret, setCaret] = useState<{ box: Box; at: number; n: number } | null>(null);
 
   useEffect(() => {
@@ -137,41 +148,65 @@ export function EmailEditor({ n, action, table, tables, problems, held, hasRecor
     onChange({ ...action, to: to.map((r, i) => (i === m ? carryKey(current, next) : r)) });
   }
 
-  /** Puts the field's name in braces, as the shared template prints it, after the caret or the text chosen in the box; nothing typed is replaced. */
-  function insert(box: Box, fieldId: string) {
-    const field = insertable.find((f) => f.id === fieldId);
-    if (held || !field) return;
+  /**
+   * Puts the chosen field's name in braces, as the shared template prints it, at the caret of the box that last had focus,
+   * in place of the text chosen there; a box that has not had focus takes it at its end. The list goes back to its first option.
+   */
+  function insert() {
+    if (held) return;
+    const field = insertable.find((f) => f.id === chosen);
+    if (!field) {
+      setUnchosen((n) => n + 1);
+      return;
+    }
+    const box = into;
     const text = action[box];
-    const end = focused.current[box] ? boxes[box].current?.selectionEnd : null;
-    const at = typeof end === 'number' && end <= text.length ? end : text.length;
+    const el = focused.current[box] ? boxes[box].current : null;
+    const inText = (n: number | null | undefined): n is number => typeof n === 'number' && n <= text.length;
+    const end = inText(el?.selectionEnd) ? el.selectionEnd : text.length;
+    const start = inText(el?.selectionStart) && el.selectionStart <= end ? el.selectionStart : end;
     const named = printTemplate([{ f: field.id }], table.fields);
-    onChange({ ...action, [box]: `${text.slice(0, at)}${named}${text.slice(at)}` });
-    setCaret((last) => ({ box, at: at + named.length, n: (last?.n ?? 0) + 1 }));
+    onChange({ ...action, [box]: `${text.slice(0, start)}${named}${text.slice(end)}` });
+    setChosen('');
+    setUnchosen(0);
+    setCaret((last) => ({ box, at: start + named.length, n: (last?.n ?? 0) + 1 }));
   }
 
   const hold = holdProps(held);
+  // How names in braces work, said by both boxes after any problem of their own.
+  const hints = [`${id}-placeholder-hint`, unnameable ? `${id}-name-hint` : null].filter(Boolean).join(' ');
   const boxProps = (box: Box) => {
     const problem = problems[`${place}.${box}`];
     return {
       id: `${id}-${box}`, 'data-email': box, value: action[box], readOnly: held,
-      'aria-describedby': problem ? `${id}-${box}-problem` : undefined, 'aria-invalid': problem ? true : undefined,
-      onFocus: () => { focused.current[box] = true; },
+      'aria-describedby': problem ? `${id}-${box}-problem ${hints}` : hints, 'aria-invalid': problem ? true : undefined,
+      onFocus: () => { focused.current[box] = true; setInto(box); },
     };
   };
   const problemOf = (box: Box) => {
     const problem = problems[`${place}.${box}`];
     return problem ? <p id={`${id}-${box}-problem`} className="field-error">{problem}</p> : null;
   };
-  const inserter = (box: Box, label: string, hints: ReactNode = null) => (hasRecord ? (
-    <div className="field">
-      <label htmlFor={`${id}-${box}-insert`}>{label}</label>
-      <select id={`${id}-${box}-insert`} value="" {...hold} onChange={(e) => { const fieldId = e.target.value; if (!held && fieldId) insert(box, fieldId); }}>
-        <option value="" />
-        {insertable.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-      </select>
-      {hints}
+  // Held while a save is out, and until a field is chosen; pressed then, it says to choose one.
+  const insertHold = holdProps(held || chosen === '');
+  const inserter = hasRecord ? (
+    <div className="template-insert">
+      <div className="field">
+        <label htmlFor={`${id}-insert`}>Field to insert</label>
+        <select id={`${id}-insert`} value={chosen} {...hold}
+          onChange={(e) => { const fieldId = e.target.value; if (!held) { setChosen(fieldId); setUnchosen(0); } }}>
+          <option value="">{CHOOSE_A_FIELD}</option>
+          {insertable.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+        </select>
+      </div>
+      <button type="button" aria-label={`Insert into ${BOX_NAMES[into]}`} {...insertHold} onClick={insert}
+        onKeyDown={(e) => {
+          insertHold.onKeyDown?.(e);
+          if (!held && chosen === '' && (e.key === 'Enter' || e.key === ' ')) insert();
+        }}>Insert</button>
+      <p role="status" className="hint">{unchosen > 0 ? <span key={unchosen}>{CHOOSE_FIELD_TO_INSERT}</span> : null}</p>
     </div>
-  ) : null);
+  ) : null;
 
   return (
     <>
@@ -191,19 +226,15 @@ export function EmailEditor({ n, action, table, tables, problems, held, hasRecor
           onChange={(e) => { const subject = e.target.value; if (!held) onChange({ ...action, subject }); }} />
         {problemOf('subject')}
       </div>
-      {inserter('subject', 'Insert a field in the subject')}
       <div className="field">
         <label htmlFor={`${id}-body`}>Message</label>
         <textarea rows={6} ref={boxes.body} {...boxProps('body')}
           onChange={(e) => { const text = e.target.value; if (!held) onChange({ ...action, body: text }); }} />
         {problemOf('body')}
+        <p id={`${id}-placeholder-hint`} className="hint">{PLACEHOLDER_HINT}</p>
+        {unnameable ? <p id={`${id}-name-hint`} className="hint">{TEMPLATE_NAME_HINT}</p> : null}
       </div>
-      {inserter('body', 'Insert a field in the message', (
-        <>
-          <p className="hint">{PLACEHOLDER_HINT}</p>
-          {unnameable ? <p className="hint">{TEMPLATE_NAME_HINT}</p> : null}
-        </>
-      ))}
+      {inserter}
     </>
   );
 }

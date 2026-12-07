@@ -77,6 +77,9 @@ export function AutomationsSection({ appId, arrived, landing }: { appId: string;
   const sectionBox = useRef<HTMLElement>(null);
   const focusIn = useRef(false);
   const [focusAfterMove, setFocusAfterMove] = useState<{ id: string; dir: 'up' | 'down'; n: number } | null>(null);
+  // A refused move's automation and how many times the list had been read when it was refused: if the list read again for
+  // it no longer holds it, its buttons have gone from under focus, and focus goes to the heading.
+  const refusedMove = useRef<{ id: string; readFrom: number } | null>(null);
 
   const shown = list.data !== undefined;
 
@@ -116,6 +119,15 @@ export function AutomationsSection({ appId, arrived, landing }: { appId: string;
     const other = line?.querySelector<HTMLButtonElement>(`button[data-move="${focusAfterMove.dir === 'up' ? 'down' : 'up'}"]`);
     (wanted && !wanted.disabled ? wanted : other)?.focus();
   }, [focusAfterMove, headingId]);
+
+  useEffect(() => {
+    const refused = refusedMove.current;
+    if (!refused || !list.data || reads === refused.readFrom) return;
+    refusedMove.current = null;
+    if (list.data.some((a) => a.id === refused.id)) return;
+    const active = document.activeElement;
+    if (active === null || active === document.body) heading.current?.focus();
+  });
 
   // Only when the retry worked and focus is still where the press left it (the button, or the page once the button has
   // gone): a failure again keeps focus on Try again, and a person who has moved on keeps their place.
@@ -176,6 +188,7 @@ export function AutomationsSection({ appId, arrived, landing }: { appId: string;
       const answer = await orderAutomations(appId, ids);
       queryClient.setQueryData(automationsKey(appId), answer);
       setMoveFailure(null);
+      refusedMove.current = null;
       const place = answer.findIndex((a) => a.id === automation.id);
       setMoved(movedText(automation.name, place + 1, answer.length));
       setFocusAfterMove((last) => ({ id: automation.id, dir, n: (last?.n ?? 0) + 1 }));
@@ -184,6 +197,7 @@ export function AutomationsSection({ appId, arrived, landing }: { appId: string;
       // been applied), the list is read again. It stays drawn until the new one comes.
       const readFrom = queryClient.getQueryState(automationsKey(appId))?.dataUpdateCount ?? 0;
       setMoveFailure((last) => ({ message: moveFailureText(err), n: (last?.n ?? 0) + 1, readFrom, shownWith: null }));
+      refusedMove.current = { id: automation.id, readFrom };
       void queryClient.invalidateQueries({ queryKey: automationsKey(appId) });
     } finally {
       moving.current = false;

@@ -7,6 +7,7 @@ import { App } from '../App';
 import { field } from '../tables/fixtures';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { AUTOMATION_DELETED, LEAVE_AUTOMATION, NO_CONDITIONS, NO_TABLES, SAVING_AUTOMATION, TABLE_FIXED } from './AutomationDesigner';
+import { PLACEHOLDER_HINT } from './EmailActionEditor';
 import { addNet, closeDone, dueSoon, farmTables, orders, overdue, summaries, view } from './fixtures';
 import { ANY_CHANGE, SHORT_MONTH, ZONE_HINT } from './TriggerPart';
 
@@ -262,8 +263,9 @@ test('what the check says of a part not yet drawn is shown in that part: a trigg
   await user.selectOptions(within(group('Action 1')).getByLabelText('Does'), 'Send an email');
   // A new email has one address line, nothing typed: each box says what it needs.
   expect(within(group('Action 1')).getByLabelText('Address')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.address);
-  expect(within(group('Action 1')).getByLabelText('Subject')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.subject);
-  expect(within(group('Action 1')).getByLabelText('Message')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.body);
+  // Each box's own message first, then how names in braces work.
+  expect(within(group('Action 1')).getByLabelText('Subject')).toHaveAccessibleDescription(`${AUTOMATION_MESSAGES.subject} ${PLACEHOLDER_HINT}`);
+  expect(within(group('Action 1')).getByLabelText('Message')).toHaveAccessibleDescription(`${AUTOMATION_MESSAGES.body} ${PLACEHOLDER_HINT}`);
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
 });
 

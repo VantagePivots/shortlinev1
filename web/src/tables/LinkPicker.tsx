@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
-import type { FieldDef, LinkValue, Page, RecordDto } from '@shortline/shared';
+import type { FieldDef, LinkRef, LinkValue, Page, RecordDto } from '@shortline/shared';
 import { api } from '../api/client';
 import { RetryButton } from './RetryButton';
 import { recordsPath } from './useRecords';
@@ -9,7 +9,11 @@ import { namesWithNumbers } from './values';
 interface Props {
   /** A link field; its config names the table to search. */
   field: FieldDef;
-  value: LinkValue | null;
+  /**
+   * The record linked, or null. A value with no label names a record that is no longer there: the search box is shown, with
+   * Clear beside it so the value can be emptied without choosing another record.
+   */
+  value: LinkValue | LinkRef | null;
   /** Accessible name of the whole picker. */
   label: string;
   error?: string | undefined;
@@ -32,8 +36,9 @@ interface Props {
    */
   onDiscard?: () => boolean;
   /**
-   * The id of a message drawn outside the picker (its holder's), which then describes the picker, its search box and
-   * Change, so the control that has focus says it.
+   * The id of a message drawn outside the picker (its holder's), which then describes its search box, Change and the
+   * Clear of a value whose record is gone, so the control that has focus says it (and the group around them does not say
+   * it again).
    */
   describedBy?: string | undefined;
 }
@@ -68,6 +73,10 @@ function placeBelow(box: DOMRect): Place {
   return { left, width: listWidth, maxHeight: Math.min(280, Math.max(below, 96)), top: box.bottom };
 }
 
+/** The value as a record to show, or null when there is none or its record is gone (it has no label). */
+const shownValue = (value: LinkValue | LinkRef | null): LinkValue | null =>
+  (value !== null && value.label !== null ? value as LinkValue : null);
+
 export function LinkPicker({ field, value, label, error, failure, onCommit, onDiscard, required = false, readOnly = false, describedBy }: Props) {
   const targetTableId = field.config?.kind === 'link' ? field.config.targetTableId : '';
   const errorId = `${useId()}-error`;
@@ -91,7 +100,10 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
   const focusAfterMore = useRef<number | null>(null);
 
   // The picker shows its value; whoever holds the value (the grid, the record form) keeps the last pick until it is saved.
-  const editing = value === null || changing;
+  const picked = shownValue(value);
+  const editing = picked === null || changing;
+  // A value whose record is gone, shown as the search box: it can be cleared.
+  const gone = value !== null && picked === null;
 
   const search = useCallback(async (query: string) => {
     const mine = ++latest.current;
@@ -235,7 +247,7 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
     } else if (e.key === 'Escape' && editing) {
       e.preventDefault();
       close();
-      if (value !== null) {
+      if (picked !== null) {
         setChanging(false);
         focusNext.current = 'change';
       } else if (document.activeElement !== input.current) {
@@ -255,17 +267,17 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
     if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
     if (!editing) return;
     close();
-    if (value !== null) setChanging(false);
+    if (picked !== null) setChanging(false);
   }
 
   const found = results && 'items' in results ? results : null;
   const shown = found ? namesWithNumbers(found.items) : null;
-  const retry = <RetryButton failure={failure} onRetry={() => onCommit(value)} />;
+  const retry = <RetryButton failure={failure} onRetry={() => { if (!gone) onCommit(picked); }} />;
 
   return (
     <div className="cell link-cell">
       <div ref={box} role="group" aria-label={label} className="link-picker" onKeyDown={onKeyDown} onBlur={onBlur}
-        aria-describedby={[error ? errorId : null, describedBy ?? null].filter(Boolean).join(' ') || undefined}>
+        aria-describedby={error ? errorId : undefined}>
         {editing ? (
           <>
             <input
@@ -282,6 +294,9 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
               onChange={(e) => typed(e.target.value)}
               onFocus={opened}
             />
+            {gone ? (
+              <button type="button" aria-disabled={readOnly ? true : undefined} aria-describedby={describedBy} onClick={clear}>Clear</button>
+            ) : null}
             {listed ? (
               <div
                 className="link-results"
@@ -306,9 +321,9 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
               </div>
             ) : null}
           </>
-        ) : value ? (
+        ) : picked ? (
           <>
-            <Link className="link-name" to={`/tables/${targetTableId}/records/${value.id}`}>{value.label}</Link>
+            <Link className="link-name" to={`/tables/${targetTableId}/records/${picked.id}`}>{picked.label}</Link>
             <button ref={change} type="button" aria-disabled={readOnly ? true : undefined} aria-describedby={describedBy}
               onClick={() => { if (!readOnly) { setChanging(true); focusNext.current = 'input'; } }}>Change</button>
             <button type="button" aria-disabled={readOnly ? true : undefined} onClick={clear}>Clear</button>

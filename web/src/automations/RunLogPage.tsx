@@ -25,6 +25,8 @@ export const RUNS_STALE = "The run log couldn't be read again, so what is shown 
 export const notRunAgain = (message: string) => `Not run again. ${message}`;
 /** `Run again` was sent but no answer came, and the run could not be read to learn whether it was taken. */
 export const RUN_UNSURE = "Shortline didn't answer, so it isn't known whether this will run again. Check again to see.";
+/** `Run again` was refused in the server's words that the run is not failed, and the run could not be read to learn why. */
+export const RUN_UNKNOWN = "It isn't known whether this will run again. Check again to see.";
 /** `Run again` of a run that is no longer there. */
 export const RUN_GONE = 'This run or its automation has been deleted.';
 /** The status line after `Older runs` found none. */
@@ -160,6 +162,10 @@ function RunLog({ appId, focusHeading }: { appId: string; focusHeading: boolean 
   const heading = useRef<HTMLHeadingElement>(null);
   const list = useRef<HTMLOListElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
+  // Set while the first read's Try again has focus; cleared only when focus moves to something else, so a Try again taken
+  // away under focus leaves it set.
+  const retryFocused = useRef(false);
+  const automationSelect = useRef<HTMLSelectElement>(null);
   // The filters whose runs were last drawn: a later read that fails leaves those runs shown, and its filters chosen.
   const shown = useRef<{ key: readonly unknown[]; filters: RunFilters } | null>(null);
   if (runs.data && !runs.isPlaceholderData) shown.current = { key, filters };
@@ -201,6 +207,16 @@ function RunLog({ appId, focusHeading }: { appId: string; focusHeading: boolean 
     setFilterFailure({ error: runs.error, at: runs.errorUpdatedAt });
     setParams(paramsOf(back.filters), { replace: true });
   }, [runs.isError, runs.data, runs.errorUpdatedAt]);
+
+  const automationGone = names.data !== undefined && filters.automation !== '' && !names.data.some((a) => a.id === filters.automation);
+  // The first read's Try again is taken away once the automation the address names is known to be gone: focus on it goes to
+  // the Automation select, where another can be chosen.
+  useEffect(() => {
+    if (!automationGone || !retryFocused.current) return;
+    retryFocused.current = false;
+    const active = document.activeElement;
+    if (active === null || active === document.body) automationSelect.current?.focus();
+  }, [automationGone]);
 
   const data = runs.data ?? (runs.isError && shown.current ? queryClient.getQueryData<RunPages>(shown.current.key) : undefined);
   const drawn = data?.pages.flatMap((p) => p.runs);
@@ -275,7 +291,9 @@ function RunLog({ appId, focusHeading }: { appId: string; focusHeading: boolean 
     if (sending.current) return;
     sending.current = true;
     setHeld(true);
-    starting();
+    // Not a read of the log: what was said about the last read stays.
+    setRefusal(null);
+    setSaid(null);
     const alert = (message: string) => setRefusal((last) => ({ message, n: (last?.n ?? 0) + 1 }));
     const gone = async () => {
       alert(RUN_GONE);
@@ -286,7 +304,8 @@ function RunLog({ appId, focusHeading }: { appId: string; focusHeading: boolean 
       let failure: unknown = null;
       try {
         const answer = await runAgain(run.id);
-        if (isRun(answer) && answer.id === run.id) {
+        // Judged as a run read back is: this run, run again since it was shown or no longer failed.
+        if (isRun(answer) && answer.id === run.id && (answer.attempt > run.attempt || answer.status !== 'failed')) {
           draw(answer);
           setSaid(waitingToRun(answer) ? 'set' : 'already');
           focus(answer.id);
@@ -308,7 +327,8 @@ function RunLog({ appId, focusHeading }: { appId: string; focusHeading: boolean 
         now = await readRun(run.id);
       } catch (err) {
         if (statedRefusal(err) && codeOf(err) === 'not_found') return await gone();
-        alert(RUN_UNSURE);
+        // The server did answer when it refused: only what came of it is not known.
+        alert(stated ? RUN_UNKNOWN : RUN_UNSURE);
         return;
       } finally {
         setChecking(false);
@@ -331,7 +351,6 @@ function RunLog({ appId, focusHeading }: { appId: string; focusHeading: boolean 
   // The automations to choose from: every one as read, and always the one the address names: by its runs' name until the
   // automations have been read, and said to be gone once they have been and do not hold it.
   const choices = (names.data ?? []).map((a) => ({ id: a.id, name: a.name }));
-  const automationGone = names.data !== undefined && filters.automation !== '' && !names.data.some((a) => a.id === filters.automation);
   if (filters.automation && !choices.some((a) => a.id === filters.automation)) {
     const named = drawn?.find((r) => r.automationId === filters.automation)?.automationName;
     choices.push({ id: filters.automation, name: automationGone ? AUTOMATION_GONE : named ?? THIS_AUTOMATION });
@@ -357,7 +376,7 @@ function RunLog({ appId, focusHeading }: { appId: string; focusHeading: boolean 
       <div className="run-filters">
         <div className="field">
           <label htmlFor={automationId}>Automation</label>
-          <select id={automationId} value={filters.automation} aria-describedby={automationGone ? goneHintId : undefined}
+          <select ref={automationSelect} id={automationId} value={filters.automation} aria-describedby={automationGone ? goneHintId : undefined}
             onChange={(e) => choose({ ...filters, automation: e.target.value })}>
             <option value="">{ALL_AUTOMATIONS}</option>
             {choices.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
@@ -376,7 +395,9 @@ function RunLog({ appId, focusHeading }: { appId: string; focusHeading: boolean 
       <p role="status" className="hint run-log-status">{statusText}</p>
       {/* Reading the same filters again cannot help when the automation they name is gone. */}
       {first && !unauthenticated && !automationGone ? (
-        <button ref={retryButton} type="button" className="tap" onClick={tryAgain} {...holdProps(rerunning)}>Try again</button>
+        <button ref={retryButton} type="button" className="tap" onClick={tryAgain} {...holdProps(rerunning)}
+          onFocus={() => { retryFocused.current = true; }}
+          onBlur={(e) => { if (e.relatedTarget instanceof Node) retryFocused.current = false; }}>Try again</button>
       ) : null}
       {/* Not said twice: after a filter change the status line says it. */}
       {drawn && drawn.length === 0 && statusText !== emptyText ? <p className="hint">{emptyText}</p> : null}

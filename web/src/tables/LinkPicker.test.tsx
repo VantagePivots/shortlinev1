@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { LinkPicker } from './LinkPicker';
 import { mockApi, owner, renderApp } from '../test-utils';
-import type { LinkValue } from '@shortline/shared';
+import type { LinkRef, LinkValue } from '@shortline/shared';
 import { linkTable, machine } from './fixtures';
 
 const link = linkTable.fields.find((f) => f.id === 'f_link')!;
@@ -180,4 +180,36 @@ test('records with the same name show their record numbers, and picking one comm
   expect(screen.getByRole('button', { name: 'Baler' })).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Tractor (record 7)' }));
   expect(onCommit).toHaveBeenCalledWith({ id: '7', label: 'Tractor' });
+});
+
+test('a message drawn outside the picker (describedBy) is said by the control that has focus, not again by the group', async () => {
+  mockApi({ 'GET /api/me': { body: owner } });
+  const { unmount } = renderApp(<><p id="outside">That record no longer exists</p>
+    <LinkPicker field={link} value={{ id: '7', label: 'JD 8245R' }} label="Equipment" describedBy="outside" onCommit={vi.fn()} /></>);
+  // The signed-in person is read first.
+  await act(async () => {});
+  expect(screen.getByRole('button', { name: 'Change' })).toHaveAccessibleDescription('That record no longer exists');
+  expect(screen.getByRole('group', { name: 'Equipment' })).not.toHaveAttribute('aria-describedby');
+  unmount();
+  // Without it, the picker's own message describes the group, as before.
+  renderApp(<LinkPicker field={link} value={null} label="Equipment" error="Pick one of the listed records" onCommit={vi.fn()} />);
+  await act(async () => {});
+  expect(screen.getByRole('group', { name: 'Equipment' })).toHaveAccessibleDescription('Pick one of the listed records');
+});
+
+test('a value whose record is gone (no label) shows the search box with Clear, which commits null', async () => {
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t1/records': { body: { items: [], nextCursor: null } } });
+  const onCommit = vi.fn();
+  function Gone() {
+    const [value, setValue] = useState<LinkRef | null>({ id: '7', label: null });
+    return <LinkPicker field={link} value={value} label="Equipment" onCommit={(next) => { onCommit(next); setValue(next); }} />;
+  }
+  renderApp(<Gone />);
+  const user = userEvent.setup();
+  expect(screen.getByRole('searchbox', { name: 'Search for Equipment' })).toHaveValue('');
+  expect(screen.queryByRole('button', { name: 'Change' })).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Clear' }));
+  expect(onCommit).toHaveBeenCalledWith(null);
+  await vi.waitFor(() => expect(screen.getByRole('searchbox', { name: 'Search for Equipment' })).toHaveFocus());
+  expect(screen.queryByRole('button', { name: 'Clear' })).not.toBeInTheDocument();
 });

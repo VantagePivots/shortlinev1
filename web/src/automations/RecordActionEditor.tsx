@@ -1,7 +1,7 @@
 import { useId, type ReactNode } from 'react';
-import type { AutomationAction, CellValue, FieldDef, FieldSetting, LinkRef, LinkValue, TableDef, ValueSource } from '@shortline/shared';
+import type { AutomationAction, CellValue, FieldDef, FieldSetting, LinkRef, TableDef, ValueSource } from '@shortline/shared';
 import { AUTOMATION_LIMITS, AUTOMATION_MESSAGES, settableFields, sourceFits } from '@shortline/shared/automations';
-import { FIELD_GONE_NAME, FILTER_MESSAGES, fieldValueKind } from '@shortline/shared/filter';
+import { FIELD_GONE_NAME, FILTER_MESSAGES, RECORD_GONE_NAME, fieldValueKind } from '@shortline/shared/filter';
 import { LinesPart } from '../reports/ReportDesigner';
 import { CellEditor } from '../tables/CellEditor';
 import { holdProps } from '../tables/hold';
@@ -343,6 +343,9 @@ function SettingLine({ m, setting, target, table, tables, adding, hasRecord, tak
   if (source.from === 'fixed' && field) {
     value = <FixedValue key={field.id} id={`${id}-value`} field={field} value={source.value} error={at === 'value' ? problem : undefined}
       held={held} onValue={(v) => take({ from: 'fixed', value: v })} />;
+  } else if (source.from === 'fixed') {
+    // The field is not known (its table, or the field, is gone): the value is shown as stored and takes no change.
+    value = <StoredValue id={`${id}-value`} value={source.value} />;
   } else if (source.from === 'field' || source.from === 'increase' || source.from === 'decrease') {
     const from = source.from;
     const offered = from === 'field' ? (field ? fitting(field) : []) : numbers;
@@ -410,6 +413,18 @@ export function goneRecords(actions: readonly AutomationAction[]): Record<string
 
 const isLinkRef = (v: unknown): v is LinkRef => typeof v === 'object' && v !== null && typeof (v as { id?: unknown }).id === 'string';
 
+/** A typed value as it was stored, for a field that is not known: in a box that takes no change. */
+function StoredValue({ id, value }: { id: string; value: string | boolean | LinkRef | null }) {
+  const text = typeof value === 'string' ? value : value === true ? 'Yes' : value === false ? 'No'
+    : value === null ? '' : value.label ?? RECORD_GONE_NAME;
+  return (
+    <div className="field" data-control="value">
+      <label htmlFor={id}>Value</label>
+      <input id={id} type="text" value={text} readOnly />
+    </div>
+  );
+}
+
 /**
  * A typed value, entered with the editor a person uses for the field on a record and given in the record's own value
  * shape: a number as the decimal text it is stored as, a link as the record chosen, yes or no for a tick box.
@@ -421,13 +436,13 @@ function FixedValue({ id, field, value, error, held, onValue }: {
   const errorId = `${id}-problem`;
   if (field.type === 'link') {
     const ref = isLinkRef(value) ? value : null;
-    // A record that no longer exists is not shown as one (the page marks it, see `goneRecords`). The message is drawn here
-    // and describes the picker's search box and Change, whichever has focus.
-    const shown: LinkValue | null = ref && ref.label !== null ? { id: ref.id, label: ref.label } : null;
+    // A record that no longer exists is not shown as one (the page marks it, see `goneRecords`): the picker shows its search
+    // box, with Clear to empty the value. The message is drawn here and describes the picker's search box, Change and that
+    // Clear, whichever has focus.
     return (
       <div className="field" data-control="value">
         <span className="field-caption">Value</span>
-        <LinkPicker field={field} value={shown} label="Value" readOnly={held} describedBy={error ? errorId : undefined} onCommit={(next) => take(next)} />
+        <LinkPicker field={field} value={ref} label="Value" readOnly={held} describedBy={error ? errorId : undefined} onCommit={(next) => take(next)} />
         {error ? <p id={errorId} className="field-error">{error}</p> : null}
       </div>
     );

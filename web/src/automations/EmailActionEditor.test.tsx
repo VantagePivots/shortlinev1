@@ -6,7 +6,7 @@ import { FIELD_GONE_NAME } from '@shortline/shared/filter';
 import { App } from '../App';
 import { field } from '../tables/fixtures';
 import { mockApi, mockApiHolding, owner, renderApp, typeText } from '../test-utils';
-import { PLACEHOLDER_HINT, TEMPLATE_NAME_HINT } from './EmailActionEditor';
+import { CHOOSE_FIELD_TO_INSERT, PLACEHOLDER_HINT, TEMPLATE_NAME_HINT } from './EmailActionEditor';
 import { dueSoon, farmTables, orders, overdue, statusChanged, summaries, view } from './fixtures';
 
 const base = {
@@ -18,6 +18,8 @@ const inAction = (n: number) => within(group(`Action ${n}`));
 const options = (select: HTMLElement) => within(select).getAllByRole('option').map((o) => o.textContent);
 const body = (method: string) => JSON.parse(String(fetchMock.mock.calls.find((c) => c[1]?.method === method)![1]?.body));
 const { id: _id, appId: _app, tableId: _table, version: _version, offReason: _off, ...overdueInput } = overdue;
+/** What a box says of itself: its problem, if any, then how names in braces work. */
+const said = (problem?: string) => (problem ? `${problem} ${PLACEHOLDER_HINT}` : PLACEHOLDER_HINT);
 
 test('the foreman builds Overdue work orders: each morning at 06:00, an email for each work order that is overdue and not done', async () => {
   mockApi({ ...base, 'POST /api/tables/t20/automations': { status: 201, body: overdue } });
@@ -41,15 +43,19 @@ test('the foreman builds Overdue work orders: each morning at 06:00, an email fo
   await user.type(one.getByLabelText('Address'), 'foreman@example.com');
   await user.type(one.getByLabelText('Subject'), 'Overdue: ');
   // A field of files can't be put in an email, so Photos is not offered.
-  expect(options(one.getByLabelText('Insert a field in the subject'))).toEqual(['', 'Title', 'Equipment', 'Status', 'Due', 'Cost', 'Done', 'Closed on', 'Foreman email']);
-  await user.selectOptions(one.getByLabelText('Insert a field in the subject'), 'Title');
+  expect(options(one.getByLabelText('Field to insert'))).toEqual(['Choose a field', 'Title', 'Equipment', 'Status', 'Due', 'Cost', 'Done', 'Closed on', 'Foreman email']);
+  // Choosing changes nothing: Insert, which says where the field goes, puts it in.
+  await user.selectOptions(one.getByLabelText('Field to insert'), 'Title');
+  expect(one.getByLabelText('Subject')).toHaveValue('Overdue: ');
+  await user.click(one.getByRole('button', { name: 'Insert into Subject' }));
   expect(one.getByLabelText('Subject')).toHaveValue('Overdue: {Title}');
   await vi.waitFor(() => expect(one.getByLabelText('Subject')).toHaveFocus());
-  expect(one.getByLabelText('Insert a field in the subject')).toHaveValue('');
+  expect(one.getByLabelText('Field to insert')).toHaveValue('');
   // Typed by hand, a name in braces is the same thing; a line break is kept.
   await typeText(user, one.getByLabelText('Message'), 'Machine: {Equipment}');
   await user.type(one.getByLabelText('Message'), '{Enter}Due: ');
-  await user.selectOptions(one.getByLabelText('Insert a field in the message'), 'Due');
+  await user.selectOptions(one.getByLabelText('Field to insert'), 'Due');
+  await user.click(one.getByRole('button', { name: 'Insert into Message' }));
   expect(one.getByLabelText('Message')).toHaveValue('Machine: {Equipment}\nDue: {Due}');
   expect(one.getByText(PLACEHOLDER_HINT)).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Save' }));
@@ -69,9 +75,9 @@ test('what does not fit is said under the box it is about: an address that is no
   await user.type(one.getByLabelText('Address'), 'ask Dave');
   expect(one.getByLabelText('Address')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.address);
   await typeText(user, one.getByLabelText('Message'), ' See {Machine}');
-  expect(one.getByLabelText('Message')).toHaveAccessibleDescription(noSuchField('Machine'));
+  expect(one.getByLabelText('Message')).toHaveAccessibleDescription(said(noSuchField('Machine')));
   await user.clear(one.getByLabelText('Subject'));
-  expect(one.getByLabelText('Subject')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.subject);
+  expect(one.getByLabelText('Subject')).toHaveAccessibleDescription(said(AUTOMATION_MESSAGES.subject));
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
 });
 
@@ -109,10 +115,12 @@ test('a schedule that runs with no record offers only typed addresses and no fie
   await user.selectOptions(within(await screen.findByRole('group', { name: 'Trigger' })).getByLabelText('Run for'), 'Once, with no record');
   const one = inAction(1);
   expect(options(within(one.getByRole('group', { name: 'Address 1' })).getByLabelText('Send to'))).toEqual(['An address']);
-  expect(one.queryByLabelText('Insert a field in the subject')).not.toBeInTheDocument();
-  expect(one.queryByLabelText('Insert a field in the message')).not.toBeInTheDocument();
-  expect(one.getByLabelText('Subject')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.noRecord);
-  expect(one.getByLabelText('Message')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.noRecord);
+  expect(one.queryByLabelText('Field to insert')).not.toBeInTheDocument();
+  expect(one.queryByRole('button', { name: /^Insert/ })).not.toBeInTheDocument();
+  // How names in braces work is still said, under the message and by both boxes.
+  expect(one.getByText(PLACEHOLDER_HINT)).toBeInTheDocument();
+  expect(one.getByLabelText('Subject')).toHaveAccessibleDescription(said(AUTOMATION_MESSAGES.noRecord));
+  expect(one.getByLabelText('Message')).toHaveAccessibleDescription(said(AUTOMATION_MESSAGES.noRecord));
   expect(within(group('Conditions')).getByText(AUTOMATION_MESSAGES.noRecordFilter)).toBeInTheDocument();
 });
 
@@ -136,7 +144,7 @@ test('an address can be the person a field holds', async () => {
   expect(body('PATCH').actions[0].to).toEqual([{ kind: 'address', address: 'foreman@example.com' }, { kind: 'person', fieldId: 'f_who' }]);
 });
 
-test('inserting a field puts it at the caret of its box, which takes focus back with the caret after it', async () => {
+test('inserting a field puts it at the caret of the box that last had focus, which takes focus back with the caret after it', async () => {
   mockApi(base);
   renderApp(<App />, '/automations/au3/edit');
   const user = userEvent.setup();
@@ -145,21 +153,23 @@ test('inserting a field puts it at the caret of its box, which takes focus back 
   await user.click(subject);
   // The caret just after "Overdue:".
   subject.setSelectionRange(8, 8);
-  await user.selectOptions(one.getByLabelText('Insert a field in the subject'), 'Status');
+  await user.selectOptions(one.getByLabelText('Field to insert'), 'Status');
+  await user.click(one.getByRole('button', { name: 'Insert into Subject' }));
   expect(subject).toHaveValue('Overdue:{Status} {Title}');
   await vi.waitFor(() => expect(subject).toHaveFocus());
   expect([subject.selectionStart, subject.selectionEnd]).toEqual([16, 16]);
   // Typing goes on where the field was put.
   await user.keyboard('!');
   expect(subject).toHaveValue('Overdue:{Status}! {Title}');
-  // Text chosen in the message is kept: the field goes after it.
+  // Text chosen in the message is replaced by the field.
   const message = one.getByLabelText('Message') as HTMLTextAreaElement;
   await user.click(message);
   message.setSelectionRange(0, 7);
-  await user.selectOptions(one.getByLabelText('Insert a field in the message'), 'Cost');
-  expect(message).toHaveValue('Machine{Cost}: {Equipment}\nDue: {Due}');
+  await user.selectOptions(one.getByLabelText('Field to insert'), 'Cost');
+  await user.click(one.getByRole('button', { name: 'Insert into Message' }));
+  expect(message).toHaveValue('{Cost}: {Equipment}\nDue: {Due}');
   await vi.waitFor(() => expect(message).toHaveFocus());
-  expect([message.selectionStart, message.selectionEnd]).toEqual([13, 13]);
+  expect([message.selectionStart, message.selectionEnd]).toEqual([6, 6]);
 });
 
 test('a box that has not had focus takes the field at its end', async () => {
@@ -167,7 +177,8 @@ test('a box that has not had focus takes the field at its end', async () => {
   renderApp(<App />, '/automations/au3/edit');
   const user = userEvent.setup();
   const one = within(await screen.findByRole('group', { name: 'Action 1' }));
-  await user.selectOptions(one.getByLabelText('Insert a field in the message'), 'Foreman email');
+  await user.selectOptions(one.getByLabelText('Field to insert'), 'Foreman email');
+  await user.click(one.getByRole('button', { name: 'Insert into Message' }));
   expect(one.getByLabelText('Message')).toHaveValue('Machine: {Equipment}\nDue: {Due}{Foreman email}');
   await vi.waitFor(() => expect(one.getByLabelText('Message')).toHaveFocus());
 });
@@ -222,8 +233,8 @@ test('a refused save about a recipient, the subject or the message puts focus on
   const fieldSelect = within(one.getByRole('group', { name: 'Address 2' })).getByLabelText('Field');
   await vi.waitFor(() => expect(fieldSelect).toHaveFocus());
   expect(fieldSelect).toHaveAccessibleDescription(AUTOMATION_MESSAGES.toField);
-  expect(one.getByLabelText('Subject')).toHaveAccessibleDescription('The subject is refused');
-  expect(one.getByLabelText('Message')).toHaveAccessibleDescription('The message is refused');
+  expect(one.getByLabelText('Subject')).toHaveAccessibleDescription(said('The subject is refused'));
+  expect(one.getByLabelText('Message')).toHaveAccessibleDescription(said('The message is refused'));
   expect(one.queryByText(/^Action 1, /)).toBeNull();
 });
 
@@ -237,15 +248,18 @@ test('while a save is out every box and list of the email is held: nothing typed
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await vi.waitFor(() => expect(one.getByLabelText('Subject')).toHaveAttribute('readonly'));
   for (const box of [line.getByLabelText('Address'), one.getByLabelText('Message')]) expect(box).toHaveAttribute('readonly');
+  const insert = one.getByRole('button', { name: 'Insert into Subject' });
   for (const control of [line.getByLabelText('Send to'), line.getByRole('button', { name: 'Remove address 1' }), one.getByRole('button', { name: 'Add address' }),
-    one.getByLabelText('Insert a field in the subject'), one.getByLabelText('Insert a field in the message')]) {
+    one.getByLabelText('Field to insert'), insert]) {
     expect(control).toHaveAttribute('aria-disabled', 'true');
     expect(control).not.toBeDisabled();
   }
-  act(() => one.getByLabelText('Insert a field in the subject').focus());
-  await user.selectOptions(one.getByLabelText('Insert a field in the subject'), 'Title');
-  // The list keeps focus: nothing was put in the subject to go back to.
-  expect(one.getByLabelText('Insert a field in the subject')).toHaveFocus();
+  act(() => one.getByLabelText('Field to insert').focus());
+  await user.selectOptions(one.getByLabelText('Field to insert'), 'Title');
+  // The list keeps focus and takes no choice; Insert puts nothing in.
+  expect(one.getByLabelText('Field to insert')).toHaveFocus();
+  expect(one.getByLabelText('Field to insert')).toHaveValue('');
+  await user.click(insert);
   await user.selectOptions(line.getByLabelText('Send to'), 'An address held in a field');
   await user.click(one.getByRole('button', { name: 'Add address' }));
   await user.type(one.getByLabelText('Message'), 'x');
@@ -277,7 +291,7 @@ test('a field gone or renamed since the save is shown as the server prints it an
   renderApp(<App />, '/automations/au4/edit');
   const one = within(await screen.findByRole('group', { name: 'Action 1' }));
   expect(one.getByLabelText('Subject')).toHaveValue(`{${FIELD_GONE_NAME}} is now {Status}`);
-  expect(one.getByLabelText('Subject')).toHaveAccessibleDescription(noSuchField(FIELD_GONE_NAME));
+  expect(one.getByLabelText('Subject')).toHaveAccessibleDescription(said(noSuchField(FIELD_GONE_NAME)));
   const recipient = within(one.getByRole('group', { name: 'Address 1' })).getByLabelText('Field');
   expect(recipient).toHaveDisplayValue(FIELD_GONE_NAME);
   expect(recipient).toHaveAccessibleDescription(AUTOMATION_MESSAGES.toField);
@@ -290,9 +304,10 @@ test('a field whose name holds a brace is not offered to insert, and the hint un
     'GET /api/automations/au3': { body: { ...view(overdue), table: braced } } });
   renderApp(<App />, '/automations/au3/edit');
   const one = within(await screen.findByRole('group', { name: 'Action 1' }));
-  expect(options(one.getByLabelText('Insert a field in the message'))).not.toContain('Cost {est}');
-  expect(options(one.getByLabelText('Insert a field in the subject'))).not.toContain('Cost {est}');
+  expect(options(one.getByLabelText('Field to insert'))).not.toContain('Cost {est}');
   expect(one.getByText(TEMPLATE_NAME_HINT)).toBeInTheDocument();
+  // Both boxes say both hints.
+  for (const box of ['Subject', 'Message']) expect(one.getByLabelText(box)).toHaveAccessibleDescription(`${PLACEHOLDER_HINT} ${TEMPLATE_NAME_HINT}`);
 });
 
 test('the hint about braces is not shown when every field can be named', async () => {
@@ -318,4 +333,104 @@ test('a schedule with no record keeps a line sent to a field listed as it is, an
   // Once it is an address, the field is no longer offered.
   expect(options(line.getByLabelText('Send to'))).toEqual(['An address']);
   expect(line.getByLabelText('Address')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.address);
+});
+
+test('Insert with no field chosen is held and says to choose one, afresh each press; choosing a field frees it', async () => {
+  mockApi(base);
+  renderApp(<App />, '/automations/au3/edit');
+  const user = userEvent.setup();
+  const one = within(await screen.findByRole('group', { name: 'Action 1' }));
+  const insert = one.getByRole('button', { name: 'Insert into Message' });
+  expect(insert).toHaveAttribute('aria-disabled', 'true');
+  expect(insert).not.toBeDisabled();
+  await user.click(insert);
+  const status = one.getByText(CHOOSE_FIELD_TO_INSERT);
+  expect(status.closest('[role="status"]')).not.toBeNull();
+  // From the keyboard too, and said again as new words.
+  act(() => insert.focus());
+  await user.keyboard('{Enter}');
+  await vi.waitFor(() => expect(one.getByText(CHOOSE_FIELD_TO_INSERT)).not.toBe(status));
+  expect(insert).toHaveFocus();
+  expect(one.getByLabelText('Message')).toHaveValue('Machine: {Equipment}\nDue: {Due}');
+  await user.selectOptions(one.getByLabelText('Field to insert'), 'Title');
+  expect(insert).not.toHaveAttribute('aria-disabled');
+  expect(one.queryByText(CHOOSE_FIELD_TO_INSERT)).toBeNull();
+  // The button says where the field goes: the box that last had focus.
+  await user.click(one.getByLabelText('Subject'));
+  expect(one.getByRole('button', { name: 'Insert into Subject' })).toBe(insert);
+  await user.click(one.getByLabelText('Message'));
+  expect(one.getByRole('button', { name: 'Insert into Message' })).toBe(insert);
+});
+
+test('removing an address puts focus on the next one, and removing the last of two on the one before it', async () => {
+  mockApi({ ...base, 'GET /api/automations/au5': { body: view(dueSoon) } });
+  renderApp(<App />, '/automations/au5/edit');
+  const user = userEvent.setup();
+  const one = within(await screen.findByRole('group', { name: 'Action 1' }));
+  await user.click(one.getByRole('button', { name: 'Add address' }));
+  await user.type(within(one.getByRole('group', { name: 'Address 3' })).getByLabelText('Address'), 'yard@example.com');
+  // The middle one of three: the next takes its place, and focus.
+  await user.click(one.getByRole('button', { name: 'Remove address 2' }));
+  const second = within(one.getByRole('group', { name: 'Address 2' }));
+  await vi.waitFor(() => expect(second.getByLabelText('Send to')).toHaveFocus());
+  expect(second.getByLabelText('Address')).toHaveValue('yard@example.com');
+  // The last of two: the one before it.
+  await user.click(one.getByRole('button', { name: 'Remove address 2' }));
+  await vi.waitFor(() => expect(within(one.getByRole('group', { name: 'Address 1' })).getByLabelText('Send to')).toHaveFocus());
+  expect(one.queryByRole('group', { name: 'Address 2' })).toBeNull();
+});
+
+test('an address box asks for an address as typed: no capitals added, nothing filled in', async () => {
+  mockApi(base);
+  renderApp(<App />, '/automations/au3/edit');
+  const address = within(within(await screen.findByRole('group', { name: 'Action 1' })).getByRole('group', { name: 'Address 1' })).getByLabelText('Address');
+  expect(address).toHaveAttribute('type', 'email');
+  expect(address).toHaveAttribute('inputmode', 'email');
+  expect(address).toHaveAttribute('autocomplete', 'off');
+  expect(address).toHaveAttribute('autocapitalize', 'none');
+});
+
+const crewed = { ...base, ...withCrew };
+
+test('a stored email with odd recipients and templates, opened and saved untouched, goes back byte for byte', async () => {
+  const odd: AutomationDef = { ...overdue, actions: [{ id: 'ac1', kind: 'email',
+    to: [{ kind: 'person', fieldId: 'f_who' }, { kind: 'address', address: 'BOSS@EXAMPLE.COM' }, { kind: 'field', fieldId: 'f_foreman' },
+      { kind: 'address', address: 'BOSS@EXAMPLE.COM' }],
+    subject: '  Due\t{ Due } 🙂 שלום {{ } ', body: 'a\r\n\r\n{Title}  \r\nb\t}' }] };
+  mockApi({ ...crewed, 'GET /api/automations/au3': { body: { ...view(odd), table: crew } }, 'PATCH /api/automations/au3': { body: { ...odd, version: 2 } } });
+  renderApp(<App />, '/automations/au3/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('group', { name: 'Action 1' });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'PATCH')).toBe(true));
+  const { id: _i, appId: _a, tableId: _t, version: _v, offReason: _o, ...oddInput } = odd;
+  expect(String(fetchMock.mock.calls.find((c) => c[1]?.method === 'PATCH')![1]?.body)).toBe(JSON.stringify({ ...oddInput, version: 1 }));
+});
+
+test('Field to insert leaves out names that cannot be written in braces, a line break or U+2028 among them, and offers a person field', async () => {
+  const odd: TableDef = { ...crew, fields: [...crew.fields, field('f_two', 't20', 'Two\nlines', 'text', null, 10), field('f_sep', 't20', 'Para\u2028graph', 'text', null, 11)] };
+  mockApi({ ...crewed, 'GET /api/apps/app1/tables': { body: farmTables.map((t) => (t.id === odd.id ? odd : t)) },
+    'GET /api/automations/au3': { body: { ...view(overdue), table: odd } } });
+  renderApp(<App />, '/automations/au3/edit');
+  const one = within(await screen.findByRole('group', { name: 'Action 1' }));
+  expect(options(one.getByLabelText('Field to insert'))).toEqual(['Choose a field', 'Title', 'Equipment', 'Status', 'Due', 'Cost', 'Done', 'Closed on', 'Foreman email', 'Assigned to']);
+  // The hint names every cause.
+  expect(one.getByText("A field whose name contains {, } or a line break can't be used here.")).toBeInTheDocument();
+});
+
+test('a template typed with odd spaces and braces is sent as typed', async () => {
+  mockApi({ ...base, 'PATCH /api/automations/au3': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
+  renderApp(<App />, '/automations/au3/edit');
+  const user = userEvent.setup();
+  const one = within(await screen.findByRole('group', { name: 'Action 1' }));
+  const subject = '  { title }\t{{ }} {due}  ';
+  const message = ' \n{ Cost }\t\t{{ Equipment }\n} ';
+  await user.clear(one.getByLabelText('Subject'));
+  await typeText(user, one.getByLabelText('Subject'), subject);
+  await user.clear(one.getByLabelText('Message'));
+  await typeText(user, one.getByLabelText('Message'), message);
+  expect(one.getByLabelText('Subject')).toHaveValue(subject);
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'PATCH')).toBe(true));
+  expect(body('PATCH').actions[0]).toEqual({ ...overdue.actions[0], subject, body: message });
 });

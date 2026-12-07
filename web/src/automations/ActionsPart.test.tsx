@@ -1,7 +1,7 @@
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AUTOMATION_MESSAGES, requiredMissing } from '@shortline/shared/automations';
-import { FILTER_MESSAGES } from '@shortline/shared/filter';
+import { FIELD_GONE_NAME, FILTER_MESSAGES } from '@shortline/shared/filter';
 import { App } from '../App';
 import { machine } from '../tables/fixtures';
 import { FIX_PARTS } from '../reports/ReportDesigner';
@@ -289,6 +289,8 @@ test('a refusal at a typed link is said by the control that has focus: Change, t
   const search = line.getByRole('searchbox', { name: 'Search for Value' });
   await vi.waitFor(() => expect(search).toHaveFocus());
   expect(search).toHaveAccessibleDescription(FILTER_MESSAGES.recordGone);
+  // Said by the control that has focus, and not again by the picker around it.
+  expect(line.getByRole('group', { name: 'Value' })).not.toHaveAttribute('aria-describedby');
 });
 
 test('a typed link to a record that no longer exists is marked at its Value and Save waits until another is chosen', async () => {
@@ -309,6 +311,24 @@ test('a typed link to a record that no longer exists is marked at its Value and 
   await vi.waitFor(() => expect(patched()).toHaveLength(1));
   const { id: _i, appId: _a, tableId: _t, version: _v, offReason: _o, ...chosen } = withLink('JD 8245R');
   expect(patched()[0]).toEqual({ ...chosen, version: 4 });
+});
+
+test('a typed link to a record that no longer exists can be cleared, without choosing another, and the mark lifts', async () => {
+  mockApi({ ...base, 'GET /api/automations/au2': { body: view(withLink(null)) }, 'PATCH /api/automations/au2': { body: { ...closeDone, version: 5 } } });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  const line = within(within(await screen.findByRole('group', { name: 'Action 1' })).getByRole('group', { name: 'Field 2' }));
+  const clear = line.getByRole('button', { name: 'Clear' });
+  expect(clear).toHaveAccessibleDescription(FILTER_MESSAGES.recordGone);
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await user.click(clear);
+  expect(line.queryByText(FILTER_MESSAGES.recordGone)).toBeNull();
+  expect(line.queryByRole('button', { name: 'Clear' })).toBeNull();
+  await vi.waitFor(() => expect(line.getByRole('searchbox', { name: 'Search for Value' })).toHaveFocus());
+  expect(line.getByRole('searchbox', { name: 'Search for Value' })).not.toHaveAttribute('aria-describedby');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(patched()).toHaveLength(1));
+  expect(patched()[0].actions[0].values[1]).toEqual({ fieldId: 'f_machine', source: { from: 'fixed', value: null } });
 });
 
 test('while a save is out a typed link and a yes or no take no change', async () => {
@@ -369,6 +389,59 @@ test('a field that cannot be set is marked under Field, and a table no longer in
   expect(inAction(2).getByLabelText('Table')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.addTable);
 });
 
+const goneTableLines = [{ fieldId: 'f_hmachine', source: { from: 'field' as const, fieldId: 'f_machine' } },
+  { fieldId: 'f_hcost', source: { from: 'fixed' as const, value: '120.50' } }];
+const lineTexts = (line: HTMLElement) => [...line.querySelectorAll('select, input')].map((el) =>
+  (el instanceof HTMLSelectElement ? el.selectedOptions[0]?.textContent : (el as HTMLInputElement).value));
+
+test('a table no longer in the app is said once, at Table; its fields to set are shown as they were stored', async () => {
+  const stale = { ...closeDone, actions: [closeDone.actions[0]!, { ...closeDone.actions[1]!, tableId: 't99', values: goneTableLines }] };
+  mockApi({ ...base, 'GET /api/automations/au2': { body: view(stale) } });
+  renderApp(<App />, '/automations/au2/edit');
+  const two = await screen.findByRole('group', { name: 'Action 2' });
+  const table = within(two).getByLabelText('Table');
+  expect(table).toHaveDisplayValue(TABLE_GONE_NAME);
+  expect(table).toHaveAccessibleDescription(AUTOMATION_MESSAGES.addTable);
+  expect(within(two).getAllByText(AUTOMATION_MESSAGES.addTable)).toHaveLength(1);
+  const first = within(two).getByRole('group', { name: 'Field 1' });
+  const second = within(two).getByRole('group', { name: 'Field 2' });
+  // Each line's field is not known, so it is named once with the gone-field words; its stored id is never shown; what it
+  // is set to is shown as stored, the typed value in a box that takes no change.
+  expect(lineTexts(first)).toEqual([FIELD_GONE_NAME, 'A field of this record', 'Equipment']);
+  expect(lineTexts(second)).toEqual([FIELD_GONE_NAME, 'A typed value', '120.50']);
+  expect(within(second).getByLabelText('Value')).toHaveAttribute('readonly');
+  expect(two).not.toHaveTextContent(/f_h/);
+  // No line is marked as if a field had gone from a table that is still there.
+  for (const line of [first, second]) {
+    for (const control of line.querySelectorAll('select, input')) expect(control).not.toHaveAttribute('aria-invalid');
+    expect(line.querySelector('.field-error')).toBeNull();
+  }
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  expect(announced()).toContain(`${FIX_PARTS}.`);
+});
+
+test('a table found gone by the server: focus at Table, which then says it is gone, and nothing changed was sent', async () => {
+  const stored = { ...closeDone, actions: [closeDone.actions[0]!, { ...closeDone.actions[1]!, values: goneTableLines }] };
+  mockApi({ ...base, 'GET /api/automations/au2': { body: view(stored) },
+    'PATCH /api/automations/au2': refusedAt({ 'actions.1.tableId': AUTOMATION_MESSAGES.addTable }) });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  const two = within(await screen.findByRole('group', { name: 'Action 2' }));
+  expect(two.getByLabelText('Table')).toHaveDisplayValue('Service History');
+  // The app's tables, read again after the refusal, no longer hold Service History.
+  mockApi({ ...base, 'GET /api/automations/au2': { body: view(stored) }, 'GET /api/apps/app1/tables': { body: farmTables.filter((t) => t.id !== 't30') },
+    'PATCH /api/automations/au2': refusedAt({ 'actions.1.tableId': AUTOMATION_MESSAGES.addTable }) });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(two.getByLabelText('Table')).toHaveFocus());
+  await vi.waitFor(() => expect(two.getByLabelText('Table')).toHaveDisplayValue(TABLE_GONE_NAME));
+  expect(two.getByLabelText('Table')).toHaveFocus();
+  expect(two.getByLabelText('Table')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.addTable);
+  expect(lineTexts(two.getByRole('group', { name: 'Field 2' }))).toEqual([FIELD_GONE_NAME, 'A typed value', '120.50']);
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  const { id: _i, appId: _a, tableId: _t, version: _v, offReason: _o, ...sent } = stored;
+  expect(patched()).toEqual([{ ...sent, version: 4 }]);
+});
+
 test('a refusal about the record to change or the fields to set puts focus there', async () => {
   mockApi({ ...base, 'PATCH /api/automations/au2': refusedAt({ 'actions.0.linkFieldId': AUTOMATION_MESSAGES.linkField }) });
   renderApp(<App />, '/automations/au2/edit');
@@ -382,6 +455,21 @@ test('a refusal about the record to change or the fields to set puts focus there
   const fields = inAction(2).getByRole('group', { name: 'Fields to set' });
   await vi.waitFor(() => expect(fields).toHaveFocus());
   expect(fields).toHaveAccessibleDescription(requiredMissing(['Machine']));
+});
+
+test('messages from the server about two actions put focus on the first in the page, whatever their order in the answer', async () => {
+  // Action 2's message comes first in the answer; Action 1 is first on the page.
+  mockApi({ ...base, 'PATCH /api/automations/au2': refusedAt({ 'actions.1.values': requiredMissing(['Machine']), 'actions.0.linkFieldId': AUTOMATION_MESSAGES.linkField }) });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  const one = within(await screen.findByRole('group', { name: 'Action 1' }));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(one.getByLabelText('Record')).toHaveFocus());
+  expect(inAction(2).getByRole('group', { name: 'Fields to set' })).toHaveAccessibleDescription(requiredMissing(['Machine']));
+  // In one action, the part first in the page: its Table, before a field set in it.
+  mockApi({ ...base, 'PATCH /api/automations/au2': refusedAt({ 'actions.1.values.1': 'The cost is refused', 'actions.1.tableId': AUTOMATION_MESSAGES.addTable }) });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(inAction(2).getByLabelText('Table')).toHaveFocus());
 });
 
 test('from Increased by to Decreased by, the field it is by stays', async () => {

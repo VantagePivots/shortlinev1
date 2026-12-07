@@ -5,7 +5,7 @@ import { App } from '../App';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { addNet, closeDone, overdue, run, summaries } from './fixtures';
 import {
-  AUTOMATION_GONE, CHOOSE_ANOTHER, NO_OLDER_RUNS, NO_RUNS, NO_RUNS_MATCH, RUNS_AS, RUNS_STALE, RUN_AGAIN_ALREADY, RUN_GONE, RUN_SET, RUN_UNSURE, THIS_AUTOMATION,
+  AUTOMATION_GONE, CHOOSE_ANOTHER, NO_OLDER_RUNS, NO_RUNS, NO_RUNS_MATCH, RUNS_AS, RUNS_STALE, RUN_AGAIN_ALREADY, RUN_GONE, RUN_SET, RUN_UNKNOWN, RUN_UNSURE, THIS_AUTOMATION,
 } from './RunLogPage';
 
 const RUNS = 'GET /api/apps/app1/automation-runs';
@@ -478,4 +478,62 @@ test('when the apps list cannot be read its Try again stays with its failure whi
   mockApi({ ...base, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'member' }] } });
   await user.click(retry);
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Not found' })).toHaveFocus());
+});
+
+test('a Run again answered with this run still failed at the same attempt is not taken as run again: the run is read', async () => {
+  mockApi(base);
+  renderApp(<App />, '/apps/app1/automations/runs');
+  const user = userEvent.setup();
+  const first = await screen.findByRole('article', { name: 'Add net to inventory, 2026-12-10 06:00' });
+  mockApi({ ...base, [AGAIN]: { body: failed }, [RUN]: { body: { ...failed, status: 'queued', canRunAgain: false, attempt: 2 } } });
+  await user.click(within(first).getByRole('button', { name: 'Run again' }));
+  expect(await screen.findByText(RUN_SET)).toHaveAttribute('role', 'status');
+  expect(fetchMock.mock.calls.map((c) => String(c[0])).at(-1)).toBe('/api/automation-runs/41');
+  expect(first.querySelector('.run-status')).toHaveTextContent('Waiting to run');
+  expect(screen.queryByText(RUN_AGAIN_ALREADY)).not.toBeInTheDocument();
+});
+
+test('Run again does not clear what a filter read that failed said: only a new read the person starts does', async () => {
+  mockApi(base);
+  renderApp(<App />, '/apps/app1/automations/runs');
+  const user = userEvent.setup();
+  const first = await screen.findByRole('article', { name: 'Add net to inventory, 2026-12-10 06:00' });
+  // Only the stopped runs cannot be read: the runs drawn, read again as their filter comes back, are read.
+  const refused = { status: 422, body: { error: { code: 'invalid', message: 'Turn the automation on to run this again.' } } };
+  mockRuns({ ...base, [AGAIN]: refused }, (query) => (query.get('result') === 'stopped' ? busy : { body: page }));
+  await user.selectOptions(screen.getByLabelText('Result'), 'Stopped');
+  expect(await screen.findByRole('alert')).toHaveTextContent(RUNS_STALE);
+  await vi.waitFor(() => expect(screen.getByLabelText('Result')).toHaveValue(''));
+  await vi.waitFor(() => expect(asked().at(-1)).toBe('/api/apps/app1/automation-runs'));
+  expect(screen.getByRole('alert')).toHaveTextContent(RUNS_STALE);
+  await user.click(within(first).getByRole('button', { name: 'Run again' }));
+  await vi.waitFor(() => expect(screen.getAllByRole('alert').map((a) => a.textContent)).toEqual([
+    `${RUNS_STALE} Someone else is changing this app. Try again.`, 'Not run again. Turn the automation on to run this again.']));
+  await user.click(screen.getByRole('button', { name: 'Check again' }));
+  await vi.waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+});
+
+test('when the automations arrive and show the address\'s automation gone, focus on Try again goes to the Automation select', async () => {
+  const filterRefused = { status: 422, body: { error: { code: 'invalid', message: 'Choose an automation of this app and a result' } } };
+  const gate = mockApiHolding({ ...base, [RUNS]: filterRefused }, 'GET /api/apps/app1/automations');
+  renderApp(<App />, '/apps/app1/automations/runs?automation=au9');
+  const tryAgain = await screen.findByRole('button', { name: 'Try again' });
+  act(() => tryAgain.focus());
+  await act(async () => { gate.release(); });
+  expect(await screen.findByText(CHOOSE_ANOTHER)).toBeInTheDocument();
+  await vi.waitFor(() => expect(screen.getByLabelText('Automation')).toHaveFocus());
+  expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+});
+
+test('a refusal that the run is not failed, when the run cannot then be read, says it is not known without saying no answer came', async () => {
+  mockApi(base);
+  renderApp(<App />, '/apps/app1/automations/runs');
+  const user = userEvent.setup();
+  const first = await screen.findByRole('article', { name: 'Add net to inventory, 2026-12-10 06:00' });
+  const button = within(first).getByRole('button', { name: 'Run again' });
+  mockApi({ ...base, [AGAIN]: { status: 409, body: { error: { code: 'conflict', message: 'Only a failed run can be run again.' } } }, [RUN]: busy });
+  await user.click(button);
+  expect(await screen.findByRole('alert')).toHaveTextContent(RUN_UNKNOWN);
+  expect(RUN_UNKNOWN).toBe("It isn't known whether this will run again. Check again to see.");
+  expect(button).toHaveFocus();
 });

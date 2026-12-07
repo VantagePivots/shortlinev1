@@ -289,15 +289,17 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
   // A new automation's table is fixed once the design has a condition or an action that names its fields.
   const tableFixed = design.filter.conditions.length > 0 || design.actions.length > 0;
 
-  // After a failed save: to the name box when its message is there, else to the first part with one, else to the alert
+  // After a failed save: to the name box when its message is there, else to the first part with one in the page, else to the alert
   // in the bar beside Save. While a dialog is over the page (a session that ended) the dialog keeps focus; when it
   // closes, focus comes here unless it went somewhere of its own.
   useEffect(() => {
     if (failures === 0 || !failure) return;
     const target = (): HTMLElement | null => {
       if (failure.fields.name) return document.querySelector<HTMLInputElement>('.automation-design [data-name] input');
-      const first = Object.keys(failure.fields)[0];
-      return (first ? placeControl(first) : null) ?? alertBox.current;
+      // The places' controls in page order, by action and then by part, whatever order the answer gave them in.
+      const controls = Object.keys(failure.fields).map(placeControl).filter((el): el is HTMLElement => el !== null)
+        .sort((a, b) => (a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+      return controls[0] ?? alertBox.current;
     };
     const blocked = () => document.querySelector('[aria-modal="true"]') !== null || document.querySelector('.automation-design')?.closest('[inert]') != null;
     if (!blocked()) {
