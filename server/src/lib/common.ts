@@ -3,16 +3,18 @@ import { LONE_SURROGATE } from '@shortline/shared/files';
 import { AppError } from '../errors.js';
 
 const MAX_NAME = 80;
+/** What every name check says of a name that is too long. */
+export const MSG_NAME = 'Keep the name under 80 characters';
 /** Half of a surrogate pair: the database cannot hold it, and the driver would write it as another character. */
 const HALF_PAIR = new RegExp(LONE_SURROGATE.source);   // without the `g` flag, so `test` keeps no position between calls
 
-export type NameKind = 'App' | 'Table' | 'Field' | 'Form' | 'Report' | 'Business';
+export type NameKind = 'App' | 'Table' | 'Field' | 'Form' | 'Report' | 'Business' | 'Role' | 'Your';
 
 /** Trims a customer-typed name; returns it, or the message saying what is wrong. `what` only words the message. */
 export function checkName(raw: unknown, what: NameKind): { name: string } | { problem: string } {
   const name = typeof raw === 'string' ? raw.trim() : '';
   if (!name) return { problem: `${what} name can't be blank` };
-  if (name.length > MAX_NAME) return { problem: 'Keep the name under 80 characters' };
+  if (name.length > MAX_NAME) return { problem: MSG_NAME };
   if (/\p{Cc}/u.test(name) || HALF_PAIR.test(name)) return { problem: `${what} name contains a character that can't be used` };
   return { name };
 }

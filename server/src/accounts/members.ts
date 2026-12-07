@@ -21,12 +21,16 @@ export async function listMembers(pool: Pool, accountId: string): Promise<Member
   return rows.map((r) => ({ userId: r.id, email: r.email, isOwner: r.is_owner, pending: r.pending }));
 }
 
-export async function inviteMember(deps: AuthDeps, accountId: string, accountName: string, email: string): Promise<void> {
+/** Invites a person to the account by email, under the name the owner typed for them (null for none). */
+export async function inviteMember(
+  deps: AuthDeps, accountId: string, accountName: string, email: string, name: string | null = null,
+): Promise<void> {
   const token = newToken();
   const userId = randomUUID();
   try {
     await withTransaction(deps.pool, async (c) => {
-      await c.query('insert into core.users (id, account_id, email, is_owner) values ($1, $2, $3, false)', [userId, accountId, email]);
+      await c.query('insert into core.users (id, account_id, email, is_owner, name) values ($1, $2, $3, false, $4)',
+        [userId, accountId, email, name]);
       await c.query(
         `insert into core.email_tokens (id, user_id, purpose, token_hash, expires_at)
          values ($1, $2, 'invite', $3, now() + make_interval(days => $4))`,
@@ -50,8 +54,11 @@ export async function inviteMember(deps: AuthDeps, accountId: string, accountNam
   }
 }
 
-/** Spends the invite token, sets the password, verifies the email and starts a session. */
-export async function acceptInvite(deps: AuthDeps, token: string, password: string): Promise<{ token: string }> {
+/**
+ * Spends the invite token, sets the password, verifies the email and starts a session. A name given replaces the one the
+ * person was invited under; none keeps it.
+ */
+export async function acceptInvite(deps: AuthDeps, token: string, password: string, name: string | null = null): Promise<{ token: string }> {
   const passwordHash = await hashPassword(password);
   return withTransaction(deps.pool, async (c) => {
     const { rows } = await c.query<{ user_id: string }>(
@@ -63,8 +70,9 @@ export async function acceptInvite(deps: AuthDeps, token: string, password: stri
     const row = rows[0];
     if (!row) throw new AppError('invalid', MSG_INVITE_INVALID);
     await c.query(
-      'update core.users set password_hash = $2, email_verified_at = coalesce(email_verified_at, now()) where id = $1',
-      [row.user_id, passwordHash],
+      `update core.users set password_hash = $2, email_verified_at = coalesce(email_verified_at, now()), name = coalesce($3, name)
+       where id = $1`,
+      [row.user_id, passwordHash, name],
     );
     return { token: await createSession(c, row.user_id) };
   });

@@ -36,7 +36,7 @@ let dummyHash: Promise<string> | undefined;
 
 export async function signUp(
   deps: AuthDeps,
-  input: { email: string; password: string; accountName: string; timeZone?: unknown },
+  input: { email: string; password: string; accountName: string; name?: string | null; timeZone?: unknown },
 ): Promise<{ userId: string; accountId: string }> {
   const passwordHash = await hashPassword(input.password);
   const accountId = randomUUID();
@@ -48,8 +48,8 @@ export async function signUp(
         [accountId, input.accountName, await knownTimeZone(c, input.timeZone)]);
       await createTenantSchema(c, accountId);
       await c.query(
-        'insert into core.users (id, account_id, email, password_hash, is_owner) values ($1, $2, $3, $4, true)',
-        [userId, accountId, input.email, passwordHash],
+        'insert into core.users (id, account_id, email, password_hash, is_owner, name) values ($1, $2, $3, $4, true, $5)',
+        [userId, accountId, input.email, passwordHash, input.name ?? null],
       );
       await c.query(
         `insert into core.email_tokens (id, user_id, purpose, token_hash, expires_at)

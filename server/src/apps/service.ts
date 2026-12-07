@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { AppDef } from '@shortline/shared';
-import type { Pool } from '../db.js';
+import { withTransaction, type Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { isUniqueViolation, notFound } from '../lib/common.js';
 import { designTransaction, dropTableInTransaction } from '../schema/service.js';
@@ -56,8 +56,16 @@ export async function deleteApp(pool: Pool, appId: string): Promise<void> {
   });
 }
 
+/**
+ * Makes the person an App admin of the app, and takes away any role they held in it: a person has one place in an app.
+ * The insert comes first, so the app row its foreign key reads is reached before any member row, the lock order every
+ * design change keeps.
+ */
 export async function addAdmin(pool: Pool, appId: string, userId: string): Promise<void> {
-  await pool.query('insert into core.app_admins (app_id, user_id) values ($1, $2) on conflict do nothing', [appId, userId]);
+  await withTransaction(pool, async (c) => {
+    await c.query('insert into core.app_admins (app_id, user_id) values ($1, $2) on conflict do nothing', [appId, userId]);
+    await c.query('delete from core.app_members where app_id = $1 and user_id = $2', [appId, userId]);
+  });
 }
 
 export async function removeAdmin(pool: Pool, appId: string, userId: string): Promise<void> {

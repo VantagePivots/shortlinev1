@@ -1,4 +1,9 @@
+import { randomUUID } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { trackHarnesses } from './harness.js';
+import { hashPassword } from '../src/auth/passwords.js';
+import { hashToken } from '../src/auth/service.js';
 import { runMigrations } from '../src/migrate.js';
 
 const makeHarness = trackHarnesses();
@@ -7,8 +12,8 @@ test('migrations create the core tables and are safe to rerun', async () => {
   const h = await makeHarness();                       // already ran them once
   const { rows } = await h.pool.query(`select table_name from information_schema.tables where table_schema = 'core'`);
   expect(rows.map((r) => r.table_name as string).sort()).toEqual([
-    'accounts', 'app_admins', 'app_home_reports', 'apps', 'email_tokens', 'fields', 'file_removals', 'files', 'form_fields', 'forms',
-    'login_failures', 'reports', 'sessions', 'tables', 'users']);
+    'accounts', 'app_admins', 'app_home_reports', 'app_members', 'apps', 'email_tokens', 'fields', 'file_removals', 'files', 'form_fields',
+    'forms', 'login_failures', 'reports', 'roles', 'sessions', 'tables', 'users']);
   expect(await runMigrations(h.pool)).toEqual([]);
 });
 
@@ -154,4 +159,103 @@ test('010 keeps reports with their table, names unique within a table ignoring c
   expect((await h.pool.query(`select created_by from core.reports where name = 'By the member'`)).rows).toEqual([{ created_by: null }]);
   expect((await h.app.inject({ method: 'DELETE', url: `/api/tables/${t.id}`, headers: { cookie: o.cookie } })).statusCode).toBe(204);
   expect((await h.pool.query('select count(*)::int as n from core.reports')).rows[0].n).toBe(0);
+});
+
+test('012 keeps everyone of a stage 4 database where they were: the owner and App admins in the app, and members and invitations out', async () => {
+  const h = await makeHarness();
+  // Back to a database as stage 4 left it: every migration before 012, applied and recorded as runMigrations does.
+  await h.pool.query('drop schema core cascade');
+  await h.pool.query('delete from public.schema_migrations');
+  const dir = fileURLToPath(new URL('../migrations', import.meta.url));
+  for (const file of (await readdir(dir)).filter((f) => f.endsWith('.sql') && f < '012').sort()) {
+    await h.pool.query(await readFile(`${dir}/${file}`, 'utf8'));
+    await h.pool.query('insert into public.schema_migrations (name) values ($1)', [file]);
+  }
+  // An account planted as the code before this stage wrote one: users without names, an App admin, a member who is
+  // neither, and an invitation not yet taken up.
+  const accountId = randomUUID();
+  const appId = randomUUID();
+  const password = 'correct horse 1';
+  const hash = await hashPassword(password);
+  await h.pool.query(`insert into core.accounts (id, name) values ($1, 'Calaway Farms')`, [accountId]);
+  await h.pool.query('insert into core.apps (id, account_id, name) values ($1, $2, $3)', [appId, accountId, 'Shop']);
+  const user = async (email: string, isOwner: boolean, passwordHash: string | null) => {
+    const id = randomUUID();
+    await h.pool.query(`insert into core.users (id, account_id, email, password_hash, is_owner, email_verified_at)
+      values ($1, $2, $3, $4, $5, case when $4::text is null then null else now() end)`, [id, accountId, email, passwordHash, isOwner]);
+    return id;
+  };
+  const owner = await user('owner@example.com', true, hash);
+  const admin = await user('admin@example.com', false, hash);
+  const member = await user('member@example.com', false, hash);
+  const invited = await user('invited@example.com', false, null);
+  await h.pool.query('insert into core.app_admins (app_id, user_id) values ($1, $2)', [appId, admin]);
+  await h.pool.query(`insert into core.email_tokens (id, user_id, purpose, token_hash, expires_at)
+    values ($1, $2, 'invite', $3, now() + interval '7 days')`, [randomUUID(), invited, hashToken('planted invitation')]);
+
+  expect(await runMigrations(h.pool)).toEqual(['012_roles.sql']);
+
+  // No one has a name yet, so each is shown by their email; no one holds a role.
+  expect((await h.pool.query('select count(*)::int as n from core.users where name is not null')).rows[0].n).toBe(0);
+  expect((await h.pool.query('select count(*)::int as n from core.app_members')).rows[0].n).toBe(0);
+  const signIn = async (email: string) => {
+    const res = await h.app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password } });
+    expect(res.statusCode).toBe(200);
+    return String(res.headers['set-cookie']).split(';')[0]!;
+  };
+  const apps = async (cookie: string) => (await h.app.inject({ method: 'GET', url: '/api/apps', headers: { cookie } })).json();
+  const people = async (cookie: string) => h.app.inject({ method: 'GET', url: `/api/apps/${appId}/people`, headers: { cookie } });
+  const expected = [{ userId: admin, name: 'admin@example.com' }, { userId: owner, name: 'owner@example.com' }];
+  // The owner and the App admin open the app as before and are its people.
+  for (const email of ['owner@example.com', 'admin@example.com']) {
+    const cookie = await signIn(email);
+    expect(await apps(cookie)).toEqual([{ id: appId, name: 'Shop' }]);
+    expect((await people(cookie)).json()).toEqual(expected);
+  }
+  // The member still opens no app; the invitation still works, and the person who takes it up is not let in either.
+  const memberCookie = await signIn('member@example.com');
+  expect(await apps(memberCookie)).toEqual([]);
+  expect((await people(memberCookie)).statusCode).not.toBe(200);
+  const accepted = await h.app.inject({ method: 'POST', url: '/api/auth/accept-invite', payload: { token: 'planted invitation', password } });
+  expect(accepted.statusCode).toBe(200);
+  const invitedCookie = String(accepted.headers['set-cookie']).split(';')[0]!;
+  expect(await apps(invitedCookie)).toEqual([]);
+  expect((await h.pool.query('select name from core.users where id = $1', [invited])).rows).toEqual([{ name: null }]);
+  expect((await h.app.inject({ method: 'GET', url: '/api/account/members', headers: { cookie: await signIn('owner@example.com') } })).json())
+    .toEqual([
+      { userId: owner, email: 'owner@example.com', isOwner: true, pending: false },
+      ...[[admin, 'admin@example.com'], [invited, 'invited@example.com'], [member, 'member@example.com']]
+        .map(([userId, email]) => ({ userId, email, isOwner: false, pending: false })),
+    ]);
+});
+
+test('012 holds a role to its own app, one place per person per app, and indexes what a role delete and a member removal read', async () => {
+  const h = await makeHarness();
+  const cols = await h.pool.query(`select column_name, is_nullable from information_schema.columns
+    where table_schema = 'core' and table_name = 'users' and column_name = 'name'`);
+  expect(cols.rows).toEqual([{ column_name: 'name', is_nullable: 'YES' }]);
+  const indexes = async (table: string) => (await h.pool.query(`select indexdef from pg_indexes where schemaname = 'core' and tablename = $1`, [table]))
+    .rows.map((r) => (r.indexdef as string).replace(/^.* USING btree /, '')).sort();
+  expect(await indexes('roles')).toEqual(['(app_id, id)', '(app_id, lower(name))', '(id)'].sort());
+  expect(await indexes('app_members')).toEqual(['(app_id, user_id)', '(role_id)', '(user_id)'].sort());
+  const o = await h.signUpVerified();
+  const appId = (await h.app.inject({ method: 'POST', url: '/api/apps', headers: { cookie: o.cookie }, payload: { name: 'Shop' } })).json().id;
+  const t = (await h.app.inject({ method: 'POST', url: `/api/apps/${appId}/tables`, headers: { cookie: o.cookie }, payload: { name: 'Jobs' } })).json();
+  await expect(h.pool.query(`insert into core.fields (id, table_id, name, type, position) values (gen_random_uuid(), $1, 'Assigned To', 'user', 0)`,
+    [t.id])).resolves.toBeDefined();
+  const role = (name: string) => h.pool.query(
+    `insert into core.roles (id, app_id, name, definition) values (gen_random_uuid(), $1, $2, '{"tables":{}}') returning id`, [appId, name]);
+  const crew = (await role('Crew')).rows[0].id as string;
+  await expect(role('CREW')).rejects.toMatchObject({ code: '23505' });
+  const office = (await role('Office')).rows[0].id as string;
+  expect((await h.pool.query('select version from core.roles where id = $1', [crew])).rows).toEqual([{ version: 1 }]);
+  const m = await h.invitedMember(o.cookie, 'miguel@example.com');
+  const give = (roleId: string) => h.pool.query('insert into core.app_members (app_id, user_id, role_id) values ($1, $2, $3)', [appId, m.userId, roleId]);
+  await give(crew);
+  await expect(give(office)).rejects.toMatchObject({ code: '23505' });
+  // A removed member's place goes with them, and a deleted app takes its roles.
+  await h.pool.query('delete from core.users where id = $1', [m.userId]);
+  expect((await h.pool.query('select count(*)::int as n from core.app_members')).rows[0].n).toBe(0);
+  await h.pool.query('delete from core.apps where id = $1', [appId]);
+  expect((await h.pool.query('select count(*)::int as n from core.roles')).rows[0].n).toBe(0);
 });

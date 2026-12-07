@@ -4,7 +4,9 @@ import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { authorize } from '../access/authorize.js';
 import { resolveAppContext } from '../access/context.js';
+import { appPeople } from '../accounts/people.js';
 import { isUuid, notFound, validateName } from '../lib/common.js';
+import { storeError } from '../records/store.js';
 import { readHome, saveHome } from './home.js';
 import {
   addAdmin, createApp, deleteApp, listAdmins, listApps, removeAdmin, renameApp,
@@ -36,6 +38,18 @@ export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool }): v
     if (ctx.role !== 'owner') throw new AppError('forbidden', 'Only the account owner can delete apps');
     await deleteApp(pool, ctx.appId);
     return reply.status(204).send();
+  });
+
+  // The people of the app, for anyone who can open it: whom a person field may name.
+  app.get<{ Params: { appId: string } }>('/api/apps/:appId/people', guard, async (req) => {
+    const ctx = await resolveAppContext(pool, req.me, req.params.appId);
+    const decision = await authorize(ctx, 'view', null);
+    if (!decision.allowed) throw new AppError('forbidden', "You don't have access to this app");
+    try {
+      return await appPeople(pool, ctx.accountId, ctx.appId);
+    } catch (err) {
+      throw storeError(err, app.log, 'people');
+    }
   });
 
   // The reports the app's home page shows: read by anyone who can open the app, changed by its designers.

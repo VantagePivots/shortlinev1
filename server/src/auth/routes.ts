@@ -50,10 +50,28 @@ const accountNameField = z.unknown().transform((raw, ctx) => {
   return checked.name;
 });
 
+/** Said under `name` when a person's name is too long: the words of every name check. */
+export { MSG_NAME } from '../lib/common.js';
+
+/**
+ * A person's name as others see it, on sign-up, an invitation and joining. Optional: absent is undefined, and null or
+ * blank is no name (null). Otherwise the rules of every name: trimmed, at most 80 characters, no control character.
+ */
+export const nameField = z.unknown().transform((raw, ctx): string | null => {
+  if (raw === null || (typeof raw === 'string' && raw.trim() === '')) return null;
+  const checked = checkName(raw, 'Your');
+  if ('problem' in checked) {
+    ctx.addIssue({ code: 'custom', message: checked.problem });
+    return z.NEVER;
+  }
+  return checked.name;
+}).optional();
+
 const signUpBody = z.object({
   email: emailField,
   password: passwordField,
   accountName: accountNameField,
+  name: nameField,
   timeZone: z.unknown().optional(),
 });
 const verifyBody = z.object({ token: z.string(MESSAGES.token).min(1, MESSAGES.token) });
