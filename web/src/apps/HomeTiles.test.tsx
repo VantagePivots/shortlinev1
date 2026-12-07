@@ -401,3 +401,37 @@ test('two reports of one name under two tables are each described by their table
   expect(links[0]).toHaveAccessibleDescription('Loads');
   expect(links[1]).toHaveAccessibleDescription('Work Orders');
 });
+
+describe('a role holder', () => {
+  const member = { ...base, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'member' }] } };
+  const viewOnly = { design: false, add: false, change: false, delete: false, export: false, readOnly: [] };
+
+  test('nothing invites a role holder to choose reports', async () => {
+    // The app has reports, none chosen.
+    mockApi({ ...member, 'GET /api/apps/app1/home': { body: { reportIds: [], version: 1 } } });
+    const answered = client();
+    const first = renderApp(<App />, '/apps/app1', answered);
+    expect(await screen.findByRole('link', { name: 'Open Loads by day' })).toBeInTheDocument();
+    await vi.waitFor(() => expect(answered.getQueryState(['app-home', 'app1'])?.status).toBe('success'));
+    expect(screen.queryByText(HOME_INVITE)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Choose reports' })).not.toBeInTheDocument();
+    expect(document.querySelector('.home-tiles')).toBeNull();
+    first.unmount();
+
+    // With reports chosen, the tiles are drawn, and there is still no way to choose.
+    mockApi(member);
+    renderApp(<App />, '/apps/app1');
+    expect(await tile('Loads by day')).toBeInTheDocument();
+    expect(screen.getAllByRole('article')).toHaveLength(3);
+    expect(screen.queryByRole('link', { name: 'Choose reports' })).not.toBeInTheDocument();
+  });
+
+  test('a tile that needs fixing says so, and links to Edit report only for someone who may design its table', async () => {
+    const broken = { status: 422, body: { error: { code: 'invalid', message: 'This report needs changing before it can run.' } } };
+    mockApi({ ...member, 'GET /api/reports/rp1': { body: { ...openView, table: { ...openView.table, access: viewOnly } } }, 'GET /api/reports/rp1/run': broken });
+    renderApp(<App />, '/apps/app1');
+    const list = await tile('Open work orders by machine');
+    expect(await within(list).findByText('This report needs changing before it can run.')).toBeInTheDocument();
+    expect(within(list).queryByRole('link', { name: 'Edit report' })).not.toBeInTheDocument();
+  });
+});

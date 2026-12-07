@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReportSummary, TableDef } from '@shortline/shared';
+import { rightsOf } from '../access';
 import { ApiFailure } from '../api/client';
 import { ConfirmDialog, deleteQuestion } from '../tables/Dialogs';
 import { failureMessage } from '../tables/saveFailure';
@@ -11,7 +12,7 @@ const LOADING = 'Loading reports...';
 /** Said before the failure when the list shown is the one read before. */
 const STALE = "The reports couldn't be read again, so this list may be out of date.";
 
-/** A table's reports, each to open, change or delete, and the way to make a new one. */
+/** A table's reports, each to open, and for someone who may design the table, to change or delete, and the way to make a new one. */
 export function ReportsSection({ table }: { table: TableDef }) {
   const queryClient = useQueryClient();
   const headingId = useId();
@@ -20,6 +21,7 @@ export function ReportsSection({ table }: { table: TableDef }) {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [refocus, setRefocus] = useState(0);
   const reports = useQuery({ queryKey: reportsKey(table.id), queryFn: () => fetchReports(table.id) });
+  const design = rightsOf(table).design;
   // The failure Try again is asking about again: it stays on screen, with its button held, until the list is answered.
   const [retrying, setRetrying] = useState<{ error: Error; at: number } | null>(null);
   // Set by Try again: once the list it asked for has come, its button is gone and focus goes to the heading.
@@ -99,16 +101,20 @@ export function ReportsSection({ table }: { table: TableDef }) {
               <span className="form-name">{report.name}</span>
               <span className="form-row-actions">
                 <Link className="button" to={`/reports/${report.id}`} aria-label={`Open ${report.name}`}>Open</Link>
-                <Link className="button" to={`/reports/${report.id}/edit`} aria-label={`Edit ${report.name}`}>Edit</Link>
-                <button type="button" className="danger" aria-label={`Delete ${report.name}`} onClick={() => { setDeleteError(null); setDeleting(report); }}>Delete</button>
+                {design ? (
+                  <>
+                    <Link className="button" to={`/reports/${report.id}/edit`} aria-label={`Edit ${report.name}`}>Edit</Link>
+                    <button type="button" className="danger" aria-label={`Delete ${report.name}`} onClick={() => { setDeleteError(null); setDeleting(report); }}>Delete</button>
+                  </>
+                ) : null}
               </span>
             </li>
           ))}
         </ul>
       ) : null}
-      <Link className="button" to={`/tables/${table.id}/reports/new`}>New report</Link>
+      {design ? <Link className="button" to={`/tables/${table.id}/reports/new`}>New report</Link> : null}
 
-      {deleting ? (
+      {design && deleting ? (
         <ConfirmDialog question={deleteQuestion(deleting.name)} busy={remove.isPending} error={deleteError} onConfirm={confirm} onCancel={() => setDeleting(null)} />
       ) : null}
     </section>

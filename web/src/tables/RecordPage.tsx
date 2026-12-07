@@ -3,8 +3,10 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { defaultForm } from '@shortline/shared/forms';
 import type { AttachmentValue, CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
+import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { mayWrite, rightsOf } from '../access';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
-import { AttachmentInput } from '../files/AttachmentInput';
+import { AttachmentFiles, AttachmentInput } from '../files/AttachmentInput';
 import { UploadsHold } from '../files/UploadsHold';
 import { useUploads, withUploadedFile } from '../files/useUploads';
 import { FormEntry } from '../forms/FormEntry';
@@ -23,6 +25,14 @@ import { fetchTable, recordKey, recordPath, tableKey, useRecordMutations } from 
 import { displayText, filesOf, isCalculated, isLinkValue, sameValue, toWire } from './values';
 
 const failureText = (err: unknown) => (err instanceof ApiFailure ? err.message : UNEXPECTED);
+
+/** Above a record's fields for someone whose role may view the table's records but not change them. */
+export const READ_ONLY_NOTE = 'Your role can view this record but not change it.';
+// A table with nothing to fill in: told how to change that only to someone who may design the table.
+const NO_FIELDS = 'This table has no fields yet.';
+const NO_FIELDS_DESIGN = `${NO_FIELDS} Add a field on the table page first.`;
+const NONE_TO_FILL = 'This table has no fields to fill in yet.';
+const NONE_TO_FILL_DESIGN = `${NONE_TO_FILL} Add a field on the table page first.`;
 
 interface FormProps {
   /** The page's heading, where focus lands when the save alert goes away holding it. */
@@ -49,6 +59,9 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
   const navigate = useNavigate();
   const mutations = useRecordMutations(table.id);
   const fields = [...table.fields].sort((a, b) => a.position - b.position);
+  const rights = rightsOf(table);
+  // The fields typed in: not calculated ones, nor those the reader's role does not let them change.
+  const writable = (field: FieldDef) => !isCalculated(field) && mayWrite(rights, field.id);
 
   const [values, setValues] = useState<Record<string, CellValue>>(() => ({ ...record.values }));
   const saved = record;
@@ -65,7 +78,7 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const label = saved.label;
-  const inputs = fields.filter((f) => !isCalculated(f)).map((f) => f.id);
+  const inputs = fields.filter(writable).map((f) => f.id);
   const offer = failed.offer;
   // A finished upload joins its field's files as they are then, so two finishing together both land.
   const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue, laterIds: readonly string[]) => {
@@ -103,13 +116,13 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
 
   async function save() {
     // While a file of the page is uploading nothing is sent (an Enter in a text box included); the status line says why.
-    if (busy || offer.lock || uploads.running) return;
+    if (busy || offer.lock || uploads.running || !rights.change) return;
     setBusy(true);
     setErrors({});
     failed.sending();
     setReloadError(null);
     try {
-      const changed = Object.fromEntries(fields.filter((f) => !isCalculated(f) && !sameValue(values[f.id] ?? null, saved.values[f.id] ?? null)).map((f) => [f.id, toWire(values[f.id] ?? null)]));
+      const changed = Object.fromEntries(fields.filter((f) => writable(f) && !sameValue(values[f.id] ?? null, saved.values[f.id] ?? null)).map((f) => [f.id, toWire(values[f.id] ?? null)]));
       if (Object.keys(changed).length > 0) await mutations.update(saved.id, saved.version, changed);
       failed.succeeded();
       leave.allowLeave();
@@ -151,15 +164,26 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
   }
 
   if (fields.length === 0) {
-    return <p className="hint">This table has no fields yet. Add a field on the table page first.</p>;
+    return <p className="hint">{rights.design ? NO_FIELDS_DESIGN : NO_FIELDS}</p>;
   }
 
   return (
     <form onSubmit={(e) => void submit(e)} noValidate className="record-form">
+      {rights.change ? null : <p className="hint">{READ_ONLY_NOTE}</p>}
       <fieldset disabled={offer.lock} className="record-lock">
         {fields.map((field) => {
           const id = `record-field-${field.id}`;
-          if (isCalculated(field)) {
+          // Files the reader may not change still open, each one.
+          if (!writable(field) && field.type === 'attachment' && filesOf(saved.values[field.id]).length > 0) {
+            return (
+              <div className="field" key={field.id}>
+                <span className="field-caption">{field.name}</span>
+                <AttachmentFiles files={filesOf(saved.values[field.id])} label={field.name} />
+              </div>
+            );
+          }
+          // A calculated field, and one the reader may not change, is its value as text.
+          if (!writable(field)) {
             return (
               <div className="field" key={field.id}>
                 <label htmlFor={id}>{field.name}</label>
@@ -198,13 +222,17 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
       {/* Outside the locked fields, so Reload can be pressed after a conflict; right above the buttons that were pressed. */}
       <SaveAlert landing={heading} offer={offer} message={reloadError} busy={busy} onTryAgain={() => void save()}
         reload={reloadRun ? { label: 'Reload', run: runReload } : null} />
-      <fieldset disabled={offer.lock} className="record-lock">
-        <div className="actions">
-          {/* Held while a save is out, so it keeps focus; off only while uploads are running or the record is locked. */}
-          <button type="submit" className="primary" disabled={uploads.running} {...holdProps(busy)}>Save</button>
-          <button type="button" className="danger" disabled={busy} onClick={() => { setDeleteError(null); setDeleting(true); }}>Delete</button>
-        </div>
-      </fieldset>
+      {rights.change || rights.delete ? (
+        <fieldset disabled={offer.lock} className="record-lock">
+          <div className="actions">
+            {/* Held while a save is out, so it keeps focus; off only while uploads are running or the record is locked. */}
+            {rights.change ? <button type="submit" className="primary" disabled={uploads.running} {...holdProps(busy)}>Save</button> : null}
+            {rights.delete ? (
+              <button type="button" className="danger" disabled={busy} onClick={() => { setDeleteError(null); setDeleting(true); }}>Delete</button>
+            ) : null}
+          </div>
+        </fieldset>
+      ) : null}
       <UploadsHold uploads={uploads} />
       {deleting ? (
         <ConfirmDialog
@@ -260,14 +288,21 @@ function NewRecordPage() {
   const queryClient = useQueryClient();
   const mutations = useRecordMutations(tableId);
   const table = useQuery({ queryKey: tableKey(tableId), queryFn: () => fetchTable(tableId) });
-  // Drawn from the table, and drawn again only when the table is fetched again.
-  const form = useMemo(() => (table.data ? defaultForm(table.data) : null), [table.data]);
+  // Drawn from the table, and drawn again only when the table is fetched again. A field the reader's role makes read-only
+  // is left out: a new entry cannot set it.
+  const form = useMemo(() => {
+    if (!table.data) return null;
+    const { readOnly } = rightsOf(table.data);
+    return defaultForm({ ...table.data, fields: table.data.fields.filter((f) => !readOnly.includes(f.id)) });
+  }, [table.data]);
+  const mayAdd = table.data ? rightsOf(table.data).add : false;
 
   const prefill = table.data ? prefillFrom(table.data, params) : null;
   const parent = useQuery({
     queryKey: recordKey(prefill?.target ?? '', prefill?.to ?? ''),
     queryFn: () => api<RecordDto>('GET', recordPath(prefill?.target ?? '', prefill?.to ?? '')),
-    enabled: prefill !== null,
+    // Nothing is read for an entry the reader may not make.
+    enabled: prefill !== null && mayAdd,
     retry: false,
     refetchOnMount: 'always',
     staleTime: Infinity,
@@ -277,15 +312,24 @@ function NewRecordPage() {
   if (wait || !table.data || !form) return wait;
   const def = table.data;
   const back = { to: `/tables/${def.id}`, label: `Back to ${def.name}` };
+  const design = rightsOf(def).design;
 
+  if (!mayAdd) {
+    return (
+      <Page title="New record">
+        <Link className="back" to={back.to}>{back.label}</Link>
+        <p>{ROLE_MESSAGES.cantAdd}</p>
+      </Page>
+    );
+  }
   if (prefill !== null && parent.isPending) return <p role="status" className="page">Loading linked record...</p>;
   if (form.fields.length === 0) {
     return (
       <Page title="New record">
         <Link className="back" to={back.to}>{back.label}</Link>
         <p className="hint">{def.fields.length === 0
-          ? 'This table has no fields yet. Add a field on the table page first.'
-          : 'This table has no fields to fill in yet. Add a field on the table page first.'}</p>
+          ? (design ? NO_FIELDS_DESIGN : NO_FIELDS)
+          : (design ? NONE_TO_FILL_DESIGN : NONE_TO_FILL)}</p>
       </Page>
     );
   }

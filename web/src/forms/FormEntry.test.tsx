@@ -505,7 +505,7 @@ test('a saved record with no name is named as the rest of the app names it', asy
 });
 
 test('leaving with typed values asks first; Stay keeps them and Leave goes', async () => {
-  mockApi(base);
+  mockApi({ ...base, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop' }] }, 'GET /api/apps/app1/tables': { body: [] } });
   renderApp(<App />, '/forms/fm1');
   const user = userEvent.setup();
   await screen.findByRole('heading', { name: 'Load entry' });
@@ -540,7 +540,7 @@ test('typing a value and taking it back out is no change', async () => {
 });
 
 test('an untouched entry, or a fresh one holding only kept values, leaves without asking', async () => {
-  mockApi({ ...base, 'POST /api/forms/fm1/records': { status: 201, body: saved1 } });
+  mockApi({ ...base, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop' }] }, 'GET /api/apps/app1/tables': { body: [] }, 'POST /api/forms/fm1/records': { status: 201, body: saved1 } });
   renderApp(<App />, '/forms/fm1');
   const user = userEvent.setup();
   await screen.findByRole('heading', { name: 'Load entry' });

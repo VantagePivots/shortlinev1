@@ -138,7 +138,7 @@ test('a record id that is not a plain id is asked for inside the form\'s table, 
 
 test('leaving a record with typed changes asks first; once saved it leaves without asking', async () => {
   const after = { ...load(1, { ...saved1.values, f_gross: 81000, f_net: 51000 }), version: 2 };
-  mockApi({ ...base, 'PATCH /api/forms/fm1/records/l1': { body: after } });
+  mockApi({ ...base, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop' }] }, 'GET /api/apps/app1/tables': { body: [] }, 'PATCH /api/forms/fm1/records/l1': { body: after } });
   renderApp(<App />, '/forms/fm1/records/l1');
   const user = userEvent.setup();
   const gross = await screen.findByLabelText('Gross');

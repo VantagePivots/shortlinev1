@@ -19,9 +19,10 @@ const SILENT = ['not_found', 'forbidden', 'unauthenticated'];
  * many the app has: nothing is drawn while that is not known, or when there are none). Nothing until the list has come,
  * or for an app that is gone. A list that could not be read says so, over the app's own lists, with Try again; if Try
  * again finds the app gone, focus goes to `landing` (the page's heading), as it does when a tile that held focus goes
- * away on a read in the background.
+ * away on a read in the background. Without `design` (a person whose role is not to change the app) nothing invites a
+ * choice and there is no way to choose: with none chosen nothing is drawn.
  */
-export function HomeTiles({ appId, reports, landing }: { appId: string; reports?: number; landing?: RefObject<HTMLElement | null> }) {
+export function HomeTiles({ appId, reports, design, landing }: { appId: string; reports?: number; design: boolean; landing?: RefObject<HTMLElement | null> }) {
   const headingId = useId();
   const home = useQuery({ queryKey: homeKey(appId), queryFn: () => fetchHome(appId) });
   // The failure Try again is asking about again: it stays on screen, with its button held, until the list is answered.
@@ -71,7 +72,7 @@ export function HomeTiles({ appId, reports, landing }: { appId: string; reports?
   // A list read before is not drawn under a failure to read it again: it may no longer be the one chosen.
   const ids = failure === null && !home.isError ? home.data?.reportIds : undefined;
   // With none chosen, the invitation shows only once the app is known to have reports to choose.
-  const invite = ids !== undefined && ids.length === 0 && reports !== undefined && reports > 0;
+  const invite = design && ids !== undefined && ids.length === 0 && reports !== undefined && reports > 0;
   if (failure === null && !invite && (ids === undefined || ids.length === 0)) return null;
   const chooseLink = <Link ref={choose} className="button home-choose" to={chooseHomePath(appId)}>Choose reports</Link>;
 
@@ -97,7 +98,7 @@ export function HomeTiles({ appId, reports, landing }: { appId: string; reports?
           <ul className="tiles">
             {ids.map((id) => <ReportTile key={id} reportId={id} onGone={landIfLost} />)}
           </ul>
-          {chooseLink}
+          {design ? chooseLink : null}
         </>
       ) : null}
     </section>

@@ -605,3 +605,7 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
   .report-table td.print-short { overflow-wrap: anywhere; }
 }
 @page wide { size: landscape; }
+
+/* Roles and People beside an app's name, for those who may design it */
+.title-links { flex-wrap: wrap; }
+.title-links .button { min-height: var(--tap); }

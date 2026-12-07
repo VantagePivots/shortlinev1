@@ -2,7 +2,9 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { App } from '../App';
-import { mockApi, owner, renderApp } from '../test-utils';
+import { act } from '@testing-library/react';
+import { QueryClient } from '@tanstack/react-query';
+import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
 import { SAVED_HOME } from './AppPage';
 
 const tables = [{ id: 't1', appId: 'app1', name: 'Tractors', labelFieldId: null, fields: [] }];
@@ -208,4 +210,78 @@ test('the chooser\'s Save marker is used once: the heading takes focus on arriva
   expect(screen.getByRole('heading', { level: 1 })).not.toHaveFocus();
   expect(where.path).toBe('/apps/app1');
   expect(where.state).toBeNull();
+});
+
+describe('what a person may do in the app', () => {
+  const memberOf = { ...base, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'member' }] }, 'GET /api/apps/app1/home': { body: { reportIds: [], version: 1 } },
+    'GET /api/apps/app1/reports': { body: [{ id: 'rep1', tableId: 't1', tableName: 'Tractors', name: 'By year', kind: 'list', columns: [], uses: [] }] } };
+
+  test('a role holder opens the app without any way to change it; a designer has Roles and People', async () => {
+    mockApi(memberOf);
+    const first = renderApp(<App />, '/apps/app1');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Shop' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Tractors' })).toBeInTheDocument();
+    // The app has a report to choose, so only the person's role keeps the invitation away.
+    expect(await screen.findByRole('link', { name: 'Open By year' })).toBeInTheDocument();
+    for (const name of ['Rename app Shop', 'New table', 'Delete app']) expect([name, screen.queryByRole('button', { name })]).toEqual([name, null]);
+    for (const name of ['Choose reports', 'Roles', 'People']) expect([name, screen.queryByRole('link', { name })]).toEqual([name, null]);
+    expect(screen.queryByText('Choose reports to show here.')).toBeNull();
+    first.unmount();
+    mockApi({ ...memberOf, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'admin' }] } });
+    renderApp(<App />, '/apps/app1');
+    expect(await screen.findByRole('link', { name: 'Roles' })).toHaveAttribute('href', '/apps/app1/roles');
+    expect(screen.getByRole('link', { name: 'People' })).toHaveAttribute('href', '/apps/app1/people');
+    expect(screen.getByRole('button', { name: 'New table' })).toBeInTheDocument();
+    expect(await screen.findByText('Choose reports to show here.')).toBeInTheDocument();
+  });
+
+  test('no design control is drawn while the apps list is still being read', async () => {
+    const gate = mockApiGated({ ...base, 'GET /api/apps/app1/home': { body: { reportIds: [], version: 1 } }, 'GET /api/apps/app1/reports': { body: [] } }, ['GET /api/apps']);
+    renderApp(<App />, '/apps/app1');
+    expect(await screen.findByRole('link', { name: 'Tractors' })).toBeInTheDocument();
+    for (const name of ['New table', 'Delete app']) expect([name, screen.queryByRole('button', { name })]).toEqual([name, null]);
+    for (const name of ['Roles', 'People']) expect([name, screen.queryByRole('link', { name })]).toEqual([name, null]);
+    await act(async () => { gate('GET /api/apps').release(); });
+    // The old answers carry no role: the reader is a designer.
+    expect(await screen.findByRole('button', { name: 'New table' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Roles' })).toBeInTheDocument();
+  });
+
+  test('an app that is not there for its reader says so and links back to the app list', async () => {
+    mockApi({ ...base, 'GET /api/apps': { body: [] }, 'GET /api/apps/app1/tables': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
+    renderApp(<App />, '/apps/app1');
+    expect(await screen.findByText("This app doesn't exist or you don't have access to it.")).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+    expect(screen.queryByRole('button', { name: 'New table' })).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  test('a role that opens no table says so, without telling the person to use New table', async () => {
+    mockApi({ ...memberOf, 'GET /api/apps/app1/tables': { body: [] }, 'GET /api/apps/app1/reports': { body: [] } });
+    renderApp(<App />, '/apps/app1');
+    expect(await screen.findByText("Your role doesn't open any table of this app yet. Ask the account owner or an app's admin.")).toBeInTheDocument();
+    expect(screen.queryByText(/Use New table/)).toBeNull();
+  });
+
+  test('the Forms list keeps only forms of tables the person may add to', async () => {
+    const rights = { design: false, add: true, change: true, delete: false, export: true, readOnly: [] };
+    mockApi({ ...memberOf,
+      'GET /api/apps/app1/tables': { body: [{ ...tables[0], access: rights }, { id: 't2', appId: 'app1', name: 'Loads', labelFieldId: null, fields: [], access: { ...rights, add: false } }] },
+      'GET /api/apps/app1/forms': { body: [{ id: 'fm1', tableId: 't1', name: 'Tractor check', tableName: 'Tractors' }, { id: 'fm2', tableId: 't2', name: 'Load entry', tableName: 'Loads' }] } });
+    renderApp(<App />, '/apps/app1');
+    expect(await screen.findByRole('link', { name: 'Fill in Tractor check' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Fill in Load entry' })).toBeNull();
+  });
+
+  test('with no form left to fill in, there is no Forms heading', async () => {
+    const rights = { design: false, add: false, change: true, delete: false, export: true, readOnly: [] };
+    mockApi({ ...memberOf, 'GET /api/apps/app1/tables': { body: [{ ...tables[0], access: rights }] },
+      'GET /api/apps/app1/forms': { body: [{ id: 'fm1', tableId: 't1', name: 'Tractor check', tableName: 'Tractors' }] } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderApp(<App />, '/apps/app1', client);
+    expect(await screen.findByRole('link', { name: 'Tractors' })).toBeInTheDocument();
+    await vi.waitFor(() => expect(client.getQueryState(['app-forms', 'app1'])?.status).toBe('success'));
+    expect(screen.queryByRole('heading', { name: 'Forms' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Fill in Tractor check' })).toBeNull();
+  });
 });

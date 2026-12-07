@@ -493,3 +493,62 @@ describe('reports on the table page follow changes to the table', () => {
     expect(refreshes()).toEqual([1, 1, 1, 1]);
   });
 });
+
+describe('a person who holds a role', () => {
+  const CREW = { design: false, add: false, change: true, delete: false, export: true, readOnly: [YEAR_ID] };
+  const crewBase = { ...base, 'GET /api/tables/t1': { body: { ...table, access: CREW } },
+    'GET /api/tables/t1/reports': { body: [{ id: 'rep1', tableId: 't1', name: 'By year', kind: 'list', columns: [YEAR_ID], uses: [] }] } };
+
+  test('a role holder sees the records and none of the design controls; a cell is an editor only where the role lets it change', async () => {
+    mockApi(crewBase);
+    renderApp(<App />, '/tables/t1');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Tractors' })).toBeInTheDocument();
+    expect(await screen.findByLabelText('Name for record 1')).toHaveValue('Tractor 1');
+    // Year is read-only for the role: its value is text, as a calculated field's is.
+    expect(screen.queryByLabelText('Year for record 1')).toBeNull();
+    expect(screen.getByRole('cell', { name: '2001' })).toBeInTheDocument();
+    for (const name of ['Rename table Tractors', 'Add field', 'New record', 'Delete table', 'Field options for Name', 'Field options for Year']) {
+      expect([name, screen.queryByRole('button', { name })]).toEqual([name, null]);
+    }
+    // Reports are there to use, not to change.
+    const reports = await screen.findByRole('region', { name: 'Reports' });
+    expect(await within(reports).findByRole('link', { name: 'Open By year' })).toBeInTheDocument();
+    for (const name of ['Edit By year', 'New report']) expect(within(reports).queryByRole('link', { name })).toBeNull();
+    expect(within(reports).queryByRole('button', { name: 'Delete By year' })).toBeNull();
+    // With neither the right to add nor to design, no form has anything to offer: the Forms section is not drawn.
+    expect(screen.queryByRole('region', { name: 'Forms' })).toBeNull();
+    // No toolbar is left behind with nothing in it.
+    expect(document.querySelector('.toolbar')).toBeNull();
+  });
+
+  test('with every right but design, records are added and changed and the table is not', async () => {
+    mockApi({ ...base, 'GET /api/tables/t1': { body: { ...table, access: { ...CREW, add: true, delete: true, readOnly: [] } } } });
+    renderApp(<App />, '/tables/t1');
+    expect(await screen.findByRole('button', { name: 'New record' })).toBeInTheDocument();
+    expect(await screen.findByLabelText('Year for record 1')).toHaveValue('2001');
+    expect(screen.queryByRole('button', { name: 'Add field' })).toBeNull();
+    expect(screen.getByRole('region', { name: 'Forms' })).toBeInTheDocument();
+  });
+
+  test('an empty table tells a role holder what is there, not to use controls he does not have', async () => {
+    mockApi({ ...crewBase, 'GET /api/tables/t1/records': { body: { items: [], nextCursor: null } } });
+    const first = renderApp(<App />, '/tables/t1');
+    expect(await screen.findByText('No records.')).toBeInTheDocument();
+    expect(screen.queryByText(/Use New record/)).toBeNull();
+    first.unmount();
+    mockApi({ ...crewBase, 'GET /api/tables/t1': { body: { ...table, fields: [], access: CREW } } });
+    renderApp(<App />, '/tables/t1');
+    expect(await screen.findByText('This table has no fields yet.')).toBeInTheDocument();
+    expect(screen.queryByText(/Use Add field/)).toBeNull();
+  });
+
+  test('a designer is still told how to make the first record and the first field', async () => {
+    mockApi({ ...base, 'GET /api/tables/t1/records': { body: { items: [], nextCursor: null } } });
+    const first = renderApp(<App />, '/tables/t1');
+    expect(await screen.findByText('No records yet. Use New record to add the first one.')).toBeInTheDocument();
+    first.unmount();
+    mockApi({ ...base, 'GET /api/tables/t1': { body: { ...table, fields: [] } } });
+    renderApp(<App />, '/tables/t1');
+    expect(await screen.findByText('This table has no fields yet. Use Add field to make the first one.')).toBeInTheDocument();
+  });
+});

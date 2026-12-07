@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { TableDef } from '@shortline/shared';
+import { rightsOf } from '../access';
 import { api, ApiFailure } from '../api/client';
 import { AppScope } from '../people/api';
 import { FormAlert, Page, TextField } from '../ui';
@@ -107,6 +108,7 @@ export function TablePage() {
   }
 
   const def = table.data;
+  const rights = rightsOf(def);
   const holdsFiles = def.fields.some((f) => f.type === 'attachment');
 
   function askDelete() {
@@ -117,27 +119,34 @@ export function TablePage() {
     <AppScope.Provider value={def.appId}>
       <section className="page wide">
         <Link className="back" to={`/apps/${def.appId}`}>Back to tables</Link>
-        {renaming ? (
+        {rights.design && renaming ? (
           <RenameForm table={def} onDone={() => setRenaming(false)} />
         ) : (
           <div className="title-row">
             <h1>
-              <button type="button" className="title-button" aria-label={`Rename table ${def.name}`} onClick={() => setRenaming(true)}>{def.name}</button>
+              {rights.design ? (
+                <button type="button" className="title-button" aria-label={`Rename table ${def.name}`} onClick={() => setRenaming(true)}>{def.name}</button>
+              ) : def.name}
             </h1>
           </div>
         )}
-        <div className="actions toolbar">
-          <button type="button" onClick={() => setAddingField(true)}>Add field</button>
-          <button type="button" className="primary" onClick={() => navigate(`/tables/${def.id}/records/new`)}>New record</button>
-        </div>
+        {rights.design || rights.add ? (
+          <div className="actions toolbar">
+            {rights.design ? <button type="button" onClick={() => setAddingField(true)}>Add field</button> : null}
+            {rights.add ? <button type="button" className="primary" onClick={() => navigate(`/tables/${def.id}/records/new`)}>New record</button> : null}
+          </div>
+        ) : null}
         <RecordGrid key={def.id} table={def} />
-        <FormsSection key={`forms-${def.id}`} table={def} />
+        {/* Without the right to add or to design, no form has anything to offer. */}
+        {rights.design || rights.add ? <FormsSection key={`forms-${def.id}`} table={def} /> : null}
         <ReportsSection key={`reports-${def.id}`} table={def} />
-        <div className="danger-zone">
-          <button type="button" className="danger" onClick={askDelete}>Delete table</button>
-        </div>
+        {rights.design ? (
+          <div className="danger-zone">
+            <button type="button" className="danger" onClick={askDelete}>Delete table</button>
+          </div>
+        ) : null}
 
-        {addingField ? <AddFieldDialog tableId={def.id} appId={def.appId} onClose={() => setAddingField(false)} /> : null}
+        {rights.design && addingField ? <AddFieldDialog tableId={def.id} appId={def.appId} onClose={() => setAddingField(false)} /> : null}
         {deleting && holdsFiles ? (
           <ConfirmWithFilesDialog name={def.name} tableId={def.id} filesOf={(counts) => counts.total} busy={remove.isPending} error={deleteError}
             onConfirm={() => remove.mutate()} onCancel={() => setDeleting(false)} />

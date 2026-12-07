@@ -36,6 +36,30 @@ export function Thumb({ file }: { file: AttachmentValue }) {
   return <span className="file-thumb file-mark">{markOf(file)}</span>;
 }
 
+/**
+ * The files of an attachment field the reader may not change: each one opens, and nothing is added or removed. A field
+ * with no files is not drawn here (the page shows it as an empty value).
+ */
+export function AttachmentFiles({ files, label }: { files: AttachmentValue[]; label: string }) {
+  return (
+    <div className="cell attachment-cell">
+      <div role="group" aria-label={label} className="attachments">
+        <ul className="file-list">
+          {files.map((file) => (
+            <li key={file.id} className="file-line">
+              <a className="file-open" href={filePath(file.id)} target="_blank" rel="noopener" aria-label={`Open ${file.name}`}>
+                <Thumb file={file} />
+                <span className="file-name">{file.name}</span>
+              </a>
+              <span className="file-size">{formatBytes(file.size)}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
 /** What the announcement line says of one upload that failed. */
 const failedLine = (item: UploadItem) => `${item.name} not uploaded. ${item.message ?? ''}`;
 /** Several things said at once, each ended so they do not run together. */

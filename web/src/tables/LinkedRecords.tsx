@@ -2,6 +2,7 @@ import { useId } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { FieldDef, TableDef } from '@shortline/shared';
+import { rightsOf } from '../access';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { fetchAppTables, tablesKey, useLinkedRecords } from './useRecords';
 import { namesWithNumbers } from './values';
@@ -30,6 +31,8 @@ function Section({ source, recordId }: { source: Source; recordId: string }) {
   const list = useLinkedRecords(child.id, field.id, recordId);
   const names = namesWithNumbers(list.records);
   const newRecord = `/tables/${child.id}/records/new?${new URLSearchParams({ link: field.id, to: recordId }).toString()}`;
+  // Adding a linked record is offered only where the reader's role may add to that table.
+  const mayAdd = rightsOf(child).add;
 
   return (
     <section className="linked-section" aria-labelledby={titleId}>
@@ -49,15 +52,17 @@ function Section({ source, recordId }: { source: Source; recordId: string }) {
         </ul>
       ) : null}
       {!list.isPending && !list.error && list.records.length === 0 ? <p className="hint">No linked records yet.</p> : null}
-      <div className="actions">
-        {list.hasMore ? <button type="button" disabled={list.isLoadingMore} onClick={list.loadMore}>Load more</button> : null}
-        <button type="button" onClick={() => navigate(newRecord)}>{`Add ${child.name} record`}</button>
-      </div>
+      {list.hasMore || mayAdd ? (
+        <div className="actions">
+          {list.hasMore ? <button type="button" disabled={list.isLoadingMore} onClick={list.loadMore}>Load more</button> : null}
+          {mayAdd ? <button type="button" onClick={() => navigate(newRecord)}>{`Add ${child.name} record`}</button> : null}
+        </div>
+      ) : null}
     </section>
   );
 }
 
-/** The records in other tables that link to this one, one list per link field, each with a way to add another. */
+/** The records in other tables that link to this one, one list per link field, each with a way to add another where the reader may. */
 export function LinkedRecords({ table, recordId }: { table: TableDef; recordId: string }) {
   const tables = useQuery({ queryKey: tablesKey(table.appId), queryFn: () => fetchAppTables(table.appId) });
   const sources = tables.data ? sourcesFor(table, tables.data) : [];

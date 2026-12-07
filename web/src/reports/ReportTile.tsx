@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { ListResult, ReportDef, SummaryResult, TableDef } from '@shortline/shared';
 import { REPORT_LIMITS, REPORT_MESSAGES } from '@shortline/shared/reports';
+import { rightsOf } from '../access';
 import { ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { failureMessage } from '../tables/saveFailure';
@@ -125,7 +126,10 @@ export function ReportTile({ reportId, onGone }: { reportId: string; onGone?: ()
         {changing ? (
           <>
             <p className="tile-problem">{REPORT_MESSAGES.needsFixing}</p>
-            <p><Link className="button" to={`/reports/${encodeURIComponent(reportId)}/edit`} aria-describedby={report ? headingId : undefined}>Edit report</Link></p>
+            {/* Changing it is offered only to someone who may design its table. */}
+            {report && rightsOf(report.table).design ? (
+              <p><Link className="button" to={`/reports/${encodeURIComponent(reportId)}/edit`} aria-describedby={headingId}>Edit report</Link></p>
+            ) : null}
           </>
         ) : null}
         {report && result ? <TileResult report={report.report} table={report.table} result={result} /> : null}

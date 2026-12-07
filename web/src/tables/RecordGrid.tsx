@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
+import { mayWrite, rightsOf } from '../access';
 import { AttachmentCell } from '../files/AttachmentCell';
 import { AppScope } from '../people/api';
 import { usePhone } from '../usePhone';
@@ -41,8 +42,15 @@ function WrapAtSpaces({ text }: { text: string }) {
   );
 }
 
+/** Under an empty list: how to add the first record for someone who may, and only what is there for someone who may not. */
+const NO_RECORDS = 'No records yet. Use New record to add the first one.';
+const NO_RECORDS_SEEN = 'No records.';
+const NO_FIELDS = 'This table has no fields yet. Use Add field to make the first one.';
+const NO_FIELDS_SEEN = 'This table has no fields yet.';
+
 export function RecordGrid({ table }: { table: TableDef }) {
   const fields = [...table.fields].sort((a, b) => a.position - b.position);
+  const rights = rightsOf(table);
   const phone = usePhone();
   // On a phone the pinned first cell is the record's link, so it shows the field the record is named by.
   const nameField = phone ? recordNameField(table) : null;
@@ -310,7 +318,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
   const retryLatest = outside.filter(([, f]) => !(f.kind === 'refused' && f.stuck)).at(-1)?.[1];
   const loadMoreFailure = list.error && list.records.length > 0 ? list.error.message : null;
 
-  if (fields.length === 0) return <p className="hint">This table has no fields yet. Use Add field to make the first one.</p>;
+  if (fields.length === 0) return <p className="hint">{rights.design ? NO_FIELDS : NO_FIELDS_SEEN}</p>;
 
   return (
     // A person field's cells pick from the people of the table's app.
@@ -360,7 +368,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
                             {active ? <span aria-hidden="true">{activeSort.dir === 'asc' ? ' ▲' : ' ▼'}</span> : null}
                           </button>
                         )}
-                        <FieldMenu field={field} table={table} />
+                        {rights.design ? <FieldMenu field={field} table={table} /> : null}
                       </div>
                     </th>
                   );
@@ -395,7 +403,8 @@ export function RecordGrid({ table }: { table: TableDef }) {
                       );
                     }
                     if (phone) return <td key={field.id}>{displayText(value, field)}</td>;
-                    if (isCalculated(field)) return <td key={field.id} className={i === 0 ? 'pin calc' : 'calc'}>{displayText(value, field)}</td>;
+                    // A field the reader may not change is its value as text, as a calculated field's is.
+                    if (isCalculated(field) || !mayWrite(rights, field.id)) return <td key={field.id} className={i === 0 ? 'pin calc' : 'calc'}>{displayText(value, field)}</td>;
                     const failure = failed[key];
                     const isLocked = locked.has(record.id);
                     // In a locked record every value no save confirmed stays marked, whether its own save failed or never went.
@@ -424,7 +433,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
         </div>
 
         {list.isPending && !list.error ? <p role="status">Loading records...</p> : null}
-        {!list.isPending && !list.error && list.records.length === 0 ? <p className="hint">No records yet. Use New record to add the first one.</p> : null}
+        {!list.isPending && !list.error && list.records.length === 0 ? <p className="hint">{rights.add ? NO_RECORDS : NO_RECORDS_SEEN}</p> : null}
         {list.hasMore ? (
           <button type="button" className="load-more" disabled={list.isLoadingMore} onClick={list.loadMore}>Load more</button>
         ) : null}

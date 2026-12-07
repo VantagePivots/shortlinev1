@@ -8,6 +8,8 @@ import { FormAlert, Page, TextField } from '../ui';
 import { MembersPanel } from './MembersPanel';
 
 export const APPS_KEY = ['apps'] as const;
+/** The app list of a member of the account who holds no role in any app. */
+export const NO_APPS_MEMBER = "You don't have a role in any app yet. Ask the account owner or an app's admin to give you one.";
 
 function NewAppForm({ onDone }: { onDone(): void }) {
   const queryClient = useQueryClient();
@@ -60,7 +62,7 @@ export function AppListPage() {
       {apps.isPending ? <p role="status">Loading your apps...</p> : null}
       {apps.isError ? <p role="alert" className="form-alert">{apps.error.message}</p> : null}
       {apps.data && apps.data.length === 0 ? (
-        <p>{isOwner ? 'You have no apps yet. Use New app to make your first one.' : "You don't have access to any apps yet. Ask the account owner to add you as an admin."}</p>
+        <p>{isOwner ? 'You have no apps yet. Use New app to make your first one.' : NO_APPS_MEMBER}</p>
       ) : null}
       {apps.data && apps.data.length > 0 ? (
         <ul className="cards">

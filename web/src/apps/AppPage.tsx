@@ -2,13 +2,14 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AppDef, AppReportSummary, TableDef } from '@shortline/shared';
+import { designsApp, rightsOf } from '../access';
 import { api, ApiFailure } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { appFormsKey, fetchAppForms } from '../forms/api';
 import { appReportsKey, fetchAppReports } from '../reports/api';
 import { FormAlert, TextField } from '../ui';
 import { ConfirmDialog, deleteQuestion } from '../tables/Dialogs';
-import { tablesKey } from '../tables/TablePage';
+import { NotFound, tablesKey } from '../tables/TablePage';
 import { fetchAppTables } from '../tables/useRecords';
 import { APPS_KEY } from './AppListPage';
 import { HomeTiles } from './HomeTiles';
@@ -91,6 +92,10 @@ function RenameAppForm({ app, onDone }: { app: AppDef; onDone(): void }) {
   );
 }
 
+/** The app page of a member whose role opens none of the app's tables. */
+export const NO_TABLES_MEMBER = "Your role doesn't open any table of this app yet. Ask the account owner or an app's admin.";
+const NO_TABLES = 'This app has no tables yet. Use New table to make the first one.';
+
 /** The navigation state of arriving from the chooser's Save: the page then puts focus on its heading, once. */
 export const SAVED_HOME: { readonly savedHome: true } = { savedHome: true };
 const arrivedFromSave = (state: unknown) => typeof state === 'object' && state !== null && (state as { savedHome?: unknown }).savedHome === true;
@@ -168,6 +173,8 @@ export function AppPage() {
   // The reports likewise: shown after the forms once they have come, and left out while they load or if they cannot.
   const reports = useQuery({ queryKey: appReportsKey(appId), queryFn: () => fetchAppReports(appId) });
   const app = apps.data?.find((a) => a.id === appId);
+  // No design control is drawn, and no design request sent, until the apps list says the reader may design this app.
+  const design = designsApp(apps.data, appId);
 
   // Arriving from the chooser's Save, whose button is gone with it: focus goes to the heading. The marker is used once, so
   // coming Back to this page, or loading it again, is an ordinary arrival.
@@ -188,26 +195,43 @@ export function AppPage() {
     onError: (err) => setDeleteError(err instanceof ApiFailure ? err.message : 'Something went wrong. Try again.'),
   });
 
+  // An app that is gone, or that the reader holds no place in, answers its tables as not found.
+  if (tables.error instanceof ApiFailure && tables.error.code === 'not_found') {
+    return <NotFound what="app" backTo="/" backLabel="Back to your apps" />;
+  }
+
+  // Forms are offered to fill in only for tables the reader may add records to.
+  const fillable = (forms.data ?? []).filter((f) => {
+    const table = tables.data?.find((t) => t.id === f.tableId);
+    return table !== undefined && rightsOf(table).add;
+  });
+
   return (
     <section className="page wide app-page">
       <Link className="back" to="/">Back to your apps</Link>
-      {app && renaming ? (
+      {app && design && renaming ? (
         <RenameAppForm app={app} onDone={() => setRenaming(false)} />
       ) : (
         <div className="title-row">
           <h1 ref={heading} tabIndex={-1}>
-            {app ? (
+            {app && design ? (
               <button type="button" className="title-button" aria-label={`Rename app ${app.name}`} onClick={() => setRenaming(true)}>{app.name}</button>
-            ) : 'App'}
+            ) : (app?.name ?? 'App')}
           </h1>
+          {design ? (
+            <div className="actions title-links">
+              <Link className="button" to={`/apps/${encodeURIComponent(appId)}/roles`}>Roles</Link>
+              <Link className="button" to={`/apps/${encodeURIComponent(appId)}/people`}>People</Link>
+            </div>
+          ) : null}
         </div>
       )}
-      <HomeTiles appId={appId} reports={reports.data?.length} landing={heading} />
-      {forms.data && forms.data.length > 0 ? (
+      <HomeTiles appId={appId} reports={reports.data?.length} design={design} landing={heading} />
+      {fillable.length > 0 ? (
         <section aria-labelledby="app-forms-heading">
           <h2 id="app-forms-heading">Forms</h2>
           <ul className="cards">
-            {forms.data.map((f) => (
+            {fillable.map((f) => (
               <li key={f.id}>
                 <Link className="card form-card" to={`/forms/${f.id}`} aria-label={`Fill in ${f.name}`} aria-describedby={`form-table-${f.id}`}>
                   <span>{f.name}</span>
@@ -222,7 +246,7 @@ export function AppPage() {
       <h2>Tables</h2>
       {tables.isPending ? <p role="status">Loading your tables...</p> : null}
       {tables.isError ? <p role="alert" className="form-alert">{tables.error.message}</p> : null}
-      {tables.data && tables.data.length === 0 ? <p>This app has no tables yet. Use New table to make the first one.</p> : null}
+      {tables.data && tables.data.length === 0 && apps.data ? <p>{design ? NO_TABLES : NO_TABLES_MEMBER}</p> : null}
       {tables.data && tables.data.length > 0 ? (
         <ul className="cards">
           {tables.data.map((t) => (
@@ -230,14 +254,15 @@ export function AppPage() {
           ))}
         </ul>
       ) : null}
-      {!creating ? <button type="button" className="primary" onClick={() => setCreating(true)}>New table</button> : <NewTableForm appId={appId} onDone={() => setCreating(false)} />}
-      {app && me?.isOwner ? (
+      {design && !creating ? <button type="button" className="primary" onClick={() => setCreating(true)}>New table</button> : null}
+      {design && creating ? <NewTableForm appId={appId} onDone={() => setCreating(false)} /> : null}
+      {app && design && me?.isOwner ? (
         <div className="danger-zone">
           <button type="button" className="danger" onClick={() => { setDeleteError(null); setDeleting(true); }}>Delete app</button>
         </div>
       ) : null}
 
-      {app && deleting ? (
+      {app && design && deleting ? (
         <ConfirmDialog question={deleteQuestion(app.name)} busy={remove.isPending} error={deleteError} onConfirm={() => remove.mutate()} onCancel={() => setDeleting(false)} />
       ) : null}
     </section>

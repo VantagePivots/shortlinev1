@@ -32,3 +32,10 @@ test('creating an app with a taken name shows the conflict message by the name b
   expect(name).toHaveAccessibleDescription('An app named "Shop" already exists');
   expect(message.id).toBe(name.getAttribute('aria-describedby'));
 });
+
+test('a member with no apps is told to ask for a role', async () => {
+  mockApi({ 'GET /api/me': { body: { ...owner, isOwner: false } }, 'GET /api/apps': { body: [] } });
+  renderApp(<AppListPage />);
+  expect(await screen.findByText("You don't have a role in any app yet. Ask the account owner or an app's admin to give you one.")).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'New app' })).toBeNull();
+});

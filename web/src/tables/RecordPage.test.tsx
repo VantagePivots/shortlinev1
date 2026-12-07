@@ -845,3 +845,119 @@ test('the record page\'s form submitted while a file uploads sends nothing', asy
   await vi.waitFor(() => expect(calls('PATCH')).toHaveLength(1));
   expect(JSON.parse(String(calls('PATCH')[0]![1]?.body))).toEqual({ version: 1, values: { f_photos: ['file1', 'file2'] } });
 });
+
+describe('a record under a role', () => {
+  const CREW = { design: false, add: false, change: true, delete: false, export: true, readOnly: [YEAR_ID] };
+  const crewBase = { ...base, 'GET /api/tables/t1': { body: { ...table, access: CREW } }, 'GET /api/apps/app1/tables': { body: [{ ...table, access: CREW }] } };
+
+  test('a record under a role: a read-only field is shown and not typed in, and there is no Delete', async () => {
+    mockApi(crewBase);
+    renderApp(<App />, '/tables/t1/records/r1');
+    expect(await screen.findByLabelText('Name')).toHaveValue('Tractor 1');
+    const year = screen.getByLabelText('Year');
+    expect([year.tagName, year.textContent]).toEqual(['OUTPUT', '2001']);
+    expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+  });
+
+  test('a save sends only the fields the role may change', async () => {
+    mockApi({ ...crewBase, 'PATCH /api/tables/t1/records/r1': { body: { ...record(1, { [NAME_ID]: 'Tractor one', [YEAR_ID]: 2001 }), version: 2 } } });
+    renderApp(<App />, '/tables/t1/records/r1');
+    const user = userEvent.setup();
+    const name = await screen.findByLabelText('Name');
+    await user.clear(name);
+    await user.type(name, 'Tractor one');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(calls('PATCH')).toHaveLength(1));
+    expect(JSON.parse(String(calls('PATCH')[0]?.[1]?.body))).toEqual({ version: 1, values: { [NAME_ID]: 'Tractor one' } });
+  });
+
+  test('a role that may only view: every field is shown, nothing can be saved, and the page says why', async () => {
+    mockApi({ ...crewBase, 'GET /api/tables/t1': { body: { ...table, access: { ...CREW, change: false, readOnly: [] } } } });
+    renderApp(<App />, '/tables/t1/records/r1');
+    expect(await screen.findByText('Your role can view this record but not change it.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Name').tagName).toBe('OUTPUT');
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    // Nothing is left of the buttons' line.
+    expect(document.querySelector('.record-form .actions')).toBeNull();
+  });
+
+  test('with the right to delete but not to change, Delete is there and Save is not', async () => {
+    mockApi({ ...crewBase, 'GET /api/tables/t1': { body: { ...table, access: { ...CREW, change: false, delete: true } } } });
+    renderApp(<App />, '/tables/t1/records/r1');
+    expect(await screen.findByRole('button', { name: 'Delete' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  });
+
+  test('a save the role no longer allows says so and keeps what was typed; after the second refusal Reload reads the rights again', async () => {
+    const refused = { status: 403, body: { error: { code: 'forbidden', message: "Your role can't change records in this table." } } };
+    mockApi({ ...crewBase, 'PATCH /api/tables/t1/records/r1': refused });
+    renderApp(<App />, '/tables/t1/records/r1');
+    const user = userEvent.setup();
+    const name = await screen.findByLabelText('Name');
+    await user.clear(name);
+    await user.type(name, 'Tractor one');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent("Your role can't change records in this table.");
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(name).toHaveValue('Tractor one');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('button', { name: 'Reload' });
+    expect(screen.getByLabelText('Name')).toHaveValue('Tractor one');
+    // The reload brings the table as the role now has it: view only, showing the record as it is saved.
+    mockApi({ ...crewBase, 'GET /api/tables/t1': { body: { ...table, access: { ...CREW, change: false, readOnly: [] } } } });
+    await user.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(await screen.findByText('Your role can view this record but not change it.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    expect(screen.getByLabelText('Name')).toHaveTextContent('Tractor 1');
+  });
+
+  test('the page for a new record without the right to add says so and sends nothing', async () => {
+    mockApi(crewBase);
+    renderApp(<App />, '/tables/t1/records/new');
+    expect(await screen.findByText("Your role can't add records to this table.")).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to Tractors' })).toHaveAttribute('href', '/tables/t1');
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    expect(fetchMock.mock.calls.map((c) => `${c[1]?.method ?? 'GET'} ${String(c[0])}`).filter((call) => call.includes(' /api/tables/'))).toEqual(['GET /api/tables/t1']);
+  });
+
+  test('a new record leaves out the fields the role makes read-only', async () => {
+    mockApi({ ...crewBase, 'GET /api/tables/t1': { body: { ...table, access: { ...CREW, add: true } } },
+      'POST /api/tables/t1/records': { status: 201, body: record(2, { [NAME_ID]: 'Baler' }) } });
+    renderApp(<App />, '/tables/t1/records/new');
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Name'), 'Baler');
+    expect(screen.queryByLabelText('Year')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(calls('POST')).toHaveLength(1));
+    expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { [NAME_ID]: 'Baler' } });
+  });
+
+  test('a table with no fields tells a role holder so, without sending him to the table page', async () => {
+    const empty = { ...table, fields: [], access: { ...CREW, add: true, readOnly: [] } };
+    mockApi({ ...crewBase, 'GET /api/tables/t1': { body: empty } });
+    const first = renderApp(<App />, '/tables/t1/records/new');
+    expect(await screen.findByText('This table has no fields yet.')).toBeInTheDocument();
+    first.unmount();
+    mockApi({ ...crewBase, 'GET /api/tables/t1': { body: { ...table, access: { ...CREW, add: true, readOnly: [NAME_ID, YEAR_ID] } } } });
+    const second = renderApp(<App />, '/tables/t1/records/new');
+    expect(await screen.findByText('This table has no fields to fill in yet.')).toBeInTheDocument();
+    second.unmount();
+    mockApi({ ...crewBase, 'GET /api/tables/t1': { body: empty } });
+    renderApp(<App />, '/tables/t1/records/r1');
+    expect(await screen.findByText('This table has no fields yet.')).toBeInTheDocument();
+    expect(screen.queryByText(/Add a field/)).toBeNull();
+  });
+
+  test('a read-only attachment field still opens each of its files, and nothing can be added or removed', async () => {
+    const access = { ...CREW, readOnly: ['f_photos'] };
+    mockApi({ ...jobBase, 'GET /api/tables/t8': { body: { ...jobs, access } }, 'GET /api/apps/app1/tables': { body: [{ ...jobs, access }] },
+      'GET /api/tables/t8/records/j1': { body: job(1, [fileValue(1), fileValue(2, { name: 'left.jpg' })]) } });
+    renderApp(<App />, '/tables/t8/records/j1');
+    const photos = await screen.findByRole('group', { name: 'Photos' });
+    expect(within(photos).getByRole('link', { name: 'Open photo1.jpg' })).toHaveAttribute('href', '/api/files/file1');
+    expect(within(photos).getByRole('link', { name: 'Open left.jpg' })).toHaveAttribute('href', '/api/files/file2');
+    expect(within(photos).queryAllByRole('button')).toEqual([]);
+    expect(screen.getByLabelText('Title')).toHaveValue('Job 1');
+  });
+});

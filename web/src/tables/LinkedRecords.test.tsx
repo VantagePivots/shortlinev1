@@ -125,3 +125,20 @@ test('linked records with the same name show their record numbers', async () => 
   expect(await within(section).findByRole('link', { name: 'Belt (record w1)' })).toHaveAttribute('href', '/tables/t2/records/w1');
   expect(within(section).getAllByRole('link').map((a) => a.textContent)).toEqual(['Belt (record w1)', 'Belt (record w2)', 'Job 3']);
 });
+
+test('Add <table> record is offered only where the role may add to that table', async () => {
+  const rights = { design: false, add: true, change: true, delete: false, export: true, readOnly: [] };
+  const parts: TableDef = { id: 't3', appId: 'app1', name: 'Parts', labelFieldId: null,
+    fields: [field('f_pname', 't3', 'Part', 'text', null, 0), field('f_pmachine', 't3', 'Machine', 'link', { kind: 'link', targetTableId: 't1' }, 1)] };
+  mockApi({ ...base, 'GET /api/tables/t1': { body: { ...equipment, access: rights } },
+    [tablesUrl]: { body: [{ ...equipment, access: rights }, { ...workOrders, access: rights }, { ...parts, access: { ...rights, add: false } }] },
+    'GET /api/tables/t2/records': { body: { items: [], nextCursor: null } }, 'GET /api/tables/t3/records': { body: { items: [], nextCursor: null } } });
+  renderApp(<App />, '/tables/t1/records/r1');
+  const orders = await screen.findByRole('region', { name: 'Work Orders' });
+  const partList = await screen.findByRole('region', { name: 'Parts' });
+  expect(await within(orders).findByRole('button', { name: 'Add Work Orders record' })).toBeInTheDocument();
+  expect(await within(partList).findByText('No linked records yet.')).toBeInTheDocument();
+  expect(within(partList).queryByRole('button', { name: 'Add Parts record' })).toBeNull();
+  // Nothing is left of the section's buttons' line.
+  expect(partList.querySelector('.actions')).toBeNull();
+});
