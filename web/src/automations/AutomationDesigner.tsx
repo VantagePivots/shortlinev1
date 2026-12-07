@@ -20,7 +20,7 @@ import { Page, TextField } from '../ui';
 import { ActionsPart, keyed, unkeyed, type Keyed } from './ActionsPart';
 import { automationKey, createAutomation, fetchAutomation, refreshAutomations, updateAutomation } from './api';
 import { SAVED_AUTOMATION } from './AutomationsSection';
-import { draftOf, TriggerPart, triggerOf, type TriggerDraft } from './TriggerPart';
+import { draftForTable, draftOf, holdTick, TriggerPart, triggerOf, type TriggerDraft } from './TriggerPart';
 
 export const LEAVE_AUTOMATION = 'Leave this page? The changes to this automation will be lost.';
 /** Why Save is off, beside it. */
@@ -70,14 +70,6 @@ const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringif
 /** What leaving would lose: what the design would save, and the table chosen for it. */
 const leaving = (d: Design) => ({ tableId: d.tableId, input: inputOf(d) });
 
-/**
- * The rule every held tick box should follow. A held tick box: as `holdProps`, but its click is let through. Its change handler takes nothing while held, so the box is
- * drawn back as it was; a click cancelled as well can be undone twice, leaving the box showing a change that was not made.
- */
-function holdTick(held: boolean) {
-  const { onClick: _click, ...rest } = holdProps(held) as ReturnType<typeof holdProps> & { onClick?: unknown };
-  return rest;
-}
 const sentence = (text: string) => (text.endsWith('.') ? text : `${text}.`);
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -329,10 +321,15 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
     }
   }
 
-  /** The control to bring into view for a place: the first control of its part, or of its action's line. */
+  /** The control to bring into view for a place: the trigger's option it names, or the first control of its part, or of its action's line. */
   function placeControl(key: string): HTMLElement | null {
     const first = (el: Element | null | undefined) => el?.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), button:not(:disabled)') ?? null;
     const [part, at] = key.split('.');
+    if (part === 'trigger') {
+      const trigger = document.querySelector('.automation-design [data-place="trigger"]');
+      // An option of a kind not drawn, or one with no control of its own, goes to `Runs when`.
+      return (at === undefined ? null : trigger?.querySelector<HTMLElement>(`[data-option="${CSS.escape(at)}"]`)) ?? first(trigger);
+    }
     if (part === 'filter') {
       const builder = document.querySelector('.automation-design .filter-builder');
       return at === undefined ? first(builder) : first(builder?.querySelector(`.design-lines > li:nth-child(${Number(at) + 1})`)) ?? first(builder);
@@ -348,8 +345,8 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
   function chooseTable(tableId: string) {
     const next = tables.get(tableId);
     if (!next || tableFixed || saving) return;
-    // The trigger keeps its kind; its options start afresh for the table chosen.
-    change((d) => ({ ...d, tableId, trigger: { ...draftOf(null, next, tables), kind: d.trigger.kind } }));
+    // The trigger is kept as it is: what no longer fits the table chosen is marked at its control, never changed.
+    change((d) => ({ ...d, tableId, trigger: draftForTable(d.trigger, next, tables) }));
   }
 
   // ---- Save

@@ -1,7 +1,7 @@
 import { useId, type ReactNode } from 'react';
-import type { AutomationTrigger, TableDef, TriggerKind } from '@shortline/shared';
-import { TRIGGER_KINDS, TRIGGER_NAMES, triggerText } from '@shortline/shared/automations';
-import { fieldValueKind } from '@shortline/shared/filter';
+import type { AutomationTrigger, FieldDef, TableDef, TriggerKind } from '@shortline/shared';
+import { TRIGGER_KINDS, TRIGGER_NAMES, WEEKDAY_NAMES, settableFields, triggerText } from '@shortline/shared/automations';
+import { FIELD_GONE_NAME, fieldValueKind } from '@shortline/shared/filter';
 import { holdProps } from '../tables/hold';
 
 /** Under `Only when one of these changes`. */
@@ -22,10 +22,26 @@ export interface TriggerDraft {
   schedule: { every: 'day' | 'week' | 'month'; days: number[]; day: string; at: string; each: boolean };
 }
 
-/** The table's first field that holds a date, in position order, or '' when it has none. */
-function firstDateField(table: TableDef, tables: ReadonlyMap<string, TableDef>): string {
+/** The table's fields that hold a date, in position order. */
+function dateFields(table: TableDef, tables: ReadonlyMap<string, TableDef>): FieldDef[] {
   const scope = { fields: table.fields, tables };
-  return [...table.fields].sort((a, b) => a.position - b.position).find((f) => fieldValueKind(f, scope) === 'date')?.id ?? '';
+  return [...table.fields].sort((a, b) => a.position - b.position).filter((f) => fieldValueKind(f, scope) === 'date');
+}
+
+/** The table's first field that holds a date, or '' when it has none. */
+const firstDateField = (table: TableDef, tables: ReadonlyMap<string, TableDef>): string => dateFields(table, tables)[0]?.id ?? '';
+
+/** The fields a change of which can set the automation off: those a person fills in, and the person fields, in position order. */
+const watchableFields = (table: TableDef): FieldDef[] =>
+  [...settableFields(table), ...table.fields.filter((f) => f.type === 'user')].sort((a, b) => a.position - b.position);
+
+/**
+ * The trigger as it stands for another table, for a new automation whose table is changed: kept as it is, so what no
+ * longer fits is marked rather than changed; only a date field never set (the first table had none) takes the new
+ * table's first.
+ */
+export function draftForTable(draft: TriggerDraft, table: TableDef, tables: ReadonlyMap<string, TableDef>): TriggerDraft {
+  return draft.date.fieldId !== '' ? draft : { ...draft, date: { ...draft.date, fieldId: firstDateField(table, tables) } };
 }
 
 /**
@@ -75,6 +91,19 @@ export function triggerOf(draft: TriggerDraft): AutomationTrigger {
 
 const isKind = (v: string): v is TriggerKind => (TRIGGER_KINDS as readonly string[]).includes(v);
 
+/**
+ * The rule every held tick box follows: as `holdProps`, but its click is let through. Its change handler takes nothing
+ * while held, so the box is drawn back as it was; a click cancelled as well can be undone twice, leaving the box showing a
+ * change that was not made.
+ */
+export function holdTick(held: boolean) {
+  const { onClick: _click, ...rest } = holdProps(held) as ReturnType<typeof holdProps> & { onClick?: unknown };
+  return rest;
+}
+
+/** The ids of the messages that describe a control, or nothing. */
+const describedBy = (...ids: (string | false | undefined)[]): string | undefined => ids.filter(Boolean).join(' ') || undefined;
+
 export interface TriggerPartProps {
   table: TableDef;
   tables: ReadonlyMap<string, TableDef>;
@@ -85,16 +114,175 @@ export interface TriggerPartProps {
   onChange(draft: TriggerDraft): void;
 }
 
+/** One option of the chosen kind: its label, its control, and its message under it. */
+interface OptionProps { id: string; label: string; message: string | undefined; hint?: string; children(describe: { 'aria-describedby'?: string; 'aria-invalid'?: true }): ReactNode }
+
+function Option({ id, label, message, hint, children }: OptionProps) {
+  const hintId = `${id}-hint`;
+  const problemId = `${id}-problem`;
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      {children({ 'aria-describedby': describedBy(hint !== undefined && hintId, message !== undefined && problemId), ...(message ? { 'aria-invalid': true as const } : {}) })}
+      {hint !== undefined ? <p id={hintId} className="hint">{hint}</p> : null}
+      {message ? <p id={problemId} className="field-error">{message}</p> : null}
+    </div>
+  );
+}
+
 /**
- * What sets the automation off: `Runs when`, the trigger in words, and the problems of the chosen kind's options. Changing
- * the kind keeps every kind's options, so changing it back restores them.
+ * What sets the automation off: `Runs when`, the trigger in words, and the chosen kind's options, each message at the
+ * control it is about. Changing the kind keeps every kind's options, so changing it back restores them. The words are
+ * the shared `triggerText`, shown only while no option has a problem.
  */
-export function TriggerPart({ table, draft, problems, held, onChange }: TriggerPartProps): ReactNode {
+export function TriggerPart({ table, tables, draft, problems, held, onChange }: TriggerPartProps): ReactNode {
   const id = useId();
   const kindProblem = problems.trigger;
   const kindProblemId = `${id}-problem`;
-  // The options' own problems, each said here until the option it is about is drawn with its control.
   const optionProblems = Object.entries(problems).filter(([key]) => key.startsWith('trigger.'));
+  // Each place a control of the chosen kind shows; the problems of any other option are said under the words.
+  const drawn = new Set<string>();
+  const problemAt = (option: string): string | undefined => {
+    drawn.add(`trigger.${option}`);
+    return problems[`trigger.${option}`];
+  };
+  const set = (next: Partial<TriggerDraft>) => { if (!held) onChange({ ...draft, ...next }); };
+  const setDate = (next: Partial<TriggerDraft['date']>) => set({ date: { ...draft.date, ...next } });
+  const setSchedule = (next: Partial<TriggerDraft['schedule']>) => set({ schedule: { ...draft.schedule, ...next } });
+  const nameOf = (fieldId: string) => table.fields.find((f) => f.id === fieldId)?.name ?? FIELD_GONE_NAME;
+
+  let options: ReactNode = null;
+  if (draft.kind === 'changed') {
+    const watchable = watchableFields(table);
+    // A field chosen that is no longer one of them is listed, ticked, so it is seen and can be taken off.
+    const others = draft.fieldIds.filter((fieldId) => !watchable.some((f) => f.id === fieldId));
+    const boxes = [...watchable.map((f) => ({ id: f.id, name: f.name })), ...others.map((fieldId) => ({ id: fieldId, name: nameOf(fieldId) }))];
+    const message = problemAt('fieldIds');
+    const toggle = (fieldId: string, on: boolean) =>
+      set({ fieldIds: on ? [...draft.fieldIds, fieldId] : draft.fieldIds.filter((f) => f !== fieldId) });
+    options = (
+      <fieldset aria-describedby={describedBy(`${id}-any`, message !== undefined && `${id}-fields-problem`)}>
+        <legend className="field-caption">Only when one of these changes</legend>
+        <div className="trigger-checks trigger-fields">
+          {boxes.map((box, n) => (
+            <label key={box.id} className="check">
+              <input type="checkbox" checked={draft.fieldIds.includes(box.id)} data-option={n === 0 ? 'fieldIds' : undefined} {...holdTick(held)}
+                onChange={(e) => toggle(box.id, e.target.checked)} />
+              {box.name}
+            </label>
+          ))}
+        </div>
+        <p id={`${id}-any`} className="hint">{ANY_CHANGE}</p>
+        {message ? <p id={`${id}-fields-problem`} className="field-error">{message}</p> : null}
+      </fieldset>
+    );
+  }
+  if (draft.kind === 'date') {
+    const { fieldId, when, days, at } = draft.date;
+    const dates = dateFields(table, tables);
+    const listed = fieldId === '' || dates.some((f) => f.id === fieldId);
+    options = (
+      <>
+        <Option id={`${id}-date`} label="Date field" message={problemAt('fieldId')}>
+          {(describe) => (
+            <select id={`${id}-date`} value={fieldId} data-option="fieldId" {...holdProps(held)} {...describe}
+              onChange={(e) => setDate({ fieldId: e.target.value })}>
+              {fieldId === '' ? <option value="" /> : null}
+              {/* A field chosen that no longer holds a date, or is gone, is listed by its name so it is seen. */}
+              {listed ? null : <option value={fieldId}>{nameOf(fieldId)}</option>}
+              {dates.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+            </select>
+          )}
+        </Option>
+        <Option id={`${id}-when`} label="When" message={undefined}>
+          {(describe) => (
+            <select id={`${id}-when`} value={when} {...holdProps(held)} {...describe}
+              onChange={(e) => { const v = e.target.value; if (v === 'on' || v === 'before' || v === 'after') setDate({ when: v }); }}>
+              <option value="on">On the day</option>
+              <option value="before">Days before</option>
+              <option value="after">Days after</option>
+            </select>
+          )}
+        </Option>
+        {when === 'on' ? null : (
+          <Option id={`${id}-days`} label="Days" message={problemAt('days')}>
+            {(describe) => (
+              <input id={`${id}-days`} type="text" inputMode="numeric" autoComplete="off" value={days} data-option="days" readOnly={held} {...describe}
+                onChange={(e) => setDate({ days: e.target.value })} />
+            )}
+          </Option>
+        )}
+        <Option id={`${id}-date-at`} label="Time of day" hint={ZONE_HINT} message={problemAt('at')}>
+          {(describe) => (
+            <input id={`${id}-date-at`} type="time" value={at} data-option="at" readOnly={held} {...describe}
+              onChange={(e) => setDate({ at: e.target.value })} />
+          )}
+        </Option>
+      </>
+    );
+  }
+  if (draft.kind === 'schedule') {
+    const { every, days, day, at, each } = draft.schedule;
+    const repeatProblem = problemAt('repeat');
+    const toggleDay = (n: number, on: boolean) =>
+      setSchedule({ days: on ? [...days.filter((d) => d !== n), n].sort((a, b) => a - b) : days.filter((d) => d !== n) });
+    options = (
+      <>
+        <Option id={`${id}-repeats`} label="Repeats" message={every === 'day' ? repeatProblem : undefined}>
+          {(describe) => (
+            <select id={`${id}-repeats`} value={every} data-option={every === 'day' ? 'repeat' : undefined} {...holdProps(held)} {...describe}
+              onChange={(e) => { const v = e.target.value; if (v === 'day' || v === 'week' || v === 'month') setSchedule({ every: v }); }}>
+              <option value="day">Every day</option>
+              <option value="week">On days of the week</option>
+              <option value="month">On a day of the month</option>
+            </select>
+          )}
+        </Option>
+        {every === 'week' ? (
+          <fieldset aria-describedby={repeatProblem ? `${id}-days-problem` : undefined}>
+            <legend className="field-caption">Days of the week</legend>
+            <div className="trigger-checks trigger-weekdays">
+              {WEEKDAY_NAMES.map((name, n) => (
+                <label key={name} className="check">
+                  <input type="checkbox" checked={days.includes(n)} data-option={n === 0 ? 'repeat' : undefined} {...holdTick(held)}
+                    onChange={(e) => toggleDay(n, e.target.checked)} />
+                  {name}
+                </label>
+              ))}
+            </div>
+            {repeatProblem ? <p id={`${id}-days-problem`} className="field-error">{repeatProblem}</p> : null}
+          </fieldset>
+        ) : null}
+        {every === 'month' ? (
+          <Option id={`${id}-day`} label="Day of the month" message={repeatProblem}
+            hint={['29', '30', '31'].includes(day.trim()) ? SHORT_MONTH : undefined}>
+            {(describe) => (
+              <input id={`${id}-day`} type="text" inputMode="numeric" autoComplete="off" value={day} data-option="repeat" readOnly={held} {...describe}
+                onChange={(e) => setSchedule({ day: e.target.value })} />
+            )}
+          </Option>
+        ) : null}
+        <Option id={`${id}-schedule-at`} label="Time of day" hint={ZONE_HINT} message={problemAt('at')}>
+          {(describe) => (
+            <input id={`${id}-schedule-at`} type="time" value={at} data-option="at" readOnly={held} {...describe}
+              onChange={(e) => setSchedule({ at: e.target.value })} />
+          )}
+        </Option>
+        <Option id={`${id}-each`} label="Run for" message={problemAt('each')}>
+          {(describe) => (
+            <select id={`${id}-each`} value={each ? 'each' : 'once'} data-option="each" {...holdProps(held)} {...describe}
+              onChange={(e) => setSchedule({ each: e.target.value === 'each' })}>
+              <option value="each">Each record that meets the conditions</option>
+              <option value="once">Once, with no record</option>
+            </select>
+          )}
+        </Option>
+      </>
+    );
+  }
+
+  // A trigger with a problem is not put in words: they would name what is not there, or a number that is not one.
+  const fits = kindProblem === undefined && optionProblems.length === 0;
   return (
     <fieldset className="design-part" data-place="trigger" tabIndex={-1}>
       <legend>Trigger</legend>
@@ -102,13 +290,14 @@ export function TriggerPart({ table, draft, problems, held, onChange }: TriggerP
         <label htmlFor={`${id}-kind`}>Runs when</label>
         <select id={`${id}-kind`} value={draft.kind} {...holdProps(held)}
           aria-describedby={kindProblem ? kindProblemId : undefined} aria-invalid={kindProblem ? true : undefined}
-          onChange={(e) => { if (!held && isKind(e.target.value)) onChange({ ...draft, kind: e.target.value }); }}>
+          onChange={(e) => { if (isKind(e.target.value)) set({ kind: e.target.value }); }}>
           {TRIGGER_KINDS.map((kind) => <option key={kind} value={kind}>{TRIGGER_NAMES[kind]}</option>)}
         </select>
         {kindProblem ? <p id={kindProblemId} className="field-error">{kindProblem}</p> : null}
       </div>
-      <p className="hint">{triggerText(triggerOf(draft), table)}</p>
-      {optionProblems.map(([key, message]) => <p key={key} className="field-error">{message}</p>)}
+      {fits ? <p className="hint">{triggerText(triggerOf(draft), table)}</p> : null}
+      {optionProblems.filter(([key]) => !drawn.has(key)).map(([key, message]) => <p key={key} className="field-error">{message}</p>)}
+      {options}
     </fieldset>
   );
 }

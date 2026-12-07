@@ -7,7 +7,8 @@ import { App } from '../App';
 import { field } from '../tables/fixtures';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { AUTOMATION_DELETED, LEAVE_AUTOMATION, NO_CONDITIONS, NO_TABLES, SAVING_AUTOMATION, TABLE_FIXED } from './AutomationDesigner';
-import { addNet, closeDone, dueSoon, farmTables, orders, summaries, view } from './fixtures';
+import { addNet, closeDone, dueSoon, farmTables, orders, overdue, summaries, view } from './fixtures';
+import { ANY_CHANGE, SHORT_MONTH, ZONE_HINT } from './TriggerPart';
 
 const base = {
   'GET /api/me': { body: owner }, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop' }] }, 'GET /api/apps/app1/tables': { body: farmTables },
@@ -19,7 +20,7 @@ const { id: _id, appId: _app, tableId: _table, version: _version, offReason: _of
 const announced = () => screen.getAllByRole('status').map((el) => el.textContent).join(' | ');
 const options = (select: HTMLElement) => within(select).getAllByRole('option').map((o) => o.textContent);
 
-test('a saved automation opens with its parts; its name changed and saved, the whole automation is sent from its version', async () => {
+test('a saved automation opens with its parts; its trigger changed to two days before Due and saved, the whole automation is sent from its version', async () => {
   mockApi({ ...base, 'PATCH /api/automations/au2': { body: { ...closeDone, version: 5 } } });
   renderApp(<App />, '/automations/au2/edit');
   const user = userEvent.setup();
@@ -35,14 +36,54 @@ test('a saved automation opens with its parts; its name changed and saved, the w
   expect(within(group('Conditions')).getByRole('group', { name: 'Condition 1' })).toBeInTheDocument();
   expect(screen.getAllByRole('group', { name: /^Action \d$/ })).toHaveLength(2);
 
-  await user.clear(screen.getByLabelText('Automation name'));
-  await user.type(screen.getByLabelText('Automation name'), 'Close done orders');
+  await user.selectOptions(within(trigger).getByLabelText('Runs when'), 'A date in a record arrives');
+  expect(options(within(trigger).getByLabelText('Date field'))).toEqual(['Due', 'Closed on']);
+  await user.selectOptions(within(trigger).getByLabelText('When'), 'Days before');
+  await user.type(within(trigger).getByLabelText('Days'), '2');
+  expect(within(trigger).getByLabelText('Time of day')).toHaveValue('06:00');
+  expect(within(trigger).getByText('2 days before Due, at 06:00')).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
-  expect(sent('PATCH')[0]).toEqual({ ...closeInput, name: 'Close done orders', version: 4 });
+  expect(sent('PATCH')[0]).toEqual({ ...closeInput, trigger: { kind: 'date', fieldId: 'f_due', days: -2, at: '06:00' }, version: 4 });
   // The app page opens with focus on the Automations heading.
   const heading = await screen.findByRole('heading', { level: 2, name: 'Automations' });
   await vi.waitFor(() => expect(heading).toHaveFocus());
+});
+
+test('each trigger has its own options, and changing the trigger and back loses none of them', async () => {
+  mockApi(base);
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  const trigger = await screen.findByRole('group', { name: 'Trigger' });
+  const runsWhen = within(trigger).getByLabelText('Runs when');
+  await user.selectOptions(runsWhen, 'A record is changed');
+  const watched = within(trigger).getByRole('group', { name: 'Only when one of these changes' });
+  // The fields a person fills in: no formula, lookup, rollup or files.
+  expect(within(watched).getAllByRole('checkbox').map((box) => (box as HTMLInputElement).labels?.[0]?.textContent))
+    .toEqual(['Title', 'Equipment', 'Status', 'Due', 'Cost', 'Done', 'Closed on', 'Foreman email']);
+  expect(within(watched).getByText(ANY_CHANGE)).toBeInTheDocument();
+  await user.click(within(watched).getByLabelText('Status'));
+  expect(within(trigger).getByText('When Status is changed')).toBeInTheDocument();
+
+  await user.selectOptions(runsWhen, 'On a schedule');
+  await user.selectOptions(within(trigger).getByLabelText('Repeats'), 'On days of the week');
+  const days = within(trigger).getByRole('group', { name: 'Days of the week' });
+  expect(within(trigger).getByText('Choose at least one day of the week')).toBeInTheDocument();
+  await user.click(within(days).getByLabelText('Monday'));
+  await user.click(within(days).getByLabelText('Thursday'));
+  expect(within(trigger).getByText('On Monday and Thursday at 06:00')).toBeInTheDocument();
+  expect(options(within(trigger).getByLabelText('Run for'))).toEqual(['Each record that meets the conditions', 'Once, with no record']);
+  await user.selectOptions(within(trigger).getByLabelText('Repeats'), 'On a day of the month');
+  await user.type(within(trigger).getByLabelText('Day of the month'), '31');
+  expect(within(trigger).getByText(SHORT_MONTH)).toBeInTheDocument();
+  expect(within(trigger).getByText('On day 31 of each month at 06:00')).toBeInTheDocument();
+
+  await user.selectOptions(runsWhen, 'A record is changed');
+  expect(within(within(trigger).getByRole('group', { name: 'Only when one of these changes' })).getByLabelText('Status')).toBeChecked();
+  await user.selectOptions(runsWhen, 'On a schedule');
+  expect(within(trigger).getByLabelText('Day of the month')).toHaveValue('31');
+  await user.selectOptions(within(trigger).getByLabelText('Repeats'), 'On days of the week');
+  expect(within(within(trigger).getByRole('group', { name: 'Days of the week' })).getByLabelText('Thursday')).toBeChecked();
 });
 
 test('while a save is out every control is held and keeps focus, and a second press sends nothing; a refusal about a part is said beside Save', async () => {
@@ -130,6 +171,7 @@ test('a new automation: its table is chosen first and is fixed once the design h
   expect(within(group('Trigger')).getByLabelText('Runs when')).toHaveDisplayValue('A record is added');
   await user.selectOptions(table, 'Loads');
   await user.selectOptions(within(group('Trigger')).getByLabelText('Runs when'), 'A record is changed');
+  expect(within(group('Only when one of these changes')).getAllByRole('checkbox')).toHaveLength(7);
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   expect(within(group('Actions')).getByText(AUTOMATION_MESSAGES.actionsNeeded)).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Add action' }));
@@ -180,7 +222,7 @@ test('a person who may not design the app finds no designer by its address', asy
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
-test('Save says why it is unavailable: a part that does not fit, or no name', async () => {
+test('a part that does not fit says so where it is and beside Save, which stays unavailable until it is fixed', async () => {
   mockApi(base);
   renderApp(<App />, '/automations/au2/edit');
   const user = userEvent.setup();
@@ -199,6 +241,12 @@ test('Save says why it is unavailable: a part that does not fit, or no name', as
   await user.clear(screen.getByLabelText('Automation name'));
   expect(save).toBeDisabled();
   expect(announced()).toContain('Give the automation a name.');
+  // A time that is not one, under its own box.
+  await user.type(screen.getByLabelText('Automation name'), 'Close');
+  await user.selectOptions(within(group('Trigger')).getByLabelText('Runs when'), 'A date in a record arrives');
+  await user.selectOptions(within(group('Trigger')).getByLabelText('When'), 'Days after');
+  expect(within(group('Trigger')).getByLabelText('Days')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.days);
+  expect(save).toBeDisabled();
 });
 
 test('what the check says of a part not yet drawn is shown in that part: a trigger with no date field, an action with nothing set', async () => {
@@ -403,4 +451,139 @@ test('a new automation asks before leaving once its table is chosen', async () =
   await user.selectOptions(await screen.findByLabelText('Table'), 'Loads');
   await user.click(screen.getByRole('link', { name: 'Back to the app' }));
   expect(await screen.findByRole('alertdialog', { name: LEAVE_AUTOMATION })).toBeInTheDocument();
+});
+
+test('the trigger is put in words only once its options fit: never a field no longer in the table, never NaN days', async () => {
+  mockApi(base);
+  renderApp(<App />, '/apps/app1/automations/new');
+  const user = userEvent.setup();
+  await user.selectOptions(await screen.findByLabelText('Table'), 'Equipment');
+  const trigger = group('Trigger');
+  await user.selectOptions(within(trigger).getByLabelText('Runs when'), 'A date in a record arrives');
+  // Equipment has no date field: the list says so, and no words stand for a trigger that cannot be.
+  expect(within(trigger).getByLabelText('Date field')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.dateField);
+  expect(within(trigger).getAllByText(AUTOMATION_MESSAGES.dateField)).toHaveLength(1);
+  expect(trigger).not.toHaveTextContent('no longer in this table');
+  // A table with a date field: the trigger, never set to one, takes its first.
+  await user.selectOptions(screen.getByLabelText('Table'), 'Work Orders');
+  expect(within(trigger).getByText('On Due, at 06:00')).toBeInTheDocument();
+  await user.selectOptions(within(trigger).getByLabelText('When'), 'Days before');
+  await user.type(within(trigger).getByLabelText('Days'), 'x2');
+  expect(within(trigger).getByLabelText('Days')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.days);
+  expect(trigger).not.toHaveTextContent('NaN');
+  expect(trigger).not.toHaveTextContent('before Due');
+  await user.clear(within(trigger).getByLabelText('Days'));
+  await user.type(within(trigger).getByLabelText('Days'), '1');
+  expect(within(trigger).getByText('1 day before Due, at 06:00')).toBeInTheDocument();
+  expect(within(trigger).getByLabelText('Days')).not.toHaveAccessibleDescription();
+});
+
+test('choosing another table keeps the trigger as it was and marks what no longer fits', async () => {
+  mockApi(base);
+  renderApp(<App />, '/apps/app1/automations/new');
+  const user = userEvent.setup();
+  await user.selectOptions(await screen.findByLabelText('Table'), 'Loads');
+  const trigger = group('Trigger');
+  const runsWhen = within(trigger).getByLabelText('Runs when');
+  await user.selectOptions(runsWhen, 'A record is changed');
+  await user.click(within(group('Only when one of these changes')).getByLabelText('Ticket'));
+  expect(within(trigger).getByText('When Ticket is changed')).toBeInTheDocument();
+  await user.selectOptions(runsWhen, 'A date in a record arrives');
+  expect(within(trigger).getByText('On Date, at 06:00')).toBeInTheDocument();
+
+  await user.selectOptions(screen.getByLabelText('Table'), 'Work Orders');
+  const dateField = within(trigger).getByLabelText('Date field');
+  expect(options(dateField)).toEqual(['A field no longer in this table', 'Due', 'Closed on']);
+  expect(dateField).toHaveDisplayValue('A field no longer in this table');
+  expect(dateField).toHaveAccessibleDescription(AUTOMATION_MESSAGES.dateField);
+  expect(trigger).not.toHaveTextContent('On A field no longer in this table');
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await user.selectOptions(runsWhen, 'A record is changed');
+  const watched = group('Only when one of these changes');
+  expect(within(watched).getByLabelText('A field no longer in this table')).toBeChecked();
+  expect(within(watched).getByText(AUTOMATION_MESSAGES.changedFields)).toBeInTheDocument();
+  await user.click(within(watched).getByLabelText('A field no longer in this table'));
+  expect(within(watched).queryByLabelText('A field no longer in this table')).toBeNull();
+  expect(within(trigger).getByText('When a record is changed')).toBeInTheDocument();
+  await user.selectOptions(runsWhen, 'A date in a record arrives');
+  await user.selectOptions(within(trigger).getByLabelText('Date field'), 'Due');
+  expect(options(within(trigger).getByLabelText('Date field'))).toEqual(['Due', 'Closed on']);
+  expect(within(trigger).getByText('On Due, at 06:00')).toBeInTheDocument();
+});
+
+test("while a save is out the trigger's options are held; a refusal about one of them is said once, at its control, which takes focus", async () => {
+  const refused = { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { 'trigger.at': AUTOMATION_MESSAGES.at } } } };
+  const gate = mockApiHolding({ ...base, 'GET /api/automations/au5': { body: view(dueSoon) }, 'PATCH /api/automations/au5': refused }, 'PATCH /api/automations/au5');
+  renderApp(<App />, '/automations/au5/edit');
+  const user = userEvent.setup();
+  const trigger = await screen.findByRole('group', { name: 'Trigger' });
+  expect(within(trigger).getByLabelText('Date field')).toHaveDisplayValue('Due');
+  expect(within(trigger).getByLabelText('When')).toHaveDisplayValue('Days before');
+  const days = within(trigger).getByLabelText('Days');
+  expect(days).toHaveValue('2');
+  expect(days).toHaveAttribute('inputmode', 'numeric');
+  const time = within(trigger).getByLabelText('Time of day');
+  expect(time).toHaveAttribute('type', 'time');
+  expect(time).toHaveAccessibleDescription(ZONE_HINT);
+  await user.clear(days);
+  await user.type(days, '3');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+  expect(sent('PATCH')[0].trigger).toEqual({ kind: 'date', fieldId: 'f_due', days: -3, at: '07:00' });
+  expect(days).toHaveAttribute('readonly');
+  expect(time).toHaveAttribute('readonly');
+  for (const name of ['Date field', 'When']) expect(within(trigger).getByLabelText(name)).toHaveAttribute('aria-disabled', 'true');
+  await user.type(days, '9');
+  expect(days).toHaveValue('3');
+  await act(async () => { gate.release(); });
+  await vi.waitFor(() => expect(within(trigger).getByLabelText('Time of day')).toHaveFocus());
+  expect(within(trigger).getByLabelText('Time of day')).toHaveAccessibleDescription(`${ZONE_HINT} ${AUTOMATION_MESSAGES.at}`);
+  expect(within(trigger).getAllByText(AUTOMATION_MESSAGES.at)).toHaveLength(1);
+  expect(trigger).not.toHaveTextContent('3 days before Due');
+  expect(announced()).toContain(`Trigger: ${AUTOMATION_MESSAGES.at}.`);
+});
+
+test('a stored schedule on days of the week opens as it was and goes back as it was; a weekday is held while a save is out', async () => {
+  const weekly = { ...overdue, filter: { match: 'all' as const, conditions: [] },
+    trigger: { kind: 'schedule' as const, repeat: { every: 'week' as const, days: [1, 4] }, at: '05:30', each: false },
+    actions: [{ id: 'ac1', kind: 'email' as const, to: [{ kind: 'address' as const, address: 'shop@example.com' }], subject: 'Weekly check', body: 'Look over the shop.' }] };
+  const gate = mockApiHolding({ ...base, 'GET /api/automations/au3': { body: view(weekly) }, 'PATCH /api/automations/au3': { body: { ...weekly, version: 2 } } },
+    'PATCH /api/automations/au3');
+  renderApp(<App />, '/automations/au3/edit');
+  const user = userEvent.setup();
+  const trigger = await screen.findByRole('group', { name: 'Trigger' });
+  expect(within(trigger).getByText('On Monday and Thursday at 05:30')).toBeInTheDocument();
+  expect(within(trigger).getByLabelText('Repeats')).toHaveDisplayValue('On days of the week');
+  expect(within(trigger).getByLabelText('Run for')).toHaveDisplayValue('Once, with no record');
+  const days = within(trigger).getByRole('group', { name: 'Days of the week' });
+  expect(within(days).getAllByRole('checkbox').filter((box) => (box as HTMLInputElement).checked)
+    .map((box) => (box as HTMLInputElement).labels?.[0]?.textContent)).toEqual(['Monday', 'Thursday']);
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+  const friday = within(days).getByLabelText('Friday');
+  expect(friday).toHaveAttribute('aria-disabled', 'true');
+  await user.click(friday);
+  expect(friday).not.toBeChecked();
+  for (const name of ['Repeats', 'Run for']) expect(within(trigger).getByLabelText(name)).toHaveAttribute('aria-disabled', 'true');
+  await act(async () => { gate.release(); });
+  expect(await screen.findByRole('heading', { level: 2, name: 'Automations' })).toBeInTheDocument();
+  const { id: _i, appId: _a, tableId: _t, version: _v, offReason: _o, ...weeklyInput } = weekly;
+  expect(JSON.stringify(sent('PATCH')[0])).toBe(JSON.stringify({ ...weeklyInput, version: 1 }));
+});
+
+test('a record changed can be watched for a change of person, as the check allows', async () => {
+  const crew: TableDef = { ...orders, fields: [...orders.fields, field('f_who', 't20', 'Assigned to', 'user', null, 9)] };
+  mockApi({ ...base, 'GET /api/apps/app1/tables': { body: farmTables.map((t) => (t.id === crew.id ? crew : t)) },
+    'GET /api/automations/au2': { body: { ...view(closeDone), table: crew } }, 'GET /api/apps/app1/people': { body: [] } });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  const trigger = await screen.findByRole('group', { name: 'Trigger' });
+  await user.selectOptions(within(trigger).getByLabelText('Runs when'), 'A record is changed');
+  const watched = group('Only when one of these changes');
+  expect(within(watched).getAllByRole('checkbox').map((box) => (box as HTMLInputElement).labels?.[0]?.textContent))
+    .toEqual(['Title', 'Equipment', 'Status', 'Due', 'Cost', 'Done', 'Closed on', 'Foreman email', 'Assigned to']);
+  await user.click(within(watched).getByLabelText('Assigned to'));
+  await user.click(within(watched).getByLabelText('Due'));
+  expect(within(trigger).getByText('When Assigned to or Due is changed')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
 });

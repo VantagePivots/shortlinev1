@@ -747,3 +747,16 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .run-outcomes { margin: 0 0 8px; padding-left: 1.25rem; }
 .run-outcomes li + li { margin-top: 4px; }
 .run-outcomes li[data-status='failed'] { color: var(--danger); }
+
+/* Automations: the trigger's options. Tick boxes are tapped by their whole line; the weekdays wrap across the line, a
+   field's name wraps inside its own. A time is as tall and wide as any other box. */
+.automation-design .trigger-checks { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.automation-design .trigger-fields { flex-direction: column; }
+.automation-design .trigger-checks .check { min-width: 0; max-width: 100%; font-weight: 400; overflow-wrap: anywhere; }
+.automation-design input[type='time'] {
+  display: block; width: 100%; padding: 8px 12px;
+  font: inherit; font-size: 16px; color: var(--ink); background: var(--paper); border: 2px solid var(--line); border-radius: 6px;
+}
+.automation-design input[type='time'][aria-invalid='true'] { border-color: var(--danger); }
+.automation-design [data-place='trigger'] > .field { margin: 0 0 12px; }
+.automation-design [data-place='trigger'] .field > .hint, .automation-design [data-place='trigger'] fieldset:not(.design-part) > .hint { margin: 4px 0 0; overflow-wrap: anywhere; }
