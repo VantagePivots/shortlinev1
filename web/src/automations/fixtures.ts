@@ -56,5 +56,5 @@ export const summaries: AutomationSummary[] = [summary(addNet, 'Loads'), summary
 
 export function run(id: string, a: AutomationDef, extra: Partial<RunEntry> = {}): RunEntry {
   return { id, automationId: a.id, automationName: a.name, tableId: a.tableId, record: { id: '7', label: 'T-1' }, event: a.trigger.kind, status: 'done',
-    at: '2026-12-10T14:00:05Z', when: '2026-12-10 06:00', note: null, outcomes: [], canRunAgain: false, ...extra };
+    at: '2026-12-10T14:00:05Z', when: '2026-12-10 06:00', note: null, outcomes: [], canRunAgain: false, attempt: 1, ...extra };
 }

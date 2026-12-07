@@ -203,5 +203,7 @@ export interface RunEntry {
   note: string | null;               // why it was stopped, or what failed before any action ran
   outcomes: RunOutcome[];            // one for each action reached, in the order they ran
   canRunAgain: boolean;              // failed, and its automation is on
+  /** 1 when the run is first queued, raised by one in the same step in which `Run again` sets it `queued`. */
+  attempt: number;
 }
 export interface RunPage { runs: RunEntry[]; next: string | null }   // next: the `before` of the page of older runs

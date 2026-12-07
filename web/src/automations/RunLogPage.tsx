@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData, type UseQueryResult } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import type { AppDef, RunEntry, RunPage } from '@shortline/shared';
-import { AUTOMATION_LIMITS, RESULT_NAMES } from '@shortline/shared/automations';
+import { RESULT_NAMES } from '@shortline/shared/automations';
 import { designsApp } from '../access';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { APPS_KEY } from '../apps/AppListPage';
@@ -18,20 +18,31 @@ export const NO_RUNS = 'No runs yet.';
 export const NO_RUNS_MATCH = 'No runs match.';
 /** The status line after `Run again` was taken. */
 export const RUN_SET = 'It will run again shortly.';
+/** The status line when the run had already been run again (by this press or another) and has a result since. */
+export const RUN_AGAIN_ALREADY = 'This run was already run again. What is shown is its latest result.';
 /** Said before the failure when the runs shown are the ones read before. */
 export const RUNS_STALE = "The run log couldn't be read again, so what is shown may be out of date.";
 export const notRunAgain = (message: string) => `Not run again. ${message}`;
-/** `Run again` was sent but its answer was lost, and the log that would say whether it was taken could not be read either. */
-export const RUN_UNSURE = "The answer to Run again was lost and the run log couldn't be read again, so it isn't known yet whether this will run again. Check again to see.";
+/** `Run again` was sent but no answer came, and the run could not be read to learn whether it was taken. */
+export const RUN_UNSURE = "Shortline didn't answer, so it isn't known whether this will run again. Check again to see.";
+/** `Run again` of a run that is no longer there. */
+export const RUN_GONE = 'This run or its automation has been deleted.';
+/** The status line after `Older runs` found none. */
+export const NO_OLDER_RUNS = 'There are no older runs.';
+/** The `Automation` select's name for the automation the address names, before the automations have been read. */
+export const THIS_AUTOMATION = 'This automation';
+/** The same, once the automations have been read and it is not among them. */
+export const AUTOMATION_GONE = 'An automation no longer in this app';
+/** Under the `Automation` select when the automation the address names is no longer in the app. */
+export const CHOOSE_ANOTHER = 'Choose another automation, or All automations.';
 
 const LOADING = 'Loading runs...';
 const ALL_AUTOMATIONS = 'All automations';
-/** The automation the address names, before its name has been read. */
-const CHOSEN_AUTOMATION = 'The automation chosen';
 const RESULTS: readonly Exclude<ResultFilter, ''>[] = ['done', 'failed', 'stopped', 'waiting'];
 const resultName = (result: Exclude<ResultFilter, ''>) => RESULT_NAMES[result === 'waiting' ? 'queued' : result];
 
 type RunPages = InfiniteData<RunPage, string | undefined>;
+type Failure = { error: Error; at: number };
 const seg = encodeURIComponent;
 const codeOf = (err: unknown) => (err instanceof ApiFailure ? err.code : null);
 /** An answer that is not the shape it should be is a failure like any other the server gave no words for. */
@@ -42,6 +53,13 @@ function filtersOf(params: URLSearchParams): RunFilters {
   const result = params.get('result') ?? '';
   return { automation: params.get('automation') ?? '', result: (RESULTS as readonly string[]).includes(result) ? result as ResultFilter : '' };
 }
+function paramsOf(filters: RunFilters): URLSearchParams {
+  const query = new URLSearchParams();
+  if (filters.automation) query.set('automation', filters.automation);
+  if (filters.result) query.set('result', filters.result);
+  return query;
+}
+const sameFilters = (a: RunFilters, b: RunFilters) => a.automation === b.automation && a.result === b.result;
 
 function isRun(value: unknown): value is RunEntry {
   if (typeof value !== 'object' || value === null) return false;
@@ -49,7 +67,8 @@ function isRun(value: unknown): value is RunEntry {
   return typeof r.id === 'string' && typeof r.automationId === 'string' && typeof r.automationName === 'string' && typeof r.tableId === 'string'
     && typeof r.status === 'string' && Object.hasOwn(RESULT_NAMES, r.status) && typeof r.at === 'string' && typeof r.when === 'string'
     && (r.record === null || (typeof r.record === 'object' && r.record !== undefined && typeof r.record.id === 'string'))
-    && (r.note === null || typeof r.note === 'string') && Array.isArray(r.outcomes) && typeof r.canRunAgain === 'boolean';
+    && (r.note === null || typeof r.note === 'string') && Array.isArray(r.outcomes) && typeof r.canRunAgain === 'boolean'
+    && typeof r.attempt === 'number';
 }
 
 /** A page of runs as read; one that is not a page of runs is a failure. */
@@ -60,24 +79,16 @@ async function readRuns(appId: string, filters: RunFilters, before?: string): Pr
   return page;
 }
 
-/**
- * The run as the log has it now, read from its automation's runs of every result, page by page until it is found; null
- * when the log no longer holds it.
- */
-async function findRun(appId: string, run: RunEntry): Promise<RunEntry | null> {
-  let before: string | undefined;
-  for (let n = 0; n <= AUTOMATION_LIMITS.logRuns / AUTOMATION_LIMITS.logPage; n += 1) {
-    const page = await readRuns(appId, { automation: run.automationId, result: '' }, before);
-    const found = page.runs.find((r) => r.id === run.id);
-    if (found) return found;
-    if (page.next === null || page.next === before) return null;
-    before = page.next;
-  }
-  return null;
+/** One run as the log has it now. */
+async function readRun(runId: string): Promise<RunEntry> {
+  const run = await api<unknown>('GET', `/api/automation-runs/${seg(runId)}`);
+  if (!isRun(run) || run.id !== runId) throw garbled();
+  return run;
 }
 
-/** Whether the server read `Run again` and turned it down: it was not taken, and its words say why. */
-const refused = (err: unknown) => err instanceof ApiFailure && err.status >= 400 && err.status < 500;
+/** The server read the request and said, in its own words, why it did not take it. */
+const statedRefusal = (err: unknown) => err instanceof ApiFailure && err.fromServer && err.status >= 400 && err.status < 500;
+const waitingToRun = (run: RunEntry) => run.status === 'queued' || run.status === 'running';
 
 /** `/apps/:appId/automations/runs`: the app's runs, newest first, 50 at a time, by automation and by result (`?automation=&result=`). */
 export function RunLogPage(): ReactNode {
@@ -86,40 +97,54 @@ export function RunLogPage(): ReactNode {
 }
 
 /** The run log for someone who may not design the app: as far as they are concerned there is no such page. */
-function NoDesign() {
-  return <NotFound what="page" backTo="/" backLabel="Back to your apps" />;
+function NoDesign({ takeFocus = false }: { takeFocus?: boolean }) {
+  return <NotFound what="page" backTo="/" backLabel="Back to your apps" takeFocus={takeFocus} />;
 }
 
-/** No run is asked for until the apps list says the reader designs the app. */
+/**
+ * No run is asked for until the apps list says the reader designs the app. A list that cannot be read is said with `Try
+ * again`, which stays (held, keeping focus) with its failure while it is out; whatever page it leads to takes focus.
+ */
 function RunLogGate({ appId }: { appId: string }) {
   const apps = useQuery({ queryKey: APPS_KEY, queryFn: () => api<AppDef[]>('GET', '/api/apps') });
-  if (!apps.data) return appsWaiting(apps);
-  if (!designsApp(apps.data, appId)) return <NoDesign />;
-  return <RunLog appId={appId} />;
-}
-
-/** What the page shows until the apps list has come: loading, not found, no access, or a failure to try again. */
-function appsWaiting(apps: UseQueryResult<AppDef[]>): ReactNode {
-  const code = codeOf(apps.error);
-  if (code === 'not_found') return <NotFound what="app" backTo="/" backLabel="Back to your apps" />;
-  if (code === 'forbidden') return <NoDesign />;
+  // A read with nothing yet to show clears its failure while it is out, so the failure Try again asks about is kept here.
+  const [retrying, setRetrying] = useState<Failure | null>(null);
+  const [retried, setRetried] = useState(false);
+  const rerunning = retrying !== null && apps.isFetching;
+  if (apps.data) {
+    if (!designsApp(apps.data, appId)) return <NoDesign takeFocus={retried} />;
+    return <RunLog appId={appId} focusHeading={retried} />;
+  }
+  const failure = apps.isError ? { error: apps.error, at: apps.errorUpdatedAt } : rerunning ? retrying : null;
+  const code = codeOf(failure?.error);
+  if (code === 'not_found') return <NotFound what="app" backTo="/" backLabel="Back to your apps" takeFocus={retried} />;
+  if (code === 'forbidden') return <NoDesign takeFocus={retried} />;
   // Still coming, or a session that ended (the sign-in dialog is over the page, and the read goes again once it closes).
-  if (!apps.error || code === 'unauthenticated') return <p role="status" className="page">{LOADING}</p>;
-  const fetching = apps.isFetching;
+  if (!failure || code === 'unauthenticated') return <p role="status" className="page">{LOADING}</p>;
+  function tryAgain() {
+    if (rerunning || !apps.isError) return;
+    setRetrying({ error: apps.error, at: apps.errorUpdatedAt });
+    setRetried(true);
+    void apps.refetch().finally(() => setRetrying(null));
+  }
   return (
     <Page title="Run log">
-      <p key={apps.errorUpdatedAt} role="alert" className="form-alert">{failureMessage(apps.error)}</p>
-      <p role="status" className="hint">{fetching ? LOADING : ''}</p>
-      <button type="button" className="tap" onClick={() => { if (!fetching) void apps.refetch(); }} {...holdProps(fetching)}>Try again</button>
+      <p key={failure.at} role="alert" className="form-alert">{failureMessage(failure.error)}</p>
+      <p role="status" className="hint">{rerunning ? LOADING : ''}</p>
+      <button type="button" className="tap" onClick={tryAgain} {...holdProps(rerunning)}>Try again</button>
     </Page>
   );
 }
 
-function RunLog({ appId }: { appId: string }) {
+/** What the status line says, besides `Loading runs...` while a read is out. */
+type Said = 'set' | 'already' | 'noOlder' | 'filter' | null;
+
+function RunLog({ appId, focusHeading }: { appId: string; focusHeading: boolean }) {
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
   const filters = filtersOf(params);
   const key = runsKey(appId, filters);
+  const appRuns = key.slice(0, 2);
   const runs = useInfiniteQuery({
     queryKey: key,
     initialPageParam: undefined as string | undefined,
@@ -131,54 +156,77 @@ function RunLog({ appId }: { appId: string }) {
   const names = useQuery({ queryKey: automationsKey(appId), queryFn: () => fetchAutomations(appId) });
   const automationId = useId();
   const resultId = useId();
+  const goneHintId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const list = useRef<HTMLOListElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
-  // The filters whose runs were last drawn: a later read that fails leaves those runs shown.
-  const shownKey = useRef<readonly unknown[] | null>(null);
-  if (runs.data && !runs.isPlaceholderData) shownKey.current = key;
+  // The filters whose runs were last drawn: a later read that fails leaves those runs shown, and its filters chosen.
+  const shown = useRef<{ key: readonly unknown[]; filters: RunFilters } | null>(null);
+  if (runs.data && !runs.isPlaceholderData) shown.current = { key, filters };
   // A Run again on its way: every Run again button is held and a press sends nothing until it is answered.
   const sending = useRef(false);
   const [held, setHeld] = useState(false);
-  // Its answer was lost and the log is being read to learn whether it was taken.
+  // Its answer did not settle it, and the run is being read to learn whether it was taken.
   const [checking, setChecking] = useState(false);
-  const [runSet, setRunSet] = useState(false);
+  const [said, setSaid] = useState<Said>(null);
   const [refusal, setRefusal] = useState<{ message: string; n: number } | null>(null);
-  // Where focus goes once the page is drawn: a run's article by its id, or the heading (null).
-  const [focusOn, setFocusOn] = useState<{ id: string | null; n: number } | null>(null);
+  // A filter whose read failed: the filters went back to the runs drawn, and this says so over them.
+  const [filterFailure, setFilterFailure] = useState<Failure | null>(null);
+  // Where focus goes once the page is drawn: a run's article by its id, or the heading (null). `ifGone`: only to the
+  // heading, and only when the run's article is no longer drawn.
+  const [focusOn, setFocusOn] = useState<{ id: string | null; ifGone: boolean; n: number } | null>(null);
   // The first read's failure Try again is asking about again: a read with nothing yet to show clears its failure while it is
   // out, so this keeps it on screen, with its button held, until the read is answered.
-  const [retrying, setRetrying] = useState<{ error: Error; at: number } | null>(null);
+  const [retrying, setRetrying] = useState<Failure | null>(null);
+  const [retried, setRetried] = useState(false);
 
+  useEffect(() => {
+    if (focusHeading) heading.current?.focus();
+  }, []); // once, as the page is drawn
   useEffect(() => {
     if (!focusOn) return;
     const article = focusOn.id === null ? null : list.current?.querySelector<HTMLElement>(`[data-run="${CSS.escape(focusOn.id)}"] > article`);
+    if (focusOn.ifGone) {
+      if (!article) heading.current?.focus();
+      return;
+    }
     (article ?? heading.current)?.focus();
   }, [focusOn]);
-  const focus = (id: string | null) => setFocusOn((last) => ({ id, n: (last?.n ?? 0) + 1 }));
+  const focus = (id: string | null, ifGone = false) => setFocusOn((last) => ({ id, ifGone, n: (last?.n ?? 0) + 1 }));
 
-  const data = runs.data ?? (runs.isError && shownKey.current ? queryClient.getQueryData<RunPages>(shownKey.current) : undefined);
-  const shown = data?.pages.flatMap((p) => p.runs);
+  // A filter whose first read failed goes back to the filters whose runs are drawn; the failure is said over them.
+  useEffect(() => {
+    const back = shown.current;
+    if (!runs.isError || runs.data || !back || sameFilters(back.filters, filters)) return;
+    setFilterFailure({ error: runs.error, at: runs.errorUpdatedAt });
+    setParams(paramsOf(back.filters), { replace: true });
+  }, [runs.isError, runs.data, runs.errorUpdatedAt]);
+
+  const data = runs.data ?? (runs.isError && shown.current ? queryClient.getQueryData<RunPages>(shown.current.key) : undefined);
+  const drawn = data?.pages.flatMap((p) => p.runs);
   const reading = runs.isFetching || checking;
   const rerunning = retrying !== null && runs.isFetching;
   const first = data ? null : runs.isError ? { error: runs.error, at: runs.errorUpdatedAt } : rerunning ? retrying : null;
-  const firstFailure = first?.error ?? null;
-  const firstCode = codeOf(firstFailure);
-  if (firstCode === 'not_found') return <NotFound what="app" backTo="/" backLabel="Back to your apps" />;
-  if (firstCode === 'forbidden') return <NoDesign />;
+  const firstCode = codeOf(first?.error);
+  if (firstCode === 'not_found') return <NotFound what="app" backTo="/" backLabel="Back to your apps" takeFocus={retried} />;
+  if (firstCode === 'forbidden') return <NoDesign takeFocus={retried} />;
+
+  /** The person starts a new read: what was said about the last one goes. */
+  function starting(next: Said = null) {
+    setRefusal(null);
+    setFilterFailure(null);
+    setSaid(next);
+  }
 
   function choose(next: RunFilters) {
-    const query = new URLSearchParams();
-    if (next.automation) query.set('automation', next.automation);
-    if (next.result) query.set('result', next.result);
-    setRunSet(false);
-    setParams(query, { replace: true });
+    starting('filter');
+    setParams(paramsOf(next), { replace: true });
   }
 
   /** The newest page read afresh: the older pages read are dropped first, so only it is asked for. */
   function checkAgain() {
     if (runs.isFetching) return;
-    setRunSet(false);
+    starting();
     queryClient.setQueryData<RunPages>(key, (d) => d && { pages: d.pages.slice(0, 1), pageParams: d.pageParams.slice(0, 1) });
     void runs.refetch();
   }
@@ -187,6 +235,7 @@ function RunLog({ appId }: { appId: string }) {
   function tryAgain() {
     if (runs.isFetching || !runs.isError) return;
     setRetrying({ error: runs.error, at: runs.errorUpdatedAt });
+    setRetried(true);
     void runs.refetch().then((result) => {
       setRetrying(null);
       const active = document.activeElement;
@@ -194,99 +243,126 @@ function RunLog({ appId }: { appId: string }) {
     });
   }
 
-  /** The next page under the runs shown; focus goes to the first run it adds (the button may be gone). */
+  /** The next page under the runs shown; focus goes to the first run it adds, or to the last run when it adds none. */
   function older() {
     if (runs.isFetching || !runs.hasNextPage) return;
-    setRunSet(false);
+    starting();
     void runs.fetchNextPage().then((result) => {
       if (result.isError || !result.data) return;
-      focus(result.data.pages.at(-1)?.runs[0]?.id ?? null);
+      const added = result.data.pages.at(-1)?.runs ?? [];
+      if (added.length > 0) {
+        focus(added[0]!.id);
+        return;
+      }
+      setSaid('noOlder');
+      focus(result.data.pages.flatMap((p) => p.runs).at(-1)?.id ?? null);
     });
   }
 
   /** Draws `run` in the place of the run with its id, wherever the app's runs are held. */
   function draw(run: RunEntry) {
-    queryClient.setQueriesData<RunPages>({ queryKey: runsKey(appId, filters).slice(0, 2) }, (d) => d && {
+    queryClient.setQueriesData<RunPages>({ queryKey: appRuns }, (d) => d && {
       ...d, pages: d.pages.map((p) => ({ ...p, runs: p.runs.map((r) => (r.id === run.id ? run : r)) })),
     });
   }
 
   /**
-   * Sends Run again once. Taken: the run is drawn from the answer, focus goes to it and the status line says so. Turned
-   * down: a fresh alert in the server's words. An answer lost or not understood: the log is read again to say which.
+   * Sends Run again once. Taken: the run is drawn from the answer and the status line says so. Refused in the server's own
+   * words: a fresh alert. Any other answer, or the refusal that it was not failed: the run is read and drawn as it is now,
+   * and what is said is judged from its attempt against the one shown when it was pressed. Gone: said, and the log read again.
    */
   async function again(run: RunEntry) {
     if (sending.current) return;
     sending.current = true;
     setHeld(true);
-    setRunSet(false);
-    const say = (message: string) => setRefusal((last) => ({ message, n: (last?.n ?? 0) + 1 }));
+    starting();
+    const alert = (message: string) => setRefusal((last) => ({ message, n: (last?.n ?? 0) + 1 }));
+    const gone = async () => {
+      alert(RUN_GONE);
+      await queryClient.invalidateQueries({ queryKey: appRuns });
+      focus(run.id, true);
+    };
     try {
-      let taken: RunEntry | null = null;
       let failure: unknown = null;
       try {
         const answer = await runAgain(run.id);
-        if (isRun(answer) && answer.id === run.id) taken = answer;
-        else failure = garbled();
+        if (isRun(answer) && answer.id === run.id) {
+          draw(answer);
+          setSaid(waitingToRun(answer) ? 'set' : 'already');
+          focus(answer.id);
+          return;
+        }
+        failure = garbled();
       } catch (err) {
         failure = err;
       }
-      if (!taken && refused(failure)) {
-        say(notRunAgain(failureMessage(failure)));
+      const stated = statedRefusal(failure);
+      if (stated && codeOf(failure) === 'not_found') return await gone();
+      if (stated && codeOf(failure) !== 'conflict') {
+        alert(notRunAgain(failureMessage(failure)));
         return;
       }
-      if (!taken) {
-        setChecking(true);
-        let now: RunEntry | null;
-        try {
-          now = await findRun(appId, run);
-        } catch {
-          say(RUN_UNSURE);
-          return;
-        } finally {
-          setChecking(false);
-        }
-        if (!now || now.status === 'failed') {
-          say(notRunAgain(failureMessage(failure)));
-          return;
-        }
-        taken = now;
+      setChecking(true);
+      let now: RunEntry;
+      try {
+        now = await readRun(run.id);
+      } catch (err) {
+        if (statedRefusal(err) && codeOf(err) === 'not_found') return await gone();
+        alert(RUN_UNSURE);
+        return;
+      } finally {
+        setChecking(false);
       }
-      draw(taken);
-      setRefusal(null);
-      setRunSet(true);
-      focus(taken.id);
+      draw(now);
+      if (now.attempt > run.attempt || now.status !== 'failed') {
+        setSaid(waitingToRun(now) ? 'set' : 'already');
+        focus(now.id);
+        return;
+      }
+      // The same attempt, still failed: the server's refusal in its words, or the lost answer's own message.
+      alert(notRunAgain(failureMessage(failure)));
+      if (!now.canRunAgain) focus(now.id);
     } finally {
       sending.current = false;
       setHeld(false);
     }
   }
 
-  // The automations to choose from: every one as read, and always the one the address names (by its runs' name until the
-  // list has come, or when the list cannot be read or no longer holds it).
+  // The automations to choose from: every one as read, and always the one the address names: by its runs' name until the
+  // automations have been read, and said to be gone once they have been and do not hold it.
   const choices = (names.data ?? []).map((a) => ({ id: a.id, name: a.name }));
+  const automationGone = names.data !== undefined && filters.automation !== '' && !names.data.some((a) => a.id === filters.automation);
   if (filters.automation && !choices.some((a) => a.id === filters.automation)) {
-    const named = shown?.find((r) => r.automationId === filters.automation)?.automationName;
-    choices.push({ id: filters.automation, name: named ?? CHOSEN_AUTOMATION });
+    const named = drawn?.find((r) => r.automationId === filters.automation)?.automationName;
+    choices.push({ id: filters.automation, name: automationGone ? AUTOMATION_GONE : named ?? THIS_AUTOMATION });
   }
   const filtered = filters.automation !== '' || filters.result !== '';
   const unauthenticated = firstCode === 'unauthenticated';
+  // A later read that failed, said over the runs still drawn: the newest of a filter's and the list's own.
+  const listFailure = data && runs.isError ? { error: runs.error, at: runs.errorUpdatedAt } : null;
+  const stale = [filterFailure, listFailure].filter((f): f is Failure => f !== null).sort((a, b) => b.at - a.at)[0] ?? null;
+  const saidText = said === 'set' ? RUN_SET : said === 'already' ? RUN_AGAIN_ALREADY : said === 'noOlder' ? NO_OLDER_RUNS
+    : said === 'filter' && drawn?.length === 0 ? (filtered ? NO_RUNS_MATCH : NO_RUNS) : '';
+  const statusText = reading || unauthenticated ? LOADING : saidText;
+  const emptyText = filtered ? NO_RUNS_MATCH : NO_RUNS;
 
   return (
     <section className="page run-log">
       <Link className="back" to={`/apps/${seg(appId)}`}>Back to the app</Link>
       <h1 ref={heading} tabIndex={-1}>Run log</h1>
       {first && !unauthenticated ? <p key={first.at} role="alert" className="form-alert">{failureMessage(first.error)}</p> : null}
-      {data && runs.isError ? <p key={runs.errorUpdatedAt} role="alert" className="form-alert">{`${RUNS_STALE} ${failureMessage(runs.error)}`}</p> : null}
+      {stale ? <p key={stale.at} role="alert" className="form-alert">{`${RUNS_STALE} ${failureMessage(stale.error)}`}</p> : null}
       {refusal ? <p key={refusal.n} role="alert" className="form-alert">{refusal.message}</p> : null}
       <p className="hint">{RUNS_AS}</p>
       <div className="run-filters">
         <div className="field">
           <label htmlFor={automationId}>Automation</label>
-          <select id={automationId} value={filters.automation} onChange={(e) => choose({ ...filters, automation: e.target.value })}>
+          <select id={automationId} value={filters.automation} aria-describedby={automationGone ? goneHintId : undefined}
+            onChange={(e) => choose({ ...filters, automation: e.target.value })}>
             <option value="">{ALL_AUTOMATIONS}</option>
             {choices.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
           </select>
+          {automationGone ? <p id={goneHintId} className="hint run-filter-hint">{CHOOSE_ANOTHER}</p> : null}
         </div>
         <div className="field">
           <label htmlFor={resultId}>Result</label>
@@ -296,15 +372,17 @@ function RunLog({ appId }: { appId: string }) {
           </select>
         </div>
       </div>
-      {firstFailure ? null : <button type="button" className="tap" onClick={checkAgain} {...holdProps(runs.isFetching)}>Check again</button>}
-      <p role="status" className="hint run-log-status">{reading || unauthenticated ? LOADING : runSet ? RUN_SET : ''}</p>
-      {firstFailure && !unauthenticated ? (
+      {first ? null : <button type="button" className="tap" onClick={checkAgain} {...holdProps(runs.isFetching)}>Check again</button>}
+      <p role="status" className="hint run-log-status">{statusText}</p>
+      {/* Reading the same filters again cannot help when the automation they name is gone. */}
+      {first && !unauthenticated && !automationGone ? (
         <button ref={retryButton} type="button" className="tap" onClick={tryAgain} {...holdProps(rerunning)}>Try again</button>
       ) : null}
-      {shown && shown.length === 0 ? <p className="hint">{filtered ? NO_RUNS_MATCH : NO_RUNS}</p> : null}
-      {shown && shown.length > 0 ? (
+      {/* Not said twice: after a filter change the status line says it. */}
+      {drawn && drawn.length === 0 && statusText !== emptyText ? <p className="hint">{emptyText}</p> : null}
+      {drawn && drawn.length > 0 ? (
         <ol ref={list} className="runs">
-          {shown.map((run) => (
+          {drawn.map((run) => (
             <li key={run.id} data-run={run.id}>
               <RunCard run={run} held={held} onRunAgain={() => void again(run)} />
             </li>

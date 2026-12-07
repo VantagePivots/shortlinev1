@@ -6,10 +6,13 @@ export class ApiFailure extends Error {
   readonly code: ErrorCode;
   readonly status: number;
   readonly fields?: Record<string, string>;
+  /** True when the answer's body was the server's own error (the ApiError shape), so its code and words are the server's. */
+  readonly fromServer: boolean;
 
   /** `status` is the HTTP status, or 0 when the server was not reached. */
-  constructor(code: ErrorCode, message: string, fields?: Record<string, string>, status = 0) {
+  constructor(code: ErrorCode, message: string, fields?: Record<string, string>, status = 0, fromServer = false) {
     super(message);
+    this.fromServer = fromServer;
     this.name = 'ApiFailure';
     this.code = code;
     this.status = status;
@@ -48,7 +51,7 @@ export function answerFailure(status: number, body: string, path: string, sent: 
     if (error && typeof error.message === 'string' && CODES.includes(error.code as ErrorCode)) {
       // The role or person the tab was seeing the app as is gone: seeing as it ends here, whatever asked.
       if (error.code === 'conflict' && error.message === ROLE_MESSAGES.seeAsGone) seeAs.ended(sent);
-      return new ApiFailure(error.code as ErrorCode, error.message, error.fields, status);
+      return new ApiFailure(error.code as ErrorCode, error.message, error.fields, status, true);
     }
   } catch {
     // Not our JSON; fall through to the plain message.

@@ -734,6 +734,7 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .run-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 8px 12px; margin: 0 0 12px; }
 .run-filters .field { min-width: 0; margin: 0; }
 .run-filters select { max-width: 100%; min-width: 0; text-overflow: ellipsis; }
+.run-filters .run-filter-hint { margin: 4px 0 0; }
 .run-log-status { margin: 8px 0; min-height: 1.5em; }
 .runs { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 12px; }
 .run-card { min-width: 0; padding: 12px; border: 2px solid var(--line); border-radius: 6px; background: var(--paper); overflow-wrap: anywhere; }
