@@ -1,0 +1,120 @@
+import { PassThrough } from 'node:stream';
+import { buffer } from 'node:stream/consumers';
+import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
+import { writeCsv } from '../src/export/csv.js';
+import type { ExportCell } from '../src/export/rows.js';
+import { cellText, plainText } from '../src/import/cells.js';
+import { decodeText, readCsv } from '../src/import/csv.js';
+
+const lines = (text: string) => [...readCsv(text)].map((l) => [l.line, ...l.cells.map(cellText)]);
+/** What `run` throws; null when it throws nothing. */
+const thrown = (run: () => unknown): unknown => {
+  try {
+    run();
+  } catch (err) {
+    return err;
+  }
+  return null;
+};
+
+test('a CSV file is read as it is written: separators, quoted cells with separators, quotes and line breaks, and any line end', () => {
+  expect(lines('Ticket,Date,Net\r\nT-1,2025-10-03,50000\r\nT-2,,49000\r\n')).toEqual([[1, 'Ticket', 'Date', 'Net'], [2, 'T-1', '2025-10-03', '50000'], [3, 'T-2', '', '49000']]);
+  expect(lines('a,"b, with a comma","he said ""no""","two\nlines"\nlast,line,without,end')).toEqual([[1, 'a', 'b, with a comma', 'he said "no"', 'two\nlines'], [2, 'last', 'line', 'without', 'end']]);
+  expect(lines('a,b\rc,d\r')).toEqual([[1, 'a', 'b'], [2, 'c', 'd']]);
+  // A quote that does not open a cell is an ordinary character; spaces around a cell are the cell's.
+  expect(lines('6" pipe, 5\' 2" tall\n')).toEqual([[1, '6" pipe', ' 5\' 2" tall']]);
+  // A line with nothing in it is not a line of records, and the lines after it keep their numbers.
+  expect(lines('a,b\n\n , \nc,d\n\n')).toEqual([[1, 'a', 'b'], [4, 'c', 'd']]);
+  expect(lines('')).toEqual([]);
+  expect(readCsv('a\n').next().value).toEqual({ line: 1, cells: [{ t: 'text', v: 'a' }] });
+});
+
+test('the separator is found from the first lines: semicolons and tabs as other programs write them, and a sep= line when there is one', () => {
+  expect(lines('Ticket;Net;Notes\nT-1;50,5;"a;b"\n')).toEqual([[1, 'Ticket', 'Net', 'Notes'], [2, 'T-1', '50,5', 'a;b']]);
+  expect(lines('Ticket\tNet\nT-1\t1,250\n')).toEqual([[1, 'Ticket', 'Net'], [2, 'T-1', '1,250']]);
+  expect(lines('sep=;\nTicket;Net\nT-1;5\n')).toEqual([[1, 'Ticket', 'Net'], [2, 'T-1', '5']]);
+  expect(lines('sep=,\r\nTicket,Net\r\n')).toEqual([[1, 'Ticket', 'Net']]);
+  // One column, and text that holds the other separators: a comma file stays a comma file.
+  expect(lines('Notes\nwet; docked\nlate\n')).toEqual([[1, 'Notes'], [2, 'wet; docked'], [3, 'late']]);
+  expect(lines('Name,Note\n"Smith; Jones",ok\nA;B;C,x\n')).toEqual([[1, 'Name', 'Note'], [2, 'Smith; Jones', 'ok'], [3, 'A;B;C', 'x']]);
+});
+
+test('a quoted cell that never closes is refused, not read as one cell to the end of the file', () => {
+  expect(thrown(() => lines('Ticket,Notes\nT-1,"never closed\nT-2,x\n'))).toMatchObject({ code: 'invalid', message: IMPORT_MESSAGES.unreadable });
+  expect(thrown(() => lines('Ticket,Notes\nT-1,"closed"\n'))).toBeNull();
+});
+
+test('bytes become text by what they are: UTF-8 with or without its mark, UTF-16 by its mark, and a Windows code page when they are not UTF-8', () => {
+  const utf8 = Buffer.from('Café,“quoted”,\u{1F69C}\n', 'utf8');
+  expect(decodeText(utf8)).toBe('Café,“quoted”,\u{1F69C}\n');
+  expect(decodeText(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), utf8]))).toBe('Café,“quoted”,\u{1F69C}\n');
+  const utf16 = Buffer.from('﻿Café\tNet\n', 'utf16le');
+  expect(decodeText(utf16)).toBe('Café\tNet\n');
+  expect(decodeText(Buffer.from(utf16).swap16())).toBe('Café\tNet\n');
+  expect(decodeText(Buffer.from([0x43, 0x61, 0x66, 0xe9, 0x2c, 0x93, 0x71, 0x94, 0x2c, 0x80, 0x35]))).toBe('Café,“q”,€5');
+  expect(decodeText(new Uint8Array(0))).toBe('');
+});
+
+test('what the export wrote, the import reads back: every cell of a report file, its guards undone when its values are read', async () => {
+  const out = new PassThrough();
+  const rows: ExportCell[][] = [
+    [{ t: 'text', v: '=HYPERLINK("http://example.com","Click")' }, { t: 'number', v: '-120.5' }, { t: 'date', v: '2025-10-03' }, { t: 'empty' }, { t: 'digits', v: '12345678901234567890' }],
+    [{ t: 'text', v: 'two\r\nlines, "quoted"' }, { t: 'number', v: '80000.1' }, { t: 'empty' }, { t: 'text', v: '-dash' }, { t: 'text', v: ' =kept' }],
+  ];
+  const [, bytes] = await Promise.all([writeCsv(['=Notes', 'Tare', 'Date', 'Blank', 'Long'], rows, out), buffer(out)]);
+  const read = [...readCsv(decodeText(bytes))];
+  expect(read.map((l) => l.line)).toEqual([1, 2, 3]);
+  expect(read.map((l) => l.cells.map(plainText))).toEqual([
+    ['=Notes', 'Tare', 'Date', 'Blank', 'Long'],
+    ['=HYPERLINK("http://example.com","Click")', '-120.5', '2025-10-03', '', "'12345678901234567890"],
+    ['two\r\nlines, "quoted"', '80000.1', '', '-dash', '=kept'],
+  ]);
+});
+
+test('the hard files: text after a closing quote, CR line ends, ragged lines, a line of only separators, a sep= line naming any character', () => {
+  expect(lines('"6 inch" pipe,5\n')).toEqual([[1, '6 inch pipe', '5']]);
+  expect(lines('"abc"def,x')).toEqual([[1, 'abcdef', 'x']]);
+  expect(lines('a,b,c\r1\r2,3,4,5\r')).toEqual([[1, 'a', 'b', 'c'], [2, '1'], [3, '2', '3', '4', '5']]);
+  expect(lines('a,b\n,,,,\n;;\nc,d')).toEqual([[1, 'a', 'b'], [3, ';;'], [4, 'c', 'd']]);
+  expect(lines(',,,\n,,,\n')).toEqual([]);
+  expect(lines('Ticket,Date,Net\r\n')).toEqual([[1, 'Ticket', 'Date', 'Net']]);
+  expect(lines('sep=|\na|b,c\n')).toEqual([[1, 'a', 'b,c']]);
+  expect(lines('sep=]\na]b\n')).toEqual([[1, 'a', 'b']]);
+  expect(lines('sep=;')).toEqual([]);
+  // A quoted cell that holds a line break counts as one line, and so do the lines after it.
+  expect(lines('a,"1\r\n2\r\n3"\r\nb,c\r\n')).toEqual([[1, 'a', '1\r\n2\r\n3'], [2, 'b', 'c']]);
+  // An empty cell, quoted or not, is nothing; a quote doubled in a quoted cell is one quote.
+  expect([...readCsv('a,,"",b\n')][0]?.cells).toEqual([{ t: 'text', v: 'a' }, null, null, { t: 'text', v: 'b' }]);
+  expect(lines('"a""b"')).toEqual([[1, 'a"b']]);
+  expect(thrown(() => lines('"x"",y'))).toMatchObject({ code: 'invalid', message: IMPORT_MESSAGES.unreadable });
+  // Separators found from lines that are not empty, quoted cells read as cells.
+  expect(lines('\n\n"a;b";c\n"d\ne";f\n')).toEqual([[3, 'a;b', 'c'], [4, 'd\ne', 'f']]);
+});
+
+test('a line past the most columns, or a cell past a spreadsheet\'s length, refuses the file while it is read', () => {
+  const width = (n: number) => `${Array.from({ length: n }, (_, i) => `c${i}`).join(',')}\n`;
+  expect(lines(width(IMPORT_LIMITS.maxColumns))[0]).toHaveLength(IMPORT_LIMITS.maxColumns + 1);
+  expect(thrown(() => lines(width(IMPORT_LIMITS.maxColumns + 1)))).toMatchObject({ code: 'invalid', message: IMPORT_MESSAGES.tooManyColumns });
+  // A later line, ragged past the limit, is refused when it is reached; the lines before it were given.
+  const read = readCsv(`a,b\n${width(IMPORT_LIMITS.maxColumns + 1)}`);
+  expect(read.next().value).toMatchObject({ line: 1 });
+  expect(thrown(() => read.next())).toMatchObject({ message: IMPORT_MESSAGES.tooManyColumns });
+  // A file of nothing but commas, and one giant cell, quoted or not, never become millions of cells.
+  expect(thrown(() => lines(','.repeat(2_000_000)))).toMatchObject({ message: IMPORT_MESSAGES.tooManyColumns });
+  expect(lines(`a,${'x'.repeat(IMPORT_LIMITS.maxCellChars)}`)[0]?.[2]).toHaveLength(IMPORT_LIMITS.maxCellChars);
+  expect(lines(`a,"${'x'.repeat(IMPORT_LIMITS.maxCellChars - 1)}"""`)[0]?.[2]).toHaveLength(IMPORT_LIMITS.maxCellChars);
+  for (const giant of [`a,${'x'.repeat(IMPORT_LIMITS.maxCellChars + 1)}`, `a,"${'x'.repeat(IMPORT_LIMITS.maxCellChars + 1)}"`, `a,"${'x'.repeat(IMPORT_LIMITS.maxCellChars)}"""`,
+    `a,"${'x'.repeat(2_000_000)}`]) {
+    expect(thrown(() => lines(giant))).toMatchObject({ code: 'invalid', message: IMPORT_MESSAGES.unreadable });
+  }
+});
+
+test('bytes to lines: a mark, UTF-16, a Windows code page and an empty file each read as the text they hold', () => {
+  const utf16 = Buffer.from('\uFEFFTicket\tNet\r\nT-1\t5\r\n', 'utf16le');
+  expect(lines(decodeText(utf16))).toEqual([[1, 'Ticket', 'Net'], [2, 'T-1', '5']]);
+  expect(lines(decodeText(Buffer.from([0xef, 0xbb, 0xbf, 0x61, 0x2c, 0x62])))).toEqual([[1, 'a', 'b']]);
+  expect(lines(decodeText(Buffer.from([0x4e, 0x61, 0x6d, 0x65, 0x3b, 0x4e, 0x6f, 0x74, 0x65, 0x0a, 0x4a, 0x6f, 0x73, 0xe9, 0x3b, 0x93, 0x6f, 0x6b, 0x94])))).toEqual([[1, 'Name', 'Note'], [2, 'José', '“ok”']]);
+  expect(lines(decodeText(new Uint8Array(0)))).toEqual([]);
+  // A mark left in the text is not part of the first cell.
+  expect(lines('\uFEFFa,b')).toEqual([[1, 'a', 'b']]);
+});

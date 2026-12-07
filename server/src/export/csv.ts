@@ -14,6 +14,11 @@ export function guarded(text: string): string {
   return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
 }
 
+/** The reverse of `guarded`: text that starts with an apostrophe and then a character `guarded` guards is that text without the apostrophe. */
+export function unguarded(text: string): string {
+  return /^'[=+\-@\t\r]/.test(text) ? text.slice(1) : text;
+}
+
 /**
  * A cell as CSV: nothing for `empty`; text guarded, then quoted with its quotes doubled when it holds a comma, a quote
  * or a line break; a number too long for a spreadsheet as its digits after an apostrophe, so it stays text; a number
