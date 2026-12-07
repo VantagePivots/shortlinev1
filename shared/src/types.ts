@@ -157,3 +157,51 @@ export type RoleDef = { id: string; appId: string; version: number } & RoleInput
 export interface RoleSummary { id: string; name: string; people: number }
 /** A member of the account as an app's designers see them. `role`: 'owner', 'admin', a role's id, or null for none. */
 export interface AppMember { userId: string; name: string; email: string; pending: boolean; role: string | null }
+
+// Automations: when a record is added or changed, a field reaches a value, a date arrives or a schedule comes round,
+// and its conditions hold, an automation changes the record, adds a record or sends an email.
+export type TriggerKind = 'added' | 'changed' | 'reaches' | 'date' | 'schedule';
+/** How often a schedule runs: every day; on chosen days of the week (0 Sunday to 6 Saturday); or on a day of the month (in a shorter month, its last day). */
+export type ScheduleRepeat = { every: 'day' } | { every: 'week'; days: number[] } | { every: 'month'; day: number };
+export type AutomationTrigger =
+  | { kind: 'added' }
+  | { kind: 'changed'; fieldIds: string[] }                          // none: any change
+  | { kind: 'reaches' }                                              // the conditions were not met before the write and are met after it
+  | { kind: 'date'; fieldId: string; days: number; at: string }      // days: 0 on the day, -2 two days before, 3 three days after; at: 'HH:MM'
+  | { kind: 'schedule'; repeat: ScheduleRepeat; at: string; each: boolean };   // each: once for each record that meets the conditions; false: once, with no record
+/** Where a field's value comes from when an action writes a record. `field`, `increase` and `decrease` name a field of the record the automation runs for. */
+export type ValueSource =
+  | { from: 'fixed'; value: string | boolean | LinkRef | null }      // by the target field's kind, as a form's default is; null empties the field
+  | { from: 'field'; fieldId: string }
+  | { from: 'today' }
+  | { from: 'increase' | 'decrease'; fieldId: string };              // a change only: the target number field moved by a number field's value
+export interface FieldSetting { fieldId: string; source: ValueSource }   // fieldId: a field of the record written
+export type MailTo = { kind: 'address'; address: string } | { kind: 'field'; fieldId: string };
+export type AutomationAction =
+  | { id: string; kind: 'email'; to: MailTo[]; subject: string; body: string }           // subject and body: text with {Field name} placeholders
+  | { id: string; kind: 'add'; tableId: string; values: FieldSetting[] }                 // a record in a table of the same app
+  | { id: string; kind: 'update'; linkFieldId: string | null; values: FieldSetting[] };  // this record (null), or the record that link field points to
+export interface AutomationBody { trigger: AutomationTrigger; filter: Filter; actions: AutomationAction[] }
+/** An automation as written (POST body; PATCH adds `version`). */
+export type AutomationInput = { name: string; enabled: boolean } & AutomationBody;
+export type OffReason = 'failures';
+export type AutomationDef = { id: string; appId: string; tableId: string; version: number; offReason: OffReason | null } & AutomationInput;
+export interface AutomationSummary {
+  id: string; tableId: string; tableName: string; name: string; trigger: TriggerKind;
+  enabled: boolean; offReason: OffReason | null; failedInARow: number;
+}
+export interface AutomationView { automation: AutomationDef; table: TableDef; timeZone: string }
+export type RunStatus = 'queued' | 'running' | 'done' | 'failed' | 'stopped';
+export interface RunOutcome { actionId: string; status: 'done' | 'failed'; text: string }
+export interface RunEntry {
+  id: string; automationId: string; automationName: string; tableId: string;
+  /** The record it ran for; null for a run with none. `label` is null when the record no longer exists or the reader may not see it. */
+  record: { id: string; label: string | null } | null;
+  event: TriggerKind; status: RunStatus;
+  at: string;                        // when it was queued, ISO
+  when: string;                      // the same moment as `2026-12-10 06:00`, in the account's time zone
+  note: string | null;               // why it was stopped, or what failed before any action ran
+  outcomes: RunOutcome[];            // one for each action reached, in the order they ran
+  canRunAgain: boolean;              // failed, and its automation is on
+}
+export interface RunPage { runs: RunEntry[]; next: string | null }   // next: the `before` of the page of older runs

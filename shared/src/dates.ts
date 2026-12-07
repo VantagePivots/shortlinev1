@@ -50,6 +50,18 @@ export function addDays(day: string, n: number): string {
   return formatDay(moved);
 }
 
+/** The day of the week of a day: 0 Sunday to 6 Saturday. */
+export function weekdayOf(day: string): number {
+  const { year, month, date } = parts(day);
+  return utcDate(year, month, date).getUTCDay();
+}
+
+/** How many days the day's month has. */
+export function monthLength(day: string): number {
+  const { year, month } = parts(day);
+  return daysInMonth(year, month);
+}
+
 /** The Sunday on or before the day. */
 export function weekStart(day: string): string {
   const { year, month, date } = parts(day);
