@@ -9,13 +9,13 @@
     "./formula": "./src/formula/index.ts",
     "./forms": "./src/forms.ts",
     "./files": "./src/files.ts",
+    "./templates": "./src/templates.ts",
+    "./import": "./src/import.ts",
     "./dates": "./src/dates.ts",
     "./filter": "./src/filter.ts",
     "./reports": "./src/reports.ts",
     "./automations": "./src/automations.ts",
-    "./roles": "./src/roles.ts",
-    "./templates": "./src/templates.ts",
-    "./import": "./src/import.ts"
+    "./roles": "./src/roles.ts"
   },
   "scripts": {
     "test": "vitest run",

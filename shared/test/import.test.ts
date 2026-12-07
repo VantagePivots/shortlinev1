@@ -1,15 +1,15 @@
 import { expect, test } from 'vitest';
 import { FILE_LIMITS } from '../src/files.js';
 import {
-  IMPORT_LIMITS, IMPORT_MESSAGES, PROBLEM_COLUMNS, addedText, cannotText, checkedText, columnName, echoCell, firstProblemsText, importButtonText,
-  importableFields, isImportableType, linkProblem, matchKey, problemText, requiredUnmatchedText, roundedText,
+  BY_RECORD_NAME, IMPORT_LIMITS, NEW_FIELD_KINDS, NEW_FIELD_KIND_NAMES, IMPORT_MESSAGES, PROBLEM_COLUMNS, addedText, cannotText, checkedText, columnName, echoCell, firstProblemsText, importButtonText,
+  importableFields, isImportableType, linesText, linkProblem, matchKey, problemText, requiredUnmatchedText, roundedText,
 } from '../src/import.js';
 import type { FieldDef, FieldType } from '../src/types.js';
 
 test('the limits are stated once, and an import is kept exactly as long as an uploaded file waits', () => {
   expect(IMPORT_LIMITS).toEqual({
     maxFileBytes: 20_971_520, maxLines: 50_000, maxColumns: 200, sampleLines: 20, problemsShown: 100, keptPerPerson: 5, keptHours: 24, batch: 500,
-    readsAtOnce: 2, maxSheetBytes: 268_435_456, maxStringsBytes: 33_554_432, maxPartBytes: 4_194_304, maxCellChars: 32_767, maxSheets: 100, choiceValues: 12 });
+    readsAtOnce: 2, maxSheetBytes: 268_435_456, maxStringsBytes: 33_554_432, maxPartBytes: 4_194_304, maxCellChars: 32_767, maxSheets: 100, maxChoices: 100, choiceValues: 12 });
   expect(IMPORT_LIMITS.keptHours).toBe(FILE_LIMITS.pendingHours);
   expect(IMPORT_LIMITS.maxFileBytes).toBeLessThan(FILE_LIMITS.maxFileBytes);
 });
@@ -62,4 +62,78 @@ test('plain fields and links take a column; calculated fields, files, read-only 
     { name: 'Photo', why: "files can't be imported" }]);
   expect(['text', 'number', 'date', 'checkbox', 'choice', 'link', 'lookup', 'rollup', 'formula', 'attachment', 'user'].filter((t) => isImportableType(t as FieldType)))
     .toEqual(['text', 'number', 'date', 'checkbox', 'choice', 'link']);
+});
+
+test('every message a person sees is worded here', () => {
+  expect(IMPORT_MESSAGES).toEqual({
+    kind: 'Choose a .csv or .xlsx file. An .xls, Numbers or Google Sheets file must be saved as .xlsx or CSV first.',
+    tooLarge: 'That file is larger than 20 MB. Split it into smaller files, or save it as CSV.',
+    empty: 'That file is empty',
+    noFile: 'Choose a file to import',
+    unreadable: "That file can't be read as a spreadsheet. Save it again as .xlsx or CSV and try again.",
+    protected: 'That workbook is protected by a password. Save a copy without the password and try again.',
+    tooMuchText: 'That workbook holds more text than can be read. Save the sheet as CSV and import that.',
+    tooManyLines: 'That sheet has more than 50,000 lines. Split it into smaller files.',
+    tooManyColumns: "That sheet has more than 200 columns. Remove the columns you don't need and try again.",
+    noLines: 'That sheet has no lines to import. Choose the sheet that holds your records.',
+    sheet: 'Choose one of the sheets of this workbook',
+    busy: 'Other files are being read right now. Try again in a moment.',
+    gone: 'This import is no longer kept. Upload the file again.',
+    finished: 'This import is finished. Upload a file to import again.',
+    match: 'Match each column to a field or skip it',
+    matchField: 'Choose a field of this table that takes a value',
+    matchOnce: 'A field can take one column only',
+    matchBy: 'Choose what the text in this column names',
+    nothingMatched: 'Match at least one column to a field',
+    newName: 'Give each field a name of its own',
+    newKind: 'Choose text, number, date, checkbox or choice list',
+    newNothing: 'Keep at least one column as a field',
+    tooManyChoices: "This column has more than 100 different values, so it can't be a choice list. Make it text.",
+    notChecked: 'Check the file before importing it',
+    changed: 'Things have changed since the check, so nothing was added. Check the file again.',
+    monthFirst: 'Dates written like 03/04/2025 are read month first: March 4, 2025.',
+    calculated: 'it is calculated',
+    files: "files can't be imported",
+    otherKind: "this kind of field can't be imported into",
+    readOnly: "you can't change this field",
+    notNumber: 'is not a number',
+    numberTooLong: 'is too large a number',
+    notDate: 'is not a date',
+    twoDigitYear: 'is not a date: write the year with four digits',
+    notMonthFirst: 'is not a date: dates are read month first',
+    notYesNo: 'is not yes or no',
+    notChoice: 'is not one of the choices',
+  });
+  expect(PROBLEM_COLUMNS).toEqual({ line: 'Line in file', problem: 'What to fix' });
+  expect(BY_RECORD_NAME).toBe('Its name');
+  expect(NEW_FIELD_KINDS).toEqual(['text', 'number', 'date', 'checkbox', 'choice']);
+  expect(NEW_FIELD_KIND_NAMES).toEqual({ text: 'Text', number: 'Number', date: 'Date', checkbox: 'Checkbox', choice: 'Choice list' });
+});
+
+test('the sentences that name a limit carry the limit', () => {
+  expect(IMPORT_MESSAGES.tooLarge).toContain(`${IMPORT_LIMITS.maxFileBytes / 1024 / 1024} MB`);
+  expect(IMPORT_MESSAGES.tooManyLines).toContain(IMPORT_LIMITS.maxLines.toLocaleString('en-US'));
+  expect(IMPORT_MESSAGES.tooManyColumns).toContain(`more than ${IMPORT_LIMITS.maxColumns} columns`);
+  expect(IMPORT_MESSAGES.tooManyChoices).toContain(`more than ${IMPORT_LIMITS.maxChoices} different values`);
+});
+
+test('wording functions at their edges', () => {
+  expect(linesText(1)).toBe('1 line');
+  expect(linesText(4000)).toBe('4,000 lines');
+  expect(linkProblem(0, 'T')).toBe('matches no record in T');
+  expect(linkProblem(1, 'T')).toBe('matches 1 record in T');
+  expect(linkProblem(2, 'T')).toBe('matches 2 records in T');
+  expect(linkProblem(1200, 'T')).toBe('matches 1,200 records in T');
+  expect(firstProblemsText(100, 1212)).toBe('Showing the first 100 problems. The file of problem lines has all 1,212 lines.');
+  expect([0, 25, 26, 199].map(columnName)).toEqual(['Column A', 'Column Z', 'Column AA', 'Column GR']);
+  expect([-1, 1.5, Number.NaN].map(columnName)).toEqual(['Column A', 'Column A', 'Column A']);
+});
+
+test('a name of signs only has an empty key; a long cell is cut by what a reader sees, and a line break is a space', () => {
+  expect(matchKey('---')).toBe('');
+  const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
+  expect(echoCell(family.repeat(40))).toBe(family.repeat(40));
+  expect(echoCell(`${'e\u0301'.repeat(41)}`)).toBe(`${'e\u0301'.repeat(40)}…`);
+  expect(echoCell('North\r\n4\nO\u2028x')).toBe('North 4 O x');
+  expect(problemText({ line: 1, column: 'Notes', text: 'a\nb', message: 'is not a number' })).toBe('Notes "a b" is not a number');
 });

@@ -16,6 +16,7 @@ export const IMPORT_LIMITS = {
   maxPartBytes: 4_194_304,        // each of a workbook's small parts, inflated (4 MB)
   maxCellChars: 32_767,           // one cell, a spreadsheet's own limit
   maxSheets: 100,
+  maxChoices: 100,                // a choice list's options, as the designer allows
   choiceValues: 12,               // a column with at most this many different values, each used twice or more on average, is offered as a choice list
 } as const;
 
@@ -50,7 +51,7 @@ export interface ColumnMatch { column: number; fieldId: string | null; by: strin
 export interface NewField { column: number; skip: boolean; name: string; kind: NewFieldKind }
 export interface NewTable { name: string; fields: NewField[] }
 
-/** One thing wrong with one line. `column` and `text` are the cell at fault, when one cell is; `message` is whole without them. */
+/** One thing wrong with one line. `column` is the file's column name and `text` the cell's text, when one cell is at fault (`text` is null for an empty cell, never ''); with no cell at fault `column` is the field's name, or null; `message` is whole without them. */
 export interface ImportProblem { line: number; column: string | null; text: string | null; message: string }
 export interface ImportCheck {
   ready: number; problemLines: number;
@@ -86,23 +87,26 @@ export const BY_RECORD_NAME = 'Its name';
 
 const n = (count: number): string => count.toLocaleString('en-US');
 const plural = (count: number, one: string, many: string): string => `${n(count)} ${count === 1 ? one : many}`;
-/** A cell's text as a message repeats it: cut to 40 characters, with … when it was longer. */
+/** A cell's text as a message repeats it: a line break shown as a space, cut to 40 characters as a reader counts them (an accented letter or an emoji of several parts is one), with … when it was longer. */
 export function echoCell(text: string): string {
-  const chars = Array.from(text);
-  return chars.length > 40 ? `${chars.slice(0, 40).join('')}…` : text;
+  const flat = text.replace(/\r\n|[\r\n\u2028\u2029]/g, ' ');
+  const chars = typeof Intl.Segmenter === 'function'
+    ? Array.from(new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(flat), (s) => s.segment)
+    : Array.from(flat);
+  return chars.length > 40 ? `${chars.slice(0, 40).join('')}…` : flat;
 }
 
 export const IMPORT_MESSAGES = {
   kind: 'Choose a .csv or .xlsx file. An .xls, Numbers or Google Sheets file must be saved as .xlsx or CSV first.',
-  tooLarge: 'That file is larger than 20 MB. Split it into smaller files, or save it as CSV.',
+  tooLarge: `That file is larger than ${IMPORT_LIMITS.maxFileBytes / 1_048_576} MB. Split it into smaller files, or save it as CSV.`,
   empty: 'That file is empty',
   noFile: 'Choose a file to import',
   unreadable: "That file can't be read as a spreadsheet. Save it again as .xlsx or CSV and try again.",
   protected: 'That workbook is protected by a password. Save a copy without the password and try again.',
   tooMuchText: 'That workbook holds more text than can be read. Save the sheet as CSV and import that.',
-  tooManyLines: 'That sheet has more than 50,000 lines. Split it into smaller files.',
-  tooManyColumns: 'That sheet has more than 200 columns',
-  noLines: 'That sheet has no lines to import',
+  tooManyLines: `That sheet has more than ${n(IMPORT_LIMITS.maxLines)} lines. Split it into smaller files.`,
+  tooManyColumns: `That sheet has more than ${n(IMPORT_LIMITS.maxColumns)} columns. Remove the columns you don't need and try again.`,
+  noLines: 'That sheet has no lines to import. Choose the sheet that holds your records.',
   sheet: 'Choose one of the sheets of this workbook',
   busy: 'Other files are being read right now. Try again in a moment.',
   gone: 'This import is no longer kept. Upload the file again.',
@@ -115,7 +119,7 @@ export const IMPORT_MESSAGES = {
   newName: 'Give each field a name of its own',
   newKind: 'Choose text, number, date, checkbox or choice list',
   newNothing: 'Keep at least one column as a field',
-  tooManyChoices: "This column has more than 100 different values, so it can't be a choice list. Make it text.",
+  tooManyChoices: `This column has more than ${IMPORT_LIMITS.maxChoices} different values, so it can't be a choice list. Make it text.`,
   notChecked: 'Check the file before importing it',
   changed: 'Things have changed since the check, so nothing was added. Check the file again.',
   monthFirst: 'Dates written like 03/04/2025 are read month first: March 4, 2025.',
@@ -134,7 +138,7 @@ export const IMPORT_MESSAGES = {
 
 /** `matches no record in Farm Units`; `matches 3 records in Farm Units`. */
 export const linkProblem = (matches: number, tableName: string): string =>
-  (matches === 0 ? `matches no record in ${tableName}` : `matches ${n(matches)} records in ${tableName}`);
+  (matches === 0 ? `matches no record in ${tableName}` : `matches ${plural(matches, 'record', 'records')} in ${tableName}`);
 
 /** A problem as one line: `Date "13/45/2025" is not a date`; with no cell, `Gross: This field is required`. */
 export function problemText(p: ImportProblem): string {
@@ -149,6 +153,7 @@ export function checkedText(c: Pick<ImportCheck, 'ready' | 'problemLines'>): str
   if (c.problemLines === 0) return `${ready}.`;
   return `${ready} and ${n(c.problemLines)} ${c.problemLines === 1 ? 'has' : 'have'} problems.`;
 }
+/** Only shown when there are more problems than `IMPORT_LIMITS.problemsShown`, so `shown` and `lines` are both more than one. */
 export const firstProblemsText = (shown: number, lines: number): string =>
   `Showing the first ${n(shown)} problems. The file of problem lines has all ${n(lines)} lines.`;
 export const roundedText = (count: number): string =>
@@ -161,9 +166,9 @@ export const cannotText = (name: string, why: string): string => `${name} can't 
 export const requiredUnmatchedText = (names: readonly string[]): string =>
   `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} required and ${names.length === 1 ? 'has' : 'have'} no column, so every line will have a problem.`;
 
-/** `Column A`, `Column B` … `Column AA`: a column's name when the file gives none. */
+/** `Column A`, `Column B` … `Column AA`: a column's name when the file gives none. A number that is not a whole number of 0 or more is read as 0. */
 export function columnName(index: number): string {
-  let i = index + 1;
+  let i = (Number.isInteger(index) && index >= 0 ? index : 0) + 1;
   let letters = '';
   while (i > 0) {
     const at = (i - 1) % 26;
@@ -173,7 +178,7 @@ export function columnName(index: number): string {
   return `Column ${letters}`;
 }
 
-/** A name as two names are compared when columns are matched to fields: letters and digits only, in lower case. */
+/** A name as two names are compared when columns are matched to fields: letters and digits only, in lower case. A name made only of signs gives '' : an empty key is never a match, not even to another empty key. */
 export const matchKey = (name: string): string => name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
 /** The fields of a table a column can be matched to, and why each of the others cannot, given the fields the person may not see or change. */
