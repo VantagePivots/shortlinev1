@@ -57,6 +57,7 @@ Items deliberately left for later stages.
 - A required checkbox on a table (settable only through the API) shows `Required` on the default form, but an unpressed one saves as unticked.
 - A stored form left with no field that takes a value after its last one is deleted from the table still opens as an entry page.
 - Draw the existing-record page (`/tables/:tableId/records/:id`) with `FormEdit` over the table's default form, keeping Delete and the linked lists, so one component edits a saved record. Today the record page keeps its own component, which asks before leaving, holds its inputs during a save and offers the keep-what-was-typed reload as `FormEdit` does.
+- On the pages that use `SaveAlert` (the record page, `FormEdit`, `FormEntry`), `Try again` takes its alert away while the save runs; focus goes to the status line or the heading, and a repeat failure brings the alert back with focus on it. The form designer and the report designer keep the alert until the save is answered.
 
 ## Reports, later
 
@@ -78,12 +79,15 @@ Items deliberately left for later stages.
 - A field's delete question can change its words while the dialog is open (the table's report list answers after it opens, and the lists the field is taken off are then named) without the change being announced.
 - The app page lists every report as a card, after the forms and before the tables. With many reports the tables sit far down the page on a phone; a limit or a fold belongs with stage 4b's home page.
 - The `Try again` shown when a whole page could not be read (the report page, the report designer, the form designer, the record page) still lets focus drop: asking again redraws the page as loading, so the button goes. Holding it needs each page to keep the last failure on screen while it asks again, as `ReportsSection` and `FormsSection` do for their lists.
-- Focus lands on the page body in three places older than reports: after a field is deleted (the menu button that opened the dialog is gone; the grid should move focus to the next field's menu button), after `Cancel` on a field delete the server refused, and on arriving at any page by a plain link. Only the report page after the designer's `Save` puts focus on its heading.
+- Focus lands on the page body in three places older than reports: after a field is deleted (the menu button that opened the dialog is gone; the grid should move focus to the next field's menu button), after `Cancel` on a field delete the server refused, and on arriving at any page by a plain link. The report page after the designer's `Save`, and the record page after a new entry is saved through a form, put focus on their headings.
 - A report's totals are shown as the exact text they arrive as, with no thousands separators, while counts have them (`Count 2,340` beside `Sum 1234567.5`). Grouping the digits of the text would keep it exact; the owner's call.
 - A group cut by the end of a page shows its whole count and totals under the records on that page; the next page says `(continued)`, but the page the group starts on does not say it goes on.
 - A list's preview in the designer shows up to 100 records, which makes the designer very long on a phone; a preview of the first 10 records would do.
 - A number condition refuses `.5` and `1,250` with `Enter a number`, as a record's number does; the words could say how (`Enter a number like 1250.5`).
 - Still to check on real devices: with VoiceOver and TalkBack, whether moving focus to the report page's heading cuts off a failure's alert, and how a list marked busy on every revisit reads on a slow report; on a real iPhone, whether a focused control can sit under the designer's sticky Save bar (Playwright's WebKit showed it at 360 px).
+- A field the designer finds gone when it reads its table again is numbered from the lines present, so unticking `(1)` of two leaves the other without its `(2)`. Keeping the newly found ids in `goneOrder` would hold the numbers.
+- `Save over their changes` with a blank name does nothing and says nothing new; the reason is beside `Save`.
+- When the designer's re-read of its table fails nothing says so; the earlier words stay and the next `Save` reads again.
 
 ## Stage 5 (permission rules)
 
