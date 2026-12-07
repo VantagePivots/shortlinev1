@@ -230,7 +230,7 @@ describe('what a person may do in the app', () => {
     // The app has a report to choose, so only the person's role keeps the invitation away.
     expect(await screen.findByRole('link', { name: 'Open By year' })).toBeInTheDocument();
     for (const name of ['Rename app Shop', 'New table', 'Delete app']) expect([name, screen.queryByRole('button', { name })]).toEqual([name, null]);
-    for (const name of ['Choose reports', 'Roles', 'People']) expect([name, screen.queryByRole('link', { name })]).toEqual([name, null]);
+    for (const name of ['Choose reports', 'Roles', 'People', 'New table from a file']) expect([name, screen.queryByRole('link', { name })]).toEqual([name, null]);
     expect(screen.queryByText('Choose reports to show here.')).toBeNull();
     first.unmount();
     mockApi({ ...memberOf, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'admin' }] } });
@@ -246,7 +246,7 @@ describe('what a person may do in the app', () => {
     renderApp(<App />, '/apps/app1');
     expect(await screen.findByRole('link', { name: 'Tractors' })).toBeInTheDocument();
     for (const name of ['New table', 'Delete app']) expect([name, screen.queryByRole('button', { name })]).toEqual([name, null]);
-    for (const name of ['Roles', 'People']) expect([name, screen.queryByRole('link', { name })]).toEqual([name, null]);
+    for (const name of ['Roles', 'People', 'New table from a file']) expect([name, screen.queryByRole('link', { name })]).toEqual([name, null]);
     await act(async () => { gate('GET /api/apps').release(); });
     // The old answers carry no role: the reader is a designer.
     expect(await screen.findByRole('button', { name: 'New table' })).toBeInTheDocument();

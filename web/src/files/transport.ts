@@ -20,11 +20,11 @@ export interface SendOptions {
 
 /**
  * Posts one file, and its thumbnail when there is one, with the session cookie (and the See-As header while seeing as a
- * role), reporting progress as it goes (which `fetch` cannot). Resolves with the file as the server keeps it; rejects
- * with the failure `api` would give for the same answer, or with UploadCancelled when the signal aborts.
+ * role), reporting progress as it goes (which `fetch` cannot). Resolves with whatever the route answers with status 201;
+ * rejects with the failure `api` would give for the same answer, or with UploadCancelled when the signal aborts.
  */
-export function sendFile(path: string, file: File, thumb: Blob | null, { onProgress, signal }: SendOptions): Promise<AttachmentValue> {
-  return new Promise<AttachmentValue>((resolve, reject) => {
+export function postFile<T>(path: string, file: File, thumb: Blob | null, { onProgress, signal }: SendOptions): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
     if (signal.aborted) {
       reject(new UploadCancelled());
       return;
@@ -45,7 +45,7 @@ export function sendFile(path: string, file: File, thumb: Blob | null, { onProgr
         return;
       }
       try {
-        resolve(JSON.parse(xhr.responseText) as AttachmentValue);
+        resolve(JSON.parse(xhr.responseText) as T);
       } catch {
         reject(new ApiFailure('invalid', UNEXPECTED, undefined, xhr.status));
       }
@@ -64,3 +64,7 @@ export function sendFile(path: string, file: File, thumb: Blob | null, { onProgr
     xhr.send(body);
   });
 }
+
+/** Uploads a file to a record's field: resolves with the file as the server keeps it. */
+export const sendFile = (path: string, file: File, thumb: Blob | null, opts: SendOptions): Promise<AttachmentValue> =>
+  postFile<AttachmentValue>(path, file, thumb, opts);

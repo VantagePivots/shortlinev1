@@ -561,6 +561,7 @@ describe('a person who holds a role', () => {
     expect(await screen.findByLabelText('Year for record 1')).toHaveValue('2001');
     expect(screen.queryByRole('button', { name: 'Add field' })).toBeNull();
     expect(screen.getByRole('region', { name: 'Forms' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Import records' })).toHaveAttribute('href', '/tables/t1/import');
   });
 
   test('an empty table tells a role holder what is there, not to use controls he does not have', async () => {

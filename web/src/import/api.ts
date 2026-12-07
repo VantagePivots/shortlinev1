@@ -1,0 +1,39 @@
+import type { ImportCheckInput, ImportRunInput, ImportSource, ImportSourceInput, ImportView } from '@shortline/shared/import';
+import { api, download } from '../api/client';
+
+// The separator a CSV file was read with, as an import is answered (null for a workbook), and the one asked for when the
+// file is read again. Typed here, in this one place, until the shared import types carry it.
+export type CsvSeparator = ',' | ';' | '\t';
+export type ImportViewWithSeparator = ImportView & { source: ImportSource & { separator: CsvSeparator | null } };
+export type ImportSourceInputWithSeparator = ImportSourceInput & { separator?: CsvSeparator };
+
+/** Where a file is imported: into a table, or into a new table of an app. */
+export type ImportPlace = { tableId: string } | { appId: string };
+
+const seg = encodeURIComponent;
+const importPath = (importId: string) => `/api/imports/${seg(importId)}`;
+
+export const importKey = (importId: string) => ['import', importId] as const;
+/** Where a file is uploaded for its place. */
+export const importUploadPath = (place: ImportPlace): string =>
+  ('tableId' in place ? `/api/tables/${seg(place.tableId)}/imports` : `/api/apps/${seg(place.appId)}/imports`);
+export const fetchImport = (importId: string) => api<ImportViewWithSeparator>('GET', importPath(importId));
+export const setImportSource = (importId: string, input: ImportSourceInputWithSeparator) =>
+  api<ImportViewWithSeparator>('PUT', `${importPath(importId)}/source`, input);
+export const checkImport = (importId: string, input: ImportCheckInput) => api<ImportViewWithSeparator>('POST', `${importPath(importId)}/check`, input);
+export const runImport = (importId: string, input: ImportRunInput) => api<ImportViewWithSeparator>('POST', `${importPath(importId)}/run`, input);
+export const discardImport = (importId: string) => api<void>('DELETE', importPath(importId));
+export const downloadProblems = (importId: string, signal?: AbortSignal) => download(`${importPath(importId)}/problems`, signal);
+
+/** The pages: choosing a file for a table or for a new table of an app; an import's own three. */
+export const importStartPage = (place: ImportPlace): string =>
+  ('tableId' in place ? `/tables/${seg(place.tableId)}/import` : `/apps/${seg(place.appId)}/import`);
+export const importPage = (importId: string) => `/imports/${encodeURIComponent(importId)}`;
+export const importCheckPage = (importId: string) => `${importPage(importId)}/check`;
+export const importDonePage = (importId: string) => `${importPage(importId)}/done`;
+
+/** The navigation state of arriving at an import's page from the step before: its heading takes focus, once. */
+export const ARRIVED: { readonly arrived: true } = { arrived: true };
+/** Whether a page was reached with `ARRIVED`. */
+export const arrivedWith = (state: unknown): boolean =>
+  typeof state === 'object' && state !== null && (state as { arrived?: unknown }).arrived === true;

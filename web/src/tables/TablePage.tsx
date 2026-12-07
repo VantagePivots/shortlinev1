@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { TableDef } from '@shortline/shared';
 import { rightsOf } from '../access';
 import { api, ApiFailure } from '../api/client';
+import { importStartPage } from '../import/api';
 import { AppScope } from '../people/api';
 import { FormAlert, Page, TextField } from '../ui';
 import { AddFieldDialog } from './AddFieldDialog';
@@ -158,6 +159,7 @@ export function TablePage() {
           <div className="actions toolbar">
             {rights.design ? <button type="button" onClick={() => setAddingField(true)}>Add field</button> : null}
             {rights.add ? <button type="button" className="primary" onClick={() => navigate(`/tables/${def.id}/records/new`)}>New record</button> : null}
+            {rights.add ? <Link className="button" to={importStartPage({ tableId: def.id })}>Import records</Link> : null}
           </div>
         ) : null}
         <RecordGrid key={def.id} table={def} />

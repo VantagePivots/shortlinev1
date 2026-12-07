@@ -8,6 +8,7 @@ import { useAuth } from '../auth/AuthProvider';
 import { isSessionEnded } from '../auth/session';
 import { arrivedFromAutomation, AutomationsSection } from '../automations/AutomationsSection';
 import { appFormsKey, fetchAppForms } from '../forms/api';
+import { importStartPage } from '../import/api';
 import { appReportsKey, fetchAppReports } from '../reports/api';
 import { useSeeingAs } from '../roles/seeAs';
 import { FormAlert, TextField } from '../ui';
@@ -302,6 +303,7 @@ export function AppPage() {
         </ul>
       ) : null}
       {design && !creating ? <button type="button" className="primary" onClick={() => setCreating(true)}>New table</button> : null}
+      {design && !creating ? <Link className="button" to={importStartPage({ appId })}>New table from a file</Link> : null}
       {design && creating ? <NewTableForm appId={appId} onDone={() => setCreating(false)} /> : null}
       {design ? <AutomationsSection appId={appId} arrived={fromAutomation} landing={heading} /> : null}
       {app && design && me?.isOwner ? (
