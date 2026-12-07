@@ -258,7 +258,7 @@ test('what the check says of a part not yet drawn is shown in that part: a trigg
   await user.selectOptions(within(group('Trigger')).getByLabelText('Runs when'), 'A date in a record arrives');
   expect(within(group('Trigger')).getByText(AUTOMATION_MESSAGES.dateField)).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Add action' }));
-  expect(within(group('Action 1')).getByText(AUTOMATION_MESSAGES.valuesNeeded)).toBeInTheDocument();
+  expect(within(group('Action 1')).getByRole('group', { name: 'Fields to set' })).toHaveAccessibleDescription(AUTOMATION_MESSAGES.valuesNeeded);
   await user.selectOptions(within(group('Action 1')).getByLabelText('Does'), 'Send an email');
   expect(within(group('Action 1')).getByText(`Action 1, To: ${AUTOMATION_MESSAGES.toNeeded}.`)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();

@@ -17,7 +17,7 @@ import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailu
 import { NotFound } from '../tables/TablePage';
 import { fetchAppTables, tablesKey } from '../tables/useRecords';
 import { Page, TextField } from '../ui';
-import { actionControl, ActionsPart, keyed, unkeyed, type Keyed } from './ActionsPart';
+import { actionControl, ActionsPart, goneRecords, keyed, unkeyed, type Keyed } from './ActionsPart';
 import { automationKey, createAutomation, fetchAutomation, refreshAutomations, updateAutomation } from './api';
 import { SAVED_AUTOMATION } from './AutomationsSection';
 import { draftForTable, draftOf, holdTick, TriggerPart, triggerOf, type TriggerDraft } from './TriggerPart';
@@ -273,15 +273,18 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
   const table = automation ? startTable : (tables.get(design.tableId) ?? startTable);
   const input = inputOf(design);
   const checked = checkAutomation(input, table, tables, 'save');
-  const problems = checked.ok ? {} : checked.problems;
+  // The check's problems, and what the page knows the server will refuse that the check cannot: a typed link to a record
+  // the automation was read with as gone.
+  const problems: Record<string, string> = { ...goneRecords(input.actions), ...(checked.ok ? {} : checked.problems) };
+  const fits = Object.keys(problems).length === 0;
   // The server's words go where the design's own check has none.
   const shownProblems: Record<string, string> = { ...(failure?.fields ?? {}), ...problems };
   const leave = useLeaveGuard(!sameJson(leaving(design), opened), LEAVE_AUTOMATION);
   const named = design.name.trim() !== '';
   const gone = failure?.gone ?? false;
   // Save is unavailable for these reasons; while a save is out it is held instead, so it keeps focus.
-  const canSave = named && checked.ok && !gone;
-  const reasons = (gone ? [] : [named ? null : AUTOMATION_NAME_NEEDED, checked.ok ? null : FIX_PARTS]).flatMap((r) => (r ? [sentence(r)] : []));
+  const canSave = named && fits && !gone;
+  const reasons = (gone ? [] : [named ? null : AUTOMATION_NAME_NEEDED, fits ? null : FIX_PARTS]).flatMap((r) => (r ? [sentence(r)] : []));
   const serverSaid = Object.entries(failure?.fields ?? {}).map(([key, message]) => sentence(`${automationPlace(key)}: ${message}`));
   // A new automation's table is fixed once the design has a condition or an action that names its fields.
   const tableFixed = design.filter.conditions.length > 0 || design.actions.length > 0;

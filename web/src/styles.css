@@ -774,4 +774,4 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .automation-design .setting-line .line-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding-right: 0; }
 .automation-design .setting-line .line-body > .field { min-width: 0; margin: 0; }
 .automation-design .setting-line .line-remove { display: flex; justify-content: flex-end; }
-.automation-design .setting-line .cell, .automation-design .setting-line .link-picker { min-width: 0; max-width: 100%; }
+.automation-design .action-line .cell, .automation-design .action-line .link-cell, .automation-design .setting-line .link-picker { min-width: 0; max-width: 100%; }

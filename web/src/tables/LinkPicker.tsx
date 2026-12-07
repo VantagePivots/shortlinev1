@@ -31,6 +31,11 @@ interface Props {
    * keeps the value while a save of it is out or its record is locked.
    */
   onDiscard?: () => boolean;
+  /**
+   * The id of a message drawn outside the picker (its holder's), which then describes the picker, its search box and
+   * Change, so the control that has focus says it.
+   */
+  describedBy?: string | undefined;
 }
 
 /** The results so far for one search text: the pages loaded, the cursor to the next page, and how fetching that page went. */
@@ -63,7 +68,7 @@ function placeBelow(box: DOMRect): Place {
   return { left, width: listWidth, maxHeight: Math.min(280, Math.max(below, 96)), top: box.bottom };
 }
 
-export function LinkPicker({ field, value, label, error, failure, onCommit, onDiscard, required = false, readOnly = false }: Props) {
+export function LinkPicker({ field, value, label, error, failure, onCommit, onDiscard, required = false, readOnly = false, describedBy }: Props) {
   const targetTableId = field.config?.kind === 'link' ? field.config.targetTableId : '';
   const errorId = `${useId()}-error`;
   const [changing, setChanging] = useState(false);
@@ -260,14 +265,15 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
   return (
     <div className="cell link-cell">
       <div ref={box} role="group" aria-label={label} className="link-picker" onKeyDown={onKeyDown} onBlur={onBlur}
-        aria-describedby={error ? errorId : undefined}>
+        aria-describedby={[error ? errorId : null, describedBy ?? null].filter(Boolean).join(' ') || undefined}>
         {editing ? (
           <>
             <input
               ref={input}
               type="search"
               aria-label={`Search for ${label}`}
-              aria-invalid={error ? true : undefined}
+              aria-invalid={error || describedBy ? true : undefined}
+              aria-describedby={describedBy}
               aria-required={required ? true : undefined}
               aria-disabled={readOnly ? true : undefined}
               readOnly={readOnly}
@@ -303,7 +309,7 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
         ) : value ? (
           <>
             <Link className="link-name" to={`/tables/${targetTableId}/records/${value.id}`}>{value.label}</Link>
-            <button ref={change} type="button" aria-disabled={readOnly ? true : undefined}
+            <button ref={change} type="button" aria-disabled={readOnly ? true : undefined} aria-describedby={describedBy}
               onClick={() => { if (!readOnly) { setChanging(true); focusNext.current = 'input'; } }}>Change</button>
             <button type="button" aria-disabled={readOnly ? true : undefined} onClick={clear}>Clear</button>
           </>

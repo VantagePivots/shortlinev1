@@ -1,11 +1,13 @@
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AUTOMATION_MESSAGES, requiredMissing } from '@shortline/shared/automations';
+import { FILTER_MESSAGES } from '@shortline/shared/filter';
 import { App } from '../App';
 import { machine } from '../tables/fixtures';
+import { FIX_PARTS } from '../reports/ReportDesigner';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { SAVING_AUTOMATION } from './AutomationDesigner';
-import { FIELDS_WAIT, REQUIRED_HINT } from './ActionsPart';
+import { FIELDS_WAIT, NO_MORE_FIELDS, REQUIRED_HINT, TABLE_GONE_NAME } from './ActionsPart';
 import { addNet, closeDone, farmTables, summaries, view } from './fixtures';
 
 const base = {
@@ -262,4 +264,132 @@ test('a refused save about a setting puts focus on the control the message is ab
   expect(inAction(2).getByLabelText('Table')).toHaveAccessibleDescription(`${AUTOMATION_MESSAGES.addTable} ${REQUIRED_HINT(['Machine'])}`);
   // Said where it is, not again as a line of the action.
   expect(one.queryByText(/^Action 1, field 2/)).toBeNull();
+});
+
+const { id: _ci, appId: _ca, tableId: _ct, version: _cv, offReason: _co, ...closeInput } = closeDone;
+const JD = { id: '1', label: 'JD 8245R' };
+/** Close finished work orders with a typed link (and, given, a tick box) set as well on the work order. */
+const withLink = (label: string | null, more: { fieldId: string; source: { from: 'fixed'; value: boolean } }[] = []) => ({ ...closeDone, actions: [
+  { ...closeDone.actions[0]!, values: [{ fieldId: 'f_closed', source: { from: 'today' as const } },
+    { fieldId: 'f_machine', source: { from: 'fixed' as const, value: { id: '1', label } } }, ...more] }, closeDone.actions[1]!] });
+const refusedAt = (fields: Record<string, string>) => ({ status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields } } });
+
+test('a refusal at a typed link is said by the control that has focus: Change, then the search box', async () => {
+  mockApi({ ...base, 'GET /api/automations/au2': { body: view(withLink('JD 8245R')) },
+    'PATCH /api/automations/au2': refusedAt({ 'actions.0.values.1': FILTER_MESSAGES.recordGone }) });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  const line = within(within(await screen.findByRole('group', { name: 'Action 1' })).getByRole('group', { name: 'Field 2' }));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const change = line.getByRole('button', { name: 'Change' });
+  await vi.waitFor(() => expect(change).toHaveFocus());
+  expect(change).toHaveAccessibleDescription(FILTER_MESSAGES.recordGone);
+  expect(line.getAllByText(FILTER_MESSAGES.recordGone)).toHaveLength(1);
+  await user.click(change);
+  const search = line.getByRole('searchbox', { name: 'Search for Value' });
+  await vi.waitFor(() => expect(search).toHaveFocus());
+  expect(search).toHaveAccessibleDescription(FILTER_MESSAGES.recordGone);
+});
+
+test('a typed link to a record that no longer exists is marked at its Value and Save waits until another is chosen', async () => {
+  mockApi({ ...base, 'GET /api/automations/au2': { body: view(withLink(null)) }, 'PATCH /api/automations/au2': { body: { ...closeDone, version: 5 } } });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  const line = within(within(await screen.findByRole('group', { name: 'Action 1' })).getByRole('group', { name: 'Field 2' }));
+  const search = line.getByRole('searchbox', { name: 'Search for Value' });
+  expect(search).toHaveAccessibleDescription(FILTER_MESSAGES.recordGone);
+  const save = screen.getByRole('button', { name: 'Save' });
+  expect(save).toBeDisabled();
+  expect(announced()).toContain(`${FIX_PARTS}.`);
+  await user.type(search, 'jd');
+  await user.click(await line.findByRole('button', { name: 'JD 8245R' }));
+  expect(line.queryByText(FILTER_MESSAGES.recordGone)).toBeNull();
+  expect(save).toBeEnabled();
+  await user.click(save);
+  await vi.waitFor(() => expect(patched()).toHaveLength(1));
+  const { id: _i, appId: _a, tableId: _t, version: _v, offReason: _o, ...chosen } = withLink('JD 8245R');
+  expect(patched()[0]).toEqual({ ...chosen, version: 4 });
+});
+
+test('while a save is out a typed link and a yes or no take no change', async () => {
+  const gate = mockApiHolding({ ...base, 'GET /api/automations/au2': { body: view(withLink('JD 8245R', [{ fieldId: 'f_done', source: { from: 'fixed', value: true } }])) },
+    'PATCH /api/automations/au2': { body: { ...closeDone, version: 5 } } }, 'PATCH /api/automations/au2');
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  const one = within(await screen.findByRole('group', { name: 'Action 1' }));
+  const link = within(one.getByRole('group', { name: 'Field 2' }));
+  const done = within(one.getByRole('group', { name: 'Field 3' })).getByLabelText('Value');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(patched()).toHaveLength(1));
+  expect(link.getByRole('button', { name: 'Change' })).toHaveAttribute('aria-disabled', 'true');
+  expect(done).toHaveAttribute('aria-disabled', 'true');
+  await user.click(link.getByRole('button', { name: 'Clear' }));
+  await user.selectOptions(done, 'No');
+  expect(link.getByRole('link', { name: 'JD 8245R' })).toBeInTheDocument();
+  expect(done).toHaveDisplayValue('Yes');
+  await act(async () => { gate.release(); });
+  await screen.findByRole('heading', { level: 2, name: 'Automations' });
+});
+
+test('a change action keeps the settings of each record it has been given; Remove of the last line goes to the one before', async () => {
+  mockApi({ ...base, 'PATCH /api/automations/au2': { body: { ...closeDone, version: 5 } } });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  const one = within(await screen.findByRole('group', { name: 'Action 1' }));
+  await user.selectOptions(one.getByLabelText('Record'), 'The record in Equipment');
+  expect(one.queryByRole('group', { name: 'Field 1' })).toBeNull();
+  await user.click(one.getByRole('button', { name: 'Add field' }));
+  // Equipment has one field to set, and it has its line now.
+  expect(one.getByRole('button', { name: 'Add field' })).toBeDisabled();
+  expect(one.getByText(NO_MORE_FIELDS)).toBeInTheDocument();
+  await user.type(within(one.getByRole('group', { name: 'Field 1' })).getByLabelText('Value'), 'Spare');
+  await user.selectOptions(one.getByLabelText('Record'), 'This record');
+  expect(within(one.getByRole('group', { name: 'Field 1' })).getByLabelText('Field')).toHaveDisplayValue('Closed on');
+  await user.click(one.getByRole('button', { name: 'Add field' }));
+  await user.click(one.getByRole('button', { name: 'Remove field 2' }));
+  await vi.waitFor(() => expect(within(one.getByRole('group', { name: 'Field 1' })).getByLabelText('Field')).toHaveFocus());
+  await user.selectOptions(one.getByLabelText('Record'), 'The record in Equipment');
+  expect(within(one.getByRole('group', { name: 'Field 1' })).getByLabelText('Value')).toHaveValue('Spare');
+  await user.selectOptions(one.getByLabelText('Record'), 'This record');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(patched()).toHaveLength(1));
+  expect(patched()[0]).toEqual({ ...closeInput, version: 4 });
+});
+
+test('a field that cannot be set is marked under Field, and a table no longer in the app is listed as such', async () => {
+  const stale = { ...closeDone, actions: [{ ...closeDone.actions[0]!, values: [{ fieldId: 'f_photos', source: { from: 'fixed' as const, value: null } }] },
+    { ...closeDone.actions[1]!, tableId: 't99' }] };
+  mockApi({ ...base, 'GET /api/automations/au2': { body: view(stale) } });
+  renderApp(<App />, '/automations/au2/edit');
+  const one = within(await screen.findByRole('group', { name: 'Action 1' }));
+  const field = within(one.getByRole('group', { name: 'Field 1' })).getByLabelText('Field');
+  expect(field).toHaveDisplayValue('Photos');
+  expect(field).toHaveAccessibleDescription(AUTOMATION_MESSAGES.valueField);
+  expect(inAction(2).getByLabelText('Table')).toHaveDisplayValue(TABLE_GONE_NAME);
+  expect(inAction(2).getByLabelText('Table')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.addTable);
+});
+
+test('a refusal about the record to change or the fields to set puts focus there', async () => {
+  mockApi({ ...base, 'PATCH /api/automations/au2': refusedAt({ 'actions.0.linkFieldId': AUTOMATION_MESSAGES.linkField }) });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  const one = within(await screen.findByRole('group', { name: 'Action 1' }));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(one.getByLabelText('Record')).toHaveFocus());
+  expect(one.getByLabelText('Record')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.linkField);
+  mockApi({ ...base, 'PATCH /api/automations/au2': refusedAt({ 'actions.1.values': requiredMissing(['Machine']) }) });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const fields = inAction(2).getByRole('group', { name: 'Fields to set' });
+  await vi.waitFor(() => expect(fields).toHaveFocus());
+  expect(fields).toHaveAccessibleDescription(requiredMissing(['Machine']));
+});
+
+test('from Increased by to Decreased by, the field it is by stays', async () => {
+  mockApi({ ...base, 'GET /api/automations/au1': { body: view(addNet) } });
+  renderApp(<App />, '/automations/au1/edit');
+  const user = userEvent.setup();
+  const line = within(within(await screen.findByRole('group', { name: 'Action 1' })).getByRole('group', { name: 'Field 1' }));
+  expect(line.getByLabelText('By field')).toHaveDisplayValue('Net weight');
+  await user.selectOptions(line.getByLabelText('Set to'), 'Decreased by');
+  expect(line.getByLabelText('By field')).toHaveDisplayValue('Net weight');
 });
