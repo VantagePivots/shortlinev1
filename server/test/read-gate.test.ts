@@ -116,7 +116,10 @@ test('a caller that stops waiting costs a place in line only until its wait ends
   abandoned.catch(() => undefined);
   await expect(gate.run('a', async () => 'no room')).rejects.toMatchObject({ code: 'busy' });
   await vi.waitFor(() => expect(gate.load('a')).toEqual({ running: 1, waiting: 0 }));
-  expect(await gate.run('a', async () => 'room again').catch(() => 'still full')).toBe('still full');
+  // Its place in line is free again: the next read waits its turn the whole time, rather than being refused at once.
+  const asked = Date.now();
+  await expect(gate.run('a', async () => 'waits')).rejects.toMatchObject({ code: 'busy' });
+  expect(Date.now() - asked).toBeGreaterThanOrEqual(45);
   h.end();
   await running;
   expect(started).toBe(false);
@@ -163,29 +166,58 @@ async function healthBackends(h: Harness): Promise<number[]> {
 
 /**
  * A connection-level stand-in between the health check and Postgres: it passes bytes both ways until `stall()`, after
- * which it holds them, as a network that has stopped answering does. `silent` accepts connections and never answers.
+ * which it passes nothing, as a network that has stopped answering does. `cut()` ends the next connection that sends
+ * anything, at the moment it sends, as a connection the database ended while it sat idle is found to be dead only when
+ * it is used. `silent` accepts connections and never answers.
  */
+/** A relay to the harness's database, and the URL that goes through it. */
+async function relayTo(h: Harness) {
+  const db = new URL(await databaseUrl(h));
+  const between = await relay({ host: db.hostname, port: Number(db.port || 5432) });
+  db.hostname = '127.0.0.1';
+  db.port = String(between.port);
+  return { between, url: db.toString() };
+}
+
 async function relay(target: { host: string; port: number } | 'silent') {
   const sockets = new Set<Socket>();
   let stalled = false;
-  const server: Server = createServer((client) => {
+  let cutNext = false;
+  let letGo = 0;
+  // Half-open allowed, so the relay decides whether the health check's end of a connection is passed on.
+  const server: Server = createServer({ allowHalfOpen: true }, (client) => {
     sockets.add(client);
     client.on('close', () => sockets.delete(client));
     client.on('error', () => undefined);
+    client.on('end', () => {
+      letGo++;
+      if (target !== 'silent' && !stalled) upstream.end();
+    });
     if (target === 'silent') return;
     const upstream = connect(target.port, target.host);
     sockets.add(upstream);
     upstream.on('close', () => { sockets.delete(upstream); client.destroy(); });
     upstream.on('error', () => undefined);
     client.on('close', () => upstream.destroy());
-    client.on('data', (b) => { if (!stalled) upstream.write(b); });
+    client.on('data', (b) => {
+      if (cutNext) {
+        cutNext = false;
+        client.destroy();
+        return;
+      }
+      if (!stalled) upstream.write(b);
+    });
     upstream.on('data', (b) => { if (!stalled) client.write(b); });
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const port = (server.address() as { port: number }).port;
   return {
     port,
+    /** Nothing passes from now on, a goodbye included: the health check never hears the database close its side. */
     stall() { stalled = true; },
+    cut() { cutNext = true; },
+    /** How many connections the health check has ended or let go of. */
+    letGo: () => letGo,
     /** Bytes flow again, for connections made from now on; what was held is gone, as on a network that dropped it. */
     resume() { stalled = false; for (const s of sockets) s.destroy(); },
     async close() {
@@ -241,30 +273,55 @@ test('the health check keeps one connection: checks reuse it, two at once share 
   } finally {
     await health.close();
   }
-  await vi.waitFor(async () => expect(await healthBackends(h)).toEqual([]));
+  await vi.waitFor(async () => expect(await healthBackends(h)).toEqual([]), { timeout: 10_000 });
   expect(await health.ok()).toBe(false);
   expect(await healthBackends(h)).toEqual([]);
 });
 
 test('a connection the database ended is dropped and made again at the next ask, which still answers yes', async () => {
   const h = await makeHarness();
-  const health = new HealthCheck(await databaseUrl(h));
+  const { between, url } = await relayTo(h);
+  const health = new HealthCheck(url);
   try {
     expect(await health.ok()).toBe(true);
     const [before] = await healthBackends(h);
-    // Asked again at once, before the client has heard its connection end: the check makes a new one and answers yes.
-    await h.pool.query('select pg_terminate_backend($1)', [before]);
+    // The kept connection looks alive until the select is sent on it, and then fails: the same ask makes a new one.
+    between.cut();
     expect(await health.ok()).toBe(true);
+    await vi.waitFor(async () => expect(await healthBackends(h)).not.toContain(before), { timeout: 10_000 });
     const [after] = await healthBackends(h);
     expect(after).toBeDefined();
-    expect(after).not.toBe(before);
-    // Asked again once the end has been heard.
+    // The database ends the connection and the client hears of it before the next ask.
     await h.pool.query('select pg_terminate_backend($1)', [after]);
-    await vi.waitFor(async () => expect(await healthBackends(h)).not.toContain(after));
+    await vi.waitFor(async () => expect(await healthBackends(h)).not.toContain(after), { timeout: 10_000 });
     expect(await health.ok()).toBe(true);
     expect((await healthBackends(h)).length).toBe(1);
   } finally {
     await health.close();
+    await between.close();
+  }
+});
+
+// Waits the health check's own time limit, set to a fifth of a second.
+test('closing the health check never waits on a network that has stopped answering', async () => {
+  const h = await makeHarness();
+  const { between, url } = await relayTo(h);
+  const health = new HealthCheck(url, 200);
+  try {
+    expect(await health.ok()).toBe(true);
+    // The connection sits idle; the network then swallows everything, the goodbye included.
+    between.stall();
+    const started = Date.now();
+    const closed = await Promise.race([
+      health.close().then(() => 'closed'),
+      new Promise((r) => setTimeout(() => r('still closing'), 1_500)),
+    ]);
+    expect(closed).toBe('closed');
+    expect(Date.now() - started).toBeLessThan(1_500);
+    await vi.waitFor(() => expect(between.letGo()).toBe(1), { timeout: 10_000 });
+  } finally {
+    await health.close();
+    await between.close();
   }
 });
 
@@ -282,11 +339,8 @@ test('a check that hangs answers no within its own time limit, both callers of o
   }
 
   const h = await makeHarness();
-  const db = new URL(await databaseUrl(h));
-  const between = await relay({ host: db.hostname, port: Number(db.port || 5432) });
-  db.hostname = '127.0.0.1';
-  db.port = String(between.port);
-  const health = new HealthCheck(db.toString(), 200);
+  const { between, url } = await relayTo(h);
+  const health = new HealthCheck(url, 200);
   try {
     expect(await health.ok()).toBe(true);
     // The network stops answering after the connection is made: the select is sent and nothing comes back.
@@ -294,13 +348,13 @@ test('a check that hangs answers no within its own time limit, both callers of o
     const started = Date.now();
     expect(await health.ok()).toBe(false);
     expect(Date.now() - started).toBeLessThan(1_500);
-    await vi.waitFor(async () => expect(await healthBackends(h)).toEqual([]));
+    await vi.waitFor(() => expect(between.letGo()).toBe(1), { timeout: 10_000 });
     // The stalled connection was dropped; the next ask tries a new one, which also hangs, and also answers no in time.
     expect(await health.ok()).toBe(false);
     // The network answers again: the same check connects anew.
     between.resume();
     expect(await health.ok()).toBe(true);
-    await vi.waitFor(async () => expect((await healthBackends(h)).length).toBe(1));
+    await vi.waitFor(async () => expect((await healthBackends(h)).length).toBe(1), { timeout: 10_000 });
   } finally {
     await health.close();
     await between.close();

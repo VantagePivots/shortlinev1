@@ -51,7 +51,7 @@ export class HealthCheck {
     this.closed = true;
     const client = this.client;
     this.client = null;
-    if (client) await client.end().catch(() => undefined);
+    if (client) await this.end(client);
   }
 
   /** True when the database answers before the time is up. Never rejects. */
@@ -104,10 +104,28 @@ export class HealthCheck {
     return client;
   }
 
-  /** Lets go of `client` (the kept one when not given) and ends it, without waiting: a hung connection may never end politely. */
+  /** Lets go of `client` (the kept one when not given) and ends it, without waiting for the end. */
   private drop(client: pg.Client | null = this.client): void {
     if (!client) return;
     if (this.client === client) this.client = null;
-    client.end().catch(() => undefined);
+    void this.end(client);
+  }
+
+  /**
+   * Ends `client` politely if the database answers within the check's time limit, and otherwise lets go of its socket:
+   * on a network that has stopped answering, a polite end waits for a goodbye that never comes. Never rejects.
+   */
+  private async end(client: pg.Client): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const ended = client.end().then(() => true, () => true);
+    const late = new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), this.timeoutMs); timer.unref(); });
+    try {
+      if (!(await Promise.race([ended, late]))) {
+        // node-postgres keeps the socket as `connection.stream`; its own end() destroys it the same way when a query hangs.
+        (client as unknown as { connection?: { stream?: { destroy(): void } } }).connection?.stream?.destroy();
+      }
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
