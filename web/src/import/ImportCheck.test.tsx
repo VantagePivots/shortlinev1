@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { act, render, screen, within } from '@testing-library/react';
 import { defaultScheduler, notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
@@ -1207,4 +1208,15 @@ test('Check again in the failure alert is held while it checks: the alert stays,
   expect(await screen.findByText('3,900 lines are ready and 100 have problems.')).toBeInTheDocument();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(posts('/check')).toHaveLength(1);
+});
+
+test('under StrictMode the check that Check again asks for ends: the status and Import are not left held', async () => {
+  const fits: ImportView = { ...checkedImport, check: { ...checkedImport.check!, ready: 1500, problemLines: 2488 } };
+  mockApi({ ...base, 'GET /api/imports/imp1': { body: { ...checkedImport, check: { ...checkedImport.check!, room: 1588 } } }, 'POST /api/imports/imp1/check': { body: fits } });
+  renderApp(<StrictMode><App /></StrictMode>, '/imports/imp1/check');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Check again' }));
+  const ready = await screen.findByRole('button', { name: 'Import the 1,500 ready records' });
+  await act(() => vi.waitFor(() => expect(ready).not.toHaveAttribute('aria-disabled', 'true')));
+  expect(barStatus()).not.toHaveTextContent('Checking every line...');
 });

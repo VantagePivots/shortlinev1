@@ -246,7 +246,11 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
   };
   // The page was left: Check again's answer is kept, and nobody is moved from where they went.
   const left = useRef(false);
-  useEffect(() => () => { left.current = true; }, []);
+  // Set again on every mount: StrictMode mounts, cleans up and mounts a page once, and the page is not left.
+  useEffect(() => {
+    left.current = false;
+    return () => { left.current = true; };
+  }, []);
   // This copy saw the import at work (a run out, or the server's `importing`): its end moves the page with focus.
   const acted = useRef(false);
   const drawn = useRef(false);
