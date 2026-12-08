@@ -22,12 +22,28 @@ test('owner creates, renames, lists and deletes an app', async () => {
 
   await create(h, cookie, 'Barn');
   const list = await h.app.inject({ method: 'GET', url: '/api/apps', headers: { cookie } });
-  expect(list.json()).toEqual([expect.objectContaining({ name: 'Barn' }), { id, name: 'Store', role: 'owner' }]);
+  expect(list.json()).toEqual([expect.objectContaining({ name: 'Barn' }), { id, name: 'Store', role: 'owner', timeZone: 'UTC' }]);
 
   const del = await h.app.inject({ method: 'DELETE', url: `/api/apps/${id}`, headers: { cookie } });
   expect(del.statusCode).toBe(204);
   const after = await h.app.inject({ method: 'GET', url: '/api/apps', headers: { cookie } });
   expect(after.json().map((a: { name: string }) => a.name)).toEqual(['Barn']);
+});
+
+test("the apps list names the account's time zone with each app, for a page that reads nothing else naming it", async () => {
+  const h = await makeHarness();
+  const { cookie } = await h.signUpVerified();
+  const shop = (await create(h, cookie, 'Shop')).json().id;
+  const barn = (await create(h, cookie, 'Barn')).json().id;
+  const me = (await h.app.inject({ method: 'GET', url: '/api/me', headers: { cookie } })).json();
+  await h.pool.query(`update core.accounts set time_zone = 'America/Chicago' where id = $1`, [me.accountId]);
+  const list = await h.app.inject({ method: 'GET', url: '/api/apps', headers: { cookie } });
+  expect(list.json()).toEqual([
+    { id: barn, name: 'Barn', role: 'owner', timeZone: 'America/Chicago' },
+    { id: shop, name: 'Shop', role: 'owner', timeZone: 'America/Chicago' },
+  ]);
+  // A create and a rename answer the app alone, as before.
+  expect((await create(h, cookie, 'Yard')).json()).toEqual({ id: expect.any(String), name: 'Yard' });
 });
 
 test('duplicate app name differing only in case is a conflict', async () => {

@@ -419,7 +419,7 @@ test('a member with no role gets the same 404 as another account on every route 
     expect([method, url, ...(await answer(method, url))]).toEqual([method, url, ...absent]);
   }
   expect((await w.h.pool.query('select status, attempt from core.automation_runs where id = $1', [run])).rows).toEqual([{ status: 'failed', attempt: 1 }]);
-  expect((await miguel('GET', '/api/apps')).json()).toEqual([{ id: app, name: 'Shop', role: 'member' }]);
+  expect((await miguel('GET', '/api/apps')).json()).toEqual([{ id: app, name: 'Shop', role: 'member', timeZone: 'UTC' }]);
   expect((await nobody('GET', '/api/apps')).json()).toEqual([]);
   // The account's people and their emails are the owner's page alone, whoever holds a role or no place at all.
   for (const who of [miguel, nobody]) {
@@ -452,7 +452,7 @@ test("a person's role: given, changed and taken away by the app's designers; App
   ];
   // The apps each person may open, with their place in it.
   expect([(await k.as(miguel)('GET', '/api/apps')).json(), (await k.as(nobody)('GET', '/api/apps')).json(), (await owner('GET', '/api/apps')).json()])
-    .toEqual([[{ id: w.appId, name: 'Shop', role: 'member' }], [], [{ id: w.appId, name: 'Shop', role: 'owner' }]]);
+    .toEqual([[{ id: w.appId, name: 'Shop', role: 'member', timeZone: 'UTC' }], [], [{ id: w.appId, name: 'Shop', role: 'owner', timeZone: 'UTC' }]]);
   // Miguel moves to Office, then holds nothing: his very next read follows each change.
   const records = `/api/tables/${w.workOrders.id}/records`;
   expect(await place(miguel.userId)).toEqual([0, [k.roles.crew.id]]);
@@ -469,7 +469,7 @@ test("a person's role: given, changed and taken away by the app's designers; App
   expect((await put(owner, dana.userId, 'admin')).json().role).toBe('admin');
   expect((await w.h.pool.query('select 1 from core.app_members where user_id = $1', [dana.userId])).rowCount).toBe(0);
   expect(await place(dana.userId)).toEqual([1, []]);
-  expect((await k.as(dana)('GET', '/api/apps')).json()).toEqual([{ id: w.appId, name: 'Shop', role: 'admin' }]);
+  expect((await k.as(dana)('GET', '/api/apps')).json()).toEqual([{ id: w.appId, name: 'Shop', role: 'admin', timeZone: 'UTC' }]);
   const asDana = k.as(dana);
   expect((await put(asDana, miguel.userId, k.roles.crew.id)).json().role).toBe(k.roles.crew.id);
   expect((await asDana('GET', members)).json().map((m: { name: string; role: string | null }) => [m.name, m.role]))
@@ -519,10 +519,10 @@ test('the apps a person may open come with their place in each, by name ignoring
   const yardRole = (await owner('POST', `/api/apps/${yard}/roles`, { name: 'Yard crew', tables: {} })).json().id as string;
   expect((await owner('PUT', `/api/apps/${yard}/members/${k.people.dana.userId}`, { role: yardRole })).statusCode).toBe(200);
   expect((await k.as(k.people.dana)('GET', '/api/apps')).json()).toEqual([
-    { id: barn, name: 'barn', role: 'admin' }, { id: w.appId, name: 'Shop', role: 'member' }, { id: yard, name: 'Yard', role: 'member' },
+    { id: barn, name: 'barn', role: 'admin', timeZone: 'UTC' }, { id: w.appId, name: 'Shop', role: 'member', timeZone: 'UTC' }, { id: yard, name: 'Yard', role: 'member', timeZone: 'UTC' },
   ]);
   expect((await owner('GET', '/api/apps')).json()).toEqual([
-    { id: attic, name: 'Attic', role: 'owner' }, { id: barn, name: 'barn', role: 'owner' }, { id: w.appId, name: 'Shop', role: 'owner' }, { id: yard, name: 'Yard', role: 'owner' },
+    { id: attic, name: 'Attic', role: 'owner', timeZone: 'UTC' }, { id: barn, name: 'barn', role: 'owner', timeZone: 'UTC' }, { id: w.appId, name: 'Shop', role: 'owner', timeZone: 'UTC' }, { id: yard, name: 'Yard', role: 'owner', timeZone: 'UTC' },
   ]);
   // Another account's owner lists only the apps of their own account.
   expect((await k.as({ cookie: (await w.h.signUpVerified()).cookie })('GET', '/api/apps')).json()).toEqual([]);

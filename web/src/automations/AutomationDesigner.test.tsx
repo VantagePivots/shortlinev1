@@ -846,7 +846,16 @@ test('a new automation whose table is changed keeps none of the old table\'s wat
   expect(within(trigger).getByText(ANY_CHANGE)).toBeInTheDocument();
 });
 
-test('the new-automation page, which has no read that names the account\'s zone, says only that times are in it', async () => {
+test("the new-automation page names the account's time zone, as the apps list gives it", async () => {
+  mockApi({ ...base, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'owner', timeZone: 'America/Chicago' }] } });
+  renderApp(<App />, '/apps/app1/automations/new');
+  const user = userEvent.setup();
+  await user.selectOptions(within(await screen.findByRole('group', { name: 'Trigger' })).getByLabelText('Runs when'), 'On a schedule');
+  expect(within(group('Trigger')).getByLabelText('Time of day')).toHaveAccessibleDescription(zoneHint('America/Chicago'));
+  expect(zoneHint('America/Chicago')).toBe("Times are in the account's time zone, America/Chicago.");
+});
+
+test('an apps list that does not name the zone leaves the new-automation page saying only that times are in it', async () => {
   mockApi(base);
   renderApp(<App />, '/apps/app1/automations/new');
   const user = userEvent.setup();

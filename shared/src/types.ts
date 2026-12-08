@@ -46,8 +46,11 @@ export type UserValue = LinkValue;
 /** A person as others in an app see them: their name, or their email while they have given none. */
 export interface Person { userId: string; name: string }
 export type AppRole = 'owner' | 'admin' | 'member';
-/** `role`: always sent by GET /api/apps. */
-export interface AppDef { id: string; name: string; role?: AppRole }
+/**
+ * `role` and `timeZone` (the account's time zone, the same for every app): always sent by GET /api/apps; a create and a
+ * rename answer the app alone.
+ */
+export interface AppDef { id: string; name: string; role?: AppRole; timeZone?: string }
 /** One file of an attachment field as a record carries it. `contentType` is what the server found the file to be. */
 export interface AttachmentValue { id: string; name: string; size: number; contentType: string; hasThumb: boolean }
 export type CellValue = string | number | boolean | LinkValue | AttachmentValue[] | null; // date travels as 'YYYY-MM-DD'

@@ -20,7 +20,7 @@ test('an invited member accepts, signs in, and sees no apps until made an admin'
   const again = await h.app.inject({ method: 'PUT', url: `/api/apps/${id}/admins/${member.userId}`, headers: { cookie: owner.cookie } });
   expect(again.statusCode).toBe(204);
   const after = await h.app.inject({ method: 'GET', url: '/api/apps', headers: { cookie: member.cookie } });
-  expect(after.json()).toEqual([{ id, name: 'Shop', role: 'admin' }]);
+  expect(after.json()).toEqual([{ id, name: 'Shop', role: 'admin', timeZone: 'UTC' }]);
 
   const del = await h.app.inject({ method: 'DELETE', url: `/api/apps/${id}/admins/${member.userId}`, headers: { cookie: owner.cookie } });
   expect(del.statusCode).toBe(204);

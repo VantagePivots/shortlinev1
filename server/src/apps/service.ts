@@ -11,11 +11,13 @@ const duplicate = (name: string) => new AppError('conflict', `An app named "${na
 /**
  * The apps a person may open, each with their place in it: every app of the account for its owner ('owner'); for
  * anyone else the apps they are an App admin of ('admin') or hold a role in ('member'). By name ignoring case, then id.
- * It reads the admin and member rows only to list these apps, with the meaning `resolveAppContext` gives them.
+ * It reads the admin and member rows only to list these apps, with the meaning `resolveAppContext` gives them. Each
+ * carries the account's time zone, which a page that reads nothing else naming it shows.
  */
 export async function listApps(pool: Pool, me: Me): Promise<AppDef[]> {
   const { rows } = await pool.query<AppDef>(
-    `select a.id, a.name, p.role from core.apps a
+    `select a.id, a.name, p.role, c.time_zone as "timeZone" from core.apps a
+     join core.accounts c on c.id = a.account_id
      cross join lateral (select case
        when $2::boolean then 'owner'
        when exists (select 1 from core.app_admins d where d.app_id = a.id and d.user_id = $3) then 'admin'

@@ -212,10 +212,10 @@ test('012 keeps everyone of a stage 4 database where they were: the owner and Ap
   const expected = [{ userId: admin, name: 'admin@example.com' }, { userId: owner, name: 'owner@example.com' }];
   // The owner and the App admin open the app as before and are its people.
   const ownerCookie = await signIn('owner@example.com');
-  expect(await apps(ownerCookie)).toEqual([{ id: appId, name: 'Shop', role: 'owner' }, { id: yardId, name: 'Yard', role: 'owner' }]);
+  expect(await apps(ownerCookie)).toEqual([{ id: appId, name: 'Shop', role: 'owner', timeZone: 'UTC' }, { id: yardId, name: 'Yard', role: 'owner', timeZone: 'UTC' }]);
   expect((await people(ownerCookie)).json()).toEqual(expected);
   const adminCookie = await signIn('admin@example.com');
-  expect(await apps(adminCookie)).toEqual([{ id: appId, name: 'Shop', role: 'admin' }]);
+  expect(await apps(adminCookie)).toEqual([{ id: appId, name: 'Shop', role: 'admin', timeZone: 'UTC' }]);
   expect((await people(adminCookie)).json()).toEqual(expected);
   // The App admin of Shop opens no other app: Yard is as an app that does not exist, to its tables, roles and people.
   for (const url of [`/api/apps/${yardId}/people`, `/api/apps/${yardId}/tables`, `/api/apps/${yardId}/roles`, `/api/apps/${yardId}/home`]) {

@@ -209,7 +209,9 @@ function NewAutomationPage({ appId }: { appId: string }) {
   if (waitTables || !tables.data) return waitTables;
   const first = tables.data[0];
   if (!first) return <NoTables appId={appId} takeFocus={retried.retried} />;
-  return <Designer appId={appId} table={first} tables={tablesMap(tables.data)} list={tables.data} automation={null} focusHeading={retried.retried}
+  // The account's time zone, as the apps list gives it with each app.
+  const timeZone = apps.data.find((a) => a.id === appId)?.timeZone;
+  return <Designer appId={appId} table={first} tables={tablesMap(tables.data)} list={tables.data} automation={null} focusHeading={retried.retried} timeZone={timeZone}
     save={(input) => createAutomation(input.tableId, input.body)} readSaved={(name) => readNamed(appId, name)} />;
 }
 
@@ -297,7 +299,7 @@ interface DesignerProps {
   automation: AutomationDef | null;
   /** Drawn after `Try again` on a failed first read: the heading takes focus once. */
   focusHeading: boolean;
-  /** The account's time zone, when the page's read gave it (a saved automation's does). */
+  /** The account's time zone, when the page's read gave it (a saved automation's does, and the apps list a new one's). */
   timeZone?: string;
   save(input: Sending, version: number): Promise<AutomationDef>;
   /** The automation and its table as now saved, for saving over another person's changes. */
