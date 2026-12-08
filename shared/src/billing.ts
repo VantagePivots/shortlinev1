@@ -1,4 +1,5 @@
 import { nextPlan, planOf, priceText, type CapLevel, type PlanId } from './plans.js';
+import { SUPPORT_EMAIL } from './site.js';
 
 // Billing: an account's state, what every signed-in person is told about it, the account page's facts, and every
 // sentence both sides show about plans, the cap, a trial, a failing payment and a paused account. The server words
@@ -17,19 +18,20 @@ export interface Standing {
   isOwner: boolean;
   ownerName: string;                 // the owner's name, or their email while they have given none
   usage: Usage | null;               // for the owner and for an App admin of any app; null for everyone else
-  trialDaysLeft: number | null;      // for the owner, in a trial
-  payBy: string | null;              // for the owner, while a payment is failing: the last day to put it right, YYYY-MM-DD
+  pausedWhy: PausedWhy | null;       // for the owner, while the account is paused
+  trialDaysLeft: number | null;      // for the owner, in a trial: daysLeft(the trial's last day, today), calendar days in the account's time zone; 0 on the last day
+  payBy: string | null;              // for the owner, while a payment is failing: the last day to put it right, YYYY-MM-DD in the account's time zone; paused once the account's date is past it
 }
 
 /** The account page's facts, for the owner. Every date is a day in the account's time zone, YYYY-MM-DD. */
 export interface AccountBilling {
   state: AccountState; pausedWhy: PausedWhy | null;
   plan: PlanId; usage: Usage;
-  trialDaysLeft: number | null;      // trial only
+  trialDaysLeft: number | null;      // trial only: daysLeft(the trial's last day, today), calendar days in the account's time zone; 0 on the last day
   nextPaymentOn: string | null;      // active, renewing, and already paid for once
   startsOn: string | null;           // active, payment details given during the trial: the day the plan starts and the first payment is taken
-  endsOn: string | null;             // active, cancelled: the last day paid for
-  payBy: string | null;              // past_due
+  endsOn: string | null;             // active, cancelled: the last day paid for; with startsOn too, a plan cancelled before it started, and this is the trial's last day
+  payBy: string | null;              // past_due: the last day to put the payment right; paused once the account's date is past it
   hasPaymentDetails: boolean;        // the provider knows this account, so its own page of payment details can be opened
   waiting: boolean;                  // payment details were being added and the provider has not confirmed them yet
 }
@@ -59,12 +61,26 @@ const OWNER: Who = { owner: true };
 
 /** A count with its digits grouped. */
 const num = (n: number) => n.toLocaleString('en-US');
-/** A count and its noun, the noun agreeing with the count. */
-const count = (n: number, noun: string) => `${num(n)} ${n === 1 ? noun : `${noun}s`}`;
+/** A noun agreeing with a count. */
+const noun = (n: number, word: string) => (n === 1 ? word : `${word}s`);
+/** A count and its noun. */
+const count = (n: number, word: string) => `${num(n)} ${noun(n, word)}`;
 
-/** What to do about the cap: the owner moves up a plan themselves; anyone else asks the owner. */
+/** What makes room under the cap, ending a refusal: the owner moves up a plan themselves; anyone else asks the owner. */
 const capAdvice = (who: Who, start: string) =>
   who.owner ? `${start}, or move up a plan on the Account page.` : `${start}, or ask ${who.ownerName}, the account's owner, to move up a plan.`;
+/** With a cap of 0 deleting makes no room: only a larger plan does. */
+const planAdvice = (who: Who) =>
+  who.owner ? 'Move up a plan on the Account page.' : `Ask ${who.ownerName}, the account's owner, to move up a plan.`;
+
+/** How full the account is, said of it after `it` or `This account`: `has used 3,412 of its 5,000`, and what is true at or over the cap. Not for a cap of 0. */
+function hasUsed(records: number, cap: number): string {
+  if (records > cap) return `has ${count(records, 'record')} and its plan holds ${num(cap)}`;
+  if (records === cap) return cap === 1 ? 'has used its 1 record' : `has used all ${num(cap)} of its records`;
+  return `has used ${num(records)} of its ${num(cap)}`;
+}
+/** The same in a refusal's brackets. */
+const usedOfIts = (records: number, cap: number) => (cap === 0 ? 'its plan holds no records' : `it ${hasUsed(records, cap)}`);
 
 /** `3,412 of 5,000 records` */
 export function usedText(u: { records: number; cap: number }): string {
@@ -78,8 +94,9 @@ export function capLine(u: Usage): string | null {
     case 'near': return `You have used ${num(u.records)} of your ${count(u.cap, 'record')}.`;
     case 'close': return `You have used ${num(u.records)} of your ${count(u.cap, 'record')}. When they are used up, no more can be added.`;
     case 'full': {
-      const start = u.records > u.cap
-        ? `You have ${count(u.records, 'record')} and your plan holds ${num(u.cap)}`
+      if (u.cap === 0) return 'Your plan holds no records, so none can be added. Moving up a plan makes room.';
+      const start = u.records > u.cap ? `You have ${count(u.records, 'record')} and your plan holds ${num(u.cap)}`
+        : u.cap === 1 ? 'You have used your 1 record'
         : `You have used all ${num(u.cap)} of your records`;
       return `${start}, so no more can be added. Deleting records or moving up a plan makes room.`;
     }
@@ -88,41 +105,57 @@ export function capLine(u: Usage): string | null {
 
 /** Why an add was refused at the cap, and what to do. */
 export function capRefusal(c: { records: number; cap: number; adding: number }, who: Who): string {
-  const room = Math.max(0, c.cap - c.records);
   const which = c.adding === 1 ? 'this one was' : `these ${num(c.adding)} were`;
-  const had = room === 0
-    ? `This account has used all ${num(c.cap)} of its records`
-    : `This account has room for ${num(room)} more ${room === 1 ? 'record' : 'records'} (it has used ${num(c.records)} of its ${num(c.cap)})`;
+  if (c.cap === 0) return `This account's plan holds no records, so ${which} not added. ${planAdvice(who)}`;
+  const room = c.cap - c.records;
+  const had = room > 0
+    ? `This account has room for ${num(room)} more ${noun(room, 'record')} (${usedOfIts(c.records, c.cap)})`
+    : `This account ${hasUsed(c.records, c.cap)}`;
   return `${had}, so ${which} not added. ${capAdvice(who, 'Delete records you no longer need')}`;
 }
 
 /** An import's check, when not every ready line would fit. */
 export function importRoomText(ready: number, room: number): string {
-  const fit = room === 0 ? `None of these ${count(ready, 'line')}` : `Only ${num(room)} of these ${count(ready, 'line')}`;
+  if (ready === 1) return "This line would not fit in the account's plan, so it can't be imported yet. Delete records you no longer need, or move up a plan.";
+  const fit = room === 0 ? `None of these ${num(ready)} lines` : `Only ${num(room)} of these ${num(ready)} lines`;
   return `${fit} would fit in the account's plan, so none can be imported yet. Import a smaller file, delete records you no longer need, or move up a plan.`;
 }
 
 /** An import's run refused whole because its ready lines would not fit. */
 export function importFitsText(c: { ready: number; room: number; records: number; cap: number }, who: Who): string {
-  return `This file has ${count(c.ready, 'line')} ready and the account has room for ${num(c.room)} more ${c.room === 1 ? 'record' : 'records'}`
-    + ` (it has used ${num(c.records)} of its ${num(c.cap)}), so nothing was added. ${capAdvice(who, 'Import a smaller file, delete records you no longer need')}`;
+  const room = c.room === 0 ? 'no room for more records' : `room for ${num(c.room)} more ${noun(c.room, 'record')}`;
+  const advice = c.cap === 0 ? planAdvice(who)
+    : capAdvice(who, c.ready === 1 ? 'Delete records you no longer need' : 'Import a smaller file, delete records you no longer need');
+  return `This file has ${count(c.ready, 'line')} ready and the account has ${room} (${usedOfIts(c.records, c.cap)}), so nothing was added. ${advice}`;
 }
 
-/** Why a write to a paused account was refused. */
-export function pausedRefusal(who: Who): string {
-  return who.owner
-    ? 'This account is paused, so nothing can be added or changed. Add payment details on the Account page to carry on; everything is still here.'
-    : `This account is paused, so nothing can be added or changed. ${who.ownerName}, the account's owner, can restore it; everything is still here.`;
+const PAUSED_REFUSAL: Record<PausedWhy, string> = {
+  trial: 'This account is paused because its trial has ended, so nothing can be added or changed. Add payment details on the Account page to carry on; everything is still here.',
+  unpaid: 'This account is paused because a payment failed, so nothing can be added or changed. Update the payment details on the Account page to carry on; everything is still here.',
+  ended: 'This account is paused because its plan has ended, so nothing can be added or changed. Add payment details on the Account page to carry on; everything is still here.',
+  operator: `Shortline has paused this account, so nothing can be added or changed. Write to ${SUPPORT_EMAIL} about it; everything is still here.`,
+};
+
+/** Why a write to a paused account was refused: to the owner, why and what they can do; to anyone else, whom to ask. */
+export function pausedRefusal(who: Who, why: PausedWhy | null): string {
+  if (!who.owner) return `This account is paused, so nothing can be added or changed. Ask ${who.ownerName}, the account's owner, about it; everything is still here.`;
+  return why ? PAUSED_REFUSAL[why] : 'This account is paused, so nothing can be added or changed; everything is still here.';
 }
 
-/** The line on every page while the account is paused. */
-export function pausedLine(who: Who): string {
-  return who.owner
-    ? 'This account is paused: nothing can be added or changed until it is paid for. Everything can still be read, exported and printed.'
-    : `This account is paused: nothing can be added or changed. ${who.ownerName}, the account's owner, can restore it. Everything can still be read, exported and printed.`;
+const PAUSED_LINE: Record<PausedWhy, string> = {
+  trial: 'This account is paused because its trial has ended: nothing can be added or changed until payment details are added. Everything can still be read, exported and printed.',
+  unpaid: 'This account is paused because a payment failed: nothing can be added or changed until the payment details are updated. Everything can still be read, exported and printed.',
+  ended: 'This account is paused because its plan has ended: nothing can be added or changed until payment details are added. Everything can still be read, exported and printed.',
+  operator: `Shortline has paused this account: nothing can be added or changed. Write to ${SUPPORT_EMAIL} about it. Everything can still be read, exported and printed.`,
+};
+
+/** The line on every page while the account is paused: to the owner, why and what they can do; to anyone else, whom to ask. */
+export function pausedLine(who: Who, why: PausedWhy | null): string {
+  if (!who.owner) return `This account is paused: nothing can be added or changed. Ask ${who.ownerName}, the account's owner, about it. Everything can still be read, exported and printed.`;
+  return why ? PAUSED_LINE[why] : 'This account is paused: nothing can be added or changed. Everything can still be read, exported and printed.';
 }
 
-/** The line on every page in a trial's last days. */
+/** The line on every page in a trial's last days; `days` is `daysLeft` of the trial's last day, so 0 is the last day itself. */
 export function trialLine(days: number): string {
   if (days <= 0) return 'Your trial ends today.';
   if (days === 1) return 'Your trial ends tomorrow.';
@@ -138,26 +171,31 @@ const PAUSED_WORDS: Record<PausedWhy, string> = {
   trial: 'Your trial has ended, so the account is paused. Add payment details to carry on; everything is still here.',
   unpaid: 'The account is paused because a payment failed and was not put right. Update the payment details to carry on; everything is still here.',
   ended: 'Your plan has ended, so the account is paused. Add payment details to carry on; everything is still here.',
-  operator: 'Shortline has paused this account. Everything is still here.',
+  operator: `Shortline has paused this account. Write to ${SUPPORT_EMAIL} about it; everything is still here.`,
 };
 
-/** The account page's sentence for the account's state. */
+/**
+ * The account page's sentence for the account's state. A fact the state should carry and does not (the server should
+ * never send that) is left out of the sentence, never printed empty.
+ */
 export function stateWords(b: AccountBilling): string {
   const plan = planOf(b.plan);
   switch (b.state) {
-    case 'trial': {
-      const days = b.trialDaysLeft ?? 0;
-      return days <= 0 ? 'Your trial ends today' : `${count(days, 'day')} left in your trial`;
-    }
+    case 'trial':
+      if (b.trialDaysLeft === null) return 'You are in your trial';
+      return b.trialDaysLeft <= 0 ? 'Your trial ends today' : `${count(b.trialDaysLeft, 'day')} left in your trial`;
     case 'active':
+      if (b.startsOn && b.endsOn) return `Your ${plan.name} plan was cancelled before it started, so you will not be charged. After ${b.endsOn} the account is paused until payment details are added.`;
       if (b.startsOn) return `Your ${plan.name} plan starts on ${b.startsOn}. You will not be charged before then.`;
       if (b.endsOn) return `Your ${plan.name} plan is paid until ${b.endsOn} and will not renew. After that day the account is paused until payment details are added.`;
       if (b.nextPaymentOn) return `Your ${plan.name} plan is paid. It renews on ${b.nextPaymentOn} for ${priceText(plan.monthlyCents)}.`;
       return `Your ${plan.name} plan is paid.`;
     case 'past_due':
-      return `A payment failed. Update the payment details by ${b.payBy ?? ''}; after that day the account is paused until it is paid.`;
+      return b.payBy
+        ? `A payment failed. Update the payment details by ${b.payBy}; after that day the account is paused until it is paid.`
+        : 'A payment failed. Update the payment details to carry on.';
     case 'paused':
-      return PAUSED_WORDS[b.pausedWhy ?? 'operator'];
+      return b.pausedWhy ? PAUSED_WORDS[b.pausedWhy] : 'The account is paused. Everything is still here.';
     case 'comp':
       return `Your ${plan.name} plan was set for you by Shortline. There is nothing to pay.`;
   }
@@ -185,11 +223,16 @@ export function ownerOnly(ownerName: string): string {
 const TO_ACCOUNT = '/account';
 const CAP_TONES: Record<Exclude<CapLevel, 'ok'>, 'note' | 'warn' | 'stop'> = { near: 'note', close: 'warn', full: 'stop' };
 
-/** The line a page shows under its header, or null: the worst of paused, a failing payment, the cap and a trial's last week, in that order. `link` is where its one link goes and what it says. */
+/**
+ * The line a page shows under its header, or null: the worst of paused, a failing payment, the cap and a trial's last
+ * week, in that order. `link` is where its one link goes and what it says. A paused account's owner is sent to the
+ * Account page to restore it, unless Shortline paused it: paying does not lift that, so there is no link.
+ */
 export function standingLine(s: Standing): { tone: 'note' | 'warn' | 'stop'; text: string; link: { to: '/account'; label: string } | null } | null {
   if (s.state === 'paused') {
     const who: Who = s.isOwner ? OWNER : { owner: false, ownerName: s.ownerName };
-    return { tone: 'stop', text: pausedLine(who), link: s.isOwner ? { to: TO_ACCOUNT, label: 'Restore the account' } : null };
+    const restorable = s.isOwner && s.pausedWhy !== null && s.pausedWhy !== 'operator';
+    return { tone: 'stop', text: pausedLine(who, s.pausedWhy), link: restorable ? { to: TO_ACCOUNT, label: 'Restore the account' } : null };
   }
   if (s.payBy !== null) return { tone: 'warn', text: dueLine(s.payBy), link: { to: TO_ACCOUNT, label: 'Update payment details' } };
   if (s.usage && s.usage.level !== 'ok') {
