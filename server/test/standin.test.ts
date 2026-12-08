@@ -1,4 +1,4 @@
-import { BadDelivery, CHECKOUT_MARK, signatureFor, signedBy } from '../src/billing/provider.js';
+import { BadDelivery, CHECKOUT_MARK, ProviderDown, signatureFor, signedBy } from '../src/billing/provider.js';
 import { StandinProvider } from '../src/billing/standin.js';
 import { trackHarnesses } from './harness.js';
 
@@ -63,6 +63,38 @@ test('a customer is made by the first paid checkout of an account and kept after
   await late.pay(c.id);
   const sub = (await late.subscription((await late.checkout(c.id))!.subscriptionId!))!;
   expect(sub.periodEnd).toEqual(new Date('2027-02-28T23:30:00Z'));
+  // The month after a short one goes back to the day the plan started on.
+  await late.renew(sub.id);
+  expect((await late.subscription(sub.id))!.periodEnd).toEqual(new Date('2027-03-31T23:30:00Z'));
+});
+
+test('a trial end is taken only 48 hours or more after the moment of the call, by the stand-in’s own clock, as the provider takes it', async () => {
+  const s = await standin();
+  const ahead = (ms: number) => new Date(NOW.getTime() + ms);
+  for (const near of [ahead(47 * 3_600_000 + 59 * 60_000), ahead(0), ahead(-86_400_000)]) {
+    await expect(s.start('starter', null, near)).rejects.toThrow(ProviderDown);
+  }
+  const c = await s.start('starter', null, ahead(48 * 3_600_000));
+  await s.p.pay(c.id);
+  expect(await s.p.subscription((await s.p.checkout(c.id))!.subscriptionId!)).toMatchObject({ periodEnd: ahead(48 * 3_600_000), trialing: true });
+  expect(await s.p.page('checkout', c.id)).toContain('<p>The first payment is taken on 2026-12-09; nothing is taken before then.</p>');
+  expect(await s.p.page('checkout', (await s.start()).id)).not.toContain('The first payment');
+  // The clock it is given, never the real one: in 2020 a trial ending two days on is taken.
+  const then = new StandinProvider({ pool: s.h.pool, publicUrl: 'http://localhost:5173', now: () => new Date('2020-01-01T00:00:00Z') });
+  await expect(then.startCheckout({ accountId: s.o.accountId, plan: 'starter', email: 'dana@example.com', customerId: null, successUrl: 'http://x/', cancelUrl: 'http://x/',
+    trialEnd: new Date('2020-01-03T00:00:00Z') })).resolves.toMatchObject({ id: expect.stringMatching(/^sc_/) });
+});
+
+test('one account’s two checkouts paid at the same moment make one customer, every time of 20', async () => {
+  const s = await standin();
+  for (let i = 0; i < 20; i++) {
+    const { rows } = await s.h.pool.query<{ id: string }>(
+      `insert into core.accounts (id, name) values (gen_random_uuid(), $1) returning id`, [`Race ${i}`]);
+    const start = () => s.p.startCheckout({ accountId: rows[0]!.id, plan: 'starter', email: 'dana@example.com', customerId: null, successUrl: 'http://x/', cancelUrl: 'http://x/', trialEnd: null });
+    const [a, b] = [await start(), await start()];
+    await Promise.all([s.p.pay(a.id), s.p.pay(b.id)]);
+    expect((await s.p.checkout(a.id))!.customerId).toBe((await s.p.checkout(b.id))!.customerId);
+  }
 });
 
 test('what its portal does: the plan moved, the card failing and put right, the plan stopped at the end of what is paid and at once', async () => {

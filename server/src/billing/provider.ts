@@ -21,6 +21,9 @@ export const CHECKOUT_MARK = '{CHECKOUT_ID}';
 /** How far, in seconds, a delivery's own time may be from the time it is read. */
 export const DELIVERY_TOLERANCE_SECONDS = 300;
 
+/** The least time, in hours, between starting a checkout and its `trialEnd`: Stripe's own floor for a trial on a checkout. */
+export const TRIAL_END_LEAD_HOURS = 48;
+
 export type SubStatus = 'active' | 'past_due' | 'ended' | 'pending';
 
 export interface ProviderSubscription {
@@ -48,7 +51,11 @@ export interface CheckoutRequest {
   customerId: string | null;
   successUrl: string;
   cancelUrl: string;
-  /** The first payment is taken then; null: at once. */
+  /**
+   * The moment the first payment is taken; null: at once. When given it must be at least `TRIAL_END_LEAD_HOURS` after
+   * the moment of the call, as the provider refuses a nearer one (the refusal arrives as `ProviderDown`): inside that
+   * window the caller passes null and the first payment is taken at once.
+   */
   trialEnd: Date | null;
 }
 

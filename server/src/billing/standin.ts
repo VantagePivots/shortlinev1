@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { PLAN_IDS, isPlanId, planOf, priceText, type PlanId } from '@shortline/shared/plans';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import {
-  BadDelivery, CHECKOUT_MARK, signatureFor, signedBy,
+  BadDelivery, CHECKOUT_MARK, ProviderDown, TRIAL_END_LEAD_HOURS, signatureFor, signedBy,
   type CheckoutRequest, type PaymentProvider, type ProviderCheckout, type ProviderEvent, type ProviderSubscription,
 } from './provider.js';
 
 // A payment provider of Shortline's own for development and tests: it takes no card and charges nothing. It keeps its
 // checkouts, subscriptions and portal visits in `core.standin`, serves two plain pages a person can click through, and
-// tells what it did the way a provider does, as signed deliveries. Only a server started with PAYMENTS=standin may make one; nowhere else are its pages served.
+// tells what it did the way a provider does, as signed deliveries. It grants paid plans with no card, so it must never be made on a real host: whoever makes it
+// (the server's start-up) is the one that guards that.
 
 export interface StandinDeps { pool: Pool; publicUrl: string; secret?: string; now?: () => Date }
 
@@ -20,19 +21,26 @@ interface CheckoutBody {
   plan: PlanId; email: string; customerId: string | null; successUrl: string; cancelUrl: string;
   trialEnd: string | null; paid: boolean; subscriptionId: string | null;
 }
-interface SubscriptionBody { customerId: string; plan: PlanId; status: Status; periodEnd: string; ends: boolean; trialing: boolean }
+interface SubscriptionBody {
+  customerId: string; plan: PlanId; status: Status; periodEnd: string; ends: boolean; trialing: boolean;
+  /** The day of the month (UTC) its payments fall on: that of the moment it started, or of its trial's end. */
+  anchorDay: number;
+}
 interface PortalBody { customerId: string; returnUrl: string }
 interface Bodies { checkout: CheckoutBody; subscription: SubscriptionBody; portal: PortalBody }
 type Kind = keyof Bodies;
 type Db = Pool | PoolClient;
 type Told = Omit<ProviderEvent, 'id'>;
 
-/** The same day and time of the next month in UTC; a day past that month's end is its last day. */
-function monthOn(d: Date): Date {
+/**
+ * The same time of the next month in UTC, on the day `anchorDay` (the day of the month the plan's payments fall on, the
+ * day of `d` when not given); a day past that month's end is its last day, and the month after goes back to the anchor.
+ */
+function monthOn(d: Date, anchorDay = d.getUTCDate()): Date {
   const year = d.getUTCFullYear();
   const month = d.getUTCMonth() + 1;
   const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
-  return new Date(Date.UTC(year, month, Math.min(d.getUTCDate(), lastDay), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()));
+  return new Date(Date.UTC(year, month, Math.min(anchorDay, lastDay), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()));
 }
 
 function escapeHtml(text: string): string {
@@ -91,7 +99,11 @@ function portalButtons(sub: SubscriptionBody | null): Button[] {
 
 export class StandinProvider implements PaymentProvider {
   readonly name = 'standin' as const;
-  /** Where each thing it does is told, as the provider's deliveries are: the bytes and their signature. Nothing is told while `silent`. */
+  /**
+   * Where each thing it does is told, as the provider's deliveries are: the bytes and their signature. Nothing is told
+   * while `silent`. It is called after the change is made, and is told each thing once: it should only store what it is
+   * given, since a throw reaches the caller of the change that was made all the same.
+   */
   deliver: (raw: Buffer, signature: string) => Promise<void> = async () => undefined;
   silent = false;
   private readonly pool: Pool;
@@ -107,6 +119,10 @@ export class StandinProvider implements PaymentProvider {
   }
 
   async startCheckout(r: CheckoutRequest): Promise<{ id: string; url: string }> {
+    // Refused as the real provider refuses it, so a caller that gets the window wrong fails its tests too.
+    if (r.trialEnd && r.trialEnd.getTime() - this.now().getTime() < TRIAL_END_LEAD_HOURS * 3_600_000) {
+      throw new ProviderDown(`The stand-in refuses a trial end less than ${TRIAL_END_LEAD_HOURS} hours ahead: ${r.trialEnd.toISOString()}`);
+    }
     const id = `sc_${randomUUID()}`;
     const body: CheckoutBody = {
       plan: r.plan, email: r.email, customerId: r.customerId, successUrl: r.successUrl, cancelUrl: r.cancelUrl,
@@ -119,7 +135,7 @@ export class StandinProvider implements PaymentProvider {
   async openPortal(r: { customerId: string; returnUrl: string }): Promise<{ url: string }> {
     const id = `sp_${randomUUID()}`;
     const { rows } = await this.pool.query<{ account_id: string | null }>(
-      `select account_id from core.standin where kind = 'subscription' and body->>'customerId' = $1 order by created_at limit 1`, [r.customerId],
+      `select account_id from core.standin where kind = 'subscription' and body->>'customerId' = $1 order by created_at, id limit 1`, [r.customerId],
     );
     await this.insert(this.pool, 'portal', id, rows[0]?.account_id ?? null, { customerId: r.customerId, returnUrl: r.returnUrl });
     return { url: this.pageUrl('portal', id) };
@@ -162,11 +178,15 @@ export class StandinProvider implements PaymentProvider {
       const b = row.body;
       const back = b.successUrl.split(CHECKOUT_MARK).join(checkoutId);
       if (b.paid) return { back, told: null };
+      // One account's checkouts paid at once wait for each other here, so its first paid checkout makes its only customer.
+      if (b.customerId === null && row.accountId !== null) await c.query(`select pg_advisory_xact_lock(hashtext('core.standin customer ' || $1))`, [row.accountId]);
       const customerId = b.customerId ?? (await this.customerOf(c, row.accountId)) ?? `sk_${randomUUID()}`;
       const subscriptionId = `ss_${randomUUID()}`;
       const trialing = b.trialEnd !== null;
-      const periodEnd = b.trialEnd ?? monthOn(this.now()).toISOString();
-      await this.insert(c, 'subscription', subscriptionId, row.accountId, { customerId, plan: b.plan, status: 'active', periodEnd, ends: false, trialing });
+      const start = b.trialEnd ? new Date(b.trialEnd) : this.now();
+      const periodEnd = b.trialEnd ?? monthOn(start).toISOString();
+      const anchorDay = start.getUTCDate();
+      await this.insert(c, 'subscription', subscriptionId, row.accountId, { customerId, plan: b.plan, status: 'active', periodEnd, ends: false, trialing, anchorDay });
       await this.write(c, checkoutId, { ...b, customerId, paid: true, subscriptionId });
       return { back, told: { type: 'checkout.completed', subscriptionId, checkoutId } };
     });
@@ -199,7 +219,7 @@ export class StandinProvider implements PaymentProvider {
   async renew(subscriptionId: string): Promise<void> {
     await this.change(subscriptionId, (b) => b.ends
       ? [{ ...b, status: 'ended' }, 'subscription.ended']
-      : [{ ...b, status: 'active', periodEnd: monthOn(new Date(b.periodEnd)).toISOString(), trialing: false }, 'payment.paid']);
+      : [{ ...b, status: 'active', periodEnd: monthOn(new Date(b.periodEnd), b.anchorDay).toISOString(), trialing: false }, 'payment.paid']);
   }
 
   /** Ends with what is paid, or now. */
@@ -215,7 +235,8 @@ export class StandinProvider implements PaymentProvider {
       const row = await this.read(this.pool, 'checkout', id);
       if (!row) return null;
       const plan = planOf(row.body.plan);
-      return pageHtml([row.body.email], [
+      const first = row.body.trialEnd ? [`The first payment is taken on ${row.body.trialEnd.slice(0, 10)}; nothing is taken before then.`] : [];
+      return pageHtml([row.body.email, ...first], [
         { value: 'pay', label: `Pay for ${plan.name}, ${priceText(plan.monthlyCents)} a month` },
         { value: 'leave', label: 'Go back without paying' },
       ]);
@@ -283,7 +304,7 @@ export class StandinProvider implements PaymentProvider {
     const { rows } = await db.query<{ customer_id: string }>(
       `select body->>'customerId' as customer_id from core.standin
         where kind = 'checkout' and account_id = $1 and body @> '{"paid": true}' and body->>'customerId' is not null
-        order by created_at limit 1`, [accountId],
+        order by created_at, id limit 1`, [accountId],
     );
     return rows[0]?.customer_id ?? null;
   }
@@ -292,7 +313,7 @@ export class StandinProvider implements PaymentProvider {
   private async subscriptionOf(db: Db, customerId: string): Promise<{ id: string; body: SubscriptionBody } | null> {
     const { rows } = await db.query<{ id: string; body: SubscriptionBody }>(
       `select id, body from core.standin where kind = 'subscription' and body->>'customerId' = $1
-        order by body->>'status' = 'ended', created_at desc limit 1`, [customerId],
+        order by body->>'status' = 'ended', created_at desc, id desc limit 1`, [customerId],
     );
     return rows[0] ?? null;
   }
