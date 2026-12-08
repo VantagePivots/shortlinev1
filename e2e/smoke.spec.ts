@@ -1491,6 +1491,20 @@ async function haulingApp(page: Page) {
     f: { unitName, inventory, ticket, unit, gross, tare, net, title, machine, status, due, closedOn, hours, total, hMachine, hCost } };
 }
 
+/** Waits until every run of the app that is waiting has been run. The API of the browser tests runs its own worker; this only waits for it. */
+const settle = (page: Page, app: string) => api<{ ran: number }>(page, 'POST', '/api/dev/automations/settle', { appId: app });
+const noConditions = { match: 'all', conditions: [] };
+/** The stage's first two automations, saved through the API as the designer saves them. */
+async function farmAutomations(page: Page, made: Awaited<ReturnType<typeof haulingApp>>) {
+  const addNet = await api<Made>(page, 'POST', `/api/tables/${made.loads}/automations`, { name: 'Add net to inventory', enabled: true, trigger: { kind: 'added' }, filter: noConditions,
+    actions: [{ id: '', kind: 'update', linkFieldId: made.f.unit, values: [{ fieldId: made.f.inventory, source: { from: 'increase', fieldId: made.f.net } }] }] });
+  const closeDone = await api<Made>(page, 'POST', `/api/tables/${made.orders}/automations`, { name: 'Close finished work orders', enabled: true, trigger: { kind: 'reaches' },
+    filter: { match: 'all', conditions: [{ fieldId: made.f.status, op: 'is', value: 'Done' }] },
+    actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: made.f.closedOn, source: { from: 'today' } }] },
+      { id: '', kind: 'add', tableId: made.history, values: [{ fieldId: made.f.hMachine, source: { from: 'field', fieldId: made.f.machine } }, { fieldId: made.f.hCost, source: { from: 'field', fieldId: made.f.total } }] }] });
+  return { addNet: addNet.id, closeDone: closeDone.id };
+}
+
 /** A drawing must sit inside the screen: nothing of it past the right edge. */
 async function expectInsideScreen(page: Page, target: Locator) {
   const box = (await target.boundingBox())!;
@@ -2626,4 +2640,93 @@ test('automations: Add net to inventory is designed on the app page, saved, reop
   await expect(section.getByRole('group')).toHaveCount(1);
   await expect(page.getByRole('heading', { level: 2, name: 'Automations', exact: true })).toBeFocused();
   await api(page, 'DELETE', `/api/fields/${made.f.net}`);
+});
+
+test.describe(() => {
+  // Closed on is set to today in the account's time zone, which is the browser's at sign-up: a zone where it is about midday.
+  test.use({ timezoneId: middayZone() });
+  const localDay = (page: Page) => page.evaluate(() => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()));
+
+  test('automations at work: a saved load adds its net to its farm unit, a work order set to Done is closed and written into Service History, and a failed run is run again from the log', async ({ page, request }, info) => {
+    await signUpAndOpenShop(page, request, info);
+    const made = await haulingApp(page);
+    await farmAutomations(page, made);
+    const today = await localDay(page);
+
+    // A load is saved on its own page, as a person saves one.
+    await page.goto(`/tables/${made.loads}`);
+    await page.getByRole('button', { name: 'New record' }).click();
+    await page.getByLabel('Ticket', { exact: true }).fill('T-1');
+    await page.getByLabel('Search for Farm unit').fill('North');
+    await page.locator('.link-results').getByRole('button', { name: 'North 40' }).click();
+    await page.getByLabel('Gross', { exact: true }).fill('80000.1');
+    await page.getByLabel('Tare', { exact: true }).fill('30000');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+    await settle(page, made.app);
+    // North 40 held 1,000: it now holds the load's net as well.
+    await page.goto(`/tables/${made.units}/records/${made.north}`);
+    await expect(page.getByLabel('Inventory', { exact: true })).toHaveValue('51000.1');
+    await expect(page.getByText('Loading records...')).toHaveCount(0);
+    await shot(page, info, 'farm-unit-after-load');
+
+    // The foreman finishes a work order of 6 hours.
+    const order = await api<{ id: string; version: number }>(page, 'POST', `/api/tables/${made.orders}/records`,
+      { values: { [made.f.title]: 'Hydraulic leak', [made.f.machine]: made.jd, [made.f.status]: 'Open', [made.f.hours]: '6' } });
+    await api(page, 'PATCH', `/api/tables/${made.orders}/records/${order.id}`, { version: order.version, values: { [made.f.status]: 'Done' } });
+    await settle(page, made.app);
+    await page.goto(`/tables/${made.orders}/records/${order.id}`);
+    await expect(page.getByLabel('Closed on', { exact: true })).toHaveValue(today);
+    await shot(page, info, 'work-order-closed');
+    const history = await api<{ items: { values: Record<string, unknown> }[] }>(page, 'GET', `/api/tables/${made.history}/records`);
+    expect(history.items.map((r) => [(r.values[made.f.hMachine] as { label: string }).label, r.values[made.f.hCost]])).toEqual([['JD 8245R', 570]]);
+
+    // A load saved with no farm unit: its run fails, and says why.
+    const stray = await api<{ id: string; version: number }>(page, 'POST', `/api/tables/${made.loads}/records`, { values: { [made.f.ticket]: 'T-2', [made.f.gross]: '60000', [made.f.tare]: '30000' } });
+    await settle(page, made.app);
+    await page.goto(`/apps/${made.app}`);
+    const section = page.getByRole('region', { name: 'Automations', exact: true });
+    await expect(section.getByRole('group', { name: 'Add net to inventory, place 1 of 2', exact: true })).toContainText('Loads. On. Its last run failed.');
+    await press(info, section.getByRole('link', { name: 'Run log', exact: true }));
+    await expect(page.getByRole('heading', { level: 1, name: 'Run log' })).toBeVisible();
+    const entries = page.getByRole('article');
+    await expect(entries).toHaveCount(3);
+    await expect(entries.locator('h2')).toHaveText(['Add net to inventory', 'Close finished work orders', 'Add net to inventory']);
+    await expect(entries.locator('.run-status')).toHaveText(['Failed', 'Done', 'Done']);
+    await expect(entries.nth(0)).toContainText('Failed: Farm unit is empty on this record, so there was no record to change.');
+    await expect(entries.nth(1)).toContainText(`Done: Changed Hydraulic leak in Work Orders: Closed on set to ${today}.`);
+    await expect(entries.nth(1)).toContainText('Done: Added 570 to Service History.');
+    await expect(entries.nth(2)).toContainText('Done: Changed North 40 in Farm Units: Inventory increased by 50000.1.');
+    await expect(entries.nth(2).getByRole('link', { name: 'Open T-1', exact: true })).toBeVisible();
+    if (isPhone(info)) {
+      await expectTall(page.locator('.run-log select'));
+      await expectTall(page.locator('.run-log button'));
+      await expectTall(page.locator('.run-log article a'));
+    }
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'run-log');
+
+    // Only the failed runs: the one, with its record to open.
+    await page.getByLabel('Result', { exact: true }).selectOption({ label: 'Failed' });
+    await expect(entries).toHaveCount(1);
+    await expect(page).toHaveURL(/result=failed/);
+    await expect(entries.getByRole('link', { name: 'Open T-2', exact: true })).toBeVisible();
+
+    // The load is given its farm unit, and the run is run again from the log: South 80 gets the weight, once.
+    await api(page, 'PATCH', `/api/tables/${made.loads}/records/${stray.id}`, { version: stray.version, values: { [made.f.unit]: made.south } });
+    await press(info, entries.getByRole('button', { name: 'Run again', exact: true }));
+    await expect(page.locator('.run-log [role="status"]')).toHaveText('It will run again shortly.');
+    await expect(entries.first()).toBeFocused();
+    await settle(page, made.app);
+    await page.getByLabel('Result', { exact: true }).selectOption({ label: 'Every result' });
+    await press(info, page.getByRole('button', { name: 'Check again', exact: true }));
+    await expect(entries.locator('.run-status')).toHaveText(['Done', 'Done', 'Done']);
+    await expect(entries.nth(0)).toContainText('Done: Changed South 80 in Farm Units: Inventory increased by 30000.');
+    await shot(page, info, 'run-log-after-run-again');
+    await page.goto(`/tables/${made.units}/records/${made.south}`);
+    await expect(page.getByLabel('Inventory', { exact: true })).toHaveValue('30000');
+    // Run twice more by the log's own button it could not be: a run that is done has none.
+    await page.goto(`/apps/${made.app}/automations/runs`);
+    await expect(page.getByRole('button', { name: 'Run again' })).toHaveCount(0);
+  });
 });
