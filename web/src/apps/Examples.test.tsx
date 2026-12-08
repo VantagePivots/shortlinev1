@@ -55,13 +55,14 @@ test('Remove asks first; once every example is gone the part goes, the page says
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
 });
 
-test('when some are kept the page says which and why, the part stays, and focus is back on its button', async () => {
+test('when the count cannot be read after a removal, the page says what was removed and kept, the part stays as last counted, and focus is back on its button', async () => {
   mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 8 } } });
   renderApp(<App />, '/apps/app1');
   const user = userEvent.setup();
   const button = await screen.findByRole('button', { name: 'Remove the example records' });
   await user.click(button);
-  mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 2 } }, 'POST /api/apps/app1/examples/remove': { body: { removed: 5, changed: 1, linked: 2 } } });
+  mockApi({ ...base, 'GET /api/apps/app1/examples': { status: 503, body: { error: { code: 'busy', message: 'Busy' } } },
+    'POST /api/apps/app1/examples/remove': { body: { removed: 5, changed: 1, linked: 2 } } });
   await user.click(screen.getByRole('button', { name: 'Remove' }));
   expect(await screen.findByText('Removed 5 example records. 1 was kept because it was changed. 2 were kept because other records link to them.')).toBeInTheDocument();
   expect(screen.getByText(INTRO)).toBeInTheDocument();
