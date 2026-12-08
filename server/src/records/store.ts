@@ -91,7 +91,15 @@ export interface StoreOptions { limits?: StoreLimits; log?: StoreLog; now?: () =
  * now (the rest are queued unjudged), and `verdicts` reads, on the write's client, whether the record meets the
  * conditions of each sound automation that has any (one statement; none when no automation has conditions).
  */
-interface Judging { sound: ReadonlySet<string>; verdicts(c: PoolClient, recordId: string): Promise<ReadonlyMap<string, boolean>> }
+interface Judging {
+  sound: ReadonlySet<string>;
+  verdicts(c: PoolClient, recordId: string): Promise<ReadonlyMap<string, boolean>>;
+  /** What judging read that the save's own read-back reads too, so it is read once a save: null when judging read neither. */
+  reads: SaveReads | null;
+}
+
+/** The tables a table's links and rollups read from (gone ones left out by the reader), and the account's time zone. */
+interface SaveReads { tables: ReadonlyMap<string, TableDef>; timeZone: string }
 
 /**
  * An update as its automations see it: the record, the version the writer read, the record filter of their `change`
@@ -112,6 +120,8 @@ interface Before { snap: string; met: ReadonlyMap<string, boolean> }
  * after the commit.
  */
 interface Watching {
+  /** What judging read before the transaction, for the read-back to use rather than read again. */
+  reads: SaveReads | null;
   before(c: PoolClient): Promise<Before | undefined>;
   after(c: PoolClient, recordId: string, before: Before | null): Promise<void>;
   committed(): void;
@@ -386,9 +396,12 @@ export class RecordStore {
     return table.fields.filter((f) => !decision.hiddenFieldIds.has(f.id));
   }
 
-  /** The tables this one's links and rollups read from, each with the caller's own `view` decision. Gone tables are left out. */
-  private async related(ctx: AccessContext, table: TableDef): Promise<Related> {
-    const tables = await getTables(this.pool, relatedTableIds(table));
+  /**
+   * The tables this one's links and rollups read from, each with the caller's own `view` decision. Gone tables are left
+   * out. `read`: those tables as already read in this save, so they are not read again.
+   */
+  private async related(ctx: AccessContext, table: TableDef, read?: ReadonlyMap<string, TableDef>): Promise<Related> {
+    const tables = read ?? await getTables(this.pool, relatedTableIds(table));
     const out = new Map<string, RelatedTable>();
     for (const [id, t] of tables) {
       if (t.appId !== table.appId) continue;
@@ -545,14 +558,17 @@ export class RecordStore {
    * self-link rollup sees the row just written. When the row was written and the read-back finds nothing, the record as
    * saved is one its writer cannot see: the whole write is rolled back and answered `ROLE_MESSAGES.outOfSight`.
    * Resolves to undefined when the write matched nothing. The write may change the record's files after its row (see
-   * `saveFiles`); the read-back reads them on the same client.
+   * `saveFiles`); the read-back reads them on the same client. `reads`: the related tables and the time zone as this
+   * save already read them (for its automations), so they are not read twice.
    */
   private async writeAndRead(
-    ctx: AccessContext, table: TableDef, view: Decision, write: (c: PoolClient) => Promise<Row | undefined>,
+    ctx: AccessContext, table: TableDef, view: Decision, write: (c: PoolClient) => Promise<Row | undefined>, reads: SaveReads | null = null,
   ): Promise<RecordDto | undefined> {
     // Built before the transaction so that no second connection is taken while this one is held.
     const p = new Params();
-    const plan = await this.plan(ctx, table, view, p);
+    const plan = reads
+      ? await this.plan(ctx, table, view, p, { related: await this.related(ctx, table, reads.tables), timeZone: reads.timeZone })
+      : await this.plan(ctx, table, view, p);
     // Checked before anything is written; the read-back binds the record's id and the record filter's values more.
     if (p.values.length + 1 + (view.recordFilter?.params.length ?? 0) > this.limits.boundValues) throw appChanging();
     try {
@@ -655,6 +671,7 @@ export class RecordStore {
 
     let queued = 0;
     return {
+      reads: judging.reads,
       before: async (c) => {
         if (!hold || !change) throw new Error('only an update is held before it is written');
         const row = (await c.query<{ snap: string }>(hold.sql, hold.values)).rows[0];
@@ -706,7 +723,8 @@ export class RecordStore {
     const actx = automationContext(ctx.accountId, ctx.appId, autos[0]!.id);
     const decision = await this.decide(actx, table, 'view');
     // Conditions name fields of related tables; with none at all, the tables are not read.
-    const related: Related = autos.every((a) => conditionless(a.filter)) ? new Map() : await this.related(actx, table);
+    const read = autos.every((a) => conditionless(a.filter)) ? null : await getTables(this.pool, relatedTableIds(table));
+    const related: Related = read ? await this.related(actx, table, read) : new Map();
     const tables = tablesOf(related);
     const scope = { fields: table.fields, tables };
     const sound = new Set<string>();
@@ -719,7 +737,7 @@ export class RecordStore {
       sound.add(a.id);
       if (filter.conditions.length > 0) filters.set(a.id, filter);
     }
-    const none: Judging = { sound, verdicts: async () => new Map() };
+    const none: Judging = { sound, verdicts: async () => new Map(), reads: null };
     if (filters.size === 0) return none;
 
     const timeZone = await accountTimeZone(this.pool, ctx.accountId);
@@ -734,7 +752,7 @@ export class RecordStore {
         sound.delete(id);
       }
     }
-    if (filters.size === 0) return none;
+    if (filters.size === 0) return { ...none, reads: { tables: read!, timeZone } };
 
     const level = new ValueLevel('q');
     const refs = new Map<string, string>();
@@ -758,6 +776,7 @@ export class RecordStore {
     this.bound(p);
     return {
       sound,
+      reads: read ? { tables: read, timeZone } : null,
       verdicts: async (c, recordId) => {
         const values = [...p.values];
         values[at] = recordId;
@@ -937,7 +956,7 @@ export class RecordStore {
       await this.saveFiles(c, ctx, table, String(row.id), files);
       await watching?.after(c, String(row.id), null);
       return row;
-    }))!;
+    }, watching?.reads))!;
     watching?.committed();
     return made;
   }
@@ -990,7 +1009,7 @@ export class RecordStore {
         await watching?.after(c, rid, before);
       }
       return row;
-    });
+    }, watching?.reads);
     if (written) {
       watching?.committed();
       return written;

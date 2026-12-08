@@ -230,6 +230,117 @@ test('an update and the runs it queues are one transaction, and it asks of autom
   expect([(await m.store.get(m.ctx, m.orders, order.id)).values[m.f.hours], await names(m)]).toEqual([4, ['Hours']]);
 });
 
+test('a reaches automation on a record being added: it runs when the new record already meets its conditions, and not when it does not', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'Close finished', closeDone(m));
+  const post = (values: object) => m.h.app.inject({ method: 'POST', url: `/api/tables/${m.orders.id}/records`, headers: { cookie: m.cookie }, payload: { values } });
+  const open = await post({ [m.f.title]: 'Leak', [m.f.status]: 'Open' });
+  const done = await post({ [m.f.title]: 'Fixed already', [m.f.status]: 'Done' });
+  expect([open.statusCode, done.statusCode, await runs(m)]).toEqual([201, 201, [['Close finished', done.json().id, 'reaches', 'queued', 1]]]);
+});
+
+test('an automation deleted while a save it would set off is inside its transaction is waited for and left out: the save goes through every time', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.loads, 'Staying', addNet(m));
+  const enqueue = m.h.outbox.enqueue.bind(m.h.outbox);
+  const ROUNDS = 20;
+  for (let round = 0; round < ROUNDS; round++) {
+    const going = await m.automate(m.loads, `Going ${round}`, addNet(m));
+    // Another connection deletes it and holds the delete open: the save finds it on and judges it, then queues.
+    const holder = await m.h.pool.connect();
+    try {
+      await holder.query('begin');
+      await holder.query('select id from core.automations where id = $1 for update', [going.id]);
+      await holder.query('delete from core.automations where id = $1', [going.id]);
+      let waited = false;
+      const spy = vi.spyOn(m.h.outbox, 'enqueue').mockImplementation(async (c, appId, fired) => {
+        const queueing = enqueue(c, appId, fired);
+        let settled = false;
+        void queueing.then(() => { settled = true; }, () => { settled = true; });
+        // The delete commits only once the save's queueing is waiting on the automation it deletes.
+        for (let polls = 0; !settled && polls < 20_000; polls++) {
+          const { rows } = await m.h.pool.query<{ n: number }>(
+            `select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query like $1`, ['with live as (%']);
+          if (rows[0]!.n > 0) { waited = true; break; }
+          await new Promise((r) => setImmediate(r));
+        }
+        await holder.query('commit');
+        return queueing;
+      });
+      try {
+        const saved = await m.h.app.inject({ method: 'POST', url: `/api/tables/${m.loads.id}/records`, headers: { cookie: m.cookie },
+          payload: { values: { [m.f.ticket]: `T-${round}`, [m.f.unit]: m.r.north.id } } });
+        expect([saved.statusCode, waited]).toEqual([201, true]);
+        expect((await runs(m)).filter((r) => r[1] === saved.json().id).map((r) => r[0])).toEqual(['Staying']);
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
+      await holder.query('rollback');
+      holder.release();
+    }
+  }
+  expect((await names(m)).filter((n) => n !== 'Staying')).toEqual([]);
+});
+
+test('the watcher is told of runs only once their save is kept: a save refused after its runs were queued leaves none, and tells nothing', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'Added', { trigger: { kind: 'added' }, actions: setTitle(m) });
+  await m.automate(m.orders, 'Any change', { trigger: { kind: 'changed', fieldIds: [] }, actions: setTitle(m) });
+  let told = 0;
+  m.h.outbox.onQueued = () => { told += 1; };
+  // This person sees only work orders titled Leak; a save that would make one anything else is refused at its read-back,
+  // after the runs were queued.
+  const role = byTable({ [m.orders.id]: { recordFilter: { sql: `${quoteIdent(columnName(m.f.title))} = ?`, params: ['Leak'] } } });
+  const limited = new RecordStore(m.h.pool, (ctx, action, tableId) => (ctx.userId === m.ctx.userId ? role : authorize)(ctx, action, tableId), { now: () => NOW, watch: m.h.outbox });
+  const outOfSight = { code: 'invalid', message: 'Not saved: with these values this would no longer be a record you can see.' };
+  await expect(limited.create(m.ctx, m.orders, { [m.f.title]: 'Other' })).rejects.toMatchObject(outOfSight);
+  const leak = await new RecordStore(m.h.pool, authorize, { now: () => NOW }).create(m.ctx, m.orders, { [m.f.title]: 'Leak' });
+  await expect(limited.update(m.ctx, m.orders, leak.id, leak.version, { [m.f.title]: 'Fixed' })).rejects.toMatchObject(outOfSight);
+  expect([await runs(m), told]).toEqual([[], 0]);
+  // Kept, each is told once.
+  await limited.create(m.ctx, m.orders, { [m.f.title]: 'Leak' });
+  await limited.update(m.ctx, m.orders, leak.id, leak.version, { [m.f.hours]: '1' });
+  expect([await names(m), told]).toEqual([['Added', 'Any change'], 2]);
+});
+
+test('what automations cost a save: one look at a table with none, a few statements for any number with conditions, and nothing for a save refused first', async () => {
+  const m = await buildFarm(makeHarness);
+  const quiet = new RecordStore(m.h.pool, authorize, { now: () => NOW });
+  const add = async (store: RecordStore) => (await statements(m.h.pool, () => store.create(m.ctx, m.loads, { [m.f.ticket]: 'T', [m.f.unit]: m.r.north.id, [m.f.gross]: '80000', [m.f.tare]: '30000' }))).length;
+  let order = await quiet.create(m.ctx, m.orders, { [m.f.title]: 'Leak', [m.f.status]: 'Open' });
+  const change = async (store: RecordStore) =>
+    (await statements(m.h.pool, async () => { order = await store.update(m.ctx, m.orders, order.id, order.version, { [m.f.hours]: String(order.version) }); })).length;
+  const counts = { add: [await add(quiet), await add(m.store)], change: [await change(quiet), await change(m.store)] };
+  await m.automate(m.loads, 'Add net', addNet(m));
+  await m.automate(m.orders, 'Any change', { trigger: { kind: 'changed', fieldIds: [] }, actions: setTitle(m) });
+  counts.add.push(await add(m.store));
+  counts.change.push(await change(m.store));
+  await m.automate(m.loads, 'Big loads 1', { ...addNet(m), filter: cond(m.f.net, 'gt', '40000') });
+  await m.automate(m.orders, 'Open 1', { trigger: { kind: 'changed', fieldIds: [] }, filter: cond(m.f.status, 'is', 'Open'), actions: setTitle(m) });
+  counts.add.push(await add(m.store));
+  counts.change.push(await change(m.store));
+  for (let n = 2; n <= 11; n++) {
+    await m.automate(m.loads, `Big loads ${n}`, { ...addNet(m), filter: cond(m.f.net, 'gt', String(n)) });
+    await m.automate(m.orders, `Open ${n}`, { trigger: { kind: 'changed', fieldIds: [] }, filter: cond(m.f.status, 'is', 'Open'), actions: setTitle(m) });
+  }
+  counts.add.push(await add(m.store));
+  counts.change.push(await change(m.store));
+  // No watcher; a table with no automation (+ the look); one with no conditions (an add: + the run; a change: + the row
+  // held, the fields that differ, the run); one with conditions besides (+ the judging statement: the related tables and
+  // the time zone are read once, for it and the read-back); twelve with conditions, the same.
+  expect(counts).toEqual({ add: [7, 8, 9, 10, 10], change: [7, 8, 11, 12, 12] });
+  // Refused by the role or by the values: no statement asks anything of automations.
+  const refusing = new RecordStore(m.h.pool, byTable({ [m.loads.id]: { allowed: false }, [m.orders.id]: { allowed: false } }), { now: () => NOW, watch: m.h.outbox });
+  const refused = await statements(m.h.pool, async () => {
+    await expect(refusing.create(m.ctx, m.loads, { [m.f.ticket]: 'T' })).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(refusing.update(m.ctx, m.orders, order.id, order.version, { [m.f.hours]: '1' })).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(m.store.create(m.ctx, m.loads, { [m.f.gross]: 'heavy' })).rejects.toMatchObject({ code: 'invalid' });
+    await expect(m.store.update(m.ctx, m.orders, order.id, order.version, { [m.f.hours]: 'many' })).rejects.toMatchObject({ code: 'invalid' });
+  });
+  expect(refused.filter((sql) => sql.includes('core.automation'))).toEqual([]);
+});
+
 test('a broken automation never fails a person\'s save: it is queued unjudged, to fail in the log', async () => {
   const m = await buildFarm(makeHarness);
   const a = await m.automate(m.loads, 'Big loads', { ...addNet(m), filter: cond(m.f.net, 'gt', '40000') });
