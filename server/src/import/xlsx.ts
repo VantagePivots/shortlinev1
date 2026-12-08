@@ -37,24 +37,47 @@ export type NumberShown = { t: 'day' } | { t: 'percent' } | { t: 'zeros'; width:
 export interface WorkbookParts { strings: string[] | null; formats: NumberShown[]; date1904: boolean; maxCellChars: number; maxSheetText: number }
 
 const unreadable = () => refuse(IMPORT_MESSAGES.unreadable);
-/** Anything that went wrong while a file was read, in words: a refusal as it is, anything else as a file that cannot be read. */
-const worded = (err: unknown): AppError => (err instanceof AppError ? err : unreadable());
+
+/** Told a fault of the reader's own (an error that is not a refusal) before the file is answered as one that cannot be read. */
+export type ReaderFault = (err: unknown) => void;
+
+/**
+ * Anything that went wrong while a file was read, in words: a refusal as it is; anything else is a fault of the
+ * reader's own, told to `fault` first, then answered as a file that cannot be read.
+ */
+function worded(err: unknown, fault?: ReaderFault): AppError {
+  if (err instanceof AppError) return err;
+  fault?.(err);
+  return unreadable();
+}
 
 /** The most columns and lines a spreadsheet has. */
 const LAST_COLUMN = 16_384;
 const LAST_LINE = 1_048_576;
+/** The longest sheet name kept: a spreadsheet allows 31 characters, and a name past this is cut. */
+const MOST_SHEET_NAME = 255;
+
+/** A sheet's name cut to `MOST_SHEET_NAME` characters, never through a pair. */
+function sheetName(name: string): string {
+  if (name.length <= MOST_SHEET_NAME) return name;
+  const last = name.charCodeAt(MOST_SHEET_NAME - 1);
+  return name.slice(0, last >= 0xd800 && last <= 0xdbff ? MOST_SHEET_NAME - 1 : MOST_SHEET_NAME);
+}
 
 /** A part's XML events, a batch for each piece of its bytes as they inflate. Bytes that are not UTF-8 are `unreadable`. */
 async function* xmlEvents(bytes: AsyncIterable<Uint8Array>, maxText: number): AsyncGenerator<XmlEvent[]> {
   const decoder = new TextDecoder('utf-8', { fatal: true });
+  /** The decoder's text; only its own failure (bytes that are not UTF-8) is `unreadable`, so no other error is taken for one. */
+  const decoded = (piece?: Uint8Array): string => {
+    try {
+      return piece === undefined ? decoder.decode() : decoder.decode(piece, { stream: true });
+    } catch {
+      throw unreadable();
+    }
+  };
   const scanner = new XmlScanner(maxText);
-  try {
-    for await (const piece of bytes) yield scanner.push(decoder.decode(piece, { stream: true }));
-    yield [...scanner.push(decoder.decode()), ...scanner.end()];
-  } catch (err) {
-    if (err instanceof TypeError) throw unreadable();
-    throw err;
-  }
+  for await (const piece of bytes) yield scanner.push(decoded(piece));
+  yield [...scanner.push(decoded()), ...scanner.end()];
 }
 
 /** Text as a spreadsheet stores it, with `_xHHHH_` read as the character of that code (the reverse of the export's `xmlText`). */
@@ -279,7 +302,19 @@ function serialDay(n: number, date1904: boolean): string | null {
 const NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}(T|$)/;
 
-const textCell = (text: string): ImportCell => (text === '' ? null : { t: 'text', v: text });
+/**
+ * A NUL, or half of a pair (a surrogate with no partner), as an escape (`_x0000_`, `_xD800_`) or a shared text can
+ * write them; the XML reader refuses the same characters written as `&#0;` or `&#xD800;`, and bytes that are not
+ * UTF-8. Each position is looked at once.
+ */
+const NOT_TEXT = /\0|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/** A cell of text, nothing for none; a text holding `NOT_TEXT` is `unreadable`, wherever it came from. */
+function textCell(text: string): ImportCell {
+  if (text === '') return null;
+  if (NOT_TEXT.test(text)) throw unreadable();
+  return { t: 'text', v: text };
+}
 
 /** A cell's value from its type (`t`), its format (`s`), its value (`v`) and its inline text (`is`). */
 function cellValue(type: string, style: string | undefined, v: string | null, inline: string | null, book: WorkbookParts): ImportCell {
@@ -449,7 +484,7 @@ function partName(target: string): string | null {
   return segments.join('/');
 }
 
-async function open(bytes: Buffer, limits: WorkbookLimits): Promise<OpenSheet> {
+async function open(bytes: Buffer, limits: WorkbookLimits, fault: ReaderFault | undefined): Promise<OpenSheet> {
   const zip = ZipFile.open(bytes);
   const small = (name: string) => zip.read(name, limits.maxPartBytes, unreadable);
 
@@ -463,7 +498,7 @@ async function open(bytes: Buffer, limits: WorkbookLimits): Promise<OpenSheet> {
         if (e.name === 'sheet' && path.parent === 'sheets') {
           if (listed.length >= limits.maxSheets) throw unreadable();
           const state = e.attrs.state ?? 'visible';
-          listed.push({ name: e.attrs.name ?? '', id: e.attrs.id ?? '', hidden: state === 'hidden' || state === 'veryHidden' });
+          listed.push({ name: sheetName(e.attrs.name ?? ''), id: e.attrs.id ?? '', hidden: state === 'hidden' || state === 'veryHidden' });
         } else if (e.name === 'workbookPr') {
           date1904 = /^(1|true)$/i.test((e.attrs.date1904 ?? '').trim());
         }
@@ -518,17 +553,21 @@ async function open(bytes: Buffer, limits: WorkbookLimits): Promise<OpenSheet> {
       try {
         yield* sheetLines(zip.read(chosen.part, limits.maxSheetBytes, () => refuse(IMPORT_MESSAGES.tooManyLines)), book);
       } catch (err) {
-        throw worded(err);
+        throw worded(err, fault);
       }
     },
   };
 }
 
-/** A workbook's sheet names, and the lines of one of them read as the sheet inflates. `limits` is `IMPORT_LIMITS` unless a test gives smaller ones. */
-export async function openWorkbook(bytes: Buffer, limits: WorkbookLimits = IMPORT_LIMITS): Promise<OpenSheet> {
+/**
+ * A workbook's sheet names, and the lines of one of them read as the sheet inflates. `limits` is `IMPORT_LIMITS` unless
+ * a test gives smaller ones. `fault` is told any error of the reader's own, while the workbook is opened or a sheet
+ * read, before it is answered as a file that cannot be read.
+ */
+export async function openWorkbook(bytes: Buffer, limits: WorkbookLimits = IMPORT_LIMITS, fault?: ReaderFault): Promise<OpenSheet> {
   try {
-    return await open(bytes, limits);
+    return await open(bytes, limits, fault);
   } catch (err) {
-    throw worded(err);
+    throw worded(err, fault);
   }
 }

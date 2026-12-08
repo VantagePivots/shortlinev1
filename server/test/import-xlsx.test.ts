@@ -741,3 +741,76 @@ test('a workbook\'s percents read as the percent shown and its zero-padded codes
   // Any other custom number format reads the stored number; a day's format still reads a day.
   expect(await read([[8, '1234.5'], [9, '45933']])).toEqual([number('1234.5'), { t: 'date', v: '2025-10-03' }]);
 });
+
+test('an entity name that every object inherits is not known, and an attribute named like one is the element\'s own', () => {
+  const read = (xml: string) => {
+    const scanner = new XmlScanner(100);
+    return [...scanner.push(xml), ...scanner.end()];
+  };
+  for (const name of ['constructor', 'valueOf', 'toString', '__proto__', 'hasOwnProperty']) {
+    expect(() => read(`<a>&${name};</a>`)).toThrow(expect.objectContaining(refusal(M.unreadable)));
+    expect(() => read(`<a b="&${name};"/>`)).toThrow(expect.objectContaining(refusal(M.unreadable)));
+  }
+  const [open] = read('<a __proto__="x" constructor="y"/>');
+  const attrs = open?.t === 'open' ? open.attrs : {};
+  expect(Object.entries(attrs)).toEqual([['__proto__', 'x'], ['constructor', 'y']]);
+  expect([Object.getPrototypeOf(attrs), attrs.toString]).toEqual([null, undefined]);
+});
+
+test('a NUL or half of a pair written as an escape is refused as `&#0;` is; a whole pair reads as its character, even across runs', async () => {
+  const read = async (strings: string[], cells: string) =>
+    (await all((await openWorkbook(await workbook({ strings, sheets: { S: `<row r="1">${cells}</row>` } }))).lines(0)))[0]?.cells.map(cellText);
+  const shared = '<c r="A1" t="s"><v>0</v></c>';
+  for (const bad of ['a_x0000_b', '_xD800_', 'x_xDC00_', '_xDE9C__xD83D_']) {
+    await expect(read([`<si><t>${bad}</t></si>`], shared)).rejects.toMatchObject(refusal(M.unreadable));
+    await expect(read([], `<c r="A1" t="inlineStr"><is><t>${bad}</t></is></c>`)).rejects.toMatchObject(refusal(M.unreadable));
+    await expect(read([], `<c r="A1" t="str"><v>${bad}</v></c>`)).rejects.toMatchObject(refusal(M.unreadable));
+  }
+  expect(await read(['<si><t>_xD83D__xDE9C_ tractor</t></si>'], shared)).toEqual(['\u{1F69C} tractor']);
+  expect(await read(['<si><r><t>_xD83D_</t></r><r><t>_xDE9C_</t></r></si>'], shared)).toEqual(['\u{1F69C}']);
+  expect(await read([], '<c r="A1" t="str"><v>_xD83D__xDE9C_</v></c>')).toEqual(['\u{1F69C}']);
+  // A shared text that no cell names is never read as a value, so it refuses nothing.
+  expect(await read(['<si><t>fine</t></si>', '<si><t>_x0000_</t></si>'], shared)).toEqual(['fine']);
+});
+
+test('a sheet\'s name is cut at 255 characters, never through a pair', async () => {
+  const named = (name: string) => zipOf({
+    'xl/workbook.xml': `<workbook xmlns="${MAIN}"><sheets><sheet name="${name}" sheetId="1" id="r1"/></sheets></workbook>`,
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="r1" Type="x/worksheet" Target="worksheets/s.xml"/></Relationships>',
+    'xl/worksheets/s.xml': '<worksheet><sheetData/></worksheet>',
+  });
+  expect((await openWorkbook(await named('n'.repeat(60_000)))).sheets).toEqual(['n'.repeat(255)]);
+  expect((await openWorkbook(await named('n'.repeat(255)))).sheets).toEqual(['n'.repeat(255)]);
+  expect((await openWorkbook(await named(`${'n'.repeat(254)}\u{1F69C}x`))).sheets).toEqual(['n'.repeat(254)]);
+});
+
+test('a fault of the reader\'s own is told before the file is answered as one that can\'t be read; a refusal and a damaged file are not faults', async () => {
+  const faults: unknown[] = [];
+  const told = (err: unknown) => { faults.push(err); };
+  const good = await workbook({ sheets: { S: '<row r="1"><c r="A1"><v>1</v></c></row>' } });
+  const fault = new RangeError('a fault of the reader');
+  // While the workbook is opened.
+  const push = vi.spyOn(XmlScanner.prototype, 'push').mockImplementation(() => { throw fault; });
+  try {
+    await expect(openWorkbook(good, IMPORT_LIMITS, told)).rejects.toMatchObject(refusal(M.unreadable));
+  } finally {
+    push.mockRestore();
+  }
+  expect(faults).toEqual([fault]);
+  // While a sheet is read, through the import's own opening.
+  const book = await openBytes(good, 'xlsx', undefined, told);
+  const again = vi.spyOn(XmlScanner.prototype, 'push').mockImplementation(() => { throw fault; });
+  try {
+    await expect(all(book.lines(0))).rejects.toMatchObject(refusal(M.unreadable));
+  } finally {
+    again.mockRestore();
+  }
+  expect(faults).toEqual([fault, fault]);
+  // A refusal, bytes that are not UTF-8 and a file that is no workbook are answered in words, and are no fault.
+  await expect(all((await openWorkbook(await workbook({ sheets: { S: '<row r="1"><c r="GS1"><v>1</v></c></row>' } }), IMPORT_LIMITS, told)).lines(0)))
+    .rejects.toMatchObject(refusal(M.tooManyColumns));
+  await expect(all((await openWorkbook(await workbook({ sheets: { S: '' }, extra: { 'xl/worksheets/sheet1.xml': Buffer.from([0x3c, 0x61, 0x3e, 0xff, 0x3c, 0x2f, 0x61, 0x3e]) } }), IMPORT_LIMITS, told)).lines(0)))
+    .rejects.toMatchObject(refusal(M.unreadable));
+  await expect(openWorkbook(Buffer.from('not a zip'), IMPORT_LIMITS, told)).rejects.toMatchObject(refusal(M.unreadable));
+  expect(faults).toHaveLength(2);
+});

@@ -4,7 +4,7 @@ import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
 import { writeCsv } from '../src/export/csv.js';
 import type { ExportCell } from '../src/export/rows.js';
 import { cellText, plainText, type SheetLine } from '../src/import/cells.js';
-import { CSV_SLICE_CHARS, CSV_SLICE_LINES, decodeText, openCsv, readCsv } from '../src/import/csv.js';
+import { cellTooLong, CSV_SLICE_CHARS, CSV_SLICE_LINES, decodeText, openCsv, readCsv } from '../src/import/csv.js';
 import { KindGuess } from '../src/import/guess.js';
 import { openBytes } from '../src/import/sheet.js';
 import { readNumber } from '../src/import/values.js';
@@ -106,10 +106,11 @@ test('a line past the most columns, or a cell past a spreadsheet\'s length, refu
   expect(lines(','.repeat(2_000_000))).toEqual([]);
   expect(lines(`a,${'x'.repeat(IMPORT_LIMITS.maxCellChars)}`)[0]?.[2]).toHaveLength(IMPORT_LIMITS.maxCellChars);
   expect(lines(`a,"${'x'.repeat(IMPORT_LIMITS.maxCellChars - 1)}"""`)[0]?.[2]).toHaveLength(IMPORT_LIMITS.maxCellChars);
-  for (const giant of [`a,${'x'.repeat(IMPORT_LIMITS.maxCellChars + 1)}`, `a,"${'x'.repeat(IMPORT_LIMITS.maxCellChars + 1)}"`, `a,"${'x'.repeat(IMPORT_LIMITS.maxCellChars)}"""`,
-    `a,"${'x'.repeat(2_000_000)}`]) {
-    expect(thrown(() => lines(giant))).toMatchObject({ code: 'invalid', message: IMPORT_MESSAGES.unreadable });
+  for (const giant of [`a,${'x'.repeat(IMPORT_LIMITS.maxCellChars + 1)}`, `a,"${'x'.repeat(IMPORT_LIMITS.maxCellChars + 1)}"`, `a,"${'x'.repeat(IMPORT_LIMITS.maxCellChars)}"""`]) {
+    expect(thrown(() => lines(giant))).toMatchObject({ code: 'invalid', message: cellTooLong(1) });
   }
+  // A quoted cell never closed is a file that cannot be read, however long.
+  expect(thrown(() => lines(`a,"${'x'.repeat(2_000_000)}`))).toMatchObject({ code: 'invalid', message: IMPORT_MESSAGES.unreadable });
 });
 
 test('bytes to lines: a mark, UTF-16, a Windows code page and an empty file each read as the text they hold', () => {
@@ -290,4 +291,21 @@ test('a CSV file read for an import gives other requests a turn after each slice
   } finally {
     ticking = false;
   }
+});
+
+test('a CSV cell longer than a spreadsheet\'s cell refuses the file with its line, and says to shorten that cell', () => {
+  const long = 'x'.repeat(IMPORT_LIMITS.maxCellChars + 1);
+  expect(cellTooLong(1_234)).toBe('Line 1,234 has a cell longer than 32,767 characters. Shorten that cell and try again.');
+  expect(thrown(() => lines(`a,b\nc,d\n\ne,${long}\n`))).toMatchObject({ code: 'invalid', message: cellTooLong(4) });
+  // Quoted, and quoted over several lines: the line it starts on.
+  expect(thrown(() => lines(`a,b\n"x\ny",${'"'}${long}"\n`))).toMatchObject({ code: 'invalid', message: cellTooLong(2) });
+  expect(thrown(() => lines(`a\n"${'x'.repeat(IMPORT_LIMITS.maxCellChars)}"""\n`))).toMatchObject({ code: 'invalid', message: cellTooLong(2) });
+  // A cell exactly that long is read.
+  expect(lines(`a,${'x'.repeat(IMPORT_LIMITS.maxCellChars)}\n`)[0]?.[2]).toHaveLength(IMPORT_LIMITS.maxCellChars);
+});
+
+test('a CSV file whose text holds a NUL is refused as one that can\'t be read', () => {
+  expect(thrown(() => decodeText(Buffer.from('﻿a,b\u0000c\r\n', 'utf16le')))).toMatchObject({ code: 'invalid', message: IMPORT_MESSAGES.unreadable });
+  expect(thrown(() => decodeText(Buffer.from('a,b\u0000c\n', 'utf8')))).toMatchObject({ code: 'invalid', message: IMPORT_MESSAGES.unreadable });
+  expect(decodeText(Buffer.from('﻿a,b\r\n', 'utf16le'))).toBe('a,b\r\n');
 });

@@ -18,7 +18,8 @@ const MOST_DEPTH = 256;
 const MOST_NAME = 256;
 /** The longest entity, `&#x10FFFF;`, and a little more. */
 const MOST_ENTITY = 12;
-const NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+/** The five named entities; a Map, so a name every object inherits (`constructor`, `__proto__`) is not one of them. */
+const NAMED = new Map([['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"]]);
 const CDATA = '<![CDATA[';
 const COMMENT = '<!--';
 
@@ -37,7 +38,7 @@ function entities(raw: string): string {
     const semi = raw.indexOf(';', at);
     if (semi < 0 || semi - at > MOST_ENTITY) throw unreadable();
     const name = raw.slice(at + 1, semi);
-    let char = NAMED[name];
+    let char = NAMED.get(name);
     if (char === undefined) {
       const m = /^#(?:x([0-9A-Fa-f]{1,6})|([0-9]{1,7}))$/.exec(name);
       if (!m) throw unreadable();
@@ -75,7 +76,8 @@ function tag(body: string): { event: XmlEvent; written: string } {
   const inner = empty ? body.slice(0, -1) : body;
   const m = NAME.exec(inner);
   if (!m) throw unreadable();
-  const attrs: Record<string, string> = {};
+  // No prototype: an attribute named `__proto__` or `constructor` is the element's own, and no name is inherited.
+  const attrs = Object.create(null) as Record<string, string>;
   let at = m[0].length;
   for (;;) {
     ATTRIBUTE.lastIndex = at;

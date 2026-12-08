@@ -17,11 +17,8 @@ function utf16(bytes: Uint8Array, encoding: 'utf-16le' | 'utf-16be'): string {
   }
 }
 
-/**
- * A CSV file's bytes as text: UTF-8 with or without its mark (the mark dropped); UTF-16 by its mark, refused when it is
- * not well-formed; Windows-1252 when the bytes are not well-formed UTF-8.
- */
-export function decodeText(bytes: Uint8Array): string {
+/** The bytes as text, by what they are (below). */
+function decoded(bytes: Uint8Array): string {
   if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return utf16(bytes, 'utf-16le');
   if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) return utf16(bytes, 'utf-16be');
   const hasMark = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
@@ -30,6 +27,28 @@ export function decodeText(bytes: Uint8Array): string {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(body);
   } catch {
     return new TextDecoder('windows-1252').decode(body);
+  }
+}
+
+/**
+ * A CSV file's bytes as text: UTF-8 with or without its mark (the mark dropped); UTF-16 by its mark, refused when it is
+ * not well-formed; Windows-1252 when the bytes are not well-formed UTF-8. Text that holds a NUL (UTF-16 can carry one)
+ * is a file that cannot be read, as a workbook's `&#0;` is.
+ */
+export function decodeText(bytes: Uint8Array): string {
+  const text = decoded(bytes);
+  if (text.includes('\0')) throw refuse(IMPORT_MESSAGES.unreadable);
+  return text;
+}
+
+/** A cell longer than a spreadsheet's cell holds, on the line it starts on: what to do about it. */
+export const cellTooLong = (line: number): string =>
+  `Line ${line.toLocaleString('en-US')} has a cell longer than ${IMPORT_LIMITS.maxCellChars.toLocaleString('en-US')} characters. Shorten that cell and try again.`;
+
+/** A cell past `IMPORT_LIMITS.maxCellChars`, found by `readLine`; worded with its line by whoever knows the line. */
+class LongCell extends AppError {
+  constructor() {
+    super('invalid', IMPORT_MESSAGES.unreadable);
   }
 }
 
@@ -64,7 +83,8 @@ function pastBlankLine(text: string, pos: number): number {
  * as one quote, and may hold separators and line breaks; what follows its closing quote, up to the next separator or
  * line end, is added to it as it is; a `"` anywhere else is an ordinary character. The line ends at CRLF, LF, CR or the
  * end of the text. An empty cell is null, and the empty cells at the end of a line are left off. A cell of nothing or
- * white space past `IMPORT_LIMITS.maxColumns` is counted and not kept; a cell with text there refuses the file.
+ * white space past `IMPORT_LIMITS.maxColumns` is counted and not kept; a cell with text there refuses the file. A cell
+ * longer than `IMPORT_LIMITS.maxCellChars` is `LongCell`, found before more of it than that is kept.
  */
 function readLine(text: string, at: number, sep: string, ends: RegExp, watch: readonly string[] = []): Read {
   const cells: ImportCell[] = [];
@@ -99,7 +119,7 @@ function readLine(text: string, at: number, sep: string, ends: RegExp, watch: re
         for (;;) {
           const quote = text.indexOf('"', pos);
           if (quote < 0) throw refuse(IMPORT_MESSAGES.unreadable);   // a quoted cell never closed
-          if (cell.length + (quote - pos) > IMPORT_LIMITS.maxCellChars) throw refuse(IMPORT_MESSAGES.unreadable);
+          if (cell.length + (quote - pos) > IMPORT_LIMITS.maxCellChars) throw new LongCell();
           cell += text.slice(pos, quote);
           if (text[quote + 1] === '"') {
             cell += '"';
@@ -114,7 +134,7 @@ function readLine(text: string, at: number, sep: string, ends: RegExp, watch: re
       const end = ends.exec(text);
       stop = end === null ? text.length : end.index;
       found = end?.[0];
-      if (cell.length + (stop - pos) > IMPORT_LIMITS.maxCellChars) throw refuse(IMPORT_MESSAGES.unreadable);
+      if (cell.length + (stop - pos) > IMPORT_LIMITS.maxCellChars) throw new LongCell();
       cell += text.slice(pos, stop);
       if (!quoted && watch.length > 0) {
         // A tab at a cell's end is white space around it, not a separator left inside it.
@@ -270,7 +290,13 @@ function* scan(text: string, sep: string, start: number): Generator<SheetLine | 
       pos = blank;   // a blank line, passed over without reading it as cells
       continue;
     }
-    const read = readLine(text, pos, sep, ends);
+    let read: Read;
+    try {
+      read = readLine(text, pos, sep, ends);
+    } catch (err) {
+      if (err instanceof LongCell) throw refuse(cellTooLong(line));
+      throw err;
+    }
     pos = read.next;
     if (!isBlankLine(read.cells)) yield { line, cells: read.cells };
   }
