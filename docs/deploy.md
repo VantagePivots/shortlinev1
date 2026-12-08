@@ -2,7 +2,7 @@
 
 This is the one supported way to run Shortline: one Linux machine with systemd, PostgreSQL on the same machine, a reverse proxy in front, and a nightly backup. The commands assume Debian or Ubuntu. Where a step is not proven, section 9 says so.
 
-Run one server process. Several limits (three uploads at once per person, four reads at once per account) are counted in the process's memory, and two processes sharing one files directory cut off each other's unfinished uploads.
+Run one server process. Several limits (three uploads at once per person, four reads at once per account, file downloads included) are counted in the process's memory, and two processes sharing one files directory cut off each other's unfinished uploads.
 
 ## 1. What it needs
 
@@ -306,7 +306,7 @@ slrun npm run admin -- pause owner@farm.example              # paused: nothing i
 slrun npm run admin -- restore owner@farm.example            # a paused account is open again
 slrun npm run admin -- recount owner@farm.example            # counts its records afresh; `recount --all` does every account
 slrun npm run admin -- mail                                  # mail given up in the last 30 days
-slrun npm run admin -- mail-test you@yourdomain.example      # one test mail, straight through the mail server
+slrun npm run admin -- mail-test you@yourdomain.example      # one test mail through the mail server; with no SMTP_URL it says it was only printed to the log
 slrun npm run admin -- check                                 # whether this server may serve real people
 ```
 
@@ -315,15 +315,25 @@ A plan is one of `starter`, `farm`, `operation`. A paused account stays paused u
 ### Deleting an account on request
 
 1. Check that the request comes from the owner's address, and run `slrun npm run admin -- show <account>` for its plan and state.
-2. Delete it. The command makes the backup first and deletes nothing if the backup cannot be made:
+2. Delete it. You do not take a backup first: the command pauses the account so nothing can be written to it, backs it up whole, and only then deletes it.
 
    ```
    slrun npm run admin -- delete-account owner@farm.example --yes "<the account's name, exactly>" --backup-to /var/backups/shortline-deleted
    ```
 
-   It writes the backup at `/var/backups/shortline-deleted/<account id>/<stamp>/`, then deletes the account, its people, its records and its files, and prints where the backup is. Give an absolute folder, outside the account's own files. Without `--yes "<name>"` or without `--backup-to` it deletes nothing and says so.
-3. If the account was paying, stop its subscription in Stripe's dashboard (Customers, the customer, the subscription, Cancel). Shortline does not do it for you.
-4. Decide how long to keep the backup in `/var/backups/shortline-deleted`, and say so in your privacy text. Nothing removes it.
+   The name must match exactly. The folder is resolved from where you typed the command; give an absolute one, outside the account's own files. Without `--yes "<name>"` or without `--backup-to` it deletes nothing and says so (`Type the account's name exactly to delete it` or `A backup is made first: add --backup-to <folder>`). The backup is written at `/var/backups/shortline-deleted/<account id>/<stamp>/`, and holds the account's data, including its people's password hashes, so keep that folder closed to others.
+
+   On success it ends with `<name> is backed up to <folder>/<account id>/<stamp>, and deleted: its records, its people and its files.` and then either `Stop its plan at the payment provider: customer <id>, subscription <id>.` or `It had no plan at the payment provider.`
+
+3. If it stops halfway, the account is left **paused** and the line says so: `<name> is left paused: restore it with "restore <account id>".` That happens when the backup could not be made, when the backup lists files that were not found in `FILES_DIR` (check that `FILES_DIR` is the server's; the backup is kept and the line names it), and when the database refused the delete (nothing was changed). Put it right and run the command again, or open the account again with:
+
+   ```
+   slrun npm run admin -- restore <account id>
+   ```
+
+   One failure is different: `<name> is deleted from the database and backed up to <folder>, but its files could not be removed from <path>: <reason>. Remove that folder by hand.` The account is gone and the backup is whole; remove the named folder yourself.
+4. If the account was paying, stop its subscription in Stripe's dashboard (Customers, the customer, the subscription, Cancel), using the customer and subscription ids the command printed. Shortline does not do it for you.
+5. Decide how long to keep the backup in `/var/backups/shortline-deleted`, and say so in your privacy text. Nothing removes it.
 
 ## 9. What is provided and not proven
 
@@ -340,7 +350,7 @@ Checked: the three units pass `systemd-analyze verify` (the only complaints were
 Nothing here is in the repository, and nothing in it is invented. Each item says where it goes and what shows it works. `slrun npm run admin -- check` ending `Ready.` is the last test of all of them; sign-up stays closed while the legal text or the support address is open.
 
 - **The host and the domain.** Rent the machine, point the domain's `A` record at it, and put `https://<domain>` in `PUBLIC_URL` and in `deploy/Caddyfile`. Works when `curl -fsS https://<domain>/api/health` prints `{"ok":true}` with a certificate your browser accepts.
-- **The mail provider.** Its SMTP address and sign-in go in `SMTP_URL` (as `smtp://user:password@host:587`, user and password percent-encoded) and the address mail is sent from in `MAIL_FROM`, which must be an address at your own domain; set up the provider's sender checks (SPF and DKIM) for that domain as the provider describes. Works when `slrun npm run admin -- mail-test <your address>` prints `Sent.` and the mail arrives in your inbox, not the spam folder, and `check` says `The mail server takes a sign-in.`
+- **The mail provider.** Its SMTP address and sign-in go in `SMTP_URL` (as `smtp://user:password@host:587`, user and password percent-encoded) and the address mail is sent from in `MAIL_FROM`, which must be an address at your own domain; set up the provider's sender checks (SPF and DKIM) for that domain as the provider describes. Works when `slrun npm run admin -- mail-test <your address>` prints `Sent.` (without `SMTP_URL` it exits 1 with `The test mail was only printed to the server's log`, because nothing was sent) and the mail arrives in your inbox, not the spam folder, and `check` says `The mail server takes a sign-in.`
 - **The legal text.** The terms and the privacy notice are two files, `shared/legal/terms.txt` and `shared/legal/privacy.txt`, and both are placeholders that begin with the line `TO COME`. Replace each file's contents with the text, using `# Heading` lines for headings and a blank line between paragraphs; a file that still begins with `TO COME` counts as not written. The text is the promise you make to the people who sign up, so it is yours to write or have written. Then `npm run build -w web` and restart (section 7). Works when `check` no longer says the terms or the privacy notice are still to come, the journal has no `Sign-up is closed:` line, and `https://<domain>/terms` and `/privacy` show the text.
 - **The support address.** `SUPPORT_EMAIL` in `shared/src/site.ts` is `support@shortline.example`, which is not an address. Put a mailbox you read there, build and restart. Works when `check` stops saying the support address is still the example one, and a mail sent to it reaches you.
 - **The plan names, caps and prices.** The names, record caps and prices in `PLANS` in `shared/src/plans.ts` are placeholders. Confirm or change every one before you open sign-up: the public pricing page and the app's account page show them, and they are the only place they are written. Rebuild and restart after a change. Works when `https://<domain>/pricing` shows what you mean to charge.
