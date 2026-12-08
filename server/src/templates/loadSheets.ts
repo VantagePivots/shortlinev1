@@ -1,0 +1,66 @@
+import type { TemplateDef } from './model.js';
+
+export const loadSheets: TemplateDef = {
+  id: 'load-sheets',
+  name: 'Load sheets',
+  about: 'Enter each load from the truck or the scale house on a phone, with its ticket photo, and see what came off each farm unit.',
+  appName: 'Loads',
+  tables: [
+    { key: 'units', name: 'Farm Units',
+      fields: [
+        { name: 'Name', type: 'text', required: true },
+        { name: 'Acres', type: 'number' },
+        { name: 'Loads', type: 'rollup', from: 'loads', link: 'Farm unit', fn: 'count' },
+        { name: 'Net hauled', type: 'rollup', from: 'loads', link: 'Farm unit', fn: 'sum', field: 'Net' },
+      ],
+      examples: [
+        { key: 'north', values: { Name: 'North 40', Acres: '40' } },
+        { key: 'south', values: { Name: 'South 80', Acres: '80' } },
+      ] },
+    { key: 'crops', name: 'Crops',
+      fields: [{ name: 'Name', type: 'text', required: true }],
+      examples: [{ key: 'potatoes', values: { Name: 'Potatoes' } }, { key: 'corn', values: { Name: 'Sweet corn' } }] },
+    { key: 'trucks', name: 'Trucks',
+      fields: [{ name: 'Name', type: 'text', required: true }, { name: 'Plate', type: 'text' }],
+      examples: [{ key: 't1', values: { Name: 'Truck 1', Plate: 'C12345F' } }, { key: 't2', values: { Name: 'Truck 2', Plate: 'C67890F' } }] },
+    { key: 'loads', name: 'Loads',
+      fields: [
+        { name: 'Ticket', type: 'text' },
+        { name: 'Date', type: 'date' },
+        { name: 'Farm unit', type: 'link', to: 'units', required: true },
+        { name: 'Crop', type: 'link', to: 'crops' },
+        { name: 'Truck', type: 'link', to: 'trucks', required: true },
+        { name: 'Gross', type: 'number' },
+        { name: 'Tare', type: 'number' },
+        { name: 'Net', type: 'formula', formula: '[Gross] - [Tare]' },
+        { name: 'Notes', type: 'text' },
+        { name: 'Ticket photo', type: 'attachment' },
+      ],
+      examples: [
+        { values: { Ticket: 'T-1001', Date: { days: 0 }, 'Farm unit': { ref: 'north' }, Crop: { ref: 'potatoes' }, Truck: { ref: 't1' }, Gross: '80140', Tare: '30020' } },
+        { values: { Ticket: 'T-1002', Date: { days: 0 }, 'Farm unit': { ref: 'north' }, Crop: { ref: 'potatoes' }, Truck: { ref: 't2' }, Gross: '79260', Tare: '29880' } },
+        { values: { Ticket: 'T-1003', Date: { days: 0 }, 'Farm unit': { ref: 'south' }, Crop: { ref: 'corn' }, Truck: { ref: 't1' }, Gross: '61400', Tare: '30020' } },
+        { values: { Ticket: 'T-0988', Date: { days: -40 }, 'Farm unit': { ref: 'south' }, Crop: { ref: 'corn' }, Truck: { ref: 't2' }, Gross: '58720', Tare: '29880', Notes: 'Wet, docked at the plant' } },
+      ] },
+  ],
+  forms: [
+    { table: 'loads', name: 'Load entry', fields: [
+      { field: 'Farm unit', keep: true }, { field: 'Crop', keep: true }, { field: 'Truck', keep: true }, { field: 'Ticket' },
+      { field: 'Gross', required: true }, { field: 'Tare' }, { field: 'Net' }, { field: 'Ticket photo' },
+      { field: 'Date', hidden: true, default: 'today' },
+    ] },
+  ],
+  reports: [
+    { table: 'loads', name: 'Loads this month by farm unit', home: true, kind: 'summary',
+      conditions: [{ field: 'Date', op: 'is', value: { period: 'thisMonth' } }],
+      groups: [{ field: 'Farm unit' }], values: [{ field: 'Net', fn: 'sum' }, { field: 'Net', fn: 'avg' }], chart: { type: 'bar', value: 1 } },
+    { table: 'loads', name: 'Loads by month', home: true, kind: 'summary',
+      groups: [{ field: 'Date', bucket: 'month' }], values: [{ field: 'Net', fn: 'sum' }], chart: { type: 'line', value: 1 } },
+    { table: 'loads', name: 'Loads by crop', home: true, kind: 'summary',
+      groups: [{ field: 'Crop' }], values: [{ field: 'Net', fn: 'sum' }], chart: { type: 'pie', value: 1 } },
+    { table: 'loads', name: 'Loads this month', home: true, kind: 'list',
+      conditions: [{ field: 'Date', op: 'is', value: { period: 'thisMonth' } }],
+      columns: ['Ticket', 'Date', 'Farm unit', 'Crop', 'Truck', 'Gross', 'Tare', 'Net', 'Ticket photo'],
+      sort: [{ field: 'Date', dir: 'desc' }, { field: 'Ticket', dir: 'asc' }], totals: [{ field: 'Net', fn: 'sum' }] },
+  ],
+};

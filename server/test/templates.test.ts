@@ -1,8 +1,9 @@
 import type { ListResult, Me, RecordDto, SummaryGroup, SummaryResult, TableDef } from '@shortline/shared';
 import { authorize } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
+import { readHome } from '../src/apps/home.js';
 import { createThroughForm } from '../src/forms/records.js';
-import { listAppForms } from '../src/forms/service.js';
+import { listAppForms, readForm } from '../src/forms/service.js';
 import { RecordStore } from '../src/records/store.js';
 import { listAppReports, runReport } from '../src/reports/service.js';
 import { listTables } from '../src/schema/service.js';
@@ -50,6 +51,28 @@ async function make(templateId: string, h?: Harness) {
   return { h: harness, owner, store, template, applied, ctx, reports, forms, tables, run, listOf, summaryOfReport, rows, id };
 }
 
+test('every template makes its tables with their fields in the order written, its forms, its reports, a home page of four and its example records', async () => {
+  for (const template of TEMPLATES) {
+    const m = await make(template.id);
+    expect([...m.tables.keys()].sort()).toEqual(template.tables.map((t) => t.name).sort());
+    for (const t of template.tables) {
+      expect(m.tables.get(t.name)!.fields.map((f) => [f.name, f.type, f.required])).toEqual(t.fields.map((f) => [f.name, f.type, f.required ?? false]));
+      expect((await m.rows(t.name, [t.fields[0]!.name])).length).toBe(t.examples.length);
+    }
+    expect([...m.forms.keys()]).toEqual(template.forms.map((f) => f.name));
+    expect([...m.reports.keys()].sort()).toEqual(template.reports.map((r) => r.name).sort());
+    const home = await readHome(m.h.pool, m.ctx);
+    expect(home).toEqual({ reportIds: template.reports.filter((r) => r.home).map((r) => m.reports.get(r.name)), version: 2 });
+    expect(home.reportIds).toHaveLength(4);
+    expect(m.applied.examples).toBe(template.tables.reduce((n, t) => n + t.examples.length, 0));
+    const marked = await m.h.pool.query<{ n: number }>('select count(*)::int as n from core.example_records');
+    expect(marked.rows[0]!.n).toBe(m.applied.examples);
+    // Every form opens, and every report runs.
+    for (const formId of m.forms.values()) expect((await readForm(m.h.pool, m.store, m.ctx, formId)).form.fields.length).toBeGreaterThan(0);
+    for (const name of m.reports.keys()) await expect(m.run(name)).resolves.toMatchObject({ kind: template.reports.find((r) => r.name === name)!.kind });
+  }
+});
+
 test('Equipment and work orders: service due, overdue and cost by machine are worked out, its reports say what a shop asks, and its form saves a work order', async () => {
   const m = await make('equipment');
   expect(await m.rows('Equipment', ['Name', 'Last service', 'Service due', 'Work orders', 'Total cost'])).toEqual([
@@ -80,6 +103,49 @@ test('Equipment and work orders: service due, overdue and cost by machine are wo
   expect([saved.values[m.id(orders, 'Status')], saved.values[m.id(orders, 'Serial number')]]).toEqual(['Open', '1RW8245RCJD012345']);
 });
 
+test('Farm units and yield: yield per acre by unit, what is on hand by crop, and a harvest entry dated today', async () => {
+  const m = await make('farm-units');
+  expect(await m.rows('Farm Units', ['Name', 'Acres', 'Tons harvested', 'Yield per acre'])).toEqual([
+    ['North 40', 40, 136.4, 3.41], ['South 80', 80, 838.8, 10.49], ['Circle 12', 125, 4027.75, 32.22]]);
+  expect(await m.summaryOfReport('Yield by farm unit')).toEqual({
+    groups: [['Circle 12', 1, '32.22', '4027.75'], ['North 40', 1, '3.41', '136.4'], ['South 80', 1, '10.49', '838.8']], total: [3, '15.3733', '5002.95'] });
+  const inventory = await m.listOf('Inventory by crop');
+  expect([inventory.total, inventory.totals]).toEqual([3, ['2892.45']]);
+  expect(await m.rows('Crops', ['Name', 'Tons harvested', 'Tons sold', 'Tons on hand'])).toEqual([
+    ['Potatoes', 4027.75, 1800, 2227.75], ['Sweet corn', 838.8, 310.5, 528.3], ['Wheat', 136.4, null, 136.4]]);
+  expect(await m.summaryOfReport('Harvest this year by crop')).toEqual({
+    groups: [['Potatoes', 2, '4027.75'], ['Sweet corn', 2, '838.8'], ['Wheat', 1, '136.4']], total: [5, '5002.95'] });
+  expect(await m.listOf('Harvest by farm unit')).toMatchObject({ total: 5, totals: ['5002.95'],
+    groups: [['Circle 12', 2, '4027.75'], ['North 40', 1, '136.4'], ['South 80', 2, '838.8']] });
+
+  const harvest = m.tables.get('Harvest')!;
+  const unit = (await m.store.list(m.ctx, m.tables.get('Farm Units')!, { limit: 1 })).items[0]!;
+  const crop = (await m.store.list(m.ctx, m.tables.get('Crops')!, { limit: 1 })).items[0]!;
+  const saved = await createThroughForm(m.h.pool, m.store, m.ctx, m.forms.get('Harvest entry')!,
+    { [m.id(harvest, 'Farm unit')]: unit.id, [m.id(harvest, 'Crop')]: crop.id, [m.id(harvest, 'Tons')]: '12.5' });
+  expect(saved.values[m.id(harvest, 'Date')]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('Load sheets: net is worked out, loads this month by farm unit and by month are what the scale said, and the entry form saves a load', async () => {
+  const m = await make('load-sheets');
+  expect(await m.rows('Loads', ['Ticket', 'Date', 'Farm unit', 'Crop', 'Truck', 'Net'])).toEqual([
+    ['T-1001', '2026-12-08', 'North 40', 'Potatoes', 'Truck 1', 50120], ['T-1002', '2026-12-08', 'North 40', 'Potatoes', 'Truck 2', 49380],
+    ['T-1003', '2026-12-08', 'South 80', 'Sweet corn', 'Truck 1', 31380], ['T-0988', '2026-10-29', 'South 80', 'Sweet corn', 'Truck 2', 28840]]);
+  expect(await m.rows('Farm Units', ['Name', 'Loads', 'Net hauled'])).toEqual([['North 40', 2, 99500], ['South 80', 2, 60220]]);
+  expect(await m.summaryOfReport('Loads this month by farm unit')).toEqual({ groups: [['North 40', 2, '99500', '49750'], ['South 80', 1, '31380', '31380']], total: [3, '130880', '43626.6667'] });
+  expect(await m.summaryOfReport('Loads by month')).toEqual({ groups: [['October 2026', 1, '28840'], ['December 2026', 3, '130880']], total: [4, '159720'] });
+  expect(await m.summaryOfReport('Loads by crop')).toEqual({ groups: [['Potatoes', 2, '99500'], ['Sweet corn', 2, '60220']], total: [4, '159720'] });
+  const month = await m.listOf('Loads this month');
+  const loads = m.tables.get('Loads')!;
+  expect([month.total, month.totals, month.records.map((r) => r.values[m.id(loads, 'Ticket')])]).toEqual([3, ['130880'], ['T-1001', 'T-1002', 'T-1003']]);
+
+  const unit = (await m.store.list(m.ctx, m.tables.get('Farm Units')!, { limit: 1 })).items[0]!;
+  const truck = (await m.store.list(m.ctx, m.tables.get('Trucks')!, { limit: 1 })).items[0]!;
+  const saved = await createThroughForm(m.h.pool, m.store, m.ctx, m.forms.get('Load entry')!,
+    { [m.id(loads, 'Farm unit')]: unit.id, [m.id(loads, 'Truck')]: truck.id, [m.id(loads, 'Gross')]: '80000', [m.id(loads, 'Tare')]: '30000' });
+  expect(saved.values[m.id(loads, 'Net')]).toBe(50000);
+});
+
 test('a template that fails at its last step leaves nothing behind: no app, no table in the account\'s area, no row of any kind', async () => {
   const h = await makeHarness();
   const owner = await h.signUpVerified();
@@ -99,6 +165,20 @@ test('a template that fails at its last step leaves nothing behind: no app, no t
   }
 });
 
+test('two requests for one name at once make one app, and the other is told the name is taken; a template over an existing name makes nothing', async () => {
+  const h = await makeHarness();
+  const owner = await h.signUpVerified();
+  const post = (payload: object) => h.app.inject({ method: 'POST', url: '/api/apps', headers: { cookie: owner.cookie }, payload });
+  const both = await Promise.all([post({ name: 'Shop', template: 'equipment' }), post({ name: 'shop', template: 'load-sheets' })]);
+  expect(both.map((r) => r.statusCode).sort()).toEqual([201, 409]);
+  expect(both.find((r) => r.statusCode === 409)!.json().error.message).toMatch(/^An app named "(Shop|shop)" already exists$/);
+  const again = await post({ name: 'SHOP', template: 'farm-units' });
+  expect([again.statusCode, again.json()]).toEqual([409, { error: { code: 'conflict', message: 'An app named "SHOP" already exists' } }]);
+  expect((await h.pool.query('select 1 from core.apps')).rowCount).toBe(1);
+  const tables = await h.pool.query<{ n: number }>('select count(*)::int as n from core.tables');
+  expect([2, 4]).toContain(tables.rows[0]!.n);
+});
+
 test('templates over HTTP: the list for anyone signed in; an app from one for the owner only; an unknown template makes nothing; no template is today\'s empty app', async () => {
   const h = await makeHarness();
   const owner = await h.signUpVerified();
@@ -113,6 +193,8 @@ test('templates over HTTP: the list for anyone signed in; an app from one for th
     makes: ['Tables: Equipment, Work Orders', 'Form: New work order',
       'Reports: Open work orders by machine, Overdue work orders, Cost by machine this year, Open work orders by status, My open work orders',
       '8 example records you can remove in one step'] });
+  expect(listed.json().map((t: { makes: string[] }) => t.makes[3])).toEqual([
+    '8 example records you can remove in one step', '11 example records you can remove in one step', '10 example records you can remove in one step']);
   expect((await as()('GET', '/api/templates')).statusCode).toBe(401);
 
   for (const template of ['nope', '', 7, {}, ['equipment'], 'Equipment']) {
