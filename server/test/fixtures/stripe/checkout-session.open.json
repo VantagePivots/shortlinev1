@@ -1,0 +1,20 @@
+{
+  "id": "cs_test_a11YYufWQzNY63zpQ6QSNRQhkUpVph4WRmzW0zWJO2znZKdVujZ0N0S22u",
+  "object": "checkout.session",
+  "cancel_url": "https://app.example.com/account?left=1",
+  "client_reference_id": "0b6f6c1e-3d5a-4f0e-9d53-3b1f0e8a7c11",
+  "created": 1679600215,
+  "currency": "usd",
+  "customer": null,
+  "customer_email": "dana@example.com",
+  "expires_at": 1679686615,
+  "livemode": false,
+  "metadata": {},
+  "mode": "subscription",
+  "payment_status": "unpaid",
+  "status": "open",
+  "subscription": null,
+  "success_url": "https://app.example.com/account?checkout={CHECKOUT_SESSION_ID}",
+  "ui_mode": "hosted_page",
+  "url": "https://checkout.stripe.com/c/pay/cs_test_a11YYufWQzNY63zpQ6QSNRQhkUpVph4WRmzW0zWJO2znZKdVujZ0N0S22u#fidkdWxOYHwnPyd1blpxYHZxWjA0SDdPUW5JbmFMck1wMmx9N2BLZjFEfGRUNWhqTmJ%2FM2F8bUA2SDRySkFdUV81T1BSV0YxcWJcTUJcYW5rSzN3dzBLPUE0TzRKTTxzNFBjPWZEX1NKSkxpNTVjRjN8VHE0YicpJ2N3amhWYHdzYHcnP3F3cGApJ2lkfGpwcVF8dWAnPyd2bGtiaWBabHFgaCcpJ2BrZGdpYFVpZGZgbWppYWB3dic%2FcXdwYHgl"
+}

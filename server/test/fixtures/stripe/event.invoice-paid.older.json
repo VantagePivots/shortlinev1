@@ -1,0 +1,25 @@
+{
+  "id": "evt_1NG8Du2eZvKYlo2CqP4vYc9e",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1680210640,
+  "data": {
+    "object": {
+      "id": "in_1MowQWLkdIwHu7ixuzkSPfKd",
+      "object": "invoice",
+      "amount_due": 1000,
+      "amount_paid": 1000,
+      "attempt_count": 1,
+      "billing_reason": "subscription_cycle",
+      "currency": "usd",
+      "customer": "cus_Na6dX7aXxi11N4",
+      "livemode": false,
+      "status": "paid",
+      "subscription": "sub_1MowQVLkdIwHu7ixeRlqHVzs"
+    }
+  },
+  "livemode": false,
+  "pending_webhooks": 1,
+  "request": { "id": null, "idempotency_key": null },
+  "type": "invoice.paid"
+}

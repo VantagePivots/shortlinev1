@@ -1,0 +1,32 @@
+{
+  "id": "evt_1NG8Du2eZvKYlo2CUI79vXWy",
+  "object": "event",
+  "api_version": "2026-11-18.endive",
+  "created": 1680210640,
+  "data": {
+    "object": {
+  "id": "cs_test_b1PqLm4ZtR8vWx2Ny6KdS0aJcFe3HgUi5Ob7Mr9TsVw1Xy4Zq8Ak2Bn6Cp",
+  "object": "checkout.session",
+  "cancel_url": "https://app.example.com/account?left=1",
+  "client_reference_id": "0b6f6c1e-3d5a-4f0e-9d53-3b1f0e8a7c11",
+  "created": 1679600215,
+  "currency": "usd",
+  "customer": "cus_Na6dX7aXxi11N4",
+  "customer_email": "dana@example.com",
+  "expires_at": 1679686615,
+  "livemode": false,
+  "metadata": {},
+  "mode": "subscription",
+  "payment_status": "paid",
+  "status": "complete",
+  "subscription": "sub_1MowQVLkdIwHu7ixeRlqHVzs",
+  "success_url": "https://app.example.com/account?checkout={CHECKOUT_SESSION_ID}",
+  "ui_mode": "hosted_page",
+  "url": null
+}
+  },
+  "livemode": false,
+  "pending_webhooks": 1,
+  "request": { "id": null, "idempotency_key": null },
+  "type": "checkout.session.completed"
+}

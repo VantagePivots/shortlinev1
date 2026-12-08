@@ -1,0 +1,48 @@
+{
+  "id": "sub_1MowQVLkdIwHu7ixeRlqHVzs",
+  "object": "subscription",
+  "billing_cycle_anchor": 1679609767,
+  "cancel_at": null,
+  "cancel_at_period_end": true,
+  "canceled_at": 1680210639,
+  "collection_method": "charge_automatically",
+  "created": 1679609767,
+  "currency": "usd",
+  "customer": "cus_Na6dX7aXxi11N4",
+  "ended_at": null,
+  "items": {
+    "object": "list",
+    "data": [
+      {
+        "id": "si_Na6dzxczY5fwHx",
+        "object": "subscription_item",
+        "created": 1679609768,
+        "current_period_end": 1682288167,
+        "current_period_start": 1679609767,
+        "current_trial": null,
+        "price": {
+          "id": "price_1MowQULkdIwHu7ixraBm864M",
+          "object": "price",
+          "active": true,
+          "currency": "usd",
+          "product": "prod_Na6dGcTsmU0I4R",
+          "recurring": { "interval": "month", "interval_count": 1, "trial_period_days": null, "usage_type": "licensed" },
+          "type": "recurring",
+          "unit_amount": 1000
+        },
+        "quantity": 1,
+        "subscription": "sub_1MowQVLkdIwHu7ixeRlqHVzs"
+      }
+    ],
+    "has_more": false,
+    "total_count": 1,
+    "url": "/v1/subscription_items?subscription=sub_1MowQVLkdIwHu7ixeRlqHVzs"
+  },
+  "latest_invoice": "in_1MowQWLkdIwHu7ixuzkSPfKd",
+  "livemode": false,
+  "metadata": {},
+  "start_date": 1679609767,
+  "status": "active",
+  "trial_end": null,
+  "trial_start": null
+}

@@ -1,5 +1,9 @@
 import { resolve } from 'node:path';
+import type { PlanId } from '@shortline/shared/plans';
 import { smtpOptions } from './mail/smtp.js';
+
+/** Stripe's settings: the secret API key, the webhook endpoint's signing secret (`whsec_…`) and the price of each plan. */
+export interface StripeConfig { secretKey: string; webhookSecret: string; prices: Record<PlanId, string> }
 
 export interface Config {
   databaseUrl: string;
