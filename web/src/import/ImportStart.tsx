@@ -6,7 +6,7 @@ import { fileExtension, formatBytes } from '@shortline/shared/files';
 import { IMPORT_LIMITS, IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
 import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { designsApp, rightsOf } from '../access';
-import { api, ApiFailure } from '../api/client';
+import { api, ApiFailure, refusedByServer } from '../api/client';
 import { APPS_KEY } from '../apps/AppListPage';
 import { useAuth } from '../auth/AuthProvider';
 import { isSessionEnded } from '../auth/session';
@@ -21,7 +21,12 @@ import { importKey, READING_FILE, importPage, importUploadPath, type ImportPlace
 
 export const IMPORT_HINT = `Choose a .csv or .xlsx file of up to ${IMPORT_LIMITS.maxFileBytes / 1_048_576} MB and ${
   IMPORT_LIMITS.maxLines.toLocaleString('en-US')} lines. Nothing is added until you have checked it.`;
-export const uploadingText = (percent: number): string => `Uploading... ${percent}%`;
+/** In the status line while the file is sent; how much has gone is shown by the progress bar beside it. */
+export const UPLOADING = 'Uploading...';
+/** The progress bar's name while a file is sent. */
+export const uploadingName = (fileName: string): string => `Uploading ${fileName}`;
+/** Said when an upload failed and the chosen file can no longer be read: it was saved again, moved or removed since. */
+export const FILE_CHANGED = 'This file changed after you chose it. Choose it again.';
 /** Said while a file is sent where the browser cannot keep the screen on, or will not: a locked phone stops the upload. */
 export const KEEP_SCREEN_ON = 'Keep this page open and the screen on until the upload has finished.';
 /** In the status line once a person whose session ended during an upload has signed in again: the file did not go. */
@@ -29,6 +34,16 @@ export const NOT_SENT = 'The file was not sent. Press Upload to send it again.';
 /** An upload answered as not found: the table, or the app, went away or out of the person's reach meanwhile. */
 export const TABLE_GONE = "This table no longer exists or you no longer have access to it, so nothing can be imported into it.";
 export const APP_GONE = "This app no longer exists or you no longer have access to it, so no table can be made in it.";
+/** Whether the browser can still read the chosen file; one saved again since it was chosen cannot be read, nor sent. */
+async function stillReadable(chosen: File): Promise<boolean> {
+  try {
+    await chosen.slice(0, 1).arrayBuffer();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const LOADING_TABLE = 'Loading table...';
 const LOADING_APPS = 'Loading your apps...';
 
@@ -130,9 +145,11 @@ const letGo = (lock: ScreenLock | null) => {
 interface Attempt { controller: AbortController; lock: ScreenLock | null; asking: boolean; onShown(): void }
 
 /**
- * The file input and Upload. While the file is sent, Upload and the input are held, the status line says how much has
- * gone and then that the file is being read, and `Cancel upload` stops it. Leaving the page stops it too. A failure is a
- * fresh alert, with `Try again` when the same file may go through again; the file stays chosen.
+ * The file input and Upload. While the file is sent, Upload and the input are held, the status line says so once, a
+ * progress bar shows how much has gone and then the status line says the file is being read; `Cancel upload` stops it.
+ * Leaving the page stops it too. A failure is a fresh alert, with `Try again` when the same file may go through again;
+ * the file stays chosen, unless it can no longer be read (saved again since): then it must be chosen again. What the page
+ * can tell is wrong with a file is said under the input as a fresh alert each time Upload is pressed, with focus on it.
  */
 function UploadForm({ place }: { place: ImportPlace }) {
   const navigate = useNavigate();
@@ -140,11 +157,17 @@ function UploadForm({ place }: { place: ImportPlace }) {
   const inputId = useId();
   const problemId = `${inputId}-problem`;
   const [file, setFile] = useState<File | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  // What the page can tell is wrong with the file, under the input; each time it is said is a new alert (`n`).
+  const [problem, setProblem] = useState<{ message: string; n: number } | null>(null);
+  const problems = useRef(0);
+  const input = useRef<HTMLInputElement>(null);
   // Bytes sent of how many while the file is out; null otherwise.
   const [sending, setSending] = useState<{ sent: number; total: number } | null>(null);
   const [screenKept, setScreenKept] = useState(false);
   const [failure, setFailure] = useState<{ message: string; retry: boolean; gone: boolean; n: number } | null>(null);
+  // The file the page holds, as last chosen: a check of an earlier one that ends late changes nothing.
+  const lastChosen = useRef<File | null>(null);
+  const left = useRef(false);
   // Set when a session ended during the upload: once signed in again, the status line says the file did not go.
   const [notSent, setNotSent] = useState(false);
   const { sessionEnded } = useAuth();
@@ -162,6 +185,7 @@ function UploadForm({ place }: { place: ImportPlace }) {
 
   // Leaving the page stops the upload and lets the screen go.
   useEffect(() => () => {
+    left.current = true;
     const current = attempt.current;
     if (!current) return;
     end(current);
@@ -234,10 +258,30 @@ function UploadForm({ place }: { place: ImportPlace }) {
         setNotSent(true);
         return;
       }
-      failures.current += 1;
-      const gone = err instanceof ApiFailure && err.code === 'not_found';
-      const message = gone ? ('tableId' in place ? TABLE_GONE : APP_GONE) : failureMessage(err);
-      setFailure({ message, retry: mayGoThroughAgain(err), gone, n: failures.current });
+      const fail = () => {
+        failures.current += 1;
+        const gone = err instanceof ApiFailure && err.code === 'not_found';
+        const message = gone ? ('tableId' in place ? TABLE_GONE : APP_GONE) : failureMessage(err);
+        setFailure({ message, retry: mayGoThroughAgain(err), gone, n: failures.current });
+      };
+      if (refusedByServer(err)) {
+        fail();
+        return;
+      }
+      // Not the server's word: the file may have changed since it was chosen, which no Try again can mend.
+      void stillReadable(chosen).then((readable) => {
+        if (left.current || attempt.current || lastChosen.current !== chosen) return;
+        if (readable) {
+          fail();
+          return;
+        }
+        lastChosen.current = null;
+        setFile(null);
+        if (input.current) input.current.value = '';
+        failures.current += 1;
+        setFailure({ message: FILE_CHANGED, retry: false, gone: false, n: failures.current });
+        input.current?.focus();
+      });
     });
   }
 
@@ -250,8 +294,9 @@ function UploadForm({ place }: { place: ImportPlace }) {
     const next = e.target.files?.[0] ?? null;
     // A picker closed without a choice keeps the file chosen before.
     if (!next) return;
+    lastChosen.current = next;
     setFile(next);
-    setProblem(fileProblem(next));
+    say(fileProblem(next));
     setFailure(null);
     setNotSent(false);
   }
@@ -265,14 +310,24 @@ function UploadForm({ place }: { place: ImportPlace }) {
     else e.currentTarget.value = '';
   }
 
+  /** Says what is wrong with the file under the input, as a new alert; null says nothing. */
+  function say(message: string | null) {
+    problems.current += 1;
+    setProblem(message === null ? null : { message, n: problems.current });
+  }
+
   function submit(e: FormEvent) {
     e.preventDefault();
     if (attempt.current) return;
-    if (!file) {
-      setProblem(IMPORT_MESSAGES.noFile);
+    const wrong = file ? fileProblem(file) : IMPORT_MESSAGES.noFile;
+    if (file && wrong === null) {
+      send(file);
       return;
     }
-    if (fileProblem(file) === null) send(file);
+    // Said again, and focus goes to the file control, whose description it is.
+    say(wrong);
+    setFailure(null);
+    input.current?.focus();
   }
 
   /** Sends the same file again from the alert, which goes with it: focus goes to Upload, held while the file is out. */
@@ -290,9 +345,10 @@ function UploadForm({ place }: { place: ImportPlace }) {
     current.controller.abort();
   }
 
-  const held = sending !== null;
+  const out = sending !== null;
   const percent = sending && sending.total > 0 ? Math.floor((Math.min(sending.sent, sending.total) / sending.total) * 100) : 0;
-  const status = sending === null ? (notSent && !sessionEnded ? NOT_SENT : '') : sending.total > 0 && sending.sent >= sending.total ? READING_FILE : uploadingText(percent);
+  const read = sending !== null && sending.total > 0 && sending.sent >= sending.total;
+  const status = sending === null ? (notSent && !sessionEnded ? NOT_SENT : '') : read ? READING_FILE : UPLOADING;
 
   return (
     <>
@@ -300,9 +356,9 @@ function UploadForm({ place }: { place: ImportPlace }) {
       <form noValidate onSubmit={submit}>
         <div className="field">
           <label htmlFor={inputId}>File</label>
-          <input id={inputId} type="file" accept={ACCEPT} aria-invalid={problem ? true : undefined} aria-describedby={problem ? problemId : undefined}
-            {...holdProps(held)} onClick={openPicker} onDrop={held ? (e) => e.preventDefault() : undefined} onChange={choose} />
-          {problem ? <p id={problemId} className="field-error">{problem}</p> : null}
+          <input ref={input} id={inputId} type="file" accept={ACCEPT} aria-invalid={problem ? true : undefined} aria-describedby={problem ? problemId : undefined}
+            {...holdProps(out)} onClick={openPicker} onDrop={out ? (e) => e.preventDefault() : undefined} onChange={choose} />
+          {problem ? <p key={problem.n} id={problemId} role="alert" className="field-error">{problem.message}</p> : null}
           {file ? <p className="import-file">{`${file.name}, ${formatBytes(file.size)}`}</p> : null}
         </div>
         {failure ? (
@@ -313,10 +369,16 @@ function UploadForm({ place }: { place: ImportPlace }) {
           </div>
         ) : null}
         <p role="status" className="hint">{status}</p>
-        {held && !screenKept ? <p className="hint">{KEEP_SCREEN_ON}</p> : null}
+        {sending !== null && file && !read ? (
+          <p className="upload-status">
+            <progress aria-label={uploadingName(file.name)} max={sending.total > 0 ? sending.total : 1} value={sending.total > 0 ? Math.min(sending.sent, sending.total) : 0} />
+            <span>{`${percent}%`}</span>
+          </p>
+        ) : null}
+        {out && !screenKept ? <p className="hint">{KEEP_SCREEN_ON}</p> : null}
         <div className="actions">
-          <button ref={uploadButton} type="submit" className="primary" {...holdProps(held)}>Upload</button>
-          {held ? <button type="button" onClick={cancel}>Cancel upload</button> : null}
+          <button ref={uploadButton} type="submit" className="primary" {...holdProps(out)}>Upload</button>
+          {out ? <button type="button" onClick={cancel}>Cancel upload</button> : null}
         </div>
       </form>
     </>

@@ -9,7 +9,7 @@ import { loads } from '../forms/fixtures';
 import { seeAs } from '../roles/seeAs';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { loadsImport, newImport } from './fixtures';
-import { APP_GONE, fileProblem, KEEP_SCREEN_ON, NOT_SENT, TABLE_GONE } from './ImportStart';
+import { APP_GONE, FILE_CHANGED, fileProblem, KEEP_SCREEN_ON, NOT_SENT, TABLE_GONE } from './ImportStart';
 
 /** Stands in for the browser's XMLHttpRequest: records what was sent and answers when the test says. */
 class FakeXhr {
@@ -91,8 +91,13 @@ test('a file is chosen, checked by the page, sent with its progress said, and th
   expect([xhr.url, xhr.withCredentials, [...xhr.body!.entries()].map(([name, value]) => [name, (value as File).name])]).toEqual(['/api/tables/t12/imports', true, [['file', 'loads 2025.xlsx']]]);
   expect(upload).toHaveAttribute('aria-disabled', 'true');
   expect(upload).toHaveFocus();
+  // How much has gone is shown by a progress bar; the status line says once that the file is going.
+  expect(status).toHaveTextContent('Uploading...');
   xhr.upload.onprogress!({ loaded: 1200, total: 3000 });
-  await vi.waitFor(() => expect(status).toHaveTextContent('Uploading... 40%'));
+  const progress = await screen.findByRole('progressbar', { name: 'Uploading loads 2025.xlsx' });
+  await vi.waitFor(() => expect([progress.getAttribute('value'), progress.getAttribute('max')]).toEqual(['1200', '3000']));
+  expect(screen.getByText('40%')).toBeInTheDocument();
+  expect(status.textContent).toBe('Uploading...');
   xhr.upload.onprogress!({ loaded: 3000, total: 3000 });
   await vi.waitFor(() => expect(status).toHaveTextContent('Reading the file...'));
   await user.click(upload);
@@ -451,4 +456,50 @@ test('an import that cannot be read for another reason says so with Try again, a
   await user.click(screen.getByRole('button', { name: 'Try again' }));
   const heading = await screen.findByRole('heading', { name: 'Match columns' });
   await vi.waitFor(() => expect(heading).toHaveFocus());
+});
+
+test('the page\'s own refusals of a file are fresh alerts that put focus on the file control: nothing chosen, and a file it can tell is wrong', async () => {
+  mockApi(base);
+  renderApp(<App />, '/tables/t12/import');
+  const user = userEvent.setup({ applyAccept: false });
+  const input = await screen.findByLabelText('File');
+  const upload = screen.getByRole('button', { name: 'Upload' });
+  await user.click(upload);
+  const first = await screen.findByRole('alert');
+  expect(first).toHaveTextContent(IMPORT_MESSAGES.noFile);
+  expect(input).toHaveAccessibleDescription(IMPORT_MESSAGES.noFile);
+  await vi.waitFor(() => expect(input).toHaveFocus());
+  await user.click(upload);
+  await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
+  expect(screen.getByRole('alert')).toHaveTextContent(IMPORT_MESSAGES.noFile);
+  await user.upload(input, file('loads.xls'));
+  expect(screen.getByRole('alert')).toHaveTextContent(IMPORT_MESSAGES.kind);
+  const kind = screen.getByRole('alert');
+  await user.click(upload);
+  await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(kind));
+  expect(screen.getByRole('alert')).toHaveTextContent(IMPORT_MESSAGES.kind);
+  await vi.waitFor(() => expect(input).toHaveFocus());
+  expect(FakeXhr.sent).toHaveLength(0);
+});
+
+test('a file changed after it was chosen, so that its upload fails and it can no longer be read, is said so with the file control, not Try again', async () => {
+  mockApi(base);
+  renderApp(<App />, '/tables/t12/import');
+  const user = userEvent.setup();
+  const input = await screen.findByLabelText('File');
+  const chosen = file('loads 2025.xlsx');
+  await user.upload(input, chosen);
+  // Saved again since it was chosen: the browser can no longer read what it holds, and its upload fails as a lost connection.
+  Object.defineProperty(chosen, 'slice', { value: () => ({ arrayBuffer: () => Promise.reject(new DOMException('changed', 'NotReadableError')) }) });
+  await user.click(screen.getByRole('button', { name: 'Upload' }));
+  FakeXhr.sent[0]!.onerror!();
+  const alert = await screen.findByRole('alert');
+  await vi.waitFor(() => expect(alert).toHaveTextContent(FILE_CHANGED));
+  expect(within(alert).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+  expect(screen.queryByText(/^loads 2025\.xlsx, /)).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(input).toHaveFocus());
+  // Pressed again, nothing is sent: the file must be chosen again.
+  await user.click(screen.getByRole('button', { name: 'Upload' }));
+  expect(FakeXhr.sent).toHaveLength(1);
+  expect(FILE_CHANGED).toBe('This file changed after you chose it. Choose it again.');
 });

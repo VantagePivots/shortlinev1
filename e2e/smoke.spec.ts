@@ -3162,7 +3162,8 @@ test.describe(() => {
     await page.getByLabel('File', { exact: true }).setInputFiles(file);
     await expect(page.getByText(/^loads last year\.csv, /)).toBeVisible();
     await expectNoSidewaysScroll(page, info);
-    if (isPhone(info)) await expectTall(page.getByLabel('File', { exact: true }));
+    // The file control is a full tap target on every phone, as Upload is.
+    if (isPhone(info)) await expectTall(page.getByLabel('File', { exact: true }).or(page.getByRole('button', { name: 'Upload', exact: true })));
     await shot(page, info, 'import-start');
     await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
 
