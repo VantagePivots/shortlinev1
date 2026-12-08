@@ -8,6 +8,8 @@
     ".": "./src/types.ts",
     "./plans": "./src/plans.ts",
     "./billing": "./src/billing.ts",
+    "./site": "./src/site.ts",
+    "./auth": "./src/auth.ts",
     "./formula": "./src/formula/index.ts",
     "./forms": "./src/forms.ts",
     "./files": "./src/files.ts",
