@@ -375,7 +375,7 @@ test('a member with no role gets the same 404 as another account on every route 
     ['GET', `/api/apps/${app}/members`], ['PUT', `/api/apps/${app}/members/${k.people.dana.userId}`, { role: null }], ['GET', `/api/apps/${app}/admins`],
     ['GET', `/api/apps/${app}/automations`], ['POST', `/api/tables/${wo}/automations`, {}], ['GET', `/api/automations/${auto.id}`],
     ['PATCH', `/api/automations/${auto.id}`, {}], ['DELETE', `/api/automations/${auto.id}`], ['PUT', `/api/apps/${app}/automations/order`, { ids: [auto.id] }],
-    ['GET', `/api/apps/${app}/automation-runs`], ['POST', `/api/automation-runs/${run}/again`],
+    ['GET', `/api/apps/${app}/automation-runs`],
   ];
   // Routes that address a file or a form's record by its own id.
   const photos = (await addField(w.h.pool, w.ctx, wo, { name: 'Photos', type: 'attachment' })).id;
@@ -384,7 +384,7 @@ test('a member with no role gets the same 404 as another account on every route 
     ['GET', `/api/files/${file}`], ['GET', `/api/files/${file}/thumb`],
     ['POST', `/api/forms/${form}/records`, { values: { [w.f.title]: 'X' } }],
     ['PATCH', `/api/forms/${form}/records/${k.o.leak.id}`, { version: 1, values: { [w.f.title]: 'X' } }],
-    ['GET', `/api/automation-runs/${run}`],
+    ['GET', `/api/automation-runs/${run}`], ['POST', `/api/automation-runs/${run}/again`],
   ];
   const stranger = k.as({ cookie: (await w.h.signUpVerified()).cookie });
   const nobody = k.as(k.people.nobody);
@@ -411,8 +411,13 @@ test('a member with no role gets the same 404 as another account on every route 
       expect([method, hidden, res.statusCode, res.body]).toEqual([method, hidden, 404, missing.body]);
     }
   }
-  // One run of the log is never refused, only not found, and nothing above ran it again.
-  expect([(await miguel('GET', `/api/automation-runs/${run}`)).statusCode, (await miguel('GET', `/api/automation-runs/${run}`)).json()]).toEqual([404, NOT_FOUND]);
+  // One run of the log is never refused, only not found, read or run again, as a run that is not there; nothing above ran it again.
+  const answer = async (method: 'GET' | 'POST', url: string) => { const res = await miguel(method as never, url); return [res.statusCode, res.body]; };
+  const absent = await answer('GET', '/api/automation-runs/999999999');
+  expect(absent).toEqual([404, JSON.stringify(NOT_FOUND)]);
+  for (const [method, url] of [['GET', `/api/automation-runs/${run}`], ['POST', `/api/automation-runs/${run}/again`], ['POST', '/api/automation-runs/999999999/again']] as const) {
+    expect([method, url, ...(await answer(method, url))]).toEqual([method, url, ...absent]);
+  }
   expect((await w.h.pool.query('select status, attempt from core.automation_runs where id = $1', [run])).rows).toEqual([{ status: 'failed', attempt: 1 }]);
   expect((await miguel('GET', '/api/apps')).json()).toEqual([{ id: app, name: 'Shop', role: 'member' }]);
   expect((await nobody('GET', '/api/apps')).json()).toEqual([]);

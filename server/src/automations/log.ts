@@ -5,7 +5,7 @@
 import type { RunEntry, RunOutcome, RunPage, RunStatus, TriggerKind } from '@shortline/shared';
 import { AUTOMATION_LIMITS, RUN_MESSAGES, wallClock } from '@shortline/shared/automations';
 import { isRecordId } from '@shortline/shared/filter';
-import { authorize, type AccessContext } from '../access/authorize.js';
+import { authorize, isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
@@ -122,13 +122,16 @@ export async function readRun(pool: Pool, store: RecordStore, ctx: AccessContext
  * and its automation on, sets it waiting, raises its `attempt` and keeps only its `done` outcomes, so two asks at once
  * queue it once. The worker then skips the actions already done, and runs the automation as it is now: an action changed
  * since keeps its id and is run as changed; one removed is not run. When nothing was set, the run is read to say why.
+ * Not found, as `readRun` answers, to anyone who may not design the app.
  * `outbox` is told a run was queued, so this process's worker takes it at once.
  */
 export async function runAgain(
   pool: Pool, store: RecordStore, ctx: AccessContext, runId: string, outbox: { queued(): void },
 ): Promise<RunEntry> {
   return plainlyAutomations(store.log, 'write', async () => {
-    await requireDesign(ctx, null);
+    // As reading it: to anyone who may not design the app the run is not there, so no one learns that a save of theirs
+    // set an automation off. A designer seeing as a role is refused as every write is.
+    if (!(await authorize(ctx, 'design', null)).allowed) throw isSeeingAs(ctx) ? seeingAsRefusal() : notFound();
     if (!isRecordId(runId)) throw notFound();
     const set = await pool.query(
       `update core.automation_runs r

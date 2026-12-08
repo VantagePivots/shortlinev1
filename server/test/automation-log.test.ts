@@ -116,7 +116,7 @@ test('Run again asked twice at once queues the run once, 20 times', async () => 
   }
 });
 
-test('only those who design the app read the log or run a run again; one run by its id is never refused, only not found', async () => {
+test('only those who design the app read the log or run a run again; one run by its id is never refused, only not found, also to Run again', async () => {
   const m = await buildFarm(makeHarness);
   const a = await m.automate(m.loads, 'Add net', addNet(m));
   const run = await plantFailed(m, a.id);
@@ -131,7 +131,8 @@ test('only those who design the app read the log or run a run again; one run by 
     await expect(listRuns(m.h.pool, m.store, ctx, { automation: 'x' })).rejects.toMatchObject(NO_DESIGN);
     await expect(readRun(m.h.pool, m.store, ctx, run)).rejects.toMatchObject({ code: 'not_found', message: 'Not found' });
   }
-  await expect(runAgain(m.h.pool, m.store, member, run, m.h.outbox)).rejects.toMatchObject(NO_DESIGN);
+  // Run again tells a reader without design no more than reading does: the run is not found.
+  await expect(runAgain(m.h.pool, m.store, member, run, m.h.outbox)).rejects.toMatchObject({ code: 'not_found', message: 'Not found' });
   await expect(runAgain(m.h.pool, m.store, seeing, run, m.h.outbox)).rejects.toMatchObject(SEEING);
   // Another app's run is as one that is not there: not read, not run again, and not named as a filter.
   const otherApp = (await m.h.app.inject({ method: 'POST', url: '/api/apps', headers: { cookie: m.cookie }, payload: { name: 'Shop' } })).json().id as string;
