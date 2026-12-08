@@ -14,6 +14,8 @@ export default defineConfig({
   outputDir: 'test-results',
   reporter: [['list'], ['html', { open: 'never', outputFolder: 'playwright-report' }]],
   retries: 0,
+  // One test at a time: the development route that waits for automation runs settles every app's runs, so tests running at once could do each other's work.
+  workers: 1,
   use: {
     baseURL: webUrl,
     trace: 'retain-on-failure',
