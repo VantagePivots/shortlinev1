@@ -2965,13 +2965,27 @@ async function pick(page: Page, info: TestInfo, field: string, record: string) {
   await expect(page.getByRole('group', { name: field }).getByRole('link', { name: record })).toBeVisible();
 }
 
-/** Presses Remove the example records and confirms; the page then says how many went and how many were kept. */
+/**
+ * Presses Remove the example records and confirms; the page then says how many went and how many were kept. The ones
+ * kept are the person's own records now, so the app has no examples left: the part goes, focus goes to the app's
+ * heading, and the part is not there when the page is opened again.
+ */
 async function removeExamples(page: Page, info: TestInfo, said: string) {
+  const intro = page.getByText('This app came with example records, so its forms and reports have something to show.');
   await press(info, page.getByRole('button', { name: 'Remove the example records' }));
   const dialog = page.getByRole('alertdialog', { name: 'Remove the example records? Any you have changed are kept.' });
   await press(info, dialog.getByRole('button', { name: 'Remove', exact: true }));
   await expect(page.getByText(said)).toBeVisible();
   await expect(dialog).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Remove the example records' })).toHaveCount(0);
+  await expect(intro).toHaveCount(0);
+  await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+  const counted = page.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith('/examples'));
+  await page.reload();
+  expect(await (await counted).json()).toEqual({ count: 0 });
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove the example records' })).toHaveCount(0);
+  await expect(intro).toHaveCount(0);
 }
 
 test.describe(() => {
@@ -3008,23 +3022,28 @@ test.describe(() => {
     await expect(page.getByRole('region', { name: 'Work Orders' }).getByRole('link', { name: 'Hydraulic leak at the rear remote' })).toBeVisible();
     await expectNoSidewaysScroll(page, info);
 
-    // The entry form, as a mechanic meets it: the machine, a title and a cost; the status is filled in for him.
+    // The entry form, as a mechanic meets it: the machine, a title, who it is for, when it is due and a cost; the status
+    // is filled in for him. It is due today, which is not overdue yet.
     await page.goto(app.url);
     await press(info, page.getByRole('link', { name: 'Fill in New work order' }));
     await expect(page.getByRole('heading', { name: 'New work order' })).toBeVisible();
+    expect(await page.locator('.form-fill [data-field-id] .field-label').allTextContents()).toEqual(['Equipment', 'Title', 'Assigned to', 'Due', 'Cost', 'Notes']);
     await expect(page.getByLabel('Status', { exact: true })).toHaveCount(0);
     await pick(page, info, 'Equipment', 'Kubota M7');
     await page.getByLabel('Title', { exact: true }).fill('Grease the loader pins');
+    await page.getByLabel('Due', { exact: true }).fill(dayFromToday(0));
     await page.getByLabel('Cost', { exact: true }).fill('35');
     await expectNoSidewaysScroll(page, info);
     await shot(page, info, 'template-equipment-entry');
     await press(info, page.getByRole('button', { name: 'Save and add another' }));
     await expect(page.getByText('Saved Grease the loader pins')).toBeVisible();
 
-    // The shop's reports: two of the examples are overdue, and five work orders are open with the new one.
+    // The shop's reports: two of the examples are overdue (due before today; the one due today is not), and five work
+    // orders are open with the new one.
     await openReport(page, info, app.url, 'Overdue work orders');
     await expect(page.getByText('2 records', { exact: true })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Open Seat cushion', exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Open Grease the loader pins', exact: true })).toHaveCount(0);
     await openReport(page, info, app.url, 'Open work orders by machine');
     await expect(page.getByText('5 records', { exact: true })).toBeVisible();
     // The work order typed in was saved open, by the form's hidden default.
@@ -3036,7 +3055,6 @@ test.describe(() => {
     // One step takes the examples away. The work order typed in is the person's, and the machine it is on is kept and said so.
     await page.goto(app.url);
     await removeExamples(page, info, 'Removed 7 example records. 1 was kept because other records link to it.');
-    await expect(page.getByRole('button', { name: 'Remove the example records' })).toBeFocused();
     await page.getByRole('link', { name: 'Work Orders', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
     // One work order is left, the one typed in (`Hydraulic leak at the rear remote` and the other examples are gone): a phone pins its title as the record's link, a desktop's grid shows it in a text box.
@@ -3051,10 +3069,15 @@ test.describe(() => {
     await signUp(page, request, info);
     const app = await newApp(page, info, 'Home farm', 'Farm units and yield');
     expect(app.name).toBe('Home farm');
-    await expectTemplateHome(page, info, ['Yield by farm unit', 'Inventory by crop', 'Harvest by crop, last 12 months', 'Harvest by farm unit'], ['Crops', 'Farm Units', 'Harvest'],
+    const yieldReport = 'Yield per acre by farm unit and crop, last 12 months';
+    await expectTemplateHome(page, info, [yieldReport, 'Inventory by crop', 'Harvest by crop, last 12 months', 'Harvest by farm unit'], ['Crops', 'Farm Units', 'Harvest'],
       { 'Inventory by crop': '3 records', 'Harvest by farm unit': '5 records' });
-    const yieldChart = page.getByRole('img', { name: 'Yield by farm unit, bar chart' });
+    // A bar for each unit, stacked by the crops it grew, with a legend of the crops.
+    const yieldChart = page.getByRole('img', { name: `${yieldReport}, bar chart` });
     await expect(yieldChart.locator('.chart-name')).toHaveText(['Circle 12', 'North 40', 'South 80']);
+    const crops = page.locator('figure.chart', { has: yieldChart }).locator('.chart-legend li');
+    await expect(crops).toHaveCount(3);
+    expect((await crops.allTextContents()).sort()).toEqual(['Potatoes', 'Sweet corn', 'Wheat']);
     await expectInsideScreen(page, yieldChart);
     await shot(page, info, 'template-farm-home');
 
@@ -3068,9 +3091,11 @@ test.describe(() => {
     const today = dayFromToday(0);
     await expect(page.getByText(`Saved ${today}`, { exact: true })).toBeVisible();
 
-    // 136.4 and 63.6 tons off 40 acres is 5 tons an acre, and with none sold the wheat on hand is 200 tons: harvested and on hand.
-    await openReport(page, info, app.url, 'Yield by farm unit');
-    await expect(page.getByRole('row', { name: /North 40/ }).getByRole('cell', { name: '5', exact: true })).toBeVisible();
+    // 136.4 and 63.6 tons off 40 acres is 3.41 and 1.59 tons an acre, 5 in all for North 40's wheat this year; with none
+    // sold the wheat on hand is 200 tons: harvested and on hand. Count, tons per acre and tons, for the unit and its crop.
+    await openReport(page, info, app.url, yieldReport);
+    await expect(page.getByRole('row', { name: /^North 40\b/ }).getByRole('cell')).toHaveText(['2', '5', '200']);
+    await expect(page.getByRole('row', { name: /^Wheat, in North 40\b/ }).getByRole('cell')).toHaveText(['2', '5', '200']);
     await openReport(page, info, app.url, 'Inventory by crop');
     if (isPhone(info)) {
       // A phone shows each record of a list as a card of its fields.
@@ -3088,6 +3113,12 @@ test.describe(() => {
       // Date, Crop, Tons and Notes, after the cell that opens the record.
       await expect(page.getByRole('row', { name: new RegExp(today) }).getByRole('cell')).toHaveText(['Open', today, 'Wheat', '63.6', '']);
     }
+    // The harvest carries its unit's acres and its own tons per acre, to three decimal places.
+    await page.getByRole('link', { name: `Open ${today}`, exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
+    await expect(page.getByLabel('Acres', { exact: true })).toHaveText('40');
+    await expect(page.getByLabel('Tons per acre', { exact: true })).toHaveText('1.59');
+    await expectNoSidewaysScroll(page, info);
     await page.goto(app.url);
     await removeExamples(page, info, 'Removed 9 example records. 2 were kept because other records link to them.');
     // Of the harvests only the one typed in is left; the unit and crop it names were kept.
