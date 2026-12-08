@@ -5,7 +5,7 @@ import { AUTOMATION_MESSAGES, RUN_MESSAGES } from '@shortline/shared/automations
 import { FILTER_MESSAGES } from '@shortline/shared/filter';
 import { App } from '../App';
 import { field } from '../tables/fixtures';
-import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
+import { mockApi, mockApiGated, mockApiHolding, owner, renderApp } from '../test-utils';
 import { AUTOMATION_DELETED, LEAVE_AUTOMATION, NO_CONDITIONS, NO_TABLES, SAVING_AUTOMATION, TABLE_FIXED } from './AutomationDesigner';
 import { PLACEHOLDER_HINT } from './EmailActionEditor';
 import { addNet, closeDone, dueSoon, farmTables, orders, overdue, summaries, view } from './fixtures';
@@ -348,6 +348,42 @@ describe('Try again on a failed first read puts focus on the heading of the page
     mockApi({ ...base, 'GET /api/automations/au2': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
     await user.click(again);
     const heading = await screen.findByRole('heading', { level: 1, name: 'Not found' });
+    await vi.waitFor(() => expect(heading).toHaveFocus());
+  });
+});
+
+describe('Try again on a failed first read stays in place, held and keeping focus, while its read is out', () => {
+  test.each([
+    ['the designer of a saved automation', '/automations/au2/edit', 'GET /api/automations/au2', 'Edit Close finished work orders'],
+    ['a new automation', '/apps/app1/automations/new', 'GET /api/apps/app1/tables', 'New automation'],
+  ])('%s, after a first and a second failure', async (_what, address, read, title) => {
+    const gate = mockApiGated(base, [read]);
+    gate(read).after = internal;
+    gate(read).release();
+    renderApp(<App />, address);
+    const user = userEvent.setup();
+    const first = await screen.findByRole('button', { name: 'Try again' });
+    const firstAlert = screen.getByRole('alert');
+    await user.click(first);
+    await vi.waitFor(() => expect(fetchMock.mock.calls.filter((c) => `GET ${new URL(String(c[0]), 'http://localhost').pathname}` === read)).toHaveLength(2));
+    // The failure it asked about stays on screen, its button held and focused; a press sends nothing.
+    expect(screen.getByRole('button', { name: 'Try again' })).toBe(first);
+    expect(first).toHaveAttribute('aria-disabled', 'true');
+    expect(first).toHaveFocus();
+    expect(screen.getByRole('alert')).toBe(firstAlert);
+    await user.click(first);
+    expect(fetchMock.mock.calls.filter((c) => `GET ${new URL(String(c[0]), 'http://localhost').pathname}` === read)).toHaveLength(2);
+    // It fails again: a fresh alert, and focus on the Try again drawn with it.
+    await act(async () => { gate(read).release(); });
+    await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(firstAlert));
+    const second = screen.getByRole('button', { name: 'Try again' });
+    await vi.waitFor(() => expect(second).toHaveFocus());
+    expect(second).not.toHaveAttribute('aria-disabled');
+    gate(read).after = null;
+    await user.click(second);
+    expect(second).toHaveFocus();
+    await act(async () => { gate(read).release(); });
+    const heading = await screen.findByRole('heading', { level: 1, name: title });
     await vi.waitFor(() => expect(heading).toHaveFocus());
   });
 });

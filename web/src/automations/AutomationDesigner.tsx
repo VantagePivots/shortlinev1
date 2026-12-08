@@ -16,7 +16,7 @@ import { bringIntoView } from '../tables/SaveAlert';
 import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
 import { fetchAppTables, tablesKey } from '../tables/useRecords';
-import { Page, TextField } from '../ui';
+import { LoadingLine, Page, TextField } from '../ui';
 import { actionControl, ActionsPart, goneRecords, keyed, unkeyed, type Keyed } from './ActionsPart';
 import { automationKey, createAutomation, fetchAutomation, refreshAutomations, updateAutomation } from './api';
 import { SAVED_AUTOMATION } from './AutomationsSection';
@@ -94,14 +94,23 @@ function NoDesign({ takeFocus = false }: { takeFocus?: boolean }) {
 }
 
 /**
- * Whether `Try again` was pressed on a failed first read: the page drawn after it (the designer, not found, no access, no
- * tables) puts focus on its heading once, since the button that had focus is gone.
+ * Whether `Try again` was pressed on a failed first read, and the failure each read was asked again about. Once it was
+ * pressed, what is drawn next takes focus (the loading line, a new failure's `Try again`, the page it leads to), since
+ * the button that had focus is gone.
  */
-function useRetried() {
-  const [retried, setRetried] = useState(false);
-  return { retried, retry: (query: UseQueryResult<unknown>) => { setRetried(true); void query.refetch(); } };
+interface Retried {
+  retried: boolean;
+  asked: Record<string, { message: string; at: number }>;
+  retry(name: string, failure: { message: string; at: number }, query: UseQueryResult<unknown>): void;
 }
-type Retried = ReturnType<typeof useRetried>;
+
+function useRetried(): Retried {
+  const [asked, setAsked] = useState<Retried['asked'] | null>(null);
+  return {
+    retried: asked !== null, asked: asked ?? {},
+    retry: (name, failure, query) => { setAsked((now) => ({ ...now, [name]: failure })); void query.refetch(); },
+  };
+}
 
 /** A heading that takes focus once, as it is drawn, when `take` is set. */
 function useHeadingFocus(take: boolean) {
@@ -123,22 +132,34 @@ function NoTables({ appId, takeFocus }: { appId: string; takeFocus: boolean }) {
 }
 
 /**
- * What the page shows until a read has come: loading, not found, no access, or a failure to try again. While `Try again`
- * is out it is held and keeps focus.
+ * What the page shows until a read has come: loading, not found, no access, or a failure to try again. A first read asked
+ * again has no data and goes back to loading, so the failure `Try again` asks about stays on screen, its button held and
+ * keeping focus, until the read is answered.
  */
-function waiting(query: UseQueryResult<unknown>, what: 'app' | 'automation', { retried, retry }: Retried): ReactNode {
+function waiting(query: UseQueryResult<unknown>, what: 'app' | 'automation', retried: Retried, name: string): ReactNode {
   if (query.data) return null;
+  const asked = retried.asked[name];
+  if (asked && query.isFetching) return <ReadFailure message={asked.message} at={asked.at} fetching retried onRetry={() => undefined} />;
   const code = codeOf(query.error);
-  if (code === 'not_found') return <NotFound what={what} backTo="/" backLabel="Back to your apps" takeFocus={retried} />;
-  if (code === 'forbidden') return <NoDesign takeFocus={retried} />;
+  if (code === 'not_found') return <NotFound what={what} backTo="/" backLabel="Back to your apps" takeFocus={retried.retried} />;
+  if (code === 'forbidden') return <NoDesign takeFocus={retried.retried} />;
   // Still coming, or a session that ended (the sign-in dialog is over the page, and the read goes again once it closes).
-  if (!query.error || code === 'unauthenticated') return <p role="status" className="page">{LOADING}</p>;
-  const fetching = query.isFetching;
+  if (!query.error || code === 'unauthenticated') return <LoadingLine text={LOADING} takeFocus={retried.retried} />;
+  const failure = { message: query.error.message || UNEXPECTED, at: query.errorUpdatedAt };
+  return <ReadFailure message={failure.message} at={failure.at} fetching={query.isFetching} retried={retried.retried}
+    onRetry={() => retried.retry(name, failure, query)} />;
+}
+
+function ReadFailure({ message, at, fetching, retried, onRetry }: { message: string; at: number; fetching: boolean; retried: boolean; onRetry(): void }) {
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (retried) button.current?.focus();
+  }, []); // once, as the failure is drawn in place of something else
   return (
     <Page title="Automation">
-      <p key={query.errorUpdatedAt} role="alert" className="form-alert">{query.error.message || UNEXPECTED}</p>
-      <p role="status" className="hint">{fetching ? LOADING : ''}</p>
-      <button type="button" className="tap" aria-disabled={fetching || undefined} onClick={() => { if (!fetching) retry(query); }}>Try again</button>
+      {/* A new alert for each failure, so the same words are said again. */}
+      <p key={at} role="alert" className="form-alert">{message}</p>
+      <button ref={button} type="button" className="tap" {...holdProps(fetching)} onClick={() => { if (!fetching) onRetry(); }}>Try again</button>
     </Page>
   );
 }
@@ -159,10 +180,10 @@ function NewAutomationPage({ appId }: { appId: string }) {
   const retried = useRetried();
   const design = designsApp(apps.data, appId);
   const tables = useTables(appId, design);
-  const waitApps = waiting(apps, 'app', retried);
+  const waitApps = waiting(apps, 'app', retried, 'apps');
   if (waitApps || !apps.data) return waitApps;
   if (!design) return <NoDesign takeFocus={retried.retried} />;
-  const waitTables = waiting(tables, 'app', retried);
+  const waitTables = waiting(tables, 'app', retried, 'tables');
   if (waitTables || !tables.data) return waitTables;
   const first = tables.data[0];
   if (!first) return <NoTables appId={appId} takeFocus={retried.retried} />;
@@ -179,12 +200,12 @@ function EditAutomationPage({ automationId }: { automationId: string }) {
   const appId = view.data?.table.appId ?? '';
   const design = view.data !== undefined && designsApp(apps.data, appId);
   const tables = useTables(appId, design);
-  const waitView = waiting(view, 'automation', retried);
+  const waitView = waiting(view, 'automation', retried, 'automation');
   if (waitView || !view.data) return waitView;
-  const waitApps = waiting(apps, 'app', retried);
+  const waitApps = waiting(apps, 'app', retried, 'apps');
   if (waitApps || !apps.data) return waitApps;
   if (!design) return <NoDesign takeFocus={retried.retried} />;
-  const waitTables = waiting(tables, 'app', retried);
+  const waitTables = waiting(tables, 'app', retried, 'tables');
   if (waitTables || !tables.data) return waitTables;
   const { automation, table } = view.data;
   return <Designer appId={appId} table={table} tables={tablesMap(tables.data, table)} list={tables.data} automation={automation} focusHeading={retried.retried}
