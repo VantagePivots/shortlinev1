@@ -18,6 +18,7 @@ import { registerRoleRoutes } from './roles/routes.js';
 import { registerAutomationRoutes } from './automations/routes.js';
 import { setPublicUrl } from './billing/counts.js';
 import { registerBillingRoutes } from './billing/routes.js';
+import type { Billing } from './billing/start.js';
 import { Outbox } from './automations/outbox.js';
 import type { Worker } from './automations/worker.js';
 import { MSG_UNREADABLE } from './lib/common.js';
@@ -42,6 +43,8 @@ export interface AppDeps {
   worker?: Worker;
   /** The process's mail worker: never started here. A route that queued mail nudges it; the dev email route drains it. */
   mail: { nudge(): void; drain(): Promise<number> };
+  /** The process's billing: its payment provider and the pass that applies what the provider tells. Never started here. */
+  billing: Billing;
 }
 
 declare module 'fastify' {

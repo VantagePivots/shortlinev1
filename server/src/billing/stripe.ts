@@ -6,6 +6,7 @@ import {
   type CheckoutRequest, type PaymentProvider, type ProviderCheckout, type ProviderEvent, type ProviderSubscription, type SubStatus,
 } from './provider.js';
 import { isUuid } from '../lib/common.js';
+import type { BillingLog } from './service.js';
 
 // The payment provider on a real server: Stripe's HTTP API over fetch, and its webhook deliveries checked with
 // node:crypto. Each request and each field read here is one Stripe's documentation names (server/test/fixtures/stripe/
@@ -18,6 +19,8 @@ export const STRIPE_API_VERSION = '2026-11-18.endive';
 /** The events the webhook endpoint is registered for. */
 export const STRIPE_EVENT_TYPES: readonly string[] = [
   'checkout.session.completed',
+  'checkout.session.async_payment_succeeded',
+  'checkout.session.async_payment_failed',
   'customer.subscription.created',
   'customer.subscription.updated',
   'customer.subscription.deleted',
@@ -27,7 +30,7 @@ export const STRIPE_EVENT_TYPES: readonly string[] = [
 
 export interface StripeDeps {
   config: StripeConfig;
-  log: { error(details: object, message: string): void };
+  log: BillingLog;
   fetch?: typeof fetch;
   /** The longest one request may take, in milliseconds (10000 when not given). */
   timeoutMs?: number;
@@ -60,7 +63,7 @@ interface Answer { body: Json; requestId: string | undefined }
 export class StripeProvider implements PaymentProvider {
   readonly name = 'stripe' as const;
   private readonly config: StripeConfig;
-  private readonly log: StripeDeps['log'];
+  private readonly log: BillingLog;
   private readonly fetch: typeof fetch;
   private readonly timeoutMs: number;
   private readonly planOfPrice: Map<string, PlanId>;

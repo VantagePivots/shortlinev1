@@ -584,7 +584,7 @@ test('the two commands: one line a table, a last line of what was made, and exit
   const a = await farm(h, 'a@example.com', ['JD 8245R']);
   const here = await tempDir();
   const tsx = join(process.cwd(), '..', 'node_modules', '.bin', 'tsx');
-  const env = { ...process.env, DATABASE_URL: await dbUrl(h), FILES_DIR: h.filesDir, PUBLIC_URL: 'http://localhost:5173', SHORTLINE_DEV: '', INIT_CWD: here };
+  const env = { ...process.env, DATABASE_URL: await dbUrl(h), FILES_DIR: h.filesDir, PUBLIC_URL: 'http://localhost:5173', SHORTLINE_DEV: '', PAYMENTS: 'standin', INIT_CWD: here };
   const run = (script: string, args: string[]) => new Promise<{ code: number; out: string[]; err: string }>((done) => {
     execFile(tsx, [`src/ops/${script}.ts`, ...args], { env, encoding: 'utf8' }, (error, stdout, stderr) =>
       done({ code: error ? Number(error.code ?? 1) : 0, out: stdout.trim().split('\n'), err: stderr }));

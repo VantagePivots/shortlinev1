@@ -1,5 +1,5 @@
 // What every email of the account's own says: its subject and its text. Each ends with a blank line and `whyLine`.
-import { nextPlanText } from '@shortline/shared/billing';
+import { nextPlanText, type PausedWhy } from '@shortline/shared/billing';
 import { nextPlan, planOf, type PlanId } from '@shortline/shared/plans';
 
 export interface Letter { subject: string; text: string }
@@ -56,5 +56,45 @@ export function capLetter(a: { publicUrl: string; to: string; accountName: strin
     text: (a.level === 95 ? `${used}, so ${num(left)} ${left === 1 ? 'is' : 'are'} left.` : `${used}.`) + '\n\n'
       + `Nothing changes yet. When all ${num(a.cap)} are used, new records can't be added ${until}. Nothing already there is ever deleted or locked.\n\n`
       + (largest ? `See the account: ${account}` : `${nextPlanText(a.plan)} See the plans: ${account}`) + `\n\n${why}`,
+  };
+}
+
+const PAYMENT_FIRST_LINE: Record<'now' | 'day7' | 'day13', (plan: string, account: string) => string> = {
+  now: (plan, account) => `The payment for the ${plan} plan of ${account} did not go through.`,
+  day7: (plan, account) => `The payment for the ${plan} plan of ${account} is still unpaid.`,
+  day13: (plan, account) => `The payment for the ${plan} plan of ${account} is still unpaid, and tomorrow is the last day.`,
+};
+
+/** To the owner when a payment fails (`now`) and while it stays unpaid (`day7`, `day13`). `payBy` is the last day to put it right, `YYYY-MM-DD` in the account's time zone. */
+export function paymentLetter(a: { publicUrl: string; to: string; accountName: string; plan: PlanId; payBy: string; when: 'now' | 'day7' | 'day13' }): Letter {
+  const subject = {
+    now: `A payment for ${a.accountName} failed`,
+    day7: `A payment for ${a.accountName} is still unpaid`,
+    day13: `Tomorrow is the last day to pay for ${a.accountName}`,
+  }[a.when];
+  return {
+    subject,
+    text: `${PAYMENT_FIRST_LINE[a.when](planOf(a.plan).name, a.accountName)}\n\n`
+      + `Nothing changes for now. Update the payment details by ${a.payBy}: ${a.publicUrl}/account\n\n`
+      + 'If it is still unpaid after that day, the account is paused: everything stays where it is and can still be read, exported and printed, but nothing can be added or changed until it is paid.\n\n'
+      + whyLine(a.publicUrl, a.to, `you are the owner of the ${a.accountName} account`),
+  };
+}
+
+const PAUSED_FIRST_LINE: Record<PausedWhy, (account: string) => string> = {
+  trial: (account) => `The trial of ${account} has ended.`,
+  unpaid: (account) => `The payment for ${account} was not put right in time.`,
+  ended: (account) => `The plan of ${account} has ended.`,
+  operator: (account) => `Shortline has paused ${account}.`,
+};
+
+/** To the owner when the account is paused. Paying brings it back, except when Shortline paused it: that letter has no link to pay. */
+export function pausedLetter(a: { publicUrl: string; to: string; accountName: string; why: PausedWhy }): Letter {
+  return {
+    subject: `${a.accountName} is paused`,
+    text: `${PAUSED_FIRST_LINE[a.why](a.accountName)}\n\n`
+      + 'The account is paused: everyone can still sign in and read, export and print everything, but nothing can be added or changed. Nothing has been deleted and nothing will be.\n\n'
+      + (a.why === 'operator' ? '' : `To carry on, add or update the payment details: ${a.publicUrl}/account\n\n`)
+      + whyLine(a.publicUrl, a.to, `you are the owner of the ${a.accountName} account`),
   };
 }

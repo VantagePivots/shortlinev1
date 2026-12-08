@@ -38,3 +38,15 @@ export class TooLargeError extends AppError {
     return 413;
   }
 }
+
+/** A request that is not what the route reads, such as a delivery that is not the payment provider's: code `invalid`, answered with status 400. */
+export class BadRequestError extends AppError {
+  constructor(message: string) {
+    super('invalid', message);
+    this.name = 'BadRequestError';
+  }
+
+  override get status(): number {
+    return 400;
+  }
+}

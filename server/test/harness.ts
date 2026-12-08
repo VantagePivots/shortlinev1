@@ -8,7 +8,10 @@ import { loadConfig } from '../src/config.js';
 import { createPool, type Pool } from '../src/db.js';
 import { runMigrations } from '../src/migrate.js';
 import { MemoryMailer, type MailMessage } from '../src/mail/mailer.js';
-import { MailWorker } from '../src/mail/queue.js';
+import type { MailWorker } from '../src/mail/queue.js';
+import { makeBilling, type Billing } from '../src/billing/start.js';
+import { StandinProvider } from '../src/billing/standin.js';
+import { receiveEvent } from '../src/billing/service.js';
 import { DiskFileStore, type FileStore } from '../src/files/store.js';
 import { Outbox } from '../src/automations/outbox.js';
 import { Worker } from '../src/automations/worker.js';
@@ -36,6 +39,13 @@ export interface Harness {
    * on the database's clock, the one a mail's time is written by, whatever `HarnessOptions.now` is.
    */
   mail: MailWorker;
+  /**
+   * The billing parts of the process, never started: its payment provider is the stand-in, whose deliveries are only
+   * stored, so a test decides when events are applied by calling `billing.drainEvents()`.
+   */
+  billing: Billing;
+  /** The stand-in payment provider the app was built with (`billing.provider`). */
+  provider: StandinProvider;
   /** Sends what is waiting, then answers the newest mail sent to the address; throws `no mail for <email>` when there is none. */
   sentTo(email: string): Promise<MailMessage>;
   signUpVerified(email?: string, accountName?: string): Promise<{ userId: string; accountId: string; cookie: string }>;
@@ -145,7 +155,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
     const mailer = new MemoryMailer();
     const config = loadConfig({
       DATABASE_URL: url.toString(), PUBLIC_URL: 'http://localhost:5173', SHORTLINE_DEV: opts.devMode === false ? '' : '1',
-      FILES_DIR: filesDir,
+      FILES_DIR: filesDir, PAYMENTS: 'standin',
       ...(opts.accountFileQuotaBytes === undefined ? {} : { ACCOUNT_FILE_QUOTA_BYTES: String(opts.accountFileQuotaBytes) }),
     });
     const disk = await DiskFileStore.open(filesDir);
@@ -154,7 +164,11 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
     const now = opts.now ?? (() => new Date());
     const quiet = { warn: () => undefined, error: () => undefined };
     const worker = new Worker({ pool, mailer, now, log: quiet, store: new RecordStore(pool, authorize, { watch: outbox, now }) });
-    const mail = new MailWorker({ pool, mailer, log: quiet });
+    const billing = makeBilling({ pool, config, mailer, log: quiet, now });
+    const { mail, provider } = billing;
+    if (!(provider instanceof StandinProvider)) throw new Error('the harness is built with the stand-in payment provider');
+    // A test decides when events are applied: what the stand-in tells is stored and no more.
+    provider.deliver = async (raw, signature) => { await receiveEvent(billing.deps, raw, signature); };
     const sentTo = async (email: string): Promise<MailMessage> => {
       await mail.drain();
       const found = mailer.sent.findLast((m) => m.to === email);
@@ -162,7 +176,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
       return found;
     };
     app = buildApp({
-      pool, mailer, config, files, exportDir, outbox, worker, mail,
+      pool, mailer, config, files, exportDir, outbox, worker, mail, billing,
       ...(opts.uploadIdleMs === undefined ? {} : { uploadIdleMs: opts.uploadIdleMs }),
       ...(opts.uploadDeadlineMs === undefined ? {} : { uploadDeadlineMs: opts.uploadDeadlineMs }),
     });
@@ -180,6 +194,8 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
       outbox,
       worker,
       mail,
+      billing,
+      provider,
       sentTo,
       async signUpVerified(email = `owner-${randomBytes(4).toString('hex')}@example.com`, accountName = 'Test Farm') {
         const password = 'correct horse 1';
@@ -215,7 +231,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
         closing ??= (async () => {
           try {
             await worker.stop();
-            await mail.stop();
+            await billing.stop();
             await openApp.close();
             await openEndPool();
             await dropDatabase(adminUrl, dbName);

@@ -1,0 +1,115 @@
+import { buildApp } from '../src/app.js';
+import { loadConfig } from '../src/config.js';
+import { signatureFor } from '../src/billing/provider.js';
+import { StandinProvider } from '../src/billing/standin.js';
+import { makeBilling } from '../src/billing/start.js';
+import { trackHarnesses } from './harness.js';
+
+const makeHarness = trackHarnesses();
+
+test('the account’s billing over HTTP: the owner’s only, a plan paid for through the stand-in’s page, and back', async () => {
+  const h = await makeHarness();
+  const o = await h.signUpVerified('dana@example.com');
+  const member = await h.invitedMember(o.cookie, 'sam@example.com');
+  const call = (cookie: string | null, method: 'GET' | 'POST', url: string, payload?: object) => h.app.inject({ method, url, ...(cookie ? { headers: { cookie } } : {}), ...(payload ? { payload } : {}) });
+  expect((await call(o.cookie, 'GET', '/api/account/billing')).json()).toMatchObject({ state: 'trial', plan: 'starter', trialDaysLeft: 30, waiting: false });
+  for (const [method, url] of [['GET', '/api/account/billing'], ['POST', '/api/account/billing/checkout'], ['POST', '/api/account/billing/portal'], ['POST', '/api/account/billing/confirm']] as const) {
+    expect([url, (await call(member.cookie, method, url, method === 'POST' ? {} : undefined)).statusCode, (await call(null, method, url)).statusCode]).toEqual([url, 403, 401]);
+  }
+  const { url } = (await call(o.cookie, 'POST', '/api/account/billing/checkout', { plan: 'starter' })).json();
+  const path = new URL(url).pathname;
+  const page = await h.app.inject({ method: 'GET', url: path });
+  expect([page.statusCode, page.headers['content-type'], page.headers['cache-control']]).toEqual([200, 'text/html; charset=utf-8', 'no-store']);
+  const paid = await h.app.inject({ method: 'POST', url: path, headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: 'do=pay' });
+  expect(paid.statusCode).toBe(303);
+  const back = new URL(String(paid.headers.location));
+  expect([back.pathname, back.searchParams.get('checkout')]).toEqual(['/account', path.split('/').at(-1)]);
+  const confirmed = (await call(o.cookie, 'POST', '/api/account/billing/confirm', { checkout: back.searchParams.get('checkout') })).json();
+  // Paid in the trial: active, and its plan starts the day after the trial's last day.
+  expect(confirmed).toMatchObject({ state: 'active', hasPaymentDetails: true, trialDaysLeft: null, nextPaymentOn: null });
+  expect(confirmed.startsOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  expect((await h.app.inject({ method: 'POST', url: path, headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: 'do=dance' })).statusCode).toBe(422);
+  expect((await h.app.inject({ method: 'GET', url: '/api/standin/checkout/sc_nope' })).statusCode).toBe(404);
+});
+
+test('the stand-in’s pages: a page that is gone, a button that is not there, a portal and the way back', async () => {
+  const h = await makeHarness();
+  const o = await h.signUpVerified('dana@example.com');
+  const post = (path: string, payload: string | undefined) => h.app.inject({ method: 'POST', url: path, headers: { 'content-type': 'application/x-www-form-urlencoded' }, ...(payload === undefined ? {} : { payload }) });
+  const gone = await h.app.inject({ method: 'GET', url: '/api/standin/portal/sp_nope' });
+  expect([gone.statusCode, gone.headers['content-type'], gone.body]).toEqual([404, 'text/html; charset=utf-8', 'This page is no longer here.']);
+  expect((await post('/api/standin/checkout/sc_nope', 'do=pay')).statusCode).toBe(404);
+  const { url } = (await h.app.inject({ method: 'POST', url: '/api/account/billing/checkout', headers: { cookie: o.cookie }, payload: { plan: 'farm' } })).json();
+  const path = new URL(url).pathname;
+  for (const payload of [undefined, '', 'do=', 'do=move:farm', 'x=1']) {
+    const res = await post(path, payload);
+    expect([payload, res.statusCode, res.json()]).toEqual([payload, 422, { error: { code: 'invalid', message: 'That request could not be read' } }]);
+  }
+  const back = new URL(String((await post(path, 'do=pay')).headers.location));
+  await h.app.inject({ method: 'POST', url: '/api/account/billing/confirm', headers: { cookie: o.cookie }, payload: { checkout: back.searchParams.get('checkout') } });
+  const portal = await h.app.inject({ method: 'POST', url: '/api/account/billing/portal', headers: { cookie: o.cookie } });
+  expect(portal.statusCode).toBe(200);
+  const portalPath = new URL(portal.json().url).pathname;
+  expect((await post(portalPath, 'do=move:starter')).headers.location).toBe(`http://localhost:5173${portalPath}`);
+  expect((await post(portalPath, 'do=back')).headers.location).toBe('http://localhost:5173/account');
+  expect((await post(portalPath, 'do=pay')).statusCode).toBe(422);
+  // What is done on the portal's page is told by an event, stored.
+  expect((await h.pool.query('select type from core.payment_events order by type')).rows.map((r) => r.type)).toContain('subscription.updated');
+});
+
+test('the provider’s deliveries: read from the bytes as they came, stored once, answered at once, refused when they are not its', async () => {
+  const h = await makeHarness();
+  const body = JSON.stringify({ id: 'se_1', type: 'payment.paid', subscriptionId: 'ss_none', checkoutId: null });
+  const post = (payload: string, signature?: string) => h.app.inject({ method: 'POST', url: '/api/billing/events', payload,
+    headers: { 'content-type': 'application/json', ...(signature ? { 'stripe-signature': signature } : {}) } });
+  const good = signatureFor(Buffer.from(body), 'standin-secret', new Date());
+  expect([(await post(body, good)).statusCode, (await post(body, good)).json()]).toEqual([200, { received: true }]);
+  expect((await h.pool.query('select id, type from core.payment_events')).rows).toEqual([{ id: 'se_1', type: 'payment.paid' }]);
+  // The same event with its spaces changed is not what was signed.
+  for (const res of [await post(body), await post(body.replace('":"', '": "'), good), await post('not json', good), await post(body, 't=1,v1=00')]) {
+    expect([res.statusCode, res.json()]).toEqual([400, { error: { code: 'invalid', message: 'That delivery could not be read' } }]);
+  }
+  expect((await h.pool.query('select count(*)::int as n from core.payment_events')).rows).toEqual([{ n: 1 }]);
+  // Every other route still reads JSON as JSON.
+  expect((await h.app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'x@example.com', password: 'y' } })).statusCode).toBe(401);
+});
+
+test('a delivery is answered before it is applied, and then applied without anyone asking', async () => {
+  const h = await makeHarness();
+  const o = await h.signUpVerified('dana@example.com');
+  const checkout = (await h.app.inject({ method: 'POST', url: '/api/account/billing/checkout', headers: { cookie: o.cookie }, payload: { plan: 'farm' } })).json().url.split('/').at(-1) as string;
+  (h.provider as StandinProvider).silent = true;
+  await h.provider.pay(checkout);
+  const sub = (await h.provider.checkout(checkout))!.subscriptionId;
+  const body = JSON.stringify({ id: 'se_9', type: 'checkout.completed', subscriptionId: sub, checkoutId: checkout });
+  const res = await h.app.inject({ method: 'POST', url: '/api/billing/events', payload: body,
+    headers: { 'content-type': 'application/json', 'stripe-signature': signatureFor(Buffer.from(body), 'standin-secret', new Date()) } });
+  expect(res.json()).toEqual({ received: true });
+  // The pass the route started is joined by this call, so it is over when this answers.
+  await h.billing.drainEvents();
+  expect((await h.pool.query('select state, plan from core.billing where account_id = $1', [o.accountId])).rows).toEqual([{ state: 'active', plan: 'farm' }]);
+  expect((await h.pool.query('select applied_at is not null as done from core.payment_events')).rows).toEqual([{ done: true }]);
+});
+
+test('on a real host the stand-in is not there: its addresses answer as any other unknown address does', async () => {
+  const h = await makeHarness();
+  const config = loadConfig({ DATABASE_URL: 'postgres://u:p@localhost/db', SHORTLINE_DEV: '1', PAYMENTS: 'stripe', STRIPE_SECRET_KEY: 'sk_test_1', STRIPE_WEBHOOK_SECRET: 'whsec_1',
+    STRIPE_PRICE_STARTER: 'price_s', STRIPE_PRICE_FARM: 'price_f', STRIPE_PRICE_OPERATION: 'price_o' });
+  const quiet = { warn: () => undefined, error: () => undefined };
+  const billing = makeBilling({ pool: h.pool, config, mailer: h.mailer, log: quiet });
+  expect(billing.provider.name).toBe('stripe');
+  const app = buildApp({ pool: h.pool, mailer: h.mailer, config, files: h.files, mail: billing.mail, billing });
+  try {
+    const ask = async (method: 'GET' | 'POST', url: string) => {
+      const res = await app.inject({ method, url, ...(method === 'POST' ? { headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: 'do=pay' } : {}) });
+      return [res.statusCode, res.headers['content-type'], res.body];
+    };
+    for (const method of ['GET', 'POST'] as const) {
+      const unknown = await ask(method, '/api/nothing/here/sc_x');
+      expect(unknown[0]).toBe(404);
+      for (const url of ['/api/standin/checkout/sc_x', '/api/standin/portal/sp_x']) expect([method, url, await ask(method, url)]).toEqual([method, url, unknown]);
+    }
+  } finally {
+    await app.close();
+  }
+});

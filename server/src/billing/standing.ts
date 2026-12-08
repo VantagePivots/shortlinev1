@@ -1,10 +1,10 @@
 // What a person is told about their account: its state, its count against its cap, and the days of a trial or a grace
 // that are left. Every number and date is worked out here, in the account's time zone, and only drawn by the browser.
 import type { Me } from '@shortline/shared';
-import { type AccountState, type PausedWhy, type Standing } from '@shortline/shared/billing';
+import { type AccountBilling, type AccountState, type PausedWhy, type Standing } from '@shortline/shared/billing';
 import { addDays } from '@shortline/shared/dates';
 import { todayIn } from '@shortline/shared/forms';
-import { capLevel, daysLeft, GRACE_DAYS } from '@shortline/shared/plans';
+import { capLevel, daysLeft, GRACE_DAYS, type PlanId } from '@shortline/shared/plans';
 import { personNameSql } from '../accounts/people.js';
 import { notFound } from '../lib/common.js';
 import type { Queryable } from '../schema/load.js';
@@ -40,5 +40,44 @@ export async function standingOf(q: Queryable, me: Me, now: () => Date = () => n
     trialDaysLeft: me.isOwner && row.state === 'trial' && row.trial_ends_on ? daysLeft(row.trial_ends_on, today) : null,
     payBy: me.isOwner && row.state === 'past_due' && row.past_due_since
       ? addDays(todayIn(row.time_zone, row.past_due_since), GRACE_DAYS) : null,
+  };
+}
+
+interface BillingRow {
+  state: AccountState; plan: PlanId; record_cap: number | null; records: string; paused_why: PausedWhy | null; trial_ends_on: string | null;
+  past_due_since: Date | null; paid_through: Date | null; trialing: boolean; ends: boolean; has_details: boolean; waiting: boolean; time_zone: string;
+}
+
+/** How long a checkout that was begun and not yet confirmed is waited for, before a new one may be begun. */
+export const CHECKOUT_WAIT_HOURS = 1;
+
+/** The account page's facts for the owner: one statement over the billing row and the account. Every date is a day in the account's time zone. */
+export async function billingOf(q: Queryable, accountId: string, now: () => Date = () => new Date()): Promise<AccountBilling> {
+  const at = now();
+  const { rows } = await q.query<BillingRow>(
+    `select b.state, b.plan, b.record_cap, b.record_count::text as records, b.paused_why, b.trial_ends_on::text as trial_ends_on,
+            b.past_due_since, b.paid_through, b.trialing, b.ends, b.customer_id is not null as has_details,
+            coalesce(b.checkout_id is not null and b.checkout_at > $2::timestamptz - make_interval(hours => $3), false) as waiting, a.time_zone
+       from core.billing b join core.accounts a on a.id = b.account_id where b.account_id = $1`,
+    [accountId, at, CHECKOUT_WAIT_HOURS]);
+  const b = rows[0];
+  if (!b) throw notFound();
+  const records = Number(b.records);
+  const cap = capOf(b);
+  const dayOf = (instant: Date | null): string | null => (instant ? todayIn(b.time_zone, instant) : null);
+  const active = b.state === 'active';
+  const paidDay = active ? dayOf(b.paid_through) : null;
+  return {
+    state: b.state,
+    pausedWhy: b.state === 'paused' ? b.paused_why : null,
+    plan: b.plan,
+    usage: { records, cap, level: capLevel(records, cap) },
+    trialDaysLeft: b.state === 'trial' && b.trial_ends_on ? daysLeft(b.trial_ends_on, todayIn(b.time_zone, at)) : null,
+    startsOn: b.trialing ? paidDay : null,
+    nextPaymentOn: !b.trialing && !b.ends ? paidDay : null,
+    endsOn: b.ends ? (b.trialing ? (active ? b.trial_ends_on : null) : paidDay) : null,
+    payBy: b.state === 'past_due' && b.past_due_since ? addDays(todayIn(b.time_zone, b.past_due_since), GRACE_DAYS) : null,
+    hasPaymentDetails: b.has_details,
+    waiting: b.waiting,
   };
 }

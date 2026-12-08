@@ -3,22 +3,89 @@ import type { PlainWords } from '../forms/service.js';
 import { plainly } from '../forms/service.js';
 import type { Pool } from '../db.js';
 import type { Config } from '../config.js';
-import { AppError } from '../errors.js';
+import { AppError, BadRequestError } from '../errors.js';
 import { isUuid, MSG_UNREADABLE, notFound } from '../lib/common.js';
+import { BILLING_MESSAGES } from '@shortline/shared/billing';
 import { isDay } from '@shortline/shared/dates';
-import { standingOf } from './standing.js';
+import { BadDelivery } from './provider.js';
+import { confirmCheckout, openPortal, receiveEvent, requireOwner, startCheckout } from './service.js';
+import { StandinProvider } from './standin.js';
+import type { Billing } from './start.js';
+import { billingOf, standingOf } from './standing.js';
 
-export interface BillingRouteDeps { pool: Pool; config: Config; mail: { nudge(): void } }
+export interface BillingRouteDeps { pool: Pool; config: Config; mail: { nudge(): void }; billing: Billing }
 
 const BILLING_WORDS: PlainWords = { source: 'billing', refused: () => new AppError('invalid', 'Some fields need attention') };
 const MAX_CAP = 10_000_000;
 const unreadable = (): AppError => new AppError('invalid', MSG_UNREADABLE);
+/** The most bytes of a delivery the provider may send. */
+const DELIVERY_LIMIT_BYTES = 1_048_576;
+const GONE_PAGE = 'This page is no longer here.';
 
 export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDeps): void {
-  const { pool } = deps;
+  const { pool, billing } = deps;
+  const read = <T>(run: () => Promise<T>) => plainly(app.log, 'read', run, BILLING_WORDS);
+  const write = <T>(run: () => Promise<T>) => plainly(app.log, 'write', run, BILLING_WORDS);
 
   app.get('/api/account/standing', { preHandler: app.requireUser }, async (req) =>
     plainly(app.log, 'read', () => standingOf(pool, req.me), BILLING_WORDS));
+
+  // What the account page is told: the owner's only.
+  app.get('/api/account/billing', { preHandler: app.requireUser }, async (req) => read(async () => {
+    await requireOwner(pool, req.me);
+    return billingOf(pool, req.me.accountId, billing.deps.now);
+  }));
+  app.post('/api/account/billing/checkout', { preHandler: app.requireUser }, async (req) => write(() => startCheckout(billing.deps, req.me, req.body)));
+  app.post('/api/account/billing/portal', { preHandler: app.requireUser }, async (req) => write(() => openPortal(billing.deps, req.me)));
+  app.post('/api/account/billing/confirm', { preHandler: app.requireUser }, async (req) => write(() => confirmCheckout(billing.deps, req.me, req.body)));
+
+  // The provider's deliveries, in a plugin of their own whose JSON arrives as the bytes that were sent: the signature is
+  // over those bytes. The answer is given once the delivery is stored; applying it is nobody's wait.
+  app.register(async (events) => {
+    events.addContentTypeParser('application/json', { parseAs: 'buffer', bodyLimit: DELIVERY_LIMIT_BYTES }, (_req, body, done) => done(null, body));
+    events.post('/api/billing/events', async (req) => {
+      const signature = req.headers['stripe-signature'];
+      try {
+        await receiveEvent(billing.deps, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), typeof signature === 'string' ? signature : undefined);
+      } catch (err) {
+        if (err instanceof BadDelivery) throw new BadRequestError(BILLING_MESSAGES.delivery);
+        throw err;
+      }
+      void billing.drainEvents().catch((err: unknown) => app.log.error({ message: err instanceof Error ? err.message : String(err) }, 'applying the payment provider\'s deliveries failed'));
+      return { received: true };
+    });
+  });
+
+  // Only with the stand-in as the provider: the two pages it serves and the buttons on them.
+  const standin = billing.provider;
+  if (standin instanceof StandinProvider) {
+    app.register(async (pages) => {
+      pages.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req, body, done) => done(null, Object.fromEntries(new URLSearchParams(body as string))));
+      const html = (reply: { type(t: string): unknown; header(k: string, v: string): unknown }) => {
+        reply.type('text/html; charset=utf-8');
+        reply.header('Cache-Control', 'no-store');
+      };
+      for (const kind of ['checkout', 'portal'] as const) {
+        pages.get<{ Params: { id: string } }>(`/api/standin/${kind}/:id`, async (req, reply) => {
+          const page = await standin.page(kind, req.params.id);
+          html(reply);
+          return reply.status(page === null ? 404 : 200).send(page ?? GONE_PAGE);
+        });
+        pages.post<{ Params: { id: string } }>(`/api/standin/${kind}/:id`, async (req, reply) => {
+          const body = req.body as Record<string, unknown> | null | undefined;
+          const action = body?.do;
+          if (typeof action !== 'string') throw unreadable();
+          const pressed = await standin.press(kind, req.params.id, action);
+          if (pressed === 'gone') {
+            html(reply);
+            return reply.status(404).send(GONE_PAGE);
+          }
+          if (pressed === 'invalid') throw unreadable();
+          return reply.redirect(pressed.to, 303);
+        });
+      }
+    });
+  }
 
   // Only with SHORTLINE_DEV=1: gives an account a cap of its own and the last day of its trial, so a check need not add
   // thousands of records or wait for days to pass.

@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import type { PlanId } from '@shortline/shared/plans';
+import { PLAN_IDS, type PlanId } from '@shortline/shared/plans';
 import { smtpOptions } from './mail/smtp.js';
 
 /** Stripe's settings: the secret API key, the webhook endpoint's signing secret (`whsec_…`) and the price of each plan. */
@@ -20,6 +20,10 @@ export interface Config {
   accountFileQuotaBytes: number;
   /** Where mail is handed over (SMTP_URL): `smtp://user:password@host:587` starts in the clear and must be upgraded with STARTTLS; `smtps://user:password@host:465` is TLS from its first byte. Null: mail goes to the log (development). */
   smtpUrl: string | null;
+  /** Which payment provider the server uses (PAYMENTS): `stripe` on a real server; `standin` takes no payment and is for development and tests. Required unless SHORTLINE_DEV=1. */
+  payments: 'standin' | 'stripe';
+  /** Stripe's settings; null unless `payments` is `stripe`. */
+  stripe: StripeConfig | null;
   /** The address every mail is from (MAIL_FROM), such as `hello@example.com`. Required when SMTP_URL is set. */
   mailFrom: string | null;
 }
@@ -28,6 +32,21 @@ const MIN_TIMEOUT_MS = 1000;
 const MAX_TIMEOUT_MS = 120000;
 const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_ACCOUNT_FILE_QUOTA_BYTES = 5 * 1024 ** 3;
+
+/** Stripe's secret key, webhook secret and the price of each plan, each named in the error when missing. A plan added to `PLANS` needs its variable and no code. */
+function stripeConfig(env: NodeJS.ProcessEnv): StripeConfig {
+  const need = (name: string): string => {
+    const value = env[name];
+    if (!value) throw new Error(`${name} is required when PAYMENTS=stripe`);
+    return value;
+  };
+  const secretKey = need('STRIPE_SECRET_KEY');
+  const webhookSecret = need('STRIPE_WEBHOOK_SECRET');
+  const prices = Object.fromEntries(PLAN_IDS.map((id) => [id, need(`STRIPE_PRICE_${id.toUpperCase()}`)])) as Record<PlanId, string>;
+  if (!webhookSecret.startsWith('whsec_')) throw new Error('STRIPE_WEBHOOK_SECRET must start with whsec_');
+  if (new Set(Object.values(prices)).size !== PLAN_IDS.length) throw new Error('Two plans have the same price');
+  return { secretKey, webhookSecret, prices };
+}
 
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const databaseUrl = env.DATABASE_URL;
@@ -46,6 +65,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   // A real server must say where files are kept: they are backed up together with the database.
   const rawFilesDir = env.FILES_DIR || (devMode ? './data/files' : undefined);
   if (!rawFilesDir) throw new Error('FILES_DIR is required unless SHORTLINE_DEV=1');
+  const rawPayments = env.PAYMENTS || (devMode ? 'standin' : undefined);
+  if (!rawPayments) throw new Error('PAYMENTS is required unless SHORTLINE_DEV=1');
+  if (rawPayments !== 'standin' && rawPayments !== 'stripe') throw new Error('PAYMENTS must be standin or stripe');
+  const payments: 'standin' | 'stripe' = rawPayments;
+  const stripe = payments === 'stripe' ? stripeConfig(env) : null;
   const rawQuota = env.ACCOUNT_FILE_QUOTA_BYTES;
   const accountFileQuotaBytes = !rawQuota ? DEFAULT_ACCOUNT_FILE_QUOTA_BYTES : (/^\d+$/.test(rawQuota) ? Number(rawQuota) : NaN);
   if (!(Number.isSafeInteger(accountFileQuotaBytes) && accountFileQuotaBytes >= 1)) {
@@ -67,6 +91,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     statementTimeoutMs,
     filesDir: resolve(rawFilesDir),
     accountFileQuotaBytes,
+    payments,
+    stripe,
     smtpUrl,
     mailFrom,
   };

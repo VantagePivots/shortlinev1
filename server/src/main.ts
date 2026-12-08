@@ -5,7 +5,7 @@ import { createPool, encodingProblem } from './db.js';
 import { runMigrations } from './migrate.js';
 import { recountMissing } from './billing/counts.js';
 import { ConsoleMailer } from './mail/mailer.js';
-import { MailWorker } from './mail/queue.js';
+import { makeBilling } from './billing/start.js';
 import { SmtpMailer, smtpOptions } from './mail/smtp.js';
 import { DiskFileStore } from './files/store.js';
 import { clearExports } from './reports/export.js';
@@ -53,8 +53,9 @@ const log = {
   error: (details: object, message: string) => (app ? app.log.error(details, message) : console.error(message, details)),
 };
 const automations = makeAutomations({ pool, mailer, log });
-const mail = new MailWorker({ pool, mailer, log });
-const server = buildApp({ pool, mailer, config, files, outbox: automations.outbox, worker: automations.worker, mail }, { logger: true });
+// The payment provider, the mail worker and the pass that applies the provider's deliveries, started together.
+const billing = makeBilling({ pool, config, mailer, log });
+const server = buildApp({ pool, mailer, config, files, outbox: automations.outbox, worker: automations.worker, mail: billing.mail, billing }, { logger: true });
 app = server;
 // Folders an export left in the temporary directory when a server stopped while making it: those more than an hour
 // old are removed (a live export, this server's or another's, is seconds old). One that cannot be is logged, and the server
@@ -64,9 +65,9 @@ await clearExports(tmpdir(), { log: (code, name) => server.log.warn({ code, name
 await server.listen({ port: config.port, host: '0.0.0.0' });
 const sweeper = startSweeper((signal) => sweepOnce(pool, files, server.log, { signal }), SWEEP_EVERY_MS);
 automations.start();
-mail.start();
+billing.start();
 stopOnSignals(process, {
   sweeper, server, pool, exit: (code) => process.exit(code),
   log: { info: (message) => server.log.info(message), error: (message) => server.log.error(message) },
-  others: [{ what: 'the automations', stop: () => automations.stop() }, { what: 'the mail', stop: () => mail.stop() }],
+  others: [{ what: 'the automations', stop: () => automations.stop() }, { what: 'billing and mail', stop: () => billing.stop() }],
 });

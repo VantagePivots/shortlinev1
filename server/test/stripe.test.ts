@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { BadDelivery, CHECKOUT_MARK, ProviderDown, signatureFor } from '../src/billing/provider.js';
+import { loadConfig } from '../src/config.js';
 import { STRIPE_API_VERSION, STRIPE_EVENT_TYPES, StripeProvider } from '../src/billing/stripe.js';
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/stripe/${name}.json`, import.meta.url), 'utf8'));
@@ -151,7 +152,7 @@ test('an event names its subscription wherever the documentation puts it, and no
   expect(signed(updated).subscriptionId).toBeNull();
   const other = Buffer.from(JSON.stringify({ id: 'evt_x', type: 'charge.refunded', data: { object: { id: 'ch_1' } } }));
   expect(p.readEvent(other, signatureFor(other, 'whsec_test', NOW), NOW)).toEqual({ id: 'evt_x', type: 'charge.refunded', subscriptionId: null, checkoutId: null });
-  expect(STRIPE_EVENT_TYPES).toEqual(['checkout.session.completed', 'customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted', 'invoice.paid', 'invoice.payment_failed']);
+  expect(STRIPE_EVENT_TYPES).toEqual(['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.async_payment_failed', 'customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted', 'invoice.paid', 'invoice.payment_failed']);
 });
 
 test('an error answer, an answer that is not JSON and no answer are each the provider being down, and the key is in no error and no log line', async () => {
@@ -175,7 +176,7 @@ test('a time limit bounds every request, and running out of it is the provider b
     return Promise.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
   }) as typeof fetch;
   const logged: object[] = [];
-  const p = new StripeProvider({ config, log: { error: (d) => { logged.push(d); } }, fetch: slow, timeoutMs: 50 });
+  const p = new StripeProvider({ config, log: { warn: () => undefined, error: (d) => { logged.push(d); } }, fetch: slow, timeoutMs: 50 });
   await expect(p.subscription('sub_1')).rejects.toBeInstanceOf(ProviderDown);
   expect(seen).toBeInstanceOf(AbortSignal);
   expect(logged).toEqual([{ call: 'GET /v1/subscriptions/sub_1', failure: 'TimeoutError' }]);
@@ -199,4 +200,18 @@ test('an answer in a shape this adapter does not read is the provider being down
   expect(s.logged[0]).toEqual({ call: 'POST /v1/checkout/sessions', requestId: 'req_1' });
   // A subscription with no item is read as having no plan and no period, not as an error.
   expect(await s.p.subscription('sub_2')).toMatchObject({ plan: null, periodEnd: null });
+});
+
+test('the configuration: every variable of PAYMENTS=stripe is asked for by name, a plan added needs its price and no code', () => {
+  const env = { DATABASE_URL: 'postgres://u:p@localhost/db', SHORTLINE_DEV: '1', PAYMENTS: 'stripe', STRIPE_SECRET_KEY: 'sk_test_1', STRIPE_WEBHOOK_SECRET: 'whsec_1',
+    STRIPE_PRICE_STARTER: 'price_s', STRIPE_PRICE_FARM: 'price_f', STRIPE_PRICE_OPERATION: 'price_o' };
+  expect(loadConfig(env)).toMatchObject({ payments: 'stripe', stripe: { secretKey: 'sk_test_1', webhookSecret: 'whsec_1', prices: { starter: 'price_s', farm: 'price_f', operation: 'price_o' } } });
+  expect(loadConfig({ ...env, PAYMENTS: '' })).toMatchObject({ payments: 'standin', stripe: null });
+  for (const name of ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_PRICE_FARM']) expect(() => loadConfig({ ...env, [name]: '' })).toThrow(`${name} is required when PAYMENTS=stripe`);
+  expect(() => loadConfig({ ...env, STRIPE_WEBHOOK_SECRET: 'secret' })).toThrow('STRIPE_WEBHOOK_SECRET must start with whsec_');
+  expect(() => loadConfig({ ...env, STRIPE_PRICE_FARM: 'price_s' })).toThrow('Two plans have the same price');
+  expect(() => loadConfig({ ...env, PAYMENTS: 'paypal' })).toThrow('PAYMENTS must be standin or stripe');
+  expect(() => loadConfig({ DATABASE_URL: env.DATABASE_URL, PUBLIC_URL: 'https://a.example', FILES_DIR: '/tmp/x' })).toThrow('PAYMENTS is required unless SHORTLINE_DEV=1');
+  // The stand-in is not refused here, on a real host or not: the start-up check of the launch (8b) refuses it.
+  expect(loadConfig({ DATABASE_URL: env.DATABASE_URL, PUBLIC_URL: 'https://a.example', FILES_DIR: '/tmp/x', PAYMENTS: 'standin' })).toMatchObject({ payments: 'standin', stripe: null, devMode: false });
 });
