@@ -57,7 +57,8 @@ async function addField(page: Page, info: TestInfo, field: { name: string; kind:
 
 const PASSWORD = 'correct horse 1';
 
-async function signUpAndOpenShop(page: Page, request: APIRequestContext, info: TestInfo) {
+/** Signs up a new account, follows the emailed link and signs in: the page is then on `Your apps`. Answers the email. */
+async function signUp(page: Page, request: APIRequestContext, info: TestInfo) {
   const email = `owner+${info.project.name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`;
   const password = PASSWORD;
 
@@ -87,16 +88,30 @@ async function signUpAndOpenShop(page: Page, request: APIRequestContext, info: T
   await expectNoSidewaysScroll(page, info);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('heading', { name: 'Your apps' })).toBeVisible();
-
-  // New app "Shop", started empty.
-  await page.getByRole('link', { name: 'New app' }).click();
-  await page.getByLabel('App name').fill('Shop');
-  await expect(page.getByRole('radio', { name: 'Start empty' })).toBeChecked();
-  await expectNoSidewaysScroll(page, info);
-  await shot(page, info, 'app-new');
-  await page.getByRole('button', { name: 'Create' }).click();
-  await expect(page.getByRole('button', { name: 'Rename app Shop' })).toBeVisible();
   return email;
+}
+
+/** Signs up and makes the app "Shop", started empty, landing on its page. Answers the email. */
+async function signUpAndOpenShop(page: Page, request: APIRequestContext, info: TestInfo) {
+  const email = await signUp(page, request, info);
+  await newApp(page, info, 'Shop');
+  return email;
+}
+
+/** Makes an app on the new-app page, from a template when one is named, and waits for its page. With `name` null the name the page holds is kept (a template offers one). Answers the app's name and its address. */
+async function newApp(page: Page, info: TestInfo, name: string | null, template?: string) {
+  await page.getByRole('link', { name: 'New app' }).click();
+  await expect(page.getByRole('heading', { name: 'New app' })).toBeVisible();
+  if (template) await press(info, page.getByRole('radio', { name: template, exact: true }));
+  else await expect(page.getByRole('radio', { name: 'Start empty' })).toBeChecked();
+  if (name !== null) await page.getByLabel('App name').fill(name);
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, template ? `app-new-${template.toLowerCase().replaceAll(' ', '-')}` : 'app-new');
+  const made = await page.getByLabel('App name').inputValue();
+  await press(info, page.getByRole('button', { name: 'Create' }));
+  await expect(page.getByRole('button', { name: `Rename app ${made}` })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+  return { name: made, url: page.url() };
 }
 
 /** Creates a table from the app page and opens it. */
@@ -2902,5 +2917,169 @@ test.describe(() => {
     }
     await expect(page.getByRole('group', { name: 'Action 1', exact: true }).getByLabel('Subject', { exact: true })).toHaveValue('Overdue: {Title}');
     await expect(page.getByRole('group', { name: 'Action 1', exact: true }).getByLabel('Message', { exact: true })).toHaveValue('Machine: {Machine}\nDue: {Due}');
+  });
+});
+
+/** The app page of an app just made from a template: its four tiles, none of them empty, its tables and its example records' part, inside the screen. */
+async function expectTemplateHome(page: Page, info: TestInfo, tiles: string[], tables: string[]) {
+  const shown = page.getByRole('article');
+  await expect(shown).toHaveCount(4);
+  await expect(shown.getByRole('heading', { level: 3 })).toHaveText(tiles);
+  for (const table of tables) await expect(page.getByRole('link', { name: table, exact: true })).toBeVisible();
+  await expect(page.getByText('This app came with example records, so its forms and reports have something to show.')).toBeVisible();
+  await expect(shown.getByText('Loading report...')).toHaveCount(0);
+  await expect(page.getByText('No records match this report.')).toHaveCount(0);
+  await expectNoSidewaysScroll(page, info);
+}
+
+/** Picks a record in a link field of the form on screen, as the form tests do. */
+async function pick(page: Page, info: TestInfo, field: string, record: string) {
+  await page.getByLabel(`Search for ${field}`).fill(record);
+  await press(info, page.locator('.link-results').getByRole('button', { name: record, exact: true }));
+  await expect(page.getByRole('group', { name: field }).getByRole('link', { name: record })).toBeVisible();
+}
+
+/** Presses Remove the example records and confirms; the page then says how many went and how many were kept. */
+async function removeExamples(page: Page, info: TestInfo, said: string) {
+  await press(info, page.getByRole('button', { name: 'Remove the example records' }));
+  const dialog = page.getByRole('alertdialog', { name: 'Remove the example records? Any you have changed are kept.' });
+  await press(info, dialog.getByRole('button', { name: 'Remove', exact: true }));
+  await expect(page.getByText(said)).toBeVisible();
+  await expect(dialog).toBeHidden();
+}
+
+test.describe(() => {
+  // The examples' days and the reports' "this month" are both worked out from the account's today, which is the browser's: at midday no step of a test crosses into another day.
+  test.use({ timezoneId: middayZone() });
+
+  test('a template: Equipment and work orders is ready to use without designing anything, and its example records go in one step', async ({ page, request }, info) => {
+    // It makes an app of two tables, seventeen fields, a form and four reports, then opens most of them; WebKit has needed more than 20 s for less.
+    test.setTimeout(90_000);
+    await signUp(page, request, info);
+    const app = await newApp(page, info, null, 'Equipment and work orders');
+    expect(app.name).toBe('Shop');
+    await expectTemplateHome(page, info, ['Open work orders by machine', 'Overdue work orders', 'Cost by machine this year', 'Open work orders by status'], ['Equipment', 'Work Orders']);
+    await expect(page.getByRole('img', { name: 'Cost by machine this year, bar chart' })).toBeVisible();
+    await expect(page.getByRole('img', { name: 'Open work orders by status, pie chart' })).toBeVisible();
+    await shot(page, info, 'template-equipment-home');
+
+    // A second app of the same name, from a template too, is refused, and nothing of it is made.
+    const again = await page.request.post('/api/apps', { data: { name: 'Shop', template: 'equipment' } });
+    expect(again.status()).toBe(409);
+    expect(await again.json()).toEqual({ error: { code: 'conflict', message: 'An app named "Shop" already exists' } });
+    const apps = (await (await page.request.get('/api/apps')).json()) as { name: string }[];
+    expect(apps.map((a) => a.name)).toEqual(['Shop']);
+
+    // Service due, overdue and cost per machine are worked out on the machine's own page, with its work orders listed.
+    await page.getByRole('link', { name: 'Equipment', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Rename table Equipment' })).toBeVisible();
+    await openRecord(page, info, 1);
+    await expect(page.getByLabel('Name', { exact: true })).toHaveValue('JD 8245R');
+    await expect(page.getByLabel('Overdue', { exact: true })).toHaveText('Yes');
+    await expect(page.getByLabel('Work orders', { exact: true })).toHaveText('2');
+    await expect(page.getByLabel('Total cost', { exact: true })).toHaveText('1336.9');
+    await expect(page.getByRole('region', { name: 'Work Orders' }).getByRole('link', { name: 'Hydraulic leak at the rear remote' })).toBeVisible();
+
+    // The entry form, as a mechanic meets it: the machine, a title and a cost; the status is filled in for him.
+    await page.goto(app.url);
+    await press(info, page.getByRole('link', { name: 'Fill in New work order' }));
+    await expect(page.getByRole('heading', { name: 'New work order' })).toBeVisible();
+    await expect(page.getByLabel('Status', { exact: true })).toHaveCount(0);
+    await pick(page, info, 'Equipment', 'Kubota M7');
+    await page.getByLabel('Title', { exact: true }).fill('Grease the loader pins');
+    await page.getByLabel('Cost', { exact: true }).fill('35');
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'template-equipment-entry');
+    await press(info, page.getByRole('button', { name: 'Save and add another' }));
+    await expect(page.getByText('Saved Grease the loader pins')).toBeVisible();
+
+    // The shop's reports: two of the examples are overdue, and five work orders are open with the new one.
+    await page.goto(app.url);
+    await page.getByRole('link', { name: 'Open Overdue work orders' }).click();
+    await expect(page.getByRole('heading', { name: 'Overdue work orders' })).toBeVisible();
+    await expect(page.getByText('2 records', { exact: true })).toBeVisible();
+    await page.goto(app.url);
+    await page.getByRole('link', { name: 'Open Open work orders by machine' }).click();
+    await expect(page.getByText('5 records', { exact: true })).toBeVisible();
+
+    // One step takes the examples away. The work order typed in is the person's, and the machine it is on is kept and said so.
+    await page.goto(app.url);
+    await removeExamples(page, info, 'Removed 7 example records. 1 was kept because other records link to it.');
+    await expect(page.getByRole('button', { name: 'Remove the example records' })).toBeFocused();
+    await page.getByRole('link', { name: 'Work Orders', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
+    // One work order is left, the one typed in (`Hydraulic leak at the rear remote` and the other examples are gone): a phone pins its title as the record's link, a desktop's grid shows it in a text box.
+    await expect(page.locator('.grid tbody tr')).toHaveCount(1);
+    if (isPhone(info)) await expect(page.getByRole('link', { name: 'Open record 1' })).toHaveText('Grease the loader pins');
+    else await expect(page.getByLabel('Title for record 1', { exact: true })).toHaveValue('Grease the loader pins');
+  });
+
+  test('a template: Farm units and yield shows yield per acre and what is on hand, and a harvest entry on its form changes both', async ({ page, request }, info) => {
+    test.setTimeout(90_000);   // an app of three tables and four reports is made and read; WebKit is the slow one
+    await signUp(page, request, info);
+    const app = await newApp(page, info, 'Home farm', 'Farm units and yield');
+    expect(app.name).toBe('Home farm');
+    await expectTemplateHome(page, info, ['Yield by farm unit', 'Inventory by crop', 'Harvest this year by crop', 'Harvest by farm unit'], ['Crops', 'Farm Units', 'Harvest']);
+    const yieldChart = page.getByRole('img', { name: 'Yield by farm unit, bar chart' });
+    await expect(yieldChart.locator('.chart-name')).toHaveText(['Circle 12', 'North 40', 'South 80']);
+    await expectInsideScreen(page, yieldChart);
+    await shot(page, info, 'template-farm-home');
+
+    await press(info, page.getByRole('link', { name: 'Fill in Harvest entry' }));
+    await pick(page, info, 'Farm unit', 'North 40');
+    await pick(page, info, 'Crop', 'Wheat');
+    await page.getByLabel('Tons', { exact: true }).fill('63.6');
+    await expect(page.getByLabel('Date', { exact: true })).toHaveCount(0);
+    await press(info, page.getByRole('button', { name: 'Save and add another' }));
+    await expect(page.getByText(/^Saved /)).toBeVisible();
+
+    // 136.4 and 63.6 tons off 40 acres is 5 tons an acre, and with none sold the wheat on hand is 200 tons.
+    await page.goto(app.url);
+    await page.getByRole('link', { name: 'Open Yield by farm unit' }).click();
+    await expect(page.getByRole('row', { name: /North 40/ }).getByRole('cell', { name: '5', exact: true })).toBeVisible();
+    await page.goto(app.url);
+    await page.getByRole('link', { name: 'Open Inventory by crop' }).click();
+    await expect(page.getByRole('heading', { name: 'Inventory by crop' })).toBeVisible();
+    await expect(page.getByText('200', { exact: true }).first()).toBeVisible();
+    await page.goto(app.url);
+    await removeExamples(page, info, 'Removed 9 example records. 2 were kept because other records link to them.');
+  });
+
+  test('a template: Load sheets has a phone-first entry form with a ticket photo, and loads this month by farm unit', async ({ page, request }, info) => {
+    test.setTimeout(90_000);   // an app of four tables is made, a photo is uploaded and its reports are read; WebKit is the slow one
+    await signUp(page, request, info);
+    const app = await newApp(page, info, null, 'Load sheets');
+    expect(app.name).toBe('Loads');
+    await expectTemplateHome(page, info, ['Loads this month by farm unit', 'Loads by month', 'Loads by crop', 'Loads this month'], ['Crops', 'Farm Units', 'Loads', 'Trucks']);
+    await expect(page.getByRole('img', { name: 'Loads this month by farm unit, bar chart' }).locator('.chart-name')).toHaveText(['North 40', 'South 80']);
+    await shot(page, info, 'template-loads-home');
+
+    await press(info, page.getByRole('link', { name: 'Fill in Load entry' }));
+    await expect(page.getByRole('heading', { name: 'Load entry' })).toBeVisible();
+    expect(await page.locator('.form-fill [data-field-id] .field-label').allTextContents()).toEqual(['Farm unit', 'Crop', 'Truck', 'Ticket', 'Gross', 'Tare', 'Ticket photo']);
+    const gross = page.getByLabel('Gross', { exact: true });
+    await expect(gross).toHaveAttribute('inputmode', 'decimal');
+    expect(await gross.evaluate((el) => el.getBoundingClientRect().height >= 48)).toBe(true);
+    await pick(page, info, 'Farm unit', 'South 80');
+    await pick(page, info, 'Crop', 'Sweet corn');
+    await pick(page, info, 'Truck', 'Truck 2');
+    await page.getByLabel('Ticket', { exact: true }).fill('T-1004');
+    await gross.fill('60000');
+    await page.getByLabel('Tare', { exact: true }).fill('29880');
+    await page.getByLabel('Add files to Ticket photo').setInputFiles({ name: 'ticket.png', mimeType: 'image/png', buffer: png(600, 400) });
+    await expect(page.getByRole('link', { name: /ticket\.png/ })).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'template-loads-entry');
+    await press(info, page.getByRole('button', { name: 'Save and add another' }));
+    await expect(page.getByText('Saved T-1004')).toBeVisible();
+
+    // The new load is in this month's summary under its farm unit: 31,380 and 30,120 lb.
+    await page.goto(app.url);
+    await page.getByRole('link', { name: 'Open Loads this month by farm unit' }).click();
+    await expect(page.getByRole('row', { name: /South 80/ }).getByRole('cell', { name: '61500', exact: true })).toBeVisible();
+    await page.goto(app.url);
+    await removeExamples(page, info, 'Removed 7 example records. 3 were kept because other records link to them.');
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'template-loads-examples-removed');
   });
 });
