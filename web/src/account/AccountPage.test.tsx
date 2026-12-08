@@ -1,0 +1,252 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { StrictMode } from 'react';
+import { act, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { useLocation } from 'react-router-dom';
+import { App } from '../App';
+import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
+import { WAIT_ASKS, WAIT_EVERY_MS } from './AccountPage';
+import { leave } from './api';
+import { billing, standing, usage } from './fixtures';
+
+const routes = (b: object, s: object = standing({ state: 'trial', trialDaysLeft: 23, usage: usage(3412) })) => ({
+  'GET /api/me': { body: owner }, 'GET /api/account/standing': { body: s }, 'GET /api/account/billing': { body: b } });
+const paid = billing({ state: 'active', trialDaysLeft: null, nextPaymentOn: '2027-01-06', hasPaymentDetails: true });
+const confirmsSent = () => fetchMock.requests().filter((r) => r.url.endsWith('/confirm'));
+const standingReads = () => fetchMock.requests().filter((r) => r.url.endsWith('/api/account/standing')).length;
+const planButtons = () => within(screen.getByRole('region', { name: 'Plan' })).queryAllByRole('button').map((b) => b.textContent);
+
+/** Where the router is: the address the page left itself at. */
+const where = { path: '' };
+function Where() {
+  const l = useLocation();
+  where.path = `${l.pathname}${l.search}`;
+  return null;
+}
+
+let went: string[];
+beforeEach(() => { went = []; vi.spyOn(leave, 'to').mockImplementation((url) => { went.push(url); }); });
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+test('a trial: the plan, the records used, the days left, the next plan up, and one button', async () => {
+  mockApi(routes(billing()));
+  renderApp(<App />, '/account');
+  expect(await screen.findByRole('heading', { name: 'Account', level: 1 })).toBeVisible();
+  const plan = within(screen.getByRole('region', { name: 'Plan' }));
+  expect(plan.getByText('Starter: 5,000 records, $29 a month')).toBeVisible();
+  expect(plan.getByText('23 days left in your trial')).toBeVisible();
+  expect(plan.getAllByRole('button').map((b) => b.textContent)).toEqual(['Add payment details']);
+  expect(within(screen.getByRole('region', { name: 'Records' })).getByText('3,412 of 5,000 records')).toBeVisible();
+  const plans = within(screen.getByRole('group', { name: 'Plan to pay for' }));
+  expect(plans.getAllByRole('radio').map((r) => [(r as HTMLInputElement).checked, r.closest('label')!.textContent])).toEqual([
+    [true, 'Starter: 5,000 records, $29 a month (your plan)'], [false, 'Farm: 25,000 records, $59 a month'], [false, 'Operation: 100,000 records, $119 a month']]);
+  expect(screen.getByRole('link', { name: 'Account' })).toHaveAttribute('href', '/account');
+  // The header's links, in order: the account's page stands before Sign out.
+  expect(Array.from(screen.getByRole('banner').querySelectorAll('a, button')).map((e) => e.textContent)).toEqual(['Shortline', 'Account', 'Sign out']);
+  await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Account', level: 1 })).toHaveFocus());
+});
+
+test('a paid plan lists the plans with the next one up and offers no choice to pay for', async () => {
+  mockApi(routes(paid, standing()));
+  renderApp(<App />, '/account');
+  const plans = within(await screen.findByRole('region', { name: 'Plans' }));
+  expect(plans.getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+    'Starter: 5,000 records, $29 a month (your plan)', 'Farm: 25,000 records, $59 a month', 'Operation: 100,000 records, $119 a month']);
+  expect(plans.getByText('The next plan up, Farm, holds 25,000 records for $59 a month.')).toBeVisible();
+  expect(screen.queryByRole('radio')).toBeNull();
+});
+
+test('Add payment details pays for the plan chosen and leaves for the provider’s page; while it is out the button is held and keeps focus', async () => {
+  const gate = mockApiGated({ ...routes(billing()), 'POST /api/account/billing/checkout': { body: { url: 'https://pay.example/c/1' } } }, ['POST /api/account/billing/checkout']);
+  const user = userEvent.setup();
+  renderApp(<App />, '/account');
+  await user.click(await screen.findByRole('radio', { name: /^Farm:/ }));
+  const button = screen.getByRole('button', { name: 'Add payment details' });
+  await user.click(button);
+  expect(button).toHaveAttribute('aria-disabled', 'true');
+  expect(button).not.toBeDisabled();
+  expect(button).toHaveFocus();
+  expect(screen.getByRole('status', { name: 'Payment' })).toHaveTextContent("Opening the payment provider's page...");
+  // What was pressed stays as it was: the plan chosen cannot be changed while the request is out.
+  await user.click(screen.getByRole('radio', { name: /^Operation:/ }));
+  expect(screen.getByRole('radio', { name: /^Farm:/ })).toBeChecked();
+  await user.click(button);                                 // held: a second press sends nothing
+  gate('POST /api/account/billing/checkout').release();
+  await waitFor(() => expect(went).toEqual(['https://pay.example/c/1']));
+  const sent = fetchMock.requests().filter((r) => r.method === 'POST');
+  expect(sent).toHaveLength(1);
+  expect(await sent[0]!.clone().json()).toEqual({ plan: 'farm' });
+});
+
+test('a provider that cannot be reached says so, lets the button go and keeps focus on it; a second failure is a fresh alert', async () => {
+  mockApi({ ...routes(billing()), 'POST /api/account/billing/checkout': { status: 503, body: { error: { code: 'busy', message: "The payment provider can't be reached right now. Try again in a moment." } } } });
+  const user = userEvent.setup();
+  renderApp(<App />, '/account');
+  await user.click(await screen.findByRole('radio', { name: /^Farm:/ }));
+  const button = screen.getByRole('button', { name: 'Add payment details' });
+  await user.click(button);
+  const first = await screen.findByRole('alert');
+  expect(first).toHaveTextContent("The payment provider can't be reached right now. Try again in a moment.");
+  expect(button).not.toHaveAttribute('aria-disabled');
+  expect(button).toHaveFocus();
+  expect(screen.getByRole('radio', { name: /^Farm:/ })).toBeChecked();
+  expect(screen.getByRole('status', { name: 'Payment' })).toBeEmptyDOMElement();
+  expect(went).toEqual([]);
+  await user.click(button);
+  await waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
+  expect(screen.getByRole('alert')).toHaveTextContent("The payment provider can't be reached right now. Try again in a moment.");
+  expect(button).toHaveFocus();
+});
+
+test('back from the provider: waiting, then paid, with focus on the heading and the address cleaned', async () => {
+  const waiting = billing({ waiting: true });
+  mockApi({ ...routes(waiting), 'POST /api/account/billing/confirm': { body: waiting } });
+  const user = userEvent.setup();
+  renderApp(<><App /><Where /></>, '/account?checkout=sc_1');
+  const status = await screen.findByRole('status', { name: 'Payment' });
+  await waitFor(() => expect(status).toHaveTextContent('Waiting for the payment provider to confirm...'));
+  await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Account', level: 1 })).toHaveFocus());
+  expect(screen.queryByText(/is paid/)).toBeNull();
+  await vi.waitFor(() => expect(where.path).toBe('/account'));
+  const readsBefore = standingReads();
+  mockApi({ ...routes(paid, standing()), 'POST /api/account/billing/confirm': { body: paid } });
+  await user.click(screen.getByRole('button', { name: 'Check again' }));
+  expect(await screen.findByText('Your Starter plan is paid. It renews on 2027-01-06 for $29.')).toBeVisible();
+  expect(status).toBeEmptyDOMElement();
+  expect(planButtons()).toEqual(['Change plan', 'Payment details and invoices']);
+  const confirms = confirmsSent();
+  expect(confirms).toHaveLength(2);
+  expect(await confirms[0]!.clone().json()).toEqual({ checkout: 'sc_1' });
+  expect(await confirms[1]!.clone().json()).toEqual({ checkout: 'sc_1' });
+  // The state changed, so the line under the header is read again.
+  await waitFor(() => expect(standingReads()).toBe(readsBefore + 1));
+  // Coming back reads the account from the answer to that one question, not a second time.
+  expect(fetchMock.requests().some((r) => r.url.endsWith('/api/account/billing'))).toBe(false);
+});
+
+test('a confirm that changes nothing does not read the standing again', async () => {
+  const b = billing({ trialDaysLeft: 5 });
+  const gate = mockApiGated({ ...routes(b, standing({ state: 'trial', trialDaysLeft: 5, usage: usage(3412) })), 'POST /api/account/billing/confirm': { body: b } },
+    ['POST /api/account/billing/confirm']);
+  renderApp(<App />, '/account?checkout=sc_1');
+  // The line under the header is drawn from the standing first; then the provider answers.
+  expect(await screen.findByText('Your trial ends in 5 days.')).toBeVisible();
+  gate('POST /api/account/billing/confirm').release();
+  expect(await screen.findByText('5 days left in your trial')).toBeVisible();
+  expect(confirmsSent()).toHaveLength(1);
+  expect(standingReads()).toBe(1);
+  expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
+});
+
+test('a page that is waiting asks again by itself every three seconds, and after twenty asks says so and stops', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const waiting = billing({ waiting: true });
+  mockApi({ ...routes(waiting), 'POST /api/account/billing/confirm': { body: waiting } });
+  renderApp(<App />, '/account?checkout=sc_1');
+  const asks = () => confirmsSent().length;
+  await vi.waitFor(() => expect(asks()).toBe(1));
+  await vi.advanceTimersByTimeAsync(WAIT_EVERY_MS);
+  await vi.waitFor(() => expect(asks()).toBe(2));
+  await vi.advanceTimersByTimeAsync(WAIT_EVERY_MS * WAIT_ASKS);
+  await vi.waitFor(() => expect(screen.getByRole('status', { name: 'Payment' })).toHaveTextContent(
+    'The payment provider has not confirmed yet. If you gave payment details, this page will say so once it has; nothing is charged twice.'));
+  const stopped = asks();
+  expect(stopped).toBe(WAIT_ASKS);
+  await vi.advanceTimersByTimeAsync(WAIT_EVERY_MS * 3);
+  expect(asks()).toBe(stopped);
+  // Check again still asks, and starts no new run of asks by itself.
+  await act(async () => { screen.getByRole('button', { name: 'Check again' }).click(); });
+  await vi.waitFor(() => expect(asks()).toBe(stopped + 1));
+  await vi.advanceTimersByTimeAsync(WAIT_EVERY_MS * 3);
+  expect(asks()).toBe(stopped + 1);
+});
+
+test('under StrictMode coming back asks the provider once', async () => {
+  mockApi({ ...routes(paid, standing()), 'POST /api/account/billing/confirm': { body: paid } });
+  renderApp(<StrictMode><App /></StrictMode>, '/account?checkout=sc_1');
+  expect(await screen.findByText('Your Starter plan is paid. It renews on 2027-01-06 for $29.')).toBeVisible();
+  expect(confirmsSent()).toHaveLength(1);
+});
+
+test('someone else’s page, and coming back having given nothing', async () => {
+  mockApi({ ...routes(billing()), 'POST /api/account/billing/confirm': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
+  const first = renderApp(<App />, '/account?checkout=sc_theirs');
+  expect(await screen.findByRole('alert')).toHaveTextContent('That is not a page this account came back from');
+  expect(screen.getByText('23 days left in your trial')).toBeVisible();
+  first.unmount();
+  mockApi(routes(billing()));
+  renderApp(<><App /><Where /></>, '/account?left=1');
+  const status = await screen.findByRole('status', { name: 'Payment' });
+  await waitFor(() => expect(status).toHaveTextContent('No payment details were added.'));
+  await vi.waitFor(() => expect(where.path).toBe('/account'));
+});
+
+test.each([
+  [billing({ state: 'past_due', trialDaysLeft: null, payBy: '2026-12-21', hasPaymentDetails: true }), 'A payment failed. Update the payment details by 2026-12-21; after that day the account is paused until it is paid.', ['Update payment details']],
+  [billing({ state: 'paused', pausedWhy: 'unpaid', trialDaysLeft: null, hasPaymentDetails: true }), 'The account is paused because a payment failed and was not put right. Update the payment details to carry on; everything is still here.', ['Update payment details']],
+  [billing({ state: 'paused', pausedWhy: 'trial', trialDaysLeft: null }), 'Your trial has ended, so the account is paused. Add payment details to carry on; everything is still here.', ['Add payment details']],
+  [billing({ state: 'paused', pausedWhy: 'ended', trialDaysLeft: null, hasPaymentDetails: true }), 'Your plan has ended, so the account is paused. Add payment details to carry on; everything is still here.', ['Add payment details']],
+  [billing({ state: 'paused', pausedWhy: 'operator', trialDaysLeft: null, hasPaymentDetails: true }), 'Shortline has paused this account. Write to support@shortline.example about it; everything is still here.', []],
+  [billing({ state: 'comp', plan: 'farm', trialDaysLeft: null }), 'Your Farm plan was set for you by Shortline. There is nothing to pay.', []],
+  [billing({ state: 'active', trialDaysLeft: null, endsOn: '2027-01-06', hasPaymentDetails: true }), 'Your Starter plan is paid until 2027-01-06 and will not renew. After that day the account is paused until payment details are added.', ['Add payment details']],
+  [billing({ state: 'active', trialDaysLeft: null, startsOn: '2027-01-06', hasPaymentDetails: true }), 'Your Starter plan starts on 2027-01-06. You will not be charged before then.', ['Change plan', 'Payment details and invoices']],
+  [billing({ state: 'active', trialDaysLeft: null, startsOn: '2027-01-06', endsOn: '2027-01-06', hasPaymentDetails: true }), 'Your Starter plan was cancelled before it started, so you will not be charged. After 2027-01-06 the account is paused until payment details are added.', ['Add payment details']],
+])('each state in words, with the buttons it calls for (%#)', async (b, words, buttons) => {
+  mockApi({ ...routes(b), 'POST /api/account/billing/portal': { body: { url: 'https://pay.example/p/1' } } });
+  const user = userEvent.setup();
+  renderApp(<App />, '/account');
+  expect(await screen.findByText(words)).toBeVisible();
+  expect(planButtons()).toEqual(buttons);
+  if (buttons[0] === 'Update payment details' || buttons[0] === 'Change plan') {
+    await user.click(screen.getByRole('button', { name: buttons[0] }));
+    await waitFor(() => expect(went).toEqual(['https://pay.example/p/1']));
+    const sent = fetchMock.requests().filter((r) => r.method === 'POST');
+    expect(sent.map((r) => new URL(r.url, 'http://localhost').pathname)).toEqual(['/api/account/billing/portal']);
+  }
+});
+
+test('Payment details and invoices opens the provider’s own page too', async () => {
+  mockApi({ ...routes(paid, standing()), 'POST /api/account/billing/portal': { body: { url: 'https://pay.example/p/2' } } });
+  const user = userEvent.setup();
+  renderApp(<App />, '/account');
+  await user.click(await screen.findByRole('button', { name: 'Payment details and invoices' }));
+  await waitFor(() => expect(went).toEqual(['https://pay.example/p/2']));
+});
+
+test('the cap is said on the page too; anyone but the owner is told who looks after it, and asked nothing more', async () => {
+  mockApi(routes(billing({ usage: usage(5000) })));
+  const first = renderApp(<App />, '/account');
+  expect(await within(await screen.findByRole('region', { name: 'Records' })).findByText(/^You have used all 5,000 of your records, so no more can be added\./)).toBeVisible();
+  first.unmount();
+  fetchMock.mockClear();
+  mockApi({ 'GET /api/me': { body: { ...owner, isOwner: false } }, 'GET /api/account/standing': { body: standing({ isOwner: false, usage: null }) } });
+  renderApp(<App />, '/account');
+  expect(await screen.findByText('The plan and payments of this account are looked after by Dana Reyes, its owner.')).toBeVisible();
+  expect(screen.queryByRole('button', { name: /payment|plan/i })).toBeNull();
+  expect(fetchMock.requests().some((r) => r.url.endsWith('/api/account/billing'))).toBe(false);
+  await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Account', level: 1 })).toHaveFocus());
+});
+
+test('an account that could not be read says so; Try again keeps focus and shows it when it works', async () => {
+  const gate = mockApiGated({ 'GET /api/me': { body: owner }, 'GET /api/account/standing': { body: standing() },
+    'GET /api/account/billing': { status: 503, body: { error: { code: 'busy', message: 'That took too long. Try again.' } } } }, ['GET /api/account/billing']);
+  const user = userEvent.setup();
+  renderApp(<App />, '/account');
+  gate('GET /api/account/billing').release();
+  expect(await screen.findByRole('alert')).toHaveTextContent("The account couldn't be read. That took too long. Try again.");
+  gate('GET /api/account/billing').after = { body: billing() };
+  const again = screen.getByRole('button', { name: 'Try again' });
+  await user.click(again);
+  expect(again).toHaveFocus();
+  expect(again).toHaveAttribute('aria-disabled', 'true');
+  gate('GET /api/account/billing').release();
+  expect(await screen.findByText('23 days left in your trial')).toBeVisible();
+  await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Account', level: 1 })).toHaveFocus());
+});
+
+test('the page keeps to one column of full-width buttons at least 48 px tall', () => {
+  const css = readFileSync(join(__dirname, '../styles.css'), 'utf8');
+  expect(css).toMatch(/\.account-page button \{[^}]*width: 100%[^}]*min-height: var\(--tap\)/);
+  expect(css).toMatch(/\.account-page \{[^}]*overflow-wrap: anywhere/);
+});

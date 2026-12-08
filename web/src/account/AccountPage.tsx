@@ -1,0 +1,310 @@
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import { BILLING_MESSAGES, capLine, nextPlanText, planLine, stateWords, usedText, type AccountBilling, type Leave, type Standing } from '@shortline/shared/billing';
+import { PLAN_IDS, type PlanId } from '@shortline/shared/plans';
+import { ApiFailure, UNEXPECTED } from '../api/client';
+import { useAuth } from '../auth/AuthProvider';
+import { holdProps, holdTick } from '../tables/hold';
+import { BILLING_KEY, STANDING_KEY, confirmCheckout, leave, openPortal, readBilling, startCheckout, useBilling, useStanding } from './api';
+
+/** What anyone but the owner is told on the account page. */
+export const ACCOUNT_NOT_OWNER = (ownerName: string) => `The plan and payments of this account are looked after by ${ownerName}, its owner.`;
+/** Said when the account's facts could not be read. */
+export const ACCOUNT_UNREAD = (message: string) => `The account couldn't be read. ${message}`;
+/** How often a page that is waiting for the payment provider asks again. */
+export const WAIT_EVERY_MS = 3_000;
+/** How often it asks, the first time included, before it stops and says so. */
+export const WAIT_ASKS = 20;
+
+const LOADING = 'Loading...';
+
+/** What a state calls for: give payment details for a plan, open the provider's own page (two ways in), update them, or nothing. */
+type Offer = 'add' | 'manage' | 'update' | 'none';
+
+function offerOf(b: AccountBilling): Offer {
+  switch (b.state) {
+    case 'trial': return 'add';
+    // A plan that ends, or was cancelled before it started, is paid for no longer: carrying on means giving details again.
+    case 'active': return b.endsOn ? 'add' : b.hasPaymentDetails ? 'manage' : 'none';
+    case 'past_due': return b.hasPaymentDetails ? 'update' : 'none';
+    case 'paused':
+      if (b.pausedWhy === 'trial' || b.pausedWhy === 'ended') return 'add';
+      // Paused by Shortline: paying does not lift it, so nothing is offered; the words say whom to write to.
+      return b.pausedWhy === 'unpaid' && b.hasPaymentDetails ? 'update' : 'none';
+    case 'comp': return 'none';
+  }
+}
+
+/** The words of a failed request to the billing routes; a checkout the provider does not know, or that is not ours, is said plainly. */
+function failureText(err: unknown): string {
+  if (!(err instanceof ApiFailure)) return UNEXPECTED;
+  if (err.code === 'not_found') return BILLING_MESSAGES.back;
+  return err.fields?.checkout ?? err.fields?.plan ?? err.message;
+}
+
+/** Whether the line under the header may now say something else: the state or the cap the answer gives is not the one it was drawn from. */
+const standingMoved = (s: Standing | undefined, b: AccountBilling) => !s || s.state !== b.state || s.usage?.cap !== b.usage.cap;
+
+/**
+ * `/account`: for the owner, the plan, the records used against its cap, the state in words, and the way to the payment
+ * provider's page and back (`?checkout=<id>` coming back from it, `?left=1` having given nothing); for anyone else, who
+ * looks after it. Until there is something to show only a loading line is drawn; the heading comes with what it heads,
+ * and takes focus then, once.
+ */
+export function AccountPage() {
+  const { me } = useAuth();
+  return me?.isOwner ? <OwnerAccount /> : <OthersAccount />;
+}
+
+/** The page's frame: its heading, drawn once `drawn` and focused then, once; never left to the page body. */
+function AccountFrame({ drawn, heading, children }: { drawn: boolean; heading: RefObject<HTMLHeadingElement | null>; children: ReactNode }) {
+  const done = useRef(false);
+  useLayoutEffect(() => {
+    if (done.current || !drawn || !heading.current) return;
+    done.current = true;
+    heading.current.focus();
+  });
+  return (
+    <section className="page account-page">
+      {drawn ? <h1 ref={heading} tabIndex={-1}>Account</h1> : null}
+      {children}
+    </section>
+  );
+}
+
+/** Why a read failed, with Try again: held while the read is out, so it keeps focus. Keyed by the failure, so each is a fresh alert. */
+function Unread({ failure, held, onTryAgain }: { failure: { error: ApiFailure; at: number }; held: boolean; onTryAgain(): void }) {
+  return (
+    <>
+      <p key={failure.at} role="alert" className="form-alert">{ACCOUNT_UNREAD(failure.error.message)}</p>
+      <button type="button" {...holdProps(held)} onClick={() => { if (!held) onTryAgain(); }}>Try again</button>
+    </>
+  );
+}
+
+function OthersAccount() {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const { standing, failure, failedAt, fetching, refetch } = useStanding();
+  // While Try again is out, the failure it answers stays drawn with its button (a read with nothing to show is pending
+  // again while it is out).
+  const [retrying, setRetrying] = useState<{ error: ApiFailure; at: number } | null>(null);
+  if (retrying && !fetching) setRetrying(null);
+  const unread = standing ? null : failure ? { error: failure, at: failedAt } : fetching ? retrying : null;
+  return (
+    <AccountFrame drawn={standing !== undefined || unread !== null} heading={heading}>
+      {standing ? <p>{ACCOUNT_NOT_OWNER(standing.ownerName)}</p>
+        : unread ? <Unread failure={unread} held={fetching} onTryAgain={() => { setRetrying(unread); refetch(); }} />
+        : <p role="status">{LOADING}</p>}
+    </AccountFrame>
+  );
+}
+
+function OwnerAccount() {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const queryClient = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  // What the address said on arrival; both marks are taken out of it at once.
+  const [arrival] = useState(() => {
+    const checkout = params.get('checkout');
+    // An account read before going to the provider is not shown while the way back is asked about.
+    if (checkout) queryClient.removeQueries({ queryKey: BILLING_KEY });
+    return { checkout: checkout || null, left: params.get('left') === '1', marked: params.has('checkout') || params.has('left') };
+  });
+  // Coming back, the account is read from the provider's answer; it is read on its own only when that answer failed.
+  const [readOwn, setReadOwn] = useState(arrival.checkout === null);
+  const billing = useBilling(readOwn);
+  const data = billing.data;
+
+  // A request the person made is out: the one for the provider's page, or Check again. Every button is held meanwhile;
+  // the ref says so at once, so a second press in the same moment sends nothing.
+  const [out, setOut] = useState<'leaving' | 'asking' | null>(null);
+  const outNow = useRef(out);
+  const [failure, setFailure] = useState<{ key: number; text: string } | null>(null);
+  const failures = useRef(0);
+  const [left, setLeft] = useState(false);
+  // The asks counted against WAIT_ASKS (the one on arrival included), the order every ask was sent in, and the latest
+  // one whose answer is drawn: an answer that arrives after a later one's is not drawn over it.
+  const sent = useRef(0);
+  const order = useRef(0);
+  const drawn = useRef(0);
+  // The page asks no more by itself: its asks are used up, or one of them failed.
+  const [spent, setSpent] = useState(false);
+  const [chosen, setChosen] = useState<PlanId | null>(null);
+  const ids = { plan: useId(), records: useId(), plans: useId() };
+
+  const say = (err: unknown) => {
+    failures.current += 1;
+    setFailure({ key: failures.current, text: failureText(err) });
+  };
+  const hold = (what: 'leaving' | 'asking' | null) => {
+    outNow.current = what;
+    setOut(what);
+  };
+
+  /**
+   * Asks whether the provider has confirmed: about the checkout come back from, or, with none, by reading the account.
+   * Only Check again (`press`) holds the buttons; the page's own asks go on beside whatever the person does.
+   */
+  async function ask(by: 'arrival' | 'itself' | 'press') {
+    if (by === 'press') {
+      if (outNow.current) return;
+      hold('asking');
+      setFailure(null);
+    } else {
+      sent.current += 1;
+    }
+    order.current += 1;
+    const mine = order.current;
+    try {
+      const next = arrival.checkout ? await confirmCheckout(arrival.checkout) : await readBilling();
+      if (mine > drawn.current) {
+        drawn.current = mine;
+        queryClient.setQueryData(BILLING_KEY, next);
+        // The line under the header follows a state or a cap that is not the one it was drawn from.
+        if (standingMoved(queryClient.getQueryData<Standing>(STANDING_KEY), next)) void queryClient.invalidateQueries({ queryKey: STANDING_KEY });
+      }
+      if (by !== 'press' && sent.current >= WAIT_ASKS) setSpent(true);
+    } catch (err) {
+      say(err);
+      if (by === 'arrival') setReadOwn(true);
+      if (by === 'itself') setSpent(true);
+    } finally {
+      if (by === 'press') hold(null);
+    }
+  }
+
+  /** Sends the browser to the provider's page that `open` asks for; the page stays held until it has gone. */
+  async function go(open: () => Promise<Leave>) {
+    if (outNow.current) return;
+    hold('leaving');
+    setFailure(null);
+    try {
+      const { url } = await open();
+      leave.to(url);
+    } catch (err) {
+      say(err);
+      hold(null);
+    }
+  }
+
+  // Once, on arrival: the marks are taken out of the address, and the way back is asked about.
+  const arrived = useRef(false);
+  useEffect(() => {
+    if (arrived.current) return;
+    arrived.current = true;
+    if (arrival.marked) {
+      setParams((now) => {
+        const next = new URLSearchParams(now);
+        next.delete('checkout');
+        next.delete('left');
+        return next;
+      }, { replace: true });
+    }
+    if (arrival.left) setLeft(true);
+    if (arrival.checkout) void ask('arrival');
+  }, []); // once, on arrival
+
+  // A page that is waiting asks again by itself every WAIT_EVERY_MS, on a clock of its own (not after each answer), until
+  // its asks are used up; not while the person is on the way to the provider's page.
+  const waiting = data?.waiting === true;
+  useEffect(() => {
+    if (!waiting || spent) return;
+    const timer = setInterval(() => {
+      if (sent.current >= WAIT_ASKS) clearInterval(timer);
+      else if (outNow.current !== 'leaving') void ask('itself');
+    }, WAIT_EVERY_MS);
+    return () => clearInterval(timer);
+  }, [waiting, spent]); // `ask` reads what it needs through refs
+
+  // Coming back to this page from the provider's with the browser's Back can restore it as it was left: held.
+  useEffect(() => {
+    const shown = (e: PageTransitionEvent) => {
+      if (e.persisted) hold(null);
+    };
+    window.addEventListener('pageshow', shown);
+    return () => window.removeEventListener('pageshow', shown);
+  }, []);
+
+  // While Try again is out, the failure it answers stays drawn with its button (a read with nothing to show is pending
+  // again while it is out). Once Try again brings the account, focus goes to the heading, since its button is gone.
+  const [retrying, setRetrying] = useState<{ error: ApiFailure; at: number } | null>(null);
+  if (retrying && !billing.isFetching) setRetrying(null);
+  const unread = data ? null
+    : billing.error ? { error: billing.error, at: billing.errorUpdatedAt }
+    : billing.isFetching ? retrying : null;
+  const afterRetry = useRef(false);
+  useLayoutEffect(() => {
+    if (!afterRetry.current || !data) return;
+    afterRetry.current = false;
+    heading.current?.focus();
+  });
+
+  const words = out === 'leaving' ? BILLING_MESSAGES.leaving
+    : waiting ? (spent ? BILLING_MESSAGES.notYet : BILLING_MESSAGES.waiting)
+    : left ? BILLING_MESSAGES.left
+    : null;
+  // Drawn from the start, while the account is still being read, so it is there before its words.
+  const status = <p role="status" aria-label="Payment" className="account-status">{words}</p>;
+
+  if (!data) {
+    return (
+      <AccountFrame drawn={unread !== null} heading={heading}>
+        {status}
+        {unread ? <Unread failure={unread} held={billing.isFetching} onTryAgain={() => {
+          afterRetry.current = true;
+          setRetrying(unread);
+          void billing.refetch();
+        }} /> : <p role="status">{LOADING}</p>}
+      </AccountFrame>
+    );
+  }
+
+  const offer = offerOf(data);
+  const held = out !== null;
+  const plan = chosen ?? data.plan;
+  const button = (label: string, press: () => void, primary = false) => (
+    <button type="button" className={primary ? 'primary' : undefined} {...holdProps(held)} onClick={() => { if (!held) press(); }}>{label}</button>
+  );
+  const named = (id: PlanId) => `${planLine(id)}${id === data.plan ? ' (your plan)' : ''}`;
+
+  return (
+    <AccountFrame drawn heading={heading}>
+      {status}
+      <section aria-labelledby={ids.plan}>
+        <h2 id={ids.plan}>Plan</h2>
+        <p>{planLine(data.plan)}</p>
+        <p>{stateWords(data)}</p>
+        {failure ? <p key={failure.key} role="alert" className="form-alert">{failure.text}</p> : null}
+        {waiting ? button('Check again', () => void ask('press')) : null}
+        {offer === 'add' ? button('Add payment details', () => void go(() => startCheckout(plan)), true) : null}
+        {offer === 'manage' ? <>{button('Change plan', () => void go(openPortal), true)}{button('Payment details and invoices', () => void go(openPortal))}</> : null}
+        {offer === 'update' ? button('Update payment details', () => void go(openPortal), true) : null}
+      </section>
+      <section aria-labelledby={ids.records}>
+        <h2 id={ids.records}>Records</h2>
+        <p>{usedText(data.usage)}</p>
+        {capLine(data.usage) ? <p>{capLine(data.usage)}</p> : null}
+      </section>
+      <section aria-labelledby={ids.plans}>
+        <h2 id={ids.plans}>Plans</h2>
+        {offer === 'add' ? (
+          <fieldset>
+            <legend>Plan to pay for</legend>
+            {PLAN_IDS.map((id) => (
+              <label key={id} className="check">
+                <input type="radio" name="plan" value={id} checked={plan === id} {...holdTick(held)} onChange={() => { if (!held) setChosen(id); }} />
+                {named(id)}
+              </label>
+            ))}
+          </fieldset>
+        ) : (
+          <>
+            <ul>{PLAN_IDS.map((id) => <li key={id}>{named(id)}</li>)}</ul>
+            <p>{nextPlanText(data.plan)}</p>
+          </>
+        )}
+      </section>
+    </AccountFrame>
+  );
+}

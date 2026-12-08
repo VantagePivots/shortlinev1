@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useLocation } from 'react-router-dom';
-import type { Standing } from '@shortline/shared/billing';
-import { api, onForbidden } from '../api/client';
+import type { AccountBilling, CheckoutBack, Leave, PlanChoice, Standing } from '@shortline/shared/billing';
+import type { PlanId } from '@shortline/shared/plans';
+import { api, onForbidden, type ApiFailure } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 
 export const STANDING_KEY = ['standing'] as const;
@@ -13,11 +14,11 @@ export const BILLING_KEY = ['billing'] as const;
  * address changes after that minute. A read that fails shows nothing and is not tried again: the server refuses what it
  * must whatever the page shows.
  */
-export function useStanding(): { standing: Standing | undefined; refetch(): void } {
+export function useStanding(): { standing: Standing | undefined; failure: ApiFailure | null; failedAt: number; fetching: boolean; refetch(): void } {
   const { me } = useAuth();
   const queryClient = useQueryClient();
   const { pathname } = useLocation();
-  const query = useQuery({
+  const query = useQuery<Standing, ApiFailure>({
     queryKey: STANDING_KEY,
     queryFn: () => api<Standing>('GET', '/api/account/standing'),
     enabled: me !== null,
@@ -37,5 +38,32 @@ export function useStanding(): { standing: Standing | undefined; refetch(): void
   }, [pathname, queryClient]);
 
   const { refetch } = query;
-  return { standing: query.data, refetch: () => void refetch() };
+  return { standing: query.data, failure: query.error, failedAt: query.errorUpdatedAt, fetching: query.isFetching, refetch: () => void refetch() };
 }
+
+/** Where the browser is sent to the payment provider's page; an object so a test can watch it. */
+export const leave = {
+  to(url: string): void {
+    window.location.assign(url);
+  },
+};
+
+/** Reads the account page's facts. */
+export const readBilling = () => api<AccountBilling>('GET', '/api/account/billing');
+
+/** The account page's facts, for the owner; asked for only while `enabled`. */
+export function useBilling(enabled: boolean): UseQueryResult<AccountBilling, ApiFailure> {
+  return useQuery<AccountBilling, ApiFailure>({
+    queryKey: BILLING_KEY,
+    queryFn: readBilling,
+    enabled,
+    retry: false,
+  });
+}
+
+/** Opens the provider's page where payment details are given for `plan`. */
+export const startCheckout = (plan: PlanId) => api<Leave>('POST', '/api/account/billing/checkout', { plan } satisfies PlanChoice);
+/** Opens the provider's own page of payment details, invoices and the plan. */
+export const openPortal = () => api<Leave>('POST', '/api/account/billing/portal');
+/** Asks the provider about the checkout the browser came back from; answers the account as it is after that. */
+export const confirmCheckout = (checkout: string) => api<AccountBilling>('POST', '/api/account/billing/confirm', { checkout } satisfies CheckoutBack);

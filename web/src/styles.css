@@ -37,6 +37,17 @@ main { max-width: 640px; margin: 0 auto; padding: 16px; }
 .account-line[data-tone='warn'] { border-color: #8a5300; background: #fff3d9; }
 .account-line[data-tone='stop'] { border-color: var(--danger); background: var(--danger-bg); }
 @media print { .account-line { display: none !important; } }
+.who > a { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--paper); font-weight: 600; }
+.who > a, .who > button { flex: none; white-space: nowrap; }
+.account-page { overflow-wrap: anywhere; }
+.account-page section { margin-bottom: 24px; }
+.account-page p { margin: 0 0 12px; }
+.account-page .account-status:empty { margin: 0; }
+.account-page button { width: 100%; min-height: var(--tap); margin-bottom: 12px; }
+.account-page fieldset { margin: 0 0 12px; padding: 0; border: 0; min-width: 0; }
+.account-page legend { padding: 0; margin-bottom: 4px; font-weight: 600; }
+.account-page ul { margin: 0 0 12px; padding-left: 20px; }
+.account-page [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .account { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 h1 { font-size: 1.5rem; margin: 8px 0 16px; }

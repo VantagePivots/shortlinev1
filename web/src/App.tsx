@@ -28,6 +28,7 @@ import { SeeAsBanner } from './roles/SeeAsBanner';
 import { RecordPage } from './tables/RecordPage';
 import { TablePage } from './tables/TablePage';
 import { AccountLine } from './account/AccountLine';
+import { AccountPage } from './account/AccountPage';
 
 function Header() {
   const { me, signOut } = useAuth();
@@ -47,6 +48,7 @@ function Header() {
       {me ? (
         <div className="who">
           <span className="account">{me.accountName}</span>
+          <Link to="/account">Account</Link>
           {/* A page with something typed asks first, as it does before any other leave. */}
           <button type="button" onClick={() => askBeforeLeaving(() => void leave())}>Sign out</button>
         </div>
@@ -92,6 +94,7 @@ export function App() {
         <Route path="/verify" element={<VerifyPage />} />
         <Route path="/signin" element={<SignInPage />} />
         <Route path="/accept-invite" element={<AcceptInvitePage />} />
+        <Route path="/account" element={<RequireSignIn><AccountPage /></RequireSignIn>} />
         <Route path="/" element={<RequireSignIn><AppListPage /></RequireSignIn>} />
         <Route path="/apps/:appId" element={<RequireSignIn><AppPage /></RequireSignIn>} />
         <Route path="/apps/:appId/automations/new" element={<RequireSignIn><AutomationDesigner /></RequireSignIn>} />
