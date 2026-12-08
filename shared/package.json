@@ -6,6 +6,8 @@
   "types": "./src/types.ts",
   "exports": {
     ".": "./src/types.ts",
+    "./plans": "./src/plans.ts",
+    "./billing": "./src/billing.ts",
     "./formula": "./src/formula/index.ts",
     "./forms": "./src/forms.ts",
     "./files": "./src/files.ts",

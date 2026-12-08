@@ -48,9 +48,9 @@ export interface Person { userId: string; name: string }
 export type AppRole = 'owner' | 'admin' | 'member';
 /**
  * `role` and `timeZone` (the account's time zone, the same for every app): always sent by GET /api/apps; a create and a
- * rename answer the app alone.
+ * rename answer the app alone. `frozen`: sent only while the account is paused.
  */
-export interface AppDef { id: string; name: string; role?: AppRole; timeZone?: string }
+export interface AppDef { id: string; name: string; role?: AppRole; timeZone?: string; frozen?: true }
 /** One file of an attachment field as a record carries it. `contentType` is what the server found the file to be. */
 export interface AttachmentValue { id: string; name: string; size: number; contentType: string; hasThumb: boolean }
 export type CellValue = string | number | boolean | LinkValue | AttachmentValue[] | null; // date travels as 'YYYY-MM-DD'
