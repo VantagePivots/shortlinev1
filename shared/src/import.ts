@@ -68,6 +68,8 @@ export interface ImportCheck {
   first: ImportProblem[];               // at most IMPORT_LIMITS.problemsShown
   monthFirst: boolean;                  // a date such as 03/04/2025 was read, month first
   rounded: number;                      // numbers that had more than 6 decimal places
+  /** How many more records the account has room for, present only when `ready` is more than that: the file would not fit. */
+  room?: number;
   /** How many of the table's automations are on and can be set off by a record added (when added, or on coming to meet their conditions), as they are now. */
   automationCount: number;
   /** Their names, in the app's order, for a person who may design the app; [] for anyone else. */

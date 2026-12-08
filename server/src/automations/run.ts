@@ -12,6 +12,7 @@ import { todayIn } from '@shortline/shared/forms';
 import type { AccessContext } from '../access/authorize.js';
 import { automationContext } from '../access/context.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
+import { CapReached } from '../billing/counts.js';
 import { AppError } from '../errors.js';
 import { cellOf, type ExportValue } from '../export/rows.js';
 import { isForeignKeyViolation } from '../lib/common.js';
@@ -282,7 +283,8 @@ async function act(r: Running, action: StoredAction, cause: WriteCause): Promise
       const made = await store.createFor(r.auto, target, set, cause);
       return { status: 'done', text: made.already ? RUN_MESSAGES.alreadyDone : runWords.added(target.name, made.label), wrote: true };
     } catch (err) {
-      return { status: 'failed', text: refused(err, target, 'add') };
+      // The cap's refusal is nothing of the automation's making: the run fails, but never counts toward turning it off.
+      return { status: 'failed', text: refused(err, target, 'add'), ...(err instanceof CapReached ? { uncounted: true as const } : {}) };
     }
   }
   if (r.run.recordId === null) throw new Error('An action that changes a record was run with no record');

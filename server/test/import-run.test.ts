@@ -934,3 +934,48 @@ test('an import\'s run reads its table\'s automations once it holds the table: a
     { automation_id: office.id, record_id: t1 }, { automation_id: yard.id, record_id: t1 }, { automation_id: heavy.id, record_id: t1 },
     { automation_id: office.id, record_id: t5 }, { automation_id: yard.id, record_id: t5 }]);
 });
+
+test('a file that does not fit is told so at the check and refused whole at the run; with room it is added', async () => {
+  const t = await setup();
+  const { s } = t;
+  const count = async () => (await s.h.pool.query<{ n: number }>('select record_count::int as n from core.billing where account_id = $1', [s.ctx.accountId])).rows[0]!.n;
+  await s.h.pool.query('update core.billing set record_cap = record_count + 2 where account_id = $1', [s.ctx.accountId]);
+  const five = Array.from({ length: 5 }, (_, i) => ['T-1', '2025-10-03', 'North 40', 'Truck 1', '1', '1', '', '', ''].map((c, n) => (n === 0 ? `T-${i + 1}` : c)));
+  const view = (await t.check(await t.upload(csvOf(NAMES, five)))).json() as ImportView;
+  expect(view.check).toMatchObject({ ready: 5, room: 2 });
+  expect((await t.call('GET', `/api/imports/${view.id}`)).json().check).toMatchObject({ ready: 5, room: 2 });
+  const before = await count();
+  const res = await t.run(view, 5);
+  expect([res.statusCode, res.json()]).toEqual([403, { error: { code: 'forbidden',
+    message: `This file has 5 lines ready and the account has room for 2 more records (it has used ${before} of its ${before + 2}), so nothing was added. Import a smaller file, delete records you no longer need, or move up a plan on the Account page.` } }]);
+  expect([await count(), await t.state(view.id)]).toEqual([before, 'checked']);
+  await s.h.pool.query('update core.billing set record_cap = null where account_id = $1', [s.ctx.accountId]);
+  expect((await t.run(view, 5)).json().result).toMatchObject({ added: 5 });
+  expect(await count()).toBe(before + 5);
+});
+
+test('a file that fits at its check is refused whole when another add took the room while it ran: nothing is added, and the import is still checked', async () => {
+  const t = await setup();
+  const { s } = t;
+  await s.h.pool.query('update core.billing set record_cap = record_count + 2 where account_id = $1', [s.ctx.accountId]);
+  const view = (await t.check(await t.upload(t.file))).json() as ImportView;
+  expect(view.check).toMatchObject({ ready: 2 });
+  expect(view.check).not.toHaveProperty('room');
+  // Another add takes one of the two places after the run's own look at the room, just before its records are counted.
+  const query = pg.Client.prototype.query;
+  let taken = false;
+  vi.spyOn(pg.Client.prototype, 'query').mockImplementation(async function (this: pg.Client, ...args: unknown[]) {
+    const text = typeof args[0] === 'string' ? args[0] : String((args[0] as { text?: unknown })?.text);
+    if (!taken && /from core\.billing where account_id = \$1 for no key update/.test(text)) {
+      taken = true;
+      await s.store.create(s.ctx, s.units, { [s.f.unitName]: 'West 20' });
+    }
+    return (query as (...a: unknown[]) => unknown).apply(this, args);
+  } as typeof query);
+  const res = await t.run(view, 2);
+  expect(taken).toBe(true);
+  expect([res.statusCode, res.json().error.code]).toEqual([403, 'forbidden']);
+  expect(res.json().error.message).toMatch(/^This file has 2 lines ready and the account has room for 1 more record \(it has used \d+ of its \d+\), so nothing was added\./);
+  expect(await t.state(view.id)).toBe('checked');
+  expect((await t.loads()).length).toBe(0);
+});

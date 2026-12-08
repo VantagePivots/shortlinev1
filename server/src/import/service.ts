@@ -31,7 +31,8 @@ import { isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/autho
 import { resolveAppContext, resolveTableContext, type Caller } from '../access/context.js';
 import { seenTable } from '../access/seen.js';
 import { automationsSetOffByAdding, automationsTold } from '../automations/service.js';
-import { counterOf, reserve } from '../billing/counts.js';
+import { importFitsText } from '@shortline/shared/billing';
+import { CapReached, counterOf, reserve, roomOf, whoIs } from '../billing/counts.js';
 import { rollbackFailure, transactionOn, withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { csvCell } from '../export/csv.js';
@@ -407,6 +408,7 @@ function viewOf(row: ImportRow, target: TableTarget | null, automations: Automat
   const check = row.checked === null ? null : {
     ready: row.checked.ready, problemLines: row.checked.problemLines, first: row.checked.first, monthFirst: row.checked.monthFirst, rounded: row.checked.rounded,
     automationCount: automations.count, automations: [...automations.names],
+    ...(row.checked.room === undefined ? {} : { room: row.checked.room }),
   };
   return {
     id: row.id, appId: row.app_id, state: row.state, sourceVersion: row.source_version,
@@ -981,6 +983,8 @@ export async function checkImport(deps: ImportDeps, me: Caller, importId: string
         await writeProblemFile(deps.files, fileKey(ctx.accountId, fileId), [PROBLEM_COLUMNS.line, PROBLEM_COLUMNS.problem, ...names],
           judgeFile(deps, ctx, row, judging, checked), row.source.separator ?? ',');
         kept = checked.problemLines > 0 ? fileId : null;
+        const { room } = await roomOf(deps.pool, ctx.accountId);
+        if (checked.ready > room) checked.room = room;
         const rows = await briefly<ImportRow & { replaced: string | null }>(deps.pool,
           `with old as (select problems_file_id as replaced from core.imports where id = $1 and state in ('uploaded', 'checked') for update)
            update core.imports set setup = $2::jsonb, state = 'checked', checked = $3::jsonb, problems_file_id = $5
@@ -1150,6 +1154,8 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
     } else {
       throw changed();
     }
+    // Refused whole, before anything is read or taken, when the account has no room for every ready line.
+    await refuseIfNoRoom(deps, ctx, ready!);
     const numbers = numbersOf(row);
     const finder = new LinkFinder(deps.store, ctx);
     const judged = (line: SheetLine, made: Into) => judgeLine(line, made.columns, made.bulk.problems, made.fields, finder, numbers);
@@ -1239,6 +1245,8 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
             // Nothing was added: the import is checked again. Should this fail, the next read of it sets it back.
             await client.query(`update core.imports set state = 'checked' where id = $1 and state = 'importing'`, [row.id]).catch(() => undefined);
           }
+          // Another add took the room since the run looked: refused as before, from the room there is now.
+          if (err instanceof CapReached) throw await noRoom(deps, ctx, ready!);
           // The new table refused as the designer refuses it: its name taken since the check, or a field it can't have.
           if (err instanceof Unmade) throw err.answer;
           // The file took too long to read: said so, not as a change since the check.
@@ -1266,6 +1274,18 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
     done.made.bulk.committed();
     return viewOf(done.row, target, await automationsTold(ctx, setOff, deps.log));
   }, WORDS);
+}
+
+/** Why a file of `ready` lines is refused, in words for whoever ran it, from the room the account has now. */
+async function noRoom(deps: ImportDeps, ctx: AccessContext, ready: number): Promise<AppError> {
+  const { records, cap, room } = await roomOf(deps.pool, ctx.accountId);
+  return new AppError('forbidden', importFitsText({ ready, room, records, cap }, await whoIs(deps.pool, counterOf(ctx))));
+}
+
+/** Throws `noRoom` when the account has less room than the file has ready lines. */
+async function refuseIfNoRoom(deps: ImportDeps, ctx: AccessContext, ready: number): Promise<void> {
+  const { room } = await roomOf(deps.pool, ctx.accountId);
+  if (ready > room) throw await noRoom(deps, ctx, ready);
 }
 
 /** What a run adds into once its transaction is open: the table, the store's add for it, and the columns that go into its fields. */

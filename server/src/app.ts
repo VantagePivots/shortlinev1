@@ -16,6 +16,8 @@ import { registerImportRoutes } from './import/routes.js';
 import { registerReportRoutes } from './reports/routes.js';
 import { registerRoleRoutes } from './roles/routes.js';
 import { registerAutomationRoutes } from './automations/routes.js';
+import { setPublicUrl } from './billing/counts.js';
+import { registerBillingRoutes } from './billing/routes.js';
 import { Outbox } from './automations/outbox.js';
 import type { Worker } from './automations/worker.js';
 import { MSG_UNREADABLE } from './lib/common.js';
@@ -120,7 +122,9 @@ export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstanc
     });
   }
 
+  setPublicUrl(deps.config.publicUrl);
   app.register(async (instance) => registerAuthRoutes(instance, deps));
+  app.register(async (instance) => registerBillingRoutes(instance, deps));
 
   app.register(async (instance) => registerAccountRoutes(instance, deps));
   // Every route that writes records queues the runs of the automations they set off here.

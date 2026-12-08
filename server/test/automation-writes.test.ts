@@ -266,3 +266,13 @@ test('an amount an automation adds is trimmed as a person\'s number is', async (
   for (const junk of ['   ', ' 1 2 ']) await refused(add(junk), { [m.f.inventory]: 'Enter a number' });
   expect(await inventory(m)).toBe('1004.5');
 });
+
+test('an automation that adds a record at the cap fails in the cap’s words, and adds nothing', async () => {
+  const m = await buildFarm(makeHarness);
+  const a = await m.automate(m.loads, 'Add net', addNet(m));
+  await m.h.pool.query('update core.billing set record_cap = record_count where account_id = $1', [m.ctx.accountId]);
+  const auto = automationContext(m.ctx.accountId, m.appId, a.id);
+  await expect(m.store.createFor(auto, m.units, { [m.f.unitName]: 'West 20' }, await running(m, a.id))).rejects.toMatchObject({
+    code: 'forbidden', message: expect.stringMatching(/so this one was not added\. Delete records you no longer need, or ask .+, the account's owner, to move up a plan\.$/) });
+  expect((await m.store.list(m.ctx, m.units, {})).items).toHaveLength(2);
+});
