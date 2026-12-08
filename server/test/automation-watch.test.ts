@@ -62,6 +62,7 @@ test('a load added queues a run for each automation of its table that is on and 
   expect(await runs(m)).toHaveLength(3);
   // The run and the record are one transaction: when queueing fails after its insert, neither is there.
   const failing: WriteWatcher = { forTable: (id) => m.h.outbox.forTable(id), queued: () => undefined,
+    applied: (k) => m.h.outbox.applied(k), noteEffect: (c, k, w) => m.h.outbox.noteEffect(c, k, w),
     enqueue: async (c, appId, fired) => { await m.h.outbox.enqueue(c, appId, fired); throw Object.assign(new Error('cut off'), { code: '57014' }); } };
   const store = new RecordStore(m.h.pool, authorize, { now: () => NOW, watch: failing });
   await expect(store.create(m.ctx, m.loads, { [m.f.ticket]: 'lost', [m.f.unit]: m.r.north.id })).rejects.toMatchObject({ code: 'busy' });
@@ -224,6 +225,7 @@ test('an update and the runs it queues are one transaction, and it asks of autom
   expect(await names(m)).toEqual(['Hours']);
   // When queueing fails, the change is not kept either.
   const failing: WriteWatcher = { forTable: (id) => m.h.outbox.forTable(id), queued: () => undefined,
+    applied: (k) => m.h.outbox.applied(k), noteEffect: (c, k, w) => m.h.outbox.noteEffect(c, k, w),
     enqueue: async (c, appId, fired) => { await m.h.outbox.enqueue(c, appId, fired); throw Object.assign(new Error('cut off'), { code: '57014' }); } };
   const store = new RecordStore(m.h.pool, authorize, { now: () => NOW, watch: failing });
   await expect(store.update(m.ctx, m.orders, order.id, order.version, { [m.f.hours]: '5' })).rejects.toMatchObject({ code: 'busy' });
@@ -393,6 +395,7 @@ test('an automation deleted, or turned off, while a save it would set off is und
   await m.automate(m.loads, 'Staying', addNet(m));
   // Between the save's first look at the table's automations and its transaction, one is deleted and one turned off.
   const racing: WriteWatcher = { enqueue: (c, appId, fired) => m.h.outbox.enqueue(c, appId, fired), queued: () => undefined,
+    applied: (k) => m.h.outbox.applied(k), noteEffect: (c, k, w) => m.h.outbox.noteEffect(c, k, w),
     forTable: async (id) => {
       const found = await m.h.outbox.forTable(id);
       await deleteAutomation(m.h.pool, m.ctx, gone.id);

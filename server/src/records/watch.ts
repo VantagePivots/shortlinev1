@@ -9,6 +9,9 @@ export interface Watched { id: string; kind: WriteEvent; fieldIds: string[]; fil
 /** A run to queue. `judged` false: the automation's conditions did not fit its table, so it was not judged and its run will say so. */
 export interface Fired { automationId: string; recordId: string; event: WriteEvent; judged: boolean; depth: number; causeRunId: string | null }
 
+/** The run and the action that make a write: what the write is noted under, how deep its runs are, and the record its run is for. */
+export interface WriteCause { runId: string; actionId: string; automationId: string; depth: number; forRecord: { tableId: string; recordId: string } | null }
+
 export interface WriteWatcher {
   /** The automations of the table that are on and that a record write can set off, in the app's order. Asked before the write's transaction. */
   forTable(tableId: string): Promise<Watched[]>;
@@ -16,4 +19,8 @@ export interface WriteWatcher {
   enqueue(c: PoolClient, appId: string, fired: Fired[]): Promise<number>;
   /** After a write's transaction committed with runs queued. */
   queued(): void;
+  /** The record an earlier delivery of the same action wrote, or null. Asked before the write. */
+  applied(cause: WriteCause): Promise<{ tableId: string; recordId: string } | null>;
+  /** Inside the write's transaction, as its last statement: notes that the action of `cause` wrote this record. A unique violation means another delivery got there first. */
+  noteEffect(c: PoolClient, cause: WriteCause, wrote: { tableId: string; recordId: string }): Promise<void>;
 }

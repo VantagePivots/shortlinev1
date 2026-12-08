@@ -2,7 +2,7 @@
 // queued exactly when its record is saved.
 import { AUTOMATION_LIMITS, RUN_MESSAGES } from '@shortline/shared/automations';
 import type { Pool, PoolClient } from '../db.js';
-import type { Fired, Watched, WriteEvent, WriteWatcher } from '../records/watch.js';
+import type { Fired, Watched, WriteCause, WriteEvent, WriteWatcher } from '../records/watch.js';
 
 const isTextList = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string');
 
@@ -50,5 +50,20 @@ export class Outbox implements WriteWatcher {
 
   queued(): void {
     this.onQueued();
+  }
+
+  async applied(cause: WriteCause): Promise<{ tableId: string; recordId: string } | null> {
+    const { rows } = await this.pool.query<{ table_id: string; record_id: string }>(
+      'select table_id, record_id::text as record_id from core.automation_effects where run_id = $1 and action_id = $2 and part = 0',
+      [cause.runId, cause.actionId],
+    );
+    const row = rows[0];
+    return row ? { tableId: row.table_id, recordId: row.record_id } : null;
+  }
+
+  /** Its primary key is what makes a write once only: a second delivery of the action meets it and is rolled back. */
+  async noteEffect(c: PoolClient, cause: WriteCause, wrote: { tableId: string; recordId: string }): Promise<void> {
+    await c.query('insert into core.automation_effects (run_id, action_id, part, table_id, record_id) values ($1, $2, 0, $3, $4)',
+      [cause.runId, cause.actionId, wrote.tableId, wrote.recordId]);
   }
 }

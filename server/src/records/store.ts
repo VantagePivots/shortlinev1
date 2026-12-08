@@ -15,7 +15,7 @@ import { accountTimeZone } from '../accounts/timeZone.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { deleteRecordFiles, filesOfRecords, findFile, setRecordFiles, type FileRow } from '../files/records.js';
-import { appChanging, isForeignKeyViolation, isQueryCanceled, isUuid, notFound, pgCode } from '../lib/common.js';
+import { NUMBER_PATTERN, appChanging, isForeignKeyViolation, isQueryCanceled, isUniqueViolation, isUuid, notFound, pgCode } from '../lib/common.js';
 import { hasColumn } from '../schema/fieldTypes.js';
 import { getTables, type Queryable } from '../schema/load.js';
 import { columnName, fieldIdFromConstraint, qualified, quoteIdent } from '../tenant/names.js';
@@ -25,7 +25,7 @@ import { Params } from './params.js';
 import { trimNumber, type ExportRecord } from '../export/rows.js';
 import { ValueLevel, foldText, groupSql, totalSql, type GroupSql } from './reportSql.js';
 import { buildReadPlan, relatedTableIds, rowToDto, rowToExport, type ReadPlan, type Related, type RelatedTable, type SortCast } from './readPlan.js';
-import type { Fired, Watched, WriteWatcher } from './watch.js';
+import type { Fired, Watched, WriteCause, WriteWatcher } from './watch.js';
 import { FIELD_REQUIRED, checkFileIds, checkValue, isMissingInput, validateRecordInput, type Validated } from './validate.js';
 
 export interface ListOptions {
@@ -61,6 +61,17 @@ const leftEmpty = (input: Record<string, unknown>, id: string): boolean =>
   !Object.hasOwn(input, id) || input[id] === undefined || input[id] === null || input[id] === '';
 
 const LINK_GONE = 'That record no longer exists';
+
+/** What a sum an automation adds to a number field answers when it would not fit the field (`numeric(21,6)`). */
+export const NUMBER_TOO_LARGE = 'That number is too large for this field';
+/** The smallest size a number field cannot hold: its values have at most 15 digits before the point. */
+const TOO_LARGE_AT = '1000000000000000';
+/** The words `validateRecordInput` gives a value that is not a number, and a value for a field the writer may not change. */
+const ENTER_NUMBER = 'Enter a number';
+const READ_ONLY = "You can't change this field";
+
+/** What a once-only write answers: the record written and its name; `already` when an earlier delivery of the same action had written it (the name is then not read). */
+export interface OnceWrite { id: string; label: string; already: boolean }
 
 /** The most values Postgres takes bound to one statement. */
 export const MAX_BOUND_VALUES = 65_535;
@@ -102,10 +113,11 @@ interface Judging {
 interface SaveReads { tables: ReadonlyMap<string, TableDef>; timeZone: string }
 
 /**
- * An update as its automations see it: the record, the version the writer read, the record filter of their `change`
+ * An update as its automations see it: the record, the version the writer read (null for `changeFor`, which asks
+ * none and holds the row itself), the record filter of their `change`
  * decision, the fields they send values for, and the attachment fields they send a list of files for.
  */
-interface Change { id: string; version: number; filter: Decision['recordFilter']; sent: ReadonlySet<string>; files: readonly string[] }
+interface Change { id: string; version: number | null; filter: Decision['recordFilter']; sent: ReadonlySet<string>; files: readonly string[] }
 
 /**
  * The record as an update found it, under its row's lock: `snap`, its stored values and the files of the attachment
@@ -116,13 +128,14 @@ interface Before { snap: string; met: ReadonlyMap<string, boolean> }
 /**
  * What a save does for its automations. An update first calls `before`, inside its transaction and ahead of its own
  * statement: undefined when the record is not there to change at the version given (the update will match nothing).
+ * A change with no version (`changeFor`) holds the row itself and gives `before` the snapshot it read (`held`).
  * `after` runs once the record and its files are written, with what `before` found (null for a new record); `committed`
  * after the commit.
  */
 interface Watching {
   /** What judging read before the transaction, for the read-back to use rather than read again. */
   reads: SaveReads | null;
-  before(c: PoolClient): Promise<Before | undefined>;
+  before(c: PoolClient, held?: string): Promise<Before | undefined>;
   after(c: PoolClient, recordId: string, before: Before | null): Promise<void>;
   committed(): void;
 }
@@ -624,15 +637,21 @@ export class RecordStore {
    * - one whose conditions are not sound fires as if it had none, unjudged.
    * `committed` tells the watcher after the commit, when anything was queued. Nothing of it reaches the writer's
    * answer: the record is read back under their own decision, as without it.
+   *
+   * A write an automation's run makes (`cause`) queues its runs one deeper than that run, naming it as their cause, and
+   * never sets off that automation on the record the run is for: an automation that changes its own record does not set
+   * itself off again. A person's write (`cause` null) queues them at depth 1.
    */
-  private async watchFor(ctx: AccessContext, table: TableDef, change: Change | null): Promise<Watching | null> {
+  private async watchFor(ctx: AccessContext, table: TableDef, change: Change | null, cause: WriteCause | null = null): Promise<Watching | null> {
     const watch = this.watch;
     if (!watch) return null;
     const found = await this.guarded(() => watch.forTable(table.id));
     const may = (a: Watched) => (change
       ? a.kind === 'reaches' || (a.kind === 'changed' && (a.fieldIds.length === 0 || a.fieldIds.some((id) => change.sent.has(id))))
       : a.kind === 'added' || a.kind === 'reaches');
-    let autos = found.filter(may);
+    const own = (a: Watched, recordId: string): boolean => cause !== null && a.id === cause.automationId
+      && cause.forRecord !== null && cause.forRecord.tableId === table.id && cause.forRecord.recordId === recordId;
+    let autos = found.filter((a) => may(a) && !(change && own(a, change.id)));
     if (autos.length === 0) return null;
     const judging = await this.guarded(() => this.judging(ctx, table, autos));
     if (change) autos = autos.filter((a) => a.kind === 'changed' || judging.sound.has(a.id));
@@ -641,20 +660,16 @@ export class RecordStore {
     const target = qualified(ctx.accountId, table.id);
     // A field's key in the record's JSON is its column's name; an attachment field the update sends is given one too.
     const byKey = new Map(table.fields.filter((f) => hasColumn(f.type) || change?.files.includes(f.id)).map((f) => [columnName(f.id), f.id]));
-    const withFiles = (p: Params): string => {
-      if (!change || change.files.length === 0) return 'to_jsonb(r)';
-      const lists = change.files.map((id) => `${p.add(columnName(id))}::text, (select coalesce(jsonb_agg(f.id order by f.attached_at, f.id), '[]'::jsonb)
-        from core.files f where f.account_id = ${p.add(ctx.accountId)} and f.table_id = ${p.add(table.id)} and f.record_id = r.id
-          and f.field_id = ${p.add(id)}::uuid)`);
-      return `(to_jsonb(r) || jsonb_build_object(${lists.join(', ')}))`;
-    };
+    const withFiles = (p: Params): string => this.snapshot(ctx, table, change?.files ?? [], p);
     let hold: { sql: string; values: unknown[] } | null = null;
     let differ: { sql: string; values: unknown[]; snapAt: number; idAt: number } | null = null;
     if (change) {
-      const p = new Params();
-      const where = [`r.id = ${p.add(change.id)}::bigint`, `r.version = ${p.add(change.version)}::integer`];
-      if (change.filter) where.push(p.fragment(change.filter));
-      hold = { sql: `select ${withFiles(p)}::text as snap from ${target} as r where ${where.join(' and ')} for update`, values: this.bound(p) };
+      if (change.version !== null) {
+        const p = new Params();
+        const where = [`r.id = ${p.add(change.id)}::bigint`, `r.version = ${p.add(change.version)}::integer`];
+        if (change.filter) where.push(p.fragment(change.filter));
+        hold = { sql: `select ${withFiles(p)}::text as snap from ${target} as r where ${where.join(' and ')} for update`, values: this.bound(p) };
+      }
       if (autos.some((a) => a.kind === 'changed')) {
         const q = new Params();
         const snapAt = q.values.length;
@@ -672,12 +687,17 @@ export class RecordStore {
     let queued = 0;
     return {
       reads: judging.reads,
-      before: async (c) => {
-        if (!hold || !change) throw new Error('only an update is held before it is written');
-        const row = (await c.query<{ snap: string }>(hold.sql, hold.values)).rows[0];
-        if (!row) return undefined;
+      before: async (c, held) => {
+        if (!change) throw new Error('only an update is held before it is written');
+        let snap = held;
+        if (snap === undefined) {
+          if (!hold) throw new Error('a change with no version holds its record itself');
+          const row = (await c.query<{ snap: string }>(hold.sql, hold.values)).rows[0];
+          if (!row) return undefined;
+          snap = row.snap;
+        }
         const met = autos.some((a) => a.kind === 'reaches') ? await judging.verdicts(c, change.id) : new Map<string, boolean>();
-        return { snap: row.snap, met };
+        return { snap, met };
       },
       after: async (c, recordId, before) => {
         let changed = new Set<string>();
@@ -694,10 +714,11 @@ export class RecordStore {
         const met = due.some((a) => judging.sound.has(a.id)) ? await judging.verdicts(c, recordId) : new Map<string, boolean>();
         const fired: Fired[] = [];
         for (const a of due) {
+          if (own(a, recordId)) continue;
           const judged = judging.sound.has(a.id);
           if (judged && met.get(a.id) === false) continue;
           if (judged && a.kind === 'reaches' && before?.met.get(a.id) === true) continue;
-          fired.push({ automationId: a.id, recordId, event: a.kind, judged, depth: 1, causeRunId: null });
+          fired.push({ automationId: a.id, recordId, event: a.kind, judged, depth: cause ? cause.depth + 1 : 1, causeRunId: cause?.runId ?? null });
         }
         queued = await watch.enqueue(c, ctx.appId, fired);
       },
@@ -705,6 +726,18 @@ export class RecordStore {
         if (queued > 0) watch.queued();
       },
     };
+  }
+
+  /**
+   * The record's row as JSON, keyed by column name, over the alias `r`; with `files`, each of those attachment fields
+   * gains a key of its own holding its files' ids in the order the store keeps them, so a change of files is a change.
+   */
+  private snapshot(ctx: AccessContext, table: TableDef, files: readonly string[], p: Params): string {
+    if (files.length === 0) return 'to_jsonb(r)';
+    const lists = files.map((id) => `${p.add(columnName(id))}::text, (select coalesce(jsonb_agg(f.id order by f.attached_at, f.id), '[]'::jsonb)
+      from core.files f where f.account_id = ${p.add(ctx.accountId)} and f.table_id = ${p.add(table.id)} and f.record_id = r.id
+        and f.field_id = ${p.add(id)}::uuid)`);
+    return `(to_jsonb(r) || jsonb_build_object(${lists.join(', ')}))`;
   }
 
   /**
@@ -888,6 +921,13 @@ export class RecordStore {
    * to, so one deleted in the moment between is told the same way.
    */
   async create(ctx: AccessContext, table: TableDef, input: Record<string, unknown>, opts: { set?: Record<string, unknown> } = {}): Promise<RecordDto> {
+    return this.createRecord(ctx, table, input, opts, null);
+  }
+
+  /** `create`, and with `cause` an automation's: its runs queued as `watchFor` says, and the write noted as its last statement. */
+  private async createRecord(
+    ctx: AccessContext, table: TableDef, input: Record<string, unknown>, opts: { set?: Record<string, unknown> }, cause: WriteCause | null,
+  ): Promise<RecordDto> {
     const decision = await this.decide(ctx, table, 'add');
     const view = await this.decide(ctx, table, 'view');
     const fields = this.visibleFields(table, decision);
@@ -948,13 +988,14 @@ export class RecordStore {
       vals.push(p.add(value));
     }
     const sql = `insert into ${qualified(ctx.accountId, table.id)} (${cols.join(', ')}) values (${vals.join(', ')}) returning id::text as id`;
-    const watching = await this.watchFor(ctx, table, null);
+    const watching = await this.watchFor(ctx, table, null, cause);
     const made = (await this.writeAndRead(ctx, table, view, async (c) => {
       const gone = await this.goneLinks(c, ctx, table, givenLinks, true);
       if (gone.length > 0) throw linksGone(gone);
       const row = (await c.query<Row>(sql, this.bound(p))).rows[0]!;
       await this.saveFiles(c, ctx, table, String(row.id), files);
       await watching?.after(c, String(row.id), null);
+      if (cause) await this.watch?.noteEffect(c, cause, { tableId: table.id, recordId: String(row.id) });
       return row;
     }, watching?.reads))!;
     watching?.committed();
@@ -1022,6 +1063,137 @@ export class RecordStore {
     const found = await this.guarded(() => this.pool.query(`select 1 from ${target} where ${exists.join(' and ')}`, this.bound(q)));
     if (found.rowCount) throw new AppError('conflict', 'Someone else changed this record. Reload to see their changes.');
     throw notFound();
+  }
+
+  /**
+   * The watcher a write for an automation's run is made with. Such a write is made under that automation's own context
+   * (`automationContext`) and no other, by a store that watches writes; anything else is a mistake of the caller.
+   */
+  private onceWatch(ctx: AccessContext, cause: WriteCause): WriteWatcher {
+    if (!this.watch) throw new Error('A write for an automation was asked of a store that watches no writes');
+    if (ctx.member !== undefined || ctx.userId !== cause.automationId) {
+      throw new Error("A write for an automation was asked under a context that is not that automation's");
+    }
+    return this.watch;
+  }
+
+  /**
+   * What a once-only write whose transaction failed answers. Its note met the note of another delivery of the same
+   * action, which committed first: everything this delivery wrote was rolled back, and the answer is that delivery's
+   * record. Any other error is thrown as it is.
+   */
+  private async lostRace(watch: WriteWatcher, cause: WriteCause, err: unknown): Promise<OnceWrite> {
+    if (isUniqueViolation(err) && (err as { constraint?: unknown }).constraint === 'automation_effects_pkey') {
+      const done = await this.guarded(() => watch.applied(cause));
+      if (done) return { id: done.recordId, label: '', already: true };
+    }
+    throw err;
+  }
+
+  /**
+   * `create`, made once for the action of `cause`: when an earlier delivery of it wrote a record, that record is answered
+   * (`already`) and nothing is written. Otherwise the record is checked, written and read back as `create` does, its runs
+   * are queued one deeper than `cause` (`watchFor`), and the transaction's last write notes that the action made it.
+   */
+  async createFor(ctx: AccessContext, table: TableDef, input: Record<string, unknown>, cause: WriteCause): Promise<OnceWrite> {
+    const watch = this.onceWatch(ctx, cause);
+    const done = await this.guarded(() => watch.applied(cause));
+    if (done) return { id: done.recordId, label: '', already: true };
+    try {
+      const made = await this.createRecord(ctx, table, input, {}, cause);
+      return { id: made.id, label: made.label, already: false };
+    } catch (err) {
+      return this.lostRace(watch, cause, err);
+    }
+  }
+
+  /**
+   * A change with no version asked of it: `set` gives fields values, checked as `update` checks them; `add` moves number
+   * fields by an amount of decimal text (below zero to decrease), an empty field counting as 0. Made once for the action
+   * of `cause`, queueing what it sets off one deeper than `cause`.
+   *
+   * Every message is told at once: those of `set`, and under each field of `add` one that is not a field of the table the
+   * caller can see, not a number field, read-only, also in `set`, or whose amount is not a number a number field holds.
+   * In the transaction the record's row is held first (`for update`, under the caller's record filter) and read as it
+   * is, with whether each sum would reach 10^15, which a number field cannot hold (`NUMBER_TOO_LARGE`, and nothing is
+   * written); so the sum checked is the sum written, and two runs adding to one record add one after the other. A
+   * change with nothing to make writes nothing and answers the record as it is.
+   */
+  async changeFor(
+    ctx: AccessContext, table: TableDef, id: string, change: { set: Record<string, unknown>; add: Record<string, string> }, cause: WriteCause,
+  ): Promise<OnceWrite> {
+    const watch = this.onceWatch(ctx, cause);
+    const done = await this.guarded(() => watch.applied(cause));
+    if (done) return { id: done.recordId, label: '', already: true };
+    const decision = await this.decide(ctx, table, 'change');
+    const view = await this.decide(ctx, table, 'view');
+    const rid = recordId(id);
+    const fields = this.visibleFields(table, decision);
+    const adds = Object.entries(change.add);
+    const addProblems: Record<string, string> = {};
+    for (const [fieldId, amount] of adds) {
+      const field = fields.find((f) => f.id === fieldId);
+      if (!field) addProblems[fieldId] = UNKNOWN_FIELD;
+      else if (field.type !== 'number') addProblems[fieldId] = ENTER_NUMBER;
+      else if (decision.readOnlyFieldIds.has(fieldId)) addProblems[fieldId] = READ_ONLY;
+      else if (Object.hasOwn(change.set, fieldId) && change.set[fieldId] !== undefined) addProblems[fieldId] = AUTOMATION_MESSAGES.valueOnce;
+      else if (typeof amount !== 'string' || !NUMBER_PATTERN.test(amount)) addProblems[fieldId] = ENTER_NUMBER;
+    }
+    const checked = await this.checkedInput(ctx, table, decision, change.set,
+      validateRecordInput(fields, change.set, 'update', decision.readOnlyFieldIds), { problems: addProblems });
+
+    const target = qualified(ctx.accountId, table.id);
+    const entries = Object.entries(checked.values);
+    const files = Object.keys(checked.files ?? {});
+    const answer = (record: RecordDto | undefined): OnceWrite => {
+      if (!record) throw notFound();
+      return { id: record.id, label: record.label, already: false };
+    };
+    if (entries.length === 0 && checked.files === undefined && adds.length === 0) {
+      const q = new Params();
+      const where = [`r.id = ${q.add(rid)}::bigint`];
+      if (decision.recordFilter) where.push(q.fragment(decision.recordFilter));
+      return answer(await this.writeAndRead(ctx, table, view, async (c) =>
+        (await c.query<Row>(`select r.id::text as id from ${target} as r where ${where.join(' and ')}`, this.bound(q))).rows[0]));
+    }
+
+    const h = new Params();
+    const where = [`r.id = ${h.add(rid)}::bigint`];
+    const snap = this.snapshot(ctx, table, files, h);
+    const sums = adds.map(([fieldId, amount], i) =>
+      `, (abs(coalesce(r.${quoteIdent(columnName(fieldId))}, 0) + ${h.add(amount)}::numeric) >= ${TOO_LARGE_AT}) as _o${i}`);
+    if (decision.recordFilter) where.push(h.fragment(decision.recordFilter));
+    const holdSql = `select ${snap}::text as snap${sums.join('')} from ${target} as r where ${where.join(' and ')} for update`;
+    const holdValues = this.bound(h);
+
+    const p = new Params();
+    const sets = entries.map(([fieldId, value]) => `${quoteIdent(columnName(fieldId))} = ${p.add(value)}`);
+    for (const [fieldId, amount] of adds) {
+      const column = quoteIdent(columnName(fieldId));
+      sets.push(`${column} = coalesce(r.${column}, 0) + ${p.add(amount)}::numeric`);
+    }
+    sets.push('version = version + 1', 'updated_at = now()', `updated_by = ${p.add(ctx.userId)}`);
+    const sql = `update ${target} as r set ${sets.join(', ')} where r.id = ${p.add(rid)}::bigint returning r.id::text as id`;
+    const sent = new Set([...entries.map(([fieldId]) => fieldId), ...files, ...adds.map(([fieldId]) => fieldId)]);
+    const watching = await this.watchFor(ctx, table, { id: rid, version: null, filter: decision.recordFilter, sent, files }, cause);
+    try {
+      const written = answer(await this.writeAndRead(ctx, table, view, async (c) => {
+        const held = (await c.query<Row>(holdSql, holdValues)).rows[0];
+        if (!held) return undefined;
+        const past = adds.filter((_, i) => held[`_o${i}`] === true);
+        if (past.length > 0) throw new AppError('invalid', 'Some fields need attention', Object.fromEntries(past.map(([fieldId]) => [fieldId, NUMBER_TOO_LARGE])));
+        const before = watching ? await watching.before(c, held.snap as string) : null;
+        const row = (await c.query<Row>(sql, this.bound(p))).rows[0];
+        await this.saveFiles(c, ctx, table, rid, checked.files);
+        await watching?.after(c, rid, before ?? null);
+        await watch.noteEffect(c, cause, { tableId: table.id, recordId: rid });
+        return row;
+      }, watching?.reads));
+      watching?.committed();
+      return written;
+    } catch (err) {
+      return this.lostRace(watch, cause, err);
+    }
   }
 
   async delete(ctx: AccessContext, table: TableDef, id: string): Promise<void> {

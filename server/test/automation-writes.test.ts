@@ -1,12 +1,30 @@
+import type { AutomationInput } from '@shortline/shared';
 import { authorize } from '../src/access/authorize.js';
-import { resolveAppContext } from '../src/access/context.js';
+import { automationContext, resolveAppContext } from '../src/access/context.js';
 import { RecordStore } from '../src/records/store.js';
+import type { WriteCause } from '../src/records/watch.js';
 import { addField } from '../src/schema/service.js';
-import { buildFarm, person } from './farm.js';
+import { qualified } from '../src/tenant/names.js';
+import { addNet, buildFarm, person, type Farm } from './farm.js';
 import { storedFile } from './files.js';
 import { trackHarnesses } from './harness.js';
 
 const makeHarness = trackHarnesses();
+const TOO_LARGE = 'That number is too large for this field';
+const refused = (p: Promise<unknown>, fields: Record<string, string>) => expect(p).rejects.toMatchObject({ code: 'invalid', fields });
+const anyChange = (m: Farm): Pick<AutomationInput, 'trigger' | 'actions'> => ({ trigger: { kind: 'changed', fieldIds: [] },
+  actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: m.f.unitName, source: { from: 'fixed', value: 'x' } }] }] });
+/** A run of the automation that is being run now, for a record of its table, and the cause its first action writes under. */
+async function running(m: Farm, automationId: string, forRecord: WriteCause['forRecord'] = null, depth = 1): Promise<WriteCause> {
+  const { rows } = await m.h.pool.query<{ id: string }>(
+    `insert into core.automation_runs (automation_id, app_id, record_id, event, depth, status, claimed_at) values ($1, $2, $3, 'added', $4, 'running', now()) returning id::text as id`,
+    [automationId, m.appId, forRecord?.recordId ?? null, depth]);
+  return { runId: rows[0]!.id, actionId: 'a1', automationId, depth, forRecord };
+}
+const inventory = async (m: Farm, id = m.r.north.id) => (await m.store.readExact(m.ctx, m.units, id)).values[m.f.inventory];
+const queued = async (m: Farm) => (await m.h.pool.query(
+  `select a.name, r.record_id::text as record, r.status, r.depth, r.cause_run_id::text as cause from core.automation_runs r join core.automations a on a.id = r.automation_id
+    where r.status <> 'running' order by r.id`)).rows.map((r) => [r.name, r.record, r.status, r.depth, r.cause]);
 
 test('a record is read exactly, and the records a schedule or a date runs for are found by the conditions and the day', async () => {
   const m = await buildFarm(makeHarness);
@@ -84,4 +102,110 @@ test('the records are found under the caller\'s own decision: its record rule, a
   await expect(m.store.readExact(ctx, m.orders, open.id)).resolves.toMatchObject({ id: open.id, label: 'Open' });
   expect(Object.keys((await m.store.readExact(ctx, m.orders, open.id)).values)).not.toContain(m.f.due);
   await expect(m.store.readExact(ctx, m.orders, String(Number(open.id) + 1))).rejects.toMatchObject({ code: 'not_found' });
+});
+
+test('an action\'s write is made once however often its run is delivered: no second record, and no weight added twice', async () => {
+  const m = await buildFarm(makeHarness);
+  const a = await m.automate(m.loads, 'Add net', addNet(m));
+  const auto = automationContext(m.ctx.accountId, m.appId, a.id);
+  const cause = await running(m, a.id);
+  const change = { set: {}, add: { [m.f.inventory]: '50000.1' } };
+  expect(await m.store.changeFor(auto, m.units, m.r.north.id, change, cause)).toEqual({ id: m.r.north.id, label: 'North 40', already: false });
+  expect(await m.store.changeFor(auto, m.units, m.r.north.id, change, cause)).toEqual({ id: m.r.north.id, label: '', already: true });
+  expect(await inventory(m)).toBe('51000.1');
+  // The record carries the automation as who changed it, and its version went up once.
+  const row = (await m.h.pool.query(`select updated_by, version from ${qualified(m.ctx.accountId, m.units.id)} where id = $1`, [m.r.north.id])).rows[0];
+  expect([row.updated_by, row.version]).toEqual([a.id, 2]);
+  const add = { ...cause, actionId: 'a2' };
+  const first = await m.store.createFor(auto, m.units, { [m.f.unitName]: 'West 20' }, add);
+  expect([first.label, first.already]).toEqual(['West 20', false]);
+  expect(await m.store.createFor(auto, m.units, { [m.f.unitName]: 'West 20' }, add)).toEqual({ id: first.id, label: '', already: true });
+  expect((await m.store.list(m.ctx, m.units, {})).items.map((r) => r.label)).toEqual(['North 40', 'South 80', 'West 20']);
+});
+
+test('two deliveries of one run racing, 20 times: the weight is added once and one record is added, and neither delivery fails', async () => {
+  const m = await buildFarm(makeHarness);
+  const a = await m.automate(m.loads, 'Add net', addNet(m));
+  const auto = automationContext(m.ctx.accountId, m.appId, a.id);
+  for (let round = 1; round <= 20; round++) {
+    const cause = await running(m, a.id);
+    const twice = await Promise.all([1, 2].map(() => m.store.changeFor(auto, m.units, m.r.north.id, { set: {}, add: { [m.f.inventory]: '1' } }, cause)));
+    expect(twice.map((w) => w.already).sort()).toEqual([false, true]);
+    const added = await Promise.all([1, 2].map(() => m.store.createFor(auto, m.units, { [m.f.unitName]: `Unit ${round}` }, { ...cause, actionId: 'a2' })));
+    expect([new Set(added.map((w) => w.id)).size, added.map((w) => w.already).sort()]).toEqual([1, [false, true]]);
+  }
+  expect(await inventory(m)).toBe('1020');
+  expect((await m.store.list(m.ctx, m.units, { limit: 100 })).items).toHaveLength(22);
+});
+
+test('an amount is added in the database: exact, one after another under 20 runs at once, from nothing as from zero, and refused past what a number field holds', async () => {
+  const m = await buildFarm(makeHarness);
+  const a = await m.automate(m.loads, 'Add net', addNet(m));
+  const auto = automationContext(m.ctx.accountId, m.appId, a.id);
+  const add = async (amount: string, id = m.r.north.id, field = m.f.inventory) => m.store.changeFor(auto, m.units, id, { set: {}, add: { [field]: amount } }, await running(m, a.id));
+  await Promise.all(Array.from({ length: 20 }, () => add('0.000001')));
+  expect(await inventory(m)).toBe('1000.00002');
+  await add('-0.00002');
+  await add('50000.1', m.r.south.id);                                                // South 80 has no inventory yet
+  expect([await inventory(m), await inventory(m, m.r.south.id)]).toEqual(['1000', '50000.1']);
+  await refused(add('999999999999999'), { [m.f.inventory]: TOO_LARGE });
+  for (const junk of ['abc', '1e3', '', '1.1234567']) await refused(add(junk), { [m.f.inventory]: 'Enter a number' });
+  await refused(add('1', m.r.north.id, m.f.unitName), { [m.f.unitName]: 'Enter a number' });
+  await refused(add('1', m.r.north.id, m.f.ticket), { [m.f.ticket]: 'Unknown field' });
+  await refused(m.store.changeFor(auto, m.units, m.r.north.id, { set: { [m.f.inventory]: '5' }, add: { [m.f.inventory]: '1' } }, await running(m, a.id)),
+    { [m.f.inventory]: 'A field can be set only once' });
+  await expect(add('1', '999999')).rejects.toMatchObject({ code: 'not_found' });
+  expect(await inventory(m)).toBe('1000');
+});
+
+test('a write an automation makes is checked as a person\'s is', async () => {
+  const m = await buildFarm(makeHarness);
+  const a = await m.automate(m.loads, 'Add net', addNet(m));
+  const auto = automationContext(m.ctx.accountId, m.appId, a.id);
+  const order = await m.store.create(m.ctx, m.orders, { [m.f.title]: 'Leak' });
+  const set = async (values: Record<string, unknown>) => m.store.changeFor(auto, m.orders, order.id, { set: values, add: {} }, await running(m, a.id));
+  await refused(set({ [m.f.status]: 'Finished' }), { [m.f.status]: 'Pick one of the listed choices' });
+  await refused(set({ [m.f.machine]: '999999' }), { [m.f.machine]: 'That record no longer exists' });
+  await refused(set({ [m.f.total]: '5' }), { [m.f.total]: 'This field is calculated' });
+  await refused(set({ [m.f.due]: '2026-02-30' }), { [m.f.due]: 'Enter a real date' });
+  await refused(m.store.createFor(auto, m.history, { [m.f.hCost]: '5' }, await running(m, a.id)), { [m.f.hMachine]: 'This field is required' });
+  expect((await set({ [m.f.status]: 'Done', [m.f.machine]: m.r.jd.id })).label).toBe('Leak');
+  expect((await m.store.get(m.ctx, m.orders, order.id)).values).toMatchObject({ [m.f.status]: 'Done', [m.f.machine]: { id: m.r.jd.id, label: 'JD 8245R' } });
+  // Nothing to change: nothing is written, and the record is answered as it is.
+  const before = (await m.store.get(m.ctx, m.orders, order.id)).version;
+  expect(await set({})).toMatchObject({ id: order.id, label: 'Leak', already: false });
+  expect((await m.store.get(m.ctx, m.orders, order.id)).version).toBe(before);
+});
+
+test('a write made by a run queues what it sets off one deeper, and not the automation that made it for its own record', async () => {
+  const m = await buildFarm(makeHarness);
+  const own = await m.automate(m.units, 'Own', anyChange(m));
+  await m.automate(m.units, 'Other', anyChange(m));
+  const auto = automationContext(m.ctx.accountId, m.appId, own.id);
+  const north = { tableId: m.units.id, recordId: m.r.north.id };
+  // Own's run for North 40 changes North 40: Other is set off, Own is not.
+  const cause = await running(m, own.id, north);
+  await m.store.changeFor(auto, m.units, m.r.north.id, { set: {}, add: { [m.f.inventory]: '1' } }, cause);
+  expect(await queued(m)).toEqual([['Other', m.r.north.id, 'queued', 2, cause.runId]]);
+  // The same run changes another record: that is a change like any other, and sets both off.
+  await m.store.changeFor(auto, m.units, m.r.south.id, { set: {}, add: { [m.f.inventory]: '1' } }, { ...cause, actionId: 'a2' });
+  expect((await queued(m)).slice(1)).toEqual([['Own', m.r.south.id, 'queued', 2, cause.runId], ['Other', m.r.south.id, 'queued', 2, cause.runId]]);
+  // A run three deep: what its write sets off is written as stopped.
+  const deep = await running(m, own.id, north, 3);
+  await m.store.changeFor(auto, m.units, m.r.north.id, { set: {}, add: { [m.f.inventory]: '1' } }, deep);
+  expect((await queued(m)).slice(3)).toEqual([['Other', m.r.north.id, 'stopped', 4, deep.runId]]);
+});
+
+test('a write for a run is made only under its automation\'s own context, by a store that watches writes: anything else is the caller\'s mistake', async () => {
+  const m = await buildFarm(makeHarness);
+  const a = await m.automate(m.loads, 'Add net', addNet(m));
+  const other = await m.automate(m.loads, 'Other', addNet(m));
+  const cause = await running(m, a.id);
+  const change = { set: {}, add: { [m.f.inventory]: '1' } };
+  const mistake = { name: 'Error', message: expect.stringMatching(/^A write for an automation/) };
+  await expect(m.store.changeFor(m.ctx, m.units, m.r.north.id, change, cause)).rejects.toMatchObject(mistake);
+  await expect(m.store.createFor(automationContext(m.ctx.accountId, m.appId, other.id), m.units, { [m.f.unitName]: 'X' }, cause)).rejects.toMatchObject(mistake);
+  const unwatched = new RecordStore(m.h.pool, authorize);
+  await expect(unwatched.changeFor(automationContext(m.ctx.accountId, m.appId, a.id), m.units, m.r.north.id, change, cause)).rejects.toMatchObject(mistake);
+  expect([await inventory(m), (await m.h.pool.query('select 1 from core.automation_effects')).rowCount]).toEqual(['1000', 0]);
 });
