@@ -4,6 +4,8 @@ import { formInputs } from '@shortline/shared/forms';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { UploadsHold } from '../files/UploadsHold';
 import { useUploads, withUploadedFile } from '../files/useUploads';
+import { sendAgainIfUntouched } from '../tables/afterChange';
+import { fetchRecord } from '../tables/useRecords';
 import { sameValue, toWire, type WireValue } from '../tables/values';
 import { FormFields, writableInputs } from './FormFields';
 import { holdProps } from '../tables/hold';
@@ -78,7 +80,11 @@ export function FormEdit({ table, form, record, justSaved, back, update, reload,
     setReloadError(null);
     const ok = await save.run(async () => {
       if (Object.keys(changed).length === 0) return;
-      const next = await update(saved.version, changed);
+      const send = (version: number) => update(version, changed);
+      // Refused because the record changed after it was read (an automation's change, say): sent once more under the new
+      // version when none of the fields changed here was changed there, as the record page does.
+      const next = await send(saved.version).catch((refusal: unknown) =>
+        sendAgainIfUntouched(refusal, saved.version, saved.values, Object.keys(changed), () => fetchRecord(table.id, saved.id), send));
       setSaved(next);
       setValues({ ...next.values });
       touched.current.clear();

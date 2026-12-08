@@ -1,6 +1,8 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient } from '@tanstack/react-query';
+import type { RecordDto } from '@shortline/shared';
+import { RECORD_CHANGED_BY_AUTOMATION } from '@shortline/shared/forms';
 import { App } from '../App';
 import { RECORD_CHANGED } from '../tables/saveFailure';
 import { recordKey } from '../tables/useRecords';
@@ -517,4 +519,70 @@ test('an owner on a form with no field to fill in keeps Save and is told nothing
   expect(await screen.findByLabelText('Net weight')).toHaveTextContent('50000');
   expect(screen.queryByText('Your role can view this record but not change it.')).toBeNull();
   expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument();
+});
+
+describe('a save through a form after an automation changed the record', () => {
+  /**
+   * Load T-101 as the page opens it at version 1. Once the page has read it, an automation changes `changes` and raises its
+   * version; a save under an older version is refused with the automation's words.
+   */
+  function serveLoad(changes: Record<string, unknown>) {
+    let stored: RecordDto = saved1;
+    let opened = false;
+    fetchMock.mockResponse(async (req) => {
+      const key = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+      if (key === 'GET /api/tables/t12/records/l1') {
+        const now = JSON.stringify(stored);
+        if (!opened) {
+          opened = true;
+          stored = { ...stored, version: 2, values: { ...stored.values, ...changes } as RecordDto['values'] };
+        }
+        return now;
+      }
+      if (key === 'PATCH /api/forms/fm1/records/l1') {
+        const body = JSON.parse(await req.text()) as { version: number; values: Record<string, unknown> };
+        if (body.version !== stored.version) return { status: 409, body: JSON.stringify({ error: { code: 'conflict', message: RECORD_CHANGED_BY_AUTOMATION } }) };
+        const values = { ...stored.values, ...body.values, f_gross: Number(body.values.f_gross ?? stored.values.f_gross) } as RecordDto['values'];
+        stored = { ...stored, version: stored.version + 1, values };
+        return JSON.stringify(stored);
+      }
+      const route = (base as Record<string, { body: unknown } | undefined>)[key];
+      if (route) return JSON.stringify(route.body);
+      return { status: 404, body: JSON.stringify({ error: { code: 'not_found', message: `unmocked ${key}` } }) };
+    });
+  }
+
+  test('a gross typed on a load whose notes an automation filled after it was opened lands under the new version', async () => {
+    serveLoad({ f_notes: 'Weighed at the north scale' });
+    renderApp(<App />, '/forms/fm1/records/l1');
+    const user = userEvent.setup();
+    const gross = await screen.findByLabelText('Gross');
+    await user.clear(gross);
+    await user.type(gross, '81000');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Saved')).toBeInTheDocument();
+    expect(patches()).toEqual([
+      ['/api/forms/fm1/records/l1', { version: 1, values: { f_gross: '81000' } }],
+      ['/api/forms/fm1/records/l1', { version: 2, values: { f_gross: '81000' } }],
+    ]);
+    expect(gets('/api/tables/t12/records/l1')).toHaveLength(2);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Gross')).toHaveValue('81000');
+  });
+
+  test("when the automation changed the very field typed in, the server's words and Reload stand, and what was typed stays", async () => {
+    serveLoad({ f_tare: 31000 });
+    renderApp(<App />, '/forms/fm1/records/l1');
+    const user = userEvent.setup();
+    const tare = await screen.findByLabelText('Tare');
+    await user.clear(tare);
+    await user.type(tare, '29500');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(`${RECORD_CHANGED_BY_AUTOMATION} Reload shows the saved record; what you typed or added will be replaced.`);
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument();
+    expect(patches()).toHaveLength(1);
+    expect(gets('/api/tables/t12/records/l1')).toHaveLength(2);
+    expect(screen.getByLabelText('Tare')).toHaveValue('29500');
+  });
 });
