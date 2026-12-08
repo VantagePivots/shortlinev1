@@ -275,10 +275,10 @@ function OwnerAccount() {
     );
   }
 
-  // While the provider is confirming, nothing that leads to a checkout (or any other way to the provider) is offered: a
-  // second one could be paid as well. Only Check again is, until an answer ends the waiting or the asks are used up.
-  const confirming = waiting && !spent;
-  const offer = confirming ? 'none' : offerOf(data);
+  // For as long as the answer says the provider is confirming, nothing that leads to a checkout (or any other way to the
+  // provider) is offered and no plan can be chosen: a second checkout could be paid as well. Only Check again is, also
+  // once the page's own asks are used up; an answer that is no longer waiting brings the state's buttons back.
+  const offer = waiting ? 'none' : offerOf(data);
   const held = out !== null;
   const plan = chosen ?? data.plan;
   const button = (label: string, press: () => void, primary = false) => (

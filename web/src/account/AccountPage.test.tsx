@@ -163,14 +163,20 @@ test('a page that is waiting asks again by itself every three seconds, and after
     'The payment provider has not confirmed yet. If you gave payment details, this page will say so once it has; nothing is charged twice.'));
   const stopped = asks();
   expect(stopped).toBe(WAIT_ASKS);
-  // The waiting has run out without a payment: the buttons the state calls for come back beside Check again.
-  expect(planButtons()).toEqual(['Check again', 'Add payment details']);
-  expect(screen.getByRole('group', { name: 'Plan to pay for' })).toBeVisible();
+  // The asks are used up but the answer still says waiting: still only Check again, and no plan to choose.
+  expect(planButtons()).toEqual(['Check again']);
+  expect(screen.queryByRole('group', { name: 'Plan to pay for' })).toBeNull();
   await vi.advanceTimersByTimeAsync(WAIT_EVERY_MS * 3);
   expect(asks()).toBe(stopped);
   // Check again still asks, and starts no new run of asks by itself.
   await act(async () => { screen.getByRole('button', { name: 'Check again' }).click(); });
   await vi.waitFor(() => expect(asks()).toBe(stopped + 1));
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Check again' })).not.toHaveAttribute('aria-disabled'));
+  // Its answer still says waiting, so still only Check again, with the words that it has not confirmed yet.
+  expect(planButtons()).toEqual(['Check again']);
+  expect(screen.queryByRole('radio')).toBeNull();
+  expect(screen.getByRole('status', { name: 'Payment' })).toHaveTextContent(
+    'The payment provider has not confirmed yet. If you gave payment details, this page will say so once it has; nothing is charged twice.');
   await vi.advanceTimersByTimeAsync(WAIT_EVERY_MS * 3);
   expect(asks()).toBe(stopped + 1);
 });
@@ -335,7 +341,8 @@ test('an account that could not be read says so; Try again keeps focus and shows
 });
 
 // jsdom lays nothing out, so a width cannot be measured here; the rules that make the page one column of full-width,
-// 48 px buttons are pinned instead (the 360 px layout is measured in the browser tests).
+// 48 px buttons are pinned instead. The 360 px layout has been measured only by hand in a browser; no automated test
+// measures it yet.
 test('the page keeps to one column of full-width buttons at least 48 px tall', () => {
   const css = readFileSync(join(__dirname, '../styles.css'), 'utf8');
   expect(css).toMatch(/\.account-page button \{[^}]*width: 100%[^}]*min-height: var\(--tap\)/);
