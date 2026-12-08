@@ -19,8 +19,8 @@ export interface MailJob {
   shown: Readonly<Record<string, string>>; today: string;
   /** The record's values as read, for the person a `person` recipient names. */
   values: Readonly<Record<string, ExportValue>>;
-  /** How often the worker has taken the run, this time included: a delivery overtaken by a later one sends nothing more. */
-  tries: number;
+  /** How often the worker has taken the run, this time included, and on which attempt: a delivery overtaken by a later one sends nothing more. */
+  tries: number; attempt: number;
 }
 
 /** The run was taken again by another delivery while this one was sending: what is left is that delivery's to send. */
@@ -127,7 +127,7 @@ export async function sendEmail(deps: WorkerDeps, job: MailJob): Promise<MailOut
     try {
       for (const { address, part } of left) {
         const { rowCount } = await pool.query(
-          `select 1 from core.automation_runs where id = $1 and status = 'running' and tries = $2`, [runId, job.tries]);
+          `select 1 from core.automation_runs where id = $1 and status = 'running' and attempt = $3 and tries = $2`, [runId, job.tries, job.attempt]);
         if (!rowCount) throw new RunTakenAgain();
         const answer = await sendWithin(deps, { to: address, subject, text, fromName: job.accountName }, timeoutMs);
         if (answer !== 'sent') {

@@ -78,7 +78,7 @@ test('Run again does only what had not been done: the weight is not added a seco
   // The designer takes Status out of the second action, which keeps its id; the run is then run again from the log.
   const mended = { ...second, id: a.actions[1]!.id, values: second.values.slice(0, 1) };
   await m.h.pool.query(`update core.automations set definition = jsonb_set(definition, '{actions,1}', $2::jsonb) where id = $1`, [a.id, JSON.stringify(mended)]);
-  const again = await runAgain(m.h.pool, m.store, m.ctx, failed.id);
+  const again = await runAgain(m.h.pool, m.store, m.ctx, failed.id, m.h.outbox);
   expect([again.id, again.status, again.note, again.canRunAgain]).toEqual([failed.id, 'queued', null, false]);
   expect([failed.attempt, again.attempt, again.outcomes.map((o) => o.status)]).toEqual([1, 2, ['done']]);
   expect(await readRun(m.h.pool, m.store, m.ctx, failed.id)).toEqual(again);
@@ -91,14 +91,14 @@ test('Run again does only what had not been done: the weight is not added a seco
   expect((await m.store.list(m.ctx, m.orders, {})).items.map((r) => r.label)).toEqual(['T-1']);
   expect((await m.h.pool.query('select failed_in_a_row from core.automations where id = $1', [a.id])).rows[0].failed_in_a_row).toBe(0);
   // Only a failed run, and only while its automation is on.
-  await expect(runAgain(m.h.pool, m.store, m.ctx, done.id)).rejects.toMatchObject({ code: 'conflict', message: 'Only a failed run can be run again.' });
+  await expect(runAgain(m.h.pool, m.store, m.ctx, done.id, m.h.outbox)).rejects.toMatchObject({ code: 'conflict', message: 'Only a failed run can be run again.' });
   await load(m, 'T-2', null);
   await m.h.worker.drain();
   const other = (await listRuns(m.h.pool, m.store, m.ctx, { result: 'failed' })).runs[0]!;
   await m.h.pool.query('update core.automations set enabled = false where id = $1', [a.id]);
   expect((await listRuns(m.h.pool, m.store, m.ctx, { result: 'failed' })).runs[0]!.canRunAgain).toBe(false);
-  await expect(runAgain(m.h.pool, m.store, m.ctx, other.id)).rejects.toMatchObject({ code: 'conflict', message: 'Turn the automation on to run this again.' });
-  for (const id of ['999999', 'abc', '']) await expect(runAgain(m.h.pool, m.store, m.ctx, id)).rejects.toMatchObject({ code: 'not_found' });
+  await expect(runAgain(m.h.pool, m.store, m.ctx, other.id, m.h.outbox)).rejects.toMatchObject({ code: 'conflict', message: 'Turn the automation on to run this again.' });
+  for (const id of ['999999', 'abc', '']) await expect(runAgain(m.h.pool, m.store, m.ctx, id, m.h.outbox)).rejects.toMatchObject({ code: 'not_found' });
 });
 
 test('Run again asked twice at once queues the run once, 20 times', async () => {
@@ -131,14 +131,14 @@ test('only those who design the app read the log or run a run again; one run by 
     await expect(listRuns(m.h.pool, m.store, ctx, { automation: 'x' })).rejects.toMatchObject(NO_DESIGN);
     await expect(readRun(m.h.pool, m.store, ctx, run)).rejects.toMatchObject({ code: 'not_found', message: 'Not found' });
   }
-  await expect(runAgain(m.h.pool, m.store, member, run)).rejects.toMatchObject(NO_DESIGN);
-  await expect(runAgain(m.h.pool, m.store, seeing, run)).rejects.toMatchObject(SEEING);
+  await expect(runAgain(m.h.pool, m.store, member, run, m.h.outbox)).rejects.toMatchObject(NO_DESIGN);
+  await expect(runAgain(m.h.pool, m.store, seeing, run, m.h.outbox)).rejects.toMatchObject(SEEING);
   // Another app's run is as one that is not there: not read, not run again, and not named as a filter.
   const otherApp = (await m.h.app.inject({ method: 'POST', url: '/api/apps', headers: { cookie: m.cookie }, payload: { name: 'Shop' } })).json().id as string;
   const there = await resolveAppContext(m.h.pool, m.me, otherApp);
   for (const id of [run, '999999', 'abc', '0', '']) {
     await expect(readRun(m.h.pool, m.store, there, id)).rejects.toMatchObject({ code: 'not_found', message: 'Not found' });
-    await expect(runAgain(m.h.pool, m.store, there, id)).rejects.toMatchObject({ code: 'not_found', message: 'Not found' });
+    await expect(runAgain(m.h.pool, m.store, there, id, m.h.outbox)).rejects.toMatchObject({ code: 'not_found', message: 'Not found' });
   }
   await expect(listRuns(m.h.pool, m.store, there, { automation: a.id })).rejects.toMatchObject({ code: 'invalid', message: 'Choose an automation of this app and a result' });
   expect(await listRuns(m.h.pool, m.store, there, {})).toEqual({ runs: [], next: null });

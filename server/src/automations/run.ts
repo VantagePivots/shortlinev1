@@ -219,15 +219,15 @@ async function findRecords(
   const found = ids.slice(0, limit);
   if (found.length > 0) {
     try {
-      // Queued only while the run is still this delivery's: running, and taken no more times since.
+      // Queued only while the run is still this delivery's: running, on the same attempt, and taken no more times since.
       await deps.pool.query(
         `insert into core.automation_runs (automation_id, app_id, record_id, event, due_key, depth, attempt, judged, cause_run_id, status)
          select $1, $2, u.id, $3, $4, 1, 1, true, $5, 'queued'
            from unnest($6::bigint[]) with ordinality as u(id, n)
-          where exists (select 1 from core.automation_runs where id = $5 and status = 'running' and tries = $7)
+          where exists (select 1 from core.automation_runs where id = $5 and status = 'running' and attempt = $8 and tries = $7)
           order by u.n
          on conflict (automation_id, (coalesce(record_id, 0)), due_key) where due_key is not null do nothing`,
-        [run.automationId, ctx.appId, run.event, run.dueKey, run.id, found, run.tries],
+        [run.automationId, ctx.appId, run.event, run.dueKey, run.id, found, run.tries, run.attempt],
       );
     } catch (err) {
       // The automation was deleted, and this run with it.
@@ -246,7 +246,7 @@ async function act(r: Running, action: StoredAction, cause: WriteCause): Promise
   const { store } = r.deps;
   if (action.kind === 'email') {
     const sent = await sendEmail(r.deps, {
-      runId: r.run.id, action: { ...action, id: cause.actionId }, table: r.table, tries: r.run.tries,
+      runId: r.run.id, action: { ...action, id: cause.actionId }, table: r.table, tries: r.run.tries, attempt: r.run.attempt,
       automationName: r.names.automation, appId: r.auto.appId, appName: r.names.app, accountId: r.accountId, accountName: r.names.account,
       shown: r.shown(), today: await r.today(), values: r.values,
     });
@@ -386,20 +386,21 @@ function refused(err: unknown, target: TableDef, kind: 'add' | 'update'): string
 
 /**
  * A run that met `busy`, back to wait: due again `busyWaitSeconds` times its tries from now, with what its actions did so
- * far. Like its result, it is written only while the run is still this delivery's (running, and taken no more times).
+ * far. Like its result, it is written only while the run is still this delivery's (running, on the same attempt, and
+ * taken no more times).
  */
 async function putBack(deps: WorkerDeps, run: ClaimedRun, outcomes: readonly RunOutcome[]): Promise<void> {
   await deps.pool.query(
     `update core.automation_runs
         set status = 'queued', run_after = now() + make_interval(secs => $2::int * tries), outcomes = $3::jsonb, claimed_at = null
-      where id = $1 and status = 'running' and tries = $4`,
-    [run.id, AUTOMATION_LIMITS.busyWaitSeconds, JSON.stringify(outcomes), run.tries],
+      where id = $1 and status = 'running' and attempt = $5 and tries = $4`,
+    [run.id, AUTOMATION_LIMITS.busyWaitSeconds, JSON.stringify(outcomes), run.tries, run.attempt],
   );
 }
 
 /**
- * Step 5: the run's result, written only while it is still this delivery's: running, and not taken again since (a
- * delivery that was overtaken writes nothing). Then, as a statement of its own, a run done starts its automation's count
+ * Step 5: the run's result, written only while it is still this delivery's: running, on the same attempt (Run again
+ * starts `tries` again from nought), and not taken again since (a delivery that was overtaken writes nothing). Then, as a statement of its own, a run done starts its automation's count
  * of failed runs again, and a run failed adds one to it, turning the automation off at `AUTOMATION_LIMITS.failuresToOff`.
  * A stopped run counts as neither, nor does an `uncounted` one.
  */
@@ -407,8 +408,8 @@ async function writeResult(deps: WorkerDeps, run: ClaimedRun, ended: Ended, outc
   const { pool } = deps;
   const written = await pool.query(
     `update core.automation_runs set status = $2, note = $3, outcomes = $4::jsonb, finished_at = now(), claimed_at = null
-      where id = $1 and status = 'running' and tries = $5`,
-    [run.id, ended.status, ended.note, JSON.stringify(outcomes), run.tries],
+      where id = $1 and status = 'running' and attempt = $6 and tries = $5`,
+    [run.id, ended.status, ended.note, JSON.stringify(outcomes), run.tries, run.attempt],
   );
   if (!written.rowCount || ended.uncounted) return;
   if (ended.status === 'done') {

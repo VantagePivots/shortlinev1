@@ -1,13 +1,16 @@
 import type { AutomationInput, RunOutcome } from '@shortline/shared';
 import { authorize } from '../src/access/authorize.js';
 import { automationContext } from '../src/access/context.js';
+import { runAgain } from '../src/automations/log.js';
 import { runClaimed } from '../src/automations/run.js';
+import { tickWindow } from '../src/automations/tick.js';
 import { Worker, claimNext, type WorkerDeps } from '../src/automations/worker.js';
 import { AppError } from '../src/errors.js';
+import type { Mailer } from '../src/mail/mailer.js';
 import { RecordStore } from '../src/records/store.js';
 import { addField } from '../src/schema/service.js';
 import { qualified } from '../src/tenant/names.js';
-import { NOW, addNet, buildFarm, closeDone, type Farm } from './farm.js';
+import { NOW, addNet, buildFarm, closeDone, overdue, type Farm } from './farm.js';
 import { trackHarnesses } from './harness.js';
 
 const makeHarness = trackHarnesses();
@@ -464,6 +467,65 @@ test('a delivery whose run was taken again meanwhile writes nothing: neither its
   store.readExact = () => Promise.reject(new AppError('busy', TOO_SLOW));
   await runClaimed({ ...depsOf(m), store }, slow);
   expect((await m.h.pool.query('select status, tries from core.automation_runs')).rows).toEqual([{ status: 'running', tries: third.tries }]);
+});
+
+/**
+ * A delivery overtaken by Run again: `slow` takes the run, is left behind past the claim's limit, a second delivery takes
+ * it and fails it (with `failing`), it is run again, and a third delivery has it now, on its first try as `slow` was.
+ */
+async function overtakenByRunAgain(m: Farm, failing: Partial<WorkerDeps> = {}) {
+  const slow = (await claimNext(m.h.pool))!;
+  await m.h.pool.query(`update core.automation_runs set claimed_at = now() - interval '11 minutes' where id = $1`, [slow.id]);
+  const second = (await claimNext(m.h.pool))!;
+  await runClaimed({ ...depsOf(m), ...failing }, second);
+  await runAgain(m.h.pool, m.store, m.ctx, slow.id, m.h.outbox);
+  const third = (await claimNext(m.h.pool))!;
+  expect([third.id, slow.tries, third.tries, slow.attempt, third.attempt]).toEqual([slow.id, 1, 1, 1, 2]);
+  const row = async () => (await m.h.pool.query('select status, tries, attempt, note, outcomes from core.automation_runs where id = $1', [slow.id])).rows[0];
+  return { slow, row, held: { status: 'running', tries: 1, attempt: 2, note: null, outcomes: [] } };
+}
+
+test('a delivery overtaken by Run again writes nothing: not its result, not a put-back, not the records a finding run queues, not an email', async () => {
+  // Its result.
+  const result = await buildFarm(makeHarness);
+  const a = await result.automate(result.loads, 'Add net', addNet(result));
+  await load(result, '100', null);                                                     // no farm unit: every delivery fails
+  const r = await overtakenByRunAgain(result);
+  await runClaimed(depsOf(result), r.slow);
+  expect([await r.row(), (await state(result, a.id)).failed_in_a_row]).toEqual([r.held, 1]);
+
+  // A put-back after busy.
+  const back = await buildFarm(makeHarness);
+  await back.automate(back.loads, 'Add net', addNet(back));
+  await load(back, '100', null);
+  const b = await overtakenByRunAgain(back);
+  const busy = new RecordStore(back.h.pool, authorize, { watch: back.h.outbox, now: () => NOW });
+  busy.readExact = () => Promise.reject(new AppError('busy', TOO_SLOW));
+  await runClaimed({ ...depsOf(back), store: busy }, b.slow);
+  expect(await b.row()).toEqual(b.held);
+
+  // The records a run that finds them queues.
+  const finding = await buildFarm(makeHarness);
+  await finding.automate(finding.orders, 'Overdue', overdue(finding));
+  await finding.store.create(finding.ctx, finding.orders, { [finding.f.title]: 'Leak', [finding.f.status]: 'Open', [finding.f.due]: '2026-12-01' });
+  await tickWindow(finding.h.pool, quiet, new Date('2026-12-10T13:59:00Z'), NOW);
+  const refusing = new RecordStore(finding.h.pool, authorize, { watch: finding.h.outbox, now: () => NOW });
+  refusing.matching = () => Promise.reject(new AppError('invalid', 'Not this time.'));
+  const f = await overtakenByRunAgain(finding, { store: refusing });
+  await runClaimed(depsOf(finding), f.slow);
+  expect([await f.row(), (await finding.h.pool.query('select count(*)::int as n from core.automation_runs where record_id is not null')).rows[0].n]).toEqual([f.held, 0]);
+
+  // An email.
+  const mailing = await buildFarm(makeHarness);
+  await mailing.automate(mailing.orders, 'Mail', { trigger: { kind: 'added' },
+    actions: [{ id: '', kind: 'email', to: [{ kind: 'address', address: 'a@example.com' }], subject: 'New', body: 'New.' }] });
+  await mailing.store.create(mailing.ctx, mailing.orders, { [mailing.f.title]: 'Leak' });
+  const refused: Mailer = { send: () => Promise.reject(new Error('no')) };
+  const e = await overtakenByRunAgain(mailing, { mailer: refused });
+  const before = mailing.h.mailer.sent.length;
+  await runClaimed(depsOf(mailing), e.slow);
+  expect([await e.row(), mailing.h.mailer.sent.length - before]).toEqual([e.held, 0]);
+  expect((await mailing.h.pool.query('select sent from core.automation_mail')).rows).toEqual([{ sent: 0 }]);
 });
 
 test('a run taken again drops what failed and keeps what its actions did: one outcome an action, in the automation\'s order, also when it is stopped before its actions', async () => {

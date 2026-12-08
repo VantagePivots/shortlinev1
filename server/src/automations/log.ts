@@ -122,10 +122,10 @@ export async function readRun(pool: Pool, store: RecordStore, ctx: AccessContext
  * and its automation on, sets it waiting, raises its `attempt` and keeps only its `done` outcomes, so two asks at once
  * queue it once. The worker then skips the actions already done, and runs the automation as it is now: an action changed
  * since keeps its id and is run as changed; one removed is not run. When nothing was set, the run is read to say why.
- * `outbox`, when given, is told a run was queued, so this process's worker takes it at once.
+ * `outbox` is told a run was queued, so this process's worker takes it at once.
  */
 export async function runAgain(
-  pool: Pool, store: RecordStore, ctx: AccessContext, runId: string, outbox?: { queued(): void },
+  pool: Pool, store: RecordStore, ctx: AccessContext, runId: string, outbox: { queued(): void },
 ): Promise<RunEntry> {
   return plainlyAutomations(store.log, 'write', async () => {
     await requireDesign(ctx, null);
@@ -150,7 +150,7 @@ export async function runAgain(
       if (!run) throw notFound();
       throw new AppError('conflict', run.status === 'failed' ? RUN_MESSAGES.turnOnFirst : RUN_MESSAGES.notFailed);
     }
-    outbox?.queued();
+    outbox.queued();
     return oneRun(pool, store, ctx, runId);
   });
 }

@@ -87,7 +87,7 @@ test('an email refused for one of three addresses fails the run and is counted f
   expect(warned).toHaveLength(1);
   m.h.mailer.refusing.clear();
   const failed = (await listRuns(m.h.pool, m.store, m.ctx, {})).runs[0]!;
-  await runAgain(m.h.pool, m.store, m.ctx, failed.id);
+  await runAgain(m.h.pool, m.store, m.ctx, failed.id, m.h.outbox);
   await worker.drain();
   expect(m.h.mailer.sent.slice(before).map((s) => s.to)).toEqual(['a@example.com', 'b@example.com', 'c@example.com']);
   expect(await last(m)).toEqual(['done', ['done: Sent to a@example.com, b@example.com, c@example.com.']]);
