@@ -40,11 +40,11 @@ export const farmUnits: TemplateDef = {
         { name: 'Notes', type: 'text' },
       ],
       examples: [
-        { values: { Date: { days: -40 }, 'Farm unit': { ref: 'circle' }, Crop: { ref: 'potatoes' }, Tons: '2187.5', Notes: 'Russet Burbank, to storage' } },
-        { values: { Date: { days: -38 }, 'Farm unit': { ref: 'circle' }, Crop: { ref: 'potatoes' }, Tons: '1840.25' } },
-        { values: { Date: { days: -75 }, 'Farm unit': { ref: 'south' }, Crop: { ref: 'corn' }, Tons: '742' } },
-        { values: { Date: { days: -110 }, 'Farm unit': { ref: 'north' }, Crop: { ref: 'wheat' }, Tons: '136.4' } },
-        { values: { Date: { days: 0 }, 'Farm unit': { ref: 'south' }, Crop: { ref: 'corn' }, Tons: '96.8', Notes: 'Last pick' } },
+        { values: { Date: { yearly: '10-02' }, 'Farm unit': { ref: 'circle' }, Crop: { ref: 'potatoes' }, Tons: '2187.5', Notes: 'Russet Burbank, to storage' } },
+        { values: { Date: { yearly: '10-04' }, 'Farm unit': { ref: 'circle' }, Crop: { ref: 'potatoes' }, Tons: '1840.25' } },
+        { values: { Date: { yearly: '08-20' }, 'Farm unit': { ref: 'south' }, Crop: { ref: 'corn' }, Tons: '742' } },
+        { values: { Date: { yearly: '07-28' }, 'Farm unit': { ref: 'north' }, Crop: { ref: 'wheat' }, Tons: '136.4' } },
+        { values: { Date: { yearly: '09-12' }, 'Farm unit': { ref: 'south' }, Crop: { ref: 'corn' }, Tons: '96.8', Notes: 'Fresh market, to the packer' } },
       ] },
   ],
   forms: [
@@ -58,8 +58,9 @@ export const farmUnits: TemplateDef = {
       groups: [{ field: 'Name' }], values: [{ field: 'Yield per acre', fn: 'avg' }, { field: 'Tons harvested', fn: 'sum' }], chart: { type: 'bar', value: 1 } },
     { table: 'crops', name: 'Inventory by crop', home: true, kind: 'list',
       columns: ['Name', 'Tons harvested', 'Tons sold', 'Tons on hand'], sort: [{ field: 'Name', dir: 'asc' }], totals: [{ field: 'Tons on hand', fn: 'sum' }] },
-    { table: 'harvest', name: 'Harvest this year by crop', home: true, kind: 'summary',
-      conditions: [{ field: 'Date', op: 'is', value: { period: 'thisYear' } }],
+    // The last 366 days hold the most recent season of every crop on any day of the year, where "this year" is empty all spring.
+    { table: 'harvest', name: 'Harvest by crop, last 12 months', home: true, kind: 'summary',
+      conditions: [{ field: 'Date', op: 'is', value: { period: 'lastDays', days: 366 } }],
       groups: [{ field: 'Crop' }], values: [{ field: 'Tons', fn: 'sum' }], chart: { type: 'pie', value: 1 } },
     { table: 'harvest', name: 'Harvest by farm unit', home: true, kind: 'list',
       columns: ['Date', 'Crop', 'Tons', 'Notes'], sort: [{ field: 'Date', dir: 'desc' }], groupBy: { field: 'Farm unit' }, totals: [{ field: 'Tons', fn: 'sum' }] },

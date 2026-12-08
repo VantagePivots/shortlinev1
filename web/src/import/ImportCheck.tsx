@@ -147,6 +147,8 @@ async function runAndSettle(queryClient: QueryClient, id: string, ready: number,
         if (settled && settled.kind !== 'moved') return settled;
         if (settled || err.message === IMPORT_MESSAGES.sourceChanged) return { kind: 'moved', words: err.message };
         if (aboutTheCheck(err.message)) return { kind: 'failed', message: err.message, offer: 'check' };
+        // No line was ready for the server: neither sending it again nor checking the same match can help, the matching can.
+        if (err.message === IMPORT_MESSAGES.noneReady) return { kind: 'failed', message: err.message, offer: 'back' };
         // Another conflict (the app being changed, or the import already running) whose import could not be read: the
         // run may be under way, so nothing but a read is offered until one says.
         return fresh ? { kind: 'failed', message: err.message, offer: 'retry' } : { kind: 'unsure' };

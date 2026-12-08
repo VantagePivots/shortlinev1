@@ -3,8 +3,15 @@
 import type { DateBucket, DateValue, FilterOp, ReportChart, RollupFn, SortDir, TotalFn } from '@shortline/shared';
 import type { TemplateId } from '@shortline/shared/templates';
 
-/** An example's value: text, a number as decimal text, yes or no; a day so many days from today; or the example of that key in the linked table. A person field is left empty: a template knows no person. */
-export type TemplateValue = string | boolean | { days: number } | { ref: string };
+/**
+ * An example's value: text, a number as decimal text, yes or no; a day, worked out from today; or the example of that
+ * key in the linked table. A person field is left empty: a template knows no person.
+ * A day is one of: so many days from today (`days`); day `day` (1 to 28, so every month has it) of the month so many
+ * months from this one (`months`, 0 this month, -1 last month); or the last day on or before today that falls on
+ * `MM-DD` (`yearly`, never 02-29), so a harvest is dated in its own season and within the last year.
+ */
+export type TemplateDay = { days: number } | { months: number; day: number } | { yearly: string };
+export type TemplateValue = string | boolean | TemplateDay | { ref: string };
 export type TemplateField = { name: string; required?: boolean } & (
   | { type: 'text' | 'number' | 'date' | 'checkbox' | 'attachment' | 'user' }
   | { type: 'choice'; options: string[] }

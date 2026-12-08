@@ -2,7 +2,7 @@
 // same design services and record store a person's own requests go through, all on one connection in one transaction.
 // What is made is seen by nobody else until it commits, and a failure anywhere leaves nothing at all.
 import type { AppDef, FieldType, ReportGroup, ReportInput, TableDef } from '@shortline/shared';
-import { addDays } from '@shortline/shared/dates';
+import { addDays, isDay } from '@shortline/shared/dates';
 import { todayIn } from '@shortline/shared/forms';
 import type { TemplateSummary } from '@shortline/shared/templates';
 import type { AccessContext } from '../access/authorize.js';
@@ -16,7 +16,7 @@ import type { BulkAdd, RecordStore } from '../records/store.js';
 import { createReport } from '../reports/service.js';
 import { getTable } from '../schema/load.js';
 import { addField, createTable, designTransaction, updateTable } from '../schema/service.js';
-import type { TemplateDef, TemplateField, TemplateGroup, TemplateReport, TemplateTable, TemplateValue } from './model.js';
+import type { TemplateDay, TemplateDef, TemplateField, TemplateGroup, TemplateReport, TemplateTable, TemplateValue } from './model.js';
 
 const names = (xs: readonly { name: string }[]): string => xs.map((x) => x.name).join(', ');
 const exampleCount = (t: TemplateDef): number => t.tables.reduce((n, table) => n + table.examples.length, 0);
@@ -156,12 +156,30 @@ function reportInput(made: Made, r: TemplateReport): ReportInput {
   };
 }
 
-/** An example's values by field id: a day as so many days from today, a link as the id of the example of that key. */
+const YEARLY = /^(\d{2})-(\d{2})$/;
+
+/** The day an example's day names, worked out from `today` (`YYYY-MM-DD`). A `day` past 28 or a `yearly` that is no day of every year is the template's mistake. */
+export function exampleDay(day: TemplateDay, today: string, fail: (why: string) => never): string {
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7));
+  if ('days' in day) return addDays(today, day.days);
+  if ('months' in day) {
+    if (!Number.isInteger(day.day) || day.day < 1 || day.day > 28 || !Number.isInteger(day.months)) fail(`day ${day.day} of ${day.months} months is not in every month`);
+    const counted = year * 12 + (month - 1) + day.months;
+    return `${String(Math.floor(counted / 12)).padStart(4, '0')}-${String((counted % 12) + 1).padStart(2, '0')}-${String(day.day).padStart(2, '0')}`;
+  }
+  const parts = YEARLY.exec(day.yearly);
+  const inYear = (y: number) => `${String(y).padStart(4, '0')}-${day.yearly}`;
+  if (!parts || day.yearly === '02-29' || !isDay(inYear(2025))) fail(`"${day.yearly}" is not a day of every year`);
+  return inYear(year) <= today ? inYear(year) : inYear(year - 1);
+}
+
+/** An example's values by field id: a day as `exampleDay` works it out, a link as the id of the example of that key. */
 function exampleInput(made: Made, t: TemplateTable, values: Record<string, TemplateValue>, today: string): Record<string, unknown> {
   const input: Record<string, unknown> = {};
   for (const [name, value] of Object.entries(values)) {
     const id = made.fieldId(t.key, name);
-    if (typeof value === 'object' && 'days' in value) input[id] = addDays(today, value.days);
+    if (typeof value === 'object' && !('ref' in value)) input[id] = exampleDay(value, today, (why) => made.fail(`${t.key}.${name}: ${why}`));
     else if (typeof value === 'object') {
       const { to } = made.link(t.key, name);
       input[id] = made.exampleIds.get(to)?.get(value.ref) ?? made.fail(`no example "${value.ref}" in table "${to}" before table "${t.key}"`);

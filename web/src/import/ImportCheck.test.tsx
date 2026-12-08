@@ -92,6 +92,19 @@ test('Import sends the number shown, is held and says so while it is out, and la
   expect(screen.getByRole('link', { name: 'Import another file' })).toHaveAttribute('href', '/tables/t12/import');
 });
 
+test('a run the server finds no line ready for says so in its words and offers the way back to matching, never a retry that cannot work', async () => {
+  const gate = mockApiGated({ ...base, 'POST /api/imports/imp1/run': error(409, 'conflict', IMPORT_MESSAGES.noneReady) }, ['POST /api/imports/imp1/run']);
+  renderApp(<App />, '/imports/imp1/check');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+  await act(async () => { gate('POST /api/imports/imp1/run').release(); });
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('No line of this file is ready to import. Fix the file or the matching and check it again.');
+  expect(within(alert).getByRole('link', { name: 'Back to matching' })).toHaveAttribute('href', '/imports/imp1');
+  expect([within(alert).queryByRole('button', { name: 'Try again' }), within(alert).queryByRole('button', { name: 'Check again' })]).toEqual([null, null]);
+  expect(posts('/run')).toEqual([{ ready: 3988, sourceVersion: 1 }]);
+});
+
 test('when things changed since the check nothing was added: the page says so and offers Check again, which checks the same match and shows the new answer; a busy server offers Try again', async () => {
   const fewer: ImportView = { ...checkedImport, check: { ...checkedImport.check!, ready: 3900, problemLines: 100 } };
   const gate = mockApiGated({ ...base, 'POST /api/imports/imp1/run': error(409, 'conflict', IMPORT_MESSAGES.changed), 'POST /api/imports/imp1/check': { body: fewer } },

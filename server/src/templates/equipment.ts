@@ -39,7 +39,7 @@ export const equipment: TemplateDef = {
         { values: { Title: 'Hydraulic leak at the rear remote', Equipment: { ref: 'jd' }, Status: 'Open', Due: { days: -3 }, Cost: '1250.50' } },
         { values: { Title: 'Replace fuel filters', Equipment: { ref: 'jd' }, Status: 'Waiting', Due: { days: 5 }, Cost: '86.40', Notes: 'Filters on order' } },
         { values: { Title: 'Seat cushion', Equipment: { ref: 'kubota' }, Status: 'Open', Due: { days: -1 }, Cost: '142' } },
-        { values: { Title: 'Front tires', Equipment: { ref: 'kubota' }, Status: 'Done', Due: { days: -10 }, Cost: '2480' } },
+        { values: { Title: 'Front tires', Equipment: { ref: 'kubota' }, Status: 'Done', Due: { days: 0 }, Cost: '2480' } },
         { values: { Title: 'Sickle sections and guards', Equipment: { ref: 'swather' }, Status: 'Open', Due: { days: 14 }, Cost: '318.75' } },
       ] },
   ],
