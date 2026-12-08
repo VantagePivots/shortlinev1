@@ -15,7 +15,9 @@
 // file of the lines that are not ready (its problem file), stored under an id of its own that is claimed before a byte
 // of it is stored: the claim falls due a day after the check, as any upload's does (`FILE_LIMITS.pendingHours`, no
 // shorter than `IMPORT_LIMITS.keptHours`); it is removed at once when the next check or a new reading of the file
-// replaces it, or the import's row is deleted. A file the row does not name is never sent.
+// replaces it, or the import's row is discarded or pushed out; when the sweep deletes a day-old import its claim (and
+// that of the import's own file) falls due in the same statement, and the next sweep removes the bytes. A file the row
+// does not name is never sent.
 import { randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import type { FieldDef, LinkConfig, TableDef } from '@shortline/shared';

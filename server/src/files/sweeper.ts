@@ -1,7 +1,8 @@
 // The one place bytes are ever deleted. A file's row leaves core.files first (a save, a record, field, table, app or
 // account delete, or the expiry below), and the trigger queues its bytes in the same transaction; the sweep removes them
 // only once that commit is in the queue. An upload's claim is on the same queue, due long after any upload has ended.
-// An import's rows past their time are deleted here too; their files are on the queue already, by their claims.
+// An import's rows past their time are deleted here too; their files are on the queue already, by their claims, which
+// fall due as the rows go.
 import { FILE_LIMITS } from '@shortline/shared/files';
 import { IMPORT_LIMITS } from '@shortline/shared/import';
 import type { Pool } from 'pg';
@@ -40,7 +41,8 @@ interface Cursor { notBefore: string; fileId: string }
  *
  * Last, unless the pass was stopped, imports no longer kept are deleted. One still marked as being added is deleted only
  * when its run's lock can be taken, which means the run is gone; one whose run is at work is left for a later pass, and
- * not waited for. Their files go by their claims, which fall due when the import stops being kept.
+ * not waited for. Their files go by their claims, made due as the rows are deleted (a problem file's would otherwise
+ * fall due a day after its check), so the next pass removes their bytes.
  *
  * Nothing here is made for a request, so no account is bound: each key is built from the queue row's own account, which
  * may no longer exist. A database error ends the pass (logged); the next pass carries on from the queue.
@@ -84,10 +86,16 @@ export async function sweepOnce(
       });
     }
     if (!opts.signal?.aborted) {
-      // The lock is the one a run holds (`importLock`), keyed on the text before the id and the id.
+      // The lock is the one a run holds (`importLock`), keyed on the text before the id and the id. In the same statement
+      // the claims of the deleted imports' files (their own and their problem file) fall due now, so the next pass
+      // removes their bytes: a problem file's claim would otherwise fall due only a day after its check.
       await pool.query(
-        `delete from core.imports i where i.created_at < now() - make_interval(hours => $1::int)
-         and (i.state <> 'importing' or pg_try_advisory_xact_lock(hashtextextended($2 || i.id::text, 0)))`,
+        `with gone as (
+           delete from core.imports i where i.created_at < now() - make_interval(hours => $1::int)
+           and (i.state <> 'importing' or pg_try_advisory_xact_lock(hashtextextended($2 || i.id::text, 0)))
+           returning i.id, i.account_id, i.problems_file_id)
+         update core.file_removals r set not_before = least(r.not_before, now())
+         from gone where r.account_id = gone.account_id and (r.file_id = gone.id or r.file_id = gone.problems_file_id)`,
         [IMPORT_LIMITS.keptHours, importLock('')],
       );
     }

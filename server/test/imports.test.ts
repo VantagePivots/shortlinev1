@@ -291,6 +291,26 @@ test('an import is kept until it is discarded, pushed out by a sixth, or a day o
   expect((await queuedIds(s.h)).includes(old)).toBe(false);
 });
 
+test('a day-old import that was checked is swept with its problem file: the row goes, both files\' claims fall due at once, and the next sweep removes both files\' bytes', async () => {
+  const { s, upload, kept, dueNow } = await setup();
+  const view = await upload(csvOf(['Ticket', 'Date', 'Net'], [['T-1', '10/3/2025', '50120'], ['T-2', 'soon', '49380']]));
+  const checked = await s.h.app.inject({ method: 'POST', url: `/api/imports/${view.id}/check`, headers: { cookie: s.cookie },
+    payload: { match: view.match, sourceVersion: view.sourceVersion } });
+  expect(checked.json().check).toMatchObject({ problemLines: 2 });
+  const problems = (await s.h.pool.query<{ id: string }>('select problems_file_id as id from core.imports where id = $1', [view.id])).rows[0]!.id;
+  const files = [view.id, problems].sort();
+  // Checked just now; uploaded a day ago. Neither file's claim is due yet.
+  await s.h.pool.query(`update core.imports set created_at = now() - interval '25 hours' where id = $1`, [view.id]);
+  await s.h.pool.query(`update core.file_removals set not_before = now() + interval '23 hours' where file_id = any($1::uuid[])`, [files]);
+  expect(await dueNow()).toEqual([]);
+  expect(await sweepOnce(s.h.pool, s.h.files, quiet)).toEqual({ expired: 0, removed: 0, failed: 0 });
+  expect(await kept()).toEqual([]);
+  expect(await dueNow()).toEqual(files);
+  expect(await sweepOnce(s.h.pool, s.h.files, quiet)).toEqual({ expired: 0, removed: 2, failed: 0 });
+  expect([await blobNames(s.h), await queuedIds(s.h)]).toEqual([[], []]);
+  await expectFilesAgree(s.h);
+});
+
 test('an import being added is left alone, and nothing waits for its run: its source is not read again, it is not discarded, pushed out or swept; once its run is gone the sweep takes it', async () => {
   const { s, call, upload, loads, kept, dueNow } = await setup();
   const running = await upload(loads, 'running.csv');
