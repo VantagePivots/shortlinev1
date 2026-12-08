@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query';
-import type { AppReportSummary, FieldRule, Filter, RoleBody, RoleDef, RoleInput, TableDef, TableRule } from '@shortline/shared';
+import type { AppDef, AppReportSummary, FieldRule, Filter, RoleBody, RoleDef, RoleInput, TableDef, TableRule } from '@shortline/shared';
 import { isCalculatedFieldType } from '@shortline/shared/formula';
 import { ROLE_MESSAGES, checkRole, hiddenBy } from '@shortline/shared/roles';
-import { ApiFailure } from '../api/client';
+import { designsApp } from '../access';
+import { api, ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { useBarPadding } from '../forms/FormEditor';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
@@ -34,6 +35,11 @@ export const SAVE_OVER_HINT = 'Save over their changes keeps what you chose here
 
 /** A save of a role that is no longer there (deleted while the page was open); the way back to the roles comes with it. */
 export const ROLE_GONE = 'Not saved. This role was deleted while you were changing it. Your choices are still here: copy what you need, then go back to the roles.';
+/**
+ * A save answered as if the role were not there, when the apps list read again says the reader no longer designs the app
+ * (their place in it was taken away while the page was open); the way back to their apps comes with it.
+ */
+export const PLACE_LOST = 'Not saved. You no longer have a place in this app that lets you change its roles. Your choices are still here: copy what you need, then go back to your apps.';
 /** Over Save when the server finds fields of these tables gone (deleted while the page was open); Reload comes with it. */
 export const fieldsChangedText = (tables: readonly string[]) =>
   `The fields of ${listNames(tables)} have changed since this page was opened. Reload to carry on; your choices are kept.`;
@@ -215,14 +221,18 @@ function AppPart({ appId, role, retried: retriedRole = false }: { appId: string;
 /** What the last failed save shows in the bar beside Save, and what it offers. */
 interface Failure {
   alert: string | null; tryAgain: boolean; overwrite: boolean; reload: boolean;
-  /** The role is no longer there: the way back is offered, and nothing that cannot work. */
-  gone: boolean;
+  /**
+   * The role is no longer there (`role`), or the reader's place in the app is not (`place`): the way back (to the roles,
+   * or to their apps) is offered, and nothing that cannot work.
+   */
+  gone: false | 'role' | 'place';
   /** Ids of the tables whose fields the server found changed, said again once Reload has read them. */
   changed: string[];
 }
 
 const NO_FAILURE: Failure = { alert: null, tryAgain: false, overwrite: false, reload: false, gone: false, changed: [] };
-const ROLE_GONE_FAILURE: Failure = { ...NO_FAILURE, alert: ROLE_GONE, gone: true };
+const ROLE_GONE_FAILURE: Failure = { ...NO_FAILURE, alert: ROLE_GONE, gone: 'role' };
+const PLACE_LOST_FAILURE: Failure = { ...NO_FAILURE, alert: PLACE_LOST, gone: 'place' };
 
 /**
  * Sorts a failed save. One that may go through if sent again says Not saved and offers Try again; another person's save
@@ -395,6 +405,21 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
     if (ids.length > 0) setUnfolded((now) => ({ ...now, ...Object.fromEntries(ids.map((id) => [id, true])) }));
   }
 
+  /**
+   * A role answered as not there may have been deleted, or the reader may have lost their place in the app: the apps list
+   * is read again to say which (and so the app's other pages read it afresh). A list that cannot be read says so, with
+   * Try again.
+   */
+  async function goneOrLost(): Promise<Failure> {
+    try {
+      const apps = await api<AppDef[]>('GET', '/api/apps');
+      void queryClient.invalidateQueries({ queryKey: APPS_KEY, refetchType: 'none' });
+      return designsApp(apps, appId) ? ROLE_GONE_FAILURE : PLACE_LOST_FAILURE;
+    } catch (err) {
+      return { ...NO_FAILURE, alert: notSaved(failureMessage(err)), tryAgain: true };
+    }
+  }
+
   function failed(next: Failure) {
     setFailure(next);
     setFailures((n) => n + 1);
@@ -426,6 +451,7 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
       navigate(rolesPath(appId), { state: SAVED_ROLE });
     } catch (err) {
       const answer = failureOf(err, hasPlace, tables, role !== null);
+      if (answer.failure === ROLE_GONE_FAILURE) answer.failure = await goneOrLost();
       // Whether the page is still theirs is the apps list's to say: it is read again.
       if (codeOf(err) === 'forbidden') void queryClient.invalidateQueries({ queryKey: APPS_KEY });
       unfoldFor(Object.keys(answer.places));
@@ -454,7 +480,7 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
       // A read that may go through if asked again is offered again as it was asked for; a role that is gone, or one the
       // reader may no longer design, offers nothing that cannot work.
       if (mayGoThroughAgain(err)) failed({ ...NO_FAILURE, alert: notSaved(failureMessage(err)), overwrite: true });
-      else if (err instanceof ApiFailure && err.code === 'not_found') failed(ROLE_GONE_FAILURE);
+      else if (err instanceof ApiFailure && err.code === 'not_found') failed(await goneOrLost());
       else failed({ ...NO_FAILURE, alert: notSaved(failureMessage(err)) });
       if (codeOf(err) === 'forbidden') void queryClient.invalidateQueries({ queryKey: APPS_KEY });
       out.current = false;
@@ -481,7 +507,7 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
           await queryClient.fetchQuery({ queryKey: roleKey(role.id), queryFn: () => fetchRole(role.id), staleTime: 0 });
         } catch (err) {
           if (err instanceof ApiFailure && err.code === 'not_found') {
-            failed(ROLE_GONE_FAILURE);
+            failed(await goneOrLost());
             return;
           }
           throw err;
@@ -554,7 +580,8 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
               {failure?.tryAgain && !reloadError ? <button type="button" {...hold} onClick={() => { if (!saving) void submit(); }}>Try again</button> : null}
               {failure?.overwrite && !reloadError ? <button type="button" {...hold} onClick={() => { if (!saving) void saveOver(); }}>Save over their changes</button> : null}
               {failure?.reload ? <button type="button" {...holdProps(reloading || saving)} onClick={() => void reloadTables()}>Reload</button> : null}
-              {failure?.gone && !reloadError ? <Link className="button" to={rolesPath(appId)}>Back to roles</Link> : null}
+              {failure?.gone === 'role' && !reloadError ? <Link className="button" to={rolesPath(appId)}>Back to roles</Link> : null}
+              {failure?.gone === 'place' && !reloadError ? <Link className="button" to="/">Back to your apps</Link> : null}
           </div>
         ) : null}
         <div ref={bar} className="design-actions">

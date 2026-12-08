@@ -326,7 +326,7 @@ export function LinkPicker({ field, value, label, error, failure, onCommit, onDi
             <Link className="link-name" to={`/tables/${targetTableId}/records/${picked.id}`}>{picked.label}</Link>
             <button ref={change} type="button" aria-disabled={readOnly ? true : undefined} aria-describedby={describedBy}
               onClick={() => { if (!readOnly) { setChanging(true); focusNext.current = 'input'; } }}>Change</button>
-            <button type="button" aria-disabled={readOnly ? true : undefined} onClick={clear}>Clear</button>
+            <button type="button" aria-disabled={readOnly ? true : undefined} aria-describedby={describedBy} onClick={clear}>Clear</button>
           </>
         ) : null}
       </div>

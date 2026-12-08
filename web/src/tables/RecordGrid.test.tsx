@@ -1,4 +1,4 @@
-import { act, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import { useState } from 'react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
@@ -1817,4 +1817,20 @@ describe('a save after an automation changed the record', () => {
     expect(fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/tables/t1/records/r1') && (c[1]?.method ?? 'GET') === 'GET')).toHaveLength(1);
     expect(notes).toHaveValue('Seal replaced');
   });
+});
+
+test('the same words for a second cell\'s failure are a fresh alert, said again', async () => {
+  answerLists((req) => (req.method === 'PATCH' ? (failed500() as never) : undefined));
+  renderApp(<RecordGrid table={table} />);
+  await editYear('2020');
+  const first = await screen.findByRole('alert');
+  expect(first).toHaveTextContent('Something went wrong. Try again.');
+  // Typed in without leaving the first cell, so only the second is sent.
+  const second = screen.getByLabelText('Year for record 2');
+  fireEvent.change(second, { target: { value: '2030' } });
+  fireEvent.keyDown(second, { key: 'Enter' });
+  await vi.waitFor(() => expect(patches()).toHaveLength(2));
+  expect(String(patches()[1]?.[0])).toContain('/records/r2');
+  await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
+  expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong. Try again.');
 });

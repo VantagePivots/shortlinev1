@@ -2,6 +2,7 @@ import { StrictMode, useState } from 'react';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { AttachmentValue } from '@shortline/shared';
+import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { ApiFailure } from '../api/client';
 import { field } from '../tables/fixtures';
 import { AttachmentInput } from './AttachmentInput';
@@ -584,4 +585,17 @@ test('only the files this input uploaded are announced as uploaded, not others t
   sends[0]!.finish(fileValue(1, { name: 'mine.jpg' }));
   await vi.waitFor(() => expect(listed()).toEqual(['Open theirs.jpg', 'Open mine.jpg']));
   expect(announced().textContent).toBe('mine.jpg uploaded');
+});
+
+test('an upload refused because the app is being seen as a role says why, and offers no Try again: sent again it is refused again', async () => {
+  render(<Field />);
+  const user = userEvent.setup();
+  await pick(user, picked('ticket.jpg'));
+  await vi.waitFor(() => expect(sends).toHaveLength(1));
+  sends[0]!.fail(new ApiFailure('forbidden', ROLE_MESSAGES.seeingAs, undefined, 403));
+  expect(await within(group()).findByText(`Not uploaded. ${ROLE_MESSAGES.seeingAs}`)).toBeInTheDocument();
+  expect(within(group()).queryByRole('button', { name: 'Try again ticket.jpg' })).not.toBeInTheDocument();
+  expect(within(group()).getByRole('button', { name: 'Remove ticket.jpg' })).toBeInTheDocument();
+  expect(screen.getByLabelText('Running')).toHaveTextContent('false');
+  expect(sends).toHaveLength(1);
 });

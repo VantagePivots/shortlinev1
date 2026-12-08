@@ -1106,6 +1106,27 @@ describe('a person who holds a role', () => {
     expect(fetchMock.mock.calls.map((c) => String(c[0]))).not.toContain('/api/tables/t13/records/l1');
   });
 
+  test('a field typed in and then made read-only by a reload shows its default, which is what the app saves, never what was typed', async () => {
+    const free = { ...everything, table: { ...everything.table, access: { ...CREW, readOnly: [] } } };
+    mockApi({ ...base, 'GET /api/forms/fm2': { body: free }, 'POST /api/forms/fm2/records': { status: 422, body: { error: { code: 'invalid',
+      message: 'Some fields need attention', fields: { f_k_text: 'This field is not on this form' } } } } });
+    renderApp(<App />, '/forms/fm2');
+    const user = userEvent.setup();
+    const note = await screen.findByRole('textbox', { name: 'Note' });
+    await user.type(note, '9');
+    expect(note).toHaveValue('T-9');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    // Read again, the role now makes Note read-only.
+    mockApi({ ...base, 'GET /api/forms/fm2': { body: crewEverything }, 'POST /api/forms/fm2/records': { status: 201, body: saved1 } });
+    await user.click(within(alert).getByRole('button', { name: 'Reload the form' }));
+    await vi.waitFor(() => expect(screen.getByLabelText('Note').tagName).toBe('OUTPUT'));
+    expect(screen.getByLabelText('Note')).toHaveTextContent(/^T-$/);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(bodies('POST')).toHaveLength(2));
+    expect(Object.keys(bodies('POST')[1].values)).not.toContain('f_k_text');
+  });
+
   test('a read-only link the app fills with a record the role cannot see shows it by its number, as the server names it, and is not sent', async () => {
     const view = { ...crewEverything, table: { ...everything.table, access: { ...CREW, readOnly: ['f_k_link'] } },
       form: { ...everything.form, fields: everything.form.fields.map((e) => (e.fieldId === 'f_k_link' ? { ...e, default: { id: '3', label: 'Record 3' } } : e)) } };

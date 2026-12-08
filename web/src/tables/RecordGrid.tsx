@@ -346,7 +346,10 @@ export function RecordGrid({ table }: { table: TableDef }) {
   const stuckAlert = stuckLatest
     ? `${stuckLatest.message} Reload shows the saved ${stuckKeys.length > 1 ? 'values' : 'value'} of ${listNames(stuckKeys.map((key) => `${fieldName(key)} in ${nameOf(recordOf(key))}`))}; what you typed there will be replaced.`
     : null;
-  const retryLatest = outside.filter(([, f]) => !(f.kind === 'refused' && f.stuck)).at(-1)?.[1];
+  const retryEntry = outside.filter(([, f]) => !(f.kind === 'refused' && f.stuck)).at(-1);
+  const retryLatest = retryEntry?.[1];
+  // Keyed on the cell and its commit, so the same words for another cell, or for the same cell again, are a fresh alert.
+  const retryKey = retryEntry ? `${retryEntry[0]}:${retryEntry[1].seq}` : '';
   const loadMoreFailure = list.error && list.records.length > 0 ? list.error.message : null;
 
   // Person cells pick from the app's people; the grid, not each cell, says while they are read and why they could not be.
@@ -370,7 +373,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
             <button type="button" onClick={() => void reloadOnly(new Set(stuckKeys), new Set())}>Reload</button>
           </div>
         ) : null}
-        {retryLatest ? <div role="alert" className="form-alert grid-alert"><span>{retryLatest.message}</span></div> : null}
+        {retryLatest ? <div key={retryKey} role="alert" className="form-alert grid-alert"><span>{retryLatest.message}</span></div> : null}
         {goneNotice ? (
           <div role="status" className="hint grid-alert">
             <span>A record you were changing is no longer in this list.</span>

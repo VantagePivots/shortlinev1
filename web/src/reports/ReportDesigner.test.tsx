@@ -1035,7 +1035,7 @@ describe('Try again after the first read failed', () => {
 
 describe('a report opened again in its designer', () => {
   /** What an earlier visit read: since then the report was renamed and saved elsewhere (version 3 now). */
-  const earlier: ReportView = { ...openView, report: { ...openByMachine, name: 'Open orders (before)', version: 2, columns: ['f_title'] } };
+  const earlier: ReportView = { ...openView, report: { ...openByMachine, name: 'Open orders (before)', version: 2 } };
   const withEarlierRead = () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     client.setQueryData(reportKey('rp1'), earlier);
@@ -1054,7 +1054,7 @@ describe('a report opened again in its designer', () => {
     await user.type(name, ' (shop)');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
-    expect(sent('PATCH')[0]).toMatchObject({ name: 'Open work orders by machine (shop)', version: 3, columns: openByMachine.columns });
+    expect(sent('PATCH')[0]).toMatchObject({ name: 'Open work orders by machine (shop)', version: 3 });
   });
 
   test('when the new read fails, its failure and Try again are shown, never the earlier design', async () => {

@@ -51,9 +51,13 @@ export function SeeAsBanner() {
   // The endings already said and done with: one that happened before this banner was drawn is not said.
   const [said, setSaid] = useState(endings);
   const saying = said !== endings && endedApp !== null;
-  // Whether the designer still designs the app decides the words: read with the page's own read of the apps list.
-  const apps = useQuery({ queryKey: APPS_KEY, queryFn: () => api<AppDef[]>('GET', '/api/apps'), enabled: saying });
-  const endedWords = !saying || !ended ? ''
+  // The ending whose answers read under the role are gone: until then the apps list in hand was read before the ending.
+  const [clearedFor, setClearedFor] = useState(endings);
+  const readAfter = clearedFor === endings;
+  // Whether the designer still designs the app decides the words: read with the page's own read of the apps list, and
+  // only from a read made after the ending (one from before may say they design it still).
+  const apps = useQuery({ queryKey: APPS_KEY, queryFn: () => api<AppDef[]>('GET', '/api/apps'), enabled: saying && readAfter });
+  const endedWords = !saying || !ended || !readAfter ? ''
     : apps.data ? (designsApp(apps.data, ended.appId) ? SEE_AS_ENDED : seeAsNoDesignText(ended.appName, ended.roleName))
       : apps.isError ? SEE_AS_ENDED : '';
   const handled = useRef(endings);
@@ -90,6 +94,7 @@ export function SeeAsBanner() {
     handled.current = endings;
     arrived.current = null;
     queryClient.clear();
+    setClearedFor(endings);
     navigate(rolesPath(endedApp), { state: SAVED_ROLE });
   }, [endings, endedApp, queryClient, navigate]);
 

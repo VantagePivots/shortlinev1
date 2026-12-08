@@ -148,6 +148,41 @@ test('seeing that ends because the designer no longer designs the app says so wh
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Not found' })).toHaveFocus());
 });
 
+test('a designer made a role holder meanwhile is never told they are back to designing: the words wait for a read of the apps after the ending', async () => {
+  seeAs.start({ ...shopCrew, userId: 'u-dana', userName: 'Dana Reyes' });
+  const gone = { status: 409, body: { error: { code: 'conflict', message: ROLE_MESSAGES.seeAsGone } } };
+  // The apps list read while seeing says owner; read again after the ending, it says the designer holds a role.
+  let appsReads = 0;
+  const routesNow: Record<string, { status?: number; body?: unknown }> = { ...routes,
+    'GET /api/apps/app1/tables': gone, 'GET /api/apps/app1/home': gone, 'GET /api/apps/app1/forms': gone, 'GET /api/apps/app1/reports': gone };
+  fetchMock.mockResponse(async (req) => {
+    const key = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+    if (key === 'GET /api/apps') {
+      appsReads += 1;
+      return JSON.stringify([{ id: 'app1', name: 'Shop', role: appsReads === 1 ? 'owner' : 'member' }]);
+    }
+    // Answered once the apps list as read while seeing is in the cache.
+    if (routesNow[key] === gone) await vi.waitFor(() => expect(appsReads).toBeGreaterThan(0));
+    const hit = routesNow[key];
+    return hit ? { status: hit.status ?? 200, body: JSON.stringify(hit.body ?? {}) } : { status: 404, body: '{}' };
+  });
+  const said: string[] = [];
+  const watch = new MutationObserver(() => {
+    const text = document.querySelector('[aria-label="Seeing as a role"][role="status"]')?.textContent ?? '';
+    if (text !== '' && said.at(-1) !== text) said.push(text);
+  });
+  watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+  try {
+    renderApp(<App />, '/apps/app1');
+    const status = await screen.findByRole('status', { name: 'Seeing as a role' });
+    await waitFor(() => expect(status).toHaveTextContent('You are no longer seeing Shop as Shop crew: you no longer design this app.'));
+    expect(said.filter((text) => text.includes('back to designing'))).toEqual([]);
+    expect(appsReads).toBeGreaterThan(1);
+  } finally {
+    watch.disconnect();
+  }
+});
+
 test('a reload keeps it for this tab; signing out ends it', async () => {
   sessionStorage.setItem('shortline.seeAs', JSON.stringify(shopCrew));
   seeAs.subscribe(() => undefined)();        // any reader finds what the tab kept

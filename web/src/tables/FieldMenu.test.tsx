@@ -9,7 +9,7 @@ import { reportsKey } from '../reports/api';
 import { rolesUseChoice } from '@shortline/shared/roles';
 import { SESSION_ENDED_TITLE } from '../auth/session';
 import { equipment, field, jobs, linkTable, machines, orders } from './fixtures';
-import { mockApi, owner, renderApp, typeText } from '../test-utils';
+import { mockApi, mockApiHolding, owner, renderApp, typeText } from '../test-utils';
 
 const kind: FieldDef = { id: 'f_kind', tableId: 't1', name: 'Kind', type: 'choice', required: false, position: 0, options: ['Red', 'Gold'], config: null };
 const name: FieldDef = { id: 'f_name', tableId: 't1', name: 'Name', type: 'text', required: false, position: 1, options: null, config: null };
@@ -80,14 +80,40 @@ test('a name another field has is said under Field name when renaming, not as an
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
 
+/** The server's refusal of Required when forms would stop working: a 422 with the words under `required`. */
+const REQUIRED_REFUSED = 'These forms would stop working: Load entry';
+const refusedRequired = { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { required: REQUIRED_REFUSED } } } };
+
 test('a refused Required is said in the menu as its alert', async () => {
-  const words = 'Other fields depend on this field: Total';
-  mockApi({ 'GET /api/me': { body: owner }, 'PATCH /api/fields/f_kind': { status: 409, body: { error: { code: 'conflict', message: words } } } });
+  mockApi({ 'GET /api/me': { body: owner }, 'PATCH /api/fields/f_kind': refusedRequired });
   const user = userEvent.setup();
   renderApp(<FieldMenu field={kind} table={t1} />);
   await user.click(await screen.findByRole('button', { name: 'Field options for Kind' }));
   await user.click(screen.getByRole('button', { name: 'Required' }));
-  expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent(words);
+  expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent(REQUIRED_REFUSED);
+});
+
+test('Required pressed again clears the last refusal as it sends, and is held, keeping focus, until it is answered', async () => {
+  const gate = mockApiHolding({ 'GET /api/me': { body: owner }, 'PATCH /api/fields/f_kind': refusedRequired }, 'PATCH /api/fields/f_kind');
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={kind} table={t1} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Kind' }));
+  const required = screen.getByRole('button', { name: 'Required' });
+  await user.click(required);
+  gate.release();
+  const dialog = screen.getByRole('dialog');
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(REQUIRED_REFUSED);
+  await user.click(required);
+  expect(within(dialog).queryByRole('alert')).toBeNull();
+  expect(required).toHaveAttribute('aria-disabled', 'true');
+  expect(required).toBeEnabled();
+  expect(required).toHaveFocus();
+  await user.click(required);
+  await user.keyboard('{Enter}');
+  expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'PATCH')).toHaveLength(2);
+  gate.release();
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(REQUIRED_REFUSED);
+  expect(required).not.toHaveAttribute('aria-disabled');
 });
 
 test('fields that are not choice lists have no Edit choices', async () => {

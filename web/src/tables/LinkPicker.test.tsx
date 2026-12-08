@@ -189,6 +189,8 @@ test('a message drawn outside the picker (describedBy) is said by the control th
   // The signed-in person is read first.
   await act(async () => {});
   expect(screen.getByRole('button', { name: 'Change' })).toHaveAccessibleDescription('That record no longer exists');
+  // Clear, beside it, can hold focus too: it says the message as well.
+  expect(screen.getByRole('button', { name: 'Clear' })).toHaveAccessibleDescription('That record no longer exists');
   expect(screen.getByRole('group', { name: 'Equipment' })).not.toHaveAttribute('aria-describedby');
   unmount();
   // Without it, the picker's own message describes the group, as before.

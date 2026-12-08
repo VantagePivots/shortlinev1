@@ -5,6 +5,7 @@ import { api, ApiFailure, formErrors } from '../api/client';
 import { FormAlert, TextField } from '../ui';
 import { ChoicesField, linesOf } from './ChoicesField';
 import { ConfirmDialog, ConfirmWithFilesDialog, deleteQuestion, Modal } from './Dialogs';
+import { holdProps } from './hold';
 import { checkFormulaIn, FormulaEditor } from './FormulaEditor';
 import { refreshForms } from '../forms/api';
 import { fetchReports, refreshReports, reportsKey } from '../reports/api';
@@ -226,7 +227,8 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
             {field.type === 'choice' ? <button type="button" onClick={editChoices}>Edit choices</button> : null}
             {field.type === 'formula' ? <button type="button" onClick={() => setView('formula')}>Edit formula</button> : null}
             {offersRequired(field.type) ? (
-              <button type="button" aria-pressed={field.required} disabled={patch.isPending} onClick={() => patch.mutate({ required: !field.required })}>
+              <button type="button" aria-pressed={field.required} {...holdProps(patch.isPending)}
+                onClick={() => { if (patch.isPending) return; setGeneral(null); patch.mutate({ required: !field.required }); }}>
                 Required
               </button>
             ) : null}

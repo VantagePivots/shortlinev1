@@ -19,6 +19,11 @@ export interface FormFieldsProps {
   onChange(fieldId: string, value: CellValue): void;
   /** Whose calculated lines to show; null on a new entry, which shows none. */
   saved: RecordDto | null;
+  /**
+   * On a new entry, what each field starts with (its default): a field the reader's role makes read-only shows this, the
+   * value the app gives the new record, never what was typed in it before a reload made it read-only.
+   */
+  starting?: Record<string, CellValue>;
   /** Locks every line (after a version conflict, until Reload). */
   disabled?: boolean;
   /**
@@ -57,7 +62,7 @@ function linesOf(form: FormDef, table: TableDef, withCalculated: boolean): Line[
 }
 
 /** One line per field, labels above inputs, in one column; each message sits under its input and describes it. */
-export function FormFields({ table, form, values, errors, onChange, saved, disabled = false, readOnly = false, uploads }: FormFieldsProps) {
+export function FormFields({ table, form, values, errors, onChange, saved, starting, disabled = false, readOnly = false, uploads }: FormFieldsProps) {
   const lines = linesOf(form, table, saved !== null);
   // Only the first person line says while the app's people are read and why they could not be; the others are quiet.
   const speaker = lines.find((l) => l.input && l.field.type === 'user')?.field.id;
@@ -69,7 +74,7 @@ export function FormFields({ table, form, values, errors, onChange, saved, disab
             <InputLine field={field} required={isRequiredOn(entry, field)} value={values[field.id] ?? null} error={errors[field.id]}
               readOnly={readOnly} quiet={field.id !== speaker} uploads={uploads} onChange={(v) => { if (!readOnly) onChange(field.id, v); }} />
           ) : (
-            <ShownLine field={field} value={saved ? saved.values[field.id] ?? null : values[field.id] ?? null} />
+            <ShownLine field={field} value={(saved ? saved.values : starting ?? values)[field.id] ?? null} />
           )}
         </div>
       ))}

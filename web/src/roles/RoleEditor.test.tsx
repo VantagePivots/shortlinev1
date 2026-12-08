@@ -4,7 +4,7 @@ import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { App } from '../App';
 import { mockApi, mockApiGated, mockApiHolding, renderApp } from '../test-utils';
 import { EQ, F, WO, machines, roleRoutes, shopCrew, workOrders } from './fixtures';
-import { DELETE_HINT, LEAVE_ROLE, NO_TABLES, ROLE_GONE, fieldsChangedText, fieldsReadText, fieldsSummaryText, fillsText, namedByNumberText, reportsLostText, ruleFieldGoneText } from './RoleEditor';
+import { DELETE_HINT, LEAVE_ROLE, NO_TABLES, PLACE_LOST, ROLE_GONE, fieldsChangedText, fieldsReadText, fieldsSummaryText, fillsText, namedByNumberText, reportsLostText, ruleFieldGoneText } from './RoleEditor';
 
 const sent = (method: string) => fetchMock.mock.calls.filter((c) => c[1]?.method === method).map((c) => JSON.parse(String(c[1]?.body)));
 // A role query's name given as text is matched whole, so `part('Equipment')` is the table's part, never a group whose name holds it.
@@ -283,6 +283,26 @@ test('a save of a role deleted meanwhile says so, with no Try again', async () =
   const alert = await screen.findByRole('alert');
   expect(alert).toHaveTextContent(ROLE_GONE);
   expect(within(alert).queryByRole('button')).toBeNull();
+});
+
+test('a save answered not found after the designer lost every place in the app says the place was lost, never that the role was deleted', async () => {
+  mockApi({ ...roleRoutes, 'PATCH /api/roles/role1': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
+  renderApp(<App />, '/roles/role1/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Shop crew' });
+  await user.click(within(part('Work Orders')).getByLabelText('Add records'));
+  const appsReads = () => fetchMock.mock.calls.filter((c) => new URL(String(c[0]), 'http://localhost').pathname === '/api/apps').length;
+  const before = appsReads();
+  // Read again, the apps list no longer holds the app.
+  mockApi({ ...roleRoutes, 'GET /api/apps': { body: [] }, 'PATCH /api/roles/role1': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  await waitFor(() => expect(alert).toHaveTextContent(PLACE_LOST));
+  expect(alert).not.toHaveTextContent(ROLE_GONE);
+  expect(appsReads()).toBeGreaterThan(before);
+  expect(within(alert).queryByRole('button')).toBeNull();
+  expect(within(alert).getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(within(part('Work Orders')).getByLabelText('Add records')).toBeChecked();
 });
 
 test('a field deleted under the open page leads to Reload, which says which table changed and leaves the gone field out of the next save', async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AttachmentValue, CellValue, FormDef, RecordDto, TableDef } from '@shortline/shared';
 import { TODAY_DEFAULT, formInputs, todayIn } from '@shortline/shared/forms';
 import { ApiFailure, UNEXPECTED } from '../api/client';
@@ -92,6 +92,8 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
   // The reader's role made every input of the form read-only: there is nothing for them to fill in or save.
   const nothingToFill = inputs.length === 0 && formInputs(form.fields, table).length > 0;
   const inputIds = inputs.map(({ field }) => field.id);
+  // What a line the reader may not change shows: the default the app gives the new record.
+  const defaults = useMemo(() => startingValues(form, table, timeZone, new Date()), [form, table, timeZone]);
   // A finished upload joins its field's files as they are then, so two finishing together both land.
   const uploads = useUploads(table.id, (fieldId: string, file: AttachmentValue, laterIds: readonly string[]) => {
     setValues(withUploadedFile(fieldId, file, laterIds));
@@ -185,7 +187,7 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
           <UploadsHold uploads={uploads} />
         </>}>
         {nothingToFill ? <p className="hint">{NONE_TO_FILL_ROLE}</p> : null}
-        <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={null} readOnly={busy} uploads={uploads} />
+        <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={null} starting={defaults} readOnly={busy} uploads={uploads} />
       </FormFrame>
       {leave.prompt}
     </>
