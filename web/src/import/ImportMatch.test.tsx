@@ -911,27 +911,70 @@ test('a check answered by a page that is not the server\'s (an HTML 408) may hav
 });
 
 test('a read of the import refused because the session ended is made again by itself once signed in, and that read frees Check', async () => {
-  const routes: Parameters<typeof mockApi>[0] = { ...base,
-    'PUT /api/imports/imp1/source': failing500, 'POST /api/auth/login': { body: {} } };
-  mockApi(routes);
+  // Reads of the import counted as they are sent and answered, so the test sees how many go out and how many at once.
+  let read: () => { status: number; body: string } = () => ({ status: 200, body: JSON.stringify(loadsImport) });
+  let out = 0;
+  let most = 0;
+  let sentAfter = 0;
+  let counting = false;
+  fetchMock.mockResponse(async (req) => {
+    const key = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+    if (key === 'GET /api/me') return JSON.stringify(owner);
+    if (key === 'GET /api/apps') return JSON.stringify([{ id: 'app1', name: 'Hauling' }]);
+    if (key === 'GET /api/account/members') return JSON.stringify([]);
+    if (key === 'GET /api/tables/t12') return JSON.stringify(loads);
+    if (key === 'POST /api/auth/login') return JSON.stringify({});
+    if (key === 'PUT /api/imports/imp1/source') return { status: 500, body: JSON.stringify({ error: { code: 'internal', message: 'Something went wrong' } }) };
+    if (key === 'GET /api/imports/imp1') {
+      if (counting) sentAfter += 1;
+      // Out until answered, or until the app lets it go (a read the page's own read replaces).
+      out += 1;
+      most = Math.max(most, out);
+      let done = false;
+      const finish = () => { if (!done) { done = true; out -= 1; } };
+      req.signal.addEventListener('abort', finish);
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      finish();
+      return read();
+    }
+    return { status: 404, body: JSON.stringify({ error: { code: 'not_found', message: `unmocked ${key}` } }) };
+  });
   renderApp(<App />, '/imports/imp1');
   const user = userEvent.setup();
   await screen.findByRole('heading', { name: 'Match columns' });
-  routes['GET /api/imports/imp1'] = { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in again' } } };
+  read = () => ({ status: 401, body: JSON.stringify({ error: { code: 'unauthenticated', message: 'Sign in again' } }) });
   // The answer to reading the file again is lost; the read of the import that follows meets an ended session.
   await user.selectOptions(within(filePart()).getByLabelText('Sheet'), 'Notes');
   const dialog = await screen.findByRole('dialog', { name: SESSION_ENDED_TITLE });
   const check = screen.getByRole('button', { name: 'Check', hidden: true });
   expect(check).toHaveAttribute('aria-disabled', 'true');
-  routes['GET /api/imports/imp1'] = { body: otherSheet };
-  const gets = sent('GET', '/api/imports/imp1').length;
+  read = () => ({ status: 200, body: JSON.stringify(otherSheet) });
+  counting = true;
+  most = 0;
   await user.type(within(dialog).getByLabelText('Password'), 'pw');
   await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
   await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
-  expect(sent('GET', '/api/imports/imp1').length).toBeGreaterThan(gets);
+  // The app's own read again of what failed while signed out is let go for the page's: two sent, one at a time.
+  expect([sentAfter, most]).toEqual([2, 1]);
   expect(within(filePart()).queryByText(SOURCE_UNSURE)).toBeNull();
   expect(within(filePart()).getByLabelText('Sheet')).toHaveValue('1');
+});
+
+test('a cache cleared while the page is drawn with a check out does not leave it waiting on that check: it draws again as a first draw would', async () => {
+  const gate = mockApiGated({ ...base, 'POST /api/imports/imp1/check': { body: { ...loadsImport, state: 'checked' } } }, ['POST /api/imports/imp1/check']);
+  const client = testClient();
+  renderApp(<App />, '/imports/imp1', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  const check = screen.getByRole('button', { name: 'Check' });
+  await user.click(check);
+  expect(document.querySelector('.design-actions [role="status"]')).toHaveTextContent(CHECKING);
+  act(() => client.clear());
+  await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
+  expect(document.querySelector('.design-actions [role="status"]')).not.toHaveTextContent(CHECKING);
+  await act(async () => { gate('POST /api/imports/imp1/check').release(); });
+  expect(client.getQueryData(importKey('imp1'))).toBeUndefined();
 });
 
 test('when the import cannot be read after a check was answered that the file was read again, Check is held and the part offers to read it again', async () => {

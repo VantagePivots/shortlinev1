@@ -1,6 +1,6 @@
-import { useRef } from 'react';
+import { useRef, useSyncExternalStore } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
-import { useIsMutating, useQuery } from '@tanstack/react-query';
+import { useIsMutating, useQuery, useQueryClient } from '@tanstack/react-query';
 import { IMPORT_MESSAGES, linesText } from '@shortline/shared/import';
 import { ApiFailure } from '../api/client';
 import { Page } from '../ui';
@@ -8,6 +8,7 @@ import { ARRIVED, ReadFailure, useArrived, useFocusOnce, useReadAgain } from '..
 import { fetchImport, importCheckPage, importDonePage, importKey, runKey, type ImportViewWithSeparator } from './api';
 import { ImportFields } from './ImportFields';
 import { ImportMatch } from './ImportMatch';
+import { runUnsureState, subscribeRunUnsure } from './kept';
 import { unreadOver, useDataNow, useSaid, type Unread } from './reading';
 
 export const LOADING_IMPORT = 'Loading the import...';
@@ -24,9 +25,11 @@ function ImportRead({ importId }: { importId: string }) {
   const said = useSaid();
   const arrived = useArrived();
   // This page saw the import's run out (sent from its check page): when it ends, the result's heading takes focus.
+  const queryClient = useQueryClient();
   const runOut = useIsMutating({ mutationKey: runKey(importId) }) > 0;
+  const runDoubt = useSyncExternalStore(subscribeRunUnsure, () => runUnsureState(queryClient, importId));
   const sawRun = useRef(false);
-  if (runOut) sawRun.current = true;
+  if (runOut || runDoubt !== undefined) sawRun.current = true;
 
   // The import as it now is: a page that read the file again is drawn with that answer at once.
   const view = useDataNow<ImportViewWithSeparator>(importKey(importId));

@@ -16,6 +16,7 @@ import { failureMessage, mayGoThroughAgain } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
 import { fetchTable, tableKey } from '../tables/useRecords';
 import { ARRIVED, ReadFailure, useArrived, useFocusOnce, useReadAgain } from '../reading';
+import { sameCache } from './kept';
 import { importKey, READING_FILE, importPage, importUploadPath, type ImportPlace, type ImportViewWithSeparator } from './api';
 
 export const IMPORT_HINT = `Choose a .csv or .xlsx file of up to ${IMPORT_LIMITS.maxFileBytes / 1_048_576} MB and ${
@@ -208,6 +209,7 @@ function UploadForm({ place }: { place: ImportPlace }) {
       },
     };
     attempt.current = current;
+    const held = sameCache(queryClient, 'tableId' in place ? tableKey(place.tableId) : APPS_KEY);
     setFailure(null);
     setNotSent(false);
     setSending({ sent: 0, total: chosen.size });
@@ -220,7 +222,8 @@ function UploadForm({ place }: { place: ImportPlace }) {
     }).then((view) => {
       if (attempt.current !== current) return;
       finish(current);
-      queryClient.setQueryData(importKey(view.id), view);
+      // Not put in a cache cleared while it was sent (someone signed out or in): the page's own read tells.
+      if (held()) queryClient.setQueryData(importKey(view.id), view);
       navigate(importPage(view.id), { state: ARRIVED });
     }, (err: unknown) => {
       // Cancelled, or the page left: nothing is said.

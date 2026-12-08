@@ -41,9 +41,10 @@ const SAMPLE_CHARS = 1_048_576;
 
 /**
  * One line of cells read from `at`, how many cells it had (empty ones at its end and past the most columns included),
- * where the next line starts, and whether a cell not quoted holds the character `readLine` was asked to watch for.
+ * where the next line starts, and which of the characters `readLine` was asked to watch for a cell not quoted holds
+ * (a tab only inside it: one at its ends is white space).
  */
-interface Read { cells: ImportCell[]; width: number; next: number; watched: boolean }
+interface Read { cells: ImportCell[]; width: number; next: number; watched: Set<string> }
 
 const SPACE = 0x20;
 const TAB = 0x09;
@@ -65,11 +66,11 @@ function pastBlankLine(text: string, pos: number): number {
  * end of the text. An empty cell is null, and the empty cells at the end of a line are left off. A cell of nothing or
  * white space past `IMPORT_LIMITS.maxColumns` is counted and not kept; a cell with text there refuses the file.
  */
-function readLine(text: string, at: number, sep: string, ends: RegExp, watch?: string): Read {
+function readLine(text: string, at: number, sep: string, ends: RegExp, watch: readonly string[] = []): Read {
   const cells: ImportCell[] = [];
   let width = 0;
   let filled = 0;   // cells up to and including the last that is not empty
-  let watched = false;
+  const watched = new Set<string>();
   const sepCode = sep.charCodeAt(0);
   let pos = at;
   for (;;) {
@@ -115,7 +116,11 @@ function readLine(text: string, at: number, sep: string, ends: RegExp, watch?: s
       found = end?.[0];
       if (cell.length + (stop - pos) > IMPORT_LIMITS.maxCellChars) throw refuse(IMPORT_MESSAGES.unreadable);
       cell += text.slice(pos, stop);
-      if (watch !== undefined && !quoted && cell.includes(watch)) watched = true;
+      if (!quoted && watch.length > 0) {
+        // A tab at a cell's end is white space around it, not a separator left inside it.
+        const inside = cell.trim();
+        for (const w of watch) if ((w === '\t' ? inside : cell).includes(w)) watched.add(w);
+      }
     }
     if (width >= IMPORT_LIMITS.maxColumns) {
       // Past the most columns a cell of nothing or of white space only is counted and not kept.
@@ -160,16 +165,21 @@ function firstFilledLine(text: string, at: number): number {
  * The separator the first lines (not empty) use: for each of comma, semicolon and tab, the most frequent number of
  * cells among the first ten lines that start within `SAMPLE_CHARS` characters of the first line holding anything but
  * white space and separators; a separator qualifies when that number is more than one and more than half of those
- * lines have it. The one that does so on the most lines wins. Among equals the tab wins (a cell's text seldom holds a
- * tab, and often a comma or a semicolon), then the comma, then the semicolon, except that the semicolon wins over the
- * comma when a cell the comma splits off (not quoted) holds a semicolon: `T1;12,5;0,15` is three cells either way, and
- * only the semicolon leaves no separator inside a cell. The comma when none qualifies. A line that cannot be read with
- * a separator ends that separator's count.
+ * lines have it. The one that does so on the most lines wins. Among equals:
+ * - the tab wins when a cell another of them splits off (not quoted) holds a tab inside it, and the tab gives at least as
+ *   many cells: `a<tab>b;c` is two cells either way, and only the tab leaves its own separator out of the cells. A tab
+ *   in a quoted cell, or at a cell's end, says nothing;
+ * - otherwise the comma, then the semicolon, except that the semicolon wins over the comma when a cell the comma splits
+ *   off (not quoted) holds a semicolon: `T1;12,5;0,15` is three cells either way, and only the semicolon leaves no
+ *   separator inside a cell.
+ * The comma when none qualifies. A line that cannot be read with a separator ends that separator's count.
  */
 function findSeparator(text: string, from: number): string {
   const at = firstFilledLine(text, from);
-  const found: { sep: string; lines: number }[] = [];
+  const found: { sep: string; lines: number; mode: number }[] = [];
   let semicolonInCommaCells = false;
+  // The separators whose cells (not quoted) hold a tab inside them.
+  const tabInCells = new Set<string>();
   for (const sep of CANDIDATES) {
     const counts: number[] = [];
     const ends = cellEnds(sep);
@@ -181,11 +191,12 @@ function findSeparator(text: string, from: number): string {
           pos = blank;
           continue;
         }
-        const line = readLine(text, pos, sep, ends, sep === ',' ? ';' : undefined);
+        const line = readLine(text, pos, sep, ends, sep === ',' ? [';', '\t'] : sep === ';' ? ['\t'] : []);
         pos = line.next;
         if (isBlankLine(line.cells)) continue;
         counts.push(line.width);
-        if (line.watched) semicolonInCommaCells = true;
+        if (line.watched.has(';')) semicolonInCommaCells = true;
+        if (line.watched.has('\t')) tabInCells.add(sep);
       }
     } catch (err) {
       // A line this separator cannot read (too many cells, one too long, a quote never closed) is not counted.
@@ -196,11 +207,13 @@ function findSeparator(text: string, from: number): string {
     let mode = 0;
     let lines = 0;
     for (const [n, times] of often) if (times > lines) [mode, lines] = [n, times];
-    if (mode > 1 && lines * 2 > counts.length) found.push({ sep, lines });
+    if (mode > 1 && lines * 2 > counts.length) found.push({ sep, lines, mode });
   }
   const most = Math.max(0, ...found.map((f) => f.lines));
-  const best = found.filter((f) => f.lines === most).map((f) => f.sep);
-  if (best.includes('\t')) return '\t';
+  const tied = found.filter((f) => f.lines === most);
+  const tab = tied.find((f) => f.sep === '\t');
+  if (tab && tied.some((f) => f.sep !== '\t' && tabInCells.has(f.sep) && tab.mode >= f.mode)) return '\t';
+  const best = tied.map((f) => f.sep).filter((sep) => sep !== '\t' || tied.length === 1);
   if (best.includes(',') && best.includes(';') && semicolonInCommaCells) return ';';
   return best[0] ?? ',';
 }

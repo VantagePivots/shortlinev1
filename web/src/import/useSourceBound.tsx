@@ -11,6 +11,7 @@ import { importCheckPage, importStartPage, runKey, type ImportPlace, type Import
 import { REMATCHED } from './ImportSource';
 import type { Unread } from './reading';
 import { sourceControl, sourceKey, type SourcePage } from './sourceControl';
+import { runUnsureState, settleRunUnsure, subscribeRunUnsure } from './kept';
 import { mayCheck, type Asked } from './sourceState';
 
 /** Said when the file was read again and some of the person's own choices were kept. */
@@ -61,8 +62,9 @@ export interface SourceBoundWays<S extends SourceBound> {
  *   `checkFailed` with whether the state is still the one the check was made for, so messages about its places are put
  *   only then.
  * - `chooseAnother` lets the import go and goes back to choosing a file.
- * - While the import's run is out (`runKey`, sent from its check page), the page's controls are held and `importing` says
- *   so, from the first draw: the page knows it from the mutation, not from the import read.
+ * - The import's run (`runKey`, sent from its check page) is told to the source state as it stands: out while its
+ *   mutation is, not known while the store of unsure runs says so (`markRunUnsure`), else none. The state then holds
+ *   everything from the first draw; a read of the import since the run's end was found not known settles it.
  * - Leaving after a change asks first (`prompt`); the two moves above go through unasked.
  * `unread` is a read of the import that failed over the view drawn, which the source part says with Try again.
  */
@@ -72,7 +74,8 @@ export function useSourceBound<S extends SourceBound>(view: ImportViewWithSepara
   const { sessionEnded } = useAuth();
   const control = sourceControl(queryClient, view);
   const source = useSyncExternalStore(control.subscribe, control.state);
-  const importing = useIsMutating({ mutationKey: runKey(view.id) }) > 0;
+  const runPending = useIsMutating({ mutationKey: runKey(view.id) }) > 0;
+  const runDoubt = useSyncExternalStore(subscribeRunUnsure, () => runUnsureState(queryClient, view.id));
   const latestWays = useRef(ways);
   latestWays.current = ways;
   const [state, setState] = useState(() => ways.make(view));
@@ -128,6 +131,12 @@ export function useSourceBound<S extends SourceBound>(view: ImportViewWithSepara
     },
   };
 
+  // The run, as it stands, before the page is painted: so a first draw already holds what it must.
+  useLayoutEffect(() => control.runIs(runPending ? 'out' : runDoubt !== undefined ? 'unsure' : 'none'), [control, runPending, runDoubt]);
+  // A read of the import since the run's end was found not known says what became of it: the doubt ends.
+  useEffect(() => {
+    if (runDoubt === 'read') settleRunUnsure(queryClient, view.id);
+  }, [runDoubt, queryClient, view.id]);
   // However another source came under the import's key, the state follows it, before the page is painted.
   useLayoutEffect(() => control.seen(view), [control, view]);
   // With the page's other effects, so a read of the import that a page drawn in doubt calls for is the one its own
@@ -157,24 +166,20 @@ export function useSourceBound<S extends SourceBound>(view: ImportViewWithSepara
     setSaid('');
   }
 
-  /** The run is out: nothing about the match may change, and nothing is sent (the store is asked, not the draw). */
-  const runOut = () => importing || queryClient.isMutating({ mutationKey: runKey(view.id) }) > 0;
-
   return {
     state, put, notice, say,
     sending: source.out?.what ?? null,
-    importing,
-    /** The source is not known, something is out, or the import is running: the page's controls keep focus but take no change. */
-    locked: !mayCheck(source) || importing,
+    /** The import's run is out. */
+    importing: source.run === 'out',
+    /** The source is not known, something is out, or a run is out or not known: the page's controls keep focus but take no change. */
+    locked: !mayCheck(source),
     /** What the source part is given. */
     sourceProps: { source, said, refusal, unread, tick, onAsk: ask, onTryAgain: control.tryAgain },
     check(body: (made: S) => ImportCheckInput) {
-      if (runOut()) return;
       control.check(state.source, () => body(current.current));
     },
     /** Lets the import go and goes back to choosing a file for its place; one already gone counts as let go. */
     chooseAnother() {
-      if (runOut()) return;
       control.discard();
     },
     prompt: leave.prompt,

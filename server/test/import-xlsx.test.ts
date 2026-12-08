@@ -603,6 +603,21 @@ test('rich text is held to a cell\'s length as it will be read: runs heavy with 
   expect([read?.length, read === 'A'.repeat(read?.length ?? 0), (read?.length ?? 0) <= IMPORT_LIMITS.maxCellChars]).toEqual([runs * (run.length / 7), true, true]);
 });
 
+test('a single text heavy with escapes that fits a cell once read is read; one longer once read is refused, at the longest at once', async () => {
+  const strings = (si: string, max: number) => sharedStrings(inPieces(Buffer.from(`<sst>${si}</sst>`), 4096), max);
+  expect(await strings(`<si><t>${'_x000D_'.repeat(100)}</t></si>`, 100)).toEqual(['\r'.repeat(100)]);
+  await expect(strings(`<si><t>${'_x000D_'.repeat(101)}</t></si>`, 100)).rejects.toMatchObject(refusal(M.unreadable));
+  expect((await strings(`<si><t>${'_x000D_'.repeat(5000)}</t></si>`, IMPORT_LIMITS.maxCellChars))[0]).toHaveLength(5000);
+  // Inline in a sheet, the same.
+  const book: WorkbookParts = { strings: [], dateStyles: [], date1904: false, maxCellChars: 100 };
+  const inline = (n: number) => Buffer.from(`<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${'_x0041_'.repeat(n)}</t></is></c></row></sheetData></worksheet>`);
+  expect((await all(sheetLines(inPieces(inline(100), 7), book)))[0]!.cells).toEqual([{ t: 'text', v: 'A'.repeat(100) }]);
+  await expect(all(sheetLines(inPieces(inline(101), 7), book))).rejects.toMatchObject(refusal(M.unreadable));
+  // At the longest a run may be as written: read in pieces of one byte.
+  const longest = '_x0041_'.repeat(IMPORT_LIMITS.maxCellChars);
+  expect((await sharedStrings(inPieces(Buffer.from(`<sst><si><t>${longest}</t></si></sst>`), 1), IMPORT_LIMITS.maxCellChars))[0]).toHaveLength(IMPORT_LIMITS.maxCellChars);
+});
+
 test('a text inside an open text is refused, not read as an empty cell', async () => {
   const strings = (si: string) => sharedStrings(inPieces(Buffer.from(`<sst>${si}</sst>`), 4096), 100);
   await expect(strings('<si><t>xxx<t/>yyy</t></si>')).rejects.toMatchObject(refusal(M.unreadable));

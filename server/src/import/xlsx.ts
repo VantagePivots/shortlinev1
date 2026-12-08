@@ -62,6 +62,11 @@ class Path {
 const ESCAPE = /_x([0-9A-Fa-f]{4})_/g;
 /** The longest end of a text that may begin an escape the next piece finishes: one character short of an escape. */
 const ESCAPE_OPEN = 6;
+/**
+ * How long a run of a cell's text may be as written, for each character it reads as: an escape is seven characters read
+ * as one. The scanner holds a run to this many times the cell's length; the cell's own length is checked as it is read.
+ */
+const WRITTEN_PER_READ = 7;
 
 /**
  * Text that came so far, read as `unescaped` reads it, and the end not yet read: at most six characters that may begin
@@ -136,7 +141,7 @@ class RichText {
 export async function sharedStrings(xml: AsyncIterable<Uint8Array>, maxCellChars: number): Promise<string[]> {
   const strings: string[] = [];
   const rich = new RichText(maxCellChars);
-  for await (const events of xmlEvents(xml, maxCellChars)) {
+  for await (const events of xmlEvents(xml, WRITTEN_PER_READ * maxCellChars)) {
     for (const e of events) {
       if (e.t === 'open' && e.name === 'si') {
         rich.start();
@@ -298,7 +303,7 @@ export async function* sheetLines(xml: AsyncIterable<Uint8Array>, book: Workbook
     cell = null;
   };
 
-  for await (const events of xmlEvents(xml, book.maxCellChars)) {
+  for await (const events of xmlEvents(xml, WRITTEN_PER_READ * book.maxCellChars)) {
     for (const e of events) {
       if (!inData) {
         if (e.t === 'open' && e.name === 'sheetData' && !e.empty) inData = true;

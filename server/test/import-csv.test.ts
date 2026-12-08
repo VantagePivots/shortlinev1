@@ -182,6 +182,14 @@ test('a semicolon file of decimal commas is found as a semicolon file, though it
   expect(openCsv('a\tb;c\nd\te;f\n').separator).toBe('\t');
   expect(openCsv('a\tb,c\nd\te,f\n').separator).toBe('\t');
   expect(lines('Ticket\tNotes;more\nT-1\twet;docked\n')).toEqual([[1, 'Ticket', 'Notes;more'], [2, 'T-1', 'wet;docked']]);
+  expect(openCsv('T1\t12,5\nT2\t11,5\n').separator).toBe('\t');
+  // Only a tab left inside a cell the other separator splits off says so: one in a quoted cell, at a cell's end, or a
+  // tab reading that gives fewer cells, does not.
+  expect(openCsv('a,"x\ty"\nb,"z\tw"\n').separator).toBe(',');
+  expect(openCsv('a,"x\ty",c\nb,"z\tw",d\n').separator).toBe(',');
+  expect(openCsv('Ticket,Date,Net\t\nT-1,2025-10-03,5\t\n').separator).toBe(',');
+  expect(openCsv('Ticket;Net;Notes a\tb\nT-1;5;wet\tdocked\n').separator).toBe(';');
+  expect(lines('a,"x\ty"\nb,"z\tw"\n')).toEqual([[1, 'a', 'x\ty'], [2, 'b', 'z\tw']]);
   expect(openCsv('a\tb\tc\nd\te\tf\n').separator).toBe('\t');
 });
 
@@ -208,6 +216,13 @@ test('lines of only separators and white space before the first record do not co
   expect(openCsv(';,;\t \n'.repeat(Math.floor(IMPORT_LIMITS.maxFileBytes / 6))).separator).toBe(',');
   // The first line holding anything is sampled from its start, whatever came before it on that line.
   expect(openCsv(`${';;;;\n'.repeat(300_000)};;x;y\n;;z;w\n`).separator).toBe(';');
+});
+
+test('a tie with the tab is told by reading each cell once: lines of the longest cells, full of tabs, are read at once', () => {
+  const cell = 'a\t'.repeat(Math.floor(IMPORT_LIMITS.maxCellChars / 2) - 1);
+  const text = `${cell}x,${cell}y\n`.repeat(10);
+  expect(openCsv(text).separator).toBe(',');
+  expect(openCsv(`${'"x\ty",'.repeat(150)}z\n`.repeat(10)).separator).toBe(',');
 });
 
 test('a 20 MB line of separators and white space past the most columns is a blank line, read in one quick scan', () => {

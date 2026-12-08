@@ -20,7 +20,16 @@ export interface Asked { sheet: number; firstLineNames: boolean; separator: CsvS
  */
 export type Out = { what: 'check'; source: string; orphan: boolean } | { what: 'discard'; orphan: boolean };
 
+/**
+ * The import's run, sent from its check page, as far as this page knows: none out (`none`), out (`out`), or ended with
+ * an end not known (`unsure`: its answer was lost and the import could not be read). While it is anything but `none`
+ * nothing about the source may change and nothing may be checked or let go.
+ */
+export type Run = 'none' | 'out' | 'unsure';
+
 interface Common {
+  /** The import's run. */
+  run: Run;
   /** How many reads of the import have failed since the page stopped knowing the server's source; each is said once. */
   failed: number;
   /** The source the page's choices are made for, and its version. */
@@ -84,7 +93,15 @@ export type SourceEvent =
   /** Choose another file was pressed; its discard was answered (an import already gone counts), or failed. */
   | { type: 'discardPressed' }
   | { type: 'discarded' }
-  | { type: 'discardFailed' };
+  | { type: 'discardFailed' }
+  /** The import's run is out. */
+  | { type: 'runOut' }
+  /** The run ended and its end is known: the page settles by the view it is given. */
+  | { type: 'runEnded' }
+  /** The run ended and its end is not known. */
+  | { type: 'runUnsure' }
+  /** A read of the import ended the doubt about the run's end. */
+  | { type: 'runSettled' };
 
 /** What a step calls for, in order. Whatever follows `readImport` waits until that read has been taken. */
 export type Effect =
@@ -112,18 +129,20 @@ export type Effect =
 export interface Step { state: SourceState; effects: Effect[] }
 
 /** The state of a page that knows its source, with nothing out. */
-export const starting = (held: Held): SourceState => ({ phase: 'sure', failed: 0, source: held.source, version: held.version, seen: held.source, out: null });
+export const starting = (held: Held): SourceState => ({ phase: 'sure', run: 'none', failed: 0, source: held.source, version: held.version, seen: held.source, out: null });
 
 /** Whether the page does not know which source the server holds. */
 export const inDoubt = (s: SourceState): boolean => s.phase === 'unsure' || (s.phase === 'reading' && s.doubt);
-/** Check, Choose another file and the choices themselves: only when the source is known and nothing is out. */
-export const mayCheck = (s: SourceState): boolean => s.phase === 'sure' && s.out === null;
-/** A read (of the file another way, or Try again): whenever nothing is out, sure or not. */
-export const mayRead = (s: SourceState): boolean => s.phase !== 'reading' && s.out === null;
+/** Check, Choose another file and the choices themselves: only when the source is known, nothing is out and no run is. */
+export const mayCheck = (s: SourceState): boolean => s.phase === 'sure' && s.out === null && s.run === 'none';
+/** A read (of the file another way, or Try again): whenever nothing is out and no run is, sure or not. */
+export const mayRead = (s: SourceState): boolean => s.phase !== 'reading' && s.out === null && s.run === 'none';
+/** The read of the import offered while a run's end is not known: whenever nothing else is out. */
+export const mayReadRun = (s: SourceState): boolean => s.run === 'unsure' && s.phase !== 'reading' && s.out === null;
 /** Nothing is out and nothing is unknown: there is nothing to remember once the page is left. */
 export const settled = (s: SourceState): boolean => mayCheck(s);
 
-const common = ({ failed, source, version, seen, out }: SourceState): Common => ({ failed, source, version, seen, out });
+const common = ({ run, failed, source, version, seen, out }: SourceState): Common => ({ run, failed, source, version, seen, out });
 const sure = (s: SourceState, to: Partial<Common> = {}): SourceState => ({ ...common(s), ...to, failed: 0, phase: 'sure' });
 const unsure = (s: SourceState, failed: number): SourceState => ({ ...common(s), failed, phase: 'unsure' });
 const readingFile = (s: SourceState, read: 'file' | 'signIn', asked: Asked, doubt: boolean): SourceState =>
@@ -175,12 +194,16 @@ export function next(s: SourceState, event: SourceEvent): Step {
       if (s.phase !== 'reading' || s.read !== 'file') return stay;
       return { state: readingFile(s, 'signIn', s.asked, s.doubt), effects: [] };
     case 'sessionBack':
+      // While a run is out or its end is not known, a read of the file that waited for the sign-in is not made: it is
+      // dropped as on leaving.
+      if (s.run !== 'none' && s.phase === 'reading' && s.read === 'signIn') return { state: s.doubt ? unsure(s, s.failed) : sure(s), effects: [] };
       // A read of the import that the ended session refused left the page unsure: it is made again, as Try again would.
       if (s.phase === 'unsure') return { state: readingImport(s, true, true), effects: [{ do: 'readImport' }] };
       if (s.phase !== 'reading' || s.read !== 'signIn') return stay;
       return { state: readingFile(s, 'file', s.asked, s.doubt), effects: [{ do: 'readFile', asked: s.asked }] };
     case 'tryAgain':
-      if (!mayRead(s)) return stay;
+      // Try again in the source part, or the read offered while the run's end is not known.
+      if (!mayRead(s) && !mayReadRun(s)) return stay;
       return { state: readingImport(s, inDoubt(s), true), effects: [{ do: 'readImport' }] };
     case 'importRead': {
       if (s.phase !== 'reading' || s.read !== 'import') return stay;
@@ -230,5 +253,14 @@ export function next(s: SourceState, event: SourceEvent): Step {
     case 'discardFailed':
       if (s.out?.what !== 'discard') return stay;
       return { state: { ...s, out: null }, effects: s.out.orphan ? [] : [{ do: 'report', of: 'discard' }] };
+    // The run changes only the run: what the page knows of the source, and what is out, stay as they are.
+    case 'runOut':
+      return s.run === 'out' ? stay : { state: { ...s, run: 'out' }, effects: [] };
+    case 'runEnded':
+      return s.run === 'out' ? { state: { ...s, run: 'none' }, effects: [] } : stay;
+    case 'runUnsure':
+      return s.run === 'unsure' ? stay : { state: { ...s, run: 'unsure' }, effects: [] };
+    case 'runSettled':
+      return s.run === 'unsure' ? { state: { ...s, run: 'none' }, effects: [] } : stay;
   }
 }

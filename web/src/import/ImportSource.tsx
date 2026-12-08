@@ -1,9 +1,9 @@
 import { useId, type RefObject } from 'react';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
-import { IMPORT_UNREAD, READING_FILE, separatorOf, SOURCE_UNSURE, type CsvSeparator, type ImportViewWithSeparator } from './api';
+import { IMPORT_UNREAD, IMPORT_UNSURE, READING_FILE, separatorOf, SOURCE_UNSURE, type CsvSeparator, type ImportViewWithSeparator } from './api';
 import type { Unread } from './reading';
-import { inDoubt, mayRead, type Asked, type SourceState } from './sourceState';
+import { inDoubt, mayRead, mayReadRun, type Asked, type SourceState } from './sourceState';
 
 export const REMATCHED = 'The file was read again and its columns matched afresh.';
 /** What a CSV file was read with, in words, and the choices of another. */
@@ -47,9 +47,11 @@ export function ImportSource({ view, source, said, refusal, unread, tick, onAsk,
   const free = mayRead(source);
   const hold = holdProps(!free);
   const status = source.phase === 'reading' && source.read !== 'signIn' ? READING_FILE : said;
-  // Each failure is a new piece of text, so the same words are said again.
-  const trouble = inDoubt(source) ? (source.failed > 0 ? { key: `unsure ${source.failed}`, text: SOURCE_UNSURE } : null)
-    : unread ? { key: `unread ${unread.n}`, text: `${IMPORT_UNREAD} ${failureMessage(unread.error)}` } : null;
+  // Each failure is a new piece of text, so the same words are said again. A run whose end is not known comes first: only
+  // a read of the import is offered, as the check page offers it.
+  const trouble = source.run === 'unsure' ? { key: `run ${unread?.n ?? 0}`, text: IMPORT_UNSURE, free: mayReadRun(source) }
+    : inDoubt(source) ? (source.failed > 0 ? { key: `unsure ${source.failed}`, text: SOURCE_UNSURE, free } : null)
+      : unread ? { key: `unread ${unread.n}`, text: `${IMPORT_UNREAD} ${failureMessage(unread.error)}`, free } : null;
 
   function read(next: Partial<Asked>) {
     if (free) onAsk({ ...shown, ...next });
@@ -84,7 +86,7 @@ export function ImportSource({ view, source, said, refusal, unread, tick, onAsk,
         // The button stays the same element through a failure again, so focus stays on it.
         <div className="form-alert grid-alert import-alert">
           <span key={trouble.key} role="alert">{trouble.text}</span>
-          <button type="button" {...holdProps(!free)} onClick={() => { if (free) onTryAgain(); }}>Try again</button>
+          <button type="button" {...holdProps(!trouble.free)} onClick={() => { if (trouble.free) onTryAgain(); }}>Try again</button>
         </div>
       ) : null}
       <p role="status" className="hint">{status}</p>

@@ -13,12 +13,12 @@ import { failureMessage, mayGoThroughAgain } from '../tables/saveFailure';
 import { Page } from '../ui';
 import { ARRIVED, ReadFailure, useArrived, useFocusOnce, useReadAgain } from '../reading';
 import {
-  arrivedSaying, checkImport, downloadProblems, fetchImport, importDonePage, IMPORTING, importKey, importPage, readImportAgain, runImport, runKey,
+  arrivedSaying, checkImport, downloadProblems, fetchImport, importDonePage, IMPORT_UNSURE, IMPORTING, importKey, importPage, readImportAgain, runImport, runKey,
   SOURCE_CHANGED, versionOf, type ImportViewWithSeparator,
 } from './api';
 import { LOADING_IMPORT } from './ImportPage';
 import { CHECKING } from './ImportMatch';
-import { markRunUnsure, runUnsureSince, settleRunUnsure, subscribeRunUnsure } from './kept';
+import { markRunUnsure, runUnsureState, sameImport, settleRunUnsure, subscribeRunUnsure } from './kept';
 import { unreadOver, useDataNow, type Unread } from './reading';
 
 export const NOTHING_READY = 'No line is ready to import.';
@@ -28,8 +28,7 @@ export const NOTHING_ADDED = 'No record was added.';
 export const RUN_UNFINISHED = 'The import did not finish. No record was added.';
 /** How often an import that is running is read again, to follow it to its end. */
 export const POLL_MS = 3000;
-/** Said when the answer to Import was lost, or a running import could not be read again, and the import could not be read since. */
-export const IMPORT_UNSURE = "Shortline couldn't be reached to find out whether the records were added. Press Try again to find out.";
+export { IMPORT_UNSURE } from './api';
 
 const grouped = (n: number): string => n.toLocaleString('en-US');
 
@@ -113,21 +112,28 @@ async function runAndSettle(queryClient: QueryClient, id: string, ready: number,
     const where = whereIs(fresh, version);
     return where === 'imported' ? { kind: 'done' } : where === 'importing' ? { kind: 'running' } : where === 'moved' ? { kind: 'moved', words: moved } : null;
   };
+  // An answer that lands after the cache was cleared (someone signed out or in) is not this cache's: nothing is written,
+  // read or marked, and nothing is said.
+  const held = sameImport(queryClient, id);
+  const gone: RunOutcome = { kind: 'quiet' };
   try {
     const answer = await runImport(id, { ready, ...versionOf(version) });
+    if (!held()) return gone;
     await queryClient.cancelQueries({ queryKey: importKey(id) });
+    if (!held()) return gone;
     queryClient.setQueryData(importKey(id), answer);
     // Records, reports, home tiles and the app's tables may all have changed.
     await queryClient.invalidateQueries({ predicate: (q) => !(q.queryKey[0] === 'import' && q.queryKey[1] === id), refetchType: 'none' });
     return settle(answer, SOURCE_CHANGED) ?? { kind: 'done' };
   } catch (err) {
     // A session that ended was refused before anything was done: the sign-in dialog says so, and Import goes again after.
-    if (isSessionEnded(err)) return { kind: 'quiet' };
+    if (isSessionEnded(err) || !held()) return gone;
     if (refusedByServer(err)) {
       if (err.code === 'conflict') {
         // Nothing was added by this run. The import is read again: imported already (an answer lost before), running,
         // or read again from its file since the check.
-        const fresh = await readImportAgain(queryClient, id);
+        const fresh = await readImportAgain(queryClient, id, held);
+        if (!held()) return gone;
         const settled = fresh ? settle(fresh, err.message) : null;
         if (settled && settled.kind !== 'moved') return settled;
         if (settled || err.message === SOURCE_CHANGED) return { kind: 'moved', words: err.message };
@@ -139,7 +145,8 @@ async function runAndSettle(queryClient: QueryClient, id: string, ready: number,
       return { kind: 'failed', message: `${NOTHING_ADDED} ${messageOf(err)}`, offer: mayGoThroughAgain(err) ? 'retry' : err.code === 'forbidden' ? 'none' : 'back' };
     }
     // The answer was lost or is not the server's word: the import itself says whether the records were added.
-    const fresh = await readImportAgain(queryClient, id);
+    const fresh = await readImportAgain(queryClient, id, held);
+    if (!held()) return gone;
     if (fresh === null) return { kind: 'unsure' };
     const notAdded = `${NOTHING_ADDED} ${failureMessage(err)}`;
     return settle(fresh, notAdded) ?? { kind: 'failed', message: notAdded, offer: 'retry' };
@@ -213,9 +220,9 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
 
   // A run whose end is not known (`markRunUnsure`): Import is held and only a read is offered, until a read of the import
   // made since settles it. Kept beside the run, so leaving and coming back does not forget it.
-  const unsureSince = useSyncExternalStore(subscribeRunUnsure, () => runUnsureSince(queryClient, id));
-  const unsure = unsureSince !== undefined;
-  const readSince = unsure && (queryClient.getQueryState(importKey(id))?.dataUpdateCount ?? 0) > unsureSince;
+  const doubt = useSyncExternalStore(subscribeRunUnsure, () => runUnsureState(queryClient, id));
+  const unsure = doubt !== undefined;
+  const readSince = doubt === 'read';
   const [readingNow, setReadingNow] = useState(false);
   const readOut = useRef(false);
   // A run that ended without adding anything says so; one that ended moving the page is drawn below.
@@ -277,7 +284,7 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
     if (readOut.current) return;
     readOut.current = true;
     setReadingNow(true);
-    const fresh = await readImportAgain(queryClient, id);
+    const fresh = await readImportAgain(queryClient, id, sameImport(queryClient, id));
     readOut.current = false;
     if (left.current) return;
     setReadingNow(false);
@@ -304,15 +311,19 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
     checkOut.current = true;
     setChecking(true);
     setFailure(null);
+    // Its answer is written only into the cache it was sent from.
+    const sentHere = sameImport(queryClient, id);
     try {
       const answer = await checkImport(id, { ...versionOf(view.sourceVersion), ...body });
+      if (!sentHere()) return;
       await queryClient.cancelQueries({ queryKey: importKey(id) });
+      if (!sentHere()) return;
       queryClient.setQueryData(importKey(id), answer);
       if (!left.current) heading.current?.focus();
     } catch (err) {
-      if (left.current || isSessionEnded(err)) return;
+      if (left.current || isSessionEnded(err) || !sentHere()) return;
       if (refusedByServer(err) && err.code === 'conflict') {
-        const fresh = await readImportAgain(queryClient, id);
+        const fresh = await readImportAgain(queryClient, id, sentHere);
         const where = fresh ? whereIs(fresh, view.sourceVersion) : null;
         if (where === 'imported' || where === 'importing') return;
         if (where === 'moved' || err.message === SOURCE_CHANGED) setMovedTo(err.message);

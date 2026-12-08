@@ -1,4 +1,4 @@
-import { inDoubt, mayCheck, mayRead, next, starting, type Asked, type Effect, type Held, type SourceEvent, type SourceState, type Step } from './sourceState';
+import { inDoubt, mayCheck, mayRead, mayReadRun, next, starting, type Asked, type Effect, type Held, type Run, type SourceEvent, type SourceState, type Step } from './sourceState';
 
 const A: Held = { source: 'A', version: 1 };
 const B: Held = { source: 'B', version: 2 };
@@ -9,7 +9,7 @@ const ASKED: Asked = { sheet: 1, firstLineNames: true, separator: null };
 const sure = starting(A);
 const check = (source: string, orphan = false) => ({ what: 'check' as const, source, orphan });
 const discard = (orphan = false) => ({ what: 'discard' as const, orphan });
-const common = { failed: 0, source: 'A', version: 1, seen: 'A', out: null };
+const common = { run: 'none' as const, failed: 0, source: 'A', version: 1, seen: 'A', out: null };
 
 /** Every state a page can be in, by name. Each holds source A, except where its check was made for A and it now holds B. */
 const STATES = {
@@ -57,6 +57,10 @@ const EVENTS = {
   'Choose another file is pressed': (): SourceEvent => ({ type: 'discardPressed' }),
   'the import was let go': (): SourceEvent => ({ type: 'discarded' }),
   'letting the import go failed': (): SourceEvent => ({ type: 'discardFailed' }),
+  'the run is out': (): SourceEvent => ({ type: 'runOut' }),
+  'the run ended': (): SourceEvent => ({ type: 'runEnded' }),
+  'the run\'s end is not known': (): SourceEvent => ({ type: 'runUnsure' }),
+  'a read settled the run': (): SourceEvent => ({ type: 'runSettled' }),
 } satisfies Record<string, (s: SourceState) => SourceEvent>;
 type EventName = keyof typeof EVENTS;
 const eventNames = Object.keys(EVENTS) as EventName[];
@@ -76,6 +80,10 @@ const reportCheck = (current: boolean): Effect => ({ do: 'report', of: 'check', 
  */
 const TABLE: { [S in StateName]: { [E in EventName]?: Step } } = {
   'sure': {
+    // The run changes only the run: the same state, the run out / its end not known; 'the run ended' and 'a read settled
+    // the run' have no place here (no run).
+    'the run is out': step(at('sure', { run: 'out' })),
+    'the run\'s end is not known': step(at('sure', { run: 'unsure' })),
     'a page is drawn': step(at('sure', atC)),
     'a view of another source arrives': step(at('sure', atC), adopt(true)),
     'the file is asked to be read again': step(at('reading the file'), readFile),
@@ -84,6 +92,8 @@ const TABLE: { [S in StateName]: { [E in EventName]?: Step } } = {
     'Choose another file is pressed': step(at('sure, discard out'), { do: 'discard' }),
   },
   'sure, check out': {
+    'the run is out': step(at('sure, check out', { run: 'out' })),
+    'the run\'s end is not known': step(at('sure, check out', { run: 'unsure' })),
     'a page is drawn': step(at('sure, check out', atC)),
     'the page is left': step(at('sure, an earlier visit\'s check out')),
     'a view of another source arrives': step(at('sure, check out', atC), adopt(true)),
@@ -94,6 +104,8 @@ const TABLE: { [S in StateName]: { [E in EventName]?: Step } } = {
     'the check failed': step(at('reading the import, in doubt'), readImport, reportCheck(true)),
   },
   'sure, check out for another source': {
+    'the run is out': step(at('sure, check out for another source', { run: 'out' })),
+    'the run\'s end is not known': step(at('sure, check out for another source', { run: 'unsure' })),
     'a page is drawn': step(at('sure, check out for another source', atC)),
     'the page is left': step(at('sure, an earlier visit\'s check out for another source')),
     'a view of another source arrives': step(at('sure, check out for another source', atC), adopt(true)),
@@ -104,6 +116,8 @@ const TABLE: { [S in StateName]: { [E in EventName]?: Step } } = {
     'the check failed': step(at('reading the import, in doubt', { ...B, seen: 'B' }), readImport, reportCheck(false)),
   },
   'sure, discard out': {
+    'the run is out': step(at('sure, discard out', { run: 'out' })),
+    'the run\'s end is not known': step(at('sure, discard out', { run: 'unsure' })),
     'a page is drawn': step(at('sure, discard out', atC)),
     'the page is left': step(at('sure, an earlier visit\'s discard out')),
     'a view of another source arrives': step(at('sure, discard out', atC), adopt(true)),
@@ -111,6 +125,8 @@ const TABLE: { [S in StateName]: { [E in EventName]?: Step } } = {
     'letting the import go failed': step(at('sure'), { do: 'report', of: 'discard' }),
   },
   'sure, an earlier visit\'s check out': {
+    'the run is out': step(at('sure, an earlier visit\'s check out', { run: 'out' })),
+    'the run\'s end is not known': step(at('sure, an earlier visit\'s check out', { run: 'unsure' })),
     // The page drawn takes the check over: it is told the answer as if it had pressed.
     'a page is drawn': step(at('sure, check out', atC)),
     'a view of another source arrives': step(at('sure, an earlier visit\'s check out', atC), adopt(true)),
@@ -121,6 +137,8 @@ const TABLE: { [S in StateName]: { [E in EventName]?: Step } } = {
     'the check failed': step(at('reading the import, in doubt'), readImport),
   },
   'sure, an earlier visit\'s check out for another source': {
+    'the run is out': step(at('sure, an earlier visit\'s check out for another source', { run: 'out' })),
+    'the run\'s end is not known': step(at('sure, an earlier visit\'s check out for another source', { run: 'unsure' })),
     'a page is drawn': step(at('sure, check out for another source', atC)),
     'a view of another source arrives': step(at('sure, an earlier visit\'s check out for another source', atC), adopt(true)),
     'the check passed (200)': step(at('reading the import, in doubt', { ...B, seen: 'B' }), readImport),
@@ -129,12 +147,16 @@ const TABLE: { [S in StateName]: { [E in EventName]?: Step } } = {
     'the check failed': step(at('reading the import, in doubt', { ...B, seen: 'B' }), readImport),
   },
   'sure, an earlier visit\'s discard out': {
+    'the run is out': step(at('sure, an earlier visit\'s discard out', { run: 'out' })),
+    'the run\'s end is not known': step(at('sure, an earlier visit\'s discard out', { run: 'unsure' })),
     'a page is drawn': step(at('sure, discard out', atC)),
     'a view of another source arrives': step(at('sure, an earlier visit\'s discard out', atC), adopt(true)),
     'the import was let go': step(at('sure'), { do: 'forget' }),
     'letting the import go failed': step(at('sure')),
   },
   'reading the file': {
+    'the run is out': step(at('reading the file', { run: 'out' })),
+    'the run\'s end is not known': step(at('reading the file', { run: 'unsure' })),
     'a page is drawn': step(at('reading the file', atC)),
     'a view of another source arrives': step(at('reading the file', atC), adopt(true)),
     // The page's own read is taken ahead of the import's other readers: `seen` follows when the answer is put there.
@@ -144,6 +166,8 @@ const TABLE: { [S in StateName]: { [E in EventName]?: Step } } = {
     'reading the file: the session ended': step(at('waiting to sign in')),
   },
   'reading the file, in doubt': {
+    'the run is out': step(at('reading the file, in doubt', { run: 'out' })),
+    'the run\'s end is not known': step(at('reading the file, in doubt', { run: 'unsure' })),
     'a page is drawn': step(at('reading the file, in doubt', atC)),
     'a view of another source arrives': step(at('reading the file, in doubt', atC), adopt(true)),
     'the file was read again': step(at('sure', C), adopt(false), { do: 'keep' }),
@@ -153,6 +177,8 @@ const TABLE: { [S in StateName]: { [E in EventName]?: Step } } = {
     'reading the file: the session ended': step(at('waiting to sign in, in doubt')),
   },
   'waiting to sign in': {
+    'the run is out': step(at('waiting to sign in', { run: 'out' })),
+    'the run\'s end is not known': step(at('waiting to sign in', { run: 'unsure' })),
     // The read was asked for on a page since left (its refusal came after): it was never made, and is not sent again.
     'a page is drawn': step(at('sure', atC)),
     'the page is left': step(at('sure')),
@@ -160,12 +186,16 @@ const TABLE: { [S in StateName]: { [E in EventName]?: Step } } = {
     'the session is back': step(at('reading the file'), readFile),
   },
   'waiting to sign in, in doubt': {
+    'the run is out': step(at('waiting to sign in, in doubt', { run: 'out' })),
+    'the run\'s end is not known': step(at('waiting to sign in, in doubt', { run: 'unsure' })),
     'a page is drawn': step(at('reading the import, in doubt', { ...atC, failed: 1 }), readImport),
     'the page is left': step(at('unsure')),
     'a view of another source arrives': step(at('waiting to sign in, in doubt', atC), adopt(true)),
     'the session is back': step(at('reading the file, in doubt'), readFile),
   },
   'reading the import, asked for': {
+    'the run is out': step(at('reading the import, asked for', { run: 'out' })),
+    'the run\'s end is not known': step(at('reading the import, asked for', { run: 'unsure' })),
     'a page is drawn': step(at('reading the import, asked for', atC)),
     'a view of another source arrives': step(at('reading the import, asked for', atC), adopt(true)),
     'the import was read: the same source': step(at('sure'), { do: 'focus' }),
@@ -174,6 +204,8 @@ const TABLE: { [S in StateName]: { [E in EventName]?: Step } } = {
     'reading the import failed': step(at('sure')),
   },
   'reading the import, in doubt': {
+    'the run is out': step(at('reading the import, in doubt', { run: 'out' })),
+    'the run\'s end is not known': step(at('reading the import, in doubt', { run: 'unsure' })),
     'a page is drawn': step(at('reading the import, in doubt', atC)),
     'a view of another source arrives': step(at('reading the import, in doubt', atC), adopt(true)),
     'the import was read: the same source': step(at('sure')),
@@ -181,6 +213,8 @@ const TABLE: { [S in StateName]: { [E in EventName]?: Step } } = {
     'reading the import failed': step(at('unsure')),
   },
   'reading the import, in doubt, asked for': {
+    'the run is out': step(at('reading the import, in doubt, asked for', { run: 'out' })),
+    'the run\'s end is not known': step(at('reading the import, in doubt, asked for', { run: 'unsure' })),
     'a page is drawn': step(at('reading the import, in doubt, asked for', atC)),
     'a view of another source arrives': step(at('reading the import, in doubt, asked for', atC), adopt(true)),
     'the import was read: the same source': step(at('sure'), { do: 'focus' }),
@@ -188,6 +222,8 @@ const TABLE: { [S in StateName]: { [E in EventName]?: Step } } = {
     'reading the import failed': step(at('unsure', { failed: 2 })),
   },
   'unsure': {
+    'the run is out': step(at('unsure', { run: 'out' })),
+    'the run\'s end is not known': step(at('unsure', { run: 'unsure' })),
     // A page drawn while the source is unknown reads the import itself: nothing is checked on a remembered view.
     'a page is drawn': step(at('reading the import, in doubt', { ...atC, failed: 1 }), readImport),
     // A view from elsewhere may be older than the answer that was lost: it is drawn, and Check stays held.
@@ -236,6 +272,28 @@ describe.each(stateNames)('%s', (stateName) => {
   });
 });
 
+/**
+ * The run's columns in a state whose run is out or not known, whatever else the state is: only the run changes. Written
+ * cell by cell for each fact; `·` (no cell) changes nothing.
+ */
+const RUN_TABLE: Record<Exclude<Run, 'none'>, Partial<Record<'the run is out' | 'the run ended' | 'the run\'s end is not known' | 'a read settled the run', Run>>> = {
+  out: { 'the run ended': 'none', 'the run\'s end is not known': 'unsure' },
+  unsure: { 'the run is out': 'out', 'a read settled the run': 'none' },
+};
+const RUN_EVENTS = ['the run is out', 'the run ended', 'the run\'s end is not known', 'a read settled the run'] as const;
+
+describe.each(['out', 'unsure'] as const)('every state, with the run %s', (run) => {
+  test.each(stateNames)('%s: the run\'s four columns', (stateName) => {
+    const state: SourceState = { ...STATES[stateName], run };
+    for (const name of RUN_EVENTS) {
+      const to = RUN_TABLE[run][name];
+      const stepped = next(state, EVENTS[name]());
+      if (to === undefined) expect([name, stepped.state === state, stepped.effects]).toEqual([name, true, []]);
+      else expect([name, stepped]).toEqual([name, step({ ...state, run: to } as SourceState)]);
+    }
+  });
+});
+
 /** A state as the walk tells states apart: counts past two are as two, since nothing depends on how many failures were said. */
 const told = (s: SourceState): string => JSON.stringify({ ...s, failed: Math.min(s.failed, 2) });
 
@@ -273,6 +331,36 @@ test('the table has a row for every state a page can reach, and no other', () =>
   for (const name of stateNames) expect(rowOf(STATES[name])).toBe(name);
 });
 
+test('while a run is out or its end is not known, nothing about the source is sent: no check, no discard, no read of the file; and every other event does what it does with no run, except the presses, which do nothing', () => {
+  const presses = ['checkPressed', 'discardPressed', 'fileAsked'];
+  let seen = 0;
+  for (const state of reachable()) {
+    if (state.run === 'none') continue;
+    seen += 1;
+    expect([mayCheck(state), mayRead(state)]).toEqual([false, false]);
+    const twin: SourceState = { ...state, run: 'none' };
+    for (const name of eventNames) {
+      if ((RUN_EVENTS as readonly string[]).includes(name)) continue;
+      const event = EVENTS[name](state);
+      const stepped = next(state, event);
+      expect(stepped.effects.filter((e) => e.do === 'check' || e.do === 'discard' || e.do === 'readFile')).toEqual([]);
+      // Try again goes only as the read offered while the run's end is not known.
+      const inert = presses.includes(event.type) || (event.type === 'tryAgain' && !mayReadRun(state));
+      if (inert) expect(stepped).toEqual({ state, effects: [] });
+      else if (event.type === 'sessionBack' && state.phase === 'reading' && state.read === 'signIn') {
+        // The read of the file that waited for the sign-in is dropped, as on leaving, not sent.
+        const { run, failed, source, version, seen, out } = state;
+        const kept = { run, failed, source, version, seen, out };
+        expect(stepped).toEqual({ state: state.doubt ? { ...kept, phase: 'unsure' } : { ...kept, failed: 0, phase: 'sure' }, effects: [] });
+      } else {
+        const without = next(twin, event);
+        expect(stepped).toEqual({ state: without.state === twin ? state : { ...without.state, run: state.run }, effects: without.effects });
+      }
+    }
+  }
+  expect(seen).toBeGreaterThan(0);
+});
+
 test('in every state a page can reach: a check or discard is out only while the page is sure, doubt is never forgotten without a read, and a check that goes out is for the source held', () => {
   for (const state of reachable()) {
     if (state.out) expect(state.phase).toBe('sure');
@@ -292,11 +380,12 @@ test('in every state a page can reach: a check or discard is out only while the 
 
 test('nothing is held for ever: from every state a page can reach, answers to what is out (and Try again) lead to one where Check may go out', () => {
   // What can happen without the person doing anything but press Try again, or sign in: each request out is answered.
-  const onward: EventName[] = ['the file was read again', 'the session is back', 'Try again is pressed', 'the import was read: the same source',
+  const onward: EventName[] = ['the run ended', 'a read settled the run', 'the file was read again', 'the session is back', 'Try again is pressed', 'the import was read: the same source',
     'the check was refused (422)', 'letting the import go failed'];
   for (const start of reachable()) {
     let state = start;
-    for (let steps = 0; steps < 4 && !mayCheck(state); steps += 1) {
+    // One step more where a run is out or not known: its end comes first.
+    for (let steps = 0; steps < 4 + (start.run === 'none' ? 0 : 1) && !mayCheck(state); steps += 1) {
       const moved = onward.map((name) => next(state, EVENTS[name](state)).state).find((after) => after !== state);
       expect(moved, `no way on from ${rowOf(state)}`).toBeDefined();
       state = moved!;

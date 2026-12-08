@@ -10,6 +10,7 @@ import { AuthProvider } from '../auth/AuthProvider';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
 import { importKey, SOURCE_CHANGED, type ImportViewWithSeparator } from './api';
 import { checkedImport, doneImport, importingImport, loadsImport } from './fixtures';
+import { runUnsureState } from './kept';
 import { IMPORT_UNSURE, NOTHING_ADDED, POLL_MS, RUN_UNFINISHED } from './ImportCheck';
 import { notAddedText } from './ImportDone';
 
@@ -780,5 +781,134 @@ test('during one\'s own run the match page reached by history holds Check and sa
   await act(async () => { gate('POST /api/imports/imp1/run').release(); });
   const heading = await screen.findByRole('heading', { name: 'Import finished' });
   await act(() => vi.waitFor(() => expect(heading).toHaveFocus()));
+  expect(posts('/run')).toHaveLength(1);
+});
+
+/** The cache's own listeners, so a test can see none is left behind. */
+const listenersOf = (client: QueryClient) => (client.getQueryCache() as unknown as { listeners: Set<unknown> }).listeners.size;
+/** The router and client a test can leave the page with, and clear as signing out does. */
+function routed(path: string) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter([{ path: '*', element: <AuthProvider><App /></AuthProvider> }], { initialEntries: [path] });
+  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  return { client, router };
+}
+
+test('P-3 for the run: Import pressed, the page left, the cache cleared, then the answer: nothing of the import is put back', async () => {
+  const gate = mockApiGated({ ...base, 'POST /api/imports/imp1/run': { body: doneImport } }, ['POST /api/imports/imp1/run']);
+  const { client } = routed('/imports/imp1/check');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+  await user.click(screen.getByRole('link', { name: 'Shortline' }));
+  await screen.findByRole('heading', { name: 'Your apps' });
+  act(() => client.clear());
+  const gets = fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/imports/imp1')).length;
+  await act(async () => { gate('POST /api/imports/imp1/run').release(); });
+  await act(() => vi.waitFor(() => expect(client.isMutating()).toBe(0)));
+  expect([client.getQueryData(importKey('imp1')), client.getQueryCache().find({ queryKey: importKey('imp1') }), runUnsureState(client, 'imp1')]).toEqual([undefined, undefined, undefined]);
+  expect(fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/imports/imp1')).length).toBe(gets);
+});
+
+test('a run answered cut short after the cache was cleared reads nothing and marks nothing: no doubt is kept, and no listener is left', async () => {
+  let read: () => { status: number; body: string } | null = () => json(checkedImport);
+  const release = mockByHand(base, { 'POST /api/imports/imp1/run': () => ({ status: 200, body: '{"id":"imp1","sta' }), 'GET /api/imports/imp1': () => read() },
+    ['POST /api/imports/imp1/run']);
+  const { client } = routed('/imports/imp1/check');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+  await user.click(screen.getByRole('link', { name: 'Shortline' }));
+  await screen.findByRole('heading', { name: 'Your apps' });
+  act(() => client.clear());
+  read = () => ({ status: 500, body: 'oops' });
+  const gets = fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/imports/imp1')).length;
+  const listening = listenersOf(client);
+  await act(async () => { release('POST /api/imports/imp1/run'); });
+  await act(() => vi.waitFor(() => expect(client.isMutating()).toBe(0)));
+  expect([runUnsureState(client, 'imp1'), client.getQueryCache().find({ queryKey: importKey('imp1') }), listenersOf(client)]).toEqual([undefined, undefined, listening]);
+  expect(fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/imports/imp1')).length).toBe(gets);
+});
+
+test('Check again answered after the page was left and the cache cleared puts nothing of the import back', async () => {
+  let answered = false;
+  const release = mockByHand(base, {
+    'POST /api/imports/imp1/run': () => ({ status: 409, body: JSON.stringify({ error: { code: 'conflict', message: IMPORT_MESSAGES.changed } }) }),
+    'POST /api/imports/imp1/check': () => { answered = true; return json(checkedImport); },
+  }, ['POST /api/imports/imp1/check']);
+  const { client } = routed('/imports/imp1/check');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+  await user.click(within(await screen.findByRole('alert')).getByRole('button', { name: 'Check again' }));
+  const put = vi.spyOn(client, 'setQueryData');
+  await user.click(screen.getByRole('link', { name: 'Shortline' }));
+  await screen.findByRole('heading', { name: 'Your apps' });
+  act(() => client.clear());
+  await act(async () => { release('POST /api/imports/imp1/check'); });
+  await act(() => vi.waitFor(() => expect(answered).toBe(true)));
+  // What follows the answer runs in the turns after it: they are let run before looking.
+  await act(async () => { for (let i = 0; i < 50; i += 1) await Promise.resolve(); });
+  expect([put.mock.calls.filter((c) => c[0][0] === 'import'), client.getQueryCache().find({ queryKey: importKey('imp1') })]).toEqual([[], undefined]);
+});
+
+test('(a) during one\'s own run the match page holds how the file is read too: the sheet is held and choosing another sends nothing', async () => {
+  const routes = { ...base, 'POST /api/imports/imp1/run': { body: doneImport } };
+  const gate = mockApiGated(routes, ['POST /api/imports/imp1/run']);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter([{ path: '*', element: <AuthProvider><App /></AuthProvider> }], { initialEntries: ['/imports/imp1', '/imports/imp1/check'], initialIndex: 1 });
+  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+  await act(() => router.navigate(-1));
+  await screen.findByRole('heading', { name: 'Match columns' });
+  routes['GET /api/imports/imp1'] = { body: doneImport };
+  const sheet = within(screen.getByRole('group', { name: 'The file' })).getByLabelText('Sheet');
+  expect(sheet).toHaveAttribute('aria-disabled', 'true');
+  await user.selectOptions(sheet, 'Notes');
+  expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'PUT')).toHaveLength(0);
+  await act(async () => { gate('POST /api/imports/imp1/run').release(); });
+  await screen.findByRole('heading', { name: 'Import finished' });
+});
+
+/** A run answered cut short whose read fails, then the match page by history with its own read failing too. */
+async function unsureOnTheMatch() {
+  let read: () => { status: number; body: string } | null = () => json(checkedImport);
+  const release = mockByHand(base, { 'POST /api/imports/imp1/run': () => ({ status: 200, body: '{"id":"imp1","sta' }), 'GET /api/imports/imp1': () => read() },
+    ['POST /api/imports/imp1/run']);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter([{ path: '*', element: <AuthProvider><App /></AuthProvider> }], { initialEntries: ['/imports/imp1', '/imports/imp1/check'], initialIndex: 1 });
+  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+  read = () => ({ status: 500, body: 'oops' });
+  await act(async () => { release('POST /api/imports/imp1/run'); });
+  await screen.findByText(IMPORT_UNSURE);
+  await act(() => router.navigate(-1));
+  await screen.findByRole('heading', { name: 'Match columns' });
+  const part = within(screen.getByRole('group', { name: 'The file' }));
+  expect(await part.findByText(IMPORT_UNSURE)).toBeInTheDocument();
+  const check = screen.getByRole('button', { name: 'Check' });
+  const choose = screen.getByRole('button', { name: 'Choose another file' });
+  expect([check.getAttribute('aria-disabled'), choose.getAttribute('aria-disabled')]).toEqual(['true', 'true']);
+  await user.click(choose);
+  await user.click(check);
+  expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'DELETE' || (c[1]?.method === 'POST' && String(c[0]).endsWith('/check')))).toHaveLength(0);
+  expect(posts('/run')).toHaveLength(1);
+  return { user, part, check, setRead: (to: typeof read) => { read = to; } };
+}
+
+test('(b) a run whose end is not known holds the match page reached by history: Check and Choose another file held, nothing let go; a read that finds it imported goes to the result with focus', async () => {
+  const { user, part, setRead } = await unsureOnTheMatch();
+  setRead(() => json(doneImport));
+  await user.click(part.getByRole('button', { name: 'Try again' }));
+  const heading = await screen.findByRole('heading', { name: 'Import finished' });
+  await act(() => vi.waitFor(() => expect(heading).toHaveFocus()));
+  expect(posts('/run')).toHaveLength(1);
+});
+
+test('(b) the same, and a read that finds it as checked frees Check', async () => {
+  const { user, part, check, setRead } = await unsureOnTheMatch();
+  setRead(() => json(checkedImport));
+  await user.click(part.getByRole('button', { name: 'Try again' }));
+  await act(() => vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled')));
+  expect(part.queryByText(IMPORT_UNSURE)).toBeNull();
   expect(posts('/run')).toHaveLength(1);
 });

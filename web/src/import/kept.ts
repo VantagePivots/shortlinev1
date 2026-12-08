@@ -1,4 +1,4 @@
-import { hashKey, type QueryClient } from '@tanstack/react-query';
+import { hashKey, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { ApiFailure } from '../api/client';
 import { importKey, type ImportViewWithSeparator } from './api';
 
@@ -6,9 +6,10 @@ import { importKey, type ImportViewWithSeparator } from './api';
  * Calls `over` once what a page keeps about an import outside the query cache no longer belongs there: its query left
  * the cache (`queryClient.clear()` on signing out or in, `removeQueries`, or collected once no page reads it), it says
  * the import was imported, or its read found it gone. Listening to the cache itself, rather than to the places that clear
- * it, means a clear added anywhere later is heard too. Returns what stops listening.
+ * it, means a clear added anywhere later is heard too. `read`, when given, hears every read that put the import there.
+ * Returns what stops listening.
  */
-export function whenImportOver(queryClient: QueryClient, importId: string, over: () => void): () => void {
+export function whenImportOver(queryClient: QueryClient, importId: string, over: () => void, read?: () => void): () => void {
   const hash = hashKey(importKey(importId));
   let stop: (() => void) | null = null;
   stop = queryClient.getQueryCache().subscribe((event) => {
@@ -18,15 +19,34 @@ export function whenImportOver(queryClient: QueryClient, importId: string, over:
     const done = event.type === 'removed'
       || (event.type === 'updated' && event.action.type === 'success' && data?.state === 'imported')
       || (event.type === 'updated' && event.action.type === 'error' && error instanceof ApiFailure && error.code === 'not_found');
-    if (!done) return;
-    stop?.();
-    over();
+    if (done) {
+      stop?.();
+      over();
+    } else if (event.type === 'updated' && event.action.type === 'success') {
+      read?.();
+    }
   });
   return () => stop?.();
 }
 
-/** Imports whose run's end is not known, by client: the import's data count when that was found, so a later read settles it. */
-const doubts = new WeakMap<QueryClient, Map<string, { count: number; stop(): void }>>();
+/**
+ * Whether the cache still holds what a request was sent from: true while the query under `queryKey` is the very one that
+ * was there when this was called. A clear (someone signed out or in) removes it, and a later read makes another, so an
+ * answer that lands after writes nothing, reads nothing and marks nothing. Every write of an answer into the cache from
+ * the import's pages goes through it.
+ */
+export function sameCache(queryClient: QueryClient, queryKey: QueryKey): () => boolean {
+  const find = () => queryClient.getQueryCache().find({ queryKey, exact: true });
+  const sent = find();
+  return () => sent !== undefined && find() === sent;
+}
+export const sameImport = (queryClient: QueryClient, importId: string) => sameCache(queryClient, importKey(importId));
+
+/**
+ * Imports whose run's end is not known, by client. `read` turns true once a read of the import put it in the cache since:
+ * the page drawn then settles it (`settleRunUnsure`) by what that read says.
+ */
+const doubts = new WeakMap<QueryClient, Map<string, { read: boolean; stop(): void }>>();
 const listeners = new Set<() => void>();
 const told = () => { for (const listener of [...listeners]) listener(); };
 
@@ -42,14 +62,23 @@ export function markRunUnsure(queryClient: QueryClient, importId: string): void 
   }
   ofClient.get(importId)?.stop();
   const all = ofClient;
-  const count = queryClient.getQueryState(importKey(importId))?.dataUpdateCount ?? 0;
-  const stop = whenImportOver(queryClient, importId, () => { if (all.delete(importId)) told(); });
-  all.set(importId, { count, stop });
+  const entry = {
+    read: false,
+    stop: whenImportOver(queryClient, importId, () => { if (all.delete(importId)) told(); }, () => {
+      if (all.get(importId) !== entry || entry.read) return;
+      entry.read = true;
+      told();
+    }),
+  };
+  all.set(importId, entry);
   told();
 }
 
-/** The import's data count when its run's end was found not known, or undefined when it is known. */
-export const runUnsureSince = (queryClient: QueryClient, importId: string): number | undefined => doubts.get(queryClient)?.get(importId)?.count;
+/** Where the run's end stands: not known (`unsure`), not known but read since (`read`), or known (undefined). */
+export function runUnsureState(queryClient: QueryClient, importId: string): 'unsure' | 'read' | undefined {
+  const doubt = doubts.get(queryClient)?.get(importId);
+  return doubt === undefined ? undefined : doubt.read ? 'read' : 'unsure';
+}
 
 /** The run's end is known again; true when it was not known until now. */
 export function settleRunUnsure(queryClient: QueryClient, importId: string): boolean {

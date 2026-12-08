@@ -6,8 +6,8 @@ import {
   checkImport, discardImport, importKey, readImportAgain, separatorOf, setImportSource, SOURCE_CHANGED, versionOf, type ImportCheckInputWithVersion,
   type ImportViewWithSeparator,
 } from './api';
-import { whenImportOver } from './kept';
-import { next, settled, starting, type Asked, type Effect, type Held, type SourceEvent, type SourceState } from './sourceState';
+import { sameImport, whenImportOver } from './kept';
+import { next, settled, starting, type Asked, type Effect, type Held, type Run, type SourceEvent, type SourceState } from './sourceState';
 
 /** What a match belongs to: the source's version, the sheet, the first-line choice, the separator and the columns' names. */
 export const sourceKey = (view: ImportViewWithSeparator): string =>
@@ -63,6 +63,8 @@ export interface SourceControl {
   check(shown: string, input: () => ImportCheckInput): void;
   /** Choose another file pressed. */
   discard(): void;
+  /** What the page knows of the import's run: none out, out, or ended with an end not known. */
+  runIs(run: Run): void;
 }
 
 /** What an event brings with it for the effects it calls for. */
@@ -71,7 +73,7 @@ interface Given { view?: ImportViewWithSeparator; err?: unknown; input?: () => I
 /** Where a control is kept: `keep` and `release` put it in and take it out of its client's map; `dead` says its import left the cache. */
 interface Kept { keep(): void; release(): void; dead(): boolean }
 
-function makeControl(queryClient: QueryClient, importId: string, held: Held, kept: Kept): SourceControl {
+function makeControl(queryClient: QueryClient, importId: string, held: Held, kept: Kept): { control: SourceControl; died(): void } {
   let state = starting(held);
   // The pages drawn, in the order they were drawn: each makes its own choices again and says a failure; the last drawn
   // moves and takes focus. The import's pages are left (`left`) only when none is drawn.
@@ -152,7 +154,7 @@ function makeControl(queryClient: QueryClient, importId: string, held: Held, kep
 
   async function readImport() {
     if (kept.dead()) return;
-    const fresh = await readImportAgain(queryClient, importId);
+    const fresh = await readImportAgain(queryClient, importId, sameImport(queryClient, importId));
     if (fresh) await dispatch({ type: 'importRead', ...heldOf(fresh) }, { view: fresh });
     else await dispatch({ type: 'importFailed' });
   }
@@ -163,7 +165,8 @@ function makeControl(queryClient: QueryClient, importId: string, held: Held, kep
       answer = await checkImport(importId, input);
     } catch (err) {
       catchUp();
-      // Only the server's own refusal (a session that ended and busy among them) says the check was not made.
+      // Only the server's own refusal (a session that ended and busy among them) says the check was not made. A 503 busy is
+      // a refusal here (nothing was checked; Check is free again with its words), where for the re-read it is a failure.
       const refused = refusedByServer(err);
       void dispatch({ type: refused && err.code === 'conflict' ? 'checkConflict' : refused ? 'checkRefused' : 'checkFailed' }, { err });
       return;
@@ -187,7 +190,7 @@ function makeControl(queryClient: QueryClient, importId: string, held: Held, kep
     void dispatch({ type: 'discarded' });
   }
 
-  return {
+  const control: SourceControl = {
     state: () => state,
     subscribe(listener) {
       listeners.add(listener);
@@ -225,6 +228,19 @@ function makeControl(queryClient: QueryClient, importId: string, held: Held, kep
     discard() {
       void dispatch({ type: 'discardPressed' });
     },
+    runIs(run) {
+      if (run === state.run) return;
+      const event: SourceEvent['type'] = run === 'out' ? 'runOut' : run === 'unsure' ? 'runUnsure' : state.run === 'out' ? 'runEnded' : 'runSettled';
+      void dispatch({ type: event } as SourceEvent);
+    },
+  };
+  return {
+    control,
+    // The pages drawn from it draw again, and take a new control: they then show what a first draw would.
+    died() {
+      state = { ...state };
+      for (const listener of [...listeners]) listener();
+    },
   };
 }
 
@@ -259,9 +275,11 @@ export function sourceControl(queryClient: QueryClient, view: ImportViewWithSepa
     stop ??= whenImportOver(queryClient, view.id, () => {
       dead = true;
       release();
+      made.died();
     });
   };
-  const control: SourceControl = makeControl(queryClient, view.id, heldOf(view), { keep, release, dead: () => dead });
+  const made = makeControl(queryClient, view.id, heldOf(view), { keep, release, dead: () => dead });
+  const control = made.control;
   keep();
   return control;
 }

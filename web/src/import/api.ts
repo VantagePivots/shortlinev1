@@ -41,11 +41,16 @@ export const setImportSource = (importId: string, input: ImportSourceInputWithSe
   api<ImportViewWithSeparator>('PUT', `${importPath(importId)}/source`, input);
 export const checkImport = (importId: string, input: ImportCheckInputWithVersion) => api<ImportViewWithSeparator>('POST', `${importPath(importId)}/check`, input);
 export const runImport = (importId: string, input: ImportRunInputWithVersion) => api<ImportViewWithSeparator>('POST', `${importPath(importId)}/run`, input);
-/** Reads the import afresh into the cache, with a request of its own, and gives it; null when it could not be read. */
-export async function readImportAgain(queryClient: QueryClient, importId: string): Promise<ImportViewWithSeparator | null> {
+/**
+ * Reads the import afresh into the cache, with a request of its own, and gives it; null when it could not be read, or
+ * when `held` (`sameCache`) says the cache is no longer the one the caller's request went out from: then nothing is read.
+ */
+export async function readImportAgain(queryClient: QueryClient, importId: string, held?: () => boolean): Promise<ImportViewWithSeparator | null> {
   try {
+    if (held && !held()) return null;
     // A read already out may have been sent before the file was read again: its answer is not taken for this one.
     await queryClient.cancelQueries({ queryKey: importKey(importId) });
+    if (held && !held()) return null;
     return await queryClient.fetchQuery({ queryKey: importKey(importId), queryFn: () => fetchImport(importId), staleTime: 0 });
   } catch {
     return null;
@@ -63,6 +68,8 @@ export const importDonePage = (importId: string) => `${importPage(importId)}/don
 
 /** Said while the server reads a file: after an upload, and when the file is read again. */
 export const READING_FILE = 'Reading the file...';
+/** Said when the answer to Import was lost, or a running import could not be read again, and the import could not be read since. */
+export const IMPORT_UNSURE = "Shortline couldn't be reached to find out whether the records were added. Press Try again to find out.";
 /** Said while an import's run is out, or the server says it is running. */
 export const IMPORTING = 'Importing...';
 /** The mutation key of an import's run: every page of the import sees a run out, whichever page sent it. */
