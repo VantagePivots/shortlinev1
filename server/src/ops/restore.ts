@@ -24,7 +24,8 @@ export class RestoreRefused extends Error {
 }
 
 const damaged = (why: string) => new RestoreRefused(`This backup is damaged: ${why}`);
-const FILE_NAME_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.thumb)?$/;
+// A stored file's name: its lower-case id, and `.thumb` for its thumbnail.
+const isFileName = (name: string): boolean => { const id = name.replace(/\.thumb$/, ''); return isUuid(id) && id === id.toLowerCase(); };
 const SUM_RE = /^[0-9a-f]{64}$/;
 type Line = CoreLine;
 interface Backup { manifest: BackupManifest; lines: Line[] }
@@ -38,7 +39,7 @@ function isManifest(m: unknown): m is BackupManifest {
       && typeof (t as { table?: unknown }).table === 'string' && Number.isSafeInteger((t as { rows?: unknown }).rows) && (t as { rows: number }).rows >= 0)
     && Number.isSafeInteger(x.files) && Array.isArray(x.missing) && x.missing.every((n) => typeof n === 'string')
     && typeof x.sha256 === 'object' && x.sha256 !== null
-    && Object.entries(x.sha256).every(([k, v]) => typeof v === 'string' && SUM_RE.test(v) && (k === 'core.jsonl' || k === 'schema.dump' || (k.startsWith('files/') && FILE_NAME_RE.test(k.slice(6)))))
+    && Object.entries(x.sha256).every(([k, v]) => typeof v === 'string' && SUM_RE.test(v) && (k === 'core.jsonl' || k === 'schema.dump' || (k.startsWith('files/') && isFileName(k.slice(6)))))
     && 'core.jsonl' in x.sha256 && 'schema.dump' in x.sha256;
 }
 

@@ -5,6 +5,7 @@ import {
   BadDelivery, CHECKOUT_MARK, DELIVERY_TOLERANCE_SECONDS, ProviderDown, signedBy,
   type CheckoutRequest, type PaymentProvider, type ProviderCheckout, type ProviderEvent, type ProviderSubscription, type SubStatus,
 } from './provider.js';
+import { isUuid } from '../lib/common.js';
 
 // The payment provider on a real server: Stripe's HTTP API over fetch, and its webhook deliveries checked with
 // node:crypto. Each request and each field read here is one Stripe's documentation names (server/test/fixtures/stripe/
@@ -36,7 +37,6 @@ const API = 'https://api.stripe.com';
 const DEFAULT_TIMEOUT_MS = 10_000;
 /** A Checkout Session's id is at most 66 characters; every id this file sends in a path is held to the same shape. */
 const ID_SHAPE = /^[A-Za-z0-9_]{1,66}$/;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const STATUSES: Record<string, SubStatus> = {
   active: 'active', trialing: 'active',
@@ -114,7 +114,7 @@ export class StripeProvider implements PaymentProvider {
     const reference = text(b.client_reference_id);
     return {
       id: readId,
-      accountId: reference !== null && UUID.test(reference) ? reference : null,
+      accountId: reference !== null && isUuid(reference) ? reference : null,
       paid: b.payment_status === 'paid' || b.payment_status === 'no_payment_required',
       customerId: idOf(b.customer),
       subscriptionId: idOf(b.subscription),
