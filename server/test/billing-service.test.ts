@@ -1,5 +1,6 @@
 import { applyEvents, applySubscription, confirmCheckout, openPortal, receiveEvent, setComp, setPaused, startCheckout } from '../src/billing/service.js';
 import { paymentLetter, pausedLetter } from '../src/mail/letters.js';
+import { pausedRefusal } from '@shortline/shared/billing';
 import { billingOf } from '../src/billing/standing.js';
 import { CHECKOUT_MARK, ProviderDown, signatureFor } from '../src/billing/provider.js';
 import { trackHarnesses, type Harness } from './harness.js';
@@ -243,7 +244,9 @@ test('a provider that cannot be reached ends the pass with every event from ther
   const down = { ...seen.deps, provider: { ...h.provider, subscription: async () => { throw new ProviderDown('secret detail'); } } as never };
   expect(await applyEvents(down)).toBe(0);
   expect((await h.pool.query('select count(*)::int as n from core.payment_events where applied_at is null')).rows).toEqual([{ n: 2 }]);
-  expect(seen.logged).toEqual([{ details: { provider: 'standin', message: 'secret detail' }, message: 'the payment provider could not be reached' }]);
+  // Each event is tried and logged; none holds the other.
+  const unreached = { details: { provider: 'standin', message: 'secret detail' }, message: 'the payment provider could not be reached' };
+  expect(seen.logged).toEqual([unreached, unreached]);
   expect(await h.billing.drainEvents()).toBe(2);
   expect((await a.state()).state).toBe('past_due');
 });
@@ -358,7 +361,8 @@ test('only the owner; what each state refuses; a provider that is down changes n
   await setPaused(h.billing.deps, a.o.accountId, true);
   expect(await a.state()).toMatchObject({ state: 'paused', why: 'operator' });
   await setPaused(h.billing.deps, a.o.accountId, false);
-  expect((await a.state()).state).toBe('active');
+  // A plan Shortline gave is still Shortline's after a pause.
+  expect((await a.state()).state).toBe('comp');
 });
 
 test('a provider that is down is `busy` from the portal, the page that comes back, and the operator’s reading too', async () => {
@@ -432,4 +436,122 @@ test('the letters about a failing payment and a paused account say what the plan
     // Paying does not lift what Shortline did, so that letter has no link to pay.
     expect(letter.text.includes('To carry on, add or update the payment details: http://localhost:5173/account')).toBe(why !== 'operator');
   }
+});
+
+/** Holds the stand-in's `startCheckout` until a test opens the gate, counting the calls that reached it. */
+function gateCheckouts(h: Harness) {
+  let open: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { open = resolve; });
+  const calls = { n: 0 };
+  const real = h.provider.startCheckout.bind(h.provider);
+  h.provider.startCheckout = async (r) => { calls.n += 1; await gate; return real(r); };
+  return { open, calls };
+}
+
+test('two checkouts begun at the same moment make one session at the provider and the other is told to wait', async () => {
+  const h = await makeHarness({ now: () => NOW });
+  const a = await account(h);
+  const held = gateCheckouts(h);
+  const first = startCheckout(h.billing.deps, a.me, { plan: 'starter' });
+  await vi.waitFor(() => expect(held.calls.n).toBe(1));
+  await expect(startCheckout(h.billing.deps, a.me, { plan: 'farm' })).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('has not confirmed yet') });
+  expect(held.calls.n).toBe(1);
+  held.open();
+  const { url } = await first;
+  expect((await h.pool.query('select checkout_id from core.billing where account_id = $1', [a.o.accountId])).rows).toEqual([{ checkout_id: idOf(url) }]);
+  expect((await h.pool.query("select count(*)::int as n from core.standin where kind = 'checkout'")).rows).toEqual([{ n: 1 }]);
+});
+
+test('checkouts begun together on twenty accounts each make one session', async () => {
+  const h = await makeHarness({ now: () => NOW });
+  for (let run = 0; run < 20; run += 1) {
+    const a = await account(h, `twice${run}@example.com`);
+    const results = await Promise.allSettled([startCheckout(h.billing.deps, a.me, { plan: 'starter' }), startCheckout(h.billing.deps, a.me, { plan: 'starter' })]);
+    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect((await h.pool.query("select count(*)::int as n from core.standin where kind = 'checkout' and account_id = $1", [a.o.accountId])).rows).toEqual([{ n: 1 }]);
+  }
+}, 120_000);
+
+test('a checkout the provider could not begin gives the claim back, and what was waiting before is waiting again', async () => {
+  let now = NOW;
+  const h = await makeHarness({ now: () => now });
+  const a = await account(h);
+  const before = idOf((await startCheckout(h.billing.deps, a.me, { plan: 'starter' })).url);
+  now = new Date(NOW.getTime() + 2 * 3_600_000);
+  const down = { ...h.billing.deps, provider: { ...h.provider, startCheckout: async () => { throw new ProviderDown('x'); } } as never };
+  await expect(startCheckout(down, a.me, { plan: 'farm' })).rejects.toMatchObject({ code: 'busy' });
+  expect((await h.pool.query('select checkout_id, checkout_at from core.billing where account_id = $1', [a.o.accountId])).rows).toEqual([{ checkout_id: before, checkout_at: NOW }]);
+  // Nothing was waiting at all: still nothing waiting after a refusal, and a new try is not held back.
+  const b = await account(h, 'other@example.com');
+  await expect(startCheckout(down, b.me, { plan: 'farm' })).rejects.toMatchObject({ code: 'busy' });
+  expect((await h.pool.query('select checkout_id, checkout_at from core.billing where account_id = $1', [b.o.accountId])).rows).toEqual([{ checkout_id: null, checkout_at: null }]);
+  expect(await startCheckout(h.billing.deps, b.me, { plan: 'farm' })).toMatchObject({ url: expect.any(String) });
+});
+
+test('one active subscription replacing another is logged with both ids', async () => {
+  const h = await makeHarness({ now: () => NOW });
+  const a = await account(h);
+  const old = await subscribe(h, a.me);
+  const c = await h.provider.startCheckout({ accountId: a.o.accountId, plan: 'farm', email: a.me.email, customerId: null,
+    successUrl: `http://localhost:5173/account?checkout=${CHECKOUT_MARK}`, cancelUrl: 'http://localhost:5173/account?left=1', trialEnd: null });
+  await h.provider.pay(c.id);
+  const next = (await h.provider.checkout(c.id))!.subscriptionId!;
+  const seen = logging(h);
+  await applySubscription(seen.deps, a.o.accountId, (await h.provider.subscription(next))!);
+  expect(seen.logged).toEqual([{ details: { oldSubscriptionId: old, subscriptionId: next }, message: 'one active subscription replaced another; the old one may still be billing' }]);
+});
+
+test('an account Shortline paused cannot add payment details', async () => {
+  const h = await makeHarness({ now: () => NOW });
+  const a = await account(h);
+  await setPaused(h.billing.deps, a.o.accountId, true);
+  await expect(startCheckout(h.billing.deps, a.me, { plan: 'starter' })).rejects.toMatchObject({ code: 'forbidden', message: pausedRefusal({ owner: true }, 'operator') });
+  expect((await h.pool.query("select count(*)::int as n from core.standin where kind = 'checkout'")).rows).toEqual([{ n: 0 }]);
+});
+
+test('a plan given by the operator comes back after a pause and a restore, with its cap', async () => {
+  const h = await makeHarness({ now: () => NOW });
+  const a = await account(h);
+  await setComp(h.billing.deps, a.o.accountId, 'farm', 30_000);
+  await setPaused(h.billing.deps, a.o.accountId, true);
+  expect(await a.state()).toEqual({ state: 'paused', plan: 'farm', why: 'operator' });
+  await setPaused(h.billing.deps, a.o.accountId, false);
+  expect(await a.state()).toEqual({ state: 'comp', plan: 'farm', why: null });
+  expect((await billingOf(h.pool, a.o.accountId, () => NOW)).usage.cap).toBe(30_000);
+  // Taken away while paused, it is gone for good.
+  await setPaused(h.billing.deps, a.o.accountId, true);
+  await setComp(h.billing.deps, a.o.accountId, null);
+  expect(await a.state()).toEqual({ state: 'paused', plan: 'starter', why: 'operator' });
+  await setPaused(h.billing.deps, a.o.accountId, false);
+  expect((await a.state()).state).not.toBe('comp');
+});
+
+test('an event the provider can never answer does not hold the others, and is given up a day after it came', async () => {
+  let now = NOW;
+  const h = await makeHarness({ now: () => now });
+  const [a, b] = [await account(h), await account(h, 'other@example.com')];
+  const subA = await subscribe(h, a.me);
+  const subB = await subscribe(h, b.me);
+  await h.billing.drainEvents();
+  h.provider.silent = true;
+  await h.provider.fail(subB);
+  const seen = logging(h);
+  const real = h.provider.subscription.bind(h.provider);
+  const broken = { ...seen.deps, provider: { ...h.provider, subscription: async (id: string) => { if (id === subA) throw new ProviderDown('unreadable'); return real(id); } } as never };
+  const send = async (id: string, subscriptionId: string, at: Date) => {
+    const raw = Buffer.from(JSON.stringify({ id, type: 'subscription.updated', subscriptionId, checkoutId: null }));
+    await receiveEvent({ ...h.billing.deps, now: () => at }, raw, signatureFor(raw, 'standin-secret', at));
+  };
+  await send('se_bad', subA, new Date(NOW.getTime() - 3_600_000));
+  await send('se_good', subB, NOW);
+  // The bad one is young: tried and left, and the good one is applied in the same pass.
+  expect(await applyEvents(broken)).toBe(1);
+  expect((await b.state()).state).toBe('past_due');
+  expect((await h.pool.query("select applied_at from core.payment_events where id = 'se_bad'")).rows).toEqual([{ applied_at: null }]);
+  // A day after it was received it is given up, once, in the open.
+  now = new Date(NOW.getTime() + 23 * 3_600_000 + 1);
+  expect(await applyEvents(broken)).toBe(1);
+  expect((await h.pool.query("select note from core.payment_events where id = 'se_bad'")).rows).toEqual([{ note: 'given up' }]);
+  expect(seen.logged.filter((l) => l.message === 'a delivery from the payment provider could not be applied and was given up')).toHaveLength(1);
+  expect(await applyEvents(broken)).toBe(0);
 });

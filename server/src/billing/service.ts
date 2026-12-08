@@ -3,7 +3,7 @@
 // thing told is stored once and applied by asking the provider how that subscription is now. `applySubscription`,
 // `setComp` and `setPaused` here, and the clock (clock.ts), are the only writers of an account's state.
 import type { Me } from '@shortline/shared';
-import { BILLING_MESSAGES, ownerOnly, type AccountBilling, type AccountState, type Leave, type PausedWhy } from '@shortline/shared/billing';
+import { BILLING_MESSAGES, ownerOnly, pausedRefusal, type AccountBilling, type AccountState, type Leave, type PausedWhy } from '@shortline/shared/billing';
 import { addDays } from '@shortline/shared/dates';
 import { todayIn } from '@shortline/shared/forms';
 import { GRACE_DAYS, isPlanId, TRIAL_PLAN, type PlanId } from '@shortline/shared/plans';
@@ -31,6 +31,10 @@ const GIVE_UP_HOURS = 24;
 const MAX_CHECKOUT_ID = 200;
 const EVENTS_PER_PASS = 100;
 const MS_PER_HOUR = 3_600_000;
+/** Held as an account's `checkout_id` while the provider is being asked for a checkout, so a second request sees it is taken. */
+const CLAIM = 'pending';
+/** The `core.billing_notices` kind that remembers a plan Shortline gave was paused: its plan and cap stay in the row, and a restore gives it back. */
+const WAS_COMP = 'was_comp';
 
 const clockOf = (deps: BillingDeps): Date => (deps.now ? deps.now() : new Date());
 const conflict = (message: string) => new AppError('conflict', message);
@@ -127,21 +131,48 @@ export async function startCheckout(deps: BillingDeps, me: Me, raw: unknown): Pr
   await requireOwner(deps.pool, me);
   const plan = planOfBody(raw);
   const row = await readRow(deps.pool, me.accountId);
-  if (row.state === 'comp') throw conflict(BILLING_MESSAGES.comp);
-  if (row.subscription_id !== null) throw conflict(BILLING_MESSAGES.usePortal);
+  refuseCheckout(row);
   const at = clockOf(deps);
-  if (row.checkout_id !== null && row.checkout_at !== null && row.checkout_at.getTime() > at.getTime() - CHECKOUT_WAIT_HOURS * MS_PER_HOUR) throw conflict(BILLING_MESSAGES.notYet);
+  // The account's row is claimed for this checkout in one statement before the provider is asked, so two begun at once
+  // make one session. Nothing is held while the provider answers; a claim the provider could not honour is given back.
+  const claimed = await deps.pool.query<{ checkout_id: string | null; checkout_at: Date | null }>(
+    `with old as (select checkout_id, checkout_at from core.billing where account_id = $1 for update)
+     update core.billing b set checkout_id = $4, checkout_at = $2, updated_at = $2 from old
+      where b.account_id = $1 and b.subscription_id is null and b.state <> 'comp' and not (b.state = 'paused' and b.paused_why = 'operator')
+        and (old.checkout_id is null or old.checkout_at <= $2::timestamptz - make_interval(hours => $3))
+      returning old.checkout_id, old.checkout_at`,
+    [me.accountId, at, CHECKOUT_WAIT_HOURS, CLAIM]);
+  if (!claimed.rows[0]) {
+    // Another request took the claim or changed the account since it was read: say which.
+    refuseCheckout(await readRow(deps.pool, me.accountId));
+    throw conflict(BILLING_MESSAGES.notYet);
+  }
+  const previous = claimed.rows[0];
   let trialEnd: Date | null = null;
   if (row.state === 'trial' && row.trial_ends_on) {
     const first = startOfDay(row.time_zone, addDays(row.trial_ends_on, 1));
     if (first.getTime() - at.getTime() >= (TRIAL_END_LEAD_HOURS + 1) * MS_PER_HOUR) trialEnd = first;
   }
-  const made = await viaProvider(deps, () => deps.provider.startCheckout({
-    accountId: me.accountId, plan, email: me.email, customerId: row.customer_id, trialEnd,
-    successUrl: `${deps.publicUrl}/account?checkout=${CHECKOUT_MARK}`, cancelUrl: `${deps.publicUrl}/account?left=1`,
-  }));
-  await deps.pool.query('update core.billing set checkout_id = $2, checkout_at = $3, updated_at = $3 where account_id = $1', [me.accountId, made.id, at]);
+  let made: { id: string; url: string };
+  try {
+    made = await viaProvider(deps, () => deps.provider.startCheckout({
+      accountId: me.accountId, plan, email: me.email, customerId: row.customer_id, trialEnd,
+      successUrl: `${deps.publicUrl}/account?checkout=${CHECKOUT_MARK}`, cancelUrl: `${deps.publicUrl}/account?left=1`,
+    }));
+  } catch (err) {
+    await deps.pool.query('update core.billing set checkout_id = $2, checkout_at = $3 where account_id = $1 and checkout_id = $4',
+      [me.accountId, previous.checkout_id, previous.checkout_at, CLAIM]);
+    throw err;
+  }
+  await deps.pool.query('update core.billing set checkout_id = $2 where account_id = $1 and checkout_id = $3', [me.accountId, made.id, CLAIM]);
   return { url: made.url };
+}
+
+/** What stops a checkout whatever the clock says: a plan Shortline gave, a plan already paid for, and an account Shortline paused. */
+function refuseCheckout(row: BillingRow): void {
+  if (row.state === 'comp') throw conflict(BILLING_MESSAGES.comp);
+  if (row.subscription_id !== null) throw conflict(BILLING_MESSAGES.usePortal);
+  if (row.state === 'paused' && row.paused_why === 'operator') throw new AppError('forbidden', pausedRefusal({ owner: true }, 'operator'));
 }
 
 /** The provider's own page for this account. The owner only; the provider must know the account. */
@@ -181,7 +212,7 @@ interface StoredEvent { id: string; type: string; subscription_id: string | null
 /** What became of one event: done with a note, or left for a later pass. */
 interface Outcome { done: boolean; note: string | null }
 
-/** Applies one event by reading what is true now from the provider. A `ProviderDown` is for the pass to end on. */
+/** Applies one event by reading what is true now from the provider. Throws what the provider or the database throws; the pass decides what that means. */
 async function applyEvent(deps: BillingDeps, e: StoredEvent): Promise<Outcome> {
   const { provider } = deps;
   if (e.checkout_id !== null) {
@@ -217,8 +248,8 @@ async function applyEvent(deps: BillingDeps, e: StoredEvent): Promise<Outcome> {
 
 /**
  * Applies every stored event not yet applied, oldest first, each by reading its subscription again from the provider.
- * Answers how many it applied. A provider that cannot be reached ends the pass, with everything from that event on
- * still unapplied; an event that cannot be applied for another reason is logged and left, and the rest go on.
+ * Answers how many it applied. An event that cannot be applied (the provider cannot be reached or cannot answer for it)
+ * is logged and left, and the rest go on; one still unapplied 24 hours after it was received is given up.
  */
 export async function applyEvents(deps: BillingDeps): Promise<number> {
   const { rows } = await deps.pool.query<StoredEvent>(
@@ -230,16 +261,16 @@ export async function applyEvents(deps: BillingDeps): Promise<number> {
     try {
       outcome = await applyEvent(deps, e);
     } catch (err) {
-      if (err instanceof ProviderDown) {
-        logDown(deps, err);
-        return applied;
-      }
       // An account that went is nothing to apply it to.
       if (err instanceof AppError && err.code === 'not_found') {
         outcome = { done: true, note: 'no account' };
       } else {
-        deps.log.error({ eventId: e.id, type: e.type, message: err instanceof Error ? err.message : String(err) }, 'a delivery from the payment provider could not be applied');
-        continue;
+        // Whatever the cause, the event does not hold the others; one that is still unapplied a day after it came is given up.
+        if (err instanceof ProviderDown) logDown(deps, err);
+        else deps.log.error({ eventId: e.id, type: e.type, message: err instanceof Error ? err.message : String(err) }, 'a delivery from the payment provider could not be applied');
+        if (clockOf(deps).getTime() - e.received_at.getTime() <= GIVE_UP_HOURS * MS_PER_HOUR) continue;
+        deps.log.error({ eventId: e.id, type: e.type }, 'a delivery from the payment provider could not be applied and was given up');
+        outcome = { done: true, note: 'given up' };
       }
     }
     if (outcome.done) {
@@ -280,6 +311,9 @@ async function applyTo(deps: BillingDeps, c: PoolClient, accountId: string, row:
       let plan = row.plan;
       if (sub.plan !== null && isPlanId(sub.plan)) plan = sub.plan;
       else deps.log.error({ subscriptionId: sub.id }, 'a subscription has a price that is no plan of ours');
+      if (row.subscription_id !== null && !present) {
+        deps.log.error({ oldSubscriptionId: row.subscription_id, subscriptionId: sub.id }, 'one active subscription replaced another; the old one may still be billing');
+      }
       // What Shortline paused is lifted by Shortline, not by a payment: the plan and the dates are kept, the pause is not.
       const held = row.state === 'paused' && row.paused_why === 'operator';
       await c.query(
@@ -322,16 +356,23 @@ export async function setComp(deps: BillingDeps, accountId: string, plan: PlanId
   if (plan !== null) {
     await withTransaction(deps.pool, async (c) => {
       await takeRow(c, accountId);
+      await c.query('delete from core.billing_notices where account_id = $1 and kind = $2', [accountId, WAS_COMP]);
       await c.query("update core.billing set state = 'comp', plan = $2, record_cap = $3, paused_why = null, past_due_since = null, updated_at = $4 where account_id = $1", [accountId, plan, cap, at]);
     });
     return;
   }
   const before = await readRow(deps.pool, accountId);
-  if (before.state !== 'comp') return;
+  if (before.state !== 'comp' && before.state !== 'paused') return;
   const subscriptionId = before.subscription_id;
   const sub = subscriptionId === null ? null : await viaProvider(deps, () => deps.provider.subscription(subscriptionId));
   await withTransaction(deps.pool, async (c) => {
     const row = await takeRow(c, accountId);
+    const remembered = await c.query('delete from core.billing_notices where account_id = $1 and kind = $2', [accountId, WAS_COMP]);
+    if (row.state === 'paused' && remembered.rowCount) {
+      // Given, then paused: taking the plan away leaves it paused, with no plan of its own.
+      await c.query('update core.billing set plan = $2, record_cap = null, updated_at = $3 where account_id = $1', [accountId, TRIAL_PLAN, at]);
+      return;
+    }
     if (row.state !== 'comp') return;
     if (!sub) {
       await c.query("update core.billing set state = 'paused', paused_why = 'trial', plan = $2, record_cap = null, updated_at = $3 where account_id = $1", [accountId, TRIAL_PLAN, at]);
@@ -343,8 +384,8 @@ export async function setComp(deps: BillingDeps, accountId: string, plan: PlanId
 }
 
 /**
- * The operator pauses an account, or restores one that was paused, to the state its dates and its provider give it: with
- * a subscription, what the provider says of it; without, a trial while its last day is not past, else paused for its trial.
+ * The operator pauses an account, or restores one that was paused: a plan Shortline gave comes back as it was; otherwise
+ * the state its dates and its provider give it: with a subscription, what the provider says of it; without, a trial while its last day is not past, else paused for its trial.
  */
 export async function setPaused(deps: BillingDeps, accountId: string, paused: boolean): Promise<void> {
   const at = clockOf(deps);
@@ -352,6 +393,9 @@ export async function setPaused(deps: BillingDeps, accountId: string, paused: bo
     await withTransaction(deps.pool, async (c) => {
       const row = await takeRow(c, accountId);
       if (row.state === 'paused' && row.paused_why === 'operator') return;
+      if (row.state === 'comp') {
+        await c.query("insert into core.billing_notices (account_id, kind, key) values ($1, $2, '1') on conflict do nothing", [accountId, WAS_COMP]);
+      }
       await pause(c, deps.publicUrl, accountId, 'operator', at);
     });
     deps.mail.nudge();
@@ -364,6 +408,11 @@ export async function setPaused(deps: BillingDeps, accountId: string, paused: bo
   await withTransaction(deps.pool, async (c) => {
     const row = await takeRow(c, accountId);
     if (row.state !== 'paused') return;
+    const gone = await c.query('delete from core.billing_notices where account_id = $1 and kind = $2', [accountId, WAS_COMP]);
+    if (gone.rowCount) {
+      await c.query("update core.billing set state = 'comp', paused_why = null, updated_at = $2 where account_id = $1", [accountId, at]);
+      return;
+    }
     if (sub) {
       await c.query("update core.billing set state = 'active', paused_why = null, updated_at = $2 where account_id = $1", [accountId, at]);
       await applyTo(deps, c, accountId, { ...row, state: 'active', paused_why: null }, sub);

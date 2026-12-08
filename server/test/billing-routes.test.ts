@@ -74,21 +74,29 @@ test('the provider’s deliveries: read from the bytes as they came, stored once
   expect((await h.app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'x@example.com', password: 'y' } })).statusCode).toBe(401);
 });
 
-test('a delivery is answered before it is applied, and then applied without anyone asking', async () => {
+test('a delivery is answered before it is applied, and the route itself starts the pass that applies it', async () => {
   const h = await makeHarness();
   const o = await h.signUpVerified('dana@example.com');
   const checkout = (await h.app.inject({ method: 'POST', url: '/api/account/billing/checkout', headers: { cookie: o.cookie }, payload: { plan: 'farm' } })).json().url.split('/').at(-1) as string;
-  (h.provider as StandinProvider).silent = true;
+  h.provider.silent = true;
   await h.provider.pay(checkout);
   const sub = (await h.provider.checkout(checkout))!.subscriptionId;
+  // The provider's answer is held, as a slow one would be.
+  let open: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { open = resolve; });
+  const real = h.provider.subscription.bind(h.provider);
+  h.provider.subscription = async (id) => { await gate; return real(id); };
   const body = JSON.stringify({ id: 'se_9', type: 'checkout.completed', subscriptionId: sub, checkoutId: checkout });
-  const res = await h.app.inject({ method: 'POST', url: '/api/billing/events', payload: body,
+  const posted = h.app.inject({ method: 'POST', url: '/api/billing/events', payload: body,
     headers: { 'content-type': 'application/json', 'stripe-signature': signatureFor(Buffer.from(body), 'standin-secret', new Date()) } });
-  expect(res.json()).toEqual({ received: true });
-  // The pass the route started is joined by this call, so it is over when this answers.
-  await h.billing.drainEvents();
-  expect((await h.pool.query('select state, plan from core.billing where account_id = $1', [o.accountId])).rows).toEqual([{ state: 'active', plan: 'farm' }]);
-  expect((await h.pool.query('select applied_at is not null as done from core.payment_events')).rows).toEqual([{ done: true }]);
+  const first = await Promise.race([posted.then((res) => res.json()), new Promise((resolve) => setTimeout(() => resolve('still waiting'), 1500))]);
+  expect(first).toEqual({ received: true });
+  const state = async () => (await h.pool.query('select state, plan from core.billing where account_id = $1', [o.accountId])).rows;
+  expect(await state()).toEqual([{ state: 'trial', plan: 'starter' }]);
+  expect((await h.pool.query('select applied_at from core.payment_events')).rows).toEqual([{ applied_at: null }]);
+  // Nobody asks for the pass: the route's own is the one that applies it once the provider answers.
+  open();
+  await vi.waitFor(async () => expect(await state()).toEqual([{ state: 'active', plan: 'farm' }]), { timeout: 5000 });
 });
 
 test('on a real host the stand-in is not there: its addresses answer as any other unknown address does', async () => {
