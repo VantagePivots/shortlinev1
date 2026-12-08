@@ -1106,13 +1106,13 @@ describe('a person who holds a role', () => {
     expect(fetchMock.mock.calls.map((c) => String(c[0]))).not.toContain('/api/tables/t13/records/l1');
   });
 
-  test('a read-only link the app fills with a record the role cannot see is shown as filled in by the app, never empty, and not sent', async () => {
+  test('a read-only link the app fills with a record the role cannot see shows it by its number, as the server names it, and is not sent', async () => {
     const view = { ...crewEverything, table: { ...everything.table, access: { ...CREW, readOnly: ['f_k_link'] } },
-      form: { ...everything.form, fields: everything.form.fields.map((e) => (e.fieldId === 'f_k_link' ? { ...e, default: { id: '', label: '' } } : e)) } };
+      form: { ...everything.form, fields: everything.form.fields.map((e) => (e.fieldId === 'f_k_link' ? { ...e, default: { id: '3', label: 'Record 3' } } : e)) } };
     mockApi({ ...base, 'GET /api/forms/fm2': { body: view }, 'POST /api/forms/fm2/records': { status: 201, body: saved1 } });
     renderApp(<App />, '/forms/fm2');
     const user = userEvent.setup();
-    expect(await screen.findByLabelText('Unit')).toHaveTextContent('Filled in by this app');
+    expect(await screen.findByLabelText('Unit')).toHaveTextContent('Record 3');
     expect(screen.getByLabelText('Unit').tagName).toBe('OUTPUT');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await vi.waitFor(() => expect(bodies('POST')).toHaveLength(1));

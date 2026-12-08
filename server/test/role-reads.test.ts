@@ -394,6 +394,32 @@ test('a hidden default is the designer\'s value whatever its writer may see, and
   expect(await count()).toBe(before);
 });
 
+test('a read-only link default naming a record out of the writer\'s sight reads as that link reads on his records: by its number, never its name', async () => {
+  const k = await buildCrew(makeHarness);
+  const { w } = k;
+  const { f } = w;
+  const wo = w.workOrders.id;
+  const owner = k.as(w);
+  // Shop crew adds work orders, may not change Equipment, and sees only the JD of the machines.
+  const crew = k.roles.crew;
+  expect((await owner('PATCH', `/api/roles/${crew.id}`, { ...crew, tables: {
+    [wo]: { ...crew.tables[wo]!, add: true, fields: { ...crew.tables[wo]!.fields, [f.machine]: 'readOnly' } },
+    [w.equipment.id]: { ...crew.tables[w.equipment.id]!, records: { match: 'all', conditions: [{ fieldId: f.name, op: 'is', value: 'JD 8245R' }] } } } })).statusCode).toBe(200);
+  const job = (await createForm(w.h.pool, w.store, w.ctx, wo, { name: 'Job', fields: [entry(f.title, { required: true }),
+    entry(f.machine, { default: w.m.case.id })] })).id;
+  const miguel = k.as(k.people.miguel);
+  // His form gives the machine by its number, as the record it makes will show it to him.
+  const view = await miguel('GET', `/api/forms/${job}`);
+  const given = view.json().form.fields.find((e: { fieldId: string }) => e.fieldId === f.machine).default;
+  expect(given).toEqual({ id: w.m.case.id, label: `Record ${w.m.case.id}` });
+  expect(view.body.includes('Case 340')).toBe(false);
+  const made = await miguel('POST', `/api/forms/${job}/records`, { values: { [f.title]: 'Belt' } });
+  expect(made.statusCode).toBe(201);
+  expect(made.json().values[f.machine]).toEqual(given);
+  // The owner's form names it.
+  expect((await owner('GET', `/api/forms/${job}`)).json().form.fields[1].default).toEqual({ id: w.m.case.id, label: 'Case 340' });
+});
+
 test('a link to a record out of the writer\'s sight is told through a form with the save\'s other problems; positions and required tell a role holder nothing', async () => {
   const k = await buildCrew(makeHarness);
   const { w } = k;

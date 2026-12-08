@@ -352,7 +352,6 @@ Two lines elsewhere in the notes are settled with these: "Filtering by 'me' (nee
 | `NO_FIELDS_SEEN` (`web/src/tables/RecordGrid.tsx`) | `This table has no fields yet.` | the grid, the record page and the new-record page, for someone who may not design |
 | `NONE_TO_FILL` (`web/src/forms/FormEntry.tsx`) | `This table has no fields to fill in yet.` | the new-record page, for someone who may not design, when every field is calculated |
 | `NONE_TO_FILL_ROLE` (`web/src/forms/FormEntry.tsx`) | `Your role lets you fill in nothing on this form.` | the new-record page and a form's new entry, for someone whose role makes every field they could fill in read-only |
-| `FILLED_BY_APP` (`web/src/forms/FormFields.tsx`) | `Filled in by this app` | a form's new entry: a read-only link field the app fills with a record the reader cannot see |
 | `NO_RECORDS_ADD` (`web/src/tables/RecordGrid.tsx`) | `No records yet. Use New record to add one.` | the grid, for someone who may add but not design |
 | `NO_RECORDS_SEEN` (`web/src/tables/RecordGrid.tsx`) | `No records.` | the grid, without the right to add and without a record rule |
 | `NO_RECORDS_RULED` (`web/src/tables/RecordGrid.tsx`) | `No records you can see.` | the grid, when the reader's role has a record rule on the table (`access.ruled`) |

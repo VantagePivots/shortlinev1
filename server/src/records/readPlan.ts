@@ -119,11 +119,18 @@ function labelText(alias: string, f: FieldDef): string {
 }
 
 /**
+ * A record named by its number: what a reader is told of a record whose name they may not read (one out of their sight,
+ * one whose record-name field is hidden from them or blank). Stated once; `byNumberSql` is the same words in SQL.
+ */
+export const recordByNumber = (id: string): string => `Record ${id}`;
+const byNumberSql = (idSql: string): string => `'${recordByNumber('')}' || ${idSql}::text`;
+
+/**
  * A record's label over `alias`: the text of its record-name field `l`, or `Record <id>` when that is blank, when there
  * is none, when the reader may not see it, or when it is a formula this reader cannot have (`value` gives null).
  */
 function labelOver(alias: string, l: FieldDef | null, decision: Decision, value: (f: FieldDef) => FormulaValue | null): string {
-  const fallback = `'Record ' || ${alias}.id::text`;
+  const fallback = byNumberSql(`${alias}.id`);
   if (!l || decision.hiddenFieldIds.has(l.id)) return `(${fallback})`;
   let text: string;
   if (l.type === 'formula') {
@@ -372,12 +379,12 @@ export function buildReadPlan(
       // A plan that chooses records reads a link's name only when asked to: its name may bind values.
       if (needed !== null && !env.labels?.has(f.id)) return { select: [`r.${c}::text as ${c}`], readAs: 'link', sort: null };
       const target = viewable(related, config.targetTableId);
-      let label = `'Record ' || r.${c}::text`;
+      let label = byNumberSql(`r.${c}`);
       if (target) {
         const l = labelField(target.table);
         const named = l?.type === 'formula' && !target.decision.hiddenFieldIds.has(l.id) ? relatedFormula(target, 't', l) : null;
         label = `coalesce((select ${labelOver('t', l, target.decision, () => named?.value ?? null)} from ${qualified(accountId, target.table.id)} as t`
-          + `${named?.from ?? ''} where t.id = r.${c}${filter(target.decision)}), 'Record ' || r.${c}::text)`;
+          + `${named?.from ?? ''} where t.id = r.${c}${filter(target.decision)}), ${byNumberSql(`r.${c}`)})`;
       }
       const shownLabel = `case when r.${c} is null then null else ${label} end`;
       return {

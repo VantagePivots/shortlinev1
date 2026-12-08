@@ -13,6 +13,7 @@ import { seenTable } from '../access/seen.js';
 import type { Pool, PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { checkName, isUniqueViolation, isUuid, notFound, pgCode } from '../lib/common.js';
+import { recordByNumber } from '../records/readPlan.js';
 import { storeError, type RecordStore, type StoreLog } from '../records/store.js';
 import { checkValue, type Checked } from '../records/validate.js';
 import { getTable, getTables, type Queryable } from '../schema/load.js';
@@ -404,6 +405,25 @@ async function existingDefaults(pool: Pool, store: RecordStore, ctx: AccessConte
 }
 
 /**
+ * A link default on an entry the form shows, of a field the reader may not change, whose record exists but is out of
+ * their sight: the app gives it, so the form names it as a link out of sight reads on their records, by its number
+ * (`recordByNumber`), never by its name. Added to `names`; a record that is gone stays unnamed (no default).
+ */
+async function unseenGiven(pool: Pool, store: RecordStore, ctx: AccessContext, read: ReadEntry[], names: Names,
+  readOnly: ReadonlySet<string>): Promise<void> {
+  const unseen = new Map<string, Set<string>>();
+  for (const { row, field, value } of read) {
+    const target = targetOf(field);
+    if (target && !row.hidden && readOnly.has(field.id) && typeof value === 'string' && !names.get(target)?.has(value)) want(unseen, target, value);
+  }
+  for (const [target, ids] of await existingDefaults(pool, store, ctx, unseen)) {
+    const named = names.get(target) ?? new Map<string, string>();
+    names.set(target, named);
+    for (const id of ids.keys()) named.set(id, recordByNumber(id));
+  }
+}
+
+/**
  * A custom form with its table, as the caller may see them: no entry of a field hidden from them, and the table as
  * `seenTable` gives it. For a reader who does not design the table, a hidden entry whose default they cannot read (a
  * link default's record out of their sight, or a default that no longer reads) is left out, so it is never taken for an
@@ -435,9 +455,12 @@ export async function readForm(
       const form = assemble(own, table, read, await existingDefaults(pool, store, ctx, wanted));
       return { form, table, ...lapsedDefaults(rows, form) };
     }
-    const form = assemble(own, table, read, await recordNames(pool, store, ctx, wanted));
+    const names = await recordNames(pool, store, ctx, wanted);
+    const designs = (await authorize(ctx, 'design', table.id)).allowed;
+    if (!designs) await unseenGiven(pool, store, ctx, read, names, view.readOnlyFieldIds);
+    const form = assemble(own, table, read, names);
     const { stale, lapsed } = lapsedDefaults(rows, form);
-    if (!(await authorize(ctx, 'design', table.id)).allowed) {
+    if (!designs) {
       const readOnly = view.readOnlyFieldIds;
       form.fields = form.fields.filter((e) => !stale.has(e.fieldId)).map((e) => (readOnly.has(e.fieldId) ? { ...e, required: false } : e));
     }
