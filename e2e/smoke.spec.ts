@@ -1377,10 +1377,11 @@ test.describe(() => {
 });
 
 /** Calls the API as the person signed in on the page, for what a test needs in place before it starts: the pages that make tables, fields, records and reports have tests of their own. */
-async function api<T>(page: Page, method: 'POST' | 'PUT' | 'PATCH', path: string, data?: unknown): Promise<T> {
+async function api<T>(page: Page, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, data?: unknown): Promise<T> {
   const res = await page.request.fetch(path, { method, ...(data === undefined ? {} : { data }) });
   expect(res.ok(), `${method} ${path} answered ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
+  // A 204 has no body.
+  return (res.status() === 204 ? undefined : await res.json()) as T;
 }
 
 type Made = { id: string };
@@ -1447,6 +1448,47 @@ async function farmApp(page: Page, today: string) {
   const loadsList = await report(loads, { name: 'Loads this month', kind: 'list', filter: thisMonth, columns: [ticket, unit, date, gross, tare, net, notes, photo],
     sort: [{ fieldId: ticket, dir: 'asc' }], groupBy: null, totals: [{ fieldId: net, fn: 'sum' }] });
   return { app, loads, orders, f: { ticket, date, notes, title, machine, status, due, cost }, m: { jd }, byUnitBody, reports: { byUnit, byMonth, byStatus, overdue, loadsList } };
+}
+
+/**
+ * Through the API, in the app the page is on: Farm Units (Name, Inventory) with North 40 at 1,000 and South 80; Loads (Ticket,
+ * Farm unit, Gross, Tare, Net); Equipment with JD 8245R; Work Orders (Title, Machine, Status, Due, Closed on, Hours, Total) and
+ * Service History (Machine, required; Cost; Day). Answers the ids a test needs.
+ */
+async function haulingApp(page: Page) {
+  await page.waitForURL(/\/apps\/[^/?#]+$/);
+  const app = /\/apps\/([^/?#]+)/.exec(page.url())![1]!;
+  const table = async (name: string) => (await api<Made>(page, 'POST', `/api/apps/${app}/tables`, { name })).id;
+  const field = async (tableId: string, body: object) => (await api<Made>(page, 'POST', `/api/tables/${tableId}/fields`, body)).id;
+  const record = async (tableId: string, values: object) => (await api<Made>(page, 'POST', `/api/tables/${tableId}/records`, { values })).id;
+  const units = await table('Farm Units');
+  const unitName = await field(units, { name: 'Name', type: 'text', required: true });
+  const inventory = await field(units, { name: 'Inventory', type: 'number' });
+  const north = await record(units, { [unitName]: 'North 40', [inventory]: '1000' });
+  const south = await record(units, { [unitName]: 'South 80' });
+  const loads = await table('Loads');
+  const ticket = await field(loads, { name: 'Ticket', type: 'text' });
+  const unit = await field(loads, { name: 'Farm unit', type: 'link', config: { targetTableId: units } });
+  const gross = await field(loads, { name: 'Gross', type: 'number' });
+  const tare = await field(loads, { name: 'Tare', type: 'number' });
+  const net = await field(loads, { name: 'Net', type: 'formula', config: { expression: '[Gross] - [Tare]' } });
+  const equipment = await table('Equipment');
+  const machineName = await field(equipment, { name: 'Name', type: 'text', required: true });
+  const jd = await record(equipment, { [machineName]: 'JD 8245R' });
+  const orders = await table('Work Orders');
+  const title = await field(orders, { name: 'Title', type: 'text', required: true });
+  const machine = await field(orders, { name: 'Machine', type: 'link', config: { targetTableId: equipment } });
+  const status = await field(orders, { name: 'Status', type: 'choice', options: ['Open', 'Waiting', 'Done'] });
+  const due = await field(orders, { name: 'Due', type: 'date' });
+  const closedOn = await field(orders, { name: 'Closed on', type: 'date' });
+  const hours = await field(orders, { name: 'Hours', type: 'number' });
+  const total = await field(orders, { name: 'Total', type: 'formula', config: { expression: '[Hours] * 95' } });
+  const history = await table('Service History');
+  const hMachine = await field(history, { name: 'Machine', type: 'link', required: true, config: { targetTableId: equipment } });
+  const hCost = await field(history, { name: 'Cost', type: 'number' });
+  await field(history, { name: 'Day', type: 'date' });
+  return { app, units, loads, orders, history, equipment, north, south, jd,
+    f: { unitName, inventory, ticket, unit, gross, tare, net, title, machine, status, due, closedOn, hours, total, hMachine, hCost } };
 }
 
 /** A drawing must sit inside the screen: nothing of it past the right edge. */
@@ -2430,4 +2472,133 @@ test.describe(() => {
     await page.goto('/');
     await expect(page.getByText("You don't have a role in any app yet. Ask the account owner or an app's admin to give you one.")).toBeVisible();
   });
+});
+
+test('automations: Add net to inventory is designed on the app page, saved, reopened as it was saved, put in order, and stops a field it uses being deleted', async ({ page, request }, info) => {
+  await signUpAndOpenShop(page, request, info);
+  const made = await haulingApp(page);
+  // A field whose name is as long as a name may be, and an address as long as one may be, for the email editor at a phone's width.
+  const longName = 'Ticket number as written on the paper slip by the weigh master at the scalehouse';
+  const longAddress = `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(57)}.com`;
+  expect([longName.length, longAddress.length]).toEqual([80, 254]);
+  await api(page, 'POST', `/api/tables/${made.loads}/fields`, { name: longName, type: 'text' });
+  await page.reload();
+
+  // The app page ends with its automations: none yet.
+  const section = page.getByRole('region', { name: 'Automations', exact: true });
+  await expect(section.getByText('No automations yet.')).toBeVisible();
+  await press(info, section.getByRole('link', { name: 'New automation' }));
+  await expect(page.getByRole('heading', { level: 1, name: 'New automation' })).toBeVisible();
+
+  // The farm manager's rule: when a load is added, its farm unit's Inventory is increased by the load's Net.
+  await page.getByLabel('Table', { exact: true }).selectOption({ label: 'Loads' });
+  await page.getByLabel('Automation name', { exact: true }).fill('Add net to inventory');
+  await expect(page.getByRole('group', { name: 'Trigger', exact: true }).getByLabel('Runs when', { exact: true })).toHaveValue('added');
+  await press(info, page.getByRole('button', { name: 'Add action', exact: true }));
+  const action = page.getByRole('group', { name: 'Action 1', exact: true });
+  await action.getByLabel('Record', { exact: true }).selectOption({ label: 'The record in Farm unit' });
+  await press(info, action.getByRole('button', { name: 'Add field', exact: true }));
+  const setting = action.getByRole('group', { name: 'Field 1', exact: true });
+  await setting.getByLabel('Field', { exact: true }).selectOption({ label: 'Inventory' });
+  await setting.getByLabel('Set to', { exact: true }).selectOption({ label: 'Increased by' });
+  await setting.getByLabel('By field', { exact: true }).selectOption({ label: 'Net' });
+
+  // Opened out, with a condition and an action of each kind, the designer still fits a phone's width. An email's field is
+  // inserted from the keyboard: arrowing through the fields to insert inserts nothing; Insert puts the chosen one in.
+  await press(info, page.getByRole('button', { name: 'Add condition', exact: true }));
+  const condition = page.getByRole('group', { name: 'Condition 1', exact: true });
+  await condition.getByLabel('Field', { exact: true }).selectOption({ label: 'Gross' });
+  await condition.getByLabel('Number', { exact: true }).fill('20000');
+  await press(info, page.getByRole('button', { name: 'Add action', exact: true }));
+  const email = page.getByRole('group', { name: 'Action 2', exact: true });
+  await email.getByLabel('Does', { exact: true }).selectOption({ label: 'Send an email' });
+  await email.getByLabel('Address', { exact: true }).fill(longAddress);
+  const subject = email.getByLabel('Subject', { exact: true });
+  await subject.fill('Load ');
+  const toInsert = email.getByLabel('Field to insert', { exact: true });
+  await toInsert.focus();
+  for (let n = 0; n < 3; n++) await page.keyboard.press('ArrowDown');
+  await expect(subject).toHaveValue('Load ');
+  await toInsert.selectOption({ label: longName });
+  await email.getByRole('button', { name: 'Insert into Subject', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(subject).toHaveValue(`Load {${longName}}`);
+  await email.getByLabel('Message', { exact: true }).fill('Net: {Net}');
+  await press(info, page.getByRole('button', { name: 'Add action', exact: true }));
+  const adding = page.getByRole('group', { name: 'Action 3', exact: true });
+  await adding.getByLabel('Does', { exact: true }).selectOption({ label: 'Add a record' });
+  await adding.getByLabel('Table', { exact: true }).selectOption({ label: 'Service History' });
+  await expect(adding.getByText('This table requires: Machine.', { exact: true })).toBeVisible();
+  if (isPhone(info)) {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), 'the designer is wider than the phone').toBeLessThanOrEqual(360);
+    // Each list reads across its line, a field set inside an action's line too: none is squeezed to a few letters.
+    for (const list of await page.locator('.automation-design select').all()) expect((await list.boundingBox())!.width).toBeGreaterThanOrEqual(240);
+    await expectTall(page.locator('.automation-design select'));
+    await expectTall(page.locator('.automation-design button'));
+    await expectTall(page.locator('.automation-design input:not([type="checkbox"])'));
+  }
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'automation-design');
+  // Back to the one rule: the email, the record added and the condition go.
+  await press(info, adding.getByRole('button', { name: 'Remove action 3', exact: true }));
+  await press(info, email.getByRole('button', { name: 'Remove action 2', exact: true }));
+  await press(info, condition.getByRole('button', { name: 'Remove condition 1', exact: true }));
+  await expect(page.getByRole('group', { name: /^(Action 2|Condition 1)$/ })).toHaveCount(0);
+  await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+
+  // Back on the app page, with focus on the section's heading, the automation is listed with its table and state.
+  await expect(page.getByRole('heading', { level: 2, name: 'Automations', exact: true })).toBeFocused();
+  const line = section.getByRole('group', { name: 'Add net to inventory, place 1 of 1', exact: true });
+  await expect(line).toContainText('Loads. On');
+  if (isPhone(info)) {
+    await expectTall(section.getByRole('button'));
+    await expectTall(section.getByRole('link'));
+  }
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'automations-section');
+
+  // Reopened, it reads as it was saved; a change left unsaved asks before the page is left.
+  await press(info, line.getByRole('link', { name: 'Edit Add net to inventory', exact: true }));
+  await expect(page.getByRole('heading', { level: 1, name: 'Edit Add net to inventory' })).toBeVisible();
+  await expect(page.getByText('Table: Loads', { exact: true })).toBeVisible();
+  const saved = page.getByRole('group', { name: 'Action 1', exact: true });
+  await expect(saved.getByLabel('Does', { exact: true })).toHaveValue('update');
+  await expect(saved.getByLabel('Record', { exact: true })).toHaveValue(made.f.unit);
+  await expect(saved.getByRole('group', { name: 'Field 1', exact: true }).getByLabel('Field', { exact: true })).toHaveValue(made.f.inventory);
+  await expect(saved.getByRole('group', { name: 'Field 1', exact: true }).getByLabel('By field', { exact: true })).toHaveValue(made.f.net);
+  await page.getByLabel('Automation name', { exact: true }).fill('Net to inventory');
+  await press(info, page.getByRole('link', { name: 'Back to the app', exact: true }));
+  const leave = page.getByRole('alertdialog', { name: 'Leave this page? The changes to this automation will be lost.' });
+  await press(info, leave.getByRole('button', { name: 'Stay', exact: true }));
+  await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+  await expect(section.getByRole('group', { name: 'Net to inventory, place 1 of 1', exact: true })).toBeVisible();
+
+  // A second automation, made through the API, is moved first, and stays first after a reload.
+  await api(page, 'POST', `/api/tables/${made.orders}/automations`, { name: 'Close finished work orders', enabled: false, trigger: { kind: 'added' }, filter: { match: 'all', conditions: [] },
+    actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: made.f.closedOn, source: { from: 'today' } }] }] });
+  await page.reload();
+  const second = section.getByRole('group', { name: 'Close finished work orders, place 2 of 2', exact: true });
+  await expect(second).toContainText('Work Orders. Off');
+  await press(info, second.getByRole('button', { name: 'Move up', exact: true }));
+  await expect(section.getByRole('group', { name: 'Close finished work orders, place 1 of 2', exact: true })).toBeVisible();
+  await page.reload();
+  await expect(section.getByRole('group').first()).toHaveAccessibleName('Close finished work orders, place 1 of 2');
+
+  // Net is what the automation adds: it can't be deleted while the automation is there, and the refusal names it.
+  await page.goto(`/tables/${made.loads}`);
+  await page.getByRole('button', { name: 'Field options for Net', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Field options for Net' }).getByRole('button', { name: 'Delete field' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(page.getByRole('alertdialog')).toContainText('Automations depend on this field: Net to inventory');
+  await expectNoSidewaysScroll(page, info);
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  // Deleted from the app page, with its run log named in the question; the field then goes.
+  await page.goto(`/apps/${made.app}`);
+  await press(info, section.getByRole('button', { name: 'Delete Net to inventory', exact: true }));
+  const question = page.getByRole('alertdialog', { name: 'Delete "Net to inventory" and its run log? Runs waiting to run will not run. This can\'t be undone.' });
+  await press(info, question.getByRole('button', { name: 'Delete', exact: true }));
+  await expect(section.getByRole('group')).toHaveCount(1);
+  await expect(page.getByRole('heading', { level: 2, name: 'Automations', exact: true })).toBeFocused();
+  await api(page, 'DELETE', `/api/fields/${made.f.net}`);
 });

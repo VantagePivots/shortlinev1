@@ -767,7 +767,8 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .automation-design .action-line button { max-width: 100%; overflow-wrap: anywhere; }
 .automation-design .action-line .field > .hint, .automation-design .action-line .field > .field-error { margin: 4px 0 0; overflow-wrap: anywhere; }
 .automation-design .action-line .design-part { margin: 8px 0 0; }
-.automation-design .action-line .design-part > legend { font-size: 1rem; }
+/* A part inside an action's line (`Fields to set`, `To`) puts its name above its lines, not floated beside them as a line's own name is. */
+.automation-design .action-line .design-part > legend { float: none; width: auto; font-size: 1rem; }
 .automation-design .action-line .design-lines { margin: 0 0 8px; }
 .automation-design .action-line .filter-add .hint { margin: 0; overflow-wrap: anywhere; }
 .automation-design .setting-line legend { float: none; width: auto; padding: 8px 0 4px; }

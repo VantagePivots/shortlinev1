@@ -292,10 +292,11 @@ Pages: `/apps/:appId/automations/new`, `/automations/:automationId/edit` (the de
 | `NUMBER_TOO_LARGE` (`server/src/records/store.ts`) | `That number is too large for this field` | the field message of a change whose sum passes what a number field holds |
 | `RESULT_NAMES` | `Waiting to run`, `Running`, `Done`, `Failed`, `Stopped` | the run log |
 | `stateText(summary)` (`web/src/automations/AutomationsSection.tsx`) | `On`; `Off`; `On. Its last run failed.`; `On. Its last 3 runs failed.`; `RUN_MESSAGES.turnedOff` | under an automation's name in the section |
-| `automationDeleteQuestion(name)` (`web/src/automations/AutomationsSection.tsx`) | `Delete "Add net to inventory" and its run log? This can't be undone.` | the delete dialog |
+| `automationDeleteQuestion(name)` (`web/src/automations/AutomationsSection.tsx`) | `Delete "Add net to inventory" and its run log? Runs waiting to run will not run. This can't be undone.` | the delete dialog |
 | `AUTOMATIONS_STALE` | `The automations couldn't be read again, so this list may be out of date.` | the section, before a failure, over the list it still shows |
 | (`web/src/automations/AutomationsSection.tsx`) | `<automation>, place 2 of 4`; `<automation> moved to position 2 of 4` | the name of a line's group; said after `Move up` or `Move down` |
 | `LEAVE_AUTOMATION` (`web/src/automations/AutomationDesigner.tsx`) | `Leave this page? The changes to this automation will be lost.` | leaving the designer with changes |
+| (`web/src/automations/AutomationDesigner.tsx`) | `Automation` | the heading of the designer's page when its first read failed, over the failure and `Try again` |
 | `AUTOMATION_NAME_NEEDED` | `Give the automation a name` | beside `Save` |
 | `FIX_PARTS` (`web/src/reports/ReportDesigner.tsx`, as it is) | `Fix the parts marked above` | beside `Save` |
 | `SAVING_AUTOMATION` | `Saving the automation...` | beside `Save` while a save is out |
@@ -2174,7 +2175,7 @@ test('automations: Add net to inventory is designed on the app page, saved, reop
   // Deleted from the app page, with its run log named in the question; the field then goes.
   await page.goto(`/apps/${made.app}`);
   await press(info, section.getByRole('button', { name: 'Delete Net to inventory', exact: true }));
-  const question = page.getByRole('alertdialog', { name: 'Delete "Net to inventory" and its run log? This can\'t be undone.' });
+  const question = page.getByRole('alertdialog', { name: 'Delete "Net to inventory" and its run log? Runs waiting to run will not run. This can\'t be undone.' });
   await press(info, question.getByRole('button', { name: 'Delete', exact: true }));
   await expect(section.getByRole('group')).toHaveCount(1);
   await expect(page.getByRole('heading', { level: 2, name: 'Automations', exact: true })).toBeFocused();
