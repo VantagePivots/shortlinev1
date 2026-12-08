@@ -68,6 +68,20 @@ test('when some are kept the page says which and why, the part stays, and focus 
   await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Remove the example records' })).toHaveFocus());
 });
 
+test('when the ones kept are the person\'s own records now, the count read again is 0: the page says how many were kept and why, and the part goes for good', async () => {
+  mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 8 } } });
+  renderApp(<App />, '/apps/app1');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Remove the example records' }));
+  mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 0 } }, 'POST /api/apps/app1/examples/remove': { body: { removed: 5, changed: 1, linked: 2 } } });
+  await user.click(screen.getByRole('button', { name: 'Remove' }));
+  expect((await screen.findByText('Removed 5 example records. 1 was kept because it was changed. 2 were kept because other records link to them.'))
+    .closest('[role="status"]')).not.toBeNull();
+  await vi.waitFor(() => expect(screen.queryByText(INTRO)).not.toBeInTheDocument());
+  expect(screen.queryByRole('button', { name: 'Remove the example records' })).toBeNull();
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+});
+
 test('while the removal is out the dialog holds its buttons; a failure is said in the dialog, new each time, and Remove can be pressed again', async () => {
   const gate = mockApiGated({ ...base, 'GET /api/apps/app1/examples': { body: { count: 8 } },
     'POST /api/apps/app1/examples/remove': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } },

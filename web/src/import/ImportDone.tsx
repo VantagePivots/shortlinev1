@@ -1,13 +1,12 @@
 import { useRef } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { addedText, IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
+import { addedText, type ImportView } from '@shortline/shared/import';
 import { ApiFailure, UNEXPECTED } from '../api/client';
-import { Page } from '../ui';
 import { ReadFailure, useArrived, useFocusOnce, useReadAgain } from '../reading';
 import { fetchImport, importCheckPage, importKey, importPage, importStartPage } from './api';
 import { ProblemsDownload } from './ImportCheck';
-import { ImportRefused, LOADING_IMPORT, refusedRead } from './ImportPage';
+import { ImportGone, ImportRefused, LOADING_IMPORT, refusedRead } from './ImportPage';
 
 /** `12 lines had problems and were not added. Download them, fix them in the file and import it again.` */
 export const notAddedText = (lines: number): string => (lines === 1
@@ -45,14 +44,7 @@ function DoneRead({ importId }: { importId: string }) {
     const failure = { error: new ApiFailure('invalid', UNEXPECTED), at: query.dataUpdatedAt, held: query.isFetching };
     return <ReadFailure title="Import" failure={failure} headingRef={unreadHeading} onRetry={() => { if (!query.isFetching) void query.refetch(); }} />;
   }
-  if (query.error instanceof ApiFailure && query.error.code === 'not_found') {
-    return (
-      <Page title="Import">
-        <p>{IMPORT_MESSAGES.gone}</p>
-        <Link className="button" to="/">Back to your apps</Link>
-      </Page>
-    );
-  }
+  if (query.error instanceof ApiFailure && query.error.code === 'not_found') return <ImportGone focusHeading={false} />;
   if (read.failure) return <ReadFailure title="Import" failure={read.failure} onRetry={read.readAgain} />;
   return <p role="status" className="page">{LOADING_IMPORT}</p>;
 }

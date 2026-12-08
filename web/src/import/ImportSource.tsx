@@ -1,6 +1,6 @@
 import { useId, type RefObject } from 'react';
 import { SEPARATOR_TEXT, type CsvSeparator, type ImportView } from '@shortline/shared/import';
-import { holdProps } from '../tables/hold';
+import { holdProps, holdTick } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { IMPORT_UNREAD, IMPORT_UNSURE, READING_FILE, separatorOf, SOURCE_UNSURE } from './api';
 import type { Unread } from './reading';
@@ -74,7 +74,7 @@ export function ImportSource({ view, source, said, refusal, unread, tick, onAsk,
         </div>
       ) : null}
       <label className="check">
-        <input ref={tick} type="checkbox" checked={shown.firstLineNames} {...hold} onChange={(e) => read({ firstLineNames: e.target.checked })} />
+        <input ref={tick} type="checkbox" checked={shown.firstLineNames} {...holdTick(!free)} onChange={(e) => read({ firstLineNames: e.target.checked })} />
         The first line holds the names of the columns
       </label>
       {refusal ? <p key={refusal.n} role="alert" className="form-alert">{refusal.message}</p> : null}

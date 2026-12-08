@@ -10,13 +10,12 @@ import { useBarPadding } from '../forms/FormEditor';
 import { useFileDownload } from '../files/useFileDownload';
 import { holdProps } from '../tables/hold';
 import { failureMessage, mayGoThroughAgain } from '../tables/saveFailure';
-import { Page } from '../ui';
 import { ARRIVED, ReadFailure, useArrived, useFocusOnce, useReadAgain } from '../reading';
 import {
-  arrivedSaying, checkImport, downloadProblems, fetchImport, importDonePage, IMPORT_UNSURE, IMPORTING, NOTHING_ADDED, importKey, importPage, readImportAgain, runImport, runKey,
+  arrivedSaying, checkImport, downloadProblems, fetchImport, importDonePage, importFailureText, importGone, IMPORT_UNSURE, IMPORTING, NOTHING_ADDED, importKey, importPage, readImportAgain, runImport, runKey,
   type CheckBody,
 } from './api';
-import { ImportRefused, LOADING_IMPORT, refusedRead } from './ImportPage';
+import { ImportGone, ImportRefused, LOADING_IMPORT, refusedRead } from './ImportPage';
 import { CHECKING } from './ImportMatch';
 import { markRunUnsure, runUnsureState, sameImport, settleRunUnsure, subscribeRunUnsure } from './kept';
 import { unreadOver, useDataNow, type Unread } from './reading';
@@ -49,7 +48,7 @@ export function ProblemsDownload({ importId }: { importId: string }) {
     <div className="import-download">
       <button type="button" onClick={() => void start()} {...holdProps(out)}>Download the problem lines</button>
       <p role="status" className="hint">{said ? <span key={said.n}>{said.text}</span> : null}</p>
-      {failure ? <p key={failure.n} role="alert" className="form-alert">{failureMessage(failure.error)}</p> : null}
+      {failure ? <p key={failure.n} role="alert" className="form-alert">{importFailureText(failure.error)}</p> : null}
     </div>
   );
 }
@@ -73,14 +72,7 @@ function CheckRead({ importId }: { importId: string }) {
   // A read that failed over a view drawn, a 404 included, is said over it by the page: whether records were added is
   // not known from it. The page for an import no longer kept is for a first load only.
   if (view) return <CheckShell view={view} focusHeading={arrived || read.retried} unread={unreadOver(query)} />;
-  if (query.error instanceof ApiFailure && query.error.code === 'not_found') {
-    return (
-      <Page title="Import">
-        <p>{IMPORT_MESSAGES.gone}</p>
-        <Link className="button" to="/">Back to your apps</Link>
-      </Page>
-    );
-  }
+  if (query.error instanceof ApiFailure && query.error.code === 'not_found') return <ImportGone focusHeading={false} />;
   if (read.failure) return <ReadFailure title="Import" failure={read.failure} onRetry={read.readAgain} />;
   return <p role="status" className="page">{LOADING_IMPORT}</p>;
 }
@@ -153,6 +145,14 @@ async function runAndSettle(queryClient: QueryClient, id: string, ready: number,
         // run may be under way, so nothing but a read is offered until one says.
         return fresh ? { kind: 'failed', message: err.message, offer: 'retry' } : { kind: 'unsure' };
       }
+      if (importGone(err)) {
+        // The import is no longer kept: its read says so over the page, with the way to the table. Said here only when
+        // that read could not tell.
+        const fresh = await readImportAgain(queryClient, id, held);
+        if (!held()) return gone;
+        if (fresh) return settle(fresh, NOTHING_ADDED) ?? { kind: 'failed', message: `${NOTHING_ADDED} ${IMPORT_MESSAGES.gone}`, offer: 'none' };
+        return importGone(queryClient.getQueryState(importKey(id))?.error) ? gone : { kind: 'failed', message: `${NOTHING_ADDED} ${IMPORT_MESSAGES.gone}`, offer: 'none' };
+      }
       return { kind: 'failed', message: `${NOTHING_ADDED} ${messageOf(err)}`, offer: mayGoThroughAgain(err) ? 'retry' : err.code === 'forbidden' ? 'none' : 'back' };
     }
     // The answer was lost or is not the server's word: the import itself says whether the records were added.
@@ -224,6 +224,7 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
   useEffect(() => () => { left.current = true; }, []);
   // This copy saw the import at work (a run out, or the server's `importing`): its end moves the page with focus.
   const acted = useRef(false);
+  const drawn = useRef(false);
   if (seen.current.size > 0 || view.state === 'importing' || checking) acted.current = true;
   // The check shown, kept while a request is dealt with, so the page does not change under it.
   const shown = useRef(view.check);
@@ -262,10 +263,12 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
   }, [view.state]);
 
   const words = movedTo ?? (ended?.outcome?.kind === 'moved' ? ended.outcome.words : null);
+  // Drawn once, the page is replaced under the person when the import is found imported: focus goes to the result.
+  useEffect(() => { drawn.current = true; }, []);
   if (words !== null) return <Navigate to={importPage(id)} state={arrivedSaying(words)} />;
   // An import imported meanwhile shows its result. A copy that did not see it at work (an answer that came while the
   // person was elsewhere) goes there as any arrival by address does, with no focus moved.
-  if (view.state === 'imported') return <Navigate to={importDonePage(id)} replace state={acted.current ? ARRIVED : undefined} />;
+  if (view.state === 'imported') return <Navigate to={importDonePage(id)} replace state={acted.current || drawn.current ? ARRIVED : undefined} />;
   if (!running && !checking && view.state !== 'importing' && !view.check) return <Navigate to={importPage(id)} replace />;
   const check = view.check ?? shown.current;
   if (!check) return null;
@@ -274,7 +277,7 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
   const none = check.ready === 0;
   // A read failed over the drawn view while the import runs, after a run whose end is not known, or as not found: the
   // page says it does not know, holds Import, and offers a read.
-  const gone = unread !== null && unread.error instanceof ApiFailure && unread.error.code === 'not_found';
+  const gone = unread !== null && importGone(unread.error);
   const asksRead = unsure || gone || (view.state === 'importing' && unread !== null);
   const held = importing || checking || asksRead;
   const status = importing ? IMPORTING : checking ? CHECKING : none ? NOTHING_READY : '';
@@ -341,7 +344,9 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
         else fail(err.message, aboutTheCheck(err.message) ? 'check' : 'retry');
         return;
       }
-      fail(messageOf(err), mayGoThroughAgain(err) ? 'check' : err instanceof ApiFailure && err.code === 'forbidden' ? 'none' : 'back');
+      // An import no longer kept: its read says so over the page, with the way to the table.
+      if (importGone(err)) void readImportAgain(queryClient, id, sentHere);
+      fail(messageOf(err), mayGoThroughAgain(err) ? 'check' : importGone(err) || (err instanceof ApiFailure && err.code === 'forbidden') ? 'none' : 'back');
     } finally {
       checkOut.current = false;
       if (!left.current) setChecking(false);
@@ -370,14 +375,20 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
         </>
       ) : null}
       <div ref={bar} className="design-actions">
-        {asksRead ? (
+        {gone ? (
+          // The import is no longer kept: reading it again answers the same for ever, so the way to its table is offered.
+          <div className="import-alert">
+            <p key={unread.n} role="alert" className="form-alert">{IMPORT_MESSAGES.gone}</p>
+            <Link className="button" to={tableOf(view).to}>{tableOf(view).label}</Link>
+          </div>
+        ) : asksRead ? (
           // Whether records were added is not known: said over the page, and Try again reads the import (never the run).
           <div className="import-alert">
             <p key={unread?.n ?? 0} role="alert" className="form-alert">{IMPORT_UNSURE}</p>
             <button type="button" onClick={() => void readAgain()} {...holdProps(readingNow)}>Try again</button>
           </div>
         ) : null}
-        {failure ? (
+        {failure && !gone ? (
           <div key={failure.n} role="alert" className="form-alert save-alert import-alert">
             <p>{failure.message}</p>
             {failure.offer === 'retry' ? <button type="button" onClick={() => fromAlert(importReady)}>Try again</button> : null}
@@ -398,8 +409,13 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
   );
 }
 
-/** A refusal's words: the messages it gives under named parts, else its own. */
+/** A refusal's words: the messages it gives under named parts, else its own (an import gone said in the server's sentence). */
 function messageOf(err: unknown): string {
   if (err instanceof ApiFailure && err.fields && Object.keys(err.fields).length > 0) return Object.values(err.fields).join(' ');
-  return failureMessage(err);
+  return importFailureText(err);
 }
+
+/** Where an import's records are: its table, or for a new table the app it was to be made in. */
+const tableOf = (view: ImportView): { to: string; label: string } => (view.target.kind === 'table'
+  ? { to: `/tables/${encodeURIComponent(view.target.tableId)}`, label: `Open ${view.target.tableName}` }
+  : { to: `/apps/${encodeURIComponent(view.appId)}`, label: 'Back to the app' });

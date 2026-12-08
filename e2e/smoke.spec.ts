@@ -3193,6 +3193,18 @@ test.describe(() => {
     await press(info, tick);
     await expect(goesInto('Ticket').locator('option:checked')).toHaveText('Ticket');
 
+    // Read with another separator: the whole line is one column, matched to nothing; the page still fits the screen. Read
+    // with commas again, the columns are matched by name as before.
+    const separator = page.getByLabel('Separated by');
+    await separator.selectOption({ label: 'Semicolons' });
+    await expect(page.getByRole('table', { name: 'First lines of the file' }).getByRole('columnheader')).toHaveCount(1);
+    await expect(page.getByText('The file was read again and its columns matched afresh.')).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
+    await separator.selectOption({ label: 'Commas' });
+    await expect(goesInto('Ticket').locator('option:checked')).toHaveText('Ticket');
+    await expect(page.getByRole('table', { name: 'First lines of the file' }).getByRole('columnheader')).toHaveCount(8);
+    await expectNoSidewaysScroll(page, info);
+
     // The same file as a new table: a field for each column, its kind guessed from every value.
     await page.goto(app.url);
     await press(info, page.getByRole('link', { name: 'New table from a file' }));
@@ -3305,8 +3317,21 @@ test.describe(() => {
     await page.getByRole('link', { name: 'Loads', exact: true }).click();
     await press(info, page.getByRole('link', { name: 'Import records' }));
     await page.getByLabel('File', { exact: true }).setInputFiles({ name: 'loads last year.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: workbookFile('Loads', lines) });
+    // The upload's answer is held until its progress has been seen: a bar named for the file, and the status line's word.
+    // Not in WebKit, which sends a file's body continued through a held route as empty.
+    const holdUpload = info.project.name !== 'phone-webkit';
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => { answer = resolve; });
+    if (holdUpload) await page.route('**/api/tables/*/imports', async (route) => { await answered; await route.continue(); });
     await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
+    if (holdUpload) {
+      await expect(page.getByRole('progressbar', { name: 'Uploading loads last year.xlsx', exact: true })).toBeVisible();
+      await expect(page.locator('.import-start [role="status"]').first()).toHaveText(/^(Uploading|Reading the file)\.\.\.$/);
+      await expectNoSidewaysScroll(page, info);
+      answer();
+    }
     await expect(page.getByRole('heading', { name: 'Match columns' })).toBeFocused();
+    if (holdUpload) await page.unrouteAll({ behavior: 'wait' });
     await expect(page.getByText('loads last year.xlsx, 4,000 lines')).toBeVisible();
     await expect(page.getByRole('group', { name: 'Date', exact: true }).getByLabel('Goes into').locator('option:checked')).toHaveText('Date');
     await press(info, page.getByRole('button', { name: 'Check', exact: true }));

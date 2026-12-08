@@ -1,9 +1,16 @@
 import type { QueryClient } from '@tanstack/react-query';
 import type { ColumnMatch, CsvSeparator, ImportCheckInput, ImportRunInput, ImportSourceInput, ImportView, NewTable } from '@shortline/shared/import';
-import { api, download } from '../api/client';
+import { IMPORT_MESSAGES } from '@shortline/shared/import';
+import { api, ApiFailure, download } from '../api/client';
+import { failureMessage } from '../tables/saveFailure';
 
 /** What a page's Check sends of its own: the match, or the new table. The source's version is added as it goes out. */
 export type CheckBody = { match: ColumnMatch[] } | { newTable: NewTable };
+/** An answer that the import is not there: it is no longer kept (older than a day, discarded, or pushed out by newer ones). */
+export const importGone = (err: unknown): boolean => err instanceof ApiFailure && err.code === 'not_found';
+/** A failure's words on an import's pages: one that found the import gone says so in the server's sentence, never `Not found`. */
+export const importFailureText = (err: unknown): string => (importGone(err) ? IMPORT_MESSAGES.gone : failureMessage(err));
+
 /** Said when a read of the file again went unanswered and the import could not be read since: Check waits for it. */
 export const SOURCE_UNSURE = 'The file may have been read again. Read the import again before you check.';
 /** Said before the failure when an import read earlier is still drawn beneath it. */

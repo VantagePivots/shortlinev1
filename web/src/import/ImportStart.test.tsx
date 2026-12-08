@@ -100,6 +100,8 @@ test('a file is chosen, checked by the page, sent with its progress said, and th
   expect(status.textContent).toBe('Uploading...');
   xhr.upload.onprogress!({ loaded: 3000, total: 3000 });
   await vi.waitFor(() => expect(status).toHaveTextContent('Reading the file...'));
+  // The bar stays, full, while the server reads the file.
+  expect([progress.getAttribute('value'), progress.getAttribute('max')]).toEqual(['3000', '3000']);
   await user.click(upload);
   expect(FakeXhr.sent).toHaveLength(1);
   xhr.answer(201, loadsImport);

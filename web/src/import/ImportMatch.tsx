@@ -4,8 +4,7 @@ import { ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { useBarPadding } from '../forms/FormEditor';
 import { holdProps } from '../tables/hold';
-import { failureMessage } from '../tables/saveFailure';
-import { IMPORTING } from './api';
+import { importFailureText, IMPORTING } from './api';
 import { ImportSource } from './ImportSource';
 import type { Unread } from './reading';
 import { isColumn, isRecord } from './draft';
@@ -235,12 +234,14 @@ export function ImportMatch({ view, unread }: { view: ImportView; unread: Unread
     if (fieldMessages) setMessages(atColumns);
     failures.current += 1;
     const forAnother = fieldMessages && !stillCurrent && err instanceof ApiFailure && err.fields !== undefined;
-    setFailure({ message: forAnother ? IMPORT_MESSAGES.sourceChanged : others.length > 0 ? others.join(' ') : failureMessage(err), n: failures.current });
+    setFailure({ message: forAnother ? IMPORT_MESSAGES.sourceChanged : others.length > 0 ? others.join(' ') : importFailureText(err), n: failures.current });
   }
 
   function check(e: FormEvent) {
     e.preventDefault();
-    if (allSkipped) return;
+    if (allSkipped || locked) return;
+    // What a check before it failed with goes as this one goes out.
+    setFailure(null);
     // Only fields the page offers are sent, as the lists show them.
     bound.check((made) => ({ match: made.entries.map((m) => {
       const field = m.fieldId === null ? undefined : byId.get(m.fieldId);

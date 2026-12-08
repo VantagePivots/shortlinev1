@@ -381,7 +381,7 @@ function UploadForm({ place, appId }: { place: ImportPlace; appId: string }) {
           </div>
         ) : null}
         <p role="status" className="hint">{status}</p>
-        {sending !== null && file && !read ? (
+        {sending !== null && file ? (
           <p className="upload-status">
             <progress aria-label={uploadingName(file.name)} max={sending.total > 0 ? sending.total : 1} value={sending.total > 0 ? Math.min(sending.sent, sending.total) : 0} />
             <span>{`${percent}%`}</span>

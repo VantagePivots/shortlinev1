@@ -6,8 +6,7 @@ import { ApiFailure } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
 import { ARRIVED } from '../reading';
-import { failureMessage } from '../tables/saveFailure';
-import { importCheckPage, importKey, importStartPage, NOTHING_ADDED, runKey, type CheckBody, type ImportPlace } from './api';
+import { importCheckPage, importFailureText, importGone, importKey, importStartPage, NOTHING_ADDED, runKey, type CheckBody, type ImportPlace } from './api';
 import { REMATCHED } from './ImportSource';
 import type { Unread } from './reading';
 import { sourceControl, sourceKey, type SourcePage } from './sourceControl';
@@ -25,7 +24,7 @@ export const placeOf = (view: ImportView): ImportPlace =>
 /** A refusal's words: the messages it gives for the request's own values when it gives any, else its message. */
 function refusalText(err: unknown): string {
   const fields = err instanceof ApiFailure ? Object.values(err.fields ?? {}) : [];
-  return fields.length > 0 ? fields.join(' ') : failureMessage(err);
+  return fields.length > 0 ? fields.join(' ') : importFailureText(err);
 }
 
 /** What a page made for one source of the file holds about it: the source's key and version, and its columns' names. */
@@ -113,6 +112,11 @@ export function useSourceBound<S extends SourceBound>(view: ImportView, ways: So
     else clearDraft(view.id);
   }, [state, view.id]);
 
+  // A request answered that the import is not there: the import is read, and the page turns to say it is no longer kept.
+  const goneFrom = (err: unknown) => {
+    if (importGone(err)) void queryClient.invalidateQueries({ queryKey: importKey(view.id) });
+  };
+
   // The page as the control acts on it: always as last drawn.
   const page = useRef<SourcePage>(null);
   page.current = {
@@ -129,10 +133,12 @@ export function useSourceBound<S extends SourceBound>(view: ImportView, ways: So
       setSaid(announce ? '' : lastRead.current);
     },
     fileFailed(err) {
+      goneFrom(err);
       refusals.current += 1;
       setRefusal({ message: refusalText(err), n: refusals.current });
     },
     checkFailed(err, stillCurrent) {
+      goneFrom(err);
       latestWays.current.checkFailed(err, stillCurrent);
     },
     discardFailed(err) {

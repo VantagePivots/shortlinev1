@@ -8,7 +8,7 @@ import { loads } from '../forms/fixtures';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
 import { SESSION_ENDED_TITLE } from '../auth/session';
 import { IMPORT_UNREAD, importKey, SOURCE_UNSURE } from './api';
-import { loadsImport, newImport } from './fixtures';
+import { doneImport, importingImport, loadsImport, newImport } from './fixtures';
 import { CHECK_WAITS, CHECKING, DISCARDING, examplesText, KEPT, LEAVE_MATCH } from './ImportMatch';
 import { REMATCHED } from './ImportSource';
 import { sourceControl } from './sourceControl';
@@ -1267,4 +1267,61 @@ test('the bar says what a held Check and Choose another file wait for: the file 
   await within(filePart()).findByText(SOURCE_UNSURE);
   expect(screen.getByRole('button', { name: 'Check' })).toHaveAttribute('aria-disabled', 'true');
   expect(barStatus).toHaveTextContent(CHECK_WAITS);
+});
+
+test('Check or a read of the file again answered "not found" turns the page to the import no longer kept, with focus on its heading; the server\'s bare words are never shown', async () => {
+  for (const [method, path] of [['POST', '/api/imports/imp1/check'], ['PUT', '/api/imports/imp1/source']] as const) {
+    const routes: Parameters<typeof mockApi>[0] = { ...base, [`${method} ${path}`]: { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } };
+    mockApi(routes);
+    const page = renderApp(<App />, '/imports/imp1', testClient());
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { name: 'Match columns' });
+    routes['GET /api/imports/imp1'] = { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } };
+    if (method === 'POST') await user.click(screen.getByRole('button', { name: 'Check' }));
+    else await user.selectOptions(within(filePart()).getByLabelText('Sheet'), 'Notes');
+    expect(await screen.findByText(IMPORT_MESSAGES.gone)).toBeInTheDocument();
+    await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Import' })).toHaveFocus());
+    expect(screen.queryByText(/Not found/)).toBeNull();
+    page.unmount();
+  }
+});
+
+test('a failed check\'s alert goes when Check is pressed again', async () => {
+  const gate = mockApiGated({ ...base, 'POST /api/imports/imp1/check': { status: 503, body: { error: { code: 'busy', message: IMPORT_MESSAGES.busy } } } }, ['POST /api/imports/imp1/check']);
+  renderApp(<App />, '/imports/imp1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  const bar = document.querySelector<HTMLElement>('.design-actions')!;
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  gate('POST /api/imports/imp1/check').release();
+  expect(await within(bar).findByRole('alert')).toHaveTextContent(IMPORT_MESSAGES.busy);
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  expect(within(bar).queryByRole('alert')).toBeNull();
+  expect(within(bar).getByRole('status')).toHaveTextContent(CHECKING);
+});
+
+test('the first-line tick pressed while a check is out takes no change and still shows what the page holds', async () => {
+  mockApiGated(base, ['POST /api/imports/imp1/check']);
+  renderApp(<App />, '/imports/imp1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  const tick = within(filePart()).getByLabelText('The first line holds the names of the columns');
+  expect(tick).toHaveAttribute('aria-disabled', 'true');
+  await user.click(tick);
+  expect(tick).toBeChecked();
+  expect(sent('PUT', '/source')).toEqual([]);
+});
+
+test('a match page whose import is found being added, or added, by another tab is replaced with focus on the new page\'s heading', async () => {
+  for (const [answer, heading] of [[importingImport, 'Check'], [doneImport, 'Import finished']] as const) {
+    mockApi({ ...base, 'GET /api/imports/imp1': { body: answer } });
+    const client = testClient();
+    client.setQueryData(importKey('imp1'), loadsImport);
+    const page = renderApp(<App />, '/imports/imp1', client);
+    await screen.findByRole('heading', { name: 'Match columns' });
+    await act(() => client.invalidateQueries({ queryKey: importKey('imp1') }));
+    await vi.waitFor(() => expect(screen.getByRole('heading', { name: heading })).toHaveFocus());
+    page.unmount();
+  }
 });

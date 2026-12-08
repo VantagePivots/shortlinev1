@@ -269,7 +269,7 @@ test('a conflict not about the check whose import cannot be read offers only a r
   expect(posts('/run')).toHaveLength(1);
 });
 
-test('a read again answered "not found" over the drawn check does not say to upload the file again: it says it is not known, and offers a read', async () => {
+test('a read again answered "not found" over the drawn check says the import is no longer kept, in the server\'s words, with the way to the table: no Try again that answers the same for ever', async () => {
   let read: () => { status: number; body: string } | null = () => json(checkedImport);
   const release = mockByHand(base, { 'POST /api/imports/imp1/run': () => ({ status: 502, body: '<html>Bad gateway</html>' }), 'GET /api/imports/imp1': () => read() },
     ['POST /api/imports/imp1/run']);
@@ -278,14 +278,15 @@ test('a read again answered "not found" over the drawn check does not say to upl
   await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
   read = () => ({ status: 404, body: JSON.stringify({ error: { code: 'not_found', message: 'Not found' } }) });
   release('POST /api/imports/imp1/run');
-  await screen.findByText(IMPORT_UNSURE);
-  expect(screen.queryByText(IMPORT_MESSAGES.gone)).toBeNull();
+  const gone = await screen.findByText(IMPORT_MESSAGES.gone);
+  expect(gone.closest('[role="alert"]')).not.toBeNull();
+  expect(screen.queryByText(IMPORT_UNSURE)).toBeNull();
+  expect(screen.queryByText('Not found')).toBeNull();
+  expect(screen.getByRole('link', { name: 'Open Loads' })).toHaveAttribute('href', '/tables/t12');
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   expect(screen.getByRole('heading', { name: 'Check' })).toBeInTheDocument();
   expect(importButton()).toHaveAttribute('aria-disabled', 'true');
   expect(importButton()).toHaveFocus();
-  read = () => json(checkedImport);
-  await user.click(readButton());
-  expect(await screen.findByText(NOTHING_ADDED)).toBeInTheDocument();
   expect(posts('/run')).toHaveLength(1);
 });
 
@@ -334,7 +335,7 @@ test('a run answered as imported with no result lands on the result page\'s read
   expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong. Try again.');
 });
 
-test('a refusal that sending again cannot help says so: one about the match, or a 404, offers the way back to matching once; one about the person\'s rights offers nothing', async () => {
+test('a refusal that sending again cannot help says so: one about the match offers the way back to matching once; a 404 says the import is no longer kept; one about the person\'s rights offers nothing', async () => {
   mockApi({ ...base, 'POST /api/imports/imp1/run': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { 'newTable.name': 'A table named "Loads" already exists' } } } } });
   const first = renderApp(<App />, '/imports/imp1/check');
   const user = userEvent.setup();
@@ -347,12 +348,17 @@ test('a refusal that sending again cannot help says so: one about the match, or 
   expect(screen.getAllByRole('link', { name: 'Back to matching' })).toHaveLength(1);
   first.unmount();
 
-  mockApi({ ...base, 'POST /api/imports/imp1/run': error(404, 'not_found', 'Not found') });
+  // A 404: the import is no longer kept. The server's bare words are never shown; the page says so, as its read does.
+  const routes404: Parameters<typeof mockApi>[0] = { ...base, 'POST /api/imports/imp1/run': error(404, 'not_found', 'Not found') };
+  mockApi(routes404);
   const gone = renderApp(<App />, '/imports/imp1/check');
-  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
-  const notFound = await screen.findByRole('alert');
-  expect(within(notFound).getByRole('link', { name: 'Back to matching' })).toBeInTheDocument();
-  expect(screen.getAllByRole('link', { name: 'Back to matching' })).toHaveLength(1);
+  const press = await screen.findByRole('button', { name: 'Import the 3,988 ready records' });
+  routes404['GET /api/imports/imp1'] = error(404, 'not_found', 'Not found');
+  await user.click(press);
+  expect((await screen.findByText(IMPORT_MESSAGES.gone)).closest('[role="alert"]')).not.toBeNull();
+  expect(screen.queryByText(/Not found/)).toBeNull();
+  expect(screen.getByRole('link', { name: 'Open Loads' })).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'Back to matching' })).toBeNull();
   gone.unmount();
 
   mockApi({ ...base, 'POST /api/imports/imp1/run': error(403, 'forbidden', "Your role can't add records to this table.") });
@@ -999,4 +1005,24 @@ test('the check and the result of an import whose uploader\'s role may no longer
   expect(await screen.findByRole('alert')).toHaveTextContent(ROLE_MESSAGES.cantAdd);
   expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
   expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+});
+
+test('Check again and the problem file answered "not found" never show the server\'s bare words: the page says the import is no longer kept', async () => {
+  const routes: Parameters<typeof mockApi>[0] = { ...base, 'POST /api/imports/imp1/run': error(409, 'conflict', IMPORT_MESSAGES.changed),
+    'POST /api/imports/imp1/check': error(404, 'not_found', 'Not found') };
+  mockApi(routes);
+  const first = renderApp(<App />, '/imports/imp1/check');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+  const again = await screen.findByRole('button', { name: 'Check again' });
+  routes['GET /api/imports/imp1'] = error(404, 'not_found', 'Not found');
+  await user.click(again);
+  expect(await screen.findByText(IMPORT_MESSAGES.gone)).toBeInTheDocument();
+  expect(screen.queryByText(/Not found/)).toBeNull();
+  first.unmount();
+  mockApi({ ...base, 'GET /api/imports/imp1/problems': error(404, 'not_found', 'Not found') });
+  renderApp(<App />, '/imports/imp1/check');
+  await user.click(await screen.findByRole('button', { name: 'Download the problem lines' }));
+  expect(await screen.findByText(IMPORT_MESSAGES.gone)).toBeInTheDocument();
+  expect(screen.queryByText(/Not found/)).toBeNull();
 });

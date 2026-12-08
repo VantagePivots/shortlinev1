@@ -610,3 +610,16 @@ test('while the file is being let go, the bar says so beside the held buttons', 
   gate('DELETE /api/imports/imp2').release();
   await screen.findByRole('heading', { name: 'New table from a file' });
 });
+
+test('Skip this column pressed while a check is out takes no change and still shows what the page holds', async () => {
+  mockApiGated(base, ['POST /api/imports/imp2/check']);
+  renderApp(<App />, '/imports/imp2');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  await user.click(within(column('Paid')).getByLabelText('Skip this column'));
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  const skip = within(column('Paid')).getByLabelText('Skip this column');
+  expect(skip).toHaveAttribute('aria-disabled', 'true');
+  await user.click(skip);
+  expect(skip).toBeChecked();
+});

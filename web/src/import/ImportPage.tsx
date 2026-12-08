@@ -26,12 +26,29 @@ export const refusedRead = (err: unknown): err is ApiFailure => err instanceof A
  * An import its uploader may no longer work on: the server's words, and the way back (to its table when it was read
  * before), with no Try again, since reading it again is refused the same way until someone changes the person's role.
  */
-export function ImportRefused({ error, view }: { error: ApiFailure; view: ImportView | undefined }) {
+export function ImportRefused({ error, view, focusHeading = false }: { error: ApiFailure; view: ImportView | undefined; focusHeading?: boolean }) {
   const back = view ? backFrom(view) : { to: '/', label: 'Back to your apps' };
+  const heading = useRef<HTMLHeadingElement>(null);
+  useFocusOnce(heading, focusHeading);
   return (
-    <Page title="Import">
+    <Page title="Import" headingRef={heading}>
       <p role="alert" className="form-alert">{error.message}</p>
       <Link className="button" to={back.to}>{back.label}</Link>
+    </Page>
+  );
+}
+
+/**
+ * An import that is not there is no longer kept: older than a day, discarded, or pushed out by newer ones. Its heading
+ * takes focus when it replaces a page that was drawn (`focusHeading`).
+ */
+export function ImportGone({ focusHeading }: { focusHeading: boolean }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useFocusOnce(heading, focusHeading);
+  return (
+    <Page title="Import" headingRef={heading}>
+      <p>{IMPORT_MESSAGES.gone}</p>
+      <Link className="button" to="/">Back to your apps</Link>
     </Page>
   );
 }
@@ -56,23 +73,22 @@ function ImportRead({ importId }: { importId: string }) {
 
   // The import as it now is: a page that read the file again is drawn with that answer at once.
   const view = useDataNow<ImportView>(importKey(importId));
+  // A page that was drawn and is replaced by what a read found moves focus to the heading of the page that replaces it;
+  // reached by its address, it does not.
+  const drawn = useRef(false);
+  const gone = query.error instanceof ApiFailure && query.error.code === 'not_found';
+  const shown = view !== undefined && view.state !== 'imported' && view.state !== 'importing' && !refusedRead(query.error) && !gone;
+  useEffect(() => { if (shown) drawn.current = true; });
+  const replaced = drawn.current;
   // An import imported, or no longer kept, has no match in the making: what the tab kept of it goes.
   const over = view?.state === 'imported' || (query.error instanceof ApiFailure && query.error.code === 'not_found');
   useEffect(() => { if (over) clearDraft(importId); }, [over, importId]);
-  if (view?.state === 'imported') return <Navigate to={importDonePage(importId)} replace state={sawRun.current ? ARRIVED : undefined} />;
+  if (view?.state === 'imported') return <Navigate to={importDonePage(importId)} replace state={sawRun.current || replaced ? ARRIVED : undefined} />;
   // A run is out: the check page says so and follows it.
-  if (view?.state === 'importing') return <Navigate to={importCheckPage(importId)} replace />;
-  if (refusedRead(query.error)) return <ImportRefused error={query.error} view={view} />;
-  if (query.error instanceof ApiFailure && query.error.code === 'not_found') {
-    // An import that is not there is no longer kept: older than a day, discarded, or pushed out by newer ones. One read
-    // before and still remembered is not drawn over that.
-    return (
-      <Page title="Import">
-        <p>{IMPORT_MESSAGES.gone}</p>
-        <Link className="button" to="/">Back to your apps</Link>
-      </Page>
-    );
-  }
+  if (view?.state === 'importing') return <Navigate to={importCheckPage(importId)} replace state={replaced ? ARRIVED : undefined} />;
+  if (refusedRead(query.error)) return <ImportRefused error={query.error} view={view} focusHeading={replaced} />;
+  // One read before and still remembered is not drawn over an import no longer kept.
+  if (gone) return <ImportGone focusHeading={replaced} />;
   // A read that failed over an import read before is said over what is still drawn, by the part that can read it again.
   if (view) return <ImportShell view={view} focusHeading={arrived || read.retried} said={said} unread={unreadOver(query)} />;
   if (read.failure) return <ReadFailure title="Import" failure={read.failure} onRetry={read.readAgain} />;

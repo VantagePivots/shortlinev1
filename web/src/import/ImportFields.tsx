@@ -5,10 +5,9 @@ import type { FieldDef } from '@shortline/shared';
 import { ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { useBarPadding } from '../forms/FormEditor';
-import { holdProps } from '../tables/hold';
-import { failureMessage } from '../tables/saveFailure';
+import { holdProps, holdTick } from '../tables/hold';
 import { TextField } from '../ui';
-import { IMPORTING } from './api';
+import { importFailureText, IMPORTING } from './api';
 import { CHECK_WAITS, CHECKING, columnValues, DISCARDING, examplesText, FirstLines, keptByName } from './ImportMatch';
 import { ImportSource } from './ImportSource';
 import type { Unread } from './reading';
@@ -200,7 +199,7 @@ export function ImportFields({ view, unread }: { view: ImportView; unread: Unrea
     failures.current += 1;
     // Messages about columns the page no longer holds: the check did not go through, and that is all that is said.
     const forAnother = fieldMessages && !stillCurrent && err instanceof ApiFailure && err.fields !== undefined;
-    setFailure({ message: forAnother ? IMPORT_MESSAGES.sourceChanged : others.length > 0 ? others.join(' ') : failureMessage(err), n: failures.current });
+    setFailure({ message: forAnother ? IMPORT_MESSAGES.sourceChanged : others.length > 0 ? others.join(' ') : importFailureText(err), n: failures.current });
   }
 
   function check(e: FormEvent) {
@@ -211,6 +210,8 @@ export function ImportFields({ view, unread }: { view: ImportView; unread: Unrea
       setRefused((n) => n + 1);
       return;
     }
+    // What a check before it failed with goes as this one goes out.
+    setFailure(null);
     bound.check((sent) => ({ newTable: { name: sent.name, fields: sent.entries.map(({ column, skip, name, kind }) => ({ column, skip, name, kind })) } }));
   }
 
@@ -275,7 +276,7 @@ function FieldPart({ columnName, examples, entry, choiceProblem: problem, messag
       <legend>{columnName}</legend>
       <p className="hint">{examples}</p>
       <label className="check">
-        <input type="checkbox" checked={entry.skip} {...hold} onChange={(e) => { if (!held) onChange({ skip: e.target.checked }); }} />
+        <input type="checkbox" checked={entry.skip} {...holdTick(held)} onChange={(e) => { if (!held) onChange({ skip: e.target.checked }); }} />
         Skip this column
       </label>
       {entry.skip ? null : (
