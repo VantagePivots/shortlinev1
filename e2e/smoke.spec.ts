@@ -1979,6 +1979,28 @@ async function shopWithPeople(page: Page, request: APIRequestContext, info: Test
   return { app, orders, equipment, f, leak, seat, byMachine, list, costs, ownerEmail, miguel, rosa, miguelId, rosaId };
 }
 
+/**
+ * Signs the owner in on the test's own request context, which keeps a cookie of its own, and answers a function that
+ * calls the API as the owner while the page is signed in as someone else. An answer with no body is answered as undefined.
+ */
+async function ownerApi(request: APIRequestContext, made: { ownerEmail: string }) {
+  expect((await request.post('/api/auth/login', { data: { email: made.ownerEmail, password: PASSWORD } })).ok()).toBe(true);
+  return async <T = unknown>(method: 'POST' | 'PUT' | 'PATCH', path: string, data?: unknown): Promise<T> => {
+    const res = await request.fetch(path, { method, ...(data === undefined ? {} : { data }) });
+    expect(res.ok(), `${method} ${path} answered ${res.status()}`).toBe(true);
+    return (res.status() === 204 ? undefined : await res.json()) as T;
+  };
+}
+
+/** The banner's rows at the width it is drawn: what is seen on one, Seeing as and Stop on the next. */
+async function bannerRows(banner: Locator) {
+  return banner.evaluate((band) => {
+    const box = (selector: string) => band.querySelector(selector)!.getBoundingClientRect();
+    const [short, controls, whole] = [box('.see-as-short'), box('.see-as-controls'), band.getBoundingClientRect()];
+    return { shortTop: short.top, shortBottom: short.bottom, controlsTop: controls.top, height: whole.height, right: whole.right, scrollWidth: band.scrollWidth, clientWidth: band.clientWidth };
+  });
+}
+
 test.describe(() => {
   test.use({ timezoneId: middayZone() });
 
@@ -2096,5 +2118,135 @@ test.describe(() => {
     await expect(page.getByRole('button', { name: 'New record' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Add field' })).toHaveCount(0);
     await expectNoSidewaysScroll(page, info);
+  });
+
+  test('seeing the app as a role; then a role changed while a page is open, and the mechanic\'s own export and print', async ({ page, request }, info) => {
+    test.setTimeout(150_000);
+    await page.addInitScript(() => {
+      const w = window as unknown as { printed: number };
+      w.printed = 0;
+      window.print = () => { w.printed += 1; };
+    });
+    const made = await shopWithPeople(page, request, info);
+    const asOwner = await ownerApi(request, made);
+    const open = { add: false, change: false, delete: false, export: true, fields: {}, records: null };
+    const crewBody = (over: object = {}) => ({ name: 'Shop crew', tables: { [made.equipment]: { ...open, export: false },
+      [made.orders]: { ...open, change: true, fields: { [made.f.cost]: 'hidden', [made.f.due]: 'readOnly' },
+        records: { match: 'all', conditions: [{ fieldId: made.f.assigned, op: 'isMe', value: null }] }, ...over } } });
+    const crew = await asOwner<{ id: string; version: number }>('POST', `/api/apps/${made.app}/roles`, crewBody());
+    await asOwner('PUT', `/api/apps/${made.app}/members/${made.miguelId}`, { role: crew.id });
+    // A second app the owner designs, with a record to delete: seeing Shop as a role changes nothing in it.
+    const yard = await asOwner<{ id: string }>('POST', '/api/apps', { name: 'Yard' });
+    const bins = await asOwner<{ id: string }>('POST', `/api/apps/${yard.id}/tables`, { name: 'Bins' });
+    const binName = await asOwner<{ id: string }>('POST', `/api/tables/${bins.id}/fields`, { name: 'Name', type: 'text', required: true });
+    const bin = await asOwner<{ id: string }>('POST', `/api/tables/${bins.id}/records`, { values: { [binName.id]: 'North bin' } });
+
+    // The owner checks the role without signing in as anyone: from the Roles page, as the mechanic.
+    await page.goto(`/apps/${made.app}/roles`);
+    await expect(page.getByRole('listitem').filter({ hasText: 'Shop crew' })).toContainText('1 person');
+    await press(info, page.getByRole('button', { name: 'See the app as Shop crew', exact: true }));
+    const banner = page.getByRole('region', { name: 'Seeing as a role' });
+    await expect(banner).toContainText('Seeing Shop as Shop crew, as Miguel Ortiz. Nothing in Shop can be changed until you stop.');
+    await expect(page.getByRole('heading', { level: 1, name: 'Shop' })).toBeFocused();
+    await expect(page.getByRole('button', { name: 'New table' })).toHaveCount(0);
+    await page.goto(`/tables/${made.orders}`);
+    await expect(banner).toBeVisible();
+    await expect(page.locator('.grid tbody tr')).toHaveCount(2);
+    await expect(page.locator('.grid thead')).not.toContainText('Cost');
+    for (const name of ['Add field', 'New record']) await expect(page.getByRole('button', { name })).toHaveCount(0);
+    if (isPhone(info)) {
+      for (const control of [banner.getByLabel('Seeing as', { exact: true }), banner.getByRole('button', { name: 'Stop', exact: true })]) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+      // Two rows at 360 px: the role on one line, then Seeing as and Stop; nothing wider than the screen.
+      const rows = await bannerRows(banner);
+      expect(rows.controlsTop).toBeGreaterThanOrEqual(rows.shortBottom);
+      expect(rows.height).toBeLessThanOrEqual(90);
+      expect(rows.right).toBeLessThanOrEqual(360);
+      expect(rows.scrollWidth).toBeLessThanOrEqual(rows.clientWidth);
+    }
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'role-see-as');
+
+    // Nothing can be changed while seeing: his own work order has no Save, and a change sent with the tab's own header is refused.
+    const read = page.waitForRequest((req) => req.url().endsWith(`/api/tables/${made.orders}/records/${made.leak}`));
+    await page.goto(`/tables/${made.orders}/records/${made.leak}`);
+    const seeAsValue = (await (await read).allHeaders())['x-shortline-see-as'];
+    expect(seeAsValue).toBe(`${made.app}/${crew.id}/${made.miguelId}`);
+    await expect(page.getByText('Your role can view this record but not change it.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
+    const leakPath = `/api/tables/${made.orders}/records/${made.leak}`;
+    const leakAt = (await (await page.request.get(leakPath)).json()) as { version: number; values: Record<string, unknown> };
+    const tried = await page.request.patch(leakPath, { headers: { 'x-shortline-see-as': seeAsValue! }, data: { values: { [made.f.status]: 'Done' }, version: leakAt.version } });
+    expect([tried.status(), ((await tried.json()) as { error: { message: string } }).error.message]).toEqual([403, 'You are seeing this app as a role, so nothing can be changed.']);
+
+    // In another app the owner designs, the banner stays and never covers a dialog's top.
+    await page.goto(`/tables/${bins.id}/records/${bin.id}`);
+    await expect(banner).toBeVisible();
+    await press(info, page.getByRole('button', { name: 'Delete', exact: true }));
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toBeVisible();
+    const top = await dialog.evaluate((box) => {
+      const { left, top, width } = box.getBoundingClientRect();
+      return box.contains(document.elementFromPoint(left + width / 2, top + 2));
+    });
+    expect(top).toBe(true);
+    await press(info, dialog.getByRole('button', { name: 'Cancel', exact: true }));
+    await expect(dialog).toHaveCount(0);
+
+    // As himself the owner has no work orders, so the same role shows him none.
+    await page.goto(`/tables/${made.orders}`);
+    await expect(page.locator('.grid tbody tr')).toHaveCount(2);
+    await banner.getByLabel('Seeing as', { exact: true }).selectOption({ label: 'Yourself' });
+    await expect(page.locator('.grid tbody tr')).toHaveCount(0);
+    await press(info, banner.getByRole('button', { name: 'Stop', exact: true }));
+    await expect(page.getByRole('heading', { level: 1, name: 'Roles' })).toBeFocused();
+    await expect(banner).toHaveCount(0);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(page.getByRole('listitem').filter({ hasText: 'Shop crew' })).toContainText('1 person');
+    await page.goto(`/tables/${made.orders}`);
+    await expect(page.locator('.grid tbody tr')).toHaveCount(4);
+    const leakNow = (await (await page.request.get(leakPath)).json()) as { version: number; values: Record<string, unknown> };
+    expect([leakNow.version, leakNow.values[made.f.status]]).toEqual([leakAt.version, 'Open']);
+
+    // The mechanic exports and prints the list: his two work orders, without Cost.
+    await signInAs(page, made.miguel);
+    await page.goto(`/reports/${made.list}`);
+    await expect(page.locator('.report-totals-block')).toContainText('2 records');
+    const [download] = await Promise.all([page.waitForEvent('download'), press(info, page.getByRole('group', { name: 'Export', exact: true }).getByRole('button', { name: 'CSV file', exact: true }))]);
+    const csv = (await readFile((await download.path())!)).toString('utf8');
+    expect(csv.split('\r\n')[0]).toBe('﻿Title,Status,Due');
+    expect(csv.split('\r\n').slice(1, 3).map((line) => line.split(',')[0])).toEqual(['Hydraulic leak', 'Replace filter']);
+    expect(csv).not.toContain('Seat cushion');
+    await press(info, page.getByRole('link', { name: 'Print', exact: true }));
+    await expect(page.locator('.print-view .report-range')).toHaveText('All 2 records are ready to print.');
+    expect(await page.evaluate(() => (window as unknown as { printed: number }).printed)).toBe(1);
+
+    // He has a work order open and has typed in it when the owner takes the right to change away and hides Due.
+    await page.goto(`/tables/${made.orders}/records/${made.leak}`);
+    const title = page.getByLabel('Title', { exact: true });
+    await title.fill('Hydraulic leak, left side');
+    await asOwner('PATCH', `/api/roles/${crew.id}`, { ...crewBody({ change: false, fields: { [made.f.cost]: 'hidden', [made.f.due]: 'hidden' } }), version: crew.version });
+    await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+    const alert = page.getByRole('alert').filter({ hasText: "Your role can't change records in this table." });
+    await expect(alert).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+    await expect(title).toHaveValue('Hydraulic leak, left side');
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'role-save-refused');
+    // His next read follows the new role: no Due, and nothing to type in. He leaves by the page's own link, which asks first.
+    await press(info, page.getByRole('link', { name: 'Back to Work Orders', exact: true }));
+    await press(info, page.getByRole('alertdialog', { name: 'Leave this form? What you typed or added will be lost.' }).getByRole('button', { name: 'Leave', exact: true }));
+    await expect(page.getByRole('heading', { level: 1, name: 'Work Orders' })).toBeVisible();
+    await expect(page.locator('.grid thead')).not.toContainText('Due');
+    await expect(page.locator('.grid tbody tr')).toHaveCount(2);
+    await expect(page.locator('.grid tbody').getByRole('textbox')).toHaveCount(0);
+    await page.goto(`/tables/${made.orders}/records/${made.leak}`);
+    await expect(page.getByText('Your role can view this record but not change it.')).toBeVisible();
+    await expect(page.getByLabel('Title', { exact: true })).toHaveText('Hydraulic leak');
+    // The role taken away altogether: the app is gone for him.
+    await asOwner('PUT', `/api/apps/${made.app}/members/${made.miguelId}`, { role: null });
+    await page.goto(`/apps/${made.app}`);
+    await expect(page.getByText("This app doesn't exist or you don't have access to it.")).toBeVisible();
+    await page.goto('/');
+    await expect(page.getByText("You don't have a role in any app yet. Ask the account owner or an app's admin to give you one.")).toBeVisible();
   });
 });

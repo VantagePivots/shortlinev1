@@ -65,7 +65,6 @@ Items deliberately left for later stages.
 
 - Nested filter groups (all of these, or any of those).
 - A filter value asked for when the report is run.
-- Filtering by "me" (needs a person field, stage 5).
 - A quick filter on the table page's grid.
 - Cross-tab summaries (a second grouping across the top).
 - Counting distinct values, and the median.
@@ -117,34 +116,24 @@ Items deliberately left for later stages.
 - An export abandoned while its file is made gives its place back once the batch of records it is reading is in, so an immediate retry while two others are being made can be answered `Other files are being made right now. Try again in a moment.`
 - Reordering the home reports by dragging (today `Move up` and `Move down`).
 
-## Stage 5 (permission rules)
+## Roles, later
 
-- `GET /api/tables/:tableId` and `GET /api/apps/:appId/tables` return every field definition without consulting hidden fields.
-- `RecordStore.create` does not apply the record filter.
-- A required read-only field missing on create reports "This field is required".
-- `listTables` should take an access context.
-- `?` is reserved as the placeholder in `SqlFragment`.
-- Writing a link to a target record outside the target's record filter is accepted.
-- The "linked from <n> records" count includes child records outside the caller's record filter.
-- Dependents messages name tables and fields whatever the caller's hidden fields.
-- `GET /api/apps/:appId/tables` shows link settings and tables the caller may not view, and the linked-records sections are built from it.
-- A hidden record-name field (the chosen one, or the first plain field) turns labels into `Record <id>` instead of moving to the next field.
-- The formula editor checks against every field of the table, hidden ones included, and formula refusals name fields whatever the caller's hidden fields.
-- A write's read-back applies the write decision's hidden fields, not the view decision's, and is not filtered by the record filter.
+- Roles shared across apps, and copying a role.
+- Groups of people.
+- Field rules that depend on a record's values.
+- A log of who saw what.
 - Per-form permissions (who may use which form).
-- The Forms section's Edit, Delete and New form, and the designer, are shown to everyone who can open the table.
-- The record store answers `Unknown field` for a value sent for a field the person cannot see. The new-record page reads that message as "the form has changed" and offers a reload that would not fix it. Once fields can be hidden per role, the table read must leave hidden fields out or the store must answer with a different message.
-- On a form save that is refused, the extra messages come from the record validator run without the person's read-only fields, so their wording can differ from the store's under field-level limits.
-- Uploading needs the `change` decision, so a role that may add records but not change them cannot attach a file to a new entry.
-- `GET /api/tables/:tableId/files/count` and the delete questions count files of records and fields the caller may not see.
-- `Edit report`, `New report`, `Edit` and `Delete` show for everyone who can open the table, and the routes that create, change, reorder, delete and preview reports need `design` as forms do (until roles exist everyone who can open an app can design it).
 - Personal reports (a report only its maker sees).
-- A report's description (`describeReport`) names its fields whatever the caller's hidden fields.
-- The delete question of a field names the lists it is taken off from the table's report list, whatever the caller may see.
-- An export right. Until roles exist anyone who can view a report can export and print it.
-- `Choose reports` shows for everyone who can open the app, and the route that saves the home page's reports (`PUT /api/apps/:appId/home`) needs `design`.
-- `GET /api/apps/:appId/home` checks view rights on the app only and lists every chosen report whatever the caller may view; once roles exist it must leave out reports of tables the reader may not view. A tile whose report answers `forbidden` (or `not_found`) is not drawn.
-- A tile names its report's table and fields whatever the caller's hidden fields.
+- A record rule on a lookup, rollup or formula (`the machine's owner is me`): a rule can use only what a record holds itself.
+- Nested rule groups.
+- A person field's default on a form (`me`), a person field in a formula, a lookup or a rollup, and naming records by one.
+- Changing a person's name after they joined, and removing a person from the account (their person fields would then read empty).
+- A table added after a role was saved is closed to it and a field added later is shown to it, and nothing tells the designer when adding either.
+- When a role hides a table's record-name field its people see `Record 12` and so on (the role editor says so), where naming records by the next field they can see would be friendlier.
+- A link to a record the reader's rule hides shows `Record <id>` (a lookup through it reads empty).
+- Deleting a record deletes the values and files of fields its role hides, counted nowhere in the question.
+- A file opened in its own tab while seeing as a role is fetched as the designer.
+- `Print` is hidden without the export right, and a person who can read a report on screen can still print the screen.
 
 ## Before real users
 
@@ -168,7 +157,8 @@ Items deliberately left for later stages.
 - A design change is cut off the same way when it runs longer than the limit, or waits that long behind another change or a long read; it then changes nothing and answers "Someone else is changing this app. Try again."
 - One account sending as many slow reads as the pool has connections (ten) delays every account's requests, the health check included, for up to the time limit, and sending them again keeps it so. A per-account limit on concurrent record reads, and a separate connection for the health check, are needed before launch.
 - The read guard drops formulas at a different point on each table, since each read has its own budget: a formula left out on its own table can still show through another table's lookup, and a record-name formula left out there (records read `Record <id>`) still names those records in other tables' links.
-- The read-back after a write is planned under the write's decision (`add` or `change`), and lists under `view`. Once hidden fields differ per action (stage 5), the guard could cut at a different point for the read-back than for a list.
+- A role holder's request reads their role, the app's tables and its fields before anything else (three statements more than an App admin's and four more than the owner's, who is not asked whether they are an App admin; one more when a rule holds a date), every request, so a changed role is followed at once; a cache keyed by the role's version would save them. Counted on the finished build: a role holder's summary run is 16 statements where the owner's is 12, and a grid page 11 where the owner's is 7.
+- Record rules, measured again on the finished build on the development machine (two cores, busy with other work), with every statement's plan logged with `analyze` and timing off, seven runs each after one to warm up: Work Orders of 50,000 records (a link to 5,000 machines with its index, a status, a date, a cost and a person field with its index) and ten people, one of whom holds 5,000 of the work orders and another 500, read through the server's own routes, as the owner and as the role `Assigned To is me` seen as each of the two. **Open work orders by machine**, a summary: 72 to 126 ms with no rule, 9.4 to 14.6 ms for the person with a tenth of the records, 1.4 to 1.8 ms for the person with a hundredth. Page 1 of the same as a list grouped by machine (both its statements): 94 to 116 ms with no rule, 11.2 to 16.1 ms and 2.4 to 3.9 ms. The rule is written bare (`"f_…" = $n::uuid`), so the planner uses the person field's index; inside `coalesce(…, false)`, as a report's own filter is written, it estimated half the table and never used it (29 to 102 ms at a hundredth while planning). The index is 344 kB beside a table of 7.7 MB. A rollup over the ruled table (a machine's sum of Cost over the work orders its reader may see): a grid page of 50 machines, 0.7 to 1.0 ms with no rule and 0.7 to 0.9 ms with it; all 5,000 machines sorted by the rollup for a page of 50, 43 to 63 ms with no rule, 42 to 77 ms with it, and 46 to 53 ms when Equipment has a rule of its own as well. A total is worked out for each reader and can be kept for none. Not measured: a rule of twenty conditions, `any` rules, a report's own filter beside a rule on real data, many role holders reading at once.
 - Virus scanning of uploads. Today a file is served only to people who may see its record (and, before it is attached, to the person who uploaded it); kinds are decided from the bytes, so no web page, script or SVG can be attached; and everything but a PDF is served sandboxed (`sandbox; default-src 'none'; style-src 'unsafe-inline'`: inline styles only, so a photo opened in a tab of its own keeps the browser's own layout). A PDF opens in the browser's own viewer without `sandbox` (it carries `default-src 'none'` and `nosniff`), so what a PDF can do rests on that viewer.
 - Check on a real iPhone and a real Android phone that `Take photo` opens the camera, that a HEIC photo from the library uploads and shows, and that progress moves on a weak signal.
 - Check on a real iPhone whether the library hands over the HEIC original or a JPEG when `image/heic` is in the file picker's `accept` (as it is today), and decide whether a HEIC the browser cannot decode (Chrome, Edge and Firefox cannot show one when it is opened) should be offered by the picker at all.
@@ -212,7 +202,7 @@ Items deliberately left for later stages.
 - Some older buttons (Add field, New record, the field menu, Delete table, New table, Delete app) are 44 px tall where the form pages use 48 px.
 - After a reload that keeps what was typed (offered after a refusal seen twice or a form that changed under the page), a typed value that someone else also changed in the meantime overwrites theirs on the next Save, without a conflict being shown: the reload takes the fresh record's version. The same holds for an attachment field's list of files: a file they added meanwhile is removed by the next Save, and one they removed makes the Save fail with "That file is no longer available. Add it again."
 - An upload the server refuses part way (over 25 MB, or not what its name says) is cut off, and a browser may then report a lost connection in place of the server's message. The browser's own checks of size and extension come first, so only a file that hides what it is meets this: one whose bytes are not the kind its name gives, or a `.txt` or `.csv` that holds a NUL byte without starting with a UTF-16 byte-order mark (a NUL past the first bytes is found only as the file is written).
-- A file that was removed can still be opened for up to an hour by someone whose browser already holds it. That hour in the browser's cache also outlasts signing out, so on a shared computer the next person can open a file the last one viewed if they have its address (this matters once roles differ, from stage 5).
+- A file that was removed can still be opened for up to an hour by someone whose browser already holds it. That hour in the browser's cache also outlasts signing out, so on a shared computer the next person can open a file the last one viewed if they have its address (this matters once roles differ, from stage 5). The same hour holds for a file a person's role stops showing them.
 - A file name is cleaned of folders, control characters and direction marks and cut to 200 characters, so two files can end up with the same name shown.
 - A record delete decides whether to remove files from the table definition it was given, so a file attached through an attachment field added in the same instant as its record's delete keeps its row (never read again; removed with its field or table).
 - A database error while a table route looks up its table (`resolveTableContext` in server/src/access/context.ts) answers 500 "Something went wrong" rather than `busy`. This is true of every table route since stage 1, and now of the upload, file read and file count routes too; the fix is in one place but changes what every route calls. On the routes under `/api/reports/:reportId`, the lookup of the report itself answers `busy`; the table lookup that follows it is the one above.
@@ -230,3 +220,7 @@ Items deliberately left for later stages.
 - A print taken while the report's records change can show figures from different moments: the pages are read one after another, and the report's totals are the first page's.
 - A summary printed from a phone prints the narrow chart it was drawn with.
 - In a saved PDF of a list's print, the text `<group> (continued)` lies under each group's heading: unseen on paper, but copied or read aloud from the file.
+- A rule that no longer fits its table (which only a damaged definition can be) closes the table to its role until the rule is saved again.
+- A person's role is read once per request: a request already running when the role changes finishes under the old one.
+- `?` is the placeholder in a `SqlFragment`: a role's rule is made by `ruleFragment` alone, which writes no `?` of its own (its test counts the placeholders for every kind and condition), and typed text is always a bound value. A later condition whose SQL needs a literal `?` (a JSON operator) must be written another way.
+- Answers only designers receive name what they name whatever a role hides, since a designer sees every field: a field's dependents and the lists its delete takes it off, the formula editor's checks and refusals, and the file counts of the field and table delete questions. A record's own delete question counts the files its reader sees; deleting the record deletes all of them.
