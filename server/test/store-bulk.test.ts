@@ -1,0 +1,234 @@
+import type { PoolClient } from 'pg';
+import { PERSON_MESSAGES, ROLE_MESSAGES } from '@shortline/shared/roles';
+import { authorize, type Authorize } from '../src/access/authorize.js';
+import { resolveAppContext } from '../src/access/context.js';
+import { withTransaction } from '../src/db.js';
+import { BULK_BATCH, BULK_NO_FILES, BULK_NO_PEOPLE, RecordStore } from '../src/records/store.js';
+import { updateRole } from '../src/roles/service.js';
+import { addField } from '../src/schema/service.js';
+import { qualified, schemaName } from '../src/tenant/names.js';
+import { buildCrew } from './crew.js';
+import { refused } from './files.js';
+import { trackHarnesses } from './harness.js';
+import { buildHauling } from './hauling.js';
+import { NOW } from './reporting.js';
+
+const makeHarness = trackHarnesses();
+
+/** Loads with a checkbox, a choice and a person field as well, so a bulk add writes every kind of column. */
+async function setup(wrap: (base: Authorize) => Authorize = (a) => a) {
+  const s = await buildHauling(makeHarness);
+  const paid = (await addField(s.h.pool, s.ctx, s.loads.id, { name: 'Paid', type: 'checkbox' })).id;
+  const grade = (await addField(s.h.pool, s.ctx, s.loads.id, { name: 'Grade', type: 'choice', options: ['No. 1', 'No. 2'] })).id;
+  const photo = (await addField(s.h.pool, s.ctx, s.loads.id, { name: 'Ticket photo', type: 'attachment' })).id;
+  const hauledBy = (await addField(s.h.pool, s.ctx, s.loads.id, { name: 'Hauled by', type: 'user' })).id;
+  await s.reload();
+  const store = new RecordStore(s.h.pool, wrap(authorize));
+  const load = (n: number, over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    [s.f.ticket]: `T-${n}`, [s.f.date]: '2025-10-03', [s.f.unit]: n % 2 ? s.r.north.id : s.r.south.id, [s.f.truck]: s.r.truck1.id,
+    [s.f.gross]: `${80000 + n}.5`, [s.f.tare]: '30000', [paid]: n % 3 === 0, [grade]: 'No. 2', ...over });
+  const count = async () => (await s.h.pool.query<{ n: number }>(`select count(*)::int as n from ${qualified(s.ctx.accountId, s.loads.id)}`)).rows[0]!.n;
+  return { s, store, paid, grade, photo, hauledBy, load, count };
+}
+/** The statements sent on a client while `run` runs. */
+async function statements(client: PoolClient, run: () => Promise<unknown>): Promise<string[]> {
+  const sent: string[] = [];
+  const query = client.query.bind(client) as (...a: unknown[]) => Promise<unknown>;
+  const spy = vi.spyOn(client, 'query').mockImplementation(((...a: unknown[]) => {
+    sent.push(String(a[0]));
+    return query(...a);
+  }) as never);
+  try {
+    await run();
+  } finally {
+    spy.mockRestore();
+  }
+  return sent;
+}
+
+test('1,200 records are added by three statements, in the order given, with every kind of value as create would store it', async () => {
+  const { s, store, paid, hauledBy, load, count } = await setup();
+  const inputs = Array.from({ length: 1200 }, (_, i) => load(i + 1, i === 6 ? { [s.f.ticket]: 'O\'Brien, "the {wet}" one\\', [s.f.notes]: 'NULL' } : {}));
+  const ids: string[] = [];
+  const sent = await withTransaction(s.h.pool, async (client) => {
+    const bulk = await store.bulkAdd(s.ctx, s.loads);
+    return statements(client, async () => {
+      for (let at = 0; at < inputs.length; at += BULK_BATCH) ids.push(...await bulk.add(client, inputs.slice(at, at + BULK_BATCH)));
+    });
+  });
+  expect(sent).toHaveLength(3);
+  expect(sent.every((sql) => /^insert into /.test(sql.trim()) && (sql.match(/\$\d+/g) ?? []).length <= 2 + s.loads.fields.length)).toBe(true);
+  expect([ids.length, new Set(ids).size, await count()]).toEqual([1200, 1200, 1200]);
+  // The nth id is the nth input: read back through the store, each record holds what its input said.
+  const back = await store.getMany(s.ctx, s.loads, [ids[0]!, ids[6]!, ids[499]!, ids[500]!, ids[1199]!]);
+  expect(back.map((r) => [r.id, r.values[s.f.ticket], r.values[s.f.gross], r.values[paid], r.values[s.f.net]])).toEqual([
+    [ids[0], 'T-1', 80001.5, false, 50001.5], [ids[6], 'O\'Brien, "the {wet}" one\\', 80007.5, false, 50007.5],
+    [ids[499], 'T-500', 80500.5, false, 50500.5], [ids[500], 'T-501', 80501.5, true, 50501.5], [ids[1199], 'T-1200', 81200.5, true, 51200.5]]);
+  expect(back[1]!.values[s.f.notes]).toBe('NULL');
+  expect(back.every((r) => r.version === 1 && (r.values[s.f.unit] as { label: string }).label.length > 0)).toBe(true);
+  expect(back.every((r) => r.values[hauledBy] === null)).toBe(true);
+  const made = await s.h.pool.query(`select distinct created_by::text as a, updated_by::text as b from ${qualified(s.ctx.accountId, s.loads.id)}`);
+  expect(made.rows).toEqual([{ a: s.ctx.userId, b: s.ctx.userId }]);
+});
+
+test('problems is create\'s own check, word for word; a record left out of nothing but a tick is taken', async () => {
+  const { s, store, paid, grade, photo, load } = await setup();
+  const bulk = await store.bulkAdd(s.ctx, s.loads);
+  const bad: Record<string, unknown>[] = [
+    load(1, { [s.f.unit]: undefined }), load(2, { [s.f.gross]: 'heavy' }), load(3, { [s.f.date]: '2025-02-30' }), load(4, { [grade]: 'No. 9' }),
+    load(5, { [s.f.net]: '5' }), load(6, { nope: 'x' }), load(7, { [paid]: 'yes' }), load(8, { [s.f.truck]: 'Truck 1' }), load(9, { [s.f.notes]: 'x'.repeat(10_001) }),
+  ];
+  for (const input of bad) {
+    const said = bulk.problems(input);
+    expect(said).not.toBeNull();
+    await refused(store.create(s.ctx, s.loads, input), said!);
+  }
+  expect(bulk.problems(load(10))).toBeNull();
+  expect(bulk.problems({ [s.f.unit]: s.r.north.id, [s.f.truck]: s.r.truck1.id })).toBeNull();
+  // A file is never taken in bulk.
+  expect(bulk.problems(load(11, { [photo]: [] }))).toEqual({ [photo]: BULK_NO_FILES });
+  expect(bulk.fields.map((f) => f.id)).toEqual(s.loads.fields.map((f) => f.id));
+});
+
+test('a batch with one refused record adds none of the batch and says which; the rest of the transaction is the caller\'s to keep or undo', async () => {
+  const { s, store, load, count } = await setup();
+  await expect(withTransaction(s.h.pool, async (client) => {
+    const bulk = await store.bulkAdd(s.ctx, s.loads);
+    await bulk.add(client, [load(1), load(2)]);
+    await bulk.add(client, [load(3), load(4, { [s.f.gross]: 'heavy' }), load(5)]);
+  })).rejects.toMatchObject({ code: 'invalid', message: 'Some fields need attention', fields: { [s.f.gross]: 'Enter a number', record: '1' } });
+  expect(await count()).toBe(0);
+  // A record the batch links to that was deleted meanwhile is the link's own message, and nothing is added.
+  const gone = await store.create(s.ctx, s.trucks, { [s.f.truckName]: 'Truck 9' });
+  await store.delete(s.ctx, s.trucks, gone.id);
+  await expect(withTransaction(s.h.pool, async (client) => (await store.bulkAdd(s.ctx, s.loads)).add(client, [load(1), load(2, { [s.f.truck]: gone.id })])))
+    .rejects.toMatchObject({ code: 'invalid', fields: { [s.f.truck]: 'That record no longer exists' } });
+  expect(await count()).toBe(0);
+});
+
+test('add is refused outside a transaction and past 500 records; it needs the add decision, and hidden and read-only fields are the decision\'s', async () => {
+  const { s, store, load } = await setup();
+  const bulk = await store.bulkAdd(s.ctx, s.loads);
+  const client = await s.h.pool.connect();
+  try {
+    await expect(bulk.add(client, [load(1)])).rejects.toThrow('records are added in bulk inside a transaction');
+  } finally {
+    client.release();
+  }
+  await expect(withTransaction(s.h.pool, (c) => bulk.add(c, Array.from({ length: 501 }, (_, i) => load(i)))))
+    .rejects.toThrow('at most 500 records are added by one statement');
+  expect(await withTransaction(s.h.pool, (c) => bulk.add(c, []))).toEqual([]);
+
+  const noAdd = new RecordStore(s.h.pool, async (ctx, action, tableId) => ({ ...(await authorize(ctx, action, tableId)), allowed: action !== 'add' }));
+  await expect(noAdd.bulkAdd(s.ctx, s.loads)).rejects.toMatchObject({ code: 'forbidden', message: "Your role can't add records to this table." });
+  const limited = new RecordStore(s.h.pool, async (ctx, action, tableId) => ({
+    ...(await authorize(ctx, action, tableId)), hiddenFieldIds: new Set([s.f.notes]), readOnlyFieldIds: new Set([s.f.ticket]) }));
+  const narrow = await limited.bulkAdd(s.ctx, s.loads);
+  expect(narrow.fields.some((f) => f.id === s.f.notes)).toBe(false);
+  expect(narrow.problems(load(1))).toEqual({ [s.f.ticket]: "You can't change this field" });
+  expect(narrow.problems(load(1, { [s.f.ticket]: undefined, [s.f.notes]: 'x' }))).toEqual({ [s.f.notes]: 'Unknown field' });
+});
+
+/** The crew (crew.ts), with Shop crew allowed to add work orders, and `tables` laid over its rule of each table. */
+async function crewSetup(tables: (k: Awaited<ReturnType<typeof buildCrew>>) => Record<string, object> = () => ({})) {
+  const k = await buildCrew(makeHarness);
+  const wo = k.w.workOrders.id;
+  const crew = k.roles.crew;
+  const over = tables(k);
+  const laid = Object.fromEntries(Object.entries(crew.tables).map(([id, rule]) => [id, { ...rule, ...(id === wo ? { add: true } : {}), ...over[id] }]));
+  await updateRole(k.w.h.pool, k.w.ctx, crew.id, { ...crew, tables: laid });
+  const store = new RecordStore(k.w.h.pool, authorize, { now: () => NOW });
+  const miguel = await k.ctxOf(k.people.miguel);
+  const t = k.w.workOrders;
+  const count = async () => (await k.w.h.pool.query<{ n: number }>(`select count(*)::int as n from ${qualified(k.w.ctx.accountId, t.id)}`)).rows[0]!.n;
+  const whole = (ids: string[]) => k.w.store.getMany(k.w.ctx, t, ids);       // as the owner sees them
+  return { k, store, miguel, t, f: k.w.f, count, whole };
+}
+
+test('a role holder\'s new records get their maker where the rule asks for one, shown or read-only, and hidden and read-only fields are the role\'s', async () => {
+  for (const how of [undefined, 'readOnly'] as const) {
+    const { k, store, miguel, t, f, whole } = await crewSetup((c) => ({ [c.w.workOrders.id]: { fields: { [c.w.f.cost]: 'hidden', [c.w.f.due]: 'readOnly', ...(how ? { [c.assigned]: how } : {}) } } }));
+    const bulk = await store.bulkAdd(miguel, t);
+    expect([how, bulk.problems({ [f.title]: 'x' })]).toEqual([how, null]);
+    expect([how, bulk.fields.some((x) => x.id === f.cost), bulk.readOnlyFieldIds.has(f.due)]).toEqual([how, false, true]);
+    expect(bulk.problems({ [f.title]: 'x', [f.due]: '2027-01-01' })).toEqual({ [f.due]: "You can't change this field" });
+    expect(bulk.problems({ [f.title]: 'x', [f.cost]: '5' })).toEqual({ [f.cost]: 'Unknown field' });
+    const ids = await withTransaction(k.w.h.pool, (c) => bulk.add(c, [{ [f.title]: 'Belt' }, { [f.title]: 'Chain', [f.machine]: k.w.m.jd.id }]));
+    const his = { id: k.people.miguel.userId, label: 'Miguel Ortiz' };
+    expect([how, (await whole(ids)).map((r) => [r.values[f.title], r.values[k.assigned], r.values[f.cost]])]).toEqual([how, [['Belt', his, null], ['Chain', his, null]]]);
+    // And he sees them, as he would a record he made one at a time.
+    expect((await store.getMany(miguel, t, ids)).map((r) => r.id)).toEqual(ids);
+  }
+});
+
+test('a person is never set in bulk, by anyone; for a writer with no record rule, unseen is [] and reads nothing', async () => {
+  const { k, store, miguel, t, f } = await crewSetup();
+  const owner = await store.bulkAdd(k.w.ctx, t);
+  const theirs = await store.bulkAdd(miguel, t);
+  for (const bulk of [owner, theirs]) {
+    for (const who of [k.people.miguel.userId, k.people.dana.userId]) expect(bulk.problems({ [f.title]: 'x', [k.assigned]: who })).toEqual({ [k.assigned]: BULK_NO_PEOPLE });
+  }
+  // Refused by `add` too, before anything is written.
+  await expect(withTransaction(k.w.h.pool, (c) => owner.add(c, [{ [f.title]: 'x' }, { [f.title]: 'y', [k.assigned]: k.people.dana.userId }])))
+    .rejects.toMatchObject({ code: 'invalid', fields: { [k.assigned]: BULK_NO_PEOPLE, record: '1' } });
+  expect(PERSON_MESSAGES.pick).not.toBe(BULK_NO_PEOPLE);
+  const query = vi.spyOn(k.w.h.pool, 'query');
+  try {
+    expect(await owner.unseen([{ [f.title]: 'x' }, { [f.title]: 'y' }])).toEqual([]);
+    expect(await theirs.unseen([])).toEqual([]);
+    expect(query).not.toHaveBeenCalled();
+  } finally {
+    query.mockRestore();
+  }
+});
+
+test('a record its writer could not see once added is found by unseen without reading a record, and refused by add with none of its batch added', async () => {
+  const { k, store, miguel, t, f, count } = await crewSetup((c) => ({ [c.w.workOrders.id]: { records: { match: 'all', conditions: [
+    { fieldId: c.assigned, op: 'isMe', value: null }, { fieldId: c.w.f.status, op: 'isNot', value: 'Done' }] } } }));
+  const bulk = await store.bulkAdd(miguel, t);
+  const open = { [f.title]: 'Belt', [f.status]: 'Open' };
+  const done = { [f.title]: 'Chain', [f.status]: 'Done' };
+  const sent: string[] = [];
+  const query = k.w.h.pool.query.bind(k.w.h.pool) as (...a: unknown[]) => Promise<unknown>;
+  const spy = vi.spyOn(k.w.h.pool, 'query').mockImplementation(((...a: unknown[]) => {
+    sent.push(String(a[0]));
+    return query(...a);
+  }) as never);
+  try {
+    expect(await bulk.unseen([open, done, open, { [f.title]: 'Grease' }])).toEqual([1]);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(sent).toHaveLength(1);
+  expect(sent[0]!.includes(schemaName(k.w.ctx.accountId))).toBe(false);
+  const before = await count();
+  await expect(withTransaction(k.w.h.pool, (c) => bulk.add(c, [open, done])))
+    .rejects.toMatchObject({ code: 'invalid', message: ROLE_MESSAGES.outOfSight });
+  expect(await count()).toBe(before);
+  expect((await withTransaction(k.w.h.pool, (c) => bulk.add(c, [open, open]))).length).toBe(2);
+  expect(await count()).toBe(before + 2);
+});
+
+test('a link to a record its writer may not see is refused as a link to one that is gone, with its record\'s place', async () => {
+  const { k, store, miguel, t, f, count } = await crewSetup((c) => ({ [c.w.equipment.id]: { records: { match: 'all', conditions: [
+    { fieldId: c.w.f.make, op: 'is', value: 'Deere' }] } } }));
+  const bulk = await store.bulkAdd(miguel, t);
+  const before = await count();
+  await expect(withTransaction(k.w.h.pool, (c) => bulk.add(c, [{ [f.title]: 'Belt', [f.machine]: k.w.m.jd.id }, { [f.title]: 'Chain', [f.machine]: k.w.m.kubota.id }])))
+    .rejects.toMatchObject({ code: 'invalid', message: 'Some fields need attention', fields: { [f.machine]: 'That record no longer exists', record: '1' } });
+  expect(await count()).toBe(before);
+  // As `create` tells him.
+  await refused(store.create(miguel, t, { [f.title]: 'Chain', [f.machine]: k.w.m.kubota.id }), { [f.machine]: 'That record no longer exists' });
+  // The owner sees every machine, so links to any.
+  expect(await withTransaction(k.w.h.pool, async (c) => (await store.bulkAdd(k.w.ctx, t)).add(c, [{ [f.title]: 'Chain', [f.machine]: k.w.m.kubota.id }]))).toHaveLength(1);
+  expect(await withTransaction(k.w.h.pool, (c) => bulk.add(c, [{ [f.title]: 'Belt', [f.machine]: k.w.m.jd.id }]))).toHaveLength(1);
+});
+
+test('a designer seeing the app as a role adds nothing in bulk, even as a role that may add', async () => {
+  const { k, store, t } = await crewSetup();
+  const owner = { userId: k.w.ctx.userId, email: 'owner@example.com', accountId: k.w.ctx.accountId, accountName: 'Test Farm', isOwner: true };
+  for (const roleId of [k.roles.crew.id, k.roles.office.id]) {
+    const seeing = await resolveAppContext(k.w.h.pool, { ...owner, seeAs: { appId: k.w.appId, roleId, userId: null } }, k.w.appId);
+    await expect(store.bulkAdd(seeing, t)).rejects.toMatchObject({ code: 'forbidden', message: ROLE_MESSAGES.seeingAs });
+  }
+});

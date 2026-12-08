@@ -2,6 +2,7 @@ import type {
   FieldDef, Filter, GroupValue, LinkConfig, ListGroupHead, ListParts, ListResult, Page, RecordDto, ReportBody, ReportGroup, SummaryGroup, SummaryParts, SummaryResult,
   TableDef, TotalValue, ValueKind,
 } from '@shortline/shared';
+import type { PlainFieldType } from '@shortline/shared';
 import { isSeeingAs, seeingAsRefusal, type AccessContext, type Action, type Authorize, type Decision } from '../access/authorize.js';
 import { automationContext, meOf } from '../access/context.js';
 import { AUTOMATION_MESSAGES } from '@shortline/shared/automations';
@@ -12,7 +13,7 @@ import { EMPTY_GROUP, REPORT_LIMITS, REPORT_MESSAGES, checkReport, groupLabel, r
 import { PERSON_MESSAGES, ROLE_MESSAGES, linkedFromText } from '@shortline/shared/roles';
 import { peopleOfApp } from '../accounts/people.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
-import { withTransaction, type Pool, type PoolClient } from '../db.js';
+import { inTransaction, withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { deleteRecordFiles, filesOfRecords, findFile, setRecordFiles, type FileRow } from '../files/records.js';
 import { NUMBER_PATTERN, appChanging, isForeignKeyViolation, isQueryCanceled, isUniqueViolation, isUuid, notFound, pgCode } from '../lib/common.js';
@@ -264,6 +265,39 @@ function cursorValueFits(cast: SortCast, v: string | boolean | null): boolean {
     case 'date': return typeof v === 'string' && DATE_RE.test(v);
     default: return typeof v === 'string' && !v.includes('\0');
   }
+}
+
+/** The most records `BulkAdd.add` writes with one statement: the write counterpart of `REPORT_LIMITS.exportBatch`. */
+export const BULK_BATCH = 500;
+export const BULK_NO_FILES = "Files can't be added this way";
+export const BULK_NO_PEOPLE = "People can't be set this way";
+
+/** The array each kind of column is bound as, one array a column. Fixed text, never from a table's design. */
+const ARRAY_TYPE: Record<PlainFieldType | 'link' | 'user', string> = {
+  text: 'text[]', number: 'numeric[]', date: 'date[]', checkbox: 'boolean[]', choice: 'text[]', link: 'bigint[]', user: 'uuid[]',
+};
+
+export interface BulkAdd {
+  /** The fields a new record may be given here: those the `add` decision does not hide. */
+  fields: FieldDef[];
+  readOnlyFieldIds: ReadonlySet<string>;
+  /** What `create` would refuse this record for before it reads anything, by field id; null when it would take it. Nothing is written or read. */
+  problems(input: Record<string, unknown>): Record<string, string> | null;
+  /**
+   * The places among `inputs` of the records their writer could not see once added (the `view` decision's record rule),
+   * judged over the values, the maker filled in, by one statement that reads no record. [] and no statement when the
+   * decision has no rule. Every input must be one `problems` takes.
+   */
+  unseen(inputs: readonly Record<string, unknown>[]): Promise<number[]>;
+  /**
+   * Adds the records with one statement on `client`, which must be inside a transaction: all of them or, when one is
+   * refused (`invalid`, its place among `inputs` under `fields.record`), none. Their ids, in the order given. At most
+   * `BULK_BATCH` a call. A record that links to one its writer may not see, or that its writer could not see once
+   * added, is refused as `create` refuses it.
+   */
+  add(client: PoolClient, inputs: readonly Record<string, unknown>[]): Promise<string[]>;
+  /** For the owner of the transaction to call once it has committed. Nothing today: where stage 6 tells its worker that runs were queued. */
+  committed(): void;
 }
 
 export class RecordStore {
@@ -1008,6 +1042,124 @@ export class RecordStore {
     }, watching?.reads))!;
     watching?.committed();
     return made;
+  }
+
+  /**
+   * What adding many records to a table goes through: the `add` decision and the `view` decision, asked once, and with
+   * them the fields a new record may be given, a check of one record that writes nothing (`problems`, the check `create`
+   * makes before it reads anything), `unseen`, and `add`, which writes a batch with one statement on the caller's
+   * transaction. Nothing is read back. A person field the role's rule fills is the maker's, as in `create`; a file or
+   * a person is never taken (`BULK_NO_FILES`, `BULK_NO_PEOPLE`).
+   */
+  async bulkAdd(ctx: AccessContext, table: TableDef): Promise<BulkAdd> {
+    const decision = await this.decide(ctx, table, 'add');
+    const view = await this.decide(ctx, table, 'view');
+    const fields = this.visibleFields(table, decision);
+    const fill = decision.fill;
+    const fillIds = new Set(fill?.fieldIds ?? []);
+    // Every column a new record's values can be under: the writer's own fields, and a person field the rule fills even when it is hidden from them.
+    const columns = table.fields.filter((f) => hasColumn(f.type) && (fields.includes(f) || fillIds.has(f.id)));
+    // The link fields whose target this writer may not view, or sees only part of: checked for each batch, as `linksInSight` checks a save.
+    const ruled = new Map<string, { tableId: string; seen: Decision }>();
+    for (const f of fields) {
+      if (f.type !== 'link' || f.config?.kind !== 'link') continue;
+      const tableId = (f.config as LinkConfig).targetTableId;
+      const seen = await this.authorize(ctx, 'view', tableId);
+      if (!seen.allowed || seen.recordFilter) ruled.set(f.id, { tableId, seen });
+    }
+    const check = (input: Record<string, unknown>): Validated => {
+      const sent = Object.keys(input).filter((id) => input[id] !== undefined);
+      const kept = sent.map((id) => fields.find((f) => f.id === id)).find((f) => f?.type === 'attachment' || f?.type === 'user');
+      if (kept) return { ok: false, fields: { [kept.id]: kept.type === 'user' ? BULK_NO_PEOPLE : BULK_NO_FILES } };
+      // The maker goes in where the writer could have filled it in, so Required is met; where they could not, after (as `create`).
+      const filled: Record<string, unknown> = { ...input };
+      const later: string[] = [];
+      for (const id of fillIds) {
+        if (fields.some((f) => f.id === id) && !decision.readOnlyFieldIds.has(id)) filled[id] = fill!.userId;
+        else later.push(id);
+      }
+      const checked = validateRecordInput(fields, filled, 'create', decision.readOnlyFieldIds);
+      if (checked.ok) for (const id of later) checked.values[id] = fill!.userId;
+      return checked;
+    };
+    const target = qualified(ctx.accountId, table.id);
+    const names = columns.map((f) => quoteIdent(columnName(f.id)));
+    /** One array for each column, so the values bound do not grow with the number of records. */
+    const arrays = (p: Params, rows: readonly Record<string, string | boolean | null>[]): string[] => columns.map((f) =>
+      `${p.add(rows.map((values) => values[f.id] ?? (f.type === 'checkbox' ? false : null)))}::${ARRAY_TYPE[f.type as PlainFieldType | 'link' | 'user']}`);
+    const valuesOf = (inputs: readonly Record<string, unknown>[]) => inputs.map((input, n) => {
+      const checked = check(input);
+      if (!checked.ok) throw new AppError('invalid', 'Some fields need attention', { ...checked.fields, record: String(n) });
+      return checked.values;
+    });
+    return {
+      fields, readOnlyFieldIds: decision.readOnlyFieldIds,
+      problems: (input) => {
+        const checked = check(input);
+        return checked.ok ? null : checked.fields;
+      },
+      unseen: async (inputs) => {
+        if (!view.recordFilter || inputs.length === 0) return [];
+        const p = new Params();
+        // The rule stands as a conjunct of a `where` and nowhere else: the records it passes are read, and the others are the unseen ones.
+        const sql = `select r.n::int as n from unnest(${arrays(p, valuesOf(inputs)).join(', ')}) with ordinality as r(${[...names, 'n'].join(', ')})
+                      where ${p.fragment(view.recordFilter)}`;
+        const { rows } = await this.guarded(() => this.pool.query<{ n: number }>(sql, this.bound(p)));
+        const passed = new Set(rows.map((r) => r.n));
+        return inputs.flatMap((_, i) => (passed.has(i + 1) ? [] : [i]));
+      },
+      add: async (client, inputs) => {
+        if (!inTransaction(client)) throw new Error('records are added in bulk inside a transaction');
+        if (inputs.length > BULK_BATCH) throw new Error(`at most ${BULK_BATCH} records are added by one statement`);
+        if (inputs.length === 0) return [];
+        const rows = valuesOf(inputs);
+        try {
+          // A link to a record its writer may not see is told as a link to a record that is gone, with its record's place.
+          for (const [fieldId, { tableId, seen }] of ruled) {
+            const wanted = [...new Set(rows.map((values) => values[fieldId]).filter((v): v is string => typeof v === 'string'))];
+            if (wanted.length === 0) continue;
+            let inSight = new Set<string>();
+            if (seen.allowed && seen.recordFilter) {
+              const q = new Params();
+              const found = await client.query<{ id: string }>(
+                `select id::text as id from ${qualified(ctx.accountId, tableId)} where id = any(${q.add(wanted)}::bigint[]) and ${q.fragment(seen.recordFilter)}`, this.bound(q));
+              inSight = new Set(found.rows.map((r) => r.id));
+            }
+            const n = rows.findIndex((values) => typeof values[fieldId] === 'string' && !inSight.has(values[fieldId] as string));
+            if (n >= 0) throw new AppError('invalid', 'Some fields need attention', { [fieldId]: LINK_GONE, record: String(n) });
+          }
+          const p = new Params();
+          const user = p.add(ctx.userId);
+          const aliases = columns.map((_, i) => `c${i}`);
+          const sql = columns.length === 0
+            ? `insert into ${target} (created_by, updated_by) select ${user}::uuid, ${user}::uuid from generate_series(1, ${p.add(rows.length)}::int) returning id::text as id`
+            : `insert into ${target} (created_by, updated_by, ${names.join(', ')})
+               select ${user}::uuid, ${user}::uuid, ${aliases.map((a) => `u.${a}`).join(', ')}
+                 from unnest(${arrays(p, rows).join(', ')}) with ordinality as u(${[...aliases, 'n'].join(', ')}) order by u.n
+               returning id::text as id`;
+          const { rows: made } = await client.query<{ id: string }>(sql, this.bound(p));
+          // Identity values are given in the order the rows arrive, which the statement fixes; sorted, they are the inputs' order.
+          const ids = made.map((r) => r.id).sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
+          // As `create` reads a record back under its writer's `view` decision: every record added must be one they can see.
+          if (view.recordFilter) {
+            const q = new Params();
+            const seen = await client.query<{ n: number }>(
+              `select count(*)::int as n from ${target} as r where r.id = any(${q.add(ids)}::bigint[]) and ${q.fragment(view.recordFilter)}`, this.bound(q));
+            if (seen.rows[0]!.n !== ids.length) throw new AppError('invalid', ROLE_MESSAGES.outOfSight);
+          }
+          // Stage 6 (automations): what `create` does to queue the runs a record added sets off is done here, for the batch, on `client`.
+          return ids;
+        } catch (err) {
+          if (err instanceof AppError) throw err;
+          const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
+          if (fieldId !== null && table.fields.some((f) => f.id === fieldId && f.type === 'link')) {
+            throw new AppError('invalid', 'Some fields need attention', { [fieldId]: LINK_GONE });
+          }
+          throw storeError(err, this.log);
+        }
+      },
+      committed: () => undefined,
+    };
   }
 
   /**
