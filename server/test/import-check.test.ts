@@ -8,7 +8,7 @@ import { ReadSlots, checkImport } from '../src/import/service.js';
 import { RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
 import { addField } from '../src/schema/service.js';
-import { fileKey } from '../src/tenant/names.js';
+import { columnName, fileKey, qualified } from '../src/tenant/names.js';
 import { blobNames, expectFilesAgree, gate, queuedIds } from './files.js';
 import { trackHarnesses } from './harness.js';
 import { LINES, NAMES, holder, importing, rule } from './importing.js';
@@ -256,6 +256,38 @@ test('a check is made for one reading of the file: one sent without it, or for a
   expect(await racing).toMatchObject({ code: 'conflict', message: M.sourceChanged });
   expect((await call('GET', `/api/imports/${view.id}`)).json()).toMatchObject({ state: 'uploaded', check: null, sourceVersion: third.sourceVersion });
   expect(await queuedIds(s.h)).toEqual([view.id]);
+  await expectFilesAgree(s.h);
+});
+
+test('a check overtaken by a later one writes nothing: the match the person last checked is the one kept and imported, even with the same number of ready lines', async () => {
+  const { s, upload, check, call } = await setup();
+  // Every line is ready whichever way Notes goes, so both checks count the same.
+  const view = await upload(csvOf(NAMES, [LINES[0]!, LINES[5]!]));
+  const held = gate();
+  const reached = gate();
+  class Held extends RecordStore {
+    override async matchText(...a: Parameters<RecordStore['matchText']>) {
+      reached.release();
+      await held.held;
+      return super.matchText(...a);
+    }
+  }
+  const me: Me = { userId: s.ctx.userId, email: 'x@example.com', accountId: s.ctx.accountId, accountName: 'Test Farm', isOwner: true };
+  const deps = { pool: s.h.pool, files: s.h.files, log: quiet, store: new Held(s.h.pool, authorize), reads: new ReadSlots() };
+  // The first check, with Notes, is judging; the second, with Notes skipped, is answered; then the first lands.
+  const first = checkImport(deps, me, view.id, { match: view.match, sourceVersion: view.sourceVersion }).catch((err: unknown) => err);
+  await reached.held;
+  const skipped = view.match!.map((m) => (m.fieldId === s.f.notes ? { ...m, fieldId: null } : m));
+  const second = await check(view, skipped);
+  expect(second.json().check).toMatchObject({ ready: 2, problemLines: 0 });
+  held.release();
+  expect(await first).toMatchObject({ code: 'conflict', message: M.checkedSince });
+  const now = (await call('GET', `/api/imports/${view.id}`)).json() as ImportView;
+  expect(now.match).toEqual(skipped);
+  const res = await call('POST', `/api/imports/${view.id}/run`, { ready: 2, sourceVersion: view.sourceVersion });
+  expect(res.json().result).toMatchObject({ added: 2 });
+  const notes = await s.h.pool.query(`select count(*)::int as n from ${qualified(s.ctx.accountId, s.loads.id)} where ${columnName(s.f.notes)} is not null`);
+  expect(notes.rows).toEqual([{ n: 0 }]);
   await expectFilesAgree(s.h);
 });
 

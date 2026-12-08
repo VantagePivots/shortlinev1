@@ -284,6 +284,12 @@ test('a check or a new reading of the file that lands while the run reads the fi
   expect(await runWhile(async () => expect((await check(checked, without)).json().check).toMatchObject({ ready: 3 })))
     .toMatchObject({ code: 'conflict', message: M.changed });
   expect([await count(), await state(view.id)]).toEqual([0, 'checked']);
+  // Checked again with Notes left out: as many lines are ready, but the run was built from the match before it.
+  const noNotes = checked.match!.map((m) => (m.fieldId === s.f.notes ? { ...m, fieldId: null } : m));
+  await check(checked);
+  expect(await runWhile(async () => expect((await check(checked, noNotes)).json().check).toMatchObject({ ready: 2 })))
+    .toMatchObject({ code: 'conflict', message: M.changed });
+  expect([await count(), await state(view.id)]).toEqual([0, 'checked']);
   // Checked as it was, then read again while the run reads.
   await check(checked);
   expect(await runWhile(() => call('PUT', `/api/imports/${view.id}/source`, { sheet: 0, firstLineNames: true, sourceVersion: checked.sourceVersion })))

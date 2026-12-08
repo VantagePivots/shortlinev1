@@ -145,6 +145,7 @@ export const IMPORT_MESSAGES = {
   notChoice: 'is not one of the choices',
   importedTable: 'Imported table',     // a new table's name when the file's name leaves nothing usable
   sourceChanged: 'The file was read again since this page was opened. Look over the matches and press Check again.',
+  checkedSince: 'This file was checked again since, perhaps in another tab. Look over the matches and press Check again.',
   importing: 'This import is being added right now. Wait for it to finish.',
   separator: 'Choose commas, semicolons or tabs',
   choiceTooLong: `A value in this column is longer than ${IMPORT_LIMITS.maxChoiceChars} characters, so it can't be a choice list. Make it text.`,

@@ -231,9 +231,9 @@ function matchNow(match: readonly ColumnMatch[], fields: readonly ImportField[])
 interface ImportRow {
   id: string; app_id: string; table_id: string | null; file_name: string; format: ImportFormat; size: number;
   state: ImportState; source_version: number; source: StoredSource; setup: Setup; checked: (ImportCheck & Record<string, unknown>) | null;
-  result: ImportResult | null; problems_file_id: string | null;
+  result: ImportResult | null; problems_file_id: string | null; checks: number;
 }
-const ROW = 'id, app_id, table_id, file_name, format, size_bytes::int as size, state, source_version, source, setup, checked, result, problems_file_id';
+const ROW = 'id, app_id, table_id, file_name, format, size_bytes::int as size, state, source_version, source, setup, checked, result, problems_file_id, checks';
 
 /** The import as every route answers it, from its row and the target as it is now (null for a new table). */
 function viewOf(row: ImportRow, target: TableTarget | null): ImportView {
@@ -697,9 +697,10 @@ async function writeProblemFile(files: FileStore, key: string, header: string[],
  * one that is imported or being imported; a body made for another reading of the file (`sourceVersion`); the right to
  * add (for a new table, the field messages of the body come first, then the right to design); the body's field
  * messages against the fields the person may write; a new table's name already taken; the read slots (`busy`); then
- * the file. The answer is written by a compare-and-set on the version and the state in the statement that reads the
- * import, so a check made for a reading of the file that has since changed, or of an import a run has since claimed,
- * is refused and writes nothing. The lines with a problem are written, as they are judged, to a new problem file (a
+ * the file. As it begins, the check takes the import's next check number (`checks`); its answer is written by a
+ * compare-and-set on the version, the state and that number in the statement that reads the import, so a check made
+ * for a reading of the file that has since changed, of an import a run has since claimed, or overtaken by a check that
+ * began after it (`checkedSince`), is refused and writes nothing. The lines with a problem are written, as they are judged, to a new problem file (a
  * file larger than `PROBLEM_FILE_BYTES` refuses the check, `unreadable`); the row then names it, and the one it named
  * before is let go. A check that finds no problem line, or that throws or is refused once the file was begun, removes
  * the file it began.
@@ -731,13 +732,30 @@ export async function checkImport(deps: ImportDeps, me: Caller, importId: string
       setup = { newTable };
       judging = judgingNewTable(newTable, names);
     }
-    // The problem file is claimed before a byte of it is stored, so whatever happens to this check, the sweep finds it.
     const release = deps.reads.take();
     const fileId = randomUUID();
     let updated: (ImportRow & { replaced: string | null }) | undefined;
     let waited = false;
     let kept: string | null = null;
+    /** The number this check took as it began; null when the import could not be checked for this reading of its file. */
+    let mine: number | null = null;
     try {
+      const begun = await briefly<{ checks: number }>(deps.pool,
+        `update core.imports set checks = checks + 1 where id = $1 and state in ('uploaded', 'checked') and source_version = $2 returning checks`,
+        [row.id, row.source_version]);
+      if (begun === null) waited = true;
+      else mine = begun[0]?.checks ?? null;
+    } catch (err) {
+      release();
+      throw err;
+    }
+    if (mine === null) {
+      release();
+      if (waited) return afterWaiting(deps, me, row.id);
+      return refuseAsNow(deps, me, row);
+    }
+    try {
+      // The problem file is claimed before a byte of it is stored, so whatever happens to this check, the sweep finds it.
       await claimUpload(deps.pool, ctx.accountId, fileId, deps.log);
       try {
         const checked: Checked = { ready: 0, problemLines: 0, first: [], monthFirst: false, rounded: 0 };
@@ -747,9 +765,9 @@ export async function checkImport(deps: ImportDeps, me: Caller, importId: string
         const rows = await briefly<ImportRow & { replaced: string | null }>(deps.pool,
           `with old as (select problems_file_id as replaced from core.imports where id = $1 and state in ('uploaded', 'checked') for update)
            update core.imports set setup = $2::jsonb, state = 'checked', checked = $3::jsonb, problems_file_id = $5
-           from old where id = $1 and state in ('uploaded', 'checked') and source_version = $4
+           from old where id = $1 and state in ('uploaded', 'checked') and source_version = $4 and checks = $6
            returning ${ROW}, old.replaced`,
-          [row.id, JSON.stringify(setup), JSON.stringify(checked), row.source_version, kept],
+          [row.id, JSON.stringify(setup), JSON.stringify(checked), row.source_version, kept, mine],
         );
         if (rows === null) waited = true;
         else updated = rows[0];
@@ -760,15 +778,22 @@ export async function checkImport(deps: ImportDeps, me: Caller, importId: string
       release();
     }
     if (waited) return afterWaiting(deps, me, row.id);
-    if (!updated) {
-      const now = await ownRow(deps.pool, me, row.id);
-      if (!now) throw notFound();
-      refuseUnlessOpen(now.state);
-      throw sourceChanged();
-    }
+    if (!updated) return refuseAsNow(deps, me, row);
     if (updated.replaced !== null) await queueRemoval(deps.pool, ctx.accountId, updated.replaced, deps.log);
     return viewOf(updated, target);
   }, WORDS);
+}
+
+/**
+ * Why a check of `row` wrote nothing, by the import as it is now: gone, finished or being added, read again since, or
+ * (for the same reading of the file) checked again by a check that began after this one.
+ */
+async function refuseAsNow(deps: ImportDeps, me: Caller, row: ImportRow): Promise<never> {
+  const now = await ownRow(deps.pool, me, row.id);
+  if (!now) throw notFound();
+  refuseUnlessOpen(now.state);
+  if (now.source_version === row.source_version) throw new AppError('conflict', IMPORT_MESSAGES.checkedSince);
+  throw sourceChanged();
 }
 
 /**
@@ -849,7 +874,7 @@ async function designMoved(deps: ImportDeps, table: TableDef): Promise<boolean> 
  * anything is taken, to learn every text the links hold and which lines would be out of sight. Then on one connection
  * held to the end: the import's advisory lock (`importLock`), taken or the run is another's that is alive; the claim, a
  * statement of its own that commits, moving the import to `importing` only while it is checked for that reading with
- * that number; and the work, one transaction that takes the import's row first, for a new table makes it with its
+ * that number, by the check whose match the run was built from (no check began since it was read); and the work, one transaction that takes the import's row first, for a new table makes it with its
  * fields on the same connection (`makeTable`), reads the file again, adds each batch's ready lines (`bulk.add`),
  * refuses a number added that is not the check's, and sets the import `imported` with its result. Should the work fail,
  * the import is set back to `checked` on the same connection and nothing was added, nor a table made; a run that dies
@@ -932,8 +957,8 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
         const claimed = await client.query(
           `update core.imports set state = 'importing'
            where id = $1 and user_id = $2 and state in ('checked', 'importing') and source_version = $3::int
-             and (checked->>'ready')::int = $4::int and $4::int > 0
-           returning id`, [row.id, me.userId, sourceVersion, ready]);
+             and (checked->>'ready')::int = $4::int and $4::int > 0 and checks = $5
+           returning id`, [row.id, me.userId, sourceVersion, ready, row.checks]);
         if (claimed.rowCount === 0) {
           const now = await ownRow(deps.pool, me, row.id);
           if (!now) throw notFound();
