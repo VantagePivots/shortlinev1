@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { smtpOptions } from './mail/smtp.js';
 
 export interface Config {
   databaseUrl: string;
@@ -13,6 +14,10 @@ export interface Config {
   filesDir: string;
   /** The most bytes of files one account may hold (ACCOUNT_FILE_QUOTA_BYTES, 5 GB when not set). */
   accountFileQuotaBytes: number;
+  /** Where mail is handed over (SMTP_URL): `smtp://user:password@host:587` starts in the clear and must be upgraded with STARTTLS; `smtps://user:password@host:465` is TLS from its first byte. Null: mail goes to the log (development). */
+  smtpUrl: string | null;
+  /** The address every mail is from (MAIL_FROM), such as `hello@example.com`. Required when SMTP_URL is set. */
+  mailFrom: string | null;
 }
 
 const MIN_TIMEOUT_MS = 1000;
@@ -42,6 +47,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   if (!(Number.isSafeInteger(accountFileQuotaBytes) && accountFileQuotaBytes >= 1)) {
     throw new Error('ACCOUNT_FILE_QUOTA_BYTES must be a whole number of bytes, 1 or more');
   }
+  const smtpUrl = env.SMTP_URL || null;
+  const mailFrom = env.MAIL_FROM || null;
+  if (smtpUrl !== null) {
+    if (mailFrom === null) throw new Error('MAIL_FROM is required when SMTP_URL is set');
+    // Read now, so a server never starts with a mail server it cannot reach by its own settings.
+    smtpOptions(smtpUrl, mailFrom, publicUrl);
+  }
   return {
     databaseUrl,
     port,
@@ -51,5 +63,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     statementTimeoutMs,
     filesDir: resolve(rawFilesDir),
     accountFileQuotaBytes,
+    smtpUrl,
+    mailFrom,
   };
 }
