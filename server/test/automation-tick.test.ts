@@ -1,5 +1,6 @@
 import { sweepLogged } from '../src/automations/start.js';
 import { TICK_LOCK, sweepRuns, tick, tickWindow } from '../src/automations/tick.js';
+import pg from 'pg';
 import type { Pool } from '../src/db.js';
 import { NOW, buildFarm, overdue, type Farm } from './farm.js';
 import { trackHarnesses } from './harness.js';
@@ -111,9 +112,10 @@ test('a tick that fails says so in the server\'s log and leaves the clock where 
   const m = await buildFarm(makeHarness);
   await m.automate(m.orders, 'Overdue', overdue(m));
   await m.h.pool.query(`update core.automation_clock set ticked_at = $1`, [at('2026-12-10T13:59:00Z')]);
-  // The clock is read and written on the tick's own connection; the automations are read on the pool, which fails.
+  // The clock is read and written on the tick's own connection; the automations are read on the pool, which fails. It
+  // is a pool as the transaction helpers know one, so the tick's transaction opens on a connection of its own.
   const cut = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
-  const failing = { connect: () => m.h.pool.connect(), query: () => Promise.reject(cut) } as unknown as Pool;
+  const failing = Object.setPrototypeOf({ connect: () => m.h.pool.connect(), query: () => Promise.reject(cut) }, pg.Pool.prototype) as Pool;
   const warned: unknown[][] = [];
   await expect(tick({ pool: failing, log: { warn: (...args) => { warned.push(args); } }, now: () => NOW })).rejects.toBe(cut);
   expect(warned).toEqual([[{ pgCode: '57014', pgMessage: 'canceling statement due to statement timeout' }, 'automation tick failed']]);
