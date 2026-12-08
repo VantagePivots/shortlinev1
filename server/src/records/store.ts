@@ -16,6 +16,7 @@ import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { deleteRecordFiles, filesOfRecords, findFile, setRecordFiles, type FileRow } from '../files/records.js';
 import { appChanging, isForeignKeyViolation, isQueryCanceled, isUuid, notFound, pgCode } from '../lib/common.js';
+import { hasColumn } from '../schema/fieldTypes.js';
 import { getTables, type Queryable } from '../schema/load.js';
 import { columnName, fieldIdFromConstraint, qualified, quoteIdent } from '../tenant/names.js';
 import { FORMULA_BUDGET, type FormulaBudget } from './formulaSql.js';
@@ -80,8 +81,8 @@ export interface StoreLog { warn(details: { pgCode: string; pgMessage: string },
 
 /**
  * `now` is the store's clock, read for today in the account's time zone; the real clock when not given. `watch` is told
- * of the records the store adds, so their automations' runs are queued in the write's own transaction; a store without
- * one queues nothing and sends no statement for automations.
+ * of the records the store adds and changes, so their automations' runs are queued in the write's own transaction; a
+ * store without one queues nothing and sends no statement for automations.
  */
 export interface StoreOptions { limits?: StoreLimits; log?: StoreLog; now?: () => Date; watch?: WriteWatcher }
 
@@ -92,8 +93,35 @@ export interface StoreOptions { limits?: StoreLimits; log?: StoreLog; now?: () =
  */
 interface Judging { sound: ReadonlySet<string>; verdicts(c: PoolClient, recordId: string): Promise<ReadonlyMap<string, boolean>> }
 
-/** What a save does for its automations: inside its transaction once the record is written, and after it committed. */
-interface Watching { after(c: PoolClient, recordId: string): Promise<void>; committed(): void }
+/**
+ * An update as its automations see it: the record, the version the writer read, the record filter of their `change`
+ * decision, the fields they send values for, and the attachment fields they send a list of files for.
+ */
+interface Change { id: string; version: number; filter: Decision['recordFilter']; sent: ReadonlySet<string>; files: readonly string[] }
+
+/**
+ * The record as an update found it, under its row's lock: `snap`, its stored values and the files of the attachment
+ * fields the update sends, as JSON text keyed by column name; `met`, the verdicts before of its sound `reaches`.
+ */
+interface Before { snap: string; met: ReadonlyMap<string, boolean> }
+
+/**
+ * What a save does for its automations. An update first calls `before`, inside its transaction and ahead of its own
+ * statement: undefined when the record is not there to change at the version given (the update will match nothing).
+ * `after` runs once the record and its files are written, with what `before` found (null for a new record); `committed`
+ * after the commit.
+ */
+interface Watching {
+  before(c: PoolClient): Promise<Before | undefined>;
+  after(c: PoolClient, recordId: string, before: Before | null): Promise<void>;
+  committed(): void;
+}
+
+/** Whether a filter as stored holds no condition, so judging it needs nothing of the tables it could name. */
+const conditionless = (filter: unknown): boolean => {
+  const conditions = typeof filter === 'object' && filter !== null ? (filter as { conditions?: unknown }).conditions : undefined;
+  return Array.isArray(conditions) && conditions.length === 0;
+};
 
 const NO_LOG: StoreLog = { warn: () => undefined };
 
@@ -562,28 +590,96 @@ export class RecordStore {
   }
 
   /**
-   * What a new record does for its table's automations, or null when the store has no watcher or the table has no
-   * automation a new record can set off (`added`, `reaches`). Made after every refusal of the writer's own and before
-   * the write's transaction: the automations (`watch.forTable`) and what judging them needs are read here, under
-   * `guarded`. Inside the transaction, once the record is written, `after` reads the verdicts and queues a run for each
-   * automation that fires: an `added` or a `reaches` whose conditions the record meets (or that has none); one whose
-   * conditions are not sound fires unjudged. `committed` tells the watcher after the commit, when anything was queued.
-   * Nothing of it reaches the writer's answer: the record is read back under their own decision, as without it.
+   * What a save does for its table's automations, or null when the store has no watcher or no automation of the table
+   * can be set off by it. A new record (`change` null) can set off an `added` or a `reaches`. An update can set off a
+   * `changed` that watches any field or a field it sends (a field it does not send cannot change), and a `reaches`
+   * whose conditions are sound: one that cannot be judged is never known to have come to meet them.
+   *
+   * Made after every refusal of the writer's own and before the write's transaction: the automations
+   * (`watch.forTable`) and what judging them needs are read here, under `guarded`, and every statement the transaction
+   * will send is built and its values counted. Inside the transaction, an update's `before` holds the record's row
+   * (`for update`, at the version given and under the writer's record filter, as the update itself matches) and reads it
+   * as it was, then the verdicts before when there is a `reaches`. Once the record is written, `after` finds the fields
+   * whose stored value differs from before (compared by the database, so 2 and 2.000 are one number), reads the
+   * verdicts after, and queues a run for each automation that fires:
+   * - `added`: a new record whose conditions are met (or that has none);
+   * - `changed`: an update that changed a field it watches (none: any field), whose conditions are met after (or none);
+   * - `reaches`: conditions met after and, for an update, not met before;
+   * - one whose conditions are not sound fires as if it had none, unjudged.
+   * `committed` tells the watcher after the commit, when anything was queued. Nothing of it reaches the writer's
+   * answer: the record is read back under their own decision, as without it.
    */
-  private async watchFor(ctx: AccessContext, table: TableDef): Promise<Watching | null> {
+  private async watchFor(ctx: AccessContext, table: TableDef, change: Change | null): Promise<Watching | null> {
     const watch = this.watch;
     if (!watch) return null;
-    const autos = (await this.guarded(() => watch.forTable(table.id))).filter((a) => a.kind === 'added' || a.kind === 'reaches');
+    const found = await this.guarded(() => watch.forTable(table.id));
+    const may = (a: Watched) => (change
+      ? a.kind === 'reaches' || (a.kind === 'changed' && (a.fieldIds.length === 0 || a.fieldIds.some((id) => change.sent.has(id))))
+      : a.kind === 'added' || a.kind === 'reaches');
+    let autos = found.filter(may);
     if (autos.length === 0) return null;
     const judging = await this.guarded(() => this.judging(ctx, table, autos));
+    if (change) autos = autos.filter((a) => a.kind === 'changed' || judging.sound.has(a.id));
+    if (autos.length === 0) return null;
+
+    const target = qualified(ctx.accountId, table.id);
+    // A field's key in the record's JSON is its column's name; an attachment field the update sends is given one too.
+    const byKey = new Map(table.fields.filter((f) => hasColumn(f.type) || change?.files.includes(f.id)).map((f) => [columnName(f.id), f.id]));
+    const withFiles = (p: Params): string => {
+      if (!change || change.files.length === 0) return 'to_jsonb(r)';
+      const lists = change.files.map((id) => `${p.add(columnName(id))}::text, (select coalesce(jsonb_agg(f.id order by f.attached_at, f.id), '[]'::jsonb)
+        from core.files f where f.account_id = ${p.add(ctx.accountId)} and f.table_id = ${p.add(table.id)} and f.record_id = r.id
+          and f.field_id = ${p.add(id)}::uuid)`);
+      return `(to_jsonb(r) || jsonb_build_object(${lists.join(', ')}))`;
+    };
+    let hold: { sql: string; values: unknown[] } | null = null;
+    let differ: { sql: string; values: unknown[]; snapAt: number; idAt: number } | null = null;
+    if (change) {
+      const p = new Params();
+      const where = [`r.id = ${p.add(change.id)}::bigint`, `r.version = ${p.add(change.version)}::integer`];
+      if (change.filter) where.push(p.fragment(change.filter));
+      hold = { sql: `select ${withFiles(p)}::text as snap from ${target} as r where ${where.join(' and ')} for update`, values: this.bound(p) };
+      if (autos.some((a) => a.kind === 'changed')) {
+        const q = new Params();
+        const snapAt = q.values.length;
+        const snap = q.add(null);
+        const after = withFiles(q);
+        const idAt = q.values.length;
+        differ = {
+          sql: `select array(select b.key from jsonb_each(${snap}::jsonb) as b where b.value is distinct from (${after} -> b.key)) as changed
+            from ${target} as r where r.id = ${q.add(null)}::bigint`,
+          values: this.bound(q), snapAt, idAt,
+        };
+      }
+    }
+
     let queued = 0;
     return {
-      after: async (c, recordId) => {
-        const met = await judging.verdicts(c, recordId);
+      before: async (c) => {
+        if (!hold || !change) throw new Error('only an update is held before it is written');
+        const row = (await c.query<{ snap: string }>(hold.sql, hold.values)).rows[0];
+        if (!row) return undefined;
+        const met = autos.some((a) => a.kind === 'reaches') ? await judging.verdicts(c, change.id) : new Map<string, boolean>();
+        return { snap: row.snap, met };
+      },
+      after: async (c, recordId, before) => {
+        let changed = new Set<string>();
+        if (before && differ) {
+          const values = [...differ.values];
+          values[differ.snapAt] = before.snap;
+          values[differ.idAt] = recordId;
+          const keys = (await c.query<{ changed: string[] }>(differ.sql, values)).rows[0]?.changed ?? [];
+          changed = new Set(keys.flatMap((key) => byKey.get(key) ?? []));
+        }
+        const due = autos.filter((a) => (a.kind === 'added' ? before === null
+          : a.kind === 'changed' ? before !== null && (a.fieldIds.length === 0 ? changed.size > 0 : a.fieldIds.some((id) => changed.has(id)))
+            : true));
+        const met = due.some((a) => judging.sound.has(a.id)) ? await judging.verdicts(c, recordId) : new Map<string, boolean>();
         const fired: Fired[] = [];
-        for (const a of autos) {
+        for (const a of due) {
           const judged = judging.sound.has(a.id);
           if (judged && met.get(a.id) === false) continue;
+          if (judged && a.kind === 'reaches' && before?.met.get(a.id) === true) continue;
           fired.push({ automationId: a.id, recordId, event: a.kind, judged, depth: 1, causeRunId: null });
         }
         queued = await watch.enqueue(c, ctx.appId, fired);
@@ -609,7 +705,8 @@ export class RecordStore {
   private async judging(ctx: AccessContext, table: TableDef, autos: readonly Watched[]): Promise<Judging> {
     const actx = automationContext(ctx.accountId, ctx.appId, autos[0]!.id);
     const decision = await this.decide(actx, table, 'view');
-    const related = await this.related(actx, table);
+    // Conditions name fields of related tables; with none at all, the tables are not read.
+    const related: Related = autos.every((a) => conditionless(a.filter)) ? new Map() : await this.related(actx, table);
     const tables = tablesOf(related);
     const scope = { fields: table.fields, tables };
     const sound = new Set<string>();
@@ -832,13 +929,13 @@ export class RecordStore {
       vals.push(p.add(value));
     }
     const sql = `insert into ${qualified(ctx.accountId, table.id)} (${cols.join(', ')}) values (${vals.join(', ')}) returning id::text as id`;
-    const watching = await this.watchFor(ctx, table);
+    const watching = await this.watchFor(ctx, table, null);
     const made = (await this.writeAndRead(ctx, table, view, async (c) => {
       const gone = await this.goneLinks(c, ctx, table, givenLinks, true);
       if (gone.length > 0) throw linksGone(gone);
       const row = (await c.query<Row>(sql, this.bound(p))).rows[0]!;
       await this.saveFiles(c, ctx, table, String(row.id), files);
-      await watching?.after(c, String(row.id));
+      await watching?.after(c, String(row.id), null);
       return row;
     }))!;
     watching?.committed();
@@ -848,7 +945,8 @@ export class RecordStore {
   /**
    * A change to a record the writer's `change` decision lets them reach: a record outside its record filter is
    * `not_found` before anything is written. The record is read back under their `view` decision, so a change that would
-   * take it out of their sight is refused and writes nothing.
+   * take it out of their sight is refused and writes nothing. A change that sends anything is watched (`watchFor`): its
+   * record's row is held from before its statement, and the runs it sets off are queued in its transaction.
    */
   async update(
     ctx: AccessContext, table: TableDef, id: string, version: number, input: Record<string, unknown>,
@@ -878,12 +976,25 @@ export class RecordStore {
     const sql = changes
       ? `update ${target} as r set ${sets.join(', ')} where ${where.join(' and ')} returning r.id::text as id`
       : `select r.id::text as id from ${target} as r where ${where.join(' and ')}`;
+    const files = Object.keys(checked.files ?? {});
+    const watching = changes
+      ? await this.watchFor(ctx, table, { id: rid, version, filter: decision.recordFilter, sent: new Set([...entries.map(([fieldId]) => fieldId), ...files]), files })
+      : null;
     const written = await this.writeAndRead(ctx, table, view, async (c) => {
+      const before = watching ? await watching.before(c) : null;
+      // Not there at this version: the update would match nothing, and the answers below say why.
+      if (before === undefined) return undefined;
       const row = (await c.query<Row>(sql, this.bound(p))).rows[0];
-      if (row) await this.saveFiles(c, ctx, table, rid, checked.files);
+      if (row) {
+        await this.saveFiles(c, ctx, table, rid, checked.files);
+        await watching?.after(c, rid, before);
+      }
       return row;
     });
-    if (written) return written;
+    if (written) {
+      watching?.committed();
+      return written;
+    }
 
     // No match: either the record is gone or outside the filter, or someone else got there first.
     const q = new Params();

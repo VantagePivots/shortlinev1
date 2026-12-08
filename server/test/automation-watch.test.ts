@@ -1,11 +1,15 @@
 import type { AutomationInput } from '@shortline/shared';
 import { authorize } from '../src/access/authorize.js';
 import { deleteAutomation } from '../src/automations/service.js';
+import type { Pool, PoolClient } from '../src/db.js';
 import type { WriteWatcher } from '../src/records/watch.js';
 import { RecordStore } from '../src/records/store.js';
 import { addField } from '../src/schema/service.js';
-import { NOW, addNet, buildFarm, type Farm } from './farm.js';
+import { columnName, qualified, quoteIdent } from '../src/tenant/names.js';
+import { NOW, addNet, buildFarm, closeDone, person, type Farm } from './farm.js';
+import { storedFile } from './files.js';
 import { trackHarnesses } from './harness.js';
+import { byTable, hide } from './shop.js';
 
 const makeHarness = trackHarnesses();
 const TOO_DEEP = 'Not run: automations had already set each other off three deep, and a chain stops there.';
@@ -16,6 +20,28 @@ const runs = async (m: Farm) => (await m.h.pool.query<{ name: string; record: st
 const names = async (m: Farm) => (await runs(m)).map((r) => r[0]);
 const cond = (fieldId: string, op: string, value: unknown) => ({ match: 'all' as const, conditions: [{ fieldId, op, value }] }) as AutomationInput['filter'];
 const setTitle = (m: Farm): AutomationInput['actions'] => [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: m.f.title, source: { from: 'fixed', value: 'x' } }] }];
+/** The text of every statement sent while `run` runs, on the pool itself and on each connection it lends. */
+async function statements(pool: Pool, run: () => Promise<unknown>): Promise<string[]> {
+  const connect = pool.connect.bind(pool) as (done?: unknown) => Promise<PoolClient> | undefined;
+  const lent: { mock: { calls: unknown[][] }; mockRestore(): void }[] = [];
+  const onPool = vi.spyOn(pool, 'query');
+  // `pool.query` borrows its connection with a callback; that statement is counted once, on the pool.
+  const connecting = vi.spyOn(pool, 'connect').mockImplementation(((done?: unknown) => {
+    if (done !== undefined) return connect(done);
+    return connect()!.then((c) => {
+      lent.push(vi.spyOn(c, 'query'));
+      return c;
+    });
+  }) as never);
+  const text = (sql: unknown) => (typeof sql === 'string' ? sql : String((sql as { text?: unknown }).text));
+  try {
+    await run();
+    return [onPool, ...lent].flatMap((spy) => (spy.mock.calls as unknown[][]).map((call) => text(call[0])));
+  } finally {
+    // Restoring a spy forgets its calls, so they are read first.
+    for (const spy of [connecting, onPool, ...lent]) spy.mockRestore();
+  }
+}
 const load = (m: Farm, gross: string | null, unit: string | null = m.r.north.id) =>
   m.store.create(m.ctx, m.loads, { [m.f.ticket]: 'T', ...(unit ? { [m.f.unit]: unit } : {}), ...(gross ? { [m.f.gross]: gross, [m.f.tare]: '30000' } : {}) });
 
@@ -40,6 +66,168 @@ test('a load added queues a run for each automation of its table that is on and 
   const store = new RecordStore(m.h.pool, authorize, { now: () => NOW, watch: failing });
   await expect(store.create(m.ctx, m.loads, { [m.f.ticket]: 'lost', [m.f.unit]: m.r.north.id })).rejects.toMatchObject({ code: 'busy' });
   expect([(await m.store.list(m.ctx, m.loads, {})).items.map((r) => r.values[m.f.ticket]), (await runs(m)).length]).toEqual([['T', 'T'], 3]);
+});
+
+test('changed: a save that changes nothing sets nothing off, a chosen field must be among those that changed, and a stale save or a delete queues nothing', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'Any change', { trigger: { kind: 'changed', fieldIds: [] }, actions: setTitle(m) });
+  await m.automate(m.orders, 'Hours or due', { trigger: { kind: 'changed', fieldIds: [m.f.hours, m.f.due] }, actions: setTitle(m) });
+  await m.automate(m.orders, 'Hours, when waiting', { trigger: { kind: 'changed', fieldIds: [m.f.hours] }, filter: cond(m.f.status, 'is', 'Waiting'), actions: setTitle(m) });
+  let order = await m.store.create(m.ctx, m.orders, { [m.f.title]: 'Leak', [m.f.hours]: '1.5', [m.f.status]: 'Open' });
+  expect(await runs(m)).toEqual([]);                                                 // an add is not a change
+  const save = async (values: Record<string, unknown>) => { order = await m.store.update(m.ctx, m.orders, order.id, order.version, values); };
+  const since = async (n: number) => (await names(m)).slice(n);
+  await save({ [m.f.title]: 'Hydraulic leak' });
+  expect(await since(0)).toEqual(['Any change']);
+  await save({ [m.f.hours]: '2' });
+  expect(await since(1)).toEqual(['Any change', 'Hours or due']);                     // not waiting
+  // The same values again, the number written another way: the record is saved, and nothing changed.
+  const before = order.version;
+  await save({ [m.f.title]: 'Hydraulic leak', [m.f.hours]: '2.000', [m.f.status]: 'Open' });
+  expect([order.version, await since(3)]).toEqual([before + 1, []]);
+  await save({ [m.f.status]: 'Waiting', [m.f.hours]: '3' });
+  expect(await since(3)).toEqual(['Any change', 'Hours or due', 'Hours, when waiting']);
+  await save({ [m.f.due]: '2026-12-01' });
+  expect(await since(6)).toEqual(['Any change', 'Hours or due']);
+  await expect(m.store.update(m.ctx, m.orders, order.id, order.version - 1, { [m.f.hours]: '9' })).rejects.toMatchObject({ code: 'conflict' });
+  await m.store.delete(m.ctx, m.orders, order.id);
+  expect(await runs(m)).toHaveLength(8);
+});
+
+test('reaches: it runs when a record comes to meet the conditions, by a change or by being added already meeting them, and not while it goes on meeting them', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'Close finished', closeDone(m));
+  await m.automate(m.orders, 'Costly', { trigger: { kind: 'reaches' }, filter: cond(m.f.total, 'gt', '500'), actions: setTitle(m) });   // Total is Hours times 95
+  let order = await m.store.create(m.ctx, m.orders, { [m.f.title]: 'Leak', [m.f.status]: 'Open', [m.f.hours]: '1' });
+  expect(await runs(m)).toEqual([]);
+  const save = async (values: Record<string, unknown>) => { order = await m.store.update(m.ctx, m.orders, order.id, order.version, values); };
+  await save({ [m.f.status]: 'Done' });
+  await save({ [m.f.title]: 'Still done' });                                          // it met them before this save too
+  await save({ [m.f.status]: 'Open' });
+  await save({ [m.f.status]: 'Done', [m.f.hours]: '6' });                             // meets both anew: 570 is more than 500
+  await save({ [m.f.hours]: '7' });
+  expect(await runs(m)).toEqual([['Close finished', order.id, 'reaches', 'queued', 1], ['Close finished', order.id, 'reaches', 'queued', 1], ['Costly', order.id, 'reaches', 'queued', 1]]);
+  const done = await m.store.create(m.ctx, m.orders, { [m.f.title]: 'Already done', [m.f.status]: 'Done' });
+  expect((await runs(m)).slice(3)).toEqual([['Close finished', done.id, 'reaches', 'queued', 1]]);
+});
+
+test('conditions are judged for the app, not for the person: a field a role hides from the person who saved still sets the automation off, and a save refused for taking the record out of their sight queues nothing', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'Done touched', { trigger: { kind: 'changed', fieldIds: [] }, filter: cond(m.f.status, 'is', 'Done'), actions: setTitle(m) });
+  // Made, and set Done, by a store with no watcher, as if before the automation was there.
+  const quiet = new RecordStore(m.h.pool, authorize, { now: () => NOW });
+  const order = await quiet.create(m.ctx, m.orders, { [m.f.title]: 'Leak', [m.f.status]: 'Done' });
+  // This person's role hides Status and shows only records whose title is Leak. The limits are the person's: any other
+  // context, the automation's own among them, is past them, as the owner's is.
+  const role = byTable({ [m.orders.id]: { ...hide([m.f.status]), recordFilter: { sql: `${quoteIdent(columnName(m.f.title))} = ?`, params: ['Leak'] } } });
+  const limited = new RecordStore(m.h.pool, (ctx, action, tableId) => (ctx.userId === m.ctx.userId ? role : authorize)(ctx, action, tableId), { now: () => NOW, watch: m.h.outbox });
+  const touched = await limited.update(m.ctx, m.orders, order.id, order.version, { [m.f.hours]: '2' });
+  expect(Object.hasOwn(touched.values, m.f.status)).toBe(false);
+  expect(await runs(m)).toEqual([['Done touched', order.id, 'changed', 'queued', 1]]);
+  // Their next save would rename the record out of their own sight: it is refused whole, and a refused save queues nothing.
+  await expect(limited.update(m.ctx, m.orders, order.id, touched.version, { [m.f.title]: 'Fixed' })).rejects.toMatchObject({
+    code: 'invalid', message: 'Not saved: with these values this would no longer be a record you can see.' });
+  expect(await runs(m)).toHaveLength(1);
+});
+
+test('a role holder\'s save sets automations off as anyone\'s does and is answered exactly as without them; a save their role refuses, and any save while seeing as the role, queues nothing', async () => {
+  const m = await buildFarm(makeHarness);
+  // Crew sees and changes only work orders titled Leak, and never Status.
+  const crew = await person(m, 'crew@example.com', { name: 'Crew', tables: { [m.orders.id]: { add: true, change: true, fields: { [m.f.status]: 'hidden' },
+    records: { match: 'all', conditions: [{ fieldId: m.f.title, op: 'is', value: 'Leak' }] } } } });
+  const order = await new RecordStore(m.h.pool, authorize, { now: () => NOW }).create(m.ctx, m.orders, { [m.f.title]: 'Leak', [m.f.status]: 'Done' });
+  const patch = (version: number, values: object, headers: Record<string, string> = { cookie: crew.cookie }) =>
+    m.h.app.inject({ method: 'PATCH', url: `/api/tables/${m.orders.id}/records/${order.id}`, headers, payload: { version, values } });
+  const before = await patch(1, { [m.f.hours]: '1' });                                // no automation yet
+  await m.automate(m.orders, 'Done touched', { trigger: { kind: 'changed', fieldIds: [] }, filter: cond(m.f.status, 'is', 'Done'), actions: setTitle(m) });
+  const after = await patch(2, { [m.f.hours]: '2' });
+  // The same keys, and no Status: nothing of the automation, or of what was read to judge it, is in the answer.
+  expect([after.statusCode, Object.keys(after.json()), Object.keys(after.json().values)]).toEqual([200, Object.keys(before.json()), Object.keys(before.json().values)]);
+  expect(Object.hasOwn(after.json().values, m.f.status)).toBe(false);
+  expect(await runs(m)).toEqual([['Done touched', order.id, 'changed', 'queued', 1]]);
+  const outOfSight = await patch(3, { [m.f.title]: 'Fixed' });
+  expect([outOfSight.statusCode, outOfSight.json().error.message]).toEqual([422, 'Not saved: with these values this would no longer be a record you can see.']);
+  expect((await patch(3, { [m.f.status]: 'Open' })).statusCode).toBe(422);          // a field their role hides
+  expect((await patch(1, { [m.f.hours]: '9' })).statusCode).toBe(409);              // a stale version
+  const seeing = await patch(3, { [m.f.hours]: '9' }, { cookie: m.cookie, 'x-shortline-see-as': `${m.appId}/${crew.roleId}` });
+  expect([seeing.statusCode, seeing.json().error.message]).toEqual([403, 'You are seeing this app as a role, so nothing can be changed.']);
+  expect(await runs(m)).toHaveLength(1);
+});
+
+test('changed means a stored value differs: an empty text sent empty, a number sent with spaces and zeros, and the files a record already holds change nothing; a file added or removed does', async () => {
+  const m = await buildFarm(makeHarness);
+  const photos = (await addField(m.h.pool, m.ctx, m.orders.id, { name: 'Photos', type: 'attachment' })).id;
+  await m.reload();
+  await m.automate(m.orders, 'Any change', { trigger: { kind: 'changed', fieldIds: [] }, actions: setTitle(m) });
+  const pending = () => storedFile(m.h, { accountId: m.ctx.accountId, tableId: m.orders.id, fieldId: photos, uploadedBy: m.ctx.userId });
+  const [a, b] = [await pending(), await pending()];
+  let order = await m.store.create(m.ctx, m.orders, { [m.f.title]: 'Leak', [m.f.hours]: '2.5', [photos]: [a] });
+  const save = async (values: Record<string, unknown>) => { order = await m.store.update(m.ctx, m.orders, order.id, order.version, values); };
+  await save({ [m.f.foreman]: '', [m.f.hours]: ' 2.50 ', [photos]: [a] });
+  expect(await runs(m)).toEqual([]);
+  await save({ [photos]: [a, b] });
+  await save({ [photos]: [b] });
+  expect(await names(m)).toEqual(['Any change', 'Any change']);
+});
+
+test('two saves of one record at once: the one that waits sees the other\'s result, so it is refused as stale and queues nothing', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'Close finished', closeDone(m));
+  await m.automate(m.orders, 'Hours', { trigger: { kind: 'changed', fieldIds: [m.f.hours] }, actions: setTitle(m) });
+  const order = await m.store.create(m.ctx, m.orders, { [m.f.title]: 'Leak', [m.f.status]: 'Open' });
+  const other = await m.h.pool.connect();
+  try {
+    // Another save holds the record: it has set it Done and not yet committed.
+    await other.query('begin');
+    await other.query(`update ${qualified(m.ctx.accountId, m.orders.id)} set ${quoteIdent(columnName(m.f.status))} = 'Done', version = version + 1 where id = $1`, [order.id]);
+    const mine = m.store.update(m.ctx, m.orders, order.id, order.version, { [m.f.status]: 'Done', [m.f.hours]: '4' }).then(() => 'saved', (e: { code?: string }) => e.code);
+    for (;;) {
+      const { rows } = await m.h.pool.query<{ n: number }>(
+        `select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query like $1`, ['select %::text as snap from %for update']);
+      if (rows[0]!.n > 0) break;
+      await new Promise((r) => setImmediate(r));
+    }
+    // Its runs are queued in its own transaction, as this store's would be.
+    await m.h.outbox.enqueue(other, m.appId, [{ automationId: (await m.h.pool.query<{ id: string }>(`select id from core.automations where name = 'Close finished'`)).rows[0]!.id,
+      recordId: order.id, event: 'reaches', judged: true, depth: 1, causeRunId: null }]);
+    await other.query('commit');
+    expect(await mine).toBe('conflict');
+  } finally {
+    await other.query('rollback');
+    other.release();
+  }
+  expect(await runs(m)).toEqual([['Close finished', order.id, 'reaches', 'queued', 1]]);
+  // Saved again from what it now holds, the change of hours is one, and Done is no longer reached.
+  const now = await m.store.get(m.ctx, m.orders, order.id);
+  await m.store.update(m.ctx, m.orders, order.id, now.version, { [m.f.status]: 'Done', [m.f.hours]: '4' });
+  expect(await names(m)).toEqual(['Close finished', 'Hours']);
+});
+
+test('an update and the runs it queues are one transaction, and it asks of automations only what it must', async () => {
+  const m = await buildFarm(makeHarness);
+  const quiet = new RecordStore(m.h.pool, authorize, { now: () => NOW });
+  let order = await quiet.create(m.ctx, m.orders, { [m.f.title]: 'Leak', [m.f.status]: 'Open' });
+  const cost = async (store: RecordStore, values: Record<string, unknown>) =>
+    statements(m.h.pool, async () => { order = await store.update(m.ctx, m.orders, order.id, order.version, values); });
+  const base = (await cost(quiet, { [m.f.hours]: '1' })).length;
+  // A table with no automation: the one look at its automations.
+  const none = await cost(m.store, { [m.f.hours]: '2' });
+  expect([none.length - base, none.filter((sql) => sql.includes('core.automations')).length]).toEqual([1, 1]);
+  // Automations that a change of Hours cannot set off: one of another table, one on adding, one watching Due only.
+  await m.automate(m.loads, 'Add net', addNet(m));
+  await m.automate(m.orders, 'Added', { trigger: { kind: 'added' }, actions: setTitle(m) });
+  await m.automate(m.orders, 'Due', { trigger: { kind: 'changed', fieldIds: [m.f.due] }, filter: cond(m.f.status, 'is', 'Open'), actions: setTitle(m) });
+  expect((await cost(m.store, { [m.f.hours]: '3' })).length - base).toBe(1);
+  // One that watches Hours, with no conditions: the record held as it was, the fields that differ, and the run.
+  await m.automate(m.orders, 'Hours', { trigger: { kind: 'changed', fieldIds: [m.f.hours] }, actions: setTitle(m) });
+  expect((await cost(m.store, { [m.f.hours]: '4' })).length - base).toBe(4);
+  expect(await names(m)).toEqual(['Hours']);
+  // When queueing fails, the change is not kept either.
+  const failing: WriteWatcher = { forTable: (id) => m.h.outbox.forTable(id), queued: () => undefined,
+    enqueue: async (c, appId, fired) => { await m.h.outbox.enqueue(c, appId, fired); throw Object.assign(new Error('cut off'), { code: '57014' }); } };
+  const store = new RecordStore(m.h.pool, authorize, { now: () => NOW, watch: failing });
+  await expect(store.update(m.ctx, m.orders, order.id, order.version, { [m.f.hours]: '5' })).rejects.toMatchObject({ code: 'busy' });
+  expect([(await m.store.get(m.ctx, m.orders, order.id)).values[m.f.hours], await names(m)]).toEqual([4, ['Hours']]);
 });
 
 test('a broken automation never fails a person\'s save: it is queued unjudged, to fail in the log', async () => {
@@ -68,6 +256,23 @@ test('a broken automation never fails a person\'s save: it is queued unjudged, t
   expect((await m.h.pool.query(`select a.name, r.judged from core.automation_runs r join core.automations a on a.id = r.automation_id
     where r.record_id = $1 order by r.id`, [second.id])).rows.map((r) => [r.name, r.judged])).toEqual([
     ['Big loads', false], ['Add net', true], ['Driver is me', false], ['Big net', false]]);
+});
+
+test('a broken automation never fails a person\'s change either: a `changed` one is queued unjudged when what it watches changes, and a `reaches` one, never known to be reached, is not queued', async () => {
+  const m = await buildFarm(makeHarness);
+  const changed = await m.automate(m.orders, 'Hours, when done', { trigger: { kind: 'changed', fieldIds: [m.f.hours] }, filter: cond(m.f.status, 'is', 'Done'), actions: setTitle(m) });
+  const reaches = await m.automate(m.orders, 'Close finished', closeDone(m));
+  for (const a of [changed, reaches]) {
+    await m.h.pool.query(`update core.automations set definition = jsonb_set(definition, '{filter,conditions,0,fieldId}', '"00000000-0000-4000-8000-000000000000"') where id = $1`, [a.id]);
+  }
+  let order = await m.store.create(m.ctx, m.orders, { [m.f.title]: 'Leak', [m.f.status]: 'Open' });
+  const save = async (values: Record<string, unknown>) => { order = await m.store.update(m.ctx, m.orders, order.id, order.version, values); };
+  await save({ [m.f.title]: 'Hydraulic leak' });
+  await save({ [m.f.hours]: '2' });
+  await save({ [m.f.status]: 'Done' });
+  expect((await m.h.pool.query(`select a.name, r.event, r.judged from core.automation_runs r join core.automations a on a.id = r.automation_id order by r.id`)).rows
+    .map((r) => [r.name, r.event, r.judged])).toEqual([['Close finished', 'reaches', false], ['Hours, when done', 'changed', false]]);
+  expect(order.values[m.f.status]).toBe('Done');
 });
 
 test('an automation deleted, or turned off, while a save it would set off is under way is not queued, and the save goes through', async () => {
