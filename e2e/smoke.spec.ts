@@ -1989,7 +1989,7 @@ async function shopWithPeople(page: Page, request: APIRequestContext, info: Test
  */
 async function ownerApi(request: APIRequestContext, made: { ownerEmail: string }) {
   expect((await request.post('/api/auth/login', { data: { email: made.ownerEmail, password: PASSWORD } })).ok()).toBe(true);
-  return async <T = unknown>(method: 'POST' | 'PUT' | 'PATCH', path: string, data?: unknown): Promise<T> => {
+  return async <T = unknown>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, data?: unknown): Promise<T> => {
     const res = await request.fetch(path, { method, ...(data === undefined ? {} : { data }) });
     expect(res.ok(), `${method} ${path} answered ${res.status()}`).toBe(true);
     return (res.status() === 204 ? undefined : await res.json()) as T;
@@ -2003,6 +2003,18 @@ async function bannerRows(banner: Locator) {
     const [short, controls, whole] = [box('.see-as-short'), box('.see-as-controls'), band.getBoundingClientRect()];
     return { shortTop: short.top, shortBottom: short.bottom, controlsTop: controls.top, height: whole.height, right: whole.right, scrollWidth: band.scrollWidth, clientWidth: band.clientWidth };
   });
+}
+
+/** On a 360 px phone the banner is two rows, whatever the role's name: the role on one line, then Seeing as and Stop. */
+async function expectTwoRowBanner(page: Page, info: TestInfo, banner: Locator) {
+  for (const control of [banner.getByLabel('Seeing as', { exact: true }), banner.getByRole('button', { name: 'Stop', exact: true })]) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+  const rows = await bannerRows(banner);
+  expect(rows.shortBottom).toBeGreaterThan(rows.shortTop);
+  expect(rows.controlsTop).toBeGreaterThanOrEqual(rows.shortBottom);
+  expect(rows.height).toBeLessThanOrEqual(90);
+  expect(rows.right).toBeLessThanOrEqual(360);
+  expect(rows.scrollWidth).toBeLessThanOrEqual(rows.clientWidth);
+  await expectNoSidewaysScroll(page, info);
 }
 
 test.describe(() => {
@@ -2194,6 +2206,9 @@ test.describe(() => {
     const bins = await asOwner<{ id: string }>('POST', `/api/apps/${yard.id}/tables`, { name: 'Bins' });
     const binName = await asOwner<{ id: string }>('POST', `/api/tables/${bins.id}/fields`, { name: 'Name', type: 'text', required: true });
     const bin = await asOwner<{ id: string }>('POST', `/api/tables/${bins.id}/records`, { values: { [binName.id]: 'North bin' } });
+    // A role nobody holds, named by one 60-letter word: the banner still fits a phone, and it is deleted while being seen.
+    const longName = 'W'.repeat(60);
+    const long = await asOwner<{ id: string }>('POST', `/api/apps/${made.app}/roles`, { ...crewBody(), name: longName });
 
     // The owner checks the role without signing in as anyone: from the Roles page, as the mechanic.
     await page.goto(`/apps/${made.app}/roles`);
@@ -2203,21 +2218,13 @@ test.describe(() => {
     await expect(banner).toContainText('Seeing Shop as Shop crew, as Miguel Ortiz. Nothing in Shop can be changed until you stop.');
     await expect(page.getByRole('heading', { level: 1, name: 'Shop' })).toBeFocused();
     await expect(page.getByRole('button', { name: 'New table' })).toHaveCount(0);
+    await expect(page.getByRole('article', { name: 'Work orders', exact: true })).toContainText('2 records');
     await page.goto(`/tables/${made.orders}`);
     await expect(banner).toBeVisible();
     await expect(page.locator('.grid tbody tr')).toHaveCount(2);
     await expect(page.locator('.grid thead')).not.toContainText('Cost');
     for (const name of ['Add field', 'New record']) await expect(page.getByRole('button', { name })).toHaveCount(0);
-    if (isPhone(info)) {
-      for (const control of [banner.getByLabel('Seeing as', { exact: true }), banner.getByRole('button', { name: 'Stop', exact: true })]) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(48);
-      // Two rows at 360 px: the role on one line, then Seeing as and Stop; nothing wider than the screen.
-      const rows = await bannerRows(banner);
-      expect(rows.controlsTop).toBeGreaterThanOrEqual(rows.shortBottom);
-      expect(rows.height).toBeLessThanOrEqual(90);
-      expect(rows.right).toBeLessThanOrEqual(360);
-      expect(rows.scrollWidth).toBeLessThanOrEqual(rows.clientWidth);
-    }
-    await expectNoSidewaysScroll(page, info);
+    if (isPhone(info)) await expectTwoRowBanner(page, info, banner);
     await shot(page, info, 'role-see-as');
 
     // Nothing can be changed while seeing: his own work order has no Save, and a change sent with the tab's own header is refused.
@@ -2227,22 +2234,34 @@ test.describe(() => {
     expect(seeAsValue).toBe(`${made.app}/${crew.id}/${made.miguelId}`);
     await expect(page.getByText('Your role can view this record but not change it.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
+    await expect(page.getByLabel('Title', { exact: true })).toHaveText('Hydraulic leak');
+    await expect(page.getByLabel('Cost', { exact: true })).toHaveCount(0);
     const leakPath = `/api/tables/${made.orders}/records/${made.leak}`;
     const leakAt = (await (await page.request.get(leakPath)).json()) as { version: number; values: Record<string, unknown> };
     const tried = await page.request.patch(leakPath, { headers: { 'x-shortline-see-as': seeAsValue! }, data: { values: { [made.f.status]: 'Done' }, version: leakAt.version } });
     expect([tried.status(), ((await tried.json()) as { error: { message: string } }).error.message]).toEqual([403, 'You are seeing this app as a role, so nothing can be changed.']);
 
-    // In another app the owner designs, the banner stays and never covers a dialog's top.
+    // In another app the owner designs, the banner stays and never covers a dialog: the dialog's heading sits in the
+    // banner's band, and wherever the dialog's box is over the banner, what is on top there is the dialog.
     await page.goto(`/tables/${bins.id}/records/${bin.id}`);
     await expect(banner).toBeVisible();
     await press(info, page.getByRole('button', { name: 'Delete', exact: true }));
     const dialog = page.getByRole('alertdialog');
     await expect(dialog).toBeVisible();
-    const top = await dialog.evaluate((box) => {
-      const { left, top, width } = box.getBoundingClientRect();
-      return box.contains(document.elementFromPoint(left + width / 2, top + 2));
-    });
-    expect(top).toBe(true);
+    const [band, heading] = [(await banner.boundingBox())!, (await dialog.getByRole('heading').boundingBox())!];
+    const screen = page.viewportSize()!;
+    for (const box of [band, heading]) expect([box.y >= 0, box.y + box.height <= screen.height]).toEqual([true, true]);
+    expect(heading.y).toBeLessThan(band.y + band.height);
+    expect(heading.y + heading.height).toBeGreaterThan(band.y);
+    const overBanner = await dialog.evaluate((box, { top, bottom }) => {
+      const d = box.getBoundingClientRect();
+      const x = d.left + d.width / 2;
+      const found: { y: number; inDialog: boolean }[] = [];
+      for (let y = Math.ceil(Math.max(top, d.top)) + 1; y < Math.min(bottom, d.bottom); y += 4) found.push({ y, inDialog: box.contains(document.elementFromPoint(x, y)) });
+      return found;
+    }, { top: band.y, bottom: band.y + band.height });
+    expect(overBanner.length).toBeGreaterThan(3);
+    expect(overBanner.filter((p) => !p.inDialog)).toEqual([]);
     await press(info, dialog.getByRole('button', { name: 'Cancel', exact: true }));
     await expect(dialog).toHaveCount(0);
 
@@ -2250,6 +2269,7 @@ test.describe(() => {
     await page.goto(`/tables/${made.orders}`);
     await expect(page.locator('.grid tbody tr')).toHaveCount(2);
     await banner.getByLabel('Seeing as', { exact: true }).selectOption({ label: 'Yourself' });
+    await expect(page.getByText('No records you can see.', { exact: true })).toBeVisible();
     await expect(page.locator('.grid tbody tr')).toHaveCount(0);
     await press(info, banner.getByRole('button', { name: 'Stop', exact: true }));
     await expect(page.getByRole('heading', { level: 1, name: 'Roles' })).toBeFocused();
@@ -2261,8 +2281,31 @@ test.describe(() => {
     const leakNow = (await (await page.request.get(leakPath)).json()) as { version: number; values: Record<string, unknown> };
     expect([leakNow.version, leakNow.values[made.f.status]]).toEqual([leakAt.version, 'Open']);
 
+    // Seeing the app as the 60-letter role, which the owner then deletes: the next page that reads the app ends the seeing.
+    await page.goto(`/apps/${made.app}/roles`);
+    await press(info, page.getByRole('button', { name: `See the app as ${longName}`, exact: true }));
+    await expect(page.getByRole('heading', { level: 1, name: 'Shop' })).toBeFocused();
+    if (isPhone(info)) await expectTwoRowBanner(page, info, banner);
+    // A design page by its address reads nothing of the app while seeing, so nothing can end it before the owner acts.
+    await page.goto(`/apps/${made.app}/people`);
+    await expect(page.getByText("This page doesn't exist or you don't have access to it.")).toBeVisible();
+    await asOwner('DELETE', `/api/roles/${long.id}`);
+    await press(info, page.getByRole('link', { name: 'Back to your apps', exact: true }));
+    await press(info, page.getByRole('link', { name: 'Shop', exact: true }));
+    await expect(page.getByRole('heading', { level: 1, name: 'Roles' })).toBeFocused();
+    await expect(page.getByRole('status', { name: 'Seeing as a role' })).toHaveText('The role or person you were seeing this app as is no longer there, so you are back to designing.');
+    await expect(banner).toHaveCount(0);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: `See the app as ${longName}`, exact: true })).toHaveCount(0);
+
+    // Signing out while seeing ends it: the mechanic, signing in on the same tab, gets no banner and his own view.
+    await press(info, page.getByRole('button', { name: 'See the app as Shop crew', exact: true }));
+    await expect(banner).toBeVisible();
+
     // The mechanic exports and prints the list: his two work orders, without Cost.
     await signInAs(page, made.miguel);
+    await expect(banner).toHaveCount(0);
+    expect(await page.evaluate(() => sessionStorage.getItem('shortline.seeAs'))).toBeNull();
     await page.goto(`/reports/${made.list}`);
     await expect(page.locator('.report-totals-block')).toContainText('2 records');
     const [download] = await Promise.all([page.waitForEvent('download'), press(info, page.getByRole('group', { name: 'Export', exact: true }).getByRole('button', { name: 'CSV file', exact: true }))]);
@@ -2290,8 +2333,9 @@ test.describe(() => {
     await press(info, page.getByRole('link', { name: 'Back to Work Orders', exact: true }));
     await press(info, page.getByRole('alertdialog', { name: 'Leave this form? What you typed or added will be lost.' }).getByRole('button', { name: 'Leave', exact: true }));
     await expect(page.getByRole('heading', { level: 1, name: 'Work Orders' })).toBeVisible();
-    await expect(page.locator('.grid thead')).not.toContainText('Due');
     await expect(page.locator('.grid tbody tr')).toHaveCount(2);
+    await expect(page.locator('.grid thead')).toContainText('Status');
+    await expect(page.locator('.grid thead')).not.toContainText('Due');
     await expect(page.locator('.grid tbody').getByRole('textbox')).toHaveCount(0);
     await page.goto(`/tables/${made.orders}/records/${made.leak}`);
     await expect(page.getByText('Your role can view this record but not change it.')).toBeVisible();
