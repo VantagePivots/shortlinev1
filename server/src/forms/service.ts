@@ -10,7 +10,7 @@ import type { AppFormSummary, FieldDef, FormDef, FormField, FormFieldInput, Form
 import { DEFAULT_FORM_ID, DEFAULT_FORM_NAME, FORM_LIMITS, TODAY_DEFAULT, formDesignProblems, isFormInputField } from '@shortline/shared/forms';
 import { authorize, type AccessContext, type Decision } from '../access/authorize.js';
 import { seenTable } from '../access/seen.js';
-import type { Pool, PoolClient } from '../db.js';
+import type { Db, Pool, PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { checkName, isUniqueViolation, isUuid, notFound, pgCode } from '../lib/common.js';
 import { recordByNumber } from '../records/readPlan.js';
@@ -285,7 +285,7 @@ function assemble(own: { id: string; name: string }, table: TableDef, read: Read
 }
 
 /** The table, when it is one of the caller's app; not_found otherwise, a malformed id included. */
-async function ownTable(pool: Pool, ctx: AccessContext, tableId: string): Promise<TableDef> {
+async function ownTable(pool: Db, ctx: AccessContext, tableId: string): Promise<TableDef> {
   const table = isUuid(tableId) ? await getTable(pool, tableId) : null;
   if (!table || table.appId !== ctx.appId) throw notFound();
   return table;
@@ -473,7 +473,7 @@ export async function readForm(
  * before the transaction, and those names serve both the check and the answer, which is built from the stored entries
  * inside the transaction.
  */
-export async function createForm(pool: Pool, store: RecordStore, ctx: AccessContext, tableId: string, input: unknown): Promise<FormDef> {
+export async function createForm(pool: Db, store: RecordStore, ctx: AccessContext, tableId: string, input: unknown): Promise<FormDef> {
   return plainly(store.log, 'write', async () => {
     const before = await ownTable(pool, ctx, tableId);
     await requireDesign(ctx, before.id);

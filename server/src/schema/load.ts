@@ -1,10 +1,10 @@
 import type { FieldDef, TableDef } from '@shortline/shared';
 import { printFormula, readFormulaConfig } from '@shortline/shared/formula';
-import type { Pool, PoolClient } from '../db.js';
+import type { Db as Queryable } from '../db.js';
 import { fieldColumns, isUuid, toFieldDef, type FieldRow } from '../lib/common.js';
 
 /** Anything that can run a query: the pool, or a client inside a transaction. */
-export type Queryable = Pool | PoolClient;
+export type { Db as Queryable } from '../db.js';
 
 interface TableRow { id: string; app_id: string; name: string; label_field_id: string | null }
 

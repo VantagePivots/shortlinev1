@@ -7,7 +7,7 @@ import type { AppHome, ReportBody } from '@shortline/shared';
 import { HOME_MESSAGES, REPORT_LIMITS } from '@shortline/shared/reports';
 import { authorize, type AccessContext } from '../access/authorize.js';
 import { mayRun } from '../access/seen.js';
-import type { Pool } from '../db.js';
+import type { Db, Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { plainly, type PlainWords } from '../forms/service.js';
 import { isUuid, notFound } from '../lib/common.js';
@@ -73,7 +73,7 @@ export async function readHome(pool: Pool, ctx: AccessContext, log: StoreLog = N
  * statement; then, under the app's row, a version other than the one sent is a conflict, and every report must be one
  * of this app's that still exists, held until the list is written so it cannot be deleted in between.
  */
-export async function saveHome(pool: Pool, ctx: AccessContext, raw: unknown, log: StoreLog = NO_LOG): Promise<AppHome> {
+export async function saveHome(pool: Db, ctx: AccessContext, raw: unknown, log: StoreLog = NO_LOG): Promise<AppHome> {
   return plainlyHome(log, 'write', async () => {
     await requireDesign(ctx, null);
     const reportIds = sentReportIds(raw);

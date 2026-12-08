@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AppDef, Me } from '@shortline/shared';
 import { holdPlace } from '../accounts/people.js';
-import type { Pool } from '../db.js';
+import type { Db, Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { isUniqueViolation, notFound } from '../lib/common.js';
 import { designTransaction, dropTableInTransaction } from '../schema/service.js';
@@ -29,7 +29,7 @@ export async function listApps(pool: Pool, me: Me): Promise<AppDef[]> {
   return rows;
 }
 
-export async function createApp(pool: Pool, accountId: string, name: string): Promise<AppDef> {
+export async function createApp(pool: Db, accountId: string, name: string): Promise<AppDef> {
   const id = randomUUID();
   try {
     await pool.query('insert into core.apps (id, account_id, name) values ($1, $2, $3)', [id, accountId, name]);

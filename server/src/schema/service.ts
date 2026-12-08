@@ -34,7 +34,7 @@ import { PERSON_CANT } from '@shortline/shared/roles';
 import { checkFormula, formulaErrorText, recordNameField } from '@shortline/shared/formula';
 import { authorize, isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
 import { automationsBlockingField, automationsBlockingTable } from '../automations/uses.js';
-import { withTransaction, type Pool, type PoolClient } from '../db.js';
+import { withTransaction, type Db, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { formsLacking } from '../forms/lacking.js';
 import { reportsWithoutField } from '../reports/fields.js';
@@ -71,7 +71,7 @@ export const designError = (err: unknown): unknown =>
   (isForeignKeyViolation(err) ? notFound() : isDeadlock(err) || isQueryCanceled(err) ? appChanging() : err);
 
 /** A transaction for a design change, its database errors answered by `designError`. */
-export async function designTransaction<T>(pool: Pool, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+export async function designTransaction<T>(pool: Db, fn: (client: PoolClient) => Promise<T>): Promise<T> {
   try {
     return await withTransaction(pool, fn);
   } catch (err) {
@@ -126,7 +126,7 @@ export async function dropTableInTransaction(
   await client.query('delete from core.tables where id = $1', [tableId]);
 }
 
-export async function createTable(pool: Pool, ctx: AccessContext, rawName: string): Promise<TableDef> {
+export async function createTable(pool: Db, ctx: AccessContext, rawName: string): Promise<TableDef> {
   await requireDesign(ctx, null);
   const name = validateName(rawName, 'Table');
   const id = randomUUID();
@@ -160,7 +160,7 @@ const labelPerson = () => invalid({ labelFieldId: PERSON_CANT.nameRecords });
  * message, and a formula that is not simple, an attachment field and a person field each get their own.
  */
 async function changeTable(
-  pool: Pool, ctx: AccessContext, tableId: string, change: { name?: string; labelFieldId?: string | null },
+  pool: Db, ctx: AccessContext, tableId: string, change: { name?: string; labelFieldId?: string | null },
 ): Promise<TableDef> {
   await designTransaction(pool, async (client) => {
     await lockTable(client, ctx, tableId);
@@ -218,7 +218,7 @@ export async function setLabelField(pool: Pool, ctx: AccessContext, tableId: str
  * or neither is.
  */
 export async function updateTable(
-  pool: Pool, ctx: AccessContext, tableId: string, patch: { name?: unknown; labelFieldId: unknown },
+  pool: Db, ctx: AccessContext, tableId: string, patch: { name?: unknown; labelFieldId: unknown },
 ): Promise<TableDef> {
   await requireDesign(ctx, tableId);
   const name = patch.name === undefined ? undefined : validateName(patch.name, 'Table');
@@ -310,7 +310,7 @@ function validateRequired(raw: unknown): boolean {
 const duplicateField = (name: string) => new AppError('conflict', `A field named "${name}" already exists`);
 
 export async function addField(
-  pool: Pool, ctx: AccessContext, tableId: string,
+  pool: Db, ctx: AccessContext, tableId: string,
   input: { name: string; type: FieldType; required?: boolean; options?: string[]; config?: unknown },
 ): Promise<FieldDef> {
   await requireDesign(ctx, tableId);

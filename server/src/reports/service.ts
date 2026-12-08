@@ -16,7 +16,7 @@ import { PERSON_MESSAGES } from '@shortline/shared/roles';
 import { authorize, type AccessContext } from '../access/authorize.js';
 import { columnsOf, mayRun, seenReport, seenTable } from '../access/seen.js';
 import { namesInApp } from '../accounts/people.js';
-import type { Pool, PoolClient } from '../db.js';
+import type { Db, Pool, PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { plainly, recordNames, type Names, type PlainWords } from '../forms/service.js';
 import { checkName, isUniqueViolation, isUuid, notFound } from '../lib/common.js';
@@ -174,7 +174,7 @@ const refuseIf = (c: Checked): void => {
  * together. What was found serves the check under the lock and the answer.
  */
 async function prepare(
-  pool: Pool, store: RecordStore, ctx: AccessContext, table: TableDef, raw: unknown, wants: Wants,
+  pool: Db, store: RecordStore, ctx: AccessContext, table: TableDef, raw: unknown, wants: Wants,
 ): Promise<{ named: Named; report: ReportBody }> {
   const tables = await scopeOf(pool, table);
   const first = checked(raw, table, tables, null, wants);
@@ -201,7 +201,7 @@ async function checkUnderLock(client: PoolClient, tableId: string, raw: unknown,
 // Confinement and answers
 
 /** The table, when it is one of the caller's app; not_found otherwise, a malformed id included. */
-async function ownTable(pool: Pool, ctx: AccessContext, tableId: string): Promise<TableDef> {
+async function ownTable(pool: Db, ctx: AccessContext, tableId: string): Promise<TableDef> {
   const table = isUuid(tableId) ? await getTable(pool, tableId) : null;
   if (!table || table.appId !== ctx.appId) throw notFound();
   return table;
@@ -349,7 +349,7 @@ export async function readReport(
  * Makes a report, last in the table's order. Under the table's row: the check against the table as it is then, the
  * count (at most `REPORT_LIMITS.maxReports`; two creates at once count one after the other), then the insert.
  */
-export async function createReport(pool: Pool, store: RecordStore, ctx: AccessContext, tableId: string, raw: unknown): Promise<ReportDef> {
+export async function createReport(pool: Db, store: RecordStore, ctx: AccessContext, tableId: string, raw: unknown): Promise<ReportDef> {
   return plainlyReports(store.log, 'write', async () => {
     const before = await ownTable(pool, ctx, tableId);
     await requireDesign(ctx, before.id);
