@@ -26,7 +26,7 @@ export interface Farm {
 }
 
 export async function buildFarm(make: (opts?: HarnessOptions) => Promise<Harness>, opts: HarnessOptions = {}): Promise<Farm> {
-  const h = await make(opts);
+  const h = await make({ now: () => NOW, ...opts });
   const owner = await h.signUpVerified();
   await h.pool.query(`update core.accounts set time_zone = 'America/Los_Angeles' where id = $1`, [owner.accountId]);
   const me: Me = { userId: owner.userId, email: 'x@example.com', accountId: owner.accountId, accountName: 'Test Farm', isOwner: true };

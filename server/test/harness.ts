@@ -10,6 +10,9 @@ import { runMigrations } from '../src/migrate.js';
 import { MemoryMailer } from '../src/mail/mailer.js';
 import { DiskFileStore, type FileStore } from '../src/files/store.js';
 import { Outbox } from '../src/automations/outbox.js';
+import { Worker } from '../src/automations/worker.js';
+import { authorize } from '../src/access/authorize.js';
+import { RecordStore } from '../src/records/store.js';
 
 const DEFAULT_TEST_DATABASE_URL = 'postgres://shortline:shortline@localhost:5432/shortline';
 
@@ -25,6 +28,8 @@ export interface Harness {
   exportDir: string;
   /** Where the app's record writes queue their automations' runs. */
   outbox: Outbox;
+  /** Runs the queued runs when a test calls `drain()`: it is never started, and it logs nothing. */
+  worker: Worker;
   signUpVerified(email?: string, accountName?: string): Promise<{ userId: string; accountId: string; cookie: string }>;
   invitedMember(ownerCookie: string, email: string): Promise<{ userId: string; cookie: string }>;
   /** Closes the app, drops the database and removes the files directory. Closing again does nothing more. */
@@ -68,7 +73,8 @@ async function dropDatabase(adminUrl: string, dbName: string): Promise<void> {
  * `statementTimeoutMs` gives one (migrations never run under it). The timeout is set on the pool only, so a test may
  * use one far shorter than a server may be started with. `accountFileQuotaBytes` sets ACCOUNT_FILE_QUOTA_BYTES, and
  * `files` wraps the harness's disk store, so a test can watch or break what the app does with it. `uploadIdleMs` is how
- * long an upload may wait for more of its body, and `uploadDeadlineMs` how long it may take in all.
+ * long an upload may wait for more of its body, and `uploadDeadlineMs` how long it may take in all. `now` is the clock
+ * of the harness's worker.
  */
 export interface HarnessOptions {
   devMode?: boolean;
@@ -77,6 +83,8 @@ export interface HarnessOptions {
   files?: (store: FileStore) => FileStore;
   uploadIdleMs?: number;
   uploadDeadlineMs?: number;
+  /** The worker's clock, and its store's: the real clock unless given. */
+  now?: () => Date;
 }
 
 export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
@@ -128,6 +136,9 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
     const disk = await DiskFileStore.open(filesDir);
     const files = opts.files ? opts.files(disk) : disk;
     const outbox = new Outbox(pool);
+    const now = opts.now ?? (() => new Date());
+    const quiet = { warn: () => undefined, error: () => undefined };
+    const worker = new Worker({ pool, mailer, now, log: quiet, store: new RecordStore(pool, authorize, { watch: outbox, now }) });
     app = buildApp({
       pool, mailer, config, files, exportDir, outbox,
       ...(opts.uploadIdleMs === undefined ? {} : { uploadIdleMs: opts.uploadIdleMs }),
@@ -145,6 +156,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
       filesDir,
       exportDir,
       outbox,
+      worker,
       async signUpVerified(email = `owner-${randomBytes(4).toString('hex')}@example.com`, accountName = 'Test Farm') {
         const password = 'correct horse 1';
         const signup = await openApp.inject({ method: 'POST', url: '/api/auth/signup', payload: { email, password, accountName } });
@@ -174,6 +186,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
       close() {
         closing ??= (async () => {
           try {
+            await worker.stop();
             await openApp.close();
             await openEndPool();
             await dropDatabase(adminUrl, dbName);
