@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { crc32, deflateSync, inflateRawSync } from 'node:zlib';
 import pg from 'pg';
 import { letThrough } from './guard.ts';
+import { PASSWORD, expectNoSidewaysScroll, expectTall, isPhone, newApp, pick, press, shot, signUp } from './steps.ts';
 import { csvFile, lastYearsLoads, workbookFile } from './sheets.ts';
 import { databaseUrls } from './urls.ts';
 
@@ -23,22 +24,6 @@ const test = base.extend({
   },
 });
 
-const isPhone = (info: TestInfo) => info.project.name.startsWith('phone');
-
-/** On a phone the page itself must never scroll sideways; only the grid's own box may. */
-async function expectNoSidewaysScroll(page: Page, info: TestInfo) {
-  if (!isPhone(info)) return;
-  const { scrollWidth, clientWidth } = await page.evaluate(() => ({
-    scrollWidth: document.documentElement.scrollWidth,
-    clientWidth: document.documentElement.clientWidth,
-  }));
-  expect(scrollWidth, `page scrolls sideways at ${page.url()}`).toBeLessThanOrEqual(clientWidth);
-}
-
-async function shot(page: Page, info: TestInfo, step: string) {
-  await page.screenshot({ path: `screenshots/${info.project.name}-${step}.png`, fullPage: true });
-}
-
 async function addField(page: Page, info: TestInfo, field: { name: string; kind: string; required?: boolean; choices?: string[]; selects?: Record<string, string>; formula?: string; result?: string }) {
   await page.getByRole('button', { name: 'Add field' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add field' });
@@ -58,65 +43,11 @@ async function addField(page: Page, info: TestInfo, field: { name: string; kind:
   await expect(dialog).toBeHidden();
 }
 
-const PASSWORD = 'correct horse 1';
-
-/** Signs up a new account (named `accountName`), follows the emailed link and signs in: the page is then on `Your apps`. Answers the email. */
-async function signUp(page: Page, request: APIRequestContext, info: TestInfo, accountName = 'Calaway Farms') {
-  const email = `owner+${info.project.name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`;
-  const password = PASSWORD;
-
-  // Sign up, then follow the emailed link.
-  await page.goto('/signup');
-  await expectNoSidewaysScroll(page, info);
-  await page.getByLabel('Business name').fill(accountName);
-  await page.getByLabel('Email').fill(email);
-  await page.getByLabel('Password').fill(password);
-  await page.getByRole('button', { name: 'Sign up' }).click();
-  await expect(page.getByRole('status')).toContainText('Check your email');
-  await expectNoSidewaysScroll(page, info);
-
-  const mailResponse = await request.get(`/api/dev/last-email?to=${encodeURIComponent(email)}`);
-  expect(mailResponse.ok()).toBe(true);
-  const mail = (await mailResponse.json()) as { to: string; subject: string; text: string };
-  const link = mail.text.match(/https?:\S+/)?.[0];
-  expect(link).toBeTruthy();
-  await page.goto(link!);
-  await expect(page.getByRole('status')).toContainText('Your email is verified');
-  await expectNoSidewaysScroll(page, info);
-
-  // Sign in.
-  await page.getByRole('link', { name: 'Sign in' }).click();
-  await page.getByLabel('Email').fill(email);
-  await page.getByLabel('Password').fill(password);
-  await expectNoSidewaysScroll(page, info);
-  await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('heading', { name: 'Your apps' })).toBeVisible();
-  return email;
-}
-
 /** Signs up and makes the app "Shop", started empty, landing on its page. Answers the email. */
 async function signUpAndOpenShop(page: Page, request: APIRequestContext, info: TestInfo) {
   const email = await signUp(page, request, info);
   await newApp(page, info, 'Shop');
   return email;
-}
-
-/** Makes an app on the new-app page, from a template when one is named, and waits for its page. With `name` null the name the page holds is kept (a template offers one). Answers the app's name and its address. */
-async function newApp(page: Page, info: TestInfo, name: string | null, template?: string) {
-  await page.getByRole('link', { name: 'New app' }).click();
-  await expect(page.getByRole('heading', { name: 'New app' })).toBeVisible();
-  if (template) await press(info, page.getByRole('radio', { name: template, exact: true }));
-  else await expect(page.getByRole('radio', { name: 'Start empty' })).toBeChecked();
-  if (name !== null) await page.getByLabel('App name').fill(name);
-  await expectNoSidewaysScroll(page, info);
-  // Each choice is a full tap target as a whole block, and so are the name and Create.
-  if (isPhone(info)) await expectTall(page.locator('label.choice').or(page.getByLabel('App name')).or(page.getByRole('button', { name: 'Create' })));
-  await shot(page, info, template ? `app-new-${template.toLowerCase().replaceAll(' ', '-')}` : 'app-new');
-  const made = await page.getByLabel('App name').inputValue();
-  await press(info, page.getByRole('button', { name: 'Create' }));
-  await expect(page.getByRole('button', { name: `Rename app ${made}` })).toBeVisible();
-  await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
-  return { name: made, url: page.url() };
 }
 
 /** Creates a table from the app page and opens it. */
@@ -127,25 +58,6 @@ async function newTable(page: Page, info: TestInfo, name: string) {
   await page.getByRole('link', { name, exact: true }).click();
   await expect(page.getByRole('button', { name: `Rename table ${name}` })).toBeVisible();
   await expectNoSidewaysScroll(page, info);
-}
-
-/**
- * A tap on a phone, a click on a desktop. On a phone what is tapped must be a full tap target first: at least 48 px
- * tall, a tick or a choice measured by the label a thumb presses. `notAControl` names why a target is left out of that
- * (something that is not a control a thumb presses, such as a link inside a sentence).
- */
-async function press(info: TestInfo, target: Locator, options: { notAControl?: string } = {}) {
-  if (isPhone(info)) {
-    if (options.notAControl === undefined) {
-      await expect(target).toBeVisible();
-      const height = await target.evaluate((el) => {
-        const tick = el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio');
-        return ((tick ? el.closest('label') : null) ?? el).getBoundingClientRect().height;
-      });
-      expect(height, 'a control tapped on a phone is at least 48 px tall').toBeGreaterThanOrEqual(48);
-    }
-    await target.tap();
-  } else await target.click();
 }
 
 /** A day as `YYYY-MM-DD`, the given number of days from today. */
@@ -1564,14 +1476,6 @@ async function expectChartTextReadable(chart: Locator) {
   expect(Math.min(...sizes)).toBeGreaterThanOrEqual(12);
 }
 
-/** Every control a locator finds is a full tap target, and it finds some. */
-async function expectTall(controls: Locator) {
-  // A page drawn after a read has them once it has been read.
-  await expect(controls.first()).toBeVisible();
-  expect(await controls.count()).toBeGreaterThan(0);
-  for (const control of await controls.all()) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(48);
-}
-
 /** The text of one entry of a zip file, read by its directory. */
 function zipEntry(zip: Buffer, name: string): string {
   let at = zip.readUInt32LE(zip.length - 22 + 16);
@@ -2980,13 +2884,6 @@ function monthName(n: number): string {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + n, 1)).toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 }
 
-/** Picks a record in a link field of the form on screen, as the form tests do. */
-async function pick(page: Page, info: TestInfo, field: string, record: string) {
-  await page.getByLabel(`Search for ${field}`).fill(record);
-  await press(info, page.locator('.link-results').getByRole('button', { name: record, exact: true }));
-  await expect(page.getByRole('group', { name: field }).getByRole('link', { name: record })).toBeVisible();
-}
-
 /**
  * Presses Remove the example records and confirms; the page then says how many went and how many were kept. The ones
  * kept are the person's own records now, so the app has no examples left: the part goes, focus goes to the app's
@@ -3785,4 +3682,85 @@ test('a trial that ends unpaid is paused, says so to the owner, and paying bring
   // Someone who goes back without paying is told nothing was added.
   await page.goto('/account?left=1');
   await expect(page.getByRole('status', { name: 'Payment' })).toContainText('No payment details were added.');
+});
+
+test('the site can be read with no script: what Shortline is, the three templates, the price beside paying by the seat, the plans, and the legal pages', async ({ browser }, info) => {
+  test.slow();
+  const context = await browser.newContext({ ...info.project.use, javaScriptEnabled: false });
+  const page = await context.newPage();
+  const requests: string[] = [];
+  page.on('request', (r) => requests.push(new URL(r.url()).pathname));
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Tables, forms and reports for your operation, at one flat price');
+  for (const name of ['Equipment and work orders', 'Farm units and yield', 'Load sheets']) await expect(page.getByRole('heading', { name })).toBeVisible();
+  await expect(page.getByText('For 12 people that is 12 × $35 = $420 a month.')).toBeVisible();
+  await expect(page.getByText("Shortline's Starter plan is $29 a month for everyone, for up to 5,000 records.")).toBeVisible();
+  await expect(page.getByText(/as listed at quickbase\.com\/plans-and-pricing on 2026-12-07/)).toBeVisible();
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'site-home');
+  // One document and, as they are scrolled to, its three pictures: no script, no stylesheet, no font.
+  await page.getByRole('img').last().scrollIntoViewIfNeeded();
+  await expect.poll(() => requests.filter((p) => p.startsWith('/site/')).length).toBe(3);
+  expect(requests.filter((p) => !p.startsWith('/site/'))).toEqual(['/']);
+  expect((await page.getByRole('link', { name: 'Sign up' }).first().boundingBox())!.height).toBeGreaterThanOrEqual(48);
+  await page.getByRole('link', { name: 'See pricing' }).click();
+  await expect(page.getByRole('heading', { name: 'Pricing', level: 1 })).toBeVisible();
+  // On a phone each cell of a plan is read with its label.
+  await expect(page.getByRole('row', { name: /^Farm (Records: )?25,000 (A month: )?\$59$/ })).toBeVisible();
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'site-pricing');
+  await page.getByRole('link', { name: 'Terms' }).first().click();
+  await expect(page.getByRole('heading', { name: 'Terms', level: 1 })).toBeVisible();
+  await expect(page.getByText('The terms are still being written.')).toBeVisible();
+  await page.getByRole('link', { name: 'Privacy' }).first().click();
+  await expect(page.getByRole('heading', { name: 'Privacy', level: 1 })).toBeVisible();
+  await context.close();
+});
+
+test('a stranger finds the site, signs up with no card, verifies, picks Load sheets and enters a load', async ({ page, request }, info) => {
+  test.slow();
+  await page.goto('/');
+  await press(info, page.getByRole('link', { name: 'Sign up' }).first());
+  await expect(page.getByRole('heading', { name: 'Sign up' })).toBeVisible();
+  await expect(page.getByText('Free for 30 days on the Starter plan, up to 5,000 records. No card needed.')).toBeVisible();
+  await expect(page.getByText(/card number|payment details/i)).toHaveCount(0);
+  await expectNoSidewaysScroll(page, info);
+  const email = `office+${info.project.name}-${Date.now()}@example.com`;
+  await page.getByLabel('Business name').fill('Calaway Farms');
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await press(info, page.getByRole('button', { name: 'Sign up' }));
+  await expect(page.getByRole('status')).toContainText('Check your email');
+  const mail = await (await request.get(`/api/dev/last-email?to=${encodeURIComponent(email)}`)).json();
+  expect(mail.text).toContain('because this address was used to sign up for Shortline.');
+  await page.goto(mail.text.match(/https?:\S+/)![0]);
+  await expect(page.getByRole('status')).toContainText('Your email is verified. Sign in to make your first app.');
+  await page.getByRole('link', { name: 'Sign in' }).click();
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await press(info, page.getByRole('button', { name: 'Sign in' }));
+  await expect(page).toHaveURL(/\/apps$/);
+  await expect(page.getByText('Start with a template: tables, a form and reports already made, with example records you can take away.')).toBeVisible();
+  await press(info, page.getByRole('link', { name: 'Start with a template' }));
+  // Stage 7's new-app page offers the templates; Load sheets makes the app Loads.
+  await expect(page.getByRole('heading', { name: 'New app' })).toBeVisible();
+  await press(info, page.getByRole('radio', { name: 'Load sheets', exact: true }));
+  await press(info, page.getByRole('button', { name: 'Create' }));
+  await expect(page.getByRole('button', { name: 'Rename app Loads' })).toBeVisible();
+  // The template's own entry form: a load is entered and saved.
+  await press(info, page.getByRole('link', { name: 'Fill in Load entry' }));
+  await expect(page.getByRole('heading', { name: 'Load entry' })).toBeVisible();
+  await pick(page, info, 'Farm unit', 'South 80');
+  await pick(page, info, 'Crop', 'Sweet corn');
+  await pick(page, info, 'Truck', 'Truck 2');
+  await page.getByLabel('Ticket', { exact: true }).fill('T-1004');
+  await page.getByLabel('Gross (lb)', { exact: true }).fill('60000');
+  await page.getByLabel('Tare (lb)', { exact: true }).fill('29880');
+  await press(info, page.getByRole('button', { name: 'Save and add another' }));
+  await expect(page.getByText('Saved T-1004')).toBeVisible();
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'first-load');
+  // Nothing asked for a card on the way, and the account is in its trial.
+  await press(info, page.getByRole('link', { name: 'Account', exact: true }));
+  await expect(page.getByRole('region', { name: 'Plan', exact: true })).toContainText('30 days left in your trial');
 });

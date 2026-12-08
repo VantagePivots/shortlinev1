@@ -110,3 +110,13 @@ test('the plans stack into one block a plan on a narrow phone, and nothing on a 
   const cells = [...dom(sitePage('/pricing', data())).querySelectorAll('tbody td')].map((td) => td.getAttribute('data-label'));
   expect(cells).toEqual(['Records', 'A month', 'Records', 'A month', 'Records', 'A month']);
 });
+
+test('the three pictures are there, are the size the page says, and are small enough for a weak signal', () => {
+  for (const name of ['equipment', 'farm-units', 'load-sheets']) {
+    const bytes = readFileSync(join(__dirname, '../../public/site', `${name}.png`));
+    expect([name, bytes.subarray(1, 4).toString('latin1'), bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([name, 'PNG', 720, 1480]);
+    expect(bytes.length, name).toBeLessThan(200_000);
+  }
+  const img = dom(sitePage('/', data())).querySelector('img')!;
+  expect([img.getAttribute('width'), img.getAttribute('height')]).toEqual(['360', '740']);
+});
