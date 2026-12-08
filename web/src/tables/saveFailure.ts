@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { NOT_ON_FORM, UNKNOWN_FIELD } from '@shortline/shared/forms';
+import { NOT_ON_FORM, RECORD_CHANGED as SOMEONE_ELSE_CHANGED, UNKNOWN_FIELD } from '@shortline/shared/forms';
 import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { isSessionEnded, SESSION_ENDED_SAVE } from '../auth/session';
@@ -109,12 +109,10 @@ export function offersReload(failure: SaveFailure): boolean {
 export const RECORD_CHANGED = 'This record was changed by someone else. Reload shows the saved record; what you typed or added will be replaced.';
 
 /**
- * The server's words for a record whose version moved under the page when it cannot say who moved it. Any other words it
- * sends for a conflict (an automation's change, say) are shown as they come, with the page's own choice after them.
+ * What a form editing one record says after a version conflict whose words came from the server: for a person's change
+ * (the server's `RECORD_CHANGED`), the page's own sentence; any other words (`RECORD_CHANGED_BY_AUTOMATION`, say) are
+ * shown as they come, with the page's own choice after them.
  */
-export const SOMEONE_ELSE_CHANGED = 'Someone else changed this record. Reload to see their changes.';
-
-/** What a form editing one record says after a version conflict whose words came from the server. */
 export function recordChanged(message: string): string {
   return message === SOMEONE_ELSE_CHANGED ? RECORD_CHANGED : `${message} Reload shows the saved record; what you typed or added will be replaced.`;
 }

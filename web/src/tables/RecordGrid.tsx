@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
+import { RECORD_CHANGED } from '@shortline/shared/forms';
 import { mayWrite, rightsOf } from '../access';
 import { AttachmentCell } from '../files/AttachmentCell';
 import { AppScope } from '../people/api';
@@ -9,7 +10,7 @@ import { usePhone } from '../usePhone';
 import { CellEditor } from './CellEditor';
 import { FieldMenu } from './FieldMenu';
 import { sendAgainIfUntouched } from './afterChange';
-import { listNames, maySendAgain, saveFailure, SOMEONE_ELSE_CHANGED, type SaveFailure } from './saveFailure';
+import { listNames, maySendAgain, saveFailure, type SaveFailure } from './saveFailure';
 import { fetchRecord, useRecords, type Sort } from './useRecords';
 import { displayText, filesOf, isCalculated, recordNameField, toWire } from './values';
 
@@ -328,7 +329,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
   // Who changed each locked record, in the server's words when they say more than that someone else did (an automation).
   const conflictWords = (recordId: string) => {
     const words = Object.entries(failed).find(([key, f]) => recordOf(key) === recordId && f.kind === 'conflict')?.[1].message;
-    return words === undefined || words === SOMEONE_ELSE_CHANGED ? null : words;
+    return words === undefined || words === RECORD_CHANGED ? null : words;
   };
   const byOthers = lockedIds.filter((id) => conflictWords(id) === null);
   const told = [...new Set(lockedIds.map(conflictWords).filter((w): w is string => w !== null))];
