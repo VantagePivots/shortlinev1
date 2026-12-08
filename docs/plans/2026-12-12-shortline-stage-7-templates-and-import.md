@@ -5178,7 +5178,7 @@ test.describe(() => {
     await expectNoSidewaysScroll(page, info);
   });
 
-  test('a new table from a spreadsheet: its columns become fields with guessed kinds, one changed and one skipped before anything is made', async ({ page, request }, info) => {
+  test('a new table from a spreadsheet: its columns become fields with guessed kinds, one renamed, one changed and one skipped before anything is made', async ({ page, request }, info) => {
     test.setTimeout(90_000);   // a file is uploaded, checked and imported into a table made for it; WebKit is the slow one
     await signUp(page, request, info);
     const app = await newApp(page, info, 'Yard');
