@@ -148,6 +148,7 @@ export const IMPORT_MESSAGES = {
   separator: 'Choose commas, semicolons or tabs',
   choiceTooLong: `A value in this column is longer than ${IMPORT_LIMITS.maxChoiceChars} characters, so it can't be a choice list. Make it text.`,
   outOfSight: "Your role would not let you see this record once it was added, so it can't be imported",
+  noChoices: 'This column has no values to make choices from. Choose another kind for it, or leave it out.',
 } as const;
 
 /** How a CSV file was read, in words. */

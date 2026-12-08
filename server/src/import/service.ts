@@ -498,12 +498,16 @@ async function judgingTable(deps: ImportDeps, ctx: AccessContext, bulk: BulkAdd,
   const fields = [...bulk.fields].sort((a, b) => a.position - b.position);
   const linked = await linkedTables(deps, ctx, fields.filter((f) => match.some((m) => m.fieldId === f.id)));
   const columns: JudgedColumn[] = [];
+  const gone: Record<string, string> = {};
   for (const m of match) {
     const field = fields.find((f) => f.id === m.fieldId);
     if (!field) continue;
     const target = field.type === 'link' ? linked.get((field.config as LinkConfig | null)?.targetTableId ?? '') ?? null : null;
-    columns.push({ index: m.column, name: names[m.column] ?? '', field, target, by: target ? m.by : null });
+    // A link whose table went between the two reads is no field a column can go into, as `checkedMatch` would have said.
+    if (field.type === 'link' && !target) gone[`match.${m.column}`] = IMPORT_MESSAGES.matchField;
+    columns.push({ index: m.column, name: names[m.column] ?? '', field, target, by: m.by });
   }
+  if (Object.keys(gone).length > 0) throw new AppError('invalid', 'Some fields need attention', gone);
   return { columns, fields, problems: bulk.problems, unseen: bulk.unseen, choices: new Map() };
 }
 
@@ -525,13 +529,17 @@ function judgingNewTable(table: NewTable, names: readonly string[]): Judging {
   return { columns, fields, problems, unseen: null, choices };
 }
 
-/** A new table's choice columns, each the list of its values: refused at its column when it has too many, or one too long to be a choice. */
+/**
+ * A new table's choice columns, each the list of its values: refused at its column when it has none (the designer makes
+ * no choice field without a choice), too many, or one too long to be a choice.
+ */
 function choiceLists(choices: ReadonlyMap<number, KindGuess>): Record<string, string[]> {
   const lists: Record<string, string[]> = {};
   const problems: Record<string, string> = {};
   for (const [column, guess] of choices) {
     const values = guess.choices();
     if (values === null) problems[`fields.${column}`] = IMPORT_MESSAGES.tooManyChoices;
+    else if (values.length === 0) problems[`fields.${column}`] = IMPORT_MESSAGES.noChoices;
     else if (values.some((v) => v.length > IMPORT_LIMITS.maxChoiceChars)) problems[`fields.${column}`] = IMPORT_MESSAGES.choiceTooLong;
     else lists[column] = values;
   }

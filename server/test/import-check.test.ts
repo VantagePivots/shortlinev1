@@ -129,6 +129,22 @@ test('a match that does not hold is refused at its place before the file is read
   expect((await call('GET', `/api/imports/${view.id}`)).json()).toMatchObject({ state: 'uploaded', check: null });
   // `by` on a field that is not a link is not kept.
   expect((await check(view, set(0, { by: s.f.unitName }))).json().match[0]).toEqual({ column: 0, fieldId: s.f.ticket, by: null });
+  // A linked table gone between the read of the fields and the read of the linked tables: its column is refused, not read as empty.
+  const me: Me = { userId: s.ctx.userId, email: 'x@example.com', accountId: s.ctx.accountId, accountName: 'Test Farm', isOwner: true };
+  const pool = new Proxy(s.h.pool, {
+    get(target, key) {
+      if (key === 'query') {
+        return (text: unknown, ...rest: unknown[]) => (/from core\.tables where id = any/.test(String(text))
+          ? Promise.resolve({ rows: [], rowCount: 0 })
+          : (target.query as (...a: unknown[]) => unknown)(text, ...rest));
+      }
+      const value = Reflect.get(target, key, target) as unknown;
+      return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+  await expect(checkImport({ pool, files: s.h.files, log: quiet, store: s.store, reads: new ReadSlots() }, me, view.id, { match: m, sourceVersion: view.sourceVersion }))
+    .rejects.toMatchObject({ code: 'invalid', fields: { 'match.2': M.matchField, 'match.3': M.matchField } });
+  expect((await call('GET', `/api/imports/${view.id}`)).json()).toMatchObject({ state: 'checked' });
 });
 
 test('a new table from a file is checked with the kinds chosen: each column read as its kind, a choice list made of its values, too many of them, or one too long, refused at the column', async () => {
@@ -171,6 +187,15 @@ test('a new table from a file is checked with the kinds chosen: each column read
   // Eighty characters is a choice.
   const fits = await upload(csvOf(['Code'], [['A'], ['x'.repeat(80)]]), 'codes.csv', `/api/apps/${s.ctx.appId}/imports`);
   expect((await send(fits, codes)).json().check).toMatchObject({ ready: 2, problemLines: 0 });
+  // A column with no value at all has nothing to make choices from: refused at its column, where the kind is chosen.
+  const blank = await upload(Buffer.from('Ticket,Crop\r\nT-1,\r\nT-2, \r\n', 'utf8'), 'blank.csv', `/api/apps/${s.ctx.appId}/imports`);
+  const crops = { name: 'Crops', fields: [{ column: 0, skip: false, name: 'Ticket', kind: 'text' }, { column: 1, skip: false, name: 'Crop', kind: 'choice' }] };
+  const empty = await send(blank, crops);
+  expect([empty.statusCode, empty.json().error.fields]).toEqual([422, { 'fields.1': M.noChoices }]);
+  expect((await s.h.pool.query('select state, checked from core.imports where id = $1', [blank.id])).rows).toEqual([{ state: 'uploaded', checked: null }]);
+  // As text, or left out, the same column checks.
+  expect((await send(blank, { ...crops, fields: [crops.fields[0], { ...crops.fields[1], kind: 'text' }] })).json().check).toMatchObject({ ready: 2, problemLines: 0 });
+  expect((await send(blank, { ...crops, fields: [crops.fields[0], { ...crops.fields[1], skip: true }] })).json().check).toMatchObject({ ready: 2, problemLines: 0 });
 });
 
 test('the check says dates were read month first only when one was, counts the numbers it rounded, and passes over a required field that has no column on every line', async () => {
