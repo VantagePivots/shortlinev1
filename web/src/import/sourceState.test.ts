@@ -70,7 +70,7 @@ const at = (name: StateName, to: Partial<SourceState> = {}): SourceState => ({ .
 const atC = { ...C, seen: 'C' };
 const adopt = (announce: boolean): Effect => ({ do: 'adopt', announce });
 const readImport: Effect = { do: 'readImport' };
-const readFile: Effect = { do: 'readFile', asked: ASKED };
+const readFile: Effect = { do: 'readFile', asked: ASKED, version: 1 };
 const reportFile: Effect = { do: 'report', of: 'file' };
 const reportCheck = (current: boolean): Effect => ({ do: 'report', of: 'check', current });
 

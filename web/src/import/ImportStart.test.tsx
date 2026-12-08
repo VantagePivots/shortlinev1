@@ -6,6 +6,7 @@ import { App } from '../App';
 import { SESSION_ENDED_TITLE } from '../auth/session';
 import { FULL_RIGHTS } from '../access';
 import { loads } from '../forms/fixtures';
+import { seeAs } from '../roles/seeAs';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { loadsImport, newImport } from './fixtures';
 import { APP_GONE, fileProblem, KEEP_SCREEN_ON, NOT_SENT, TABLE_GONE } from './ImportStart';
@@ -330,6 +331,24 @@ test('refusals of the upload are said in the server\'s words, and one saying the
   const gone = await screen.findByRole('alert');
   expect(gone).toHaveTextContent(APP_GONE);
   expect(within(gone).getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+});
+
+test('an upload made while seeing the app as a role carries the See-As header, and the server\'s refusal is said in its words with no Try again', async () => {
+  mockApi(base);
+  seeAs.start({ appId: 'app1', appName: 'Hauling', roleId: 'role1', roleName: 'Hauler', userId: null, userName: null, people: [], by: owner.userId });
+  try {
+    renderApp(<App />, '/tables/t12/import');
+    const user = userEvent.setup();
+    await user.upload(await screen.findByLabelText('File'), file('loads.csv'));
+    await user.click(screen.getByRole('button', { name: 'Upload' }));
+    expect(FakeXhr.sent[0]!.headers).toEqual({ 'x-shortline-see-as': 'app1/role1' });
+    FakeXhr.sent[0]!.answer(403, { error: { code: 'forbidden', message: ROLE_MESSAGES.seeingAs } });
+    const said = await screen.findByRole('alert');
+    expect(said).toHaveTextContent(ROLE_MESSAGES.seeingAs);
+    expect(within(said).queryByRole('button', { name: 'Try again' })).toBeNull();
+  } finally {
+    seeAs.stop();
+  }
 });
 
 test('a new table from a file starts from the app: the same page, sent to the app, landing on the new table\'s fields', async () => {

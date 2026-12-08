@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { IMPORT_MESSAGES, NEW_FIELD_KIND_NAMES, NEW_FIELD_KINDS, type NewField, type NewFieldKind } from '@shortline/shared/import';
+import { IMPORT_LIMITS, IMPORT_MESSAGES, NEW_FIELD_KIND_NAMES, NEW_FIELD_KINDS, type ImportView, type NewField, type NewFieldKind } from '@shortline/shared/import';
 import { recordNameField } from '@shortline/shared/formula';
 import type { FieldDef } from '@shortline/shared';
 import { ApiFailure } from '../api/client';
@@ -8,16 +8,13 @@ import { useBarPadding } from '../forms/FormEditor';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { TextField } from '../ui';
-import { IMPORTING, SOURCE_CHANGED, type ImportViewWithSeparator } from './api';
+import { IMPORTING } from './api';
 import { CHECKING, columnValues, examplesText, FirstLines, keptByName } from './ImportMatch';
 import { ImportSource } from './ImportSource';
 import type { Unread } from './reading';
 import { sourceKey } from './sourceControl';
 import { useSourceBound, type SourceBound } from './useSourceBound';
 
-/** The longest a choice may be: the designer's limit (its `MAX_OPTION_LENGTH`), until one shared limit says it. */
-const MAX_OPTION_LENGTH = 80;
-export const CHOICE_TOO_LONG = `A value in this column is longer than ${MAX_OPTION_LENGTH} characters, so it can't be a choice list. Make it text.`;
 /** Asked before the page is left once the person has changed the table's name or a field. */
 export const LEAVE_FIELDS = 'Leave this page? The table name and fields you changed will be lost.';
 /** Under the list: the field the new table's records will be named by. */
@@ -26,7 +23,7 @@ export const NAMED_BY_NUMBER = 'Records will be named by their number until a te
 
 /** Why a column's values, as its first lines show them, cannot be a choice list (one is longer than a choice may be); null when they can. */
 export function choiceProblem(values: readonly string[]): string | null {
-  return values.some((v) => v.trim().length > MAX_OPTION_LENGTH) ? CHOICE_TOO_LONG : null;
+  return values.some((v) => v.trim().length > IMPORT_LIMITS.maxChoiceChars) ? IMPORT_MESSAGES.choiceTooLong : null;
 }
 
 /**
@@ -38,7 +35,7 @@ interface Entry extends NewField { own: boolean; kept: boolean }
 interface Made extends SourceBound { name: string; nameOwn: boolean; entries: Entry[] }
 
 /** The view's own proposal: a field for each column, in order; a column it proposes nothing for is text of its name. */
-function madeFor(view: ImportViewWithSeparator): Made {
+function madeFor(view: ImportView): Made {
   const entries = view.source.columns.map((columnName, column) => {
     const proposed = view.newTable?.fields.find((f) => f.column === column);
     return { column, skip: proposed?.skip ?? false, name: proposed?.name ?? columnName, kind: proposed?.kind ?? 'text', own: false, kept: false };
@@ -51,7 +48,7 @@ function madeFor(view: ImportViewWithSeparator): Made {
  * whose name is in both files exactly once, wherever it now stands, and a table name they typed is kept; the rest is
  * what the view proposes. `kept` says whether any column's change was kept.
  */
-function remade(previous: Made, view: ImportViewWithSeparator): { made: Made; kept: boolean } {
+function remade(previous: Made, view: ImportView): { made: Made; kept: boolean } {
   const fresh = madeFor(view);
   const kept = keptByName(previous.columns, previous.entries, fresh.columns);
   const entries = fresh.entries.map((e) => { const k = kept.get(e.column); return k ? { ...k, kept: true } : e; });
@@ -102,7 +99,7 @@ const NO_MESSAGES: Messages = { columns: {} };
  * name and kind, or skipped), which field will name the records, the file's first lines, and Check. The fields belong to
  * the source they were made for (`useSourceBound`). Two kept fields may not share a name.
  */
-export function ImportFields({ view, unread }: { view: ImportViewWithSeparator; unread: Unread | null }) {
+export function ImportFields({ view, unread }: { view: ImportView; unread: Unread | null }) {
   const statusId = useId();
   const bar = useBarPadding();
   const form = useRef<HTMLFormElement>(null);
@@ -162,7 +159,7 @@ export function ImportFields({ view, unread }: { view: ImportViewWithSeparator; 
     failures.current += 1;
     // Messages about columns the page no longer holds: the check did not go through, and that is all that is said.
     const forAnother = fieldMessages && !stillCurrent && err instanceof ApiFailure && err.fields !== undefined;
-    setFailure({ message: forAnother ? SOURCE_CHANGED : others.length > 0 ? others.join(' ') : failureMessage(err), n: failures.current });
+    setFailure({ message: forAnother ? IMPORT_MESSAGES.sourceChanged : others.length > 0 ? others.join(' ') : failureMessage(err), n: failures.current });
   }
 
   function check(e: FormEvent) {

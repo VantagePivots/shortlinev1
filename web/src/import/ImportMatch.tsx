@@ -1,11 +1,11 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
-import { cannotText, columnName, echoCell, IMPORT_MESSAGES, requiredUnmatchedText, type ColumnMatch, type ImportField } from '@shortline/shared/import';
+import { cannotText, columnName, echoCell, IMPORT_MESSAGES, requiredUnmatchedText, type ColumnMatch, type ImportField, type ImportView } from '@shortline/shared/import';
 import { ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { useBarPadding } from '../forms/FormEditor';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
-import { IMPORTING, SOURCE_CHANGED, type ImportViewWithSeparator } from './api';
+import { IMPORTING } from './api';
 import { ImportSource } from './ImportSource';
 import type { Unread } from './reading';
 import { sourceKey } from './sourceControl';
@@ -29,7 +29,7 @@ export const takenFromText = (field: string, from: string): string => `${field} 
 export const columnValues = (sample: readonly (readonly string[])[], column: number): string[] => sample.map((line) => line[column] ?? '');
 
 /** The match the page starts from: one entry for each column, in order, skipped where the view proposes nothing. */
-export function startingMatch(view: ImportViewWithSeparator): ColumnMatch[] {
+export function startingMatch(view: ImportView): ColumnMatch[] {
   return view.source.columns.map((_, column) => {
     const proposed = view.match?.find((m) => m.column === column);
     return { column, fieldId: proposed?.fieldId ?? null, by: proposed?.by ?? null };
@@ -39,10 +39,10 @@ export function startingMatch(view: ImportViewWithSeparator): ColumnMatch[] {
 /** A column's match, and whether the person chose it (rather than it being proposed). */
 interface Entry extends ColumnMatch { own: boolean }
 /** The match and the source it was made for: the columns' names, how the file was read, and the source's version. */
-export interface Matched { source: string; version: number | undefined; columns: readonly string[]; entries: Entry[] }
+export interface Matched { source: string; version: number; columns: readonly string[]; entries: Entry[] }
 
 /** The view's own proposal, for its source. */
-export const matchedFor = (view: ImportViewWithSeparator): Matched => ({
+export const matchedFor = (view: ImportView): Matched => ({
   source: sourceKey(view), version: view.sourceVersion, columns: view.source.columns,
   entries: startingMatch(view).map((m) => ({ ...m, own: false })),
 });
@@ -74,7 +74,7 @@ export function keptByName<E extends { column: number; own: boolean }>(
  * what the view proposes, except a
  * field a kept choice already has. `kept` says whether any choice was kept.
  */
-export function rematch(previous: Matched, view: ImportViewWithSeparator): { matched: Matched; kept: boolean } {
+export function rematch(previous: Matched, view: ImportView): { matched: Matched; kept: boolean } {
   const fresh = matchedFor(view);
   const offered = new Map(fieldsOf(view).map((f) => [f.id, f]));
   // A choice is kept only of a field the view still offers, and a link's way of finding its record only while offered.
@@ -82,8 +82,7 @@ export function rematch(previous: Matched, view: ImportViewWithSeparator): { mat
     if (entry.fieldId === null) return [[column, entry] as const];
     const field = offered.get(entry.fieldId);
     if (!field) return [];
-    const by = entry.by !== null && field.link?.by.some((b) => b.fieldId === entry.by) ? entry.by : null;
-    return [[column, { ...entry, by }] as const];
+    return [[column, { ...entry, by: offeredBy(field, entry.by) }] as const];
   }));
   const keptFields = new Set([...kept.values()].flatMap((e) => (e.fieldId === null ? [] : [e.fieldId])));
   const entries = fresh.entries.map((e) => kept.get(e.column)
@@ -94,14 +93,19 @@ export function rematch(previous: Matched, view: ImportViewWithSeparator): { mat
 const without = (all: Record<number, string>, column: number): Record<number, string> =>
   Object.fromEntries(Object.entries(all).filter(([key]) => Number(key) !== column));
 
-/** How a link column's text finds its record, as the field now offers it: a way no longer offered is the record's name (null). */
-export const offeredBy = (field: ImportField | undefined, by: string | null): string | null =>
-  (by !== null && field?.link?.by.some((b) => b.fieldId === by) ? by : null);
+/**
+ * How a link column's text finds its record, as the field now offers it: a way it does not offer is the first it does (the
+ * record's name, null, unless that name is hidden from the person); null for a field that is not a link.
+ */
+export const offeredBy = (field: ImportField | undefined, by: string | null): string | null => {
+  const ways = field?.link?.by ?? [];
+  return ways.some((b) => b.fieldId === by) ? by : ways[0]?.fieldId ?? null;
+};
 
-const fieldsOf = (view: ImportViewWithSeparator): ImportField[] => (view.target.kind === 'table' ? view.target.fields : []);
+const fieldsOf = (view: ImportView): ImportField[] => (view.target.kind === 'table' ? view.target.fields : []);
 
 /** The heading and box of the file's first lines, the column heads its columns' names; the box scrolls inside itself. */
-export function FirstLines({ view }: { view: ImportViewWithSeparator }) {
+export function FirstLines({ view }: { view: ImportView }) {
   const id = useId();
   return (
     <>
@@ -127,7 +131,7 @@ export function FirstLines({ view }: { view: ImportViewWithSeparator }) {
  * fields that take none, the file's first lines, and Check. A field goes to one column at most. The match belongs to the
  * source it was made for: when the import shows another (read again here or anywhere else), it is made again for it.
  */
-export function ImportMatch({ view, unread }: { view: ImportViewWithSeparator; unread: Unread | null }) {
+export function ImportMatch({ view, unread }: { view: ImportView; unread: Unread | null }) {
   const statusId = useId();
   const bar = useBarPadding();
   const [messages, setMessages] = useState<Record<number, string>>({});
@@ -186,7 +190,7 @@ export function ImportMatch({ view, unread }: { view: ImportViewWithSeparator; u
     if (fieldMessages) setMessages(atColumns);
     failures.current += 1;
     const forAnother = fieldMessages && !stillCurrent && err instanceof ApiFailure && err.fields !== undefined;
-    setFailure({ message: forAnother ? SOURCE_CHANGED : others.length > 0 ? others.join(' ') : failureMessage(err), n: failures.current });
+    setFailure({ message: forAnother ? IMPORT_MESSAGES.sourceChanged : others.length > 0 ? others.join(' ') : failureMessage(err), n: failures.current });
   }
 
   function check(e: FormEvent) {

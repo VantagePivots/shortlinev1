@@ -1,14 +1,14 @@
 import { QueryClient } from '@tanstack/react-query';
-import { IMPORT_MESSAGES } from '@shortline/shared/import';
+import { IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
 import { ApiFailure } from '../api/client';
 import { mockApi, mockApiGated } from '../test-utils';
-import { fetchImport, importKey, SOURCE_CHANGED, type ImportViewWithSeparator } from './api';
+import { fetchImport, importKey } from './api';
 import { loadsImport } from './fixtures';
 import { heldOf, sourceControl, sourceKey, type SourcePage } from './sourceControl';
 
 /** The same import with the file read since as its other sheet. */
-const otherSheet: ImportViewWithSeparator = { ...loadsImport, sourceVersion: 2, source: { ...loadsImport.source, sheet: 1 } };
-const checked: ImportViewWithSeparator = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
+const otherSheet: ImportView = { ...loadsImport, sourceVersion: 2, source: { ...loadsImport.source, sheet: 1 } };
+const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
 const KEY = importKey('imp1');
 const BODY = { match: loadsImport.match! };
 const gets = () => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/imports/imp1') && (c[1]?.method ?? 'GET') === 'GET').length;
@@ -46,10 +46,10 @@ test('a view put under the import\'s key while a check is out, which no page has
   gate('POST /api/imports/imp1/check').release();
   await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1));
   const [err, current] = failed.mock.calls[0]!;
-  expect([err instanceof ApiFailure && err.code, (err as ApiFailure).message, current]).toEqual(['conflict', SOURCE_CHANGED, false]);
+  expect([err instanceof ApiFailure && err.code, (err as ApiFailure).message, current]).toEqual(['conflict', IMPORT_MESSAGES.sourceChanged, false]);
   expect(done).toEqual(['adopt v2, said under the list']);
   expect(gets()).toBe(1);
-  expect(client.getQueryData<ImportViewWithSeparator>(KEY)).toMatchObject({ state: 'uploaded', sourceVersion: 2 });
+  expect(client.getQueryData<ImportView>(KEY)).toMatchObject({ state: 'uploaded', sourceVersion: 2 });
   expect(control.state()).toMatchObject({ phase: 'sure', out: null, source: sourceKey(otherSheet), version: 2 });
   expect(checks()).toEqual([{ sourceVersion: 1, ...BODY }]);
 });

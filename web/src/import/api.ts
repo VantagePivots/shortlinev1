@@ -1,30 +1,16 @@
 import type { QueryClient } from '@tanstack/react-query';
-import type { ImportCheckInput, ImportRunInput, ImportSource, ImportSourceInput, ImportView } from '@shortline/shared/import';
+import type { ColumnMatch, CsvSeparator, ImportCheckInput, ImportRunInput, ImportSourceInput, ImportView, NewTable } from '@shortline/shared/import';
 import { api, download } from '../api/client';
 
-// The separator a CSV file was read with, as an import is answered (null for a workbook), and the one asked for when the
-// file is read again. Typed here, in this one place, until the shared import types carry it.
-export type CsvSeparator = ',' | ';' | '\t';
-export type ImportViewWithSeparator = ImportView & { source: ImportSource & { separator: CsvSeparator | null }; sourceVersion?: number };
-export type ImportSourceInputWithSeparator = ImportSourceInput & { separator?: CsvSeparator };
-// `sourceVersion` changes whenever the file is read again with another sheet, first-line choice or separator. A check
-// sends the one its match or fields were made for, and is answered 409 `conflict` (`SOURCE_CHANGED`) when the import's
-// differs. Typed here, as the separator is, until the shared import types carry it.
-export type ImportCheckInputWithVersion = ImportCheckInput & { sourceVersion?: number };
-/** An import sends the version of the check it was shown, and is refused as a check is when the import's differs. */
-export type ImportRunInputWithVersion = ImportRunInput & { sourceVersion?: number };
-/** The server's words for a check made for a source the file is no longer read as. */
-export const SOURCE_CHANGED = 'The file was read again since this page was opened. Look over the matches and press Check again.';
+/** What a page's Check sends of its own: the match, or the new table. The source's version is added as it goes out. */
+export type CheckBody = { match: ColumnMatch[] } | { newTable: NewTable };
 /** Said when a read of the file again went unanswered and the import could not be read since: Check waits for it. */
 export const SOURCE_UNSURE = 'The file may have been read again. Read the import again before you check.';
 /** Said before the failure when an import read earlier is still drawn beneath it. */
 export const IMPORT_UNREAD = "The import couldn't be read again, so what is shown may be out of date.";
 
-/** The separator a CSV file was read with; null for a workbook, and for an answer that leaves it out. */
-export const separatorOf = (view: ImportViewWithSeparator): CsvSeparator | null =>
-  (view.source.format === 'csv' ? view.source.separator ?? null : null);
-/** What a check sends of the source its match or fields were made for: its version, when the import gives one. */
-export const versionOf = (version: number | undefined) => (version === undefined ? {} : { sourceVersion: version });
+/** The separator a CSV file was read with; null for a workbook. */
+export const separatorOf = (view: ImportView): CsvSeparator | null => (view.source.format === 'csv' ? view.source.separator : null);
 
 /** Where a file is imported: into a table, or into a new table of an app. */
 export type ImportPlace = { tableId: string } | { appId: string };
@@ -36,16 +22,16 @@ export const importKey = (importId: string) => ['import', importId] as const;
 /** Where a file is uploaded for its place. */
 export const importUploadPath = (place: ImportPlace): string =>
   ('tableId' in place ? `/api/tables/${seg(place.tableId)}/imports` : `/api/apps/${seg(place.appId)}/imports`);
-export const fetchImport = (importId: string) => api<ImportViewWithSeparator>('GET', importPath(importId));
-export const setImportSource = (importId: string, input: ImportSourceInputWithSeparator) =>
-  api<ImportViewWithSeparator>('PUT', `${importPath(importId)}/source`, input);
-export const checkImport = (importId: string, input: ImportCheckInputWithVersion) => api<ImportViewWithSeparator>('POST', `${importPath(importId)}/check`, input);
-export const runImport = (importId: string, input: ImportRunInputWithVersion) => api<ImportViewWithSeparator>('POST', `${importPath(importId)}/run`, input);
+export const fetchImport = (importId: string) => api<ImportView>('GET', importPath(importId));
+export const setImportSource = (importId: string, input: ImportSourceInput) =>
+  api<ImportView>('PUT', `${importPath(importId)}/source`, input);
+export const checkImport = (importId: string, input: ImportCheckInput) => api<ImportView>('POST', `${importPath(importId)}/check`, input);
+export const runImport = (importId: string, input: ImportRunInput) => api<ImportView>('POST', `${importPath(importId)}/run`, input);
 /**
  * Reads the import afresh into the cache, with a request of its own, and gives it; null when it could not be read, or
  * when `held` (`sameCache`) says the cache is no longer the one the caller's request went out from: then nothing is read.
  */
-export async function readImportAgain(queryClient: QueryClient, importId: string, held?: () => boolean): Promise<ImportViewWithSeparator | null> {
+export async function readImportAgain(queryClient: QueryClient, importId: string, held?: () => boolean): Promise<ImportView | null> {
   try {
     if (held && !held()) return null;
     // A read already out may have been sent before the file was read again: its answer is not taken for this one.

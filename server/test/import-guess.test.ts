@@ -117,6 +117,9 @@ test('no column is matched by an empty key, by a problem file\'s column, or to a
   expect(proposeMatch(['Ticket'], [], [field('Ticket', 'text')])).toEqual([{ column: 0, fieldId: 'f_ticket', by: null }]);
   expect(proposeMatch(['Farm', 'Hauled'], ['text', 'date'], [field('Farm', 'link', { link: { tableName: 'Farms', by: [{ fieldId: null, name: 'Its name' }] } })]))
     .toEqual([{ column: 0, fieldId: 'f_farm', by: null }, { column: 1, fieldId: null, by: null }]);
+  // A link whose records' name is hidden from the importer offers no `Its name`: its text is proposed as naming the first way it offers.
+  expect(proposeMatch(['Farm'], ['text'], [field('Farm', 'link', { link: { tableName: 'Farms', by: [{ fieldId: 'f_code', name: 'Code' }, { fieldId: 'f_name', name: 'Name' }] } })]))
+    .toEqual([{ column: 0, fieldId: 'f_farm', by: 'f_code' }]);
   expect(proposeNewTable('a.csv', ['x', 'y'], ['text', 'user' as 'text']).fields.map((f) => f.kind)).toEqual(['text', 'text']);
 });
 

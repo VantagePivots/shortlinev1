@@ -1,12 +1,11 @@
-import { BY_RECORD_NAME, IMPORT_MESSAGES as M, linkProblem, type ImportField } from '@shortline/shared/import';
-import type { ImportViewWithSeparator } from './api';
+import { BY_RECORD_NAME, IMPORT_MESSAGES as M, linkProblem, type ImportField, type ImportView } from '@shortline/shared/import';
 
 const field = (id: string, name: string, type: ImportField['type'], extra: Partial<ImportField> = {}): ImportField =>
   ({ id, name, type, required: false, options: null, link: null, ...extra });
 const LOAD_FIELDS = ['f_ticket', 'f_date', 'f_unit', 'f_truck', 'f_gross', 'f_tare'];
 
 /** `loads 2025.xlsx` for the table Loads: 4,000 lines, the first six columns matched by name, Net and Unit skipped. */
-export const loadsImport: ImportViewWithSeparator = {
+export const loadsImport: ImportView = {
   id: 'imp1', appId: 'app1', state: 'uploaded', sourceVersion: 1,
   target: { kind: 'table', tableId: 't12', tableName: 'Loads', fields: [
     field('f_ticket', 'Ticket', 'text'), field('f_date', 'Date', 'date'),
@@ -25,7 +24,7 @@ export const loadsImport: ImportViewWithSeparator = {
 };
 
 /** `Deliveries 2025.csv` made a new table: 3 lines separated by commas, five columns with their guessed kinds. */
-export const newImport: ImportViewWithSeparator = {
+export const newImport: ImportView = {
   id: 'imp2', appId: 'app1', state: 'uploaded', sourceVersion: 1, target: { kind: 'new' },
   source: { format: 'csv', fileName: 'Deliveries 2025.csv', size: 160, sheets: [], sheet: 0, firstLineNames: true, separator: ',',
     columns: ['Ticket', 'Hauled', 'Crop', 'Tons', 'Paid'],
@@ -39,11 +38,11 @@ export const newImport: ImportViewWithSeparator = {
 };
 
 /** `loads 2025.xlsx` checked: 3,988 lines ready and 12 with problems, of which the first three are listed. */
-export const checkedImport: ImportViewWithSeparator = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, monthFirst: true, rounded: 3, first: [
+export const checkedImport: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, monthFirst: true, rounded: 3, first: [
   { line: 17, column: 'Date', text: '13/45/2025', message: M.notDate },
   { line: 301, column: 'Farm Unit', text: 'North 4O', message: linkProblem(0, 'Farm Units') },
   { line: 302, column: 'Gross', text: null, message: 'This field is required' }] } };
 /** The same, imported: 3,988 records added to Loads. */
-export const doneImport: ImportViewWithSeparator = { ...checkedImport, state: 'imported', result: { added: 3988, tableId: 't12', tableName: 'Loads' } };
+export const doneImport: ImportView = { ...checkedImport, state: 'imported', result: { added: 3988, tableId: 't12', tableName: 'Loads' } };
 /** The same, while its run is out: the server says it is importing. */
-export const importingImport: ImportViewWithSeparator = { ...checkedImport, state: 'importing' };
+export const importingImport: ImportView = { ...checkedImport, state: 'importing' };

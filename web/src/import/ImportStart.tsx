@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AppDef } from '@shortline/shared';
 import { fileExtension, formatBytes } from '@shortline/shared/files';
-import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
+import { IMPORT_LIMITS, IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
 import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { designsApp, rightsOf } from '../access';
 import { api, ApiFailure } from '../api/client';
@@ -17,7 +17,7 @@ import { NotFound } from '../tables/TablePage';
 import { fetchTable, tableKey } from '../tables/useRecords';
 import { ARRIVED, ReadFailure, useArrived, useFocusOnce, useReadAgain } from '../reading';
 import { sameCache } from './kept';
-import { importKey, READING_FILE, importPage, importUploadPath, type ImportPlace, type ImportViewWithSeparator } from './api';
+import { importKey, READING_FILE, importPage, importUploadPath, type ImportPlace } from './api';
 
 export const IMPORT_HINT = `Choose a .csv or .xlsx file of up to ${IMPORT_LIMITS.maxFileBytes / 1_048_576} MB and ${
   IMPORT_LIMITS.maxLines.toLocaleString('en-US')} lines. Nothing is added until you have checked it.`;
@@ -216,7 +216,7 @@ function UploadForm({ place }: { place: ImportPlace }) {
     setScreenKept(true);
     askScreen(current);
     document.addEventListener('visibilitychange', current.onShown);
-    postFile<ImportViewWithSeparator>(importUploadPath(place), chosen, null, {
+    postFile<ImportView>(importUploadPath(place), chosen, null, {
       signal: current.controller.signal,
       onProgress: (sent, total) => { if (attempt.current === current) setSending({ sent, total }); },
     }).then((view) => {

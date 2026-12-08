@@ -1,17 +1,39 @@
 import { useRef, useSyncExternalStore } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { useIsMutating, useQuery, useQueryClient } from '@tanstack/react-query';
-import { IMPORT_MESSAGES, linesText } from '@shortline/shared/import';
+import { IMPORT_MESSAGES, linesText, type ImportView } from '@shortline/shared/import';
 import { ApiFailure } from '../api/client';
 import { Page } from '../ui';
 import { ARRIVED, ReadFailure, useArrived, useFocusOnce, useReadAgain } from '../reading';
-import { fetchImport, importCheckPage, importDonePage, importKey, runKey, type ImportViewWithSeparator } from './api';
+import { fetchImport, importCheckPage, importDonePage, importKey, runKey } from './api';
 import { ImportFields } from './ImportFields';
 import { ImportMatch } from './ImportMatch';
 import { runUnsureState, subscribeRunUnsure } from './kept';
 import { unreadOver, useDataNow, useSaid, type Unread } from './reading';
 
 export const LOADING_IMPORT = 'Loading the import...';
+
+/** The way back from an import: to its table, or to its app for a new table. */
+export const backFrom = (view: ImportView): { to: string; label: string } => (view.target.kind === 'table'
+  ? { to: `/tables/${encodeURIComponent(view.target.tableId)}`, label: `Back to ${view.target.tableName}` }
+  : { to: `/apps/${encodeURIComponent(view.appId)}`, label: 'Back to the app' });
+
+/** A read of the import the server refused in its own words (`forbidden`: the uploader's role may no longer add, say). */
+export const refusedRead = (err: unknown): err is ApiFailure => err instanceof ApiFailure && err.code === 'forbidden';
+
+/**
+ * An import its uploader may no longer work on: the server's words, and the way back (to its table when it was read
+ * before), with no Try again, since reading it again is refused the same way until someone changes the person's role.
+ */
+export function ImportRefused({ error, view }: { error: ApiFailure; view: ImportView | undefined }) {
+  const back = view ? backFrom(view) : { to: '/', label: 'Back to your apps' };
+  return (
+    <Page title="Import">
+      <p role="alert" className="form-alert">{error.message}</p>
+      <Link className="button" to={back.to}>{back.label}</Link>
+    </Page>
+  );
+}
 
 /** One import (`/imports/:importId`): read, then its heading, its file's name and lines, and the step its target calls for. */
 export function ImportPage() {
@@ -32,10 +54,11 @@ function ImportRead({ importId }: { importId: string }) {
   if (runOut || runDoubt !== undefined) sawRun.current = true;
 
   // The import as it now is: a page that read the file again is drawn with that answer at once.
-  const view = useDataNow<ImportViewWithSeparator>(importKey(importId));
+  const view = useDataNow<ImportView>(importKey(importId));
   if (view?.state === 'imported') return <Navigate to={importDonePage(importId)} replace state={sawRun.current ? ARRIVED : undefined} />;
   // A run is out: the check page says so and follows it.
   if (view?.state === 'importing') return <Navigate to={importCheckPage(importId)} replace />;
+  if (refusedRead(query.error)) return <ImportRefused error={query.error} view={view} />;
   if (query.error instanceof ApiFailure && query.error.code === 'not_found') {
     // An import that is not there is no longer kept: older than a day, discarded, or pushed out by newer ones. One read
     // before and still remembered is not drawn over that.
@@ -57,13 +80,11 @@ function ImportRead({ importId }: { importId: string }) {
  * said when it sent the person back here (`said`); then, for a table, matching the file's columns to its fields, and for
  * a new table the fields its columns become. `unread` is a read of the import that failed over the view drawn.
  */
-function ImportShell({ view, focusHeading, said, unread }: { view: ImportViewWithSeparator; focusHeading: boolean; said: string | null; unread: Unread | null }) {
+function ImportShell({ view, focusHeading, said, unread }: { view: ImportView; focusHeading: boolean; said: string | null; unread: Unread | null }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useFocusOnce(heading, focusHeading);
   const { target } = view;
-  const back = target.kind === 'table'
-    ? { to: `/tables/${encodeURIComponent(target.tableId)}`, label: `Back to ${target.tableName}` }
-    : { to: `/apps/${encodeURIComponent(view.appId)}`, label: 'Back to the app' };
+  const back = backFrom(view);
   return (
     <section className="page import-page">
       <Link className="back" to={back.to}>{back.label}</Link>

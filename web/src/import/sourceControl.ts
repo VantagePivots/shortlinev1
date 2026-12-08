@@ -1,19 +1,16 @@
 import type { QueryClient } from '@tanstack/react-query';
-import type { ImportCheckInput } from '@shortline/shared/import';
+import { IMPORT_MESSAGES, type ImportCheckInput, type ImportView } from '@shortline/shared/import';
 import { ApiFailure, refusedByServer } from '../api/client';
 import { isSessionEnded } from '../auth/session';
-import {
-  checkImport, discardImport, importKey, readImportAgain, separatorOf, setImportSource, SOURCE_CHANGED, versionOf, type ImportCheckInputWithVersion,
-  type ImportViewWithSeparator,
-} from './api';
+import { checkImport, discardImport, importKey, readImportAgain, separatorOf, setImportSource, type CheckBody } from './api';
 import { sameImport, whenImportOver } from './kept';
 import { next, settled, starting, type Asked, type Effect, type Held, type Run, type SourceEvent, type SourceState } from './sourceState';
 
 /** What a match belongs to: the source's version, the sheet, the first-line choice, the separator and the columns' names. */
-export const sourceKey = (view: ImportViewWithSeparator): string =>
-  JSON.stringify([view.sourceVersion ?? null, view.source.sheet, view.source.firstLineNames, separatorOf(view), view.source.columns]);
+export const sourceKey = (view: ImportView): string =>
+  JSON.stringify([view.sourceVersion, view.source.sheet, view.source.firstLineNames, separatorOf(view), view.source.columns]);
 /** A view's source, as a page holds it. */
-export const heldOf = (view: ImportViewWithSeparator): Held => ({ source: sourceKey(view), version: view.sourceVersion });
+export const heldOf = (view: ImportView): Held => ({ source: sourceKey(view), version: view.sourceVersion });
 
 /**
  * A refusal the server stated in its own words: what was asked was not done. Anything else may have been. Unlike
@@ -21,12 +18,12 @@ export const heldOf = (view: ImportViewWithSeparator): Held => ({ source: source
  */
 const statedRefusal = (err: unknown): boolean => refusedByServer(err) && err.code !== 'busy';
 /** What a check that passed says when the page holds another source than it was made for. */
-const CHECKED_ANOTHER = new ApiFailure('conflict', SOURCE_CHANGED, undefined, 409);
+const CHECKED_ANOTHER = new ApiFailure('conflict', IMPORT_MESSAGES.sourceChanged, undefined, 409);
 
 /** What a drawn page lets the control do to it. */
 export interface SourcePage {
   /** Makes the page's choices again for `view`; `announce` says it under the list, otherwise the source part says it. */
-  adopt(view: ImportViewWithSeparator, announce: boolean): void;
+  adopt(view: ImportView, announce: boolean): void;
   /** The read of the file again failed. */
   fileFailed(err: unknown): void;
   /** The check failed; `current` says the page still holds the source it was made for. */
@@ -51,7 +48,7 @@ export interface SourceControl {
   /** A page is drawn, its choices made for `held`; returns what to call when it is left. */
   attach(page: SourcePage, held: Held): () => void;
   /** A view is seen under the import's key. */
-  seen(view: ImportViewWithSeparator): void;
+  seen(view: ImportView): void;
   /** Reads the file again as asked; false when the state has no place for it. */
   ask(asked: Asked): boolean;
   tryAgain(): void;
@@ -60,7 +57,7 @@ export interface SourceControl {
    * Check pressed on a page showing the source `shown`: when it may go out, `input` gives its body, sent with the
    * version of the source held; a failure is given to the pages drawn, with whether they still hold the source checked.
    */
-  check(shown: string, input: () => ImportCheckInput): void;
+  check(shown: string, input: () => CheckBody): void;
   /** Choose another file pressed. */
   discard(): void;
   /** What the page knows of the import's run: none out, out, or ended with an end not known. */
@@ -68,7 +65,7 @@ export interface SourceControl {
 }
 
 /** What an event brings with it for the effects it calls for. */
-interface Given { view?: ImportViewWithSeparator; err?: unknown; input?: () => ImportCheckInput }
+interface Given { view?: ImportView; err?: unknown; input?: () => CheckBody }
 
 /** Where a control is kept: `keep` and `release` put it in and take it out of its client's map; `dead` says its import left the cache. */
 interface Kept { keep(): void; release(): void; dead(): boolean }
@@ -102,9 +99,9 @@ function makeControl(queryClient: QueryClient, importId: string, held: Held, kep
       // Dead meanwhile (a clear while a read was waited on): nothing is written, sent or said.
       if (kept.dead() && !forgot) return;
       switch (effect.do) {
-        case 'readFile': void readFile(effect.asked); break;
+        case 'readFile': void readFile(effect.asked, effect.version); break;
         case 'readImport': await readImport(); break;
-        case 'check': if (given.input) void sendCheck({ ...versionOf(effect.version), ...given.input() }); break;
+        case 'check': if (given.input) void sendCheck({ ...given.input(), sourceVersion: effect.version }); break;
         case 'discard': void sendDiscard(); break;
         case 'adopt': if (given.view) for (const page of [...pages]) page.adopt(given.view, effect.announce); break;
         case 'keep': if (given.view) queryClient.setQueryData(importKey(importId), given.view); break;
@@ -131,16 +128,18 @@ function makeControl(queryClient: QueryClient, importId: string, held: Held, kep
    * page holds: a view can be put there and the next thing dealt with before any page has drawn it.
    */
   function catchUp() {
-    const view = queryClient.getQueryData<ImportViewWithSeparator>(importKey(importId));
+    const view = queryClient.getQueryData<ImportView>(importKey(importId));
     if (view) seen(view);
   }
-  function seen(view: ImportViewWithSeparator) {
+  function seen(view: ImportView) {
     void dispatch({ type: 'viewArrived', ...heldOf(view) }, { view });
   }
 
-  async function readFile(asked: Asked) {
-    const input = { sheet: asked.sheet, firstLineNames: asked.firstLineNames, ...(asked.separator !== null ? { separator: asked.separator } : {}) };
-    let answer: ImportViewWithSeparator;
+  async function readFile(asked: Asked, version: number) {
+    const input = {
+      sheet: asked.sheet, firstLineNames: asked.firstLineNames, ...(asked.separator !== null ? { separator: asked.separator } : {}), sourceVersion: version,
+    };
+    let answer: ImportView;
     try {
       answer = await setImportSource(importId, input);
     } catch (err) {
@@ -159,8 +158,8 @@ function makeControl(queryClient: QueryClient, importId: string, held: Held, kep
     else await dispatch({ type: 'importFailed' });
   }
 
-  async function sendCheck(input: ImportCheckInputWithVersion) {
-    let answer: ImportViewWithSeparator;
+  async function sendCheck(input: ImportCheckInput) {
+    let answer: ImportView;
     try {
       answer = await checkImport(importId, input);
     } catch (err) {
@@ -251,7 +250,7 @@ function makeControl(queryClient: QueryClient, importId: string, held: Held, kep
 const controls = new WeakMap<QueryClient, Map<string, SourceControl>>();
 
 /** The control of the import `view` is of: the one already kept for it, or a new one that starts sure of the view's source. */
-export function sourceControl(queryClient: QueryClient, view: ImportViewWithSeparator): SourceControl {
+export function sourceControl(queryClient: QueryClient, view: ImportView): SourceControl {
   let ofClient = controls.get(queryClient);
   if (!ofClient) {
     ofClient = new Map();

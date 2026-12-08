@@ -3,12 +3,13 @@ import { defaultScheduler, notifyManager, QueryClient, QueryClientProvider } fro
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
+import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { CUT_SHORT } from '../api/client';
 import { App } from '../App';
 import { loads } from '../forms/fixtures';
 import { AuthProvider } from '../auth/AuthProvider';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
-import { importKey, SOURCE_CHANGED, type ImportViewWithSeparator } from './api';
+import { importKey } from './api';
 import { checkedImport, doneImport, importingImport, loadsImport } from './fixtures';
 import { runUnsureState } from './kept';
 import { IMPORT_UNSURE, NOTHING_ADDED, POLL_MS, RUN_UNFINISHED } from './ImportCheck';
@@ -44,7 +45,7 @@ test('the check page says how many lines are ready and how many are not, each pr
   expect(screen.getByText('loads 2025.xlsx, 4,000 lines')).toBeInTheDocument();
 });
 
-test('a check with nothing wrong shows no list and no file; one with nothing ready holds Import and says why; 100 shown of more says where the rest are', async () => {
+test('a check with nothing wrong shows no list and no file; one with nothing ready offers no Import and says why; 100 shown of more says where the rest are', async () => {
   const clean: ImportView = { ...checkedImport, check: { ready: 4000, problemLines: 0, first: [], monthFirst: false, rounded: 0 } };
   mockApi({ ...base, 'GET /api/imports/imp1': { body: clean } });
   const first = renderApp(<App />, '/imports/imp1/check');
@@ -58,14 +59,13 @@ test('a check with nothing wrong shows no list and no file; one with nothing rea
   const none: ImportView = { ...checkedImport, check: { ready: 0, problemLines: 212, first: problems, monthFirst: false, rounded: 0 } };
   mockApi({ ...base, 'GET /api/imports/imp1': { body: none } });
   renderApp(<App />, '/imports/imp1/check');
-  const user = userEvent.setup();
   expect(await screen.findByText('0 lines are ready and 212 have problems.')).toBeInTheDocument();
   expect(screen.getByText('Showing the first 100 problems. The file of problem lines has all 212 lines.')).toBeInTheDocument();
-  const button = screen.getByRole('button', { name: 'Import the 0 ready records' });
-  expect(button).toHaveAttribute('aria-disabled', 'true');
+  // The server would refuse a run with no ready line: the page offers none, and the ways on are matching again or the file of problem lines.
+  expect(screen.queryByRole('button', { name: /^Import the / })).toBeNull();
   expect(barStatus()).toHaveTextContent('No line is ready to import.');
-  await user.click(button);
-  expect(posts('/run')).toEqual([]);
+  expect(screen.getByRole('link', { name: 'Back to matching' })).toHaveAttribute('href', '/imports/imp1');
+  expect(screen.getByRole('button', { name: 'Download the problem lines' })).toBeInTheDocument();
 });
 
 test('Import sends the number shown, is held and says so while it is out, and lands on the result with focus on its heading', async () => {
@@ -129,8 +129,8 @@ test('when things changed since the check nothing was added: the page says so an
 });
 
 test('Import refused because the file was read again since the check: the import is read again and the person is back at matching with the server\'s words', async () => {
-  const reread: ImportViewWithSeparator = { ...loadsImport, sourceVersion: 2, source: { ...loadsImport.source, sheet: 1 } };
-  const routes = { ...base, 'POST /api/imports/imp1/run': error(409, 'conflict', SOURCE_CHANGED) };
+  const reread: ImportView = { ...loadsImport, sourceVersion: 2, source: { ...loadsImport.source, sheet: 1 } };
+  const routes = { ...base, 'POST /api/imports/imp1/run': error(409, 'conflict', IMPORT_MESSAGES.sourceChanged) };
   const gate = mockApiGated(routes, ['POST /api/imports/imp1/run']);
   renderApp(<App />, '/imports/imp1/check');
   const user = userEvent.setup();
@@ -139,7 +139,7 @@ test('Import refused because the file was read again since the check: the import
   gate('POST /api/imports/imp1/run').release();
   const heading = await screen.findByRole('heading', { name: 'Match columns' });
   await act(() => vi.waitFor(() => expect(heading).toHaveFocus()));
-  expect(screen.getByRole('alert')).toHaveTextContent(SOURCE_CHANGED);
+  expect(screen.getByRole('alert')).toHaveTextContent(IMPORT_MESSAGES.sourceChanged);
   expect(screen.getByLabelText('Sheet')).toHaveValue('1');
   expect(posts('/run')).toEqual([{ ready: 3988, sourceVersion: 1 }]);
 });
@@ -362,7 +362,7 @@ test('the page can be left while the import runs: it goes on, and coming back to
   expect(await screen.findByRole('heading', { name: 'Your apps' })).toBeInTheDocument();
   routes['GET /api/imports/imp1'] = { body: doneImport };
   gate('POST /api/imports/imp1/run').release();
-  await act(() => vi.waitFor(() => expect(client.getQueryData<ImportViewWithSeparator>(importKey('imp1'))?.state).toBe('imported')));
+  await act(() => vi.waitFor(() => expect(client.getQueryData<ImportView>(importKey('imp1'))?.state).toBe('imported')));
   // The person stays where they went.
   expect(screen.getByRole('heading', { name: 'Your apps' })).toBeInTheDocument();
   expect(posts('/run')).toHaveLength(1);
@@ -435,6 +435,50 @@ test('while the problem file is fetched its button is held and says so, and a se
     expect(await screen.findByText('The download has started.')).toBeInTheDocument();
     expect(button).not.toHaveAttribute('aria-disabled');
     expect(fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/problems'))).toHaveLength(1);
+  } finally {
+    URL.createObjectURL = originals.create;
+    URL.revokeObjectURL = originals.revoke;
+    HTMLAnchorElement.prototype.click = originals.click;
+  }
+});
+
+test('the problem file has one address per import: the import is read first, so a check made since elsewhere is shown, and the file handed over is that check\'s', async () => {
+  const csv = 'Line in file,What to fix\r\n';
+  const since: ImportView = { ...checkedImport, check: { ready: 3993, problemLines: 7, first: [{ line: 17, column: 'Date', text: '13/45/2025', message: IMPORT_MESSAGES.notDate }], monthFirst: true, rounded: 3 } };
+  let read = checkedImport;
+  const order: string[] = [];
+  fetchMock.mockResponse(async (req) => {
+    const path = new URL(req.url, 'http://localhost').pathname;
+    if (path === '/api/me') return JSON.stringify(owner);
+    if (path === '/api/apps') return JSON.stringify([{ id: 'app1', name: 'Hauling' }]);
+    if (path === '/api/imports/imp1') {
+      order.push('import');
+      return JSON.stringify(read);
+    }
+    if (path === '/api/imports/imp1/problems') {
+      order.push('problems');
+      return { status: 200, body: csv, headers: { 'Content-Disposition': 'attachment; filename="p.csv"', 'X-File-Size': String(csv.length) } };
+    }
+    return { status: 404, body: JSON.stringify({ error: { code: 'not_found', message: 'unmocked' } }) };
+  });
+  const originals = { create: URL.createObjectURL, revoke: URL.revokeObjectURL, click: HTMLAnchorElement.prototype.click };
+  URL.createObjectURL = () => 'blob:problems';
+  URL.revokeObjectURL = () => undefined;
+  HTMLAnchorElement.prototype.click = () => undefined;
+  try {
+    renderApp(<App />, '/imports/imp1/check');
+    const user = userEvent.setup();
+    const button = await screen.findByRole('button', { name: 'Download the problem lines' });
+    expect(screen.getByText('3,988 lines are ready and 12 have problems.')).toBeInTheDocument();
+    // Checked again in another tab: the one address now serves that check's file.
+    read = since;
+    order.length = 0;
+    await user.click(button);
+    expect(await screen.findByText('The download has started.')).toBeInTheDocument();
+    expect(order).toEqual(['import', 'problems']);
+    expect(screen.getByText('3,993 lines are ready and 7 have problems.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Import the 3,993 ready records' })).toBeInTheDocument();
+    expect(button).toHaveFocus();
   } finally {
     URL.createObjectURL = originals.create;
     URL.revokeObjectURL = originals.revoke;
@@ -914,4 +958,20 @@ test('(b) the same, and a read that finds it as checked frees Check and says, on
   await act(() => vi.waitFor(() => expect(part.getByRole('status')).toHaveTextContent(NOTHING_ADDED)));
   expect(screen.getAllByText(NOTHING_ADDED)).toHaveLength(1);
   expect(posts('/run')).toHaveLength(1);
+});
+
+test('the check and the result of an import whose uploader\'s role may no longer add say the server\'s words, with the way back and no Try again', async () => {
+  mockApi({ ...base, 'GET /api/imports/imp1': error(403, 'forbidden', ROLE_MESSAGES.cantAdd) });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(importKey('imp1'), checkedImport);
+  const check = renderApp(<App />, '/imports/imp1/check', client);
+  expect(await screen.findByRole('alert')).toHaveTextContent(ROLE_MESSAGES.cantAdd);
+  expect(screen.getByRole('link', { name: 'Back to Loads' })).toHaveAttribute('href', '/tables/t12');
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  expect(screen.queryByRole('button', { name: /^Import the / })).toBeNull();
+  check.unmount();
+  renderApp(<App />, '/imports/imp1/done');
+  expect(await screen.findByRole('alert')).toHaveTextContent(ROLE_MESSAGES.cantAdd);
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
 });

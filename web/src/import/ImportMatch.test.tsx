@@ -2,11 +2,12 @@ import { act, fireEvent, screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
+import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { App } from '../App';
 import { loads } from '../forms/fixtures';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
 import { SESSION_ENDED_TITLE } from '../auth/session';
-import { IMPORT_UNREAD, importKey, SOURCE_CHANGED, SOURCE_UNSURE, type ImportViewWithSeparator } from './api';
+import { IMPORT_UNREAD, importKey, SOURCE_UNSURE } from './api';
 import { loadsImport, newImport } from './fixtures';
 import { CHECKING, examplesText, KEPT, LEAVE_MATCH } from './ImportMatch';
 import { REMATCHED } from './ImportSource';
@@ -68,7 +69,7 @@ test('a field goes to one column: chosen for another, it is taken from the first
 });
 
 test('Check sends every column with its field and how a link is found; while it is out the page says so and holds the button; then the page moves on', async () => {
-  const checked: ImportViewWithSeparator = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
+  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
   const routes = { ...base, 'POST /api/imports/imp1/check': { body: checked } };
   const gate = mockApiGated(routes, ['POST /api/imports/imp1/check']);
   renderApp(<App />, '/imports/imp1');
@@ -89,6 +90,27 @@ test('Check sends every column with its field and how a link is found; while it 
     { column: 0, fieldId: fieldId('Ticket'), by: null }, { column: 1, fieldId: fieldId('Date'), by: null }, { column: 2, fieldId: fieldId('Farm unit'), by: unitName },
     { column: 3, fieldId: fieldId('Truck'), by: null }, { column: 4, fieldId: fieldId('Gross'), by: null }, { column: 5, fieldId: fieldId('Tare'), by: null },
     { column: 6, fieldId: null, by: null }, { column: 7, fieldId: null, by: null }] }]);
+});
+
+test('a link whose records\' name is hidden from the person offers no `Its name`: its text names the first way offered, shown and sent', async () => {
+  const fields = (loadsImport.target as Extract<ImportView['target'], { kind: 'table' }>).fields.map((f) => (f.id === 'f_unit'
+    ? { ...f, link: { tableName: 'Farm Units', by: [{ fieldId: 'f_unit_code', name: 'Code' }, { fieldId: 'f_unit_name', name: 'Name' }] } } : f));
+  const hidden: ImportView = { ...loadsImport, target: { ...loadsImport.target, fields } as ImportView['target'] };
+  const checked: ImportView = { ...hidden, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
+  const routes = { ...base, 'GET /api/imports/imp1': { body: hidden }, 'POST /api/imports/imp1/check': { body: checked } };
+  mockApi(routes);
+  renderApp(<App />, '/imports/imp1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  // Proposed with no way (`by: null`), and chosen afresh for another column: both show the first way offered.
+  const by = within(column('Farm Unit')).getByLabelText('Find the Farm Units record by') as HTMLSelectElement;
+  expect([[...by.options].map((o) => o.textContent), chosen(by)]).toEqual([['Code', 'Name'], 'Code']);
+  await user.selectOptions(goesInto('Unit'), 'Farm unit (required)');
+  expect(chosen(within(column('Unit')).getByLabelText('Find the Farm Units record by') as HTMLSelectElement)).toBe('Code');
+  routes['GET /api/imports/imp1'] = { body: checked }; // the server answers the import as checked once Check is pressed
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  await screen.findByRole('heading', { name: 'Check' });
+  expect(sent('POST', '/check')[0].match.filter((m: { fieldId: string | null }) => m.fieldId === 'f_unit')).toEqual([{ column: 7, fieldId: 'f_unit', by: 'f_unit_code' }]);
 });
 
 test('a refused check puts each message at its column and the rest in a fresh alert, and nothing chosen changes', async () => {
@@ -125,7 +147,7 @@ test('the sheet and the first-line tick read the file again: the controls are he
   expect(status).toHaveTextContent('');
   await user.selectOptions(goesInto('Net'), 'Notes');
   await user.click(tick);
-  expect(sent('PUT', '/source')).toEqual([{ sheet: 0, firstLineNames: false }]);
+  expect(sent('PUT', '/source')).toEqual([{ sheet: 0, firstLineNames: false, sourceVersion: 1 }]);
   expect(status).toHaveTextContent('Reading the file...');
   expect([tick.getAttribute('aria-disabled'), sheet.getAttribute('aria-disabled')]).toEqual(['true', 'true']);
   expect(tick).toHaveFocus();
@@ -175,8 +197,8 @@ test('Choose another file: an import already gone counts as let go; any other fa
 });
 
 test('a CSV file says what its values are separated by, and choosing another reads the file again with it', async () => {
-  const csv: ImportViewWithSeparator = { ...loadsImport, source: { ...loadsImport.source, format: 'csv', fileName: 'loads.csv', sheets: [], separator: ',' } };
-  const semicolons: ImportViewWithSeparator = { ...csv, source: { ...csv.source, separator: ';', columns: ['Column A'], sample: [['T-1001,10/3/2025']], lines: 4000 },
+  const csv: ImportView = { ...loadsImport, source: { ...loadsImport.source, format: 'csv', fileName: 'loads.csv', sheets: [], separator: ',' } };
+  const semicolons: ImportView = { ...csv, sourceVersion: 2, source: { ...csv.source, separator: ';', columns: ['Column A'], sample: [['T-1001,10/3/2025']], lines: 4000 },
     match: [{ column: 0, fieldId: null, by: null }] };
   const gate = mockApiGated({ ...base, 'GET /api/imports/imp1': { body: csv }, 'PUT /api/imports/imp1/source': { body: semicolons } }, ['PUT /api/imports/imp1/source']);
   renderApp(<App />, '/imports/imp1');
@@ -188,7 +210,7 @@ test('a CSV file says what its values are separated by, and choosing another rea
   const separator = within(part).getByLabelText('Separated by') as HTMLSelectElement;
   expect([[...separator.options].map((o) => o.textContent), chosen(separator)]).toEqual([['Commas', 'Semicolons', 'Tabs'], 'Commas']);
   await user.selectOptions(separator, 'Semicolons');
-  expect(sent('PUT', '/source')).toEqual([{ sheet: 0, firstLineNames: true, separator: ';' }]);
+  expect(sent('PUT', '/source')).toEqual([{ sheet: 0, firstLineNames: true, separator: ';', sourceVersion: 1 }]);
   expect(separator).toHaveAttribute('aria-disabled', 'true');
   expect(within(part).getByLabelText('The first line holds the names of the columns')).toHaveAttribute('aria-disabled', 'true');
   expect(screen.getByRole('button', { name: 'Check' })).toHaveAttribute('aria-disabled', 'true');
@@ -197,11 +219,11 @@ test('a CSV file says what its values are separated by, and choosing another rea
   expect(within(part).getByText('Values in this file are separated by semicolons.')).toBeInTheDocument();
   expect(chosen(separator)).toBe('Semicolons');
   expect(screen.getAllByRole('group').map((g) => g.querySelector('legend')!.textContent)).toEqual(['The file', 'Column A']);
-  // The tick reads the file again with the separator it now has.
+  // The tick reads the file again with the separator it now has, for the reading the page now holds.
   gate('PUT /api/imports/imp1/source').release();
   await user.click(within(part).getByLabelText('The first line holds the names of the columns'));
   await vi.waitFor(() => expect(sent('PUT', '/source')).toHaveLength(2));
-  expect(sent('PUT', '/source')[1]).toEqual({ sheet: 0, firstLineNames: false, separator: ';' });
+  expect(sent('PUT', '/source')[1]).toEqual({ sheet: 0, firstLineNames: false, separator: ';', sourceVersion: 2 });
 });
 
 test('a new table from a file shows how the file is read before its fields are given', async () => {
@@ -223,7 +245,7 @@ const listStatus = () => document.querySelector('.import-match > [role="status"]
 const testClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
 const COLUMNS = ['Ticket', 'Date', 'Farm Unit', 'Truck', 'Gross', 'Tare', 'Net', 'Unit'];
 /** The same file with its columns the other way round, each proposed to the field of its name. */
-const reversed: ImportViewWithSeparator = { ...loadsImport, source: { ...loadsImport.source, columns: [...COLUMNS].reverse(), sample: loadsImport.source.sample.map((l) => [...l].reverse()) },
+const reversed: ImportView = { ...loadsImport, source: { ...loadsImport.source, columns: [...COLUMNS].reverse(), sample: loadsImport.source.sample.map((l) => [...l].reverse()) },
   match: [...loadsImport.match!].reverse().map((m, column) => ({ ...m, column })) };
 
 test('another source under the import, however it got there, makes the match again for its columns: choices are kept by name, never by place', async () => {
@@ -247,7 +269,7 @@ test('another source under the import, however it got there, makes the match aga
 });
 
 test('a read of the import still out when the file is read again does not put the old source back', async () => {
-  const unnamed: ImportViewWithSeparator = { ...loadsImport, source: { ...loadsImport.source, firstLineNames: false, columns: COLUMNS.map((_, i) => `Column ${'ABCDEFGH'[i]}`) },
+  const unnamed: ImportView = { ...loadsImport, source: { ...loadsImport.source, firstLineNames: false, columns: COLUMNS.map((_, i) => `Column ${'ABCDEFGH'[i]}`) },
     match: loadsImport.match!.map((m) => ({ ...m, fieldId: null })) };
   const gate = mockApiGated({ ...base, 'PUT /api/imports/imp1/source': { body: unnamed } }, ['GET /api/imports/imp1']);
   gate('GET /api/imports/imp1').release();
@@ -263,15 +285,15 @@ test('a read of the import still out when the file is read again does not put th
   gate('GET /api/imports/imp1').release();
   // The old answer, had it landed, would have brought the named columns back.
   await vi.waitFor(() => expect(client.getQueryState(importKey('imp1'))!.fetchStatus).toBe('idle'));
-  expect(client.getQueryData<ImportViewWithSeparator>(importKey('imp1'))!.source.columns[0]).toBe('Column A');
+  expect(client.getQueryData<ImportView>(importKey('imp1'))!.source.columns[0]).toBe('Column A');
   expect(screen.queryByRole('group', { name: 'Ticket' })).toBeNull();
   expect(goesInto('Column A')).toBeInTheDocument();
 });
 
 test('the file read again with the same names keeps the choices the person made, which win over what is proposed; with none kept the page says the columns were matched afresh', async () => {
-  const notesSheet: ImportViewWithSeparator = { ...loadsImport, source: { ...loadsImport.source, sheet: 1 },
+  const notesSheet: ImportView = { ...loadsImport, source: { ...loadsImport.source, sheet: 1 },
     match: loadsImport.match!.map((m) => (m.column === 0 ? { ...m, fieldId: 'f_notes' } : m)) };
-  const unnamed: ImportViewWithSeparator = { ...notesSheet, source: { ...notesSheet.source, firstLineNames: false, columns: COLUMNS.map((_, i) => `Column ${'ABCDEFGH'[i]}`) },
+  const unnamed: ImportView = { ...notesSheet, source: { ...notesSheet.source, firstLineNames: false, columns: COLUMNS.map((_, i) => `Column ${'ABCDEFGH'[i]}`) },
     match: loadsImport.match!.map((m) => ({ ...m, fieldId: null })) };
   const routes: Parameters<typeof mockApi>[0] = { ...base, 'PUT /api/imports/imp1/source': { body: notesSheet } };
   mockApi(routes);
@@ -319,7 +341,7 @@ test('while the file is read again Check sends nothing and another change is not
   await user.selectOptions(sheet, 'Notes');
   await user.click(screen.getByRole('button', { name: 'Check' }));
   await user.click(within(part).getByLabelText('The first line holds the names of the columns'));
-  expect([sent('POST', '/check'), sent('PUT', '/source')]).toEqual([[], [{ sheet: 1, firstLineNames: true }]]);
+  expect([sent('POST', '/check'), sent('PUT', '/source')]).toEqual([[], [{ sheet: 1, firstLineNames: true, sourceVersion: 1 }]]);
   await user.click(sheet);
   gate('PUT /api/imports/imp1/source').release();
   expect(await within(part).findByRole('alert')).toHaveTextContent(IMPORT_MESSAGES.busy);
@@ -352,7 +374,7 @@ test('Choose another file forgets the import it let go', async () => {
 });
 
 test('a workbook offers no separator, whatever its answer carries', async () => {
-  const odd: ImportViewWithSeparator = { ...loadsImport, source: { ...loadsImport.source, separator: ',' } };
+  const odd: ImportView = { ...loadsImport, source: { ...loadsImport.source, separator: ',' } };
   mockApi({ ...base, 'GET /api/imports/imp1': { body: odd } });
   renderApp(<App />, '/imports/imp1');
   await screen.findByRole('heading', { name: 'Match columns' });
@@ -361,7 +383,7 @@ test('a workbook offers no separator, whatever its answer carries', async () => 
 });
 
 test('a session that ends while the file is read again keeps what was asked for, and the read goes again once signed in', async () => {
-  const notesSheet: ImportViewWithSeparator = { ...loadsImport, source: { ...loadsImport.source, sheet: 1 } };
+  const notesSheet: ImportView = { ...loadsImport, source: { ...loadsImport.source, sheet: 1 } };
   const routes: Parameters<typeof mockApi>[0] = { ...base, 'POST /api/auth/login': { body: {} },
     'PUT /api/imports/imp1/source': { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in to continue' } } } };
   mockApi(routes);
@@ -378,14 +400,14 @@ test('a session that ends while the file is read again keeps what was asked for,
   await user.type(within(session).getByLabelText('Password'), 'correct horse 1');
   await user.click(within(session).getByRole('button', { name: 'Sign in' }));
   await vi.waitFor(() => expect(within(part).getByRole('status')).toHaveTextContent('The file was read again and its columns matched afresh.'));
-  expect(sent('PUT', '/source')).toEqual([{ sheet: 1, firstLineNames: true }, { sheet: 1, firstLineNames: true }]);
+  expect(sent('PUT', '/source')).toEqual([{ sheet: 1, firstLineNames: true, sourceVersion: 1 }, { sheet: 1, firstLineNames: true, sourceVersion: 1 }]);
   expect(chosen(sheet)).toBe('Notes');
   expect(sheet).not.toHaveAttribute('aria-disabled');
 });
 
 const letters = (n: number) => Array.from({ length: n }, (_, i) => `Column ${'ABCDEFGH'[i]}`);
 /** The same workbook's other sheet, read since: its columns the other way round, a newer version of the source. */
-const otherSheet: ImportViewWithSeparator = { ...reversed, sourceVersion: 2, source: { ...reversed.source, sheet: 1 } };
+const otherSheet: ImportView = { ...reversed, sourceVersion: 2, source: { ...reversed.source, sheet: 1 } };
 const getCount = () => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/imports/imp1') && (c[1]?.method ?? 'GET') === 'GET').length;
 
 test('a read of the file again whose answer is lost reads the import again and holds Check until it has: Check then sends choices that fit the source the server holds', async () => {
@@ -436,7 +458,7 @@ test('when the import cannot be read again after a lost answer, Check stays held
 
 test('Check answered that the file was read again since reads the import again, keeps the surviving choices and says so', async () => {
   const routes: Parameters<typeof mockApi>[0] = { ...base,
-    'POST /api/imports/imp1/check': { status: 409, body: { error: { code: 'conflict', message: SOURCE_CHANGED } } } };
+    'POST /api/imports/imp1/check': { status: 409, body: { error: { code: 'conflict', message: IMPORT_MESSAGES.sourceChanged } } } };
   mockApi(routes);
   renderApp(<App />, '/imports/imp1');
   const user = userEvent.setup();
@@ -444,7 +466,7 @@ test('Check answered that the file was read again since reads the import again, 
   await user.selectOptions(goesInto('Net'), 'Notes');
   routes['GET /api/imports/imp1'] = { body: otherSheet };
   await user.click(screen.getByRole('button', { name: 'Check' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent(SOURCE_CHANGED);
+  expect(await screen.findByRole('alert')).toHaveTextContent(IMPORT_MESSAGES.sourceChanged);
   expect(within(screen.getByRole('table', { name: 'First lines of the file' })).getAllByRole('columnheader')[0]).toHaveTextContent('Unit');
   expect(chosen(goesInto('Net'))).toBe('Notes');
   expect(sent('POST', '/check')[0]).toMatchObject({ sourceVersion: 1 });
@@ -454,7 +476,7 @@ test('Check answered that the file was read again since reads the import again, 
 });
 
 test('with the first line not names, a column\'s letter is its place: a choice for Column G is not kept on another sheet', async () => {
-  const unnamed: ImportViewWithSeparator = { ...loadsImport, source: { ...loadsImport.source, firstLineNames: false, columns: letters(8) },
+  const unnamed: ImportView = { ...loadsImport, source: { ...loadsImport.source, firstLineNames: false, columns: letters(8) },
     match: loadsImport.match!.map((m) => ({ ...m, fieldId: null })) };
   mockApi({ ...base, 'GET /api/imports/imp1': { body: unnamed }, 'PUT /api/imports/imp1/source': { body: { ...unnamed, sourceVersion: 2, source: { ...unnamed.source, sheet: 1 } } } });
   renderApp(<App />, '/imports/imp1');
@@ -468,7 +490,7 @@ test('with the first line not names, a column\'s letter is its place: a choice f
 });
 
 test('a column with a blank name, named by its letter, keeps nothing by it; columns with names of their own still keep theirs', async () => {
-  const blank: ImportViewWithSeparator = { ...loadsImport, source: { ...loadsImport.source, columns: COLUMNS.map((n, i) => (i === 7 ? 'Column H' : n)) } };
+  const blank: ImportView = { ...loadsImport, source: { ...loadsImport.source, columns: COLUMNS.map((n, i) => (i === 7 ? 'Column H' : n)) } };
   mockApi({ ...base, 'GET /api/imports/imp1': { body: blank }, 'PUT /api/imports/imp1/source': { body: { ...blank, sourceVersion: 2, source: { ...blank.source, sheet: 1 } } } });
   renderApp(<App />, '/imports/imp1');
   const user = userEvent.setup();
@@ -483,7 +505,7 @@ test('a column with a blank name, named by its letter, keeps nothing by it; colu
 
 test('a kept choice of a field no longer offered is not kept, and a link found by a field no longer offered is found by its name: what is shown is what is sent', async () => {
   const target = loadsImport.target as Extract<ImportView['target'], { kind: 'table' }>;
-  const fewer: ImportViewWithSeparator = { ...loadsImport, sourceVersion: 2, source: { ...loadsImport.source, sheet: 1 },
+  const fewer: ImportView = { ...loadsImport, sourceVersion: 2, source: { ...loadsImport.source, sheet: 1 },
     target: { ...target, fields: target.fields.filter((f) => f.id !== 'f_notes').map((f) => (f.id === 'f_unit' ? { ...f, link: { ...f.link!, by: f.link!.by.slice(0, 1) } } : f)) } };
   mockApi({ ...base, 'PUT /api/imports/imp1/source': { body: fewer }, 'POST /api/imports/imp1/check': { status: 503, body: { error: { code: 'busy', message: IMPORT_MESSAGES.busy } } } });
   renderApp(<App />, '/imports/imp1');
@@ -583,7 +605,7 @@ test('the read of the import after a lost answer is a read of its own: a read al
 
 test('a link\'s way of finding its record, no longer offered by the import as now read, is shown and sent as its name', async () => {
   const target = loadsImport.target as Extract<ImportView['target'], { kind: 'table' }>;
-  const fewerBy: ImportViewWithSeparator = { ...loadsImport,
+  const fewerBy: ImportView = { ...loadsImport,
     target: { ...target, fields: target.fields.map((f) => (f.id === 'f_unit' ? { ...f, link: { ...f.link!, by: f.link!.by.slice(0, 1) } } : f)) } };
   mockApi({ ...base, 'POST /api/imports/imp1/check': { status: 503, body: { error: { code: 'busy', message: IMPORT_MESSAGES.busy } } } });
   const client = testClient();
@@ -611,7 +633,7 @@ test('a failed check answered just before another source is drawn keeps its aler
   client.setQueryData(importKey('imp1'), otherSheet);
   gate('POST /api/imports/imp1/check').release();
   await vi.waitFor(() => expect(within(screen.getByRole('table', { name: 'First lines of the file' })).getAllByRole('columnheader')[0]).toHaveTextContent('Unit'));
-  expect(await screen.findByRole('alert')).toHaveTextContent(SOURCE_CHANGED);
+  expect(await screen.findByRole('alert')).toHaveTextContent(IMPORT_MESSAGES.sourceChanged);
   expect(document.querySelectorAll('[aria-invalid="true"]')).toHaveLength(0);
 });
 
@@ -787,7 +809,7 @@ test('an import drawn from memory that is no longer kept says so', async () => {
 });
 
 test('a check answered as passed after another source arrived is not put over the newer import: the page stays, reads the import again and says the check was for the file as read before', async () => {
-  const checked: ImportViewWithSeparator = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
+  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
   const routes: Parameters<typeof mockApi>[0] = { ...base, 'POST /api/imports/imp1/check': { body: checked } };
   const gate = mockApiGated(routes, ['POST /api/imports/imp1/check']);
   const client = testClient();
@@ -801,10 +823,10 @@ test('a check answered as passed after another source arrived is not put over th
   // The answer is dealt with before the page has drawn the source that arrived.
   client.setQueryData(importKey('imp1'), otherSheet);
   gate('POST /api/imports/imp1/check').release();
-  await vi.waitFor(() => expect(barAlert()).toHaveTextContent(SOURCE_CHANGED));
+  await vi.waitFor(() => expect(barAlert()).toHaveTextContent(IMPORT_MESSAGES.sourceChanged));
   expect(screen.getByRole('heading', { name: 'Match columns' })).toBeInTheDocument();
   expect(getCount()).toBe(2);
-  expect(client.getQueryData<ImportViewWithSeparator>(importKey('imp1'))).toMatchObject({ state: 'uploaded', sourceVersion: 2 });
+  expect(client.getQueryData<ImportView>(importKey('imp1'))).toMatchObject({ state: 'uploaded', sourceVersion: 2 });
   await vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'));
   expect(chosen(goesInto('Net'))).toBe('Notes');
   await user.click(check);
@@ -813,7 +835,7 @@ test('a check answered as passed after another source arrived is not put over th
 });
 
 test('a check that passes after its page was left is kept, and moves nobody from where they went', async () => {
-  const checked: ImportViewWithSeparator = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
+  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
   const gate = mockApiGated({ ...base, 'POST /api/imports/imp1/check': { body: checked } }, ['POST /api/imports/imp1/check']);
   const client = testClient();
   renderApp(<App />, '/imports/imp1', client);
@@ -823,13 +845,13 @@ test('a check that passes after its page was left is kept, and moves nobody from
   await user.click(screen.getByRole('link', { name: 'Shortline' }));
   expect(await screen.findByRole('heading', { name: 'Your apps' })).toBeInTheDocument();
   gate('POST /api/imports/imp1/check').release();
-  await vi.waitFor(() => expect(client.getQueryData<ImportViewWithSeparator>(importKey('imp1'))?.state).toBe('checked'));
+  await vi.waitFor(() => expect(client.getQueryData<ImportView>(importKey('imp1'))?.state).toBe('checked'));
   expect(screen.getByRole('heading', { name: 'Your apps' })).toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: 'Check' })).toBeNull();
 });
 
 test('a page come back to while an earlier visit\'s check is out takes it over: it says Checking, and when the check passes it moves to the check', async () => {
-  const checked: ImportViewWithSeparator = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
+  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
   const routes = { ...base, 'POST /api/imports/imp1/check': { body: checked } };
   const gate = mockApiGated(routes, ['POST /api/imports/imp1/check']);
   const client = testClient();
@@ -849,7 +871,7 @@ test('a page come back to while an earlier visit\'s check is out takes it over: 
   gate('POST /api/imports/imp1/check').release();
   const heading = await screen.findByRole('heading', { name: 'Check' });
   await vi.waitFor(() => expect(heading).toHaveFocus());
-  expect(client.getQueryData<ImportViewWithSeparator>(importKey('imp1'))?.state).toBe('checked');
+  expect(client.getQueryData<ImportView>(importKey('imp1'))?.state).toBe('checked');
   expect(sent('POST', '/check')).toHaveLength(1);
 });
 
@@ -872,7 +894,7 @@ test('a page come back to while an earlier visit\'s check is out says what came 
 });
 
 test('P-h: with two copies of the page drawn, leaving one does not silence the other: its check passes and it moves to the check', async () => {
-  const checked: ImportViewWithSeparator = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
+  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
   const gate = mockApiGated({ ...base, 'POST /api/imports/imp1/check': { body: checked } }, ['POST /api/imports/imp1/check']);
   const client = testClient();
   const a = renderApp(<App />, '/imports/imp1', client);
@@ -888,7 +910,7 @@ test('P-h: with two copies of the page drawn, leaving one does not silence the o
 });
 
 test('a check answered by a page that is not the server\'s (an HTML 408) may have been made: the import is read before Check is free, and the failure is said', async () => {
-  let read: ImportViewWithSeparator = loadsImport;
+  let read: ImportView = loadsImport;
   fetchMock.mockResponse(async (req) => {
     const key = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
     if (key === 'GET /api/me') return JSON.stringify(owner);
@@ -982,7 +1004,7 @@ test('a cache cleared while the page is drawn with a check out does not leave it
 
 test('when the import cannot be read after a check was answered that the file was read again, Check is held and the part offers to read it again', async () => {
   const routes: Parameters<typeof mockApi>[0] = { ...base,
-    'POST /api/imports/imp1/check': { status: 409, body: { error: { code: 'conflict', message: SOURCE_CHANGED } } } };
+    'POST /api/imports/imp1/check': { status: 409, body: { error: { code: 'conflict', message: IMPORT_MESSAGES.sourceChanged } } } };
   mockApi(routes);
   renderApp(<App />, '/imports/imp1');
   const user = userEvent.setup();
@@ -992,7 +1014,7 @@ test('when the import cannot be read after a check was answered that the file wa
   const check = screen.getByRole('button', { name: 'Check' });
   await user.click(check);
   await within(filePart()).findByText(SOURCE_UNSURE);
-  await vi.waitFor(() => expect(barAlert()).toHaveTextContent(SOURCE_CHANGED));
+  await vi.waitFor(() => expect(barAlert()).toHaveTextContent(IMPORT_MESSAGES.sourceChanged));
   await user.click(check);
   expect([check.getAttribute('aria-disabled'), sent('POST', '/check')]).toEqual(['true', [expect.objectContaining({ sourceVersion: 1 })]]);
   routes['GET /api/imports/imp1'] = { body: otherSheet };
@@ -1042,8 +1064,8 @@ test('when another source arrives, an alert that is not of a check then out goes
 });
 
 test('a read of the file again answered by a page that is not the server\'s (an HTML 408) is taken as a lost answer: the import is read again', async () => {
-  const otherSheet: ImportViewWithSeparator = { ...loadsImport, sourceVersion: 2, source: { ...loadsImport.source, sheet: 1 } };
-  let read: ImportViewWithSeparator = loadsImport;
+  const otherSheet: ImportView = { ...loadsImport, sourceVersion: 2, source: { ...loadsImport.source, sheet: 1 } };
+  let read: ImportView = loadsImport;
   fetchMock.mockResponse(async (req) => {
     const key = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
     if (key === 'GET /api/me') return JSON.stringify(owner);
@@ -1064,4 +1086,22 @@ test('a read of the file again answered by a page that is not the server\'s (an 
   await user.selectOptions(within(screen.getByRole('group', { name: 'The file' })).getByLabelText('Sheet'), 'Notes');
   await vi.waitFor(() => expect(reads()).toBe(before + 1));
   await vi.waitFor(() => expect(within(screen.getByRole('group', { name: 'The file' })).getByLabelText('Sheet')).toHaveValue('1'));
+});
+
+test('an import its uploader\'s role may no longer add from is said in the server\'s words, with the way back and no Try again that cannot work', async () => {
+  const refused = { status: 403, body: { error: { code: 'forbidden', message: ROLE_MESSAGES.cantAdd } } };
+  mockApi({ ...base, 'GET /api/imports/imp1': refused });
+  const first = renderApp(<App />, '/imports/imp1');
+  expect(await screen.findByRole('alert')).toHaveTextContent(ROLE_MESSAGES.cantAdd);
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  first.unmount();
+  // Read before, and refused now: the page drawn before gives way, and the way back is to its table.
+  const client = testClient();
+  client.setQueryData(importKey('imp1'), loadsImport);
+  renderApp(<App />, '/imports/imp1', client);
+  expect(await screen.findByRole('alert')).toHaveTextContent(ROLE_MESSAGES.cantAdd);
+  expect(screen.getByRole('link', { name: 'Back to Loads' })).toHaveAttribute('href', '/tables/t12');
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Check' })).toBeNull();
 });

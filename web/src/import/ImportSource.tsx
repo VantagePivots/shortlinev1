@@ -1,22 +1,18 @@
 import { useId, type RefObject } from 'react';
+import { SEPARATOR_TEXT, type CsvSeparator, type ImportView } from '@shortline/shared/import';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
-import { IMPORT_UNREAD, IMPORT_UNSURE, READING_FILE, separatorOf, SOURCE_UNSURE, type CsvSeparator, type ImportViewWithSeparator } from './api';
+import { IMPORT_UNREAD, IMPORT_UNSURE, READING_FILE, separatorOf, SOURCE_UNSURE } from './api';
 import type { Unread } from './reading';
 import { inDoubt, mayRead, mayReadRun, type Asked, type SourceState } from './sourceState';
 
 export const REMATCHED = 'The file was read again and its columns matched afresh.';
-/** What a CSV file was read with, in words, and the choices of another. */
-export const SEPARATOR_TEXT: Record<CsvSeparator, string> = {
-  ',': 'Values in this file are separated by commas.',
-  ';': 'Values in this file are separated by semicolons.',
-  '\t': 'Values in this file are separated by tabs.',
-};
 export const SEPARATED_BY = 'Separated by';
+/** The choices of another separator. */
 const SEPARATOR_NAMES: [CsvSeparator, string][] = [[',', 'Commas'], [';', 'Semicolons'], ['\t', 'Tabs']];
 
 interface ImportSourceProps {
-  view: ImportViewWithSeparator;
+  view: ImportView;
   /** What the page knows of the source the server holds, and what is out: everything here is held or free by it. */
   source: SourceState;
   /** What this part's own last read of the file came to. */

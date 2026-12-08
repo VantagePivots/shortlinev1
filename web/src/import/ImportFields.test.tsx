@@ -1,12 +1,12 @@
 import { screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
-import { IMPORT_MESSAGES } from '@shortline/shared/import';
+import { IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
 import { App } from '../App';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
-import { importKey, SOURCE_CHANGED, SOURCE_UNSURE, type ImportViewWithSeparator } from './api';
+import { importKey, SOURCE_UNSURE } from './api';
 import { newImport } from './fixtures';
-import { CHOICE_TOO_LONG, choiceProblem, LEAVE_FIELDS, NAMED_BY_NUMBER, recordNamedByText } from './ImportFields';
+import { choiceProblem, LEAVE_FIELDS, NAMED_BY_NUMBER, recordNamedByText } from './ImportFields';
 import { KEPT } from './ImportMatch';
 import { REMATCHED } from './ImportSource';
 
@@ -98,7 +98,7 @@ test('a message for a column that is skipped is said in the alert, as there is n
 });
 
 test('Check holds the page while it is out and says so; then the page moves on with what was sent', async () => {
-  const checked: ImportViewWithSeparator = { ...newImport, state: 'checked', check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0 } };
+  const checked: ImportView = { ...newImport, state: 'checked', check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0 } };
   const routes: Parameters<typeof mockApi>[0] = { ...base, 'POST /api/imports/imp2/check': { body: checked } };
   const gate = mockApiGated(routes, ['POST /api/imports/imp2/check']);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -120,7 +120,7 @@ test('Check holds the page while it is out and says so; then the page moves on w
   gate('POST /api/imports/imp2/check').release();
   expect(await screen.findByRole('heading', { name: 'Check' })).toBeInTheDocument();
   expect(checks()).toHaveLength(1);
-  expect(client.getQueryData<ImportViewWithSeparator>(importKey('imp2'))?.state).toBe('checked');
+  expect(client.getQueryData<ImportView>(importKey('imp2'))?.state).toBe('checked');
 });
 
 test('Choose another file lets the import go and goes back to choosing a file for the same app', async () => {
@@ -134,12 +134,12 @@ test('Choose another file lets the import go and goes back to choosing a file fo
   expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'DELETE').map((c) => String(c[0]))).toEqual(['/api/imports/imp2']);
 });
 
-const unnamed: ImportViewWithSeparator = { ...newImport, source: { ...newImport.source, firstLineNames: false, columns: ['Column A', 'Column B', 'Column C', 'Column D', 'Column E'] },
+const unnamed: ImportView = { ...newImport, source: { ...newImport.source, firstLineNames: false, columns: ['Column A', 'Column B', 'Column C', 'Column D', 'Column E'] },
   newTable: { name: 'Deliveries 2025', fields: ['Column A', 'Column B', 'Column C', 'Column D', 'Column E'].map((name, column) => ({ column, skip: false, name, kind: 'text' as const })) } };
 const fieldNames = () => [...document.querySelectorAll<HTMLInputElement>('.import-column input[type="text"]')].map((i) => i.value);
 
 test('the file read again keeps the table\'s name and the fields the person changed for columns of the same name, and says so; with none kept the fields are proposed afresh', async () => {
-  const semicolons: ImportViewWithSeparator = { ...newImport, source: { ...newImport.source, separator: ';' },
+  const semicolons: ImportView = { ...newImport, source: { ...newImport.source, separator: ';' },
     newTable: { ...newImport.newTable!, fields: newImport.newTable!.fields.map((f) => (f.column === 1 ? { ...f, kind: 'text' as const } : f)) } };
   const routes: Parameters<typeof mockApi>[0] = { ...base, 'PUT /api/imports/imp2/source': { body: semicolons } };
   mockApi(routes);
@@ -168,7 +168,7 @@ test('the file read again keeps the table\'s name and the fields the person chan
 });
 
 test('another source under the import, however it got there, gives the fields of its own columns: a change is kept by the column\'s name, never by its place', async () => {
-  const reversed: ImportViewWithSeparator = { ...newImport, source: { ...newImport.source, columns: [...newImport.source.columns].reverse(), sample: newImport.source.sample.map((l) => [...l].reverse()) },
+  const reversed: ImportView = { ...newImport, source: { ...newImport.source, columns: [...newImport.source.columns].reverse(), sample: newImport.source.sample.map((l) => [...l].reverse()) },
     newTable: { ...newImport.newTable!, fields: [...newImport.newTable!.fields].reverse().map((f, column) => ({ ...f, column })) } };
   mockApi({ ...base, 'POST /api/imports/imp2/check': { status: 503, body: { error: { code: 'busy', message: IMPORT_MESSAGES.busy } } } });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -204,34 +204,34 @@ test('leaving after a change asks first; Stay keeps the page and what was typed'
 
 test('a column whose first lines cannot make a choice list says so when Choice list is chosen, before Check', async () => {
   const long = 'x'.repeat(81);
-  const view: ImportViewWithSeparator = { ...newImport, source: { ...newImport.source, sample: newImport.source.sample.map((l, n) => (n === 1 ? [l[0]!, long, ...l.slice(2)] : l)) } };
+  const view: ImportView = { ...newImport, source: { ...newImport.source, sample: newImport.source.sample.map((l, n) => (n === 1 ? [l[0]!, long, ...l.slice(2)] : l)) } };
   mockApi({ ...base, 'GET /api/imports/imp2': { body: view } });
   renderApp(<App />, '/imports/imp2');
   const user = userEvent.setup();
   await screen.findByRole('heading', { name: 'New table from a file' });
   const kind = within(column('Hauled')).getByLabelText('Kind');
-  expect(kind).not.toHaveAccessibleDescription(CHOICE_TOO_LONG);
+  expect(kind).not.toHaveAccessibleDescription(IMPORT_MESSAGES.choiceTooLong);
   await user.selectOptions(kind, 'Choice list');
-  expect(kind).toHaveAccessibleDescription(CHOICE_TOO_LONG);
-  expect(within(column('Hauled')).getByText(CHOICE_TOO_LONG).closest('[role="status"]')).not.toBeNull();
+  expect(kind).toHaveAccessibleDescription(IMPORT_MESSAGES.choiceTooLong);
+  expect(within(column('Hauled')).getByText(IMPORT_MESSAGES.choiceTooLong).closest('[role="status"]')).not.toBeNull();
   await user.selectOptions(kind, 'Text');
-  expect(kind).not.toHaveAccessibleDescription(CHOICE_TOO_LONG);
+  expect(kind).not.toHaveAccessibleDescription(IMPORT_MESSAGES.choiceTooLong);
 });
 
 test('a choice is at most the designer\'s 80 characters, counted without white space at either end', () => {
-  expect(CHOICE_TOO_LONG).toBe("A value in this column is longer than 80 characters, so it can't be a choice list. Make it text.");
+  expect(IMPORT_MESSAGES.choiceTooLong).toBe("A value in this column is longer than 80 characters, so it can't be a choice list. Make it text.");
   expect(choiceProblem(['Potatoes', ' potatoes ', '', ` ${'x'.repeat(80)} `])).toBeNull();
-  expect(choiceProblem([` ${'x'.repeat(81)}`])).toBe(CHOICE_TOO_LONG);
+  expect(choiceProblem([` ${'x'.repeat(81)}`])).toBe(IMPORT_MESSAGES.choiceTooLong);
 });
 
 const listStatus = () => document.querySelector('.import-fields > [role="status"]')!;
 const testClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
 const getCount = () => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/imports/imp2') && (c[1]?.method ?? 'GET') === 'GET').length;
-const flipped = (view: ImportViewWithSeparator): ImportViewWithSeparator => ({ ...view,
+const flipped = (view: ImportView): ImportView => ({ ...view,
   source: { ...view.source, columns: [...view.source.columns].reverse(), sample: view.source.sample.map((l) => [...l].reverse()) },
   newTable: { ...view.newTable!, fields: [...view.newTable!.fields].reverse().map((f, column) => ({ ...f, column })) } });
 /** The same file read since with semicolons: its columns the other way round, a newer version of the source. */
-const otherRead: ImportViewWithSeparator = { ...flipped(newImport), sourceVersion: 2, source: { ...flipped(newImport).source, separator: ';' } };
+const otherRead: ImportView = { ...flipped(newImport), sourceVersion: 2, source: { ...flipped(newImport).source, separator: ';' } };
 const renameCrop = async (user: ReturnType<typeof userEvent.setup>) => {
   const crop = within(column('Crop')).getByLabelText('Field name');
   await user.clear(crop);
@@ -266,7 +266,7 @@ test('a read of the file again whose answer is lost reads the import again and h
 });
 
 test('with the first line not names, a column\'s letter is its place: a field named for Column C is not kept when the file is read another way', async () => {
-  const unnamedNew: ImportViewWithSeparator = { ...unnamed, sourceVersion: 1 };
+  const unnamedNew: ImportView = { ...unnamed, sourceVersion: 1 };
   mockApi({ ...base, 'GET /api/imports/imp2': { body: unnamedNew }, 'PUT /api/imports/imp2/source': { body: { ...unnamedNew, sourceVersion: 2, source: { ...unnamedNew.source, separator: ';' } } } });
   renderApp(<App />, '/imports/imp2');
   const user = userEvent.setup();
@@ -298,7 +298,7 @@ test('messages of a check answered after the source changed are not drawn on the
 
 test('Check answered that the file was read again since reads the import again, keeps what was changed for columns of the same name and says so; the next check carries the new version', async () => {
   const routes: Parameters<typeof mockApi>[0] = { ...base,
-    'POST /api/imports/imp2/check': { status: 409, body: { error: { code: 'conflict', message: SOURCE_CHANGED } } } };
+    'POST /api/imports/imp2/check': { status: 409, body: { error: { code: 'conflict', message: IMPORT_MESSAGES.sourceChanged } } } };
   mockApi(routes);
   renderApp(<App />, '/imports/imp2');
   const user = userEvent.setup();
@@ -306,7 +306,7 @@ test('Check answered that the file was read again since reads the import again, 
   await renameCrop(user);
   routes['GET /api/imports/imp2'] = { body: otherRead };
   await user.click(screen.getByRole('button', { name: 'Check' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent(SOURCE_CHANGED);
+  expect(await screen.findByRole('alert')).toHaveTextContent(IMPORT_MESSAGES.sourceChanged);
   expect(fieldNames()).toEqual(['Paid', 'Tons', 'Variety', 'Hauled', 'Ticket']);
   expect(listStatus()).toHaveTextContent(KEPT);
   await user.click(screen.getByRole('button', { name: 'Check' }));
@@ -335,7 +335,7 @@ test('two fields may not share a name: the later one says so under its name, and
 });
 
 test('after the file is read again, a name the person typed wins: a proposal of the same name is the one that says so', async () => {
-  const withDate: ImportViewWithSeparator = { ...newImport, sourceVersion: 2,
+  const withDate: ImportView = { ...newImport, sourceVersion: 2,
     source: { ...newImport.source, separator: ';', columns: ['Date', ...newImport.source.columns.slice(0, 4)], sample: newImport.source.sample.map((l) => ['2025-10-03', ...l.slice(0, 4)]) },
     newTable: { name: 'Deliveries 2025', fields: [{ column: 0, skip: false, name: 'Date', kind: 'date' }, ...newImport.newTable!.fields.slice(0, 4).map((f) => ({ ...f, column: f.column + 1 }))] } };
   mockApi({ ...base, 'PUT /api/imports/imp2/source': { body: withDate } });
@@ -444,7 +444,7 @@ test('a failed check answered just before another source is drawn keeps its aler
   client.setQueryData(importKey('imp2'), otherRead);
   gate('POST /api/imports/imp2/check').release();
   await vi.waitFor(() => expect(fieldNames()[0]).toBe('Paid'));
-  expect(await screen.findByRole('alert')).toHaveTextContent(SOURCE_CHANGED);
+  expect(await screen.findByRole('alert')).toHaveTextContent(IMPORT_MESSAGES.sourceChanged);
   expect(document.querySelectorAll('[aria-invalid="true"]')).toHaveLength(0);
 });
 

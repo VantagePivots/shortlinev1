@@ -1,13 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useIsMutating, useQueryClient } from '@tanstack/react-query';
-import type { ImportCheckInput } from '@shortline/shared/import';
+import type { ImportView } from '@shortline/shared/import';
 import { ApiFailure } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
 import { ARRIVED } from '../reading';
 import { failureMessage } from '../tables/saveFailure';
-import { importCheckPage, importKey, importStartPage, NOTHING_ADDED, runKey, type ImportPlace, type ImportViewWithSeparator } from './api';
+import { importCheckPage, importKey, importStartPage, NOTHING_ADDED, runKey, type CheckBody, type ImportPlace } from './api';
 import { REMATCHED } from './ImportSource';
 import type { Unread } from './reading';
 import { sourceControl, sourceKey, type SourcePage } from './sourceControl';
@@ -18,7 +18,7 @@ import { mayCheck, type Asked } from './sourceState';
 export const KEPT = 'The file was read again. Your choices are kept for columns with the same name; check the others.';
 
 /** Where `Choose another file` goes: choosing a file again for the same table, or the same app's new table. */
-export const placeOf = (view: ImportViewWithSeparator): ImportPlace =>
+export const placeOf = (view: ImportView): ImportPlace =>
   (view.target.kind === 'table' ? { tableId: view.target.tableId } : { appId: view.appId });
 
 /** A refusal's words: the messages it gives for the request's own values when it gives any, else its message. */
@@ -28,14 +28,14 @@ function refusalText(err: unknown): string {
 }
 
 /** What a page made for one source of the file holds about it: the source's key and version, and its columns' names. */
-export interface SourceBound { source: string; version: number | undefined; columns: readonly string[] }
+export interface SourceBound { source: string; version: number; columns: readonly string[] }
 
 /** How a page's own state is made for a source, made again for another, and judged; what it asks before it is left. */
 export interface SourceBoundWays<S extends SourceBound> {
   /** The view's own proposal, for its source. */
-  make(view: ImportViewWithSeparator): S;
+  make(view: ImportView): S;
   /** The state for the view's source, made from one for another; `kept` says whether any of the person's own changes was kept. */
-  remake(previous: S, view: ImportViewWithSeparator): { made: S; kept: boolean };
+  remake(previous: S, view: ImportView): { made: S; kept: boolean };
   /** The state was made again for another source: what the page said about the old one (messages, its alert) goes. */
   onAdopt(): void;
   /** Whether the person changed anything, so leaving asks `leaveQuestion` first. */
@@ -68,7 +68,7 @@ export interface SourceBoundWays<S extends SourceBound> {
  * - Leaving after a change asks first (`prompt`); the two moves above go through unasked.
  * `unread` is a read of the import that failed over the view drawn, which the source part says with Try again.
  */
-export function useSourceBound<S extends SourceBound>(view: ImportViewWithSeparator, ways: SourceBoundWays<S>, unread: Unread | null) {
+export function useSourceBound<S extends SourceBound>(view: ImportView, ways: SourceBoundWays<S>, unread: Unread | null) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { sessionEnded } = useAuth();
@@ -137,7 +137,7 @@ export function useSourceBound<S extends SourceBound>(view: ImportViewWithSepara
   // it neither imported nor running says so in the source part, once, as the check page does: nothing was added.
   useEffect(() => {
     if (runDoubt !== 'read' || !settleRunUnsure(queryClient, view.id)) return;
-    const now = queryClient.getQueryData<ImportViewWithSeparator>(importKey(view.id));
+    const now = queryClient.getQueryData<ImportView>(importKey(view.id));
     if (now && now.state !== 'imported' && now.state !== 'importing') setSaid(NOTHING_ADDED);
   }, [runDoubt, queryClient, view.id]);
   // However another source came under the import's key, the state follows it, before the page is painted.
@@ -178,7 +178,7 @@ export function useSourceBound<S extends SourceBound>(view: ImportViewWithSepara
     locked: !mayCheck(source),
     /** What the source part is given. */
     sourceProps: { source, said, refusal, unread, tick, onAsk: ask, onTryAgain: control.tryAgain },
-    check(body: (made: S) => ImportCheckInput) {
+    check(body: (made: S) => CheckBody) {
       control.check(state.source, () => body(current.current));
     },
     /** Lets the import go and goes back to choosing a file for its place; one already gone counts as let go. */

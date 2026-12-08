@@ -402,8 +402,8 @@ test('a link whose table\'s record name is hidden from the importer is not offer
   const theirs = await upload(file, 'loads.csv', undefined, hider.cookie);
   const target = theirs.target as Extract<ImportView['target'], { kind: 'table' }>;
   expect(target.fields.find((f) => f.id === s.f.unit)!.link).toEqual({ tableName: 'Farm Units', by: [{ fieldId: code, name: 'Code' }] });
-  // The match proposed, by the record's name, is not one they can make.
-  expect(theirs.match![2]).toEqual({ column: 2, fieldId: null, by: null });
+  // The match proposed finds the farm unit by the first way they are offered; by the record's name is not one they can make.
+  expect(theirs.match![2]).toEqual({ column: 2, fieldId: s.f.unit, by: code });
   const byName = theirs.match!.map((m) => (m.column === 2 ? { ...m, fieldId: s.f.unit, by: null } : m));
   const refused = await check(theirs, byName, hider.cookie);
   expect([refused.statusCode, refused.json().error.fields]).toEqual([422, { 'match.2': M.matchBy }]);

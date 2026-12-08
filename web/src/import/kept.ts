@@ -1,6 +1,7 @@
 import { hashKey, type QueryClient, type QueryKey } from '@tanstack/react-query';
+import type { ImportView } from '@shortline/shared/import';
 import { ApiFailure } from '../api/client';
-import { importKey, type ImportViewWithSeparator } from './api';
+import { importKey } from './api';
 
 /**
  * Calls `over` once what a page keeps about an import outside the query cache no longer belongs there: its query left
@@ -14,7 +15,7 @@ export function whenImportOver(queryClient: QueryClient, importId: string, over:
   let stop: (() => void) | null = null;
   stop = queryClient.getQueryCache().subscribe((event) => {
     if (event.query.queryHash !== hash) return;
-    const { data, error } = event.query.state as { data: ImportViewWithSeparator | undefined; error: unknown };
+    const { data, error } = event.query.state as { data: ImportView | undefined; error: unknown };
     // Only the step that put it there counts: a read starting over an earlier failure still carries that failure.
     const done = event.type === 'removed'
       || (event.type === 'updated' && event.action.type === 'success' && data?.state === 'imported')

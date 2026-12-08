@@ -130,7 +130,8 @@ const BY_KIND: readonly NewFieldKind[] = ['number', 'date', 'checkbox'];
 /**
  * For each column, the field it most likely goes into, or none: first by name (`matchKey`, never an empty key), each
  * field once, a problem file's two columns never; then a number, date or checkbox column to the one field of its kind
- * still free, when it is also the one such column still free. A link's text is proposed as naming the record itself.
+ * still free, when it is also the one such column still free. A link's text is proposed as naming the first way the
+ * link offers: the record itself, unless its name is hidden from the importer.
  */
 export function proposeMatch(columns: readonly string[], kinds: readonly NewFieldKind[], fields: readonly ImportField[]): ColumnMatch[] {
   // A kind of field added later takes no column until `isImportableType` says it can.
@@ -154,7 +155,8 @@ export function proposeMatch(columns: readonly string[], kinds: readonly NewFiel
       taken.add(f.id);
     }
   }
-  return matched.map((fieldId, column) => ({ column, fieldId, by: null }));
+  const byId = new Map(usable.map((f) => [f.id, f]));
+  return matched.map((fieldId, column) => ({ column, fieldId, by: (fieldId === null ? null : byId.get(fieldId)?.link?.by[0]?.fieldId) ?? null }));
 }
 
 /**

@@ -1,4 +1,4 @@
-import type { CsvSeparator } from './api';
+import type { CsvSeparator } from '@shortline/shared/import';
 
 /**
  * What an import's page knows about the source the server holds for it, as one state changed by one function (`next`).
@@ -8,7 +8,7 @@ import type { CsvSeparator } from './api';
  */
 
 /** A source as a page holds it: its key (version, sheet, first-line choice, separator and column names) and its version. */
-export interface Held { source: string; version: number | undefined }
+export interface Held { source: string; version: number }
 
 /** How the file is read, as the person asked for it. */
 export interface Asked { sheet: number; firstLineNames: boolean; separator: CsvSeparator | null }
@@ -34,7 +34,7 @@ interface Common {
   failed: number;
   /** The source the page's choices are made for, and its version. */
   source: string;
-  version: number | undefined;
+  version: number;
   /** The source last seen under the import's key, which a page's own read is ahead of until its answer is put there. */
   seen: string;
   out: Out | null;
@@ -105,12 +105,12 @@ export type SourceEvent =
 
 /** What a step calls for, in order. Whatever follows `readImport` waits until that read has been taken. */
 export type Effect =
-  /** Send the read of the file again. */
-  | { do: 'readFile'; asked: Asked }
+  /** Send the read of the file again, for the source of this version. */
+  | { do: 'readFile'; asked: Asked; version: number }
   /** Read the import, with a request of its own sent after any read already out is dropped. */
   | { do: 'readImport' }
   /** Send the check, made for this source and carrying its version. */
-  | { do: 'check'; source: string; version: number | undefined }
+  | { do: 'check'; source: string; version: number }
   | { do: 'discard' }
   /** Make the page's choices again for the event's view; `announce` says it under the list, otherwise the source part does. */
   | { do: 'adopt'; announce: boolean }
@@ -177,7 +177,7 @@ export function next(s: SourceState, event: SourceEvent): Step {
       return { state: { ...s, seen: event.source, source: event.source, version: event.version }, effects: [{ do: 'adopt', announce: true }] };
     case 'fileAsked':
       if (!mayRead(s)) return stay;
-      return { state: readingFile(s, 'file', event.asked, inDoubt(s)), effects: [{ do: 'readFile', asked: event.asked }] };
+      return { state: readingFile(s, 'file', event.asked, inDoubt(s)), effects: [{ do: 'readFile', asked: event.asked, version: s.version }] };
     case 'fileRead':
       if (s.phase !== 'reading' || s.read !== 'file') return stay;
       // The answer is the import whole, at the source the server now holds.
@@ -200,7 +200,7 @@ export function next(s: SourceState, event: SourceEvent): Step {
       // A read of the import that the ended session refused left the page unsure: it is made again, as Try again would.
       if (s.phase === 'unsure') return { state: readingImport(s, true, true), effects: [{ do: 'readImport' }] };
       if (s.phase !== 'reading' || s.read !== 'signIn') return stay;
-      return { state: readingFile(s, 'file', s.asked, s.doubt), effects: [{ do: 'readFile', asked: s.asked }] };
+      return { state: readingFile(s, 'file', s.asked, s.doubt), effects: [{ do: 'readFile', asked: s.asked, version: s.version }] };
     case 'tryAgain':
       // Try again in the source part, or the read offered while the run's end is not known.
       if (!mayRead(s) && !mayReadRun(s)) return stay;

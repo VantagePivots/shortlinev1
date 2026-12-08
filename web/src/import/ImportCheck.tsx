@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { useIsMutating, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
-  checkedText, firstProblemsText, IMPORT_LIMITS, IMPORT_MESSAGES, importButtonText, linesText, problemText, roundedText, type ImportCheckInput,
+  checkedText, firstProblemsText, IMPORT_LIMITS, IMPORT_MESSAGES, importButtonText, linesText, problemText, roundedText, type ImportView,
 } from '@shortline/shared/import';
 import { ApiFailure, refusedByServer } from '../api/client';
 import { isSessionEnded } from '../auth/session';
@@ -14,9 +14,9 @@ import { Page } from '../ui';
 import { ARRIVED, ReadFailure, useArrived, useFocusOnce, useReadAgain } from '../reading';
 import {
   arrivedSaying, checkImport, downloadProblems, fetchImport, importDonePage, IMPORT_UNSURE, IMPORTING, NOTHING_ADDED, importKey, importPage, readImportAgain, runImport, runKey,
-  SOURCE_CHANGED, versionOf, type ImportViewWithSeparator,
+  type CheckBody,
 } from './api';
-import { LOADING_IMPORT } from './ImportPage';
+import { ImportRefused, LOADING_IMPORT, refusedRead } from './ImportPage';
 import { CHECKING } from './ImportMatch';
 import { markRunUnsure, runUnsureState, sameImport, settleRunUnsure, subscribeRunUnsure } from './kept';
 import { unreadOver, useDataNow, type Unread } from './reading';
@@ -33,9 +33,18 @@ const grouped = (n: number): string => n.toLocaleString('en-US');
 
 /**
  * The button that fetches an import's problem file whole and hands it to the browser, with its own status line and alert, as the report page's Export does.
+ * An import has one problem file, its newest check's: the import is read first, so the page shows the counts of the
+ * check whose file it hands over, even when the file was checked again elsewhere since the page drew it.
  */
 export function ProblemsDownload({ importId }: { importId: string }) {
-  const { out, said, failure, start } = useFileDownload((signal) => downloadProblems(importId, signal));
+  const queryClient = useQueryClient();
+  const { out, said, failure, start } = useFileDownload(async (signal) => {
+    await queryClient.cancelQueries({ queryKey: importKey(importId) });
+    const fresh = await queryClient.fetchQuery({ queryKey: importKey(importId), queryFn: () => fetchImport(importId), staleTime: 0 });
+    // Read again since its check (elsewhere): there is no problem file, and the page goes back to matching.
+    if (!fresh.check) throw new ApiFailure('conflict', IMPORT_MESSAGES.sourceChanged, undefined, 409);
+    return downloadProblems(importId, signal);
+  });
   return (
     <div className="import-download">
       <button type="button" onClick={() => void start()} {...holdProps(out)}>Download the problem lines</button>
@@ -59,7 +68,8 @@ function CheckRead({ importId }: { importId: string }) {
   });
   const read = useReadAgain(query);
   const arrived = useArrived();
-  const view = useDataNow<ImportViewWithSeparator>(importKey(importId));
+  const view = useDataNow<ImportView>(importKey(importId));
+  if (refusedRead(query.error)) return <ImportRefused error={query.error} view={view} />;
   // A read that failed over a view drawn, a 404 included, is said over it by the page: whether records were added is
   // not known from it. The page for an import no longer kept is for a first load only.
   if (view) return <CheckShell view={view} focusHeading={arrived || read.retried} unread={unreadOver(query)} />;
@@ -92,7 +102,7 @@ type RunOutcome =
   | { kind: 'failed'; message: string; offer: Offer };
 
 /** Where an import read again stands against the check a run was sent for. */
-function whereIs(fresh: ImportViewWithSeparator, version: number | undefined): 'imported' | 'importing' | 'moved' | 'same' {
+function whereIs(fresh: ImportView, version: number): 'imported' | 'importing' | 'moved' | 'same' {
   if (fresh.state === 'imported') return 'imported';
   if (fresh.state === 'importing') return 'importing';
   return !fresh.check || fresh.sourceVersion !== version ? 'moved' : 'same';
@@ -106,8 +116,8 @@ const aboutTheCheck = (message: string) => message === IMPORT_MESSAGES.changed |
  * import's key. A refusal in the server's own words added nothing. Any other failure (a lost answer, a body cut short, a
  * proxy's page) reads the import again, and the import says whether the records were added.
  */
-async function runAndSettle(queryClient: QueryClient, id: string, ready: number, version: number | undefined): Promise<RunOutcome> {
-  const settle = (fresh: ImportViewWithSeparator, moved: string): RunOutcome | null => {
+async function runAndSettle(queryClient: QueryClient, id: string, ready: number, version: number): Promise<RunOutcome> {
+  const settle = (fresh: ImportView, moved: string): RunOutcome | null => {
     const where = whereIs(fresh, version);
     return where === 'imported' ? { kind: 'done' } : where === 'importing' ? { kind: 'running' } : where === 'moved' ? { kind: 'moved', words: moved } : null;
   };
@@ -116,14 +126,14 @@ async function runAndSettle(queryClient: QueryClient, id: string, ready: number,
   const held = sameImport(queryClient, id);
   const gone: RunOutcome = { kind: 'quiet' };
   try {
-    const answer = await runImport(id, { ready, ...versionOf(version) });
+    const answer = await runImport(id, { ready, sourceVersion: version });
     if (!held()) return gone;
     await queryClient.cancelQueries({ queryKey: importKey(id) });
     if (!held()) return gone;
     queryClient.setQueryData(importKey(id), answer);
     // Records, reports, home tiles and the app's tables may all have changed.
     await queryClient.invalidateQueries({ predicate: (q) => !(q.queryKey[0] === 'import' && q.queryKey[1] === id), refetchType: 'none' });
-    return settle(answer, SOURCE_CHANGED) ?? { kind: 'done' };
+    return settle(answer, IMPORT_MESSAGES.sourceChanged) ?? { kind: 'done' };
   } catch (err) {
     // A session that ended was refused before anything was done: the sign-in dialog says so, and Import goes again after.
     if (isSessionEnded(err) || !held()) return gone;
@@ -135,7 +145,7 @@ async function runAndSettle(queryClient: QueryClient, id: string, ready: number,
         if (!held()) return gone;
         const settled = fresh ? settle(fresh, err.message) : null;
         if (settled && settled.kind !== 'moved') return settled;
-        if (settled || err.message === SOURCE_CHANGED) return { kind: 'moved', words: err.message };
+        if (settled || err.message === IMPORT_MESSAGES.sourceChanged) return { kind: 'moved', words: err.message };
         if (aboutTheCheck(err.message)) return { kind: 'failed', message: err.message, offer: 'check' };
         // Another conflict (the app being changed, or the import already running) whose import could not be read: the
         // run may be under way, so nothing but a read is offered until one says.
@@ -153,7 +163,7 @@ async function runAndSettle(queryClient: QueryClient, id: string, ready: number,
 }
 
 interface CheckShellProps {
-  view: ImportViewWithSeparator;
+  view: ImportView;
   focusHeading: boolean;
   /** A read of the import that failed over the view drawn. */
   unread: Unread | null;
@@ -177,7 +187,7 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
 
   const run = useMutation({
     mutationKey: runKey(id),
-    mutationFn: async (vars: { ready: number; version: number | undefined }) => {
+    mutationFn: async (vars: { ready: number; version: number }) => {
       const outcome = await runAndSettle(queryClient, id, vars.ready, vars.version);
       // Kept beside the run, not in the page: a page drawn later, by any way back, still holds Import and offers a read.
       if (outcome.kind === 'unsure') markRunUnsure(queryClient, id);
@@ -230,7 +240,7 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
     if (ended?.outcome?.kind === 'unsure') setFailure(null);
   }, [ended?.id]);
   /** A read of the import made since the run's end was found not known: it says what became of the run, once. */
-  const settleDoubt = (fresh: ImportViewWithSeparator) => {
+  const settleDoubt = (fresh: ImportView) => {
     if (!settleRunUnsure(queryClient, id)) return;
     const where = whereIs(fresh, view.sourceVersion);
     if (where === 'moved') setMovedTo(NOTHING_ADDED);
@@ -267,9 +277,9 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
   const held = importing || checking || asksRead;
   const status = importing ? IMPORTING : checking ? CHECKING : none ? NOTHING_READY : '';
 
-  /** An alert's button goes with the alert: focus goes to Import first, held while the request is out. */
+  /** An alert's button goes with the alert: focus goes to Import first (the heading when none is offered), held while the request is out. */
   const fromAlert = (then: () => void) => {
-    button.current?.focus();
+    (button.current ?? heading.current)?.focus();
     then();
   };
 
@@ -288,7 +298,7 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
     if (left.current) return;
     setReadingNow(false);
     if (!fresh) return;
-    button.current?.focus();
+    (button.current ?? heading.current)?.focus();
     settleDoubt(fresh);
   }
 
@@ -301,7 +311,7 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
 
   /** Checks the file again with the import's own match (or new table), for the source the check shown was made for. */
   async function checkAgain() {
-    const body: ImportCheckInput | null = view.match ? { match: view.match } : view.newTable ? { newTable: view.newTable } : null;
+    const body: CheckBody | null = view.match ? { match: view.match } : view.newTable ? { newTable: view.newTable } : null;
     if (body === null) {
       navigate(importPage(id), { state: ARRIVED });
       return;
@@ -313,7 +323,7 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
     // Its answer is written only into the cache it was sent from.
     const sentHere = sameImport(queryClient, id);
     try {
-      const answer = await checkImport(id, { ...versionOf(view.sourceVersion), ...body });
+      const answer = await checkImport(id, { ...body, sourceVersion: view.sourceVersion });
       if (!sentHere()) return;
       await queryClient.cancelQueries({ queryKey: importKey(id) });
       if (!sentHere()) return;
@@ -325,7 +335,7 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
         const fresh = await readImportAgain(queryClient, id, sentHere);
         const where = fresh ? whereIs(fresh, view.sourceVersion) : null;
         if (where === 'imported' || where === 'importing') return;
-        if (where === 'moved' || err.message === SOURCE_CHANGED) setMovedTo(err.message);
+        if (where === 'moved' || err.message === IMPORT_MESSAGES.sourceChanged) setMovedTo(err.message);
         else fail(err.message, aboutTheCheck(err.message) ? 'check' : 'retry');
         return;
       }
@@ -374,10 +384,13 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
           </div>
         ) : null}
         <p id={statusId} role="status" className="hint list-problem">{status}</p>
-        <div className="actions">
-          <button ref={button} type="button" className="primary" aria-describedby={none || importing ? statusId : undefined}
-            onClick={importReady} {...holdProps(held || none)}>{importButtonText(check.ready)}</button>
-        </div>
+        {/* With no line ready the server would refuse a run, so none is offered: the status says why. */}
+        {none ? null : (
+          <div className="actions">
+            <button ref={button} type="button" className="primary" aria-describedby={importing ? statusId : undefined}
+              onClick={importReady} {...holdProps(held)}>{importButtonText(check.ready)}</button>
+          </div>
+        )}
       </div>
     </section>
   );

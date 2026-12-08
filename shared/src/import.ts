@@ -81,12 +81,12 @@ export interface ImportView {
   check: ImportCheck | null; result: ImportResult | null;
 }
 
-/** `PUT /api/imports/:id/source`; `separator` only for a CSV file, and the one found when left out. */
-export interface ImportSourceInput { sheet: number; firstLineNames: boolean; separator?: CsvSeparator }
-/** `POST /api/imports/:id/check`: `match` for a table, `newTable` for a new one. */
-export type ImportCheckInput = { match: ColumnMatch[] } | { newTable: NewTable };
-/** `POST /api/imports/:id/run`: the number of ready lines the person was shown. */
-export interface ImportRunInput { ready: number }
+/** `PUT /api/imports/:id/source`: `separator` only for a CSV file, and the one found when left out; `sourceVersion` the reading of the file the page holds. */
+export interface ImportSourceInput { sheet: number; firstLineNames: boolean; separator?: CsvSeparator; sourceVersion: number }
+/** `POST /api/imports/:id/check`: `match` for a table, `newTable` for a new one, made for this reading of the file. */
+export type ImportCheckInput = ({ match: ColumnMatch[] } | { newTable: NewTable }) & { sourceVersion: number };
+/** `POST /api/imports/:id/run`: the number of ready lines the person was shown, and the reading of the file it was checked for. */
+export interface ImportRunInput { ready: number; sourceVersion: number }
 
 /** The columns the problem file adds before the file's own; a column of either name is never matched to a field. */
 export const PROBLEM_COLUMNS = { line: 'Line in file', problem: 'What to fix' } as const;

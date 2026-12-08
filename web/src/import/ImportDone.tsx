@@ -1,13 +1,13 @@
 import { useRef } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { addedText, IMPORT_MESSAGES } from '@shortline/shared/import';
+import { addedText, IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { Page } from '../ui';
 import { ReadFailure, useArrived, useFocusOnce, useReadAgain } from '../reading';
-import { fetchImport, importCheckPage, importKey, importPage, importStartPage, type ImportViewWithSeparator } from './api';
+import { fetchImport, importCheckPage, importKey, importPage, importStartPage } from './api';
 import { ProblemsDownload } from './ImportCheck';
-import { LOADING_IMPORT } from './ImportPage';
+import { ImportRefused, LOADING_IMPORT, refusedRead } from './ImportPage';
 
 /** `12 lines had problems and were not added. Download them, fix them in the file and import it again.` */
 export const notAddedText = (lines: number): string => (lines === 1
@@ -28,6 +28,7 @@ function DoneRead({ importId }: { importId: string }) {
   const unreadHeading = useRef<HTMLHeadingElement>(null);
   useFocusOnce(unreadHeading, arrived);
   const view = query.data;
+  if (refusedRead(query.error)) return <ImportRefused error={query.error} view={view} />;
   if (view && view.state !== 'imported') return <Navigate to={view.state === 'importing' ? importCheckPage(importId) : importPage(importId)} replace />;
   if (view?.result) return <DoneShell view={view} result={view.result} focusHeading={arrived || read.retried} />;
   if (view && !query.isError) {
@@ -48,7 +49,7 @@ function DoneRead({ importId }: { importId: string }) {
 }
 
 function DoneShell({ view, result, focusHeading }: {
-  view: ImportViewWithSeparator; result: NonNullable<ImportViewWithSeparator['result']>; focusHeading: boolean;
+  view: ImportView; result: NonNullable<ImportView['result']>; focusHeading: boolean;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useFocusOnce(heading, focusHeading);
