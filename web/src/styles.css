@@ -53,6 +53,12 @@ button, .button {
 .topbar button { color: var(--paper); background: transparent; border-color: var(--paper); }
 button.primary, .button.primary { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
 button:disabled { opacity: 0.55; cursor: not-allowed; }
+/*
+ * A held control (`aria-disabled` through `holdProps`, which keeps focus) looks held on every page: a button, a link drawn
+ * as one, a list or a box. A tab, a menu item or the link to the page shown keeps its own look.
+ */
+:is(button, .button):not([role='tab'], [role='menuitem'], [aria-current])[aria-disabled='true'],
+:is(select, input)[aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 form > button[type='submit'] { width: 100%; }
 .actions { display: flex; gap: 12px; }
 
@@ -109,7 +115,6 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .modal { width: 100%; max-width: 440px; margin-top: 8vh; padding: 16px; background: var(--paper); border: 2px solid var(--ink); border-radius: 8px; }
 .modal h2 { overflow-wrap: anywhere; }
 .modal button { min-height: var(--tap); }
-.modal [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .menu-list { display: grid; gap: 8px; margin-bottom: 16px; }
 .menu-list button[aria-pressed='true'] { background: var(--ink); color: var(--paper); }
 .menu-list .menu-note { margin: 0; padding: 8px 0; color: var(--muted); overflow-wrap: anywhere; }
@@ -142,7 +147,6 @@ select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][a
 .load-more { margin-top: 12px; }
 .saved { color: var(--accent); font-weight: 600; }
 .record-form { max-width: 640px; }
-.record-form [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 /* Holds the record form's inputs and buttons so a version conflict can lock them all at once; it draws nothing itself. */
 fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 
@@ -183,7 +187,6 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 .person-unread { margin-top: 4px; }
 .person-unread .form-alert { margin-bottom: 4px; }
 .person-unread button { min-height: var(--tap); }
-.person-picker [aria-disabled='true'], .person-unread [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 /* The grid's one line about reading the people, with its other messages above the records. */
 .grid-people .person-unread { margin: 0 0 12px; }
 /* Fixed to the screen so the grid's scrolling box cannot clip the list; the script sets its left, top or bottom, width and height. */
@@ -247,7 +250,6 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 .save-alert:focus { outline: 3px solid var(--ink); outline-offset: 2px; }
 .tap { min-height: var(--tap); }
 /* While a form's save is out its controls keep focus but take nothing, and look it. */
-.form-fill [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .form-fill input[readonly] { background: var(--ground); }
 
 /* The form designer: one line per field, each a box whose controls stack, its Move buttons beside its name */
@@ -255,7 +257,6 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 .form-design input:not([type='checkbox']), .form-design select { min-height: var(--tap); max-width: 100%; min-width: 0; font-size: 16px; }
 .form-design button { min-height: var(--tap); font-size: 16px; }
 .form-design .cell, .form-design .link-cell { min-width: 0; }
-.form-design [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .form-design input[readonly] { background: var(--ground); }
 .design-lines { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 8px; }
 .design-lines > li { min-width: 0; }
@@ -285,7 +286,6 @@ fieldset.design-line { min-width: 0; margin: 0; padding: 4px 8px 8px 12px; backg
 .form-name { flex: 1 1 12rem; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .form-row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .forms-section .button, .forms-section button { min-height: var(--tap); }
-.forms-section [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .form-card { flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; width: 100%; min-height: max(72px, var(--tap)); }
 .form-card span { max-width: 100%; overflow-wrap: anywhere; }
 .form-card .form-card-table { font-size: 0.95rem; font-weight: 400; color: var(--muted); }
@@ -310,7 +310,6 @@ fieldset.design-line { min-width: 0; margin: 0; padding: 4px 8px 8px 12px; backg
 .upload-status progress { width: 8rem; max-width: 100%; }
 .file-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .attachments button { min-height: var(--tap); max-width: 100%; font-size: 16px; overflow-wrap: anywhere; }
-.attachments [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 /* An attachment field's cell in the grid: two 40 px thumbnails and the count, wrapping inside the field's width. */
 .grid td.files { vertical-align: middle; }
 .grid-files { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; max-width: 100%; min-height: var(--tap); color: var(--accent); font-weight: 600; text-decoration: none; }
@@ -339,7 +338,6 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .filter-builder button { min-height: var(--tap); max-width: 100%; font-size: 16px; overflow-wrap: anywhere; }
 .filter-builder .link-picker > button { flex: none; }
 .filter-builder .check { min-height: var(--tap); }
-.filter-builder [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .filter-builder input[readonly] { background: var(--ground); }
 .filter-builder > .field { margin-bottom: 12px; }
 .filter-builder .design-line legend { float: none; width: auto; padding: 8px 0 4px; }
@@ -375,7 +373,6 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
    page, so the words it is given later are announced. */
 .report-actions > .export-status:empty { position: absolute; }
 .report-page .button, .report-page button { min-height: var(--tap); font-size: 16px; }
-.report-page [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .report-range { margin: 0 0 8px; color: var(--muted); }
 .report-range:empty { margin: 0; }
 /* The report's totals near the top of its page, and in a tile. */
@@ -431,7 +428,6 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .report-design .back { max-width: 100%; }
 .report-design input:not([type='checkbox']), .report-design select { min-height: var(--tap); max-width: 100%; min-width: 0; font-size: 16px; }
 .report-design button, .report-design .button { min-height: var(--tap); max-width: 100%; font-size: 16px; overflow-wrap: anywhere; }
-.report-design [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .report-design input[readonly] { background: var(--ground); }
 .report-design .design-part { margin: 0 0 24px; }
 .report-design .design-part > .hint { margin: 0 0 8px; }
@@ -490,7 +486,6 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .app-page .cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); }
 .home-tiles { margin: 0 0 24px; }
 .home-tiles .button, .home-tiles button, .app-reports button { min-height: var(--tap); }
-.home-tiles [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .tiles { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); }
 .tiles > li { min-width: 0; }
 .tile { min-width: 0; height: 100%; padding: 12px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
@@ -526,7 +521,6 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .home-chooser { min-width: 0; }
 .home-chooser h1, .home-chooser .back { overflow-wrap: anywhere; }
 .home-chooser button, .home-chooser .button { min-height: var(--tap); max-width: 100%; font-size: 16px; }
-.home-chooser [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .home-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 4px 12px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
 .home-line-name { min-width: 0; display: grid; font-weight: 700; overflow-wrap: anywhere; }
 .home-line-table { font-weight: 400; color: var(--muted); }
@@ -543,7 +537,6 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .print-view h1, .print-view .back, .print-view .report-of { overflow-wrap: anywhere; }
 .print-view .back { max-width: 100%; }
 .print-view .button, .print-view button { min-height: var(--tap); }
-.print-view [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .print-view .form-alert p { margin: 0 0 8px; overflow-wrap: anywhere; }
 .print-view .form-alert ul { margin: 0 0 8px; }
 .print-stamp { margin: 0 0 12px; color: var(--muted); overflow-wrap: anywhere; }
@@ -666,7 +659,6 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .people-role select { min-height: var(--tap); }
 .people-failure { margin-top: 8px; }
 .people-failure .form-alert { margin-bottom: 8px; }
-.people-page [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 @media (min-width: 640px) {
   .people-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 16rem); align-items: center; gap: 0 16px; }
   .people-role { margin: 0; }
@@ -676,7 +668,6 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 /* The account's people: a link to each app's People page, and the invitation's held Invite */
 .member-apps { flex-wrap: wrap; margin-bottom: 16px; }
 .member-apps .button { max-width: 100%; overflow-wrap: anywhere; }
-.invite-form [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 
 /* Seeing an app as a role: a band under the header on every page, kept in view. On a phone it is two rows, the short
    words on one line above Seeing as and Stop (the whole sentence is there for a screen reader); wider, the sentence and
@@ -699,14 +690,9 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .see-as-controls select { flex: 0 1 14rem; min-width: 0; min-height: var(--tap); text-overflow: ellipsis; font: inherit; font-size: 16px; }
 .see-as-controls button { flex: none; min-height: var(--tap); }
 .role-see-failure { flex: 1 1 100%; margin: 0; }
-.role-list [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
-/* The role editor, and a page's Try again while its read is out (the gate's, the role's, the roles' and the app's). */
-.role-editor [aria-disabled='true'], .roles-unread [aria-disabled='true'], .apps-unread [aria-disabled='true'],
-.page > button[aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 /* Where the band was, once seeing as a role has ended by itself: why, until the next page. */
 .see-as-ended { margin: 0; padding: 8px 16px; background: #fff4d6; color: var(--ink); border-bottom: 3px solid #8a5a00; font-weight: 600; overflow-wrap: anywhere; }
 @media print { .see-as, .see-as-ended { display: none !important; } }
-@media print { .see-as { display: none !important; } }
 /* Automations: an app's list of them on its page, for those who may design the app */
 .automations-section .button, .automations-section button { min-height: var(--tap); }
 .automation-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; width: 100%; min-width: 0; }
