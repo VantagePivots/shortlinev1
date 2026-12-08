@@ -18,6 +18,8 @@ export const WAIT_EVERY_MS = 3_000;
 export const WAIT_ASKS = 20;
 
 const LOADING = 'Loading...';
+/** The loading line: plain text, not a live region; the page's one status line is the `Payment` line. */
+const Loading = () => <p className="hint">{LOADING}</p>;
 
 /** What a state calls for: give payment details for a plan, open the provider's own page (two ways in), update them, or nothing. */
 type Offer = 'add' | 'manage' | 'update' | 'none';
@@ -25,8 +27,9 @@ type Offer = 'add' | 'manage' | 'update' | 'none';
 function offerOf(b: AccountBilling): Offer {
   switch (b.state) {
     case 'trial': return 'add';
-    // A plan that ends, or was cancelled before it started, is paid for no longer: carrying on means giving details again.
-    case 'active': return b.endsOn ? 'add' : b.hasPaymentDetails ? 'manage' : 'none';
+    // A plan set to end still has its subscription until it ends, so it is renewed or changed on the provider's own page:
+    // a second checkout would pay for an overlapping plan.
+    case 'active': return b.hasPaymentDetails ? 'manage' : 'none';
     case 'past_due': return b.hasPaymentDetails ? 'update' : 'none';
     case 'paused':
       if (b.pausedWhy === 'trial' || b.pausedWhy === 'ended') return 'add';
@@ -36,10 +39,13 @@ function offerOf(b: AccountBilling): Offer {
   }
 }
 
-/** The words of a failed request to the billing routes; a checkout the provider does not know, or that is not ours, is said plainly. */
-function failureText(err: unknown): string {
+/**
+ * The words of a failed request to the billing routes. Only for `confirm` is a 404 a checkout the provider does not know,
+ * or one that is not this account's; any other 404 keeps the server's words.
+ */
+function failureText(err: unknown, confirming: boolean): string {
   if (!(err instanceof ApiFailure)) return UNEXPECTED;
-  if (err.code === 'not_found') return BILLING_MESSAGES.back;
+  if (confirming && err.code === 'not_found') return BILLING_MESSAGES.back;
   return err.fields?.checkout ?? err.fields?.plan ?? err.message;
 }
 
@@ -57,16 +63,27 @@ export function AccountPage() {
   return me?.isOwner ? <OwnerAccount /> : <OthersAccount />;
 }
 
-/** The page's frame: its heading, drawn once `drawn` and focused then, once; never left to the page body. */
+/**
+ * The page's frame: its heading, drawn once `drawn` and focused then, once. Focus is never left to the page body: when
+ * an answer takes away the control that has focus (`Check again` answered paid, `Try again` answered with the account,
+ * a button the new state does not call for), focus goes to the heading.
+ */
 function AccountFrame({ drawn, heading, children }: { drawn: boolean; heading: RefObject<HTMLHeadingElement | null>; children: ReactNode }) {
   const done = useRef(false);
+  const focused = useRef<Element | null>(null);
   useLayoutEffect(() => {
-    if (done.current || !drawn || !heading.current) return;
-    done.current = true;
-    heading.current.focus();
+    if (!heading.current) return;
+    if (!done.current && drawn) {
+      done.current = true;
+      heading.current.focus();
+      return;
+    }
+    const gone = focused.current !== null && !focused.current.isConnected;
+    if (gone && (document.activeElement === null || document.activeElement === document.body)) heading.current.focus();
+    if (gone) focused.current = null;
   });
   return (
-    <section className="page account-page">
+    <section className="page account-page" onFocus={(e) => { focused.current = e.target; }}>
       {drawn ? <h1 ref={heading} tabIndex={-1}>Account</h1> : null}
       {children}
     </section>
@@ -95,7 +112,7 @@ function OthersAccount() {
     <AccountFrame drawn={standing !== undefined || unread !== null} heading={heading}>
       {standing ? <p>{ACCOUNT_NOT_OWNER(standing.ownerName)}</p>
         : unread ? <Unread failure={unread} held={fetching} onTryAgain={() => { setRetrying(unread); refetch(); }} />
-        : <p role="status">{LOADING}</p>}
+        : <Loading />}
     </AccountFrame>
   );
 }
@@ -127,15 +144,17 @@ function OwnerAccount() {
   // one whose answer is drawn: an answer that arrives after a later one's is not drawn over it.
   const sent = useRef(0);
   const order = useRef(0);
+  // How many of the page's own asks are out: it asks again only once the last one is answered.
+  const asking = useRef(0);
   const drawn = useRef(0);
   // The page asks no more by itself: its asks are used up, or one of them failed.
   const [spent, setSpent] = useState(false);
   const [chosen, setChosen] = useState<PlanId | null>(null);
   const ids = { plan: useId(), records: useId(), plans: useId() };
 
-  const say = (err: unknown) => {
+  const say = (err: unknown, confirming: boolean) => {
     failures.current += 1;
-    setFailure({ key: failures.current, text: failureText(err) });
+    setFailure({ key: failures.current, text: failureText(err, confirming) });
   };
   const hold = (what: 'leaving' | 'asking' | null) => {
     outNow.current = what;
@@ -153,6 +172,7 @@ function OwnerAccount() {
       setFailure(null);
     } else {
       sent.current += 1;
+      asking.current += 1;
     }
     order.current += 1;
     const mine = order.current;
@@ -166,11 +186,12 @@ function OwnerAccount() {
       }
       if (by !== 'press' && sent.current >= WAIT_ASKS) setSpent(true);
     } catch (err) {
-      say(err);
+      say(err, arrival.checkout !== null);
       if (by === 'arrival') setReadOwn(true);
       if (by === 'itself') setSpent(true);
     } finally {
       if (by === 'press') hold(null);
+      else asking.current -= 1;
     }
   }
 
@@ -183,7 +204,7 @@ function OwnerAccount() {
       const { url } = await open();
       leave.to(url);
     } catch (err) {
-      say(err);
+      say(err, false);
       hold(null);
     }
   }
@@ -205,14 +226,15 @@ function OwnerAccount() {
     if (arrival.checkout) void ask('arrival');
   }, []); // once, on arrival
 
-  // A page that is waiting asks again by itself every WAIT_EVERY_MS, on a clock of its own (not after each answer), until
-  // its asks are used up; not while the person is on the way to the provider's page.
+  // A page that is waiting asks again by itself every WAIT_EVERY_MS, on a clock of its own, until its asks are used up.
+  // A tick passes while its last ask is still out (never two out at once) or while the person is on the way to the
+  // provider's page. The clock stops with an answer that is no longer waiting and when the page is left.
   const waiting = data?.waiting === true;
   useEffect(() => {
     if (!waiting || spent) return;
     const timer = setInterval(() => {
       if (sent.current >= WAIT_ASKS) clearInterval(timer);
-      else if (outNow.current !== 'leaving') void ask('itself');
+      else if (asking.current === 0 && outNow.current !== 'leaving') void ask('itself');
     }, WAIT_EVERY_MS);
     return () => clearInterval(timer);
   }, [waiting, spent]); // `ask` reads what it needs through refs
@@ -227,18 +249,12 @@ function OwnerAccount() {
   }, []);
 
   // While Try again is out, the failure it answers stays drawn with its button (a read with nothing to show is pending
-  // again while it is out). Once Try again brings the account, focus goes to the heading, since its button is gone.
+  // again while it is out). Once Try again brings the account its button is gone, and the frame puts focus on the heading.
   const [retrying, setRetrying] = useState<{ error: ApiFailure; at: number } | null>(null);
   if (retrying && !billing.isFetching) setRetrying(null);
   const unread = data ? null
     : billing.error ? { error: billing.error, at: billing.errorUpdatedAt }
     : billing.isFetching ? retrying : null;
-  const afterRetry = useRef(false);
-  useLayoutEffect(() => {
-    if (!afterRetry.current || !data) return;
-    afterRetry.current = false;
-    heading.current?.focus();
-  });
 
   const words = out === 'leaving' ? BILLING_MESSAGES.leaving
     : waiting ? (spent ? BILLING_MESSAGES.notYet : BILLING_MESSAGES.waiting)
@@ -252,15 +268,17 @@ function OwnerAccount() {
       <AccountFrame drawn={unread !== null} heading={heading}>
         {status}
         {unread ? <Unread failure={unread} held={billing.isFetching} onTryAgain={() => {
-          afterRetry.current = true;
           setRetrying(unread);
           void billing.refetch();
-        }} /> : <p role="status">{LOADING}</p>}
+        }} /> : <Loading />}
       </AccountFrame>
     );
   }
 
-  const offer = offerOf(data);
+  // While the provider is confirming, nothing that leads to a checkout (or any other way to the provider) is offered: a
+  // second one could be paid as well. Only Check again is, until an answer ends the waiting or the asks are used up.
+  const confirming = waiting && !spent;
+  const offer = confirming ? 'none' : offerOf(data);
   const held = out !== null;
   const plan = chosen ?? data.plan;
   const button = (label: string, press: () => void, primary = false) => (
