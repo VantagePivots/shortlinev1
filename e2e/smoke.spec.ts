@@ -109,6 +109,8 @@ async function newApp(page: Page, info: TestInfo, name: string | null, template?
   else await expect(page.getByRole('radio', { name: 'Start empty' })).toBeChecked();
   if (name !== null) await page.getByLabel('App name').fill(name);
   await expectNoSidewaysScroll(page, info);
+  // Each choice is a full tap target as a whole block, and so are the name and Create.
+  if (isPhone(info)) await expectTall(page.locator('label.choice').or(page.getByLabel('App name')).or(page.getByRole('button', { name: 'Create' })));
   await shot(page, info, template ? `app-new-${template.toLowerCase().replaceAll(' ', '-')}` : 'app-new');
   const made = await page.getByLabel('App name').inputValue();
   await press(info, page.getByRole('button', { name: 'Create' }));
@@ -127,10 +129,23 @@ async function newTable(page: Page, info: TestInfo, name: string) {
   await expectNoSidewaysScroll(page, info);
 }
 
-/** A tap on a phone, a click on a desktop. */
-async function press(info: TestInfo, target: Locator) {
-  if (isPhone(info)) await target.tap();
-  else await target.click();
+/**
+ * A tap on a phone, a click on a desktop. On a phone what is tapped must be a full tap target first: at least 48 px
+ * tall, a tick or a choice measured by the label a thumb presses. `notAControl` names why a target is left out of that
+ * (something that is not a control a thumb presses, such as a link inside a sentence).
+ */
+async function press(info: TestInfo, target: Locator, options: { notAControl?: string } = {}) {
+  if (isPhone(info)) {
+    if (options.notAControl === undefined) {
+      await expect(target).toBeVisible();
+      const height = await target.evaluate((el) => {
+        const tick = el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio');
+        return ((tick ? el.closest('label') : null) ?? el).getBoundingClientRect().height;
+      });
+      expect(height, 'a control tapped on a phone is at least 48 px tall').toBeGreaterThanOrEqual(48);
+    }
+    await target.tap();
+  } else await target.click();
 }
 
 /** A day as `YYYY-MM-DD`, the given number of days from today. */
@@ -1546,6 +1561,8 @@ async function expectChartTextReadable(chart: Locator) {
 
 /** Every control a locator finds is a full tap target, and it finds some. */
 async function expectTall(controls: Locator) {
+  // A page drawn after a read has them once it has been read.
+  await expect(controls.first()).toBeVisible();
   expect(await controls.count()).toBeGreaterThan(0);
   for (const control of await controls.all()) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(48);
 }
@@ -2972,8 +2989,12 @@ async function pick(page: Page, info: TestInfo, field: string, record: string) {
  */
 async function removeExamples(page: Page, info: TestInfo, said: string) {
   const intro = page.getByText('This app came with example records, so its forms and reports have something to show.');
+  if (isPhone(info)) await expectTall(page.getByRole('button', { name: 'Remove the example records' }));
   await press(info, page.getByRole('button', { name: 'Remove the example records' }));
   const dialog = page.getByRole('alertdialog', { name: 'Remove the example records? Any you have changed are kept.' });
+  await expect(dialog).toBeVisible();
+  await expectNoSidewaysScroll(page, info);
+  if (isPhone(info)) await expectTall(dialog.getByRole('button'));
   await press(info, dialog.getByRole('button', { name: 'Remove', exact: true }));
   await expect(page.getByText(said)).toBeVisible();
   await expect(dialog).toBeHidden();
@@ -3215,7 +3236,12 @@ test.describe(() => {
     await expect(page.getByRole('group', { name: 'Ticket', exact: true }).getByText('For example: L-00001, L-00002, L-00003')).toBeVisible();
     await expect(page.getByRole('table', { name: 'First lines of the file' }).getByRole('row')).toHaveCount(9);
     await expectNoSidewaysScroll(page, info);
-    if (isPhone(info)) await expectTall(page.getByLabel('Goes into'));
+    if (isPhone(info)) {
+      await expectTall(page.getByLabel('Goes into'));
+      // How the file is read (the first-line tick by its label, the separator), how a link column finds its record, and the bar's buttons.
+      await expectTall(page.locator('.import-source label.check').or(page.getByLabel('Separated by')).or(page.getByLabel(/^Find the .+ record by$/))
+        .or(page.getByRole('button', { name: 'Check', exact: true })).or(page.getByRole('button', { name: 'Choose another file' })));
+    }
     await shot(page, info, 'import-match');
 
     // Read without a line of names: the columns are lettered, there is one line more, and nothing is matched by name.
@@ -3240,6 +3266,25 @@ test.describe(() => {
     await expect(page.getByRole('table', { name: 'First lines of the file' }).getByRole('columnheader')).toHaveCount(8);
     await expectNoSidewaysScroll(page, info);
 
+    // With a choice of her own, Choose another file asks first, inside the screen; Stay keeps the match. Leave lets the
+    // import go, and its address then says it is no longer kept, inside the screen too.
+    const matchUrl = page.url();
+    await goesInto('Net').selectOption({ label: 'Notes' });
+    await press(info, page.getByRole('button', { name: 'Choose another file' }));
+    const leave = page.getByRole('alertdialog', { name: 'Leave this page? The columns you matched will be lost.' });
+    await expect(leave).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
+    if (isPhone(info)) await expectTall(leave.getByRole('button'));
+    await press(info, leave.getByRole('button', { name: 'Stay', exact: true }));
+    await expect(goesInto('Net').locator('option:checked')).toHaveText('Notes');
+    await press(info, page.getByRole('button', { name: 'Choose another file' }));
+    await press(info, leave.getByRole('button', { name: 'Leave', exact: true }));
+    await expect(page.getByRole('heading', { name: 'Import records into Loads' })).toBeVisible();
+    await page.goto(matchUrl);
+    await expect(page.getByText('This import is no longer kept. If it was finished, its records are already in the table; upload the file again only if it was not.')).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
+    if (isPhone(info)) await expectTall(page.getByRole('link', { name: 'Back to your apps' }));
+
     // The same file as a new table: a field for each column, its kind guessed from every value.
     await page.goto(app.url);
     await press(info, page.getByRole('link', { name: 'New table from a file' }));
@@ -3251,13 +3296,18 @@ test.describe(() => {
       await expect(page.getByRole('group', { name: column, exact: true }).getByLabel('Kind').locator('option:checked')).toHaveText(kind);
     }
     await expectNoSidewaysScroll(page, info);
-    if (isPhone(info)) await expectTall(page.getByLabel('Kind'));
+    if (isPhone(info)) {
+      await expectTall(page.getByLabel('Kind'));
+      // The table's name, each field's name and each Skip this column by the label a thumb presses.
+      await expectTall(page.getByLabel('Table name').or(page.getByLabel('Field name')));
+      await expectTall(page.locator('.import-column label.check'));
+    }
     await shot(page, info, 'import-new-table');
 
     // A workbook this code wrote, named by one 60-letter word, with two lines that are not ready: checked, and not imported.
     const longName = `${'x'.repeat(55)}.xlsx`;
     const workbook = { name: longName, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      buffer: workbookFile('Loads', lastYearsLoads(6, { 3: { 'Farm Unit': 'North 4O' }, 5: { Gross: 'lots' } })) };
+      buffer: workbookFile('Loads', lastYearsLoads(6, { 3: { 'Farm Unit': 'North 4O' }, 5: { Gross: 'lots' } }), [['Notes', [['Note'], ['Kept by the office']]]]) };
     await page.goto(app.url);
     await page.getByRole('link', { name: 'Loads', exact: true }).click();
     await press(info, page.getByRole('link', { name: 'Import records' }));
@@ -3268,6 +3318,7 @@ test.describe(() => {
     await expect(heading).toBeFocused();
     await expect(page.getByText(`${longName}, 6 lines`)).toBeVisible();
     await expectNoSidewaysScroll(page, info);
+    if (isPhone(info)) await expectTall(page.getByLabel('Sheet', { exact: true }));
     await press(info, page.getByRole('button', { name: 'Check', exact: true }));
     await expect(page.getByRole('heading', { name: 'Check' })).toBeVisible();
     await expect(page.getByText('4 lines are ready and 2 have problems.')).toBeVisible();
@@ -3275,6 +3326,10 @@ test.describe(() => {
     await expect(page.getByRole('button', { name: 'Import the 4 ready records' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Download the problem lines' })).toBeVisible();
     await expectNoSidewaysScroll(page, info);
+    if (isPhone(info)) {
+      await expectTall(page.getByRole('button', { name: 'Import the 4 ready records' }).or(page.getByRole('button', { name: 'Download the problem lines' }))
+        .or(page.getByRole('link', { name: 'Back to matching' })));
+    }
     await shot(page, info, 'import-check');
 
     // Nothing was added and no table was made: the app has its four tables, and Loads its four examples.
@@ -3297,9 +3352,13 @@ test.describe(() => {
     const uploads: string[] = [];
     page.on('request', (req) => { if (req.method() === 'POST' && /\/imports$/.test(new URL(req.url()).pathname)) uploads.push(req.url()); });
     await page.getByLabel('File', { exact: true }).setInputFiles(file);
-    await expect(page.getByRole('alert')).toHaveText('You are seeing this app as a role, so nothing can be changed.');
+    const seeingAlert = page.getByRole('alert');
+    await expect(seeingAlert).toHaveText('You are seeing this app as a role, so nothing can be changed.');
+    const firstSaying = await seeingAlert.elementHandle();
     await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
-    await expect(page.getByRole('alert')).toHaveText('You are seeing this app as a role, so nothing can be changed.');
+    // Said again at Upload: a new alert in place of the first, so a screen reader says it again.
+    await expect.poll(() => seeingAlert.evaluate((el, first) => el !== first, firstSaying)).toBe(true);
+    await expect(seeingAlert).toHaveText('You are seeing this app as a role, so nothing can be changed.');
     await expect(page.getByRole('heading', { name: 'Import records into Loads' })).toBeVisible();
     expect(uploads).toEqual([]);
     await expectNoSidewaysScroll(page, info);
@@ -3363,6 +3422,7 @@ test.describe(() => {
       await expect(page.getByRole('progressbar', { name: 'Uploading loads last year.xlsx', exact: true })).toBeVisible();
       await expect(page.locator('.import-start [role="status"]').first()).toHaveText(/^(Uploading|Reading the file)\.\.\.$/);
       await expectNoSidewaysScroll(page, info);
+      if (isPhone(info)) await expectTall(page.getByRole('button', { name: 'Cancel upload' }));
       answer();
     }
     await expect(page.getByRole('heading', { name: 'Match columns' })).toBeFocused();
@@ -3399,6 +3459,12 @@ test.describe(() => {
     await expect(page.getByRole('heading', { name: 'Import finished' })).toBeFocused();
     await expect(page.getByText('3,988 records were added to Loads.')).toBeVisible();
     await expect(page.getByText('12 lines had problems and were not added. Download them, fix them in the file and import it again.')).toBeVisible();
+    await expect(page.getByText(/^The lines with problems can be downloaded until .+ at the latest\. Uploading five more files removes them sooner\.$/)).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
+    if (isPhone(info)) {
+      await expectTall(page.getByRole('link', { name: 'Open Loads' }).or(page.getByRole('link', { name: 'Import another file' }))
+        .or(page.getByRole('button', { name: 'Download the problem lines' })));
+    }
     await shot(page, info, 'import-done');
     await page.goto(app.url);
     await page.getByRole('link', { name: 'Open Loads by crop' }).click();
@@ -3426,16 +3492,16 @@ test.describe(() => {
     const appId = /\/apps\/([^/?#]+)/.exec(app.url)![1]!;
     const checkUrl = page.url();
     const held = await holdRecords(appId, 'Loads');
+    // Only the steps that need the records held are taken while they are: the press, leaving, coming back, and what the
+    // page says then. The hold is let go as soon as they are done.
     try {
       await press(info, page.getByRole('button', { name: 'Import the 12 ready records' }));
       await expect(page.getByText('Importing...', { exact: true })).toBeVisible();
       await page.goto('/');
-      await expect(page.getByRole('heading', { name: 'Your apps' })).toBeVisible();
       await page.goto(checkUrl);
       await expect(page.getByText('Importing...', { exact: true })).toBeVisible();
       await expect(page.getByRole('button', { name: 'Import the 12 ready records' })).toHaveAttribute('aria-disabled', 'true');
-      // Only what the screen shows: a whole-page shot takes longer, and the hold is let go as soon as it can be.
-      await page.screenshot({ path: `screenshots/${info.project.name}-import-importing.png` });
+      await expectNoSidewaysScroll(page, info);
     } finally {
       await held.release();
     }
@@ -3481,7 +3547,7 @@ test.describe(() => {
     await expectNoSidewaysScroll(page, info);
   });
 
-  test('a new table from a spreadsheet: its columns become fields with guessed kinds, one changed and one skipped before anything is made', async ({ page, request }, info) => {
+  test('a new table from a spreadsheet: its columns become fields with guessed kinds, one renamed, one changed and one skipped before anything is made', async ({ page, request }, info) => {
     test.setTimeout(90_000);   // a file is uploaded, checked and imported into a table made for it; WebKit is the slow one
     await signUp(page, request, info);
     const app = await newApp(page, info, 'Yard');
@@ -3498,6 +3564,7 @@ test.describe(() => {
       await expect(column(name!).getByLabel('Kind').locator('option:checked')).toHaveText(kind!);
     }
     await page.getByLabel('Table name').fill('Deliveries');
+    await column('Hauled').getByLabel('Field name').fill('Hauled on');
     await column('Tons').getByLabel('Kind').selectOption({ label: 'Number' });
     await press(info, column('Notes').getByLabel('Skip this column'));
     await expect(column('Notes').getByLabel('Field name')).toHaveCount(0);
@@ -3516,7 +3583,9 @@ test.describe(() => {
 
     await press(info, page.getByRole('link', { name: 'Open Deliveries' }));
     await expect(page.getByRole('button', { name: 'Rename table Deliveries' })).toBeVisible();
-    for (const field of ['Ticket', 'Hauled', 'Crop', 'Tons', 'Paid']) await expect(page.getByRole('button', { name: `Field options for ${field}` })).toBeVisible();
+    for (const field of ['Ticket', 'Hauled on', 'Crop', 'Tons', 'Paid']) await expect(page.getByRole('button', { name: `Field options for ${field}`, exact: true })).toBeVisible();
+    // The renamed field has the name typed, not the column's.
+    await expect(page.getByRole('button', { name: 'Field options for Hauled', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Field options for Notes' })).toHaveCount(0);
     // The ticket keeps its leading zeros: a phone pins it as the record's link, a desktop's grid shows it in a text box.
     if (isPhone(info)) await expect(page.getByRole('link', { name: 'Open record 1', exact: true })).toHaveText('00123');
