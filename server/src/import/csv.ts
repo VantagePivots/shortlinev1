@@ -6,6 +6,7 @@
 // the file's, and `plainText` unguards when a value is read.
 import { cellTooLong, type CsvSeparator, IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
 import { AppError } from '../errors.js';
+import { unguarded } from '../export/csv.js';
 import { type ImportCell, isBlankLine, type ReadPace, refuse, type SheetLine, UNTIMED } from './cells.js';
 
 /** Bytes in UTF-16 as text; bytes that are not well-formed UTF-16 (an odd length, half of a pair) are a file that cannot be read. */
@@ -75,12 +76,23 @@ function pastBlankLine(text: string, pos: number): number {
 }
 
 /**
+ * The longest a cell starting at `at` may be: `IMPORT_LIMITS.maxCellChars`, and one more when it starts with the
+ * apostrophe the export's guard puts before text a spreadsheet would run (`guarded`), since that apostrophe is not the
+ * cell's text: the longest cell a spreadsheet holds, written to a problem file and so guarded, reads back.
+ */
+function guardedMost(text: string, at: number): number {
+  const head = text.slice(at, at + 2);
+  return IMPORT_LIMITS.maxCellChars + (unguarded(head) === head ? 0 : 1);
+}
+
+/**
  * Reads one line from `at`: cells split by `sep`; a cell that starts with `"` runs to its closing `"`, with `""` read
  * as one quote, and may hold separators and line breaks; what follows its closing quote, up to the next separator or
  * line end, is added to it as it is; a `"` anywhere else is an ordinary character. The line ends at CRLF, LF, CR or the
  * end of the text. An empty cell is null, and the empty cells at the end of a line are left off. A cell of nothing or
  * white space past `IMPORT_LIMITS.maxColumns` is counted and not kept; a cell with text there refuses the file. A cell
- * longer than `IMPORT_LIMITS.maxCellChars` is `LongCell`, found before more of it than that is kept.
+ * longer than `IMPORT_LIMITS.maxCellChars` is `LongCell`, found before more of it than that is kept; but for a cell the
+ * export's guard wrote (`guardedMost`), which may be one character longer.
  */
 function readLine(text: string, at: number, sep: string, ends: RegExp, watch: readonly string[] = []): Read {
   const cells: ImportCell[] = [];
@@ -110,12 +122,13 @@ function readLine(text: string, at: number, sep: string, ends: RegExp, watch: re
       found = after;
     } else {
       const quoted = text[pos] === '"';
+      if (quoted) pos += 1;
+      const most = guardedMost(text, pos);
       if (quoted) {
-        pos += 1;
         for (;;) {
           const quote = text.indexOf('"', pos);
           if (quote < 0) throw refuse(IMPORT_MESSAGES.unreadable);   // a quoted cell never closed
-          if (cell.length + (quote - pos) > IMPORT_LIMITS.maxCellChars) throw new LongCell();
+          if (cell.length + (quote - pos) > most) throw new LongCell();
           cell += text.slice(pos, quote);
           if (text[quote + 1] === '"') {
             cell += '"';
@@ -130,7 +143,7 @@ function readLine(text: string, at: number, sep: string, ends: RegExp, watch: re
       const end = ends.exec(text);
       stop = end === null ? text.length : end.index;
       found = end?.[0];
-      if (cell.length + (stop - pos) > IMPORT_LIMITS.maxCellChars) throw new LongCell();
+      if (cell.length + (stop - pos) > most) throw new LongCell();
       cell += text.slice(pos, stop);
       if (!quoted && watch.length > 0) {
         // A tab at a cell's end is white space around it, not a separator left inside it.

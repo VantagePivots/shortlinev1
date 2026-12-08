@@ -5,6 +5,7 @@ import { authorize } from '../src/access/authorize.js';
 import type { FilesLog } from '../src/files/meta.js';
 import type { FileStore } from '../src/files/store.js';
 import { PROBLEM_NUMBER_CHARS, ReadSlots, checkImport, problemCell, runImport } from '../src/import/service.js';
+import { plainText } from '../src/import/cells.js';
 import { XmlScanner } from '../src/import/xml.js';
 import { RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
@@ -87,8 +88,9 @@ test('the problem file has every line with a problem, as the file had it, under 
 
 test('a cell of a minus, a digit, a point and a long run of zeros is written to the problem file as the text it is, never worked on as a number', async () => {
   const { s, upload, check, problemLines } = await setup();
-  // One short of the longest cell: the guard's apostrophe makes it the longest the problem file can hold and be read again.
-  const long = `-1.${'0'.repeat(IMPORT_LIMITS.maxCellChars - 5)}1`;
+  // The longest cell; the guard's apostrophe makes it one longer in the problem file, which still reads back.
+  const long = `-1.${'0'.repeat(IMPORT_LIMITS.maxCellChars - 4)}1`;
+  expect(long).toHaveLength(IMPORT_LIMITS.maxCellChars);
   // Text that could be a number is taken as one only up to the length of the longest number a field holds, and well past it.
   const number = `-${'1'.repeat(15)}.${'0'.repeat(PROBLEM_NUMBER_CHARS - 17)}`;
   expect([problemCell({ t: 'text', v: long }), problemCell({ t: 'text', v: `${number}0` })]).toEqual([{ t: 'text', v: long }, { t: 'text', v: `${number}0` }]);
@@ -100,6 +102,25 @@ test('a cell of a minus, a digit, a point and a long run of zeros is written to 
   // Written as text, with the guard text that begins with a minus has; a short negative number is still a number.
   const { res } = await problemLines(view);
   expect(res.payload.endsWith(`,-120,,,'${long}\r\n`)).toBe(true);
+});
+
+test('a problem file whose cell is the longest a spreadsheet holds and begins as a formula does reads back, as the same text', async () => {
+  const { s, upload, check, problemLines } = await setup();
+  const long = `=${'x'.repeat(IMPORT_LIMITS.maxCellChars - 1)}`;
+  const view = await upload(csvOf(NAMES, [['T-1', '2025-10-03', 'North 4O', 'Truck 1', '1', '1', '', '', long]]));
+  const first = (await check(view)).json() as ImportView;
+  expect(first.check).toMatchObject({ ready: 0, problemLines: 1 });
+  // Guarded in the problem file, the cell is one character longer than the limit, and still read as the text it was.
+  const { res, lines } = await problemLines(view);
+  expect(res.payload.endsWith(`,'${long}\r\n`)).toBe(true);
+  const read = lines[1]![2 + NAMES.indexOf('Notes')]!;
+  expect([read.length, plainText({ t: 'text', v: read })]).toEqual([IMPORT_LIMITS.maxCellChars + 1, long]);
+  // Uploaded unchanged, the problem file is read, and its line has the same problem.
+  const again = await upload(res.rawPayload, 'loads 2025 problems.csv', `/api/tables/${s.loads.id}/imports`);
+  expect(again.source.lines).toBe(1);
+  const checked = (await check(again)).json() as ImportView;
+  expect(checked.check).toMatchObject({ ready: 0, problemLines: 1, first: first.check!.first });
+  expect(first.check!.first.map((p) => p.column)).toEqual(['Farm Unit', 'Notes']);
 });
 
 test('crafted bodies are answered in the words of what they got wrong, never as a file that can\'t be read: a skipped column\'s name is kept only when it could be a name, and a number past what a count can be matches nothing', async () => {

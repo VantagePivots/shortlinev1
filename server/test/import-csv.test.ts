@@ -304,6 +304,27 @@ test('a CSV cell longer than a spreadsheet\'s cell refuses the file with its lin
   expect(lines(`a,${'x'.repeat(IMPORT_LIMITS.maxCellChars)}\n`)[0]?.[2]).toHaveLength(IMPORT_LIMITS.maxCellChars);
 });
 
+test('the longest cell, given the export\'s guard, is read back as the text it guards: the guard\'s apostrophe is the one character past the limit a cell may have', async () => {
+  const max = IMPORT_LIMITS.maxCellChars;
+  for (const sign of ['=', '+', '-', '@']) {
+    const text = `${sign}${'x'.repeat(max - 1)}`;
+    // Written by the export's own writer, as the problem file is, and read back.
+    const out = new PassThrough();
+    const row: ExportCell[] = [{ t: 'text', v: text }, { t: 'text', v: '1' }];
+    const [, bytes] = await Promise.all([writeCsv(['Notes', 'Tons'], [row], out), buffer(out)]);
+    const read = [...readCsv(decodeText(bytes))];
+    expect(read[1]?.cells[0]).toEqual({ t: 'text', v: `'${text}` });
+    expect(plainText(read[1]!.cells[0]!)).toBe(text);
+  }
+  // Quoted, the same.
+  expect(lines(`a\n"'=${'x'.repeat(max - 1)}"\n`)[1]?.[1]).toHaveLength(max + 1);
+  // Only the guard's apostrophe before a character it guards is given back: any other cell past the limit is refused,
+  // and so is a guarded one longer than that.
+  expect(thrown(() => lines(`a\n'x${'x'.repeat(max - 1)}\n`))).toMatchObject({ code: 'invalid', message: cellTooLong(2) });
+  expect(thrown(() => lines(`a\n'=${'x'.repeat(max)}\n`))).toMatchObject({ code: 'invalid', message: cellTooLong(2) });
+  expect(thrown(() => lines(`a\n"'=${'x'.repeat(max)}"\n`))).toMatchObject({ code: 'invalid', message: cellTooLong(2) });
+});
+
 test('a CSV file whose text holds a NUL is refused as one that can\'t be read', () => {
   expect(thrown(() => decodeText(Buffer.from('﻿a,b\u0000c\r\n', 'utf16le')))).toMatchObject({ code: 'invalid', message: IMPORT_MESSAGES.unreadable });
   expect(thrown(() => decodeText(Buffer.from('a,b\u0000c\n', 'utf8')))).toMatchObject({ code: 'invalid', message: IMPORT_MESSAGES.unreadable });
