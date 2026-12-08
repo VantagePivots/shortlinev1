@@ -9,6 +9,7 @@ import { createPool, type Pool } from '../src/db.js';
 import { runMigrations } from '../src/migrate.js';
 import { MemoryMailer } from '../src/mail/mailer.js';
 import { DiskFileStore, type FileStore } from '../src/files/store.js';
+import { Outbox } from '../src/automations/outbox.js';
 
 const DEFAULT_TEST_DATABASE_URL = 'postgres://shortline:shortline@localhost:5432/shortline';
 
@@ -22,6 +23,8 @@ export interface Harness {
   filesDir: string;
   /** Where the app makes reports' files (`<filesDir>-exports`, made by the first export), removed with the files directory. */
   exportDir: string;
+  /** Where the app's record writes queue their automations' runs. */
+  outbox: Outbox;
   signUpVerified(email?: string, accountName?: string): Promise<{ userId: string; accountId: string; cookie: string }>;
   invitedMember(ownerCookie: string, email: string): Promise<{ userId: string; cookie: string }>;
   /** Closes the app, drops the database and removes the files directory. Closing again does nothing more. */
@@ -124,8 +127,9 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
     });
     const disk = await DiskFileStore.open(filesDir);
     const files = opts.files ? opts.files(disk) : disk;
+    const outbox = new Outbox(pool);
     app = buildApp({
-      pool, mailer, config, files, exportDir,
+      pool, mailer, config, files, exportDir, outbox,
       ...(opts.uploadIdleMs === undefined ? {} : { uploadIdleMs: opts.uploadIdleMs }),
       ...(opts.uploadDeadlineMs === undefined ? {} : { uploadDeadlineMs: opts.uploadDeadlineMs }),
     });
@@ -140,6 +144,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
       files,
       filesDir,
       exportDir,
+      outbox,
       async signUpVerified(email = `owner-${randomBytes(4).toString('hex')}@example.com`, accountName = 'Test Farm') {
         const password = 'correct horse 1';
         const signup = await openApp.inject({ method: 'POST', url: '/api/auth/signup', payload: { email, password, accountName } });

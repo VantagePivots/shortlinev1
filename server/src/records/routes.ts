@@ -5,6 +5,7 @@ import { authorize, isSeeingAs, seeingAsRefusal } from '../access/authorize.js';
 import { resolveTableContext } from '../access/context.js';
 import { seenTable } from '../access/seen.js';
 import { RecordStore, type ListOptions } from './store.js';
+import type { WriteWatcher } from './watch.js';
 
 const invalidBody = () => new AppError('invalid', 'Some fields need attention');
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -40,9 +41,9 @@ function listOptions(query: Record<string, unknown>): ListOptions {
   return opts;
 }
 
-export function registerRecordRoutes(app: FastifyInstance, deps: { pool: Pool }): void {
+export function registerRecordRoutes(app: FastifyInstance, deps: { pool: Pool; outbox: WriteWatcher }): void {
   const { pool } = deps;
-  const store = new RecordStore(pool, authorize, { log: app.log });
+  const store = new RecordStore(pool, authorize, { log: app.log, watch: deps.outbox });
   const guard = { preHandler: app.requireUser };
 
   app.get<{ Params: { tableId: string } }>('/api/tables/:tableId', guard, async (req) => {

@@ -48,7 +48,7 @@ export async function buildFarm(make: (opts?: HarnessOptions) => Promise<Harness
     hMachine: await add(sh.id, { name: 'Machine', type: 'link', required: true, config: { targetTableId: eq.id } }),
     hCost: await add(sh.id, { name: 'Cost', type: 'number' }), hDay: await add(sh.id, { name: 'Day', type: 'date' }),
   };
-  const store = new RecordStore(h.pool, authorize, { now: () => NOW });
+  const store = new RecordStore(h.pool, authorize, { now: () => NOW, watch: h.outbox });
   const read = async (id: string) => (await getTable(h.pool, id))!;
   const farm: Farm = {
     h, me, ctx, store, cookie: owner.cookie, appId, f,

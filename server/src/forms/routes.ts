@@ -7,6 +7,7 @@ import type { Pool } from '../db.js';
 import { notFound } from '../lib/common.js';
 import { valuesOf, versionOf } from '../records/routes.js';
 import { RecordStore } from '../records/store.js';
+import type { WriteWatcher } from '../records/watch.js';
 import { createThroughForm, updateThroughForm } from './records.js';
 import { createForm, deleteForm, listAppForms, listForms, readForm, tableIdOfForm, updateForm } from './service.js';
 
@@ -14,9 +15,9 @@ import { createForm, deleteForm, listAppForms, listForms, readForm, tableIdOfFor
 const bodyOf = (body: unknown): Record<string, unknown> =>
   body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
 
-export function registerFormRoutes(app: FastifyInstance, deps: { pool: Pool }): void {
+export function registerFormRoutes(app: FastifyInstance, deps: { pool: Pool; outbox: WriteWatcher }): void {
   const { pool } = deps;
-  const store = new RecordStore(pool, authorize, { log: app.log });
+  const store = new RecordStore(pool, authorize, { log: app.log, watch: deps.outbox });
   const guard = { preHandler: app.requireUser };
 
   /** The caller's context for the table a form belongs to; not_found for any id that names no form. */

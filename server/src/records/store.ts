@@ -3,10 +3,10 @@ import type {
   TableDef, TotalValue, ValueKind,
 } from '@shortline/shared';
 import { isSeeingAs, seeingAsRefusal, type AccessContext, type Action, type Authorize, type Decision } from '../access/authorize.js';
-import { meOf } from '../access/context.js';
+import { automationContext, meOf } from '../access/context.js';
 import { AUTOMATION_MESSAGES } from '@shortline/shared/automations';
 import { isDay } from '@shortline/shared/dates';
-import { FILTER_MESSAGES, filterProblems, fieldValueKind, isRecordId } from '@shortline/shared/filter';
+import { FILTER_MESSAGES, cleanFilter, filterProblems, fieldValueKind, isRecordId } from '@shortline/shared/filter';
 import { GIVEN_VALUE_BROKEN, UNKNOWN_FIELD, todayIn } from '@shortline/shared/forms';
 import { EMPTY_GROUP, REPORT_LIMITS, REPORT_MESSAGES, checkReport, groupLabel, reportFieldUses } from '@shortline/shared/reports';
 import { PERSON_MESSAGES, ROLE_MESSAGES, linkedFromText } from '@shortline/shared/roles';
@@ -24,6 +24,7 @@ import { Params } from './params.js';
 import { trimNumber, type ExportRecord } from '../export/rows.js';
 import { ValueLevel, foldText, groupSql, totalSql, type GroupSql } from './reportSql.js';
 import { buildReadPlan, relatedTableIds, rowToDto, rowToExport, type ReadPlan, type Related, type RelatedTable, type SortCast } from './readPlan.js';
+import type { Fired, Watched, WriteWatcher } from './watch.js';
 import { FIELD_REQUIRED, checkFileIds, checkValue, isMissingInput, validateRecordInput, type Validated } from './validate.js';
 
 export interface ListOptions {
@@ -77,8 +78,22 @@ const tooSlow = (): AppError =>
 /** Where the store reports the database errors it turns into plain answers. */
 export interface StoreLog { warn(details: { pgCode: string; pgMessage: string }, message: string): void }
 
-/** `now` is the store's clock, read for today in the account's time zone; the real clock when not given. */
-export interface StoreOptions { limits?: StoreLimits; log?: StoreLog; now?: () => Date }
+/**
+ * `now` is the store's clock, read for today in the account's time zone; the real clock when not given. `watch` is told
+ * of the records the store adds, so their automations' runs are queued in the write's own transaction; a store without
+ * one queues nothing and sends no statement for automations.
+ */
+export interface StoreOptions { limits?: StoreLimits; log?: StoreLog; now?: () => Date; watch?: WriteWatcher }
+
+/**
+ * The automations a save may set off, judged for the app: `sound` holds those whose conditions fit the table as it is
+ * now (the rest are queued unjudged), and `verdicts` reads, on the write's client, whether the record meets the
+ * conditions of each sound automation that has any (one statement; none when no automation has conditions).
+ */
+interface Judging { sound: ReadonlySet<string>; verdicts(c: PoolClient, recordId: string): Promise<ReadonlyMap<string, boolean>> }
+
+/** What a save does for its automations: inside its transaction once the record is written, and after it committed. */
+interface Watching { after(c: PoolClient, recordId: string): Promise<void>; committed(): void }
 
 const NO_LOG: StoreLog = { warn: () => undefined };
 
@@ -203,6 +218,7 @@ function cursorValueFits(cast: SortCast, v: string | boolean | null): boolean {
 export class RecordStore {
   private readonly limits: StoreLimits;
   private readonly now: () => Date;
+  private readonly watch: WriteWatcher | undefined;
   /** Where mapped database errors are reported; services that read beside the store report theirs here too. */
   readonly log: StoreLog;
 
@@ -210,6 +226,7 @@ export class RecordStore {
     this.limits = opts.limits ?? LIMITS;
     this.log = opts.log ?? NO_LOG;
     this.now = opts.now ?? (() => new Date());
+    this.watch = opts.watch;
   }
 
   /** Runs a query, answering its error as `storeError` says. */
@@ -545,6 +562,115 @@ export class RecordStore {
   }
 
   /**
+   * What a new record does for its table's automations, or null when the store has no watcher or the table has no
+   * automation a new record can set off (`added`, `reaches`). Made after every refusal of the writer's own and before
+   * the write's transaction: the automations (`watch.forTable`) and what judging them needs are read here, under
+   * `guarded`. Inside the transaction, once the record is written, `after` reads the verdicts and queues a run for each
+   * automation that fires: an `added` or a `reaches` whose conditions the record meets (or that has none); one whose
+   * conditions are not sound fires unjudged. `committed` tells the watcher after the commit, when anything was queued.
+   * Nothing of it reaches the writer's answer: the record is read back under their own decision, as without it.
+   */
+  private async watchFor(ctx: AccessContext, table: TableDef): Promise<Watching | null> {
+    const watch = this.watch;
+    if (!watch) return null;
+    const autos = (await this.guarded(() => watch.forTable(table.id))).filter((a) => a.kind === 'added' || a.kind === 'reaches');
+    if (autos.length === 0) return null;
+    const judging = await this.guarded(() => this.judging(ctx, table, autos));
+    let queued = 0;
+    return {
+      after: async (c, recordId) => {
+        const met = await judging.verdicts(c, recordId);
+        const fired: Fired[] = [];
+        for (const a of autos) {
+          const judged = judging.sound.has(a.id);
+          if (judged && met.get(a.id) === false) continue;
+          fired.push({ automationId: a.id, recordId, event: a.kind, judged, depth: 1, causeRunId: null });
+        }
+        queued = await watch.enqueue(c, ctx.appId, fired);
+      },
+      committed: () => {
+        if (queued > 0) watch.queued();
+      },
+    };
+  }
+
+  /**
+   * The automations judged for the app (`Judging`), under the context of the first of them (`automationContext`) and
+   * its own `view` decision, so nothing the writer's role hides or keeps out of sight changes a verdict. An automation's
+   * conditions are sound when `filterProblems` finds nothing in them for the table as it is now, none is `is me` or
+   * `is not me` (an automation is no person), a `reaches` has at least one, and the choosing plan has a value for each
+   * field they name but a field of files (a formula past the budget or damaged has none). The judging statement reads
+   * the record over that plan, behind a fence, with one `_m<k>` for each sound automation that has conditions:
+   *
+   *   select (<conditions of k>) as _m<k>, … from (select <values> from <table> as r<plan> where r.id = $n offset 0) as q
+   *
+   * It is built here, before the transaction, with the record's id bound last; only the id differs between runs.
+   */
+  private async judging(ctx: AccessContext, table: TableDef, autos: readonly Watched[]): Promise<Judging> {
+    const actx = automationContext(ctx.accountId, ctx.appId, autos[0]!.id);
+    const decision = await this.decide(actx, table, 'view');
+    const related = await this.related(actx, table);
+    const tables = tablesOf(related);
+    const scope = { fields: table.fields, tables };
+    const sound = new Set<string>();
+    const filters = new Map<string, Filter>();
+    for (const a of autos) {
+      if (Object.keys(filterProblems(a.filter, scope, 'run')).length > 0) continue;
+      const filter = cleanFilter(a.filter as Filter, scope);
+      if (filter.conditions.some((c) => c.op === 'isMe' || c.op === 'isNotMe')) continue;
+      if (a.kind === 'reaches' && filter.conditions.length === 0) continue;
+      sound.add(a.id);
+      if (filter.conditions.length > 0) filters.set(a.id, filter);
+    }
+    const none: Judging = { sound, verdicts: async () => new Map() };
+    if (filters.size === 0) return none;
+
+    const timeZone = await accountTimeZone(this.pool, ctx.accountId);
+    const p = new Params();
+    const named = new Set([...filters.values()].flatMap((f) => f.conditions.map((c) => c.fieldId)));
+    const choose = await this.plan(actx, table, decision, p, { related, timeZone, only: named });
+    for (const [id, filter] of filters) {
+      // A field of files is judged from its files, which the plan reads only when the decision shows the field.
+      const unread = filter.conditions.some((c) => choose.readAs.get(c.fieldId) !== 'files' && choose.value(c.fieldId) === null);
+      if (unread) {
+        filters.delete(id);
+        sound.delete(id);
+      }
+    }
+    if (filters.size === 0) return none;
+
+    const level = new ValueLevel('q');
+    const refs = new Map<string, string>();
+    for (const fieldId of named) {
+      const value = choose.value(fieldId);
+      if (value) refs.set(fieldId, level.add(value.sql));
+    }
+    const today = todayIn(timeZone, this.now());
+    const columns: string[] = [];
+    const aliases = new Map<string, string>();
+    for (const [id, filter] of filters) {
+      const alias = `_m${columns.length}`;
+      const env = { accountId: ctx.accountId, table, tables, today, recordId: level.recordId, me: meOf(automationContext(ctx.accountId, ctx.appId, id)) };
+      columns.push(`${filterSql(filter, refs, p, env)} as ${alias}`);
+      aliases.set(id, alias);
+    }
+    const at = p.values.length;
+    const sql = `select ${columns.join(', ')}
+      from (select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from} where r.id = ${p.add(null)}::bigint offset 0) as q`;
+    // Checked before anything is written, so a statement too large is answered before the transaction.
+    this.bound(p);
+    return {
+      sound,
+      verdicts: async (c, recordId) => {
+        const values = [...p.values];
+        values[at] = recordId;
+        const row = (await c.query<Row>(sql, values)).rows[0];
+        return new Map([...aliases].map(([id, alias]) => [id, row?.[alias] === true]));
+      },
+    };
+  }
+
+  /**
    * The messages for links to records their writer may not see, from `sent` (link field -> record id). For each table
    * the links point at whose `view` decision has a record filter, one statement finds which of the sent ids pass it; a
    * sent id that does not, or that names nothing, gets the words a link to a deleted record gets. A table the writer
@@ -706,13 +832,17 @@ export class RecordStore {
       vals.push(p.add(value));
     }
     const sql = `insert into ${qualified(ctx.accountId, table.id)} (${cols.join(', ')}) values (${vals.join(', ')}) returning id::text as id`;
-    return (await this.writeAndRead(ctx, table, view, async (c) => {
+    const watching = await this.watchFor(ctx, table);
+    const made = (await this.writeAndRead(ctx, table, view, async (c) => {
       const gone = await this.goneLinks(c, ctx, table, givenLinks, true);
       if (gone.length > 0) throw linksGone(gone);
       const row = (await c.query<Row>(sql, this.bound(p))).rows[0]!;
       await this.saveFiles(c, ctx, table, String(row.id), files);
+      await watching?.after(c, String(row.id));
       return row;
     }))!;
+    watching?.committed();
+    return made;
   }
 
   /**

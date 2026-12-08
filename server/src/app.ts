@@ -14,6 +14,7 @@ import { registerFileRoutes } from './files/routes.js';
 import { registerReportRoutes } from './reports/routes.js';
 import { registerRoleRoutes } from './roles/routes.js';
 import { registerAutomationRoutes } from './automations/routes.js';
+import { Outbox } from './automations/outbox.js';
 import type { Mailer } from './mail/mailer.js';
 import type { FileStore } from './files/store.js';
 
@@ -29,6 +30,8 @@ export interface AppDeps {
   uploadDeadlineMs?: number;
   /** Where a report's file is made before it is sent (the system's temporary directory unless given). */
   exportDir?: string;
+  /** Where a record write queues its automations' runs (one for the pool unless given). */
+  outbox?: Outbox;
 }
 
 declare module 'fastify' {
@@ -102,8 +105,9 @@ export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstanc
   app.register(async (instance) => registerAccountRoutes(instance, deps));
   app.register(async (instance) => registerAppRoutes(instance, deps));
   app.register(async (instance) => registerSchemaRoutes(instance, deps));
-  app.register(async (instance) => registerRecordRoutes(instance, deps));
-  app.register(async (instance) => registerFormRoutes(instance, deps));
+  const outbox = deps.outbox ?? new Outbox(deps.pool);
+  app.register(async (instance) => registerRecordRoutes(instance, { ...deps, outbox }));
+  app.register(async (instance) => registerFormRoutes(instance, { ...deps, outbox }));
   app.register(async (instance) => registerFileRoutes(instance, deps));
   app.register(async (instance) => registerReportRoutes(instance, deps));
   app.register(async (instance) => registerRoleRoutes(instance, deps));
