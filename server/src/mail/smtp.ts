@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
-import { ATOM_CHARS, isMailAddress, LINE_BREAKS, SmtpRefused, type MailMessage, type Mailer } from './mailer.js';
+import type { Config } from '../config.js';
+import { ATOM_CHARS, ConsoleMailer, isMailAddress, LINE_BREAKS, SmtpRefused, type MailMessage, type Mailer } from './mailer.js';
 
 export interface SmtpOptions {
   host: string; port: number; secure: boolean; user: string | null; password: string | null;
@@ -401,4 +402,9 @@ export class SmtpMailer implements Mailer {
     }
     return kept;
   }
+}
+
+/** The one mailer of a server and of the operator's command: the mail server SMTP_URL names, or the log when it names none. */
+export function mailerFor(config: Config): Mailer & { check?(): Promise<void> } {
+  return config.smtpUrl ? new SmtpMailer(smtpOptions(config.smtpUrl, config.mailFrom!, config.publicUrl)) : new ConsoleMailer();
 }

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.js';
-import { loadConfig } from '../src/config.js';
+import { loadConfig, type Config } from '../src/config.js';
 import { createPool, type Pool } from '../src/db.js';
 import { runMigrations } from '../src/migrate.js';
 import { MemoryMailer, type MailMessage } from '../src/mail/mailer.js';
@@ -48,6 +48,8 @@ export interface Harness {
   billing: Billing;
   /** The harness's own database, as a URL a connection of its own can use. */
   databaseUrl: string;
+  /** The configuration the harness's app was built with. */
+  config: Config;
   /** The limit on one account's reads at once that the app was built with. */
   reads: ReadGate;
   /** The health check the app was built with; closing it makes `/api/health` answer 503. */
@@ -214,6 +216,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
       mail,
       billing,
       databaseUrl: url.toString(),
+      config,
       reads,
       health: openHealth,
       provider,

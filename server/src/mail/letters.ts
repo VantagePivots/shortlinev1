@@ -154,3 +154,12 @@ export function passwordLetter(a: { publicUrl: string; to: string; day: string }
       + whyLine(a.publicUrl, a.to, 'this is the address of the account whose password changed'),
   };
 }
+
+/** What the operator's mail test sends: a few lines that say where it came from and that nothing is wanted. */
+export function testLetter(a: { publicUrl: string; to: string }): Letter {
+  return {
+    subject: 'Shortline mail test',
+    text: 'This is a test of the mail Shortline sends. If you can read it, mail from this server reaches you and there is nothing to do.\n\n'
+      + whyLine(a.publicUrl, a.to, 'the person who runs this Shortline server asked for a test mail to this address'),
+  };
+}

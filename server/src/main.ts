@@ -4,9 +4,8 @@ import { loadConfig } from './config.js';
 import { createPool, encodingProblem } from './db.js';
 import { runMigrations } from './migrate.js';
 import { recountMissing } from './billing/counts.js';
-import { ConsoleMailer } from './mail/mailer.js';
 import { makeBilling } from './billing/start.js';
-import { SmtpMailer, smtpOptions } from './mail/smtp.js';
+import { mailerFor } from './mail/smtp.js';
 import { DiskFileStore } from './files/store.js';
 import { clearExports } from './reports/export.js';
 import { SWEEP_EVERY_MS, startSweeper, sweepOnce } from './files/sweeper.js';
@@ -59,7 +58,7 @@ await startup.end();
 
 const pool = createPool(config.databaseUrl, onError, { statementTimeoutMs: config.statementTimeoutMs });
 // The one mailer, for the automations and the mail worker alike.
-const mailer = config.smtpUrl ? new SmtpMailer(smtpOptions(config.smtpUrl, config.mailFrom!, config.publicUrl)) : new ConsoleMailer();
+const mailer = mailerFor(config);
 // What the workers log goes to the server's log once there is one, as connection errors do.
 const log = {
   warn: (details: object, message: string) => (app ? app.log.warn(details, message) : console.warn(message, details)),

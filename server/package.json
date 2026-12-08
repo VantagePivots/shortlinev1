@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/main.ts",
     "start": "tsx src/main.ts",
+    "admin": "tsx src/admin.ts",
     "backup": "tsx src/ops/backup.ts",
     "restore": "tsx src/ops/restore.ts",
     "test": "vitest run",

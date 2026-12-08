@@ -21,6 +21,7 @@
     "dev:api": "node scripts/with-default-env.mjs npm run dev -w server",
     "test": "npm test -w shared && npm test -w server && npm test -w web",
     "e2e": "npm test -w e2e",
+    "admin": "npm run admin -w server --",
     "backup": "npm run backup -w server --",
     "restore": "npm run restore -w server --"
   }
