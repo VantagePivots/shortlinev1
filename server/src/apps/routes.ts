@@ -9,6 +9,7 @@ import { isUuid, notFound, validateName } from '../lib/common.js';
 import { RecordStore, storeError } from '../records/store.js';
 import { requireDesign } from '../schema/service.js';
 import { applyTemplate, summaryOf } from '../templates/apply.js';
+import { examplesState, removeExamples } from '../templates/examples.js';
 import { TEMPLATES, templateOf } from '../templates/index.js';
 import { readHome, saveHome } from './home.js';
 import {
@@ -43,6 +44,13 @@ export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool }): v
     const { app: created } = await applyTemplate(pool, store, req.me, template, name);
     return reply.status(201).send(created);
   });
+
+  // The example records a template made: how many this person can see, and their removal by the app's designers.
+  app.get<{ Params: { appId: string } }>('/api/apps/:appId/examples', guard, async (req) =>
+    examplesState(pool, store, await resolveAppContext(pool, req.me, req.params.appId)));
+
+  app.post<{ Params: { appId: string } }>('/api/apps/:appId/examples/remove', guard, async (req) =>
+    removeExamples(pool, store, await resolveAppContext(pool, req.me, req.params.appId)));
 
   app.patch<{ Params: { appId: string } }>('/api/apps/:appId', guard, async (req) => {
     const ctx = await resolveAppContext(pool, req.me, req.params.appId);
