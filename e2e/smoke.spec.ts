@@ -2,6 +2,7 @@ import { expect, test as base, type APIRequestContext, type Locator, type Page, 
 import { readFile } from 'node:fs/promises';
 import { crc32, deflateSync, inflateRawSync } from 'node:zlib';
 import { letThrough } from './guard.ts';
+import { csvFile, lastYearsLoads, workbookFile } from './sheets.ts';
 
 /** See guard.ts for what a page may log without failing a test. */
 const test = base.extend({
@@ -3081,5 +3082,113 @@ test.describe(() => {
     await removeExamples(page, info, 'Removed 7 example records. 3 were kept because other records link to them.');
     await expectNoSidewaysScroll(page, info);
     await shot(page, info, 'template-loads-examples-removed');
+  });
+});
+
+test.describe(() => {
+  test.use({ timezoneId: middayZone() });
+
+  test('import, the first steps: a file is uploaded for a table and its columns are matched by name; the same file offered as a new table has kinds guessed; nothing is added', async ({ page, request }, info) => {
+    test.setTimeout(90_000);   // an app is made from a template and two files are uploaded and read; WebKit is the slow one
+    await signUp(page, request, info);
+    const app = await newApp(page, info, null, 'Load sheets');
+    const lines = lastYearsLoads(8);
+    const file = { name: 'loads last year.csv', mimeType: 'text/csv', buffer: csvFile(lines[0] as string[], lines.slice(1).map((l) => l.map((c) => (c instanceof Date ? c.toISOString().slice(0, 10) : String(c))))) };
+
+    await page.getByRole('link', { name: 'Loads', exact: true }).click();
+    await press(info, page.getByRole('link', { name: 'Import records' }));
+    await expect(page.getByRole('heading', { name: 'Import records into Loads' })).toBeVisible();
+    await page.getByLabel('File', { exact: true }).setInputFiles(file);
+    await expect(page.getByText(/^loads last year\.csv, /)).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
+    if (isPhone(info)) await expectTall(page.getByLabel('File', { exact: true }));
+    await shot(page, info, 'import-start');
+    await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
+
+    const heading = page.getByRole('heading', { name: 'Match columns' });
+    await expect(heading).toBeFocused();
+    await expect(page.getByText('loads last year.csv, 8 lines')).toBeVisible();
+    const goesInto = (column: string) => page.getByRole('group', { name: column, exact: true }).getByLabel('Goes into');
+    for (const [column, field] of [['Ticket', 'Ticket'], ['Date', 'Date'], ['Farm Unit', 'Farm unit (required)'], ['Crop', 'Crop'], ['Truck', 'Truck (required)'], ['Gross', 'Gross'], ['Tare', 'Tare'], ['Net', 'Skip this column']] as const) {
+      await expect(goesInto(column).locator('option:checked')).toHaveText(field);
+    }
+    await expect(page.getByRole('group', { name: 'Farm Unit', exact: true }).getByLabel('Find the Farm Units record by').locator('option:checked')).toHaveText('Its name');
+    await expect(page.getByText("Net can't be imported into: it is calculated.")).toBeVisible();
+    await expect(page.getByText("Ticket photo can't be imported into: files can't be imported.")).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Ticket', exact: true }).getByText('For example: L-00001, L-00002, L-00003')).toBeVisible();
+    await expect(page.getByRole('table', { name: 'First lines of the file' }).getByRole('row')).toHaveCount(9);
+    await expectNoSidewaysScroll(page, info);
+    if (isPhone(info)) await expectTall(page.getByLabel('Goes into'));
+    await shot(page, info, 'import-match');
+
+    // Read without a line of names: the columns are lettered, there is one line more, and nothing is matched by name.
+    const tick = page.getByLabel('The first line holds the names of the columns');
+    await press(info, tick);
+    await expect(page.getByText('The file was read again and its columns matched afresh.')).toBeVisible();
+    await expect(page.getByText('loads last year.csv, 9 lines')).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Column A', exact: true }).getByLabel('Goes into').locator('option:checked')).toHaveText('Skip this column');
+    await expect(tick).not.toBeChecked();
+    await press(info, tick);
+    await expect(goesInto('Ticket').locator('option:checked')).toHaveText('Ticket');
+
+    // The same file as a new table: a field for each column, its kind guessed from every value.
+    await page.goto(app.url);
+    await press(info, page.getByRole('link', { name: 'New table from a file' }));
+    await page.getByLabel('File', { exact: true }).setInputFiles(file);
+    await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
+    await expect(page.getByRole('heading', { name: 'New table from a file' })).toBeFocused();
+    await expect(page.getByLabel('Table name')).toHaveValue('loads last year');
+    for (const [column, kind] of [['Ticket', 'Text'], ['Date', 'Date'], ['Farm Unit', 'Choice list'], ['Crop', 'Choice list'], ['Truck', 'Choice list'], ['Gross', 'Number'], ['Tare', 'Number'], ['Net', 'Number']] as const) {
+      await expect(page.getByRole('group', { name: column, exact: true }).getByLabel('Kind').locator('option:checked')).toHaveText(kind);
+    }
+    await expectNoSidewaysScroll(page, info);
+    if (isPhone(info)) await expectTall(page.getByLabel('Kind'));
+    await shot(page, info, 'import-new-table');
+
+    // A workbook this code wrote, named by one 60-letter word, with two lines that are not ready: checked, and not imported.
+    const longName = `${'x'.repeat(55)}.xlsx`;
+    const workbook = { name: longName, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: workbookFile('Loads', lastYearsLoads(6, { 3: { 'Farm Unit': 'North 4O' }, 5: { Gross: 'lots' } })) };
+    await page.goto(app.url);
+    await page.getByRole('link', { name: 'Loads', exact: true }).click();
+    await press(info, page.getByRole('link', { name: 'Import records' }));
+    await page.getByLabel('File', { exact: true }).setInputFiles(workbook);
+    await expect(page.getByText(`${longName}, `, { exact: false })).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
+    await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
+    await expect(heading).toBeFocused();
+    await expect(page.getByText(`${longName}, 6 lines`)).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
+    await press(info, page.getByRole('button', { name: 'Check', exact: true }));
+    await expect(page.getByRole('heading', { name: 'Check' })).toBeVisible();
+    await expect(page.getByText('4 lines are ready and 2 have problems.')).toBeVisible();
+    await expect(page.locator('.import-problems li')).toHaveText(['Line 3: Farm Unit "North 4O" matches no record in Farm Units', 'Line 5: Gross "lots" is not a number']);
+    await expect(page.getByRole('button', { name: 'Import the 4 ready records' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Download the problem lines' })).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'import-check');
+
+    // Nothing was added and no table was made: the app has its four tables, and Loads its four examples.
+    await page.goto(app.url);
+    await expect(page.getByRole('link', { name: 'loads last year', exact: true })).toHaveCount(0);
+    await page.getByRole('link', { name: 'Open Loads this month', exact: true }).click();
+    await expect(page.getByText('3 records', { exact: true })).toBeVisible();
+
+    // Seen as a role that may add, the pages show what its people see, Import records among them; the upload carries the
+    // See-As header, so the server judges it as seen and refuses it in its own words, and nothing is kept.
+    const appId = /\/apps\/([^/?#]+)/.exec(app.url)![1]!;
+    const tables = (await (await page.request.get(`/api/apps/${appId}/tables`)).json()) as { id: string; name: string }[];
+    const open = { add: true, change: false, delete: false, export: false, fields: {}, records: null };
+    await api(page, 'POST', `/api/apps/${appId}/roles`, { name: 'Hauler', tables: Object.fromEntries(tables.map((t) => [t.id, open])) });
+    await page.goto(`/apps/${appId}/roles`);
+    await press(info, page.getByRole('button', { name: 'See the app as Hauler', exact: true }));
+    await expect(page.getByRole('region', { name: 'Seeing as a role' })).toBeVisible();
+    await page.goto(`/tables/${tables.find((t) => t.name === 'Loads')!.id}`);
+    await press(info, page.getByRole('link', { name: 'Import records' }));
+    await page.getByLabel('File', { exact: true }).setInputFiles(file);
+    await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
+    await expect(page.getByRole('alert')).toHaveText('You are seeing this app as a role, so nothing can be changed.');
+    await expect(page.getByRole('heading', { name: 'Import records into Loads' })).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
   });
 });
