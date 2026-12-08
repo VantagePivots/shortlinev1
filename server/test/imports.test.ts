@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
 import type { PoolClient } from 'pg';
 import type { MockInstance } from 'vitest';
 import type { Me } from '@shortline/shared';
@@ -12,7 +13,7 @@ import { RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
 import { deleteTable } from '../src/schema/service.js';
 import { fileKey } from '../src/tenant/names.js';
-import { blobNames, expectFilesAgree, lockWaits, queuedIds } from './files.js';
+import { blobNames, expectFilesAgree, gate, lockWaits, queuedIds } from './files.js';
 import { trackHarnesses } from './harness.js';
 import { buildHauling } from './hauling.js';
 import { holder, rule } from './importing.js';
@@ -209,21 +210,29 @@ test('a CSV file can be read again with another separator, and the one it holds 
   }
 });
 
-test('reading the source again sets a checked import back to uploaded and lets its problem file go; a finished import is not read again, and discarding it lets both its files go', async () => {
+test('reading the source again sets a checked import back to uploaded and removes its problem file at once; a finished import is not read again, and discarding it removes both its files at once', async () => {
   const { s, call, upload, loads, dueNow } = await setup();
   const mine = await upload(loads);
-  const problems = randomUUID();
-  await s.h.pool.query(`insert into core.file_removals (file_id, account_id, not_before) values ($1, $2, now() + interval '1 day')`, [problems, s.ctx.accountId]);
+  /** A problem file of the import's: its bytes stored and claimed for a day, as a check stores one. */
+  const stored = async () => {
+    const id = randomUUID();
+    await s.h.pool.query(`insert into core.file_removals (file_id, account_id, not_before) values ($1, $2, now() + interval '1 day')`, [id, s.ctx.accountId]);
+    await s.h.files.put(fileKey(s.ctx.accountId, id), Readable.from([Buffer.from('Line in file,What to fix\r\n')]), 1024);
+    return id;
+  };
+  const there = async (id: string) => [(await blobNames(s.h)).includes(fileKey(s.ctx.accountId, id)), (await queuedIds(s.h)).includes(id)];
+  const problems = await stored();
+  expect(await there(problems)).toEqual([true, true]);
   await s.h.pool.query(`update core.imports set state = 'checked', checked = $2::jsonb, problems_file_id = $3 where id = $1`,
     [mine.id, JSON.stringify({ ready: 1, problemLines: 1, first: [], monthFirst: false, rounded: 0 }), problems]);
   expect((await call('GET', `/api/imports/${mine.id}`)).json()).toMatchObject({ state: 'checked', check: { ready: 1, problemLines: 1 } });
   const again = await call('PUT', `/api/imports/${mine.id}/source`, { sheet: 0, firstLineNames: true, sourceVersion: 1 });
   expect(again.json()).toMatchObject({ state: 'uploaded', check: null, sourceVersion: 2 });
-  expect(await dueNow()).toEqual([problems]);
+  // Its bytes and its claim are gone at once, not left for the sweep.
+  expect([await there(problems), await dueNow()]).toEqual([[false, false], []]);
   expect((await s.h.pool.query('select problems_file_id from core.imports where id = $1', [mine.id])).rows).toEqual([{ problems_file_id: null }]);
 
-  const second = randomUUID();
-  await s.h.pool.query(`insert into core.file_removals (file_id, account_id, not_before) values ($1, $2, now() + interval '1 day')`, [second, s.ctx.accountId]);
+  const second = await stored();
   await s.h.pool.query(`update core.imports set state = 'imported', problems_file_id = $2, result = $3::jsonb where id = $1`,
     [mine.id, second, JSON.stringify({ added: 2, tableId: s.loads.id, tableName: 'Loads' })]);
   const finished = await call('PUT', `/api/imports/${mine.id}/source`, { sheet: 0, firstLineNames: false, sourceVersion: 2 });
@@ -231,12 +240,13 @@ test('reading the source again sets a checked import back to uploaded and lets i
   expect((await call('GET', `/api/imports/${mine.id}`)).json()).toMatchObject({ state: 'imported', sourceVersion: 2, result: { added: 2 } });
   const gone = await call('DELETE', `/api/imports/${mine.id}`);
   expect([gone.statusCode, gone.body]).toEqual([204, '']);
-  expect(await dueNow()).toEqual([mine.id, problems, second].sort());
+  expect([await there(mine.id), await there(second), await dueNow()]).toEqual([[false, false], [false, false], []]);
+  await expectFilesAgree(s.h);
   expect((await call('GET', `/api/imports/${mine.id}`)).json()).toEqual(notFound);
   expect((await call('DELETE', `/api/imports/${mine.id}`)).json()).toEqual(notFound);
 });
 
-test('an import is kept until it is discarded, pushed out by a sixth, or a day old; its bytes go by the sweep, and never before their claim', async () => {
+test('an import is kept until it is discarded, pushed out by a sixth, or a day old; discarded or pushed out, its bytes go at once, and a day old they go by the sweep, never before their claim', async () => {
   const { s, call, upload, loads, kept, dueNow } = await setup();
   const first = await upload(loads, 'first.csv');
   await s.h.pool.query(`update core.imports set created_at = now() - interval '1 hour' where id = $1`, [first.id]);
@@ -248,15 +258,16 @@ test('an import is kept until it is discarded, pushed out by a sixth, or a day o
     `select i.id from core.imports i join core.file_removals r on r.file_id = i.id
      where i.id <> $1 and r.not_before >= i.created_at + make_interval(hours => $2::int)`, [first.id, IMPORT_LIMITS.keptHours]);
   expect(ends.rows.map((r) => r.id).sort()).toEqual(ids.slice(1).sort());
-  // A sixth pushes the oldest out: its row goes at once and its bytes are due.
+  // A sixth pushes the oldest out: its row goes, then its bytes and their claim, at once.
   const sixth = await upload(loads, 'sixth.csv');
-  expect([(await kept()).includes(first.id), (await kept()).length, await dueNow()]).toEqual([false, 5, [first.id]]);
+  expect([(await kept()).includes(first.id), (await kept()).length, await dueNow()]).toEqual([false, 5, []]);
   expect((await call('GET', `/api/imports/${first.id}`)).statusCode).toBe(404);
-  // Discarding: gone at once, bytes due.
+  // Discarding: gone at once, bytes and claim too.
   expect((await call('DELETE', `/api/imports/${sixth.id}`)).statusCode).toBe(204);
-  expect((await dueNow()).sort()).toEqual([first.id, sixth.id].sort());
-  expect(await sweepOnce(s.h.pool, s.h.files, quiet)).toEqual({ expired: 0, removed: 2, failed: 0 });
+  expect(await dueNow()).toEqual([]);
   expect((await blobNames(s.h)).sort()).toEqual(ids.slice(1).map((id) => fileKey(s.ctx.accountId, id)).sort());
+  expect((await queuedIds(s.h)).sort()).toEqual(ids.slice(1).sort());
+  expect(await sweepOnce(s.h.pool, s.h.files, quiet)).toEqual({ expired: 0, removed: 0, failed: 0 });
   await expectFilesAgree(s.h);
 
   // A day old: not found from that moment; the sweep takes the row, and the bytes when their claim falls due.
@@ -308,7 +319,10 @@ test('an import being added is left alone, and nothing waits for its run: its so
     await s.h.pool.query('update core.imports set problems_file_id = $2 where id = $1', [others[0], problems]);
     const last = await upload(loads, 'last.csv');
     expect(await kept()).toEqual([running.id, ...others.slice(1), last.id]);
-    expect(await dueNow()).toEqual([others[0]!, problems].sort());
+    // Both removed at once, claims and all: nothing is left for the sweep.
+    expect(await dueNow()).toEqual([]);
+    expect((await queuedIds(s.h)).filter((id) => id === others[0] || id === problems)).toEqual([]);
+    expect((await blobNames(s.h)).includes(fileKey(s.ctx.accountId, others[0]!))).toBe(false);
 
     // A day old while its run is at work: left for a later sweep. (The run's work lets go of the row for a moment, so
     // that the test can make it a day old.)
@@ -368,6 +382,7 @@ test('one person\'s uploads at once are kept one after another: however many ove
   const { s, upload, loads, kept } = await setup();
   for (let n = 1; n <= IMPORT_LIMITS.keptPerPerson; n++) await upload(loads, `n${n}.csv`);
   // The first upload to push out an import holds its commit until another statement is waiting for a lock.
+  const pushing = gate();
   const connect = s.h.pool.connect.bind(s.h.pool) as () => Promise<PoolClient>;
   let holder: PoolClient | null = null;
   const spies: MockInstance[] = [];
@@ -377,14 +392,20 @@ test('one person\'s uploads at once are kept one after another: however many ove
     const query = client.query.bind(client) as (...a: unknown[]) => Promise<unknown>;
     spies.push(vi.spyOn(client, 'query').mockImplementation((async (...a: unknown[]) => {
       const sql = String(a[0]);
-      if (holder === null && /^\s*delete from core\.imports\s+where user_id/.test(sql)) holder = client;
+      if (holder === null && /^\s*delete from core\.imports\s+where user_id/.test(sql)) {
+        holder = client;
+        pushing.release();
+      }
       if (holder === client && sql === 'commit') await vi.waitFor(async () => expect(await lockWaits(s.h)).toBe(1), { timeout: 5000 });
       return query(...a);
     }) as never));
     return client;
   }) as never));
   try {
-    await Promise.all([upload(loads, 'a.csv'), upload(loads, 'b.csv')]);
+    // The second is sent once the first has read its file and is keeping it: an account reads one file at a time.
+    const first = upload(loads, 'a.csv');
+    await pushing.held;
+    await Promise.all([first, upload(loads, 'b.csv')]);
   } finally {
     for (const spy of spies) spy.mockRestore();
   }

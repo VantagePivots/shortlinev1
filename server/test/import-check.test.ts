@@ -4,7 +4,7 @@ import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ColumnMatch, type ImportView 
 import { authorize } from '../src/access/authorize.js';
 import type { FilesLog } from '../src/files/meta.js';
 import type { FileStore } from '../src/files/store.js';
-import { ReadSlots, checkImport, runImport } from '../src/import/service.js';
+import { PROBLEM_NUMBER_CHARS, ReadSlots, checkImport, problemCell, runImport } from '../src/import/service.js';
 import { RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
 import { addField } from '../src/schema/service.js';
@@ -69,7 +69,7 @@ test('the problem file has every line with a problem, as the file had it, under 
     'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
   expect(String(res.headers['content-disposition'])).toMatch(/^attachment; filename="loads 2025 problems\.csv"/);
 
-  // A check that finds nothing wrong keeps no problem file, and the one before it is on its way out.
+  // A check that finds nothing wrong keeps no problem file, and the one before it is removed at once.
   const before = (await s.h.pool.query<{ id: string }>('select problems_file_id as id from core.imports')).rows[0]!.id;
   const fine = await upload(csvOf(NAMES, [LINES[0]!]), 'fine.csv');
   expect((await check(fine)).json().check).toMatchObject({ ready: 1, problemLines: 0, first: [] });
@@ -78,9 +78,27 @@ test('the problem file has every line with a problem, as the file had it, under 
   // Without the date, line 3 has nothing wrong with it.
   expect(again.json().check).toMatchObject({ ready: 3, problemLines: 4 });
   const due = await s.h.pool.query<{ file_id: string }>('select file_id from core.file_removals where not_before <= now()');
-  expect(due.rows.map((r) => r.file_id)).toEqual([before]);
-  expect((await queuedIds(s.h)).length).toBe(4);   // two imports' files, the first check's problem file (due), the second check's
+  expect(due.rows).toEqual([]);
+  expect((await blobNames(s.h)).includes(fileKey(s.ctx.accountId, before))).toBe(false);
+  expect((await queuedIds(s.h)).length).toBe(3);   // two imports' files and the second check's problem file
   await expectFilesAgree(s.h);
+});
+
+test('a cell of a minus, a digit, a point and a long run of zeros is written to the problem file as the text it is, never worked on as a number', async () => {
+  const { s, upload, check, problemLines } = await setup();
+  // One short of the longest cell: the guard's apostrophe makes it the longest the problem file can hold and be read again.
+  const long = `-1.${'0'.repeat(IMPORT_LIMITS.maxCellChars - 5)}1`;
+  // Text that could be a number is taken as one only up to the length of the longest number a field holds, and well past it.
+  const number = `-${'1'.repeat(15)}.${'0'.repeat(PROBLEM_NUMBER_CHARS - 17)}`;
+  expect([problemCell({ t: 'text', v: long }), problemCell({ t: 'text', v: `${number}0` })]).toEqual([{ t: 'text', v: long }, { t: 'text', v: `${number}0` }]);
+  expect(problemCell({ t: 'text', v: number }).t).not.toBe('text');
+  expect(problemCell({ t: 'text', v: '-120' })).toEqual({ t: 'number', v: '-120' });
+  const view = await upload(csvOf(NAMES, [['T-1', '2025-10-03', 'North 40', 'Truck 1', '1', '-120', '', '', long]]));
+  const match = view.match!.map((m) => (m.fieldId === s.f.ticket ? { ...m, fieldId: null } : m));
+  expect((await check(view, match)).json().check).toMatchObject({ ready: 0, problemLines: 1 });
+  // Written as text, with the guard text that begins with a minus has; a short negative number is still a number.
+  const { res } = await problemLines(view);
+  expect(res.payload.endsWith(`,-120,,,'${long}\r\n`)).toBe(true);
 });
 
 test('a link column finds its record by name whatever its capitals and spaces, or by a chosen field; two records of one name are a problem that says how many; each text is asked of the store once', async () => {

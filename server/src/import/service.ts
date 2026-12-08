@@ -3,17 +3,17 @@
 // starts from `ownImport`, which reads it by its id, its uploader and their account, and only while it is kept, so
 // anyone else's, a malformed id and an id that names nothing answer alike. What a person is told of the fields a column
 // can go into is worked out afresh each time from what the record store lets them write, so a field their role hides is
-// named nowhere. The file's bytes are removed only by the sweep, by the claim its upload made: the claim falls due when
-// the import stops being kept, or at once when its row is deleted (discarded, or pushed out by a sixth upload), the row
-// always first, so no bytes go while a row that names them can be read. An import a live run is adding is changed,
+// named nowhere. The file's bytes are kept by the claim its upload made, which falls due when the import stops being
+// kept, for the sweep; when its row is deleted (discarded, or pushed out by a sixth upload) the bytes and the claim are
+// removed at once, the row always first, so no bytes go while a row that names them can be read. An import a live run is adding is changed,
 // discarded, pushed out and swept by nothing, and none of those wait for the run (a change whose statement began just
 // before the run's claim committed waits for the row at most `ROW_WAIT_MS`). A run adds the lines its import's check
 // called ready, all of them or none, in one transaction (for a new table, with the table and its fields), under its
 // uploader's rights as they are when it starts; it keeps its file from the sweep while it reads it. A check leaves a
 // file of the lines that are not ready (its problem file), stored under an id of its own that is claimed before a byte
 // of it is stored: the claim falls due a day after the check, as any upload's does (`FILE_LIMITS.pendingHours`, no
-// shorter than `IMPORT_LIMITS.keptHours`), and at once when the next check or a new reading of the file replaces it, or
-// the import's row is deleted. A file the row does not name is never sent.
+// shorter than `IMPORT_LIMITS.keptHours`); it is removed at once when the next check or a new reading of the file
+// replaces it, or the import's row is deleted. A file the row does not name is never sent.
 import { randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import type { FieldDef, LinkConfig, TableDef } from '@shortline/shared';
@@ -31,7 +31,7 @@ import { AppError } from '../errors.js';
 import { csvCell } from '../export/csv.js';
 import { type ExportCell, numberCell } from '../export/rows.js';
 import { Sink } from '../export/sink.js';
-import { abandonUpload, claimUpload, failureDetails, type FilesLog, queueRemoval } from '../files/meta.js';
+import { abandonUpload, claimUpload, failureDetails, type FilesLog } from '../files/meta.js';
 import type { Received } from '../files/receive.js';
 import { sniffKind } from '../files/sniff.js';
 import { FileMissing, type FileStore, FileTooLarge, type ReadFile } from '../files/store.js';
@@ -416,12 +416,15 @@ async function placeOf(deps: ImportDeps, me: Caller, row: ImportRow, use: 'read'
 interface GoneImport { id: string; account_id: string; problems_file_id: string | null }
 
 /**
- * Makes the claims of a deleted import's files due now, for the next sweep: its own file and its problem file. Called
- * once the row's delete has committed, so no bytes go while a row names them; should this fail, the claims fall due when
- * the import would have stopped being kept, and the sweep takes the files then.
+ * Removes the bytes of a file no row names any longer, and then its claim (`abandonUpload`): called once the change that
+ * dropped it has committed, so no bytes go while a row that names them can be read (a download already under way keeps
+ * what it opened). Never throws: should the bytes or the claim stay, the sweep takes them when the claim falls due.
  */
+const removeNow = (deps: ImportDeps, accountId: string, fileId: string): Promise<void> => abandonUpload(deps.pool, deps.files, accountId, fileId, deps.log);
+
+/** Removes a deleted import's files at once (`removeNow`): its own file and its problem file. */
 async function letFilesGo(deps: ImportDeps, gone: GoneImport): Promise<void> {
-  for (const fileId of [gone.id, gone.problems_file_id]) if (fileId !== null) await queueRemoval(deps.pool, gone.account_id, fileId, deps.log);
+  for (const fileId of [gone.id, gone.problems_file_id]) if (fileId !== null) await removeNow(deps, gone.account_id, fileId);
 }
 
 const finished = () => new AppError('conflict', IMPORT_MESSAGES.finished);
@@ -565,7 +568,7 @@ export async function readImport(deps: ImportDeps, me: Caller, importId: string)
  * Reads the import's file again as the body asks (`sourceAsked`), for the reading of it the page holds: the body's
  * `sourceVersion` must be the import's, else nothing is read and the answer is `sourceChanged`. With a read slot the
  * file is opened and read whole; the match (or the new table) is then proposed afresh, the import is `uploaded` with no
- * check, its version is raised, and its problem file, if it had one, is let go. Nothing is written unless all of that
+ * check, its version is raised, and its problem file, if it had one, is removed at once. Nothing is written unless all of that
  * succeeds, and the one write is a compare-and-set on the version and the state, so of two reads sent for one version
  * only one goes through.
  */
@@ -607,7 +610,7 @@ export async function setSource(deps: ImportDeps, me: Caller, importId: string, 
       refuseUnlessOpen(now.state);
       throw sourceChanged();
     }
-    if (updated.replaced !== null) await queueRemoval(deps.pool, ctx.accountId, updated.replaced, deps.log);
+    if (updated.replaced !== null) await removeNow(deps, ctx.accountId, updated.replaced);
     return viewOf(updated, target);
   }, WORDS);
 }
@@ -706,14 +709,23 @@ type Checked = ImportCheck & { choices?: Record<string, string[]> };
 /** Lets the event loop run between batches, so a long file does not hold the server. */
 const breathe = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/** The cell a file's cell is written as in the problem file (`csvCell` guards text): a negative number written as text in a CSV file stays a number. */
-function problemCell(cell: ImportCell): ExportCell {
+/**
+ * The longest text the problem file takes as a negative number: a field holds 15 digits and 6 decimal places, and this
+ * is well past that. Longer text is written as text, so a file's cell is never worked on as a number however long it is.
+ */
+export const PROBLEM_NUMBER_CHARS = 40;
+
+/**
+ * The cell a file's cell is written as in the problem file (`csvCell` guards text): a negative number written as text in
+ * a CSV file stays a number, when it is no longer than `PROBLEM_NUMBER_CHARS`.
+ */
+export function problemCell(cell: ImportCell): ExportCell {
   if (cell === null) return { t: 'empty' };
   if (cell.t === 'number') return numberCell(cell.v);
   if (cell.t === 'date') return { t: 'date', v: cell.v };
   const text = cellText(cell);
   if (text === '') return { t: 'empty' };
-  if (NEGATIVE.test(text)) return numberCell(text);
+  if (text.length <= PROBLEM_NUMBER_CHARS && NEGATIVE.test(text)) return numberCell(text);
   return { t: 'text', v: text };
 }
 /** A plain negative number as text: `-120`, `-0.5`. */
@@ -847,7 +859,7 @@ async function writeProblemFile(files: FileStore, key: string, header: string[],
  * for a reading of the file that has since changed, of an import a run has since claimed, or overtaken by a check that
  * began after it (`checkedSince`), is refused and writes nothing. The lines with a problem are written, as they are judged, to a new problem file (a
  * file larger than `PROBLEM_FILE_BYTES` refuses the check, `unreadable`); the row then names it, and the one it named
- * before is let go. A check that finds no problem line, or that throws or is refused once the file was begun, removes
+ * before is removed at once. A check that finds no problem line, or that throws or is refused once the file was begun, removes
  * the file it began.
  */
 export async function checkImport(deps: ImportDeps, me: Caller, importId: string, raw: unknown): Promise<ImportView> {
@@ -924,7 +936,7 @@ export async function checkImport(deps: ImportDeps, me: Caller, importId: string
     }
     if (waited) return afterWaiting(deps, me, row.id);
     if (!updated) return refuseAsNow(deps, me, row);
-    if (updated.replaced !== null) await queueRemoval(deps.pool, ctx.accountId, updated.replaced, deps.log);
+    if (updated.replaced !== null) await removeNow(deps, ctx.accountId, updated.replaced);
     return viewOf(updated, target);
   }, WORDS);
 }
