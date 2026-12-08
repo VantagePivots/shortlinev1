@@ -306,7 +306,9 @@ function keepingParamsOnlyIfUsed<T>(p: Params, attempt: () => T | null): T | nul
  * own `cross join lateral (… offset 0)` subquery, which `from` holds in an order where a formula follows every formula
  * it uses; a lookup or rollup a formula uses is read once per record the same way, and a formula too long for one SQL
  * expression is worked out in steps of its own just before it. A formula that is not readable (one in a loop, one that
- * uses a field that no longer exists, …) adds nothing to `from`, and a table with no readable formula has `from` ''.
+ * uses a field that no longer exists, …) adds nothing to `from`. A person field whose name is read looks it up once per
+ * record in a subquery of its own in `from`, ahead of the formulas' (a person field is never a formula's input), under
+ * the alias a formula of its id would have. A table with no readable formula and no person name read has `from` ''.
  *
  * A related table read under another alias (a link's target as `t`, a rollup's child table as `c`) gets the same
  * subqueries over that alias inside the subquery that reads it, built under the caller's decision on that table and
@@ -387,8 +389,12 @@ export function buildReadPlan(
       // A plan that chooses records reads a person's name only when asked to, as for a link.
       if (needed !== null && !env.labels?.has(f.id)) return { select: [`r.${c}::text as ${c}`], readAs: 'link', sort: null };
       // The name is looked up in this account only, so an id of anyone else's reads as no one; and so does the id of a
-      // person no longer in it, whose value then reads as empty too.
-      const name = `(select ${personNameSql('u')} from core.users as u where u.id = r.${c} and u.account_id = ${p.add(accountId)}::uuid)`;
+      // person no longer in it, whose value then reads as empty too. It is looked up once per record, in a subquery of
+      // its own in `from`, which the value, the name and the sort all read.
+      const alias = quoteIdent(formulaAlias(f.id));
+      people.push(` cross join lateral (select (select ${personNameSql('u')} from core.users as u where u.id = r.${c}`
+        + ` and u.account_id = ${p.add(accountId)}::uuid) as v offset 0) as ${alias}`);
+      const name = `${alias}.v`;
       return {
         select: [`case when ${name} is null then null else r.${c}::text end as ${c}`, `${name} as ${quoteIdent(labelAlias(f.id))}`],
         readAs: 'link',
@@ -472,6 +478,8 @@ export function buildReadPlan(
     return null;
   };
 
+  /** The subqueries that look up the names of the person fields read, one for each, ahead of the formulas'. */
+  const people: string[] = [];
   const readAs = new Map<string, ReadAs>();
   const sorts = new Map<string, SortKey>();
   const linkIds = new Map<string, ValueSql>();
@@ -527,7 +535,7 @@ export function buildReadPlan(
     readAs,
     sort: (fieldId: string) => sorts.get(fieldId) ?? null,
     value: (fieldId: string) => linkIds.get(fieldId) ?? sorts.get(fieldId) ?? null,
-    from: scope.from.join(''),
+    from: people.join('') + scope.from.join(''),
     formulaCost: spend.total,
   };
 }

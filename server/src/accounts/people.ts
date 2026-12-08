@@ -147,7 +147,7 @@ export async function setMemberRole(pool: Pool, ctx: AccessContext, userId: stri
       await client.query('insert into core.app_members (app_id, user_id, role_id) values ($1, $2, $3)', [ctx.appId, userId, roleId]);
     }
     const { rows } = await client.query<AppMember>(
-      `select ${memberColumns} from core.users u where u.id = $1`, [userId, ctx.appId],
+      `select ${memberColumns} from core.users u where u.id = $1 and u.account_id = $3`, [userId, ctx.appId, ctx.accountId],
     );
     return rows[0]!;
   });

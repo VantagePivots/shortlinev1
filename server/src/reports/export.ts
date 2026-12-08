@@ -147,8 +147,12 @@ export async function exportable(pool: Pool, store: RecordStore, ctx: AccessCont
   return found;
 }
 
+/** A report found and judged by `exportable`. */
+export type Exportable = Awaited<ReturnType<typeof exportable>>;
+
 /**
- * Makes a saved report's file. The report is found and judged as `exportable` says, and the day in its name is today
+ * Makes a saved report's file. The report is found and judged as `exportable` says (or is `opts.found`, which the
+ * caller has just had from `exportable` for this context and id), and the day in its name is today
  * in the account's time zone. A list is written as its records are read, inside the record store's one read of them
  * (`reportRecords`); a summary is run (`summarise`) and refused when it was cut short, then written from its groups
  * with each grouping's kind worked out as the store works it out. The file is `report.<format>` in a folder of its own made in `opts.dir`.
@@ -159,12 +163,12 @@ export async function exportable(pool: Pool, store: RecordStore, ctx: AccessCont
  */
 export async function exportReport(
   pool: Pool, store: RecordStore, ctx: AccessContext, reportId: string, format: ExportFormat,
-  opts: { dir: string; now?: () => Date; signal?: AbortSignal },
+  opts: { dir: string; now?: () => Date; signal?: AbortSignal; found?: Exportable },
 ): Promise<ExportFile> {
   const now = opts.now ?? (() => new Date());
   const { signal } = opts;
   return plainlyReports(store.log, 'read', async () => {
-    const { name, body, table } = await exportable(pool, store, ctx, reportId);
+    const { name, body, table } = opts.found ?? await exportable(pool, store, ctx, reportId);
     const day = todayIn(await accountTimeZone(pool, ctx.accountId), now());
     let folder: string | null = null;
     try {

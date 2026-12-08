@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { FormView, Me } from '@shortline/shared';
 import { accountTimeZone } from '../accounts/timeZone.js';
-import { authorize } from '../access/authorize.js';
+import { authorize, isSeeingAs, seeingAsRefusal } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext } from '../access/context.js';
 import type { Pool } from '../db.js';
 import { notFound } from '../lib/common.js';
@@ -64,12 +64,15 @@ export function registerFormRoutes(app: FastifyInstance, deps: { pool: Pool }): 
   // Records through a custom form. The default form has none of these: it saves through the record routes.
   app.post<{ Params: { formId: string } }>('/api/forms/:formId/records', guard, async (req, reply) => {
     const ctx = await formContext(req.me, req.params.formId);
+    // Seeing the app as a role, nothing is changed: told so before anything of the body is looked at.
+    if (isSeeingAs(ctx)) throw seeingAsRefusal();
     const created = await createThroughForm(pool, store, ctx, req.params.formId, valuesOf(req.body));
     return reply.status(201).send(created);
   });
 
   app.patch<{ Params: { formId: string; recordId: string } }>('/api/forms/:formId/records/:recordId', guard, async (req) => {
     const ctx = await formContext(req.me, req.params.formId);
+    if (isSeeingAs(ctx)) throw seeingAsRefusal();
     const values = valuesOf(req.body);
     return updateThroughForm(pool, store, ctx, req.params.formId, req.params.recordId, versionOf(req.body), values);
   });

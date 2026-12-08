@@ -53,7 +53,7 @@ export async function plainly<T>(log: StoreLog, mode: 'read' | 'write', run: () 
       log.warn({ pgCode: code, pgMessage: String((err as { message?: unknown }).message ?? '') }, `${words.source} answered invalid`);
       throw words.refused();
     }
-    throw words.slow ? storeError(err, log, words.source, words.slow) : storeError(err, log, words.source);
+    throw storeError(err, log, words.source, words.slow);
   }
 }
 

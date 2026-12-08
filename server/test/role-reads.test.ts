@@ -1,3 +1,4 @@
+import pg from 'pg';
 import type { Filter, ReportDef, TableDef } from '@shortline/shared';
 import { GIVEN_VALUE_BROKEN, NOT_ON_FORM } from '@shortline/shared/forms';
 import { reportFieldUses } from '@shortline/shared/reports';
@@ -8,7 +9,7 @@ import { createForm, readForm } from '../src/forms/service.js';
 import { createReport } from '../src/reports/service.js';
 import { createRole } from '../src/roles/service.js';
 import { setMemberRole } from '../src/accounts/people.js';
-import { addField, createTable, getTable, listTables, updateField } from '../src/schema/service.js';
+import { addField, createTable, deleteField, getTable, listTables, updateField } from '../src/schema/service.js';
 import { buildCrew } from './crew.js';
 import { blobNames, jpeg, upload } from './files.js';
 import { entry } from './hauling.js';
@@ -316,10 +317,15 @@ test('a hidden default is the designer\'s value whatever its writer may see, and
     entry(f.machine, { hidden: true, default: spare.id })] })).id;
   await w.store.delete(w.ctx, w.equipment, spare.id);
   expect((await owner('GET', `/api/forms/${gone}`)).json().form.fields[1]).toEqual({ fieldId: f.machine, hidden: true, required: false, default: null, keep: false });
+  // Each of the owner's saves answers the record exactly as reading it back does, with the machine empty or his own.
+  const asRead = async (res: Awaited<ReturnType<typeof owner>>) => [res.statusCode, res.body,
+    (await owner('GET', `/api/tables/${wo}/records/${res.json().id as string}`)).body];
   const ownerSave = await owner('POST', `/api/forms/${gone}/records`, { values: { [f.title]: 'Pump' } });
-  expect([ownerSave.statusCode, ownerSave.json().values[f.machine]]).toEqual([201, null]);
+  const [saveStatus, saveBody, saveRead] = await asRead(ownerSave);
+  expect([saveStatus, saveBody, ownerSave.json().values[f.machine]]).toEqual([201, saveRead, null]);
   const ownerGives = await owner('POST', `/api/forms/${gone}/records`, { values: { [f.title]: 'Pump', [f.machine]: w.m.jd.id } });
-  expect([ownerGives.statusCode, ownerGives.json().values[f.machine]]).toEqual([201, { id: w.m.jd.id, label: 'JD 8245R' }]);
+  const [givesStatus, givesBody, givesRead] = await asRead(ownerGives);
+  expect([givesStatus, givesBody, ownerGives.json().values[f.machine]]).toEqual([201, givesRead, { id: w.m.jd.id, label: 'JD 8245R' }]);
   expect((await miguel('GET', `/api/forms/${gone}`)).json().form.fields.map((e: { fieldId: string }) => e.fieldId)).toEqual([f.title]);
   const count = async () => (await w.h.pool.query(`select count(*)::int as n from ${qualifiedWo(w)}`)).rows[0].n as number;
   const before = await count();
@@ -341,17 +347,53 @@ test('a link to a record out of the writer\'s sight is told through a form with 
   const job = (await createForm(w.h.pool, w.store, w.ctx, wo, { name: 'Job', fields: [entry(f.title, { required: true }), entry(f.machine),
     entry(f.due, { required: true }), entry(f.status)] })).id;
   const miguel = k.as(k.people.miguel);
-  const refused = await miguel('POST', `/api/forms/${job}/records`, { values: { [f.title]: 'Belt', [f.status]: 'Lost', [f.machine]: w.m.kubota.id } });
-  expect([refused.statusCode, refused.json().error.fields]).toEqual([422, { [f.status]: 'Pick one of the listed choices', [f.machine]: 'That record no longer exists' }]);
+  // The form's own problems (a blank required Title, a value for a field not on the form) refuse the save before the
+  // store sees it; the link out of his sight is told with them, as the store would tell it.
+  const refused = await miguel('POST', `/api/forms/${job}/records`, { values: { [f.title]: '', [f.done]: true, [f.status]: 'Lost', [f.machine]: w.m.kubota.id } });
+  expect([refused.statusCode, refused.json().error.fields]).toEqual([422, { [f.title]: 'This field is required', [f.done]: NOT_ON_FORM,
+    [f.status]: 'Pick one of the listed choices', [f.machine]: 'That record no longer exists' }]);
   // Due is read-only for him: his form does not ask it of him; the owner's does.
   const required = async (who: Parameters<typeof k.as>[0]) => (await k.as(who)('GET', `/api/forms/${job}`)).json().form.fields.map((e: { required: boolean }) => e.required);
   expect(await required(k.people.miguel)).toEqual([true, false, false, false]);
   expect(await required(w)).toEqual([true, false, true, false]);
-  // His fields are numbered without gaps; the owner's as stored.
+  // His fields are numbered without gaps; the owner's as stored, the gap a deleted field left among them kept.
+  await deleteField(w.h.pool, w.ctx, f.done);
+  const stored = (await getTable(w.h.pool, wo))!.fields.map((x) => x.position);
+  expect(stored).not.toEqual(stored.map((_, i) => i));
   const positions = async (who: Parameters<typeof k.as>[0]) => (await k.as(who)('GET', `/api/tables/${wo}`)).json().fields.map((x: { position: number }) => x.position);
-  expect(await positions(k.people.miguel)).toEqual([0, 1, 2, 3, 4, 5, 6]);
-  expect(await positions(w)).toEqual((await getTable(w.h.pool, wo))!.fields.map((x) => x.position));
-  expect((await miguel('GET', `/api/apps/${w.appId}/tables`)).json()[1].fields.map((x: { position: number }) => x.position)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+  expect(await positions(k.people.miguel)).toEqual([0, 1, 2, 3, 4, 5]);
+  expect(await positions(w)).toEqual(stored);
+  expect((await miguel('GET', `/api/apps/${w.appId}/tables`)).json()[1].fields.map((x: { position: number }) => x.position)).toEqual([0, 1, 2, 3, 4, 5]);
+  expect((await k.as(w)('GET', `/api/apps/${w.appId}/tables`)).json()[1].fields.map((x: { position: number }) => x.position)).toEqual(stored);
+});
+
+test('a hidden choice default no longer listed tells a role holder the app needs mending, and the owner what it always did', async () => {
+  const k = await buildCrew(makeHarness);
+  const { w } = k;
+  const { f } = w;
+  const wo = w.workOrders.id;
+  const crew = k.roles.crew;
+  await k.as(w)('PATCH', `/api/roles/${crew.id}`, { ...crew, tables: { ...crew.tables, [wo]: { ...crew.tables[wo]!, add: true } } });
+  const job = (await createForm(w.h.pool, w.store, w.ctx, wo, { name: 'Job', fields: [entry(f.title, { required: true }),
+    entry(f.status, { hidden: true, default: 'Waiting' })] })).id;
+  // The stored default is a choice Status no longer lists, as one taken off the list behind the form would leave it.
+  await w.h.pool.query('update core.form_fields set default_value = $3::jsonb where form_id = $1 and field_id = $2', [job, f.status, JSON.stringify('Parked')]);
+  const count = async () => (await w.h.pool.query(`select count(*)::int as n from ${qualifiedWo(w)}`)).rows[0].n as number;
+  const before = await count();
+  const miguel = k.as(k.people.miguel);
+  const bare = await miguel('POST', `/api/forms/${job}/records`, { values: { [f.title]: 'Belt' } });
+  expect([bare.statusCode, bare.body]).toEqual([422, JSON.stringify({ error: { code: 'invalid', message: GIVEN_VALUE_BROKEN } })]);
+  const sent = await miguel('POST', `/api/forms/${job}/records`, { values: { [f.title]: 'Belt', [f.status]: 'Open' } });
+  expect([sent.statusCode, sent.json()]).toEqual([422, { error: { code: 'invalid', message: GIVEN_VALUE_BROKEN, fields: { [f.status]: NOT_ON_FORM } } }]);
+  expect((await miguel('GET', `/api/forms/${job}`)).json().form.fields.map((e: { fieldId: string }) => e.fieldId)).toEqual([f.title]);
+  expect(await count()).toBe(before);
+  // The owner's form reads the default as none, and he fills Status in or leaves it, as before.
+  const owner = k.as(w);
+  expect((await owner('GET', `/api/forms/${job}`)).json().form.fields[1]).toEqual({ fieldId: f.status, hidden: true, required: false, default: null, keep: false });
+  const left = await owner('POST', `/api/forms/${job}/records`, { values: { [f.title]: 'Belt' } });
+  expect([left.statusCode, left.json().values[f.status]]).toEqual([201, null]);
+  const given = await owner('POST', `/api/forms/${job}/records`, { values: { [f.title]: 'Belt', [f.status]: 'Open' } });
+  expect([given.statusCode, given.json().values[f.status]]).toEqual([201, 'Open']);
 });
 
 test('a form of a table the role does not name answers as one that does not exist, and a save without the right is refused before its values are looked at', async () => {
@@ -499,6 +541,27 @@ test('the home list keeps its stored version whatever a reader is shown, so the 
   const his = await miguel('PUT', `/api/apps/${w.appId}/home`, { reportIds: [r.shows], version: 3 });
   expect([his.statusCode, his.json().error.code]).toEqual([403, 'forbidden']);
   expect((await owner('GET', `/api/apps/${w.appId}/home`)).json().reportIds).toHaveLength(4);
+});
+
+test('a report is found once for its file, and a designer\'s change of it reads no more than it did before reports were cut to their reader', async () => {
+  const { k, w, r, defs } = await setup();
+  const statements = async (who: Parameters<typeof k.as>[0], method: 'GET' | 'PATCH', url: string, payload?: object) => {
+    const sent = vi.spyOn(pg.Client.prototype, 'query');
+    try {
+      const res = await k.as(who)(method, url, payload);
+      return [res.statusCode, sent.mock.calls.length];
+    } finally {
+      sent.mockRestore();
+    }
+  };
+  // The designer's change reads the report once, as before (three statements fewer than finding it to judge it first);
+  // a file's report is found and judged once, not again when the file is made.
+  const { id: _id, tableId: _table, ...shows } = defs.find((d) => d.id === r.shows)!;
+  expect([
+    await statements(w, 'PATCH', `/api/reports/${r.shows}`, { ...shows, name: 'Jobs' }),
+    await statements(w, 'GET', `/api/reports/${r.shows}/export?format=csv`),
+    await statements(k.people.miguel, 'GET', `/api/reports/${r.shows}/export?format=csv`),
+  ]).toEqual([[200, 19], [200, 16], [200, 17]]);
 });
 
 test('a report its reader may not run answers exactly as one that does not exist, at every address and while files are being made', async () => {

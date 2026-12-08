@@ -190,10 +190,13 @@ test('012 keeps everyone of a stage 4 database where they were: the owner and Ap
   const member = await user('member@example.com', false, hash);
   const invited = await user('invited@example.com', false, null);
   await h.pool.query('insert into core.app_admins (app_id, user_id) values ($1, $2)', [appId, admin]);
+  // A second app of the account, which the App admin of the first has no place in.
+  const yardId = randomUUID();
+  await h.pool.query('insert into core.apps (id, account_id, name) values ($1, $2, $3)', [yardId, accountId, 'Yard']);
   await h.pool.query(`insert into core.email_tokens (id, user_id, purpose, token_hash, expires_at)
     values ($1, $2, 'invite', $3, now() + interval '7 days')`, [randomUUID(), invited, hashToken('planted invitation')]);
 
-  expect(await runMigrations(h.pool)).toEqual(['012_roles.sql']);
+  expect(await runMigrations(h.pool)).toEqual(['012_roles.sql', '013_people_of_account.sql']);
 
   // No one has a name yet, so each is shown by their email; no one holds a role.
   expect((await h.pool.query('select count(*)::int as n from core.users where name is not null')).rows[0].n).toBe(0);
@@ -207,10 +210,17 @@ test('012 keeps everyone of a stage 4 database where they were: the owner and Ap
   const people = async (cookie: string) => h.app.inject({ method: 'GET', url: `/api/apps/${appId}/people`, headers: { cookie } });
   const expected = [{ userId: admin, name: 'admin@example.com' }, { userId: owner, name: 'owner@example.com' }];
   // The owner and the App admin open the app as before and are its people.
-  for (const [email, role] of [['owner@example.com', 'owner'], ['admin@example.com', 'admin']] as const) {
-    const cookie = await signIn(email);
-    expect(await apps(cookie)).toEqual([{ id: appId, name: 'Shop', role }]);
-    expect((await people(cookie)).json()).toEqual(expected);
+  const ownerCookie = await signIn('owner@example.com');
+  expect(await apps(ownerCookie)).toEqual([{ id: appId, name: 'Shop', role: 'owner' }, { id: yardId, name: 'Yard', role: 'owner' }]);
+  expect((await people(ownerCookie)).json()).toEqual(expected);
+  const adminCookie = await signIn('admin@example.com');
+  expect(await apps(adminCookie)).toEqual([{ id: appId, name: 'Shop', role: 'admin' }]);
+  expect((await people(adminCookie)).json()).toEqual(expected);
+  // The App admin of Shop opens no other app: Yard is as an app that does not exist, to its tables, roles and people.
+  for (const url of [`/api/apps/${yardId}/people`, `/api/apps/${yardId}/tables`, `/api/apps/${yardId}/roles`, `/api/apps/${yardId}/home`]) {
+    const res = await h.app.inject({ method: 'GET', url, headers: { cookie: adminCookie } });
+    const missing = await h.app.inject({ method: 'GET', url: url.replace(yardId, randomUUID()), headers: { cookie: adminCookie } });
+    expect([res.statusCode, res.body], url).toEqual([404, missing.body]);
   }
   // The member still opens no app; the invitation still works, and the person who takes it up is not let in either.
   const memberCookie = await signIn('member@example.com');
@@ -238,6 +248,8 @@ test('012 holds a role to its own app, one place per person per app, and indexes
     .rows.map((r) => (r.indexdef as string).replace(/^.* USING btree /, '')).sort();
   expect(await indexes('roles')).toEqual(['(app_id, id)', '(app_id, lower(name))', '(id)'].sort());
   expect(await indexes('app_members')).toEqual(['(app_id, user_id)', '(role_id)', '(user_id)'].sort());
+  // 013: the people of an account are found by its id.
+  expect(await indexes('users')).toEqual(['(account_id)', '(email)', '(id)']);
   const o = await h.signUpVerified();
   const appId = (await h.app.inject({ method: 'POST', url: '/api/apps', headers: { cookie: o.cookie }, payload: { name: 'Shop' } })).json().id;
   const t = (await h.app.inject({ method: 'POST', url: `/api/apps/${appId}/tables`, headers: { cookie: o.cookie }, payload: { name: 'Jobs' } })).json();

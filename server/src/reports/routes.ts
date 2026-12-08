@@ -66,12 +66,13 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
   }
 
   /**
-   * As `reportContext`, for a report the caller is to change: one they may not run answers not found, exactly as one
-   * that does not exist, before the design's own refusal could tell them it is there.
+   * As `reportContext`, for a report the caller is to change: for a role holder, one they may not run answers not
+   * found, exactly as one that does not exist, before the design's own refusal could tell them it is there. Those who
+   * design the app may run every report, so nothing more is read for them.
    */
   async function changeContext(me: Me, reportId: string) {
     const ctx = await reportContext(me, reportId);
-    await plainlyReports(app.log, 'read', () => storedReport(pool, ctx, reportId));
+    if (ctx.member) await plainlyReports(app.log, 'read', () => storedReport(pool, ctx, reportId));
     return ctx;
   }
 
@@ -128,7 +129,7 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
     const ctx = await reportContext(req.me, req.params.reportId);
     // A report the caller may not run, or not export, is answered so before any place is asked for, so a busy server
     // never tells them it is there.
-    await plainlyReports(store.log, 'read', () => exportable(pool, store, ctx, req.params.reportId));
+    const found = await plainlyReports(store.log, 'read', () => exportable(pool, store, ctx, req.params.reportId));
     if (exporting >= REPORT_LIMITS.exportsAtOnce) throw new AppError('busy', REPORT_MESSAGES.exportBusy);
     exporting += 1;
     let placeHeld = true;
@@ -146,7 +147,7 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
     if (req.raw.socket.destroyed) abandon.abort();
     let file: ExportFile;
     try {
-      file = await exportReport(pool, store, ctx, req.params.reportId, format, { dir: exportDir, signal: abandon.signal });
+      file = await exportReport(pool, store, ctx, req.params.reportId, format, { dir: exportDir, signal: abandon.signal, found });
     } catch (err) {
       givePlaceBack();
       if (!abandon.signal.aborted) throw err;

@@ -1,4 +1,4 @@
-import { GIVEN_VALUE_BROKEN } from '@shortline/shared/forms';
+import { GIVEN_VALUE_BROKEN, UNKNOWN_FIELD } from '@shortline/shared/forms';
 import { PERSON_MESSAGES } from '@shortline/shared/roles';
 import { RecordStore } from '../src/records/store.js';
 import { authorize } from '../src/access/authorize.js';
@@ -177,9 +177,19 @@ test('values the server gives a new record are checked as values, may fill what 
   // him, and so is Doubled, a formula over Cost: he is told the app needs mending, and which field never.
   expect(await answer(store.create(miguel, t, { [f.title]: 'x' }, { set: { [f.status]: 'Nope', [f.cost]: 'many' } })))
     .toEqual({ code: 'invalid', message: GIVEN_VALUE_BROKEN, fields: { [f.status]: 'Pick one of the listed choices' } });
-  for (const set of [{ [f.cost]: 'many' }, { [f.doubled]: '3' }, { 'not-a-field': 'x' }]) {
+  for (const set of [{ [f.cost]: 'many' }, { [f.doubled]: '3' }]) {
     expect(await answer(store.create(miguel, t, { [f.title]: 'x' }, { set }))).toEqual({ code: 'invalid', message: GIVEN_VALUE_BROKEN });
   }
+  // An id that is no field of the table (another table's field among them) names nothing hidden: for everyone it is an
+  // unknown field under its own id, as it always was, and beside a hidden field's problem it is told with the rest.
+  for (const ctx of [miguel, k.w.ctx]) {
+    for (const id of ['not-a-field', f.name]) {
+      expect(await answer((ctx === miguel ? store : k.w.store).create(ctx, t, { [f.title]: 'x' }, { set: { [id]: 'x' } })))
+        .toEqual({ code: 'invalid', message: ATTENTION, fields: { [id]: UNKNOWN_FIELD } });
+    }
+  }
+  expect(await answer(store.create(miguel, t, { [f.title]: 'x' }, { set: { 'not-a-field': 'x', [f.cost]: 'many' } })))
+    .toEqual({ code: 'invalid', message: GIVEN_VALUE_BROKEN, fields: { 'not-a-field': UNKNOWN_FIELD } });
   // With a problem of his own as well, both are told at once.
   expect(await answer(store.create(miguel, t, { [f.title]: 'x', [f.status]: 'Nope' }, { set: { [f.cost]: 'many' } })))
     .toEqual({ code: 'invalid', message: GIVEN_VALUE_BROKEN, fields: { [f.status]: 'Pick one of the listed choices' } });
@@ -248,7 +258,7 @@ async function machineHidden(base: Awaited<ReturnType<typeof setup>>, more: obje
   return k.ctxOf(k.people.miguel);
 }
 
-test('a given link to a record since deleted names the link only to a writer who receives it', async () => {
+test('a given link to a record since deleted names the link only to those who design the app', async () => {
   const base = await setup();
   const { k, store, f, t } = base;
   const miguel = await machineHidden(base);
@@ -267,13 +277,12 @@ test('through a form: a hidden default gone stale tells a role holder the app ne
   const { k, f, t } = base;
   const form = (await createForm(k.w.h.pool, k.w.store, k.w.ctx, t.id, { name: 'New job',
     fields: [entry(f.title, { required: true }), entry(f.machine, { hidden: true, default: k.w.m.case.id })] })).id;
-  await machineHidden(base);
-  // A form reads a default whose record is gone as none, so the default goes stale between the form's read and the
-  // save: the default's machine is deleted just before each save's insert.
-  const insert = `insert into ${qualified(k.w.ctx.accountId, t.id)}`;
+  // Equipment is a field Miguel receives; the form does not show it to him. A form reads a default whose record is gone
+  // as none, so the default goes stale between the form's read and the save: the default's machine is deleted just
+  // before the save looks for it, inside its transaction, ahead of the insert.
   const machines = qualified(k.w.ctx.accountId, k.w.equipment.id);
   const watch = watchConnections(k.w, async (sql) => {
-    if (!sql.startsWith(insert)) return;
+    if (!sql.startsWith(`select id::text as id from ${machines} where id = any($1::bigint[]) order by id for key share`)) return;
     await k.w.h.pool.query(`delete from ${machines} where id = $1`, [k.w.m.case.id]);
   });
   const post = async (who: Parameters<typeof k.as>[0]) => {
@@ -281,13 +290,33 @@ test('through a form: a hidden default gone stale tells a role holder the app ne
     const res = await k.as(who)('POST', `/api/forms/${form}/records`, { values: { [f.title]: 'Belt' } });
     return [res.statusCode, res.body];
   };
+  const count = async () => (await k.w.store.list(k.w.ctx, t, { limit: 200 })).items.length;
+  const before = await count();
   try {
     expect(await post(k.people.miguel)).toEqual([422, JSON.stringify({ error: { code: 'invalid', message: GIVEN_VALUE_BROKEN } })]);
     expect(await post(k.w)).toEqual([422,
       JSON.stringify({ error: { code: 'invalid', message: ATTENTION, fields: { [f.machine]: 'That record no longer exists' } } })]);
+    // Hidden from him by his role as well, he is told the same.
+    await machineHidden(base);
+    expect(await post(k.people.miguel)).toEqual([422, JSON.stringify({ error: { code: 'invalid', message: GIVEN_VALUE_BROKEN } })]);
   } finally {
     watch.restore();
   }
+  expect(await count()).toBe(before);
+});
+
+test('a given link already gone is told with the writer\'s own problems: under its field to the owner, as the app needing mending to anyone else', async () => {
+  const { k, store, miguel, f, t } = await setup();
+  await k.w.store.delete(k.w.ctx, k.w.equipment, k.w.m.case.id);
+  const set = { [f.machine]: k.w.m.case.id };
+  expect(await answer(store.create(miguel, t, { [f.title]: 'x', [f.status]: 'Nope' }, { set })))
+    .toEqual({ code: 'invalid', message: GIVEN_VALUE_BROKEN, fields: { [f.status]: 'Pick one of the listed choices' } });
+  expect(await answer(store.create(miguel, t, { [f.title]: 'x' }, { set }))).toEqual({ code: 'invalid', message: GIVEN_VALUE_BROKEN });
+  expect(await answer(k.w.store.create(k.w.ctx, t, { [f.title]: 'x', [f.status]: 'Nope' }, { set })))
+    .toEqual({ code: 'invalid', message: ATTENTION, fields: { [f.status]: 'Pick one of the listed choices', [f.machine]: 'That record no longer exists' } });
+  // A link the writer sends is theirs, and named under its field as always.
+  expect(await answer(store.create(miguel, t, { [f.title]: 'x', [f.machine]: k.w.m.case.id })))
+    .toEqual({ code: 'invalid', message: ATTENTION, fields: { [f.machine]: 'That record no longer exists' } });
 });
 
 test('a link out of sight is told together with the save\'s other problems', async () => {
@@ -364,6 +393,8 @@ test('a change racing the owner\'s: reassigned away under it is not found, a pla
       expect(await his).toEqual(reassign ? { code: 'not_found', message: 'Not found' }
         : { code: 'conflict', message: 'Someone else changed this record. Reload to see their changes.' });
     } finally {
+      // Nothing to undo after the commit; after a failure before it, the owner's change is undone before the connection goes back.
+      await owner.query('rollback');
       owner.release();
     }
     const now = (await whole(k.o.leak.id)).values;

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
-import { authorize } from '../access/authorize.js';
+import { authorize, isSeeingAs, seeingAsRefusal } from '../access/authorize.js';
 import { resolveTableContext } from '../access/context.js';
 import { seenTable } from '../access/seen.js';
 import { RecordStore, type ListOptions } from './store.js';
@@ -58,6 +58,8 @@ export function registerRecordRoutes(app: FastifyInstance, deps: { pool: Pool })
 
   app.post<{ Params: { tableId: string } }>('/api/tables/:tableId/records', guard, async (req, reply) => {
     const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
+    // Seeing the app as a role, nothing is changed: told so before anything of the body is looked at.
+    if (isSeeingAs(ctx)) throw seeingAsRefusal();
     const created = await store.create(ctx, table, valuesOf(req.body));
     return reply.status(201).send(created);
   });
@@ -69,6 +71,7 @@ export function registerRecordRoutes(app: FastifyInstance, deps: { pool: Pool })
 
   app.patch<{ Params: { tableId: string; id: string } }>('/api/tables/:tableId/records/:id', guard, async (req) => {
     const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
+    if (isSeeingAs(ctx)) throw seeingAsRefusal();
     const values = valuesOf(req.body);
     return store.update(ctx, table, req.params.id, versionOf(req.body), values);
   });

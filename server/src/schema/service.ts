@@ -2,18 +2,21 @@
 // in id order (core.apps, core.tables, core.forms, core.fields, core.reports), then core.app_home_reports rows. Role
 // rows (core.roles) come after report rows and before home rows, in id order, and member rows (core.app_members,
 // core.app_admins) after them: a role save takes every core.tables row of its app in id order and then its own row; a
-// field delete takes its app's role rows after its reports' rows, a table delete before it drops the table; a change of
+// field delete takes its app's role rows after its reports' rows, a field change that takes a choice off after the
+// field's row, a table delete before it drops the table; a change of
 // a person's place in an app (a role, App admin, or none) takes the app's row, then the person's core.users row (`for
 // no key update`), then the role's row (`for key share`), then the member rows, so two changes of one person's place
 // come one after the other. No call takes a role row and then a table, form, field or report row, nor a member row and
-// then a users row. Every call that writes core.roles or core.app_members takes the app's row first (`for key share`), as
-// their foreign keys would take it anyway; a field or table delete, whose role writes change no key, does not (taking
+// then a users row, but for a table delete's own: its drop reaches the table's own fields, forms and reports (and their
+// entries and home rows) last, through the foreign keys, after its role rows and under its table row, which any call
+// that takes those rows first already holds. Every call that writes core.roles or core.app_members takes the app's row first (`for key share`, as
+// their foreign keys would take it anyway; a role create `for no key update`, so two creates count one after the other); a field or table delete, whose role writes change no key, does not (taking
 // it there, after its table rows, would break the order). A save of an app's home list takes the app's row, then the
 // chosen reports' rows in id order, then its home rows; a report, table or app delete reaches home rows last, through
 // the foreign key. Report writes take the table's row and then their own; no call takes a report row and then a table
 // or field row. Deleting a field takes its table's row and the field's row (lockField) and then every report row of
-// that table (reportsWithoutField); deleting a table removes its reports through the foreign key while holding the
-// table's row. A call that touches two tables locks both core.tables rows in id order; changing a formula's text locks
+// that table (reportsWithoutField); deleting a table removes its own fields, forms and reports through the foreign
+// keys, last, while holding the table's row. A call that touches two tables locks both core.tables rows in id order; changing a formula's text locks
 // every core.tables row of its app in id order, since what depends on a formula can be on any table. A record table's
 // own lock is only taken while holding its core.tables row; a link's target record table is locked before the linking
 // table is altered, the same order a record delete takes them in. Taking them in any other order lets two design calls
@@ -29,7 +32,7 @@ import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { formsLacking } from '../forms/lacking.js';
 import { reportsWithoutField } from '../reports/fields.js';
-import { rolesWithoutField, rolesWithoutTable } from '../roles/fields.js';
+import { rolesKeepFitting, rolesWithoutField, rolesWithoutTable } from '../roles/fields.js';
 import {
   appChanging, fieldColumns, isDeadlock, isForeignKeyViolation, isQueryCanceled, isUniqueViolation, isUuid, notFound, toFieldDef,
   validateName, type FieldRow,
@@ -484,16 +487,27 @@ export async function updateField(pool: Pool, ctx: AccessContext, fieldId: strin
       const lacking = await formsLacking(client, current.table_id, current.id);
       if (lacking.length > 0) throw formsWouldStop(lacking);
     }
+    // Taking a choice off can leave a role's record rule naming it: then the roles are looked at, once the field is
+    // written, and only when the app has any (the write says so), so a change with no role to mind costs nothing more.
+    const takesOff = (current.options ?? []).some((o) => !(options ?? []).includes(o));
+    let hasRoles = false;
     try {
-      await client.query(
-        'update core.fields set name = $2, required = $3, options = $4::jsonb where id = $1',
-        [fieldId, name, required, options === null ? null : JSON.stringify(options)],
+      const written = await client.query<{ roles: boolean }>(
+        `update core.fields set name = $2, required = $3, options = $4::jsonb where id = $1${takesOff
+          ? ' returning exists (select 1 from core.roles where app_id = $5) as roles' : ''}`,
+        [fieldId, name, required, options === null ? null : JSON.stringify(options), ...(takesOff ? [ctx.appId] : [])],
       );
+      hasRoles = written.rows[0]?.roles === true;
     } catch (err) {
       if (isUniqueViolation(err)) throw duplicateField(name);
       throw err;
     }
     const updated = toFieldDef({ ...current, name, required, options });
+    if (hasRoles) {
+      const before = (await getTable(client, current.table_id))!;
+      const fieldsBefore = before.fields.map((f) => (f.id === updated.id ? { ...f, options: current.options ?? null } : f));
+      await rolesKeepFitting(client, ctx.appId, { ...before, fields: fieldsBefore }, before);
+    }
     if (current.type !== 'formula') return updated;
     return (await getTable(client, current.table_id))!.fields.find((f) => f.id === updated.id) ?? updated;
   });

@@ -577,8 +577,35 @@ export class RecordStore {
   }
 
   /**
+   * The link fields among `links` (link field -> record id) whose record no longer exists, with one statement for each
+   * table they point at, whatever the writer may see: for values the server gives a record (a form's hidden defaults).
+   * With `lock`, each record found is held (`for key share`) until the transaction of `q` ends, so it cannot go before
+   * the insert that links to it.
+   */
+  private async goneLinks(q: Queryable, ctx: AccessContext, table: TableDef, links: ReadonlyMap<string, string>, lock = false): Promise<string[]> {
+    const byTarget = new Map<string, Map<string, string>>();
+    for (const f of table.fields) {
+      const id = links.get(f.id);
+      if (f.type !== 'link' || f.config?.kind !== 'link' || id === undefined) continue;
+      const target = (f.config as LinkConfig).targetTableId;
+      byTarget.set(target, (byTarget.get(target) ?? new Map<string, string>()).set(f.id, id));
+    }
+    const gone: string[] = [];
+    for (const [target, sent] of byTarget) {
+      const ids = [...new Set(sent.values())].sort();
+      const { rows } = await q.query<{ id: string }>(
+        `select id::text as id from ${qualified(ctx.accountId, target)} where id = any($1::bigint[]) order by id${lock ? ' for key share' : ''}`, [ids]);
+      const found = new Set(rows.map((r) => r.id));
+      for (const [fieldId, id] of sent) if (!found.has(id)) gone.push(fieldId);
+    }
+    return gone;
+  }
+
+  /**
    * Values the server gives a new record itself (a form's hidden defaults), checked as values against every field of
    * the table that holds one, but not against what their writer may see or change. A required one must have a value.
+   * A given person is not checked against the app's people: forms cannot default a person today
+   * (`PERSON_CANT.beDefaulted`), and a future caller that gives one must check it first.
    */
   private givenValues(table: TableDef, set: Record<string, unknown>) {
     const values: Record<string, string | boolean | null> = {};
@@ -610,6 +637,12 @@ export class RecordStore {
    * (`Decision.fill`) that neither gives is the maker's: when the writer may change it, before Required is asked, so the
    * fill meets it; when it is read-only, after. The record is read back under the writer's `view` decision, so it must
    * be one they can see.
+   *
+   * A given link whose record no longer exists is told to those who design the app (the owner and App admins) under its
+   * field, as a deleted record always was, and to anyone else as `GIVEN_VALUE_BROKEN`, never under a field: they did
+   * not choose it, and the form that gave it may not show it. It is looked for with the writer's own problems, so all
+   * are told at once, and again inside the write's transaction just before the insert, holding the records it links
+   * to, so one deleted in the moment between is told the same way.
    */
   async create(ctx: AccessContext, table: TableDef, input: Record<string, unknown>, opts: { set?: Record<string, unknown> } = {}): Promise<RecordDto> {
     const decision = await this.decide(ctx, table, 'add');
@@ -633,12 +666,26 @@ export class RecordStore {
     }
 
     // A given value's problem is told under its field only to a writer who receives that field; anyone else is told
-    // the app needs mending, never which field.
+    // the app needs mending, never which field. An id that is no field of the table names nothing they cannot see: it
+    // is an unknown field under its own id, for everyone.
     const received = new Set(fields.map((f) => f.id));
     const shown: Record<string, string> = {};
     let broken = false;
     for (const [id, message] of Object.entries(given.problems)) {
-      if (received.has(id)) shown[id] = message;
+      if (received.has(id) || !table.fields.some((f) => f.id === id)) shown[id] = message;
+      else broken = true;
+    }
+    const givenLinks = new Map<string, string>();
+    for (const [id, value] of Object.entries(given.values)) {
+      if (typeof value === 'string' && table.fields.some((f) => f.id === id && f.type === 'link')) givenLinks.set(id, value);
+    }
+    // Those who design the app are told a given link gone under its field; anyone else that the app needs mending.
+    const designs = ctx.member === undefined;
+    const linksGone = (gone: readonly string[]): AppError =>
+      (designs ? new AppError('invalid', 'Some fields need attention', Object.fromEntries(gone.map((id) => [id, LINK_GONE])))
+        : new AppError('invalid', GIVEN_VALUE_BROKEN));
+    for (const id of await this.guarded(() => this.goneLinks(this.pool, ctx, table, givenLinks))) {
+      if (designs) shown[id] ??= LINK_GONE;
       else broken = true;
     }
     const checked = await this.checkedInput(ctx, table, decision, sent, validateRecordInput(fields, sent, 'create', fixed), { problems: shown, broken });
@@ -658,6 +705,8 @@ export class RecordStore {
     }
     const sql = `insert into ${qualified(ctx.accountId, table.id)} (${cols.join(', ')}) values (${vals.join(', ')}) returning id::text as id`;
     return (await this.writeAndRead(ctx, table, view, async (c) => {
+      const gone = await this.goneLinks(c, ctx, table, givenLinks, true);
+      if (gone.length > 0) throw linksGone(gone);
       const row = (await c.query<Row>(sql, this.bound(p))).rows[0]!;
       await this.saveFiles(c, ctx, table, String(row.id), files);
       return row;
@@ -743,6 +792,8 @@ export class RecordStore {
    * The file, when this person may read it: the `view` decision for the table; the file must be one of this account's
    * table, in a field the decision does not hide, and either pending and uploaded by this person, or attached to a
    * record that exists and passes the decision's record filter. Anything else is `not_found`, alike whatever the reason.
+   * While a designer sees the app as a role, every pending file is `not_found`: their own uploads are not the role's,
+   * and the person they see as cannot be them.
    */
   async readableFile(ctx: AccessContext, table: TableDef, fileId: string): Promise<FileRow> {
     const decision = await this.decide(ctx, table, 'view');
@@ -751,7 +802,7 @@ export class RecordStore {
     const field = file ? table.fields.find((f) => f.id === file.fieldId && f.type === 'attachment') : undefined;
     if (!file || !field || decision.hiddenFieldIds.has(field.id)) throw notFound();
     if (file.recordId === null) {
-      if (file.uploadedBy !== null && file.uploadedBy === ctx.userId) return file;
+      if (!isSeeingAs(ctx) && file.uploadedBy !== null && file.uploadedBy === ctx.userId) return file;
       throw notFound();
     }
     const p = new Params();

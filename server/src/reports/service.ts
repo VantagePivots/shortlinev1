@@ -14,7 +14,7 @@ import { FILTER_MESSAGES, filterLinks, filterPeople } from '@shortline/shared/fi
 import { REPORT_LIMITS, REPORT_MESSAGES, checkReport, reportFieldUses, reportNameTaken } from '@shortline/shared/reports';
 import { PERSON_MESSAGES } from '@shortline/shared/roles';
 import { authorize, type AccessContext } from '../access/authorize.js';
-import { mayRun, seenReport, seenTable } from '../access/seen.js';
+import { columnsOf, mayRun, seenReport, seenTable } from '../access/seen.js';
 import { namesInApp } from '../accounts/people.js';
 import type { Pool, PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
@@ -235,7 +235,7 @@ const toDef = (row: { id: string; table_id: string; name: string; version: numbe
 
 /** A report in a list: a list's shown fields, and the fields it filters, sorts, groups or totals by. */
 function toSummary(row: Pick<ReportRow, 'id' | 'table_id' | 'name' | 'kind' | 'definition'>): ReportSummary {
-  const columns = row.definition.kind === 'list' && Array.isArray(row.definition.columns) ? row.definition.columns : [];
+  const columns = [...(columnsOf(row.definition) ?? [])];
   return { id: row.id, tableId: row.table_id, name: row.name, kind: row.kind, columns, uses: [...reportFieldUses(row.definition).uses] };
 }
 

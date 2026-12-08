@@ -1,15 +1,19 @@
-// A role's stored body as it is read back, and what a field or table delete does to an app's roles. Kept apart from
+// A role's stored body as it is read back, and what a field change or delete, or a table delete, does to an app's roles. Kept apart from
 // the role service, which needs the schema service, so that the schema service can call this without the two
 // importing each other (as reports/fields.ts is).
-import type { Condition, FieldRule, Filter, RoleBody, TableRule } from '@shortline/shared';
-import { rolesUseField } from '@shortline/shared/roles';
+import type { Condition, FieldRule, Filter, RoleBody, TableDef, TableRule } from '@shortline/shared';
+import { filterProblems } from '@shortline/shared/filter';
+import { rolesUseChoice, rolesUseField } from '@shortline/shared/roles';
 import type { PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 
-type Obj = Record<string, unknown>;
+export type Obj = Record<string, unknown>;
 const isObject = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
-/** A key the object holds itself: never one inherited, so `__proto__` or `constructor` read as nothing. */
-const own = (o: Obj, key: string): unknown => (Object.hasOwn(o, key) ? o[key] : undefined);
+/**
+ * The value of a key `o` holds itself: never one inherited, so `__proto__` or `constructor` read as nothing; undefined
+ * too when `o` is not an object.
+ */
+export const own = (o: unknown, key: string): unknown => (isObject(o) && Object.hasOwn(o, key) ? o[key] : undefined);
 
 /** A stored rule in the filter model's shape (how all or any match, and conditions each naming a field and a test), or undefined. */
 function storedRule(raw: unknown): Filter | null | undefined {
@@ -109,6 +113,27 @@ export async function rolesWithoutField(client: PoolClient, appId: string, table
     const tables = own(r.definition as Obj, 'tables') as Obj;
     await writeBack(client, r.id, { ...(r.definition as Obj), tables: { ...tables, [tableId]: { ...entry, fields: kept } } });
   }
+}
+
+/**
+ * Inside a field change's transaction, once the table's row and the field's row are held and the field is written:
+ * takes every role row of the app in id order (as a field delete does) and refuses the change, naming the roles by name
+ * ignoring case, when a role's record rule for the table fitted it as it was (`before`) and does not fit it as it now
+ * is (`after`), judged as a role's save judges it (`filterProblems` in save mode). Taking off a choice a rule names is
+ * the known case; any other change a rule cannot stand is refused the same way.
+ */
+export async function rolesKeepFitting(client: PoolClient, appId: string, before: TableDef, after: TableDef): Promise<void> {
+  const rows = await lockRoles(client, appId);
+  const fits = (rule: Filter, table: TableDef) => Object.keys(filterProblems(rule, { fields: table.fields, tables: new Map() }, 'save')).length === 0;
+  const broken = rows.filter((r) => {
+    const rule = readStoredRole(r.definition).tables[after.id]?.records;
+    return rule !== null && rule !== undefined && fits(rule, before) && !fits(rule, after);
+  });
+  if (broken.length === 0) return;
+  const { rows: named } = await client.query<{ name: string }>(
+    'select name from core.roles where id = any($1::uuid[]) and app_id = $2 order by lower(name), id', [broken.map((r) => r.id), appId],
+  );
+  throw new AppError('conflict', rolesUseChoice(named.map((r) => r.name)));
 }
 
 /**

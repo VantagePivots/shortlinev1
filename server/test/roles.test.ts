@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { rolesUseChoice } from '@shortline/shared/roles';
 import type { Condition, Filter, RoleBody, RoleDef, TableRule } from '@shortline/shared';
 import { createRole, deleteRole, listRoles, readRole, updateRole } from '../src/roles/service.js';
-import { addField, createTable, deleteField, deleteTable } from '../src/schema/service.js';
+import { addField, createTable, deleteField, deleteTable, updateField } from '../src/schema/service.js';
+import { buildCrew, type Crew } from './crew.js';
 import { trackHarnesses } from './harness.js';
-import { buildWorkshop, type Workshop } from './reporting.js';
+import { buildWorkshop, watchConnections, type Workshop } from './reporting.js';
 
 const makeHarness = trackHarnesses();
 const CHANGED = 'Someone else saved this role while you were changing it.';
@@ -54,9 +57,61 @@ test('a name must be given, free and not the built-in one; a body is checked aga
     name: "Role name can't be blank", [`tables.${w.workOrders.id}.fields.${w.f.cost}`]: 'Choose shown, read-only or hidden',
     [`tables.${w.workOrders.id}.records.0`]: 'A rule can use a text, number, date, checkbox, choice, link or person field' });
   await refused(createRole(w.h.pool, w.ctx, { name: 'X', tables: { [randomUUID()]: none } }), { tables: 'Choose tables of this app' });
+  // A table of the account's other app, and a field of another table, are refused as no table or field of this one.
+  const yardCtx = { ...w.ctx, appId: other.json().id as string };
+  const sheds = await createTable(w.h.pool, yardCtx, 'Sheds');
+  const shedName = (await addField(w.h.pool, yardCtx, sheds.id, { name: 'Name', type: 'text' })).id;
+  await refused(createRole(w.h.pool, w.ctx, { name: 'X', tables: { [sheds.id]: none } }), { tables: 'Choose tables of this app' });
+  for (const fieldId of [w.f.name, shedName]) {
+    await refused(createRole(w.h.pool, w.ctx, { name: 'X', tables: { [w.workOrders.id]: { ...none, fields: { [fieldId]: 'hidden' } } } }),
+      { [`tables.${w.workOrders.id}.fields`]: 'Choose fields of this table' });
+  }
+  await refused(createRole(w.h.pool, w.ctx, { name: 'X', tables: { [w.workOrders.id]: { ...none, records: rule(c(shedName, 'notEmpty')) } } }),
+    { [`tables.${w.workOrders.id}.records.0`]: 'Choose a field of this table' });
   for (const body of [undefined, null, 'x', []]) await refused(createRole(w.h.pool, w.ctx, body), { name: "Role name can't be blank", tables: 'Choose tables of this app' });
   await w.h.pool.query(`insert into core.roles (id, app_id, name, definition) select gen_random_uuid(), $1, 'R' || g, '{"tables":{}}' from generate_series(1, 49) g`, [w.appId]);
   await expect(createRole(w.h.pool, w.ctx, { name: 'One too many', tables: {} })).rejects.toMatchObject({ code: 'invalid', message: 'An app can have up to 50 roles' });
+});
+
+test('two creates at once in an app with no tables cannot pass the 50-role limit: the second waits for the first and counts its role', async () => {
+  const w = await buildWorkshop(makeHarness);
+  const yard = (await w.h.app.inject({ method: 'POST', url: '/api/apps', headers: { cookie: w.cookie }, payload: { name: 'Yard' } })).json().id as string;
+  const ctx = { ...w.ctx, appId: yard };
+  await w.h.pool.query(`insert into core.roles (id, app_id, name, definition) select gen_random_uuid(), $1, 'R' || g, '{"tables":{}}' from generate_series(1, 49) g`, [yard]);
+  const answer = (p: Promise<RoleDef>) => p.then((r) => r.name, (err: { code: string; message: string }) => ({ code: err.code, message: err.message }));
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let reached!: () => void;
+  const atInsert = new Promise<void>((r) => { reached = r; });
+  let held = false;
+  // The first create is held just before its insert, with its count read and its locks taken.
+  const watch = watchConnections(w, async (sql) => {
+    if (!held && sql.startsWith('insert into core.roles')) {
+      held = true;
+      reached();
+      await gate;
+    }
+  });
+  try {
+    const first = answer(createRole(w.h.pool, ctx, { name: 'First', tables: {} }));
+    await atInsert;
+    let settled = false;
+    const second = answer(createRole(w.h.pool, ctx, { name: 'Second', tables: {} })).finally(() => { settled = true; });
+    // The second waits on the app's row until the first is done (a second that did not wait would settle first).
+    for (;;) {
+      if (settled) break;
+      const { rows } = await w.h.pool.query<{ n: number }>(
+        `select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query like $1`, ['select 1 from core.apps where id = $1 for%']);
+      if (rows[0]!.n > 0) break;
+      await new Promise((r) => setImmediate(r));
+    }
+    release();
+    expect([await first, await second]).toEqual(['First', { code: 'invalid', message: 'An app can have up to 50 roles' }]);
+  } finally {
+    release();
+    watch.restore();
+  }
+  expect((await w.h.pool.query('select count(*)::int as n from core.roles where app_id = $1', [yard])).rows[0].n).toBe(50);
 });
 
 test('two saves from one version racing 20 times: one wins and the other is told', async () => {
@@ -202,4 +257,104 @@ test('a role made while its app is deleted, 10 times, never deadlocks: the role 
     if (saved.status === 'rejected') expect(saved.reason).toMatchObject({ code: 'not_found' });
     expect((await w.h.pool.query('select 1 from core.roles where app_id = $1', [ctx.appId])).rowCount).toBe(0);
   }
+});
+
+describe('taking a choice off a field a role\'s record rule names', () => {
+  const patchField = (k: Crew, fieldId: string, payload: object) => k.as(k.w)('PATCH', `/api/fields/${fieldId}`, payload);
+  /** Shop crew's rule asks for Status Open or Waiting as well; Office's, for Status not Waiting. */
+  async function ruled() {
+    const k = await buildCrew(makeHarness);
+    const { w } = k;
+    const wo = w.workOrders.id;
+    const crew = await updateRole(w.h.pool, w.ctx, k.roles.crew.id, { ...k.roles.crew, tables: { ...k.roles.crew.tables, [wo]: { ...k.roles.crew.tables[wo]!,
+      records: rule(c(k.assigned, 'isMe'), c(w.f.status, 'anyOf', ['Open', 'Waiting'])) } } });
+    const office = await updateRole(w.h.pool, w.ctx, k.roles.office.id, { ...k.roles.office, tables: { ...k.roles.office.tables, [wo]: { ...k.roles.office.tables[wo]!,
+      records: rule(c(w.f.status, 'isNot', 'Waiting')) } } });
+    return { k, w, wo, crew, office };
+  }
+
+  test('is refused, naming the roles, and changes nothing; once the rules no longer name it, it is taken off', async () => {
+    const { k, w, wo, crew, office } = await ruled();
+    const field = async () => (await w.h.pool.query('select options from core.fields where id = $1', [w.f.status])).rows[0].options as string[];
+    const roleRows = async () => (await w.h.pool.query('select id, version, definition from core.roles order by id')).rows;
+    const before = [await field(), await roleRows()];
+    const refused = await patchField(k, w.f.status, { options: ['Open', 'Done'] });
+    expect([refused.statusCode, refused.json()]).toEqual([409, { error: { code: 'conflict', message: rolesUseChoice(['Office', 'Shop crew']) } }]);
+    expect([await field(), await roleRows()]).toEqual(before);
+    // Its people still see their records.
+    expect((await k.as(k.people.miguel)('GET', `/api/tables/${wo}/records`)).json().items).toHaveLength(2);
+    // With Office's rule mended, only Shop crew is named.
+    await updateRole(w.h.pool, w.ctx, office.id, { ...office, tables: { ...office.tables, [wo]: { ...office.tables[wo]!, records: null } } });
+    const one = await patchField(k, w.f.status, { options: ['Open', 'Done'] });
+    expect([one.statusCode, one.json()]).toEqual([409, { error: { code: 'conflict', message: rolesUseChoice(['Shop crew']) } }]);
+    // A choice no rule names, adding one, and a new name go through as before.
+    const done = await patchField(k, w.f.status, { options: ['Open', 'Waiting'] });
+    expect([done.statusCode, done.json().options]).toEqual([200, ['Open', 'Waiting']]);
+    expect((await patchField(k, w.f.status, { options: ['Open', 'Waiting', 'Parked'], name: 'State' })).statusCode).toBe(200);
+    // The designer changes the rule; then the choice is taken off, and his records are still his to see.
+    await updateRole(w.h.pool, w.ctx, crew.id, { ...crew, tables: { ...crew.tables, [wo]: { ...crew.tables[wo]!, records: rule(c(k.assigned, 'isMe')) } } });
+    const off = await patchField(k, w.f.status, { options: ['Open', 'Parked'] });
+    expect([off.statusCode, off.json().options]).toEqual([200, ['Open', 'Parked']]);
+    expect((await k.as(k.people.miguel)('GET', `/api/tables/${wo}/records`)).json().items).toHaveLength(2);
+  });
+
+  test('in an app with no roles, taking a choice off costs no statement more than renaming the field', async () => {
+    const w = await buildWorkshop(makeHarness);
+    const statements = async (payload: object) => {
+      const sent = vi.spyOn(pg.Client.prototype, 'query');
+      try {
+        const res = await w.h.app.inject({ method: 'PATCH', url: `/api/fields/${w.f.status}`, headers: { cookie: w.cookie }, payload });
+        return [res.statusCode, sent.mock.calls.length];
+      } finally {
+        sent.mockRestore();
+      }
+    };
+    const renamed = await statements({ name: 'State' });
+    expect(await statements({ options: ['Open', 'Done'] })).toEqual(renamed);
+  });
+
+  test('a role saved naming the choice while it is being taken off: one of the two is refused, never both through', async () => {
+    for (const first of ['field', 'role'] as const) {
+      const { k, w, wo } = await ruled();
+      await updateRole(w.h.pool, w.ctx, k.roles.office.id, { ...(await readRole(w.h.pool, w.ctx, k.roles.office.id)), tables: {} });
+      const crew = await readRole(w.h.pool, w.ctx, k.roles.crew.id);
+      await updateRole(w.h.pool, w.ctx, crew.id, { ...crew, tables: { ...crew.tables, [wo]: { ...crew.tables[wo]!, records: null } } });
+      const settle = (p: Promise<unknown>) => p.then(() => 'done', (err: { code: string }) => err.code);
+      // The first is held just after it has taken the work orders' table row; the second then waits for that row.
+      const held = first === 'field' ? /^select id, name, definition from core\.roles where app_id = \$1 order by id for update/ : /^select version from core\.roles where id = \$1 and app_id = \$2 for update/;
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      let reached!: () => void;
+      const holding = new Promise<void>((r) => { reached = r; });
+      let once = false;
+      const watch = watchConnections(w, async (sql) => {
+        if (!once && held.test(sql)) {
+          once = true;
+          reached();
+          await gate;
+        }
+      });
+      const takeOff = () => settle(updateField(w.h.pool, w.ctx, w.f.status, { options: ['Open', 'Done'] }));
+      const now = await readRole(w.h.pool, w.ctx, crew.id);
+      const save = () => settle(updateRole(w.h.pool, w.ctx, crew.id, { ...now, tables: { ...now.tables, [wo]: { ...now.tables[wo]!,
+        records: rule(c(w.f.status, 'is', 'Waiting')) } } }));
+      try {
+        const one = first === 'field' ? takeOff() : save();
+        await holding;
+        const two = first === 'field' ? save() : takeOff();
+        for (;;) {
+          const { rows } = await w.h.pool.query<{ n: number }>(
+            `select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query like $1`, ['select % from core.tables where id = $1%']);
+          if (rows[0]!.n > 0) break;
+          await new Promise((r) => setImmediate(r));
+        }
+        release();
+        const [a, b] = await Promise.all([one, two]);
+        expect([first, a, b]).toEqual([first, 'done', first === 'field' ? 'invalid' : 'conflict']);
+      } finally {
+        release();
+        watch.restore();
+      }
+    }
+  });
 });

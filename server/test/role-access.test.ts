@@ -1,9 +1,11 @@
+import pg from 'pg';
 import type { Condition, Filter } from '@shortline/shared';
+import { SEE_AS_HEADER } from '@shortline/shared/roles';
 import { authorize } from '../src/access/authorize.js';
 import { resolveAppContext, resolveTableContext } from '../src/access/context.js';
 import { ruleFragment } from '../src/access/roleAccess.js';
-import { addAdmin } from '../src/apps/service.js';
-import { setMemberRole } from '../src/accounts/people.js';
+import { addAdmin, removeAdmin } from '../src/apps/service.js';
+import { holdPlace, setMemberRole } from '../src/accounts/people.js';
 import { Params } from '../src/records/params.js';
 import { deleteRole, readRole, updateRole } from '../src/roles/service.js';
 import { addField, getTable, updateField } from '../src/schema/service.js';
@@ -153,10 +155,13 @@ test('a stored rule judged against the fields as they are now: a field whose kin
   };
   const withRule = async (conditions: Condition[]) => updateRole(w.h.pool, w.ctx, k.roles.crew.id,
     { ...k.roles.crew, version: (await readRole(w.h.pool, w.ctx, k.roles.crew.id)).version, tables: { ...k.roles.crew.tables, [wo]: { ...k.roles.crew.tables[wo]!, records: { match: 'all', conditions } } } });
-  // A choice the rule names is removed from the field: the rule can no longer be judged as it was saved.
+  // A choice the rule names is removed from the field: the rule can no longer be judged as it was saved. A field
+  // change is refused that (`rolesUseChoice`), so the choice is taken off as a stored field of before could hold it.
   await withRule([c(k.assigned, 'isMe'), c(w.f.status, 'anyOf', ['Open', 'Waiting'])]);
   expect(await titles()).toEqual(['Hydraulic leak', 'Replace filter']);
-  await updateField(w.h.pool, w.ctx, w.f.status, { options: ['Open', 'Done'] });
+  await expect(updateField(w.h.pool, w.ctx, w.f.status, { options: ['Open', 'Done'] })).rejects.toMatchObject({ code: 'conflict' });
+  expect(await titles()).toEqual(['Hydraulic leak', 'Replace filter']);
+  await w.h.pool.query(`update core.fields set options = '["Open", "Done"]'::jsonb where id = $1`, [w.f.status]);
   expect(await titles()).toBe(404);
   await updateField(w.h.pool, w.ctx, w.f.status, { options: ['Open', 'Waiting', 'Done'] });
   expect(await titles()).toEqual(['Hydraulic leak', 'Replace filter']);
@@ -191,17 +196,84 @@ test("a member's context costs three statements more than an admin's, four with 
   const [memberCalls] = await counted(() => resolveAppContext(w.h.pool, dana.me, w.appId));
   expect([owner, admin]).toEqual([{ userId: w.ctx.userId, accountId: w.ctx.accountId, appId: w.appId, role: 'owner' },
     { userId: k.people.rosa.userId, accountId: w.ctx.accountId, appId: w.appId, role: 'admin' }]);
-  expect([ownerCalls, adminCalls, memberCalls]).toEqual([1, 2, 5]);
+  // The app and the caller's place in it are one statement; a role holder's context reads their role and the app's tables too.
+  expect([ownerCalls, adminCalls, memberCalls]).toEqual([1, 1, 4]);
   // Shop crew's rule asks for work orders due from today on, as the clock given says.
   await updateRole(w.h.pool, w.ctx, k.roles.crew.id, { ...k.roles.crew, version: 1, tables: { ...k.roles.crew.tables,
     [wo]: { ...k.roles.crew.tables[wo]!, records: { match: 'all', conditions: [c(k.assigned, 'isMe'), c(w.f.due, 'onOrAfter', { period: 'today' })] } } } });
   const at = (iso: string) => resolveAppContext(w.h.pool, k.people.miguel.me, w.appId, { now: () => new Date(iso) });
   const [datedCalls, early] = await counted(() => at('2026-12-01T12:00:00Z'));
-  expect(datedCalls).toBe(6);
+  expect(datedCalls).toBe(5);
   const titles = async (ctx: Awaited<ReturnType<typeof at>>) => (await w.store.list(ctx, w.workOrders, {})).items.map((r) => r.values[w.f.title]).sort();
   expect(await titles(early)).toEqual(['Hydraulic leak', 'Replace filter']);
   expect(await titles(await at('2026-12-15T12:00:00Z'))).toEqual(['Replace filter']);
   expect(await titles(await at('2026-12-21T12:00:00Z'))).toEqual([]);
+});
+
+test("a records list costs a role holder one statement more than the owner: their role", async () => {
+  const k = await buildCrew(makeHarness);
+  const { w } = k;
+  const url = `/api/tables/${w.workOrders.id}/records`;
+  const statements = async (who: Parameters<typeof k.as>[0]) => {
+    const sent = vi.spyOn(pg.Client.prototype, 'query');
+    try {
+      const res = await k.as(who)('GET', url);
+      return [res.statusCode, sent.mock.calls.length, res.json().items.length];
+    } finally {
+      sent.mockRestore();
+    }
+  };
+  // The session, the app with the caller's place in it, the table (two), the tables it links to (two), the time zone
+  // and the records. A role holder's context reads their role and the app's tables (two), and their table is taken
+  // from those rather than read again.
+  expect(await statements(w)).toEqual([200, 8, 4]);
+  expect(await statements(k.people.miguel)).toEqual([200, 9, 2]);
+});
+
+test('a database failure while finding who the caller is in the app is answered as the record store answers it', async () => {
+  const k = await buildCrew(makeHarness);
+  const { w } = k;
+  const records = `/api/tables/${w.workOrders.id}/records`;
+  /** The answer to `url` when the first statement matching `match` fails with `code`. */
+  const failing = async (who: Parameters<typeof k.as>[0], url: string, match: RegExp, code: string, headers: Record<string, string> = {}) => {
+    const query = pg.Client.prototype.query;
+    let thrown = false;
+    const spy = vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+      const text = typeof args[0] === 'string' ? args[0] : String((args[0] as { text?: unknown })?.text);
+      if (!thrown && match.test(text)) {
+        thrown = true;
+        const err = Object.assign(new Error('planted'), { code });
+        const callback = args[args.length - 1];
+        if (typeof callback === 'function') {
+          queueMicrotask(() => (callback as (e: Error) => void)(err));
+          return undefined;
+        }
+        return Promise.reject(err);
+      }
+      return (query as (...a: unknown[]) => unknown).apply(this, args);
+    } as never);
+    try {
+      const res = await w.h.app.inject({ method: 'GET', url, headers: { cookie: (who as { cookie: string }).cookie, ...headers } });
+      expect([url, String(match), thrown]).toEqual([url, String(match), true]);
+      return [res.statusCode, res.json()];
+    } finally {
+      spy.mockRestore();
+    }
+  };
+  for (const code of ['57014', '40P01']) {
+    // What the store answers when its own read of the records fails so.
+    const store = await failing(w, records, /select q\.\*/, code);
+    expect(store[0]).toBe(503);
+    const place = /select a\.id as app_id, a\.account_id/;
+    expect(await failing(w, records, place, code)).toEqual(store);
+    expect(await failing(w, `/api/apps/${w.appId}/tables`, place, code)).toEqual(store);
+    expect(await failing(k.people.miguel, records, place, code)).toEqual(store);
+    // A role holder's context reads their role and the app's tables, and a designer seeing the app as a role reads the role.
+    expect(await failing(k.people.miguel, records, /from core\.roles where id = \$1 and app_id = \$2/, code)).toEqual(store);
+    expect(await failing(k.people.miguel, records, /from core\.fields f join core\.tables t/, code)).toEqual(store);
+    expect(await failing(w, records, /from core\.roles where id = \$1 and app_id = \$2/, code, { [SEE_AS_HEADER]: `${w.appId}/${k.roles.crew.id}` }))
+      .toEqual(store);
+  }
 });
 
 test("a role holder's rule is in every statement the store sends over the table, its own and those that reach it through links, lookups and rollups", async () => {
@@ -291,9 +363,17 @@ test('a member with no role gets the same 404 as another account on every route 
     ['GET', `/api/apps/${app}/roles`], ['POST', `/api/apps/${app}/roles`, body], ['GET', `/api/roles/${role}`], ['PATCH', `/api/roles/${role}`, { ...body, version: 1 }], ['DELETE', `/api/roles/${role}`],
     ['GET', `/api/apps/${app}/members`], ['PUT', `/api/apps/${app}/members/${k.people.dana.userId}`, { role: null }],
   ];
+  // Routes that address a file or a form's record by its own id.
+  const photos = (await addField(w.h.pool, w.ctx, wo, { name: 'Photos', type: 'attachment' })).id;
+  const file = await storedFile(w.h, { accountId: w.ctx.accountId, tableId: wo, fieldId: photos, uploadedBy: w.ctx.userId, recordId: k.o.leak.id, thumb: Buffer.from('thumb') });
+  const addressed: [string, string, object?][] = [
+    ['GET', `/api/files/${file}`], ['GET', `/api/files/${file}/thumb`],
+    ['POST', `/api/forms/${form}/records`, { values: { [w.f.title]: 'X' } }],
+    ['PATCH', `/api/forms/${form}/records/${k.o.leak.id}`, { version: 1, values: { [w.f.title]: 'X' } }],
+  ];
   const stranger = k.as({ cookie: (await w.h.signUpVerified()).cookie });
   const nobody = k.as(k.people.nobody);
-  for (const [method, url, payload] of [...reads, ...designs] as [never, string, object?][]) {
+  for (const [method, url, payload] of [...reads, ...designs, ...addressed] as [never, string, object?][]) {
     const other = await stranger(method, url, payload);
     expect([method, url, other.statusCode, other.json()]).toEqual([method, url, 404, NOT_FOUND]);
     const none = await nobody(method, url, payload);
@@ -410,19 +490,87 @@ test('the apps a person may open come with their place in each, by name ignoring
   expect((await k.as({ cookie: (await w.h.signUpVerified()).cookie })('GET', '/api/apps')).json()).toEqual([]);
 });
 
-test('making a person App admin and giving them a role at once leaves them exactly one place in the app', async () => {
+test('making a person App admin and giving them a role at once leaves them exactly one place in the app: the later change wins', async () => {
   const k = await buildCrew(makeHarness);
   const { w } = k;
   const who = k.people.nobody.userId;
-  const rows = async () => Number((await w.h.pool.query<{ n: number }>(
-    `select (select count(*) from core.app_admins where app_id = $1 and user_id = $2)
-          + (select count(*) from core.app_members where app_id = $1 and user_id = $2) as n`, [w.appId, who])).rows[0]!.n);
-  for (let i = 0; i < 20; i++) {
+  const place = async () => (await w.h.pool.query<{ admin: boolean; roles: string[] }>(
+    `select exists (select 1 from core.app_admins where app_id = $1 and user_id = $2) as admin,
+            array(select role_id::text from core.app_members where app_id = $1 and user_id = $2) as roles`, [w.appId, who])).rows[0];
+  const makeAdmin = () => addAdmin(w.h.pool, w.appId, who);
+  const giveRole = () => setMemberRole(w.h.pool, w.ctx, who, { role: k.roles.crew.id });
+  for (const [first, second, after] of [
+    [makeAdmin, giveRole, { admin: false, roles: [k.roles.crew.id] }],
+    [giveRole, makeAdmin, { admin: true, roles: [] }],
+  ] as const) {
     await setMemberRole(w.h.pool, w.ctx, who, { role: null });
-    const ran = await Promise.allSettled([addAdmin(w.h.pool, w.appId, who), setMemberRole(w.h.pool, w.ctx, who, { role: k.roles.crew.id })]);
-    expect(ran.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled']);
-    expect(await rows()).toBe(1);
+    // The first change is held just after it has taken the person's row; the second then waits for that row.
+    let stage: 'idle' | 'locked' | 'held' = 'idle';
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let reached!: () => void;
+    const holding = new Promise<void>((r) => { reached = r; });
+    const watch = watchConnections(w, async (sql) => {
+      if (stage === 'idle' && sql.startsWith('select 1 from core.users where id = $1')) stage = 'locked';
+      else if (stage === 'locked') {
+        stage = 'held';
+        reached();
+        await gate;
+      }
+    });
+    try {
+      const one = first();
+      await holding;
+      const two = second();
+      for (;;) {
+        const { rows } = await w.h.pool.query<{ n: number }>(
+          `select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query like $1`, ['select 1 from core.users where id = $1%']);
+        if (rows[0]!.n > 0) break;
+        await new Promise((r) => setImmediate(r));
+      }
+      release();
+      await Promise.all([one, two]);
+    } finally {
+      release();
+      watch.restore();
+    }
+    expect(await place()).toEqual(after);
   }
+});
+
+test('taking App admin away waits for a change of the same person\'s place already under way, and comes after it', async () => {
+  const k = await buildCrew(makeHarness);
+  const { w } = k;
+  const who = k.people.rosa.userId;
+  await addAdmin(w.h.pool, w.appId, who);
+  const place = async () => (await w.h.pool.query<{ admin: boolean; role: string | null }>(
+    `select exists (select 1 from core.app_admins where app_id = $1 and user_id = $2) as admin,
+            (select role_id::text from core.app_members where app_id = $1 and user_id = $2) as role`, [w.appId, who])).rows[0];
+  // Another change of Rosa's place holds her row, as every such change does first.
+  const other = await w.h.pool.connect();
+  try {
+    await other.query('begin');
+    await holdPlace(other, w.appId, who);
+    let done = false;
+    const removing = removeAdmin(w.h.pool, w.appId, who).finally(() => { done = true; });
+    for (;;) {
+      const { rows } = await w.h.pool.query<{ n: number }>(
+        `select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query like $1`, ['select 1 from core.users where id = $1%']);
+      if (rows[0]!.n > 0) break;
+      expect(done).toBe(false);
+      await new Promise((r) => setImmediate(r));
+    }
+    expect(await place()).toEqual({ admin: true, role: null });
+    await other.query('commit');
+    await removing;
+  } finally {
+    other.release();
+  }
+  expect(await place()).toEqual({ admin: false, role: null });
+  // Someone no longer of the account, or an app that is gone, is not found.
+  await expect(removeAdmin(w.h.pool, w.appId, k.people.nobody.userId)).resolves.toBeUndefined();
+  await w.h.pool.query('delete from core.users where id = $1', [k.people.nobody.userId]);
+  await expect(removeAdmin(w.h.pool, w.appId, k.people.nobody.userId)).rejects.toMatchObject({ code: 'not_found' });
 });
 
 test('an app or a person deleted while their place is being changed is not found, never a fault', async () => {
@@ -430,12 +578,12 @@ test('an app or a person deleted while their place is being changed is not found
   const { w } = k;
   const owner = k.as(w);
   // `gone` is deleted by another connection just as the change's transaction begins.
-  const whileChanging = async (gone: string, change: () => ReturnType<typeof owner>) => {
+  const whileChanging = async (gone: [string, string], change: () => ReturnType<typeof owner>) => {
     let done = false;
     const watch = watchConnections(w, async (sql) => {
       if (done || sql !== 'begin') return;
       done = true;
-      await w.h.pool.query(gone);
+      await w.h.pool.query(gone[0], [gone[1]]);
     });
     try {
       const res = await change();
@@ -444,17 +592,18 @@ test('an app or a person deleted while their place is being changed is not found
       watch.restore();
     }
   };
-  const app = async () => (await owner('POST', '/api/apps', { name: `Yard ${Math.random()}` })).json().id as string;
+  let made = 0;
+  const app = async () => (await owner('POST', '/api/apps', { name: `Yard ${++made}` })).json().id as string;
   const person = async (email: string) => (await w.h.invitedMember(w.cookie, email)).userId;
   for (const kind of ['admins', 'members'] as const) {
     const body = kind === 'members' ? { role: 'admin' } : undefined;
     const a = await app();
     const p = await person(`${kind}-app@example.com`);
-    expect(await whileChanging(`delete from core.apps where id = '${a}'`, () => owner('PUT', `/api/apps/${a}/${kind}/${p}`, body)))
+    expect(await whileChanging(['delete from core.apps where id = $1', a], () => owner('PUT', `/api/apps/${a}/${kind}/${p}`, body)))
       .toEqual([404, NOT_FOUND]);
     const b = await app();
     const q = await person(`${kind}-person@example.com`);
-    expect(await whileChanging(`delete from core.users where id = '${q}'`, () => owner('PUT', `/api/apps/${b}/${kind}/${q}`, body)))
+    expect(await whileChanging(['delete from core.users where id = $1', q], () => owner('PUT', `/api/apps/${b}/${kind}/${q}`, body)))
       .toEqual([404, NOT_FOUND]);
   }
 });

@@ -41,6 +41,8 @@ export { PERSON_CANT, PERSON_MESSAGES, personInFormula } from './people.js';
 
 /** Why a field can't be deleted while roles' rules use it: the roles, by name. */
 export const rolesUseField = (names: readonly string[]): string => `Roles depend on this field: ${names.join(', ')}`;
+/** Why a choice can't be taken off its field: the record rules of these roles (by name ignoring case) name it. */
+export const rolesUseChoice = (names: readonly string[]): string => `Roles' record rules use a choice you are removing: ${names.join(', ')}`;
 
 const records = (n: number, other: boolean): string => `${n} ${other ? 'other ' : ''}record${n === 1 ? '' : 's'}`;
 

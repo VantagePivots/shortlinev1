@@ -4,12 +4,18 @@ import type { AccessContext } from './context.js';
 
 export type { AccessContext, Role } from './context.js';
 export type Action = 'view' | 'add' | 'change' | 'delete' | 'design' | 'export';
-export interface SqlFragment { sql: string; params: unknown[] }   // '?' placeholders
+/**
+ * A piece of SQL with its values bound and each marked `?`. A record rule's fragment (`recordFilter`) is only ever
+ * added as one more conjunct of a `where` (`… and <fragment>`): never negated, never under `or` or `case`. It is not
+ * written to stand anywhere else: a positive condition in it may be null rather than false for a record it leaves out,
+ * which a `where` treats as false but `not`, `or` or `case` would not.
+ */
+export interface SqlFragment { sql: string; params: unknown[] }
 export interface Decision {
   allowed: boolean;
   hiddenFieldIds: ReadonlySet<string>;
   readOnlyFieldIds: ReadonlySet<string>;
-  recordFilter: SqlFragment | null;
+  recordFilter: SqlFragment | null;   // the record rule: a conjunct of a `where` only (see SqlFragment); null for every record
   fill?: { fieldIds: readonly string[]; userId: string };   // only on a member's `add` decision that has something to fill
 }
 export type Authorize = (ctx: AccessContext, action: Action, tableId: string | null) => Promise<Decision>;

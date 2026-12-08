@@ -1,7 +1,7 @@
 // An app's roles: their bodies in core.roles, stored as `checkRole` gives them and changed only by those who may design
 // the app. Every call confines a role id to the caller's app, so another app's or account's role, a malformed id and
 // one that names nothing answer alike. A save holds the app's row (`for key share`, as the insert's foreign key would
-// take it anyway), then every core.tables row of the app in id order and then its own row (the design lock order),
+// take it anyway; a create `for no key update`, so two creates count one after the other), then every core.tables row of the app in id order and then its own row (the design lock order),
 // checks the body against the tables as they are under those locks, and answers from what it wrote. A stale save is
 // told so before anything about its body. Database errors a person can meet are answered plainly (`busy`,
 // `not_found`, or a field message) and logged as the roles'.
@@ -16,7 +16,7 @@ import { appChanging, checkName, isUniqueViolation, isUuid, notFound } from '../
 import type { StoreLog } from '../records/store.js';
 import { getTables } from '../schema/load.js';
 import { designTransaction, lockTables, requireDesign } from '../schema/service.js';
-import { readStoredRole } from './fields.js';
+import { own, readStoredRole } from './fields.js';
 
 /** Why a role can't take a name: another role of the app has it, ignoring case. */
 export const roleNameTaken = (name: string): string => `A role named "${name}" already exists`;
@@ -33,9 +33,6 @@ const ROLE_WORDS: PlainWords = { source: 'roles', refused: () => invalid({ table
 
 const plainlyRoles = <T>(log: StoreLog, mode: 'read' | 'write', run: () => Promise<T>): Promise<T> => plainly(log, mode, run, ROLE_WORDS);
 
-type Obj = Record<string, unknown>;
-const own = (o: unknown, key: string): unknown =>
-  (typeof o === 'object' && o !== null && !Array.isArray(o) && Object.hasOwn(o, key) ? (o as Obj)[key] : undefined);
 
 /** The built-in role's name as compared: spaces around and inside collapsed, case ignored. */
 const RESERVED = ADMIN_ROLE_NAME.toLowerCase();
@@ -71,13 +68,14 @@ const appTableIds = async (client: PoolClient, appId: string): Promise<string[]>
   (await client.query<{ id: string }>('select id from core.tables where app_id = $1 order by id', [appId])).rows.map((r) => r.id);
 
 /**
- * The app's tables as they are under the save's locks: the app's row `for key share`, then every core.tables row of
- * the app in id order. A table made or deleted between reading the ids and taking the locks is a design change at the
- * same time as this one, answered as one.
+ * The app's tables as they are under the save's locks: the app's row (`for key share`, or `for no key update` for a
+ * create, so creates of one app come one after the other), then every core.tables row of the app in id order. A table
+ * made or deleted between reading the ids and taking the locks is a design change at the same time as this one,
+ * answered as one.
  */
-async function tablesUnderLock(client: PoolClient, appId: string): Promise<TableDef[]> {
-  const app = await client.query('select 1 from core.apps where id = $1 for key share', [appId]);
-  if (!app.rowCount) throw notFound();
+async function tablesUnderLock(client: PoolClient, appId: string, app: 'for key share' | 'for no key update' = 'for key share'): Promise<TableDef[]> {
+  const row = await client.query(`select 1 from core.apps where id = $1 ${app}`, [appId]);
+  if (!row.rowCount) throw notFound();
   const locked = await lockTables(client, appId, await appTableIds(client, appId));
   const ids = await appTableIds(client, appId);
   if (ids.length !== locked.size || ids.some((id) => !locked.has(id))) throw appChanging();
@@ -149,8 +147,10 @@ export async function readRole(pool: Pool, ctx: AccessContext, roleId: string, l
 }
 
 /**
- * Makes a role. Under the app's row and every table row: the count (at most `ROLE_LIMITS.maxRoles`; two creates at
- * once count one after the other), the check of the name and body against the tables as they are, then the insert.
+ * Makes a role. Under the app's row (`for no key update`) and every table row: the count (at most
+ * `ROLE_LIMITS.maxRoles`), the check of the name and body against the tables as they are, then the insert. Two creates
+ * in one app take its row one after the other, so the second counts the first's role, even in an app with no tables;
+ * the row lock does not stop the app's other saves, which take it `for key share`.
  */
 export async function createRole(pool: Pool, ctx: AccessContext, raw: unknown, log: StoreLog = NO_LOG): Promise<RoleDef> {
   return plainlyRoles(log, 'write', async () => {
@@ -158,7 +158,7 @@ export async function createRole(pool: Pool, ctx: AccessContext, raw: unknown, l
     const name = sentName(raw);
     const id = randomUUID();
     return designTransaction(pool, async (client) => {
-      const tables = await tablesUnderLock(client, ctx.appId);
+      const tables = await tablesUnderLock(client, ctx.appId, 'for no key update');
       const { rows } = await client.query<{ n: number }>('select count(*)::int as n from core.roles where app_id = $1', [ctx.appId]);
       if (rows[0]!.n >= ROLE_LIMITS.maxRoles) throw new AppError('invalid', ROLE_MESSAGES.tooMany);
       const now = checkedBody(name, raw, tables);

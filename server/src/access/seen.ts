@@ -49,7 +49,7 @@ export async function seenTables(pool: Pool, ctx: AccessContext): Promise<TableD
 }
 
 /** A list's shown fields, or null for a summary (or a stored list whose columns cannot be read). */
-const columnsOf = (body: ReportBody): readonly string[] | null =>
+export const columnsOf = (body: ReportBody): readonly string[] | null =>
   body.kind === 'list' && Array.isArray(body.columns) ? body.columns : null;
 
 /** Whether this person may run the report: its table is theirs to view, nothing it filters, sorts, groups or totals by is hidden from them, and a list still shows a field. */

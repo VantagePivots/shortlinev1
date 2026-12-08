@@ -77,8 +77,16 @@ export async function addAdmin(pool: Pool, appId: string, userId: string): Promi
   });
 }
 
+/**
+ * Takes App admin away from the person, leaving them no place in the app. It holds the app's row and the person's first
+ * (`holdPlace`), as every change of a person's place does, so it comes after any change of their place already under
+ * way, never beside it. The app or the person gone meanwhile is not found.
+ */
 export async function removeAdmin(pool: Pool, appId: string, userId: string): Promise<void> {
-  await pool.query('delete from core.app_admins where app_id = $1 and user_id = $2', [appId, userId]);
+  await designTransaction(pool, async (c) => {
+    await holdPlace(c, appId, userId);
+    await c.query('delete from core.app_admins where app_id = $1 and user_id = $2', [appId, userId]);
+  });
 }
 
 export async function listAdmins(pool: Pool, appId: string): Promise<string[]> {

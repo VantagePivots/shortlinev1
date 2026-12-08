@@ -10,12 +10,29 @@ const HALF_PAIR = new RegExp(LONE_SURROGATE.source);   // without the `g` flag, 
 
 export type NameKind = 'App' | 'Table' | 'Field' | 'Form' | 'Report' | 'Business' | 'Role' | 'Your';
 
-/** Trims a customer-typed name; returns it, or the message saying what is wrong. `what` only words the message. */
+/** Characters that turn the text around it (direction overrides and isolates) or break its line: never in a name. */
+const TURNING = /[\u202A-\u202E\u2066-\u2069\u2028\u2029]/u;
+/** A name made only of these shows nothing: zero-width characters, the soft hyphen and whitespace. */
+const SHOWS_NOTHING = /^[\u200B\u200C\u2060\uFEFF\u00AD\s]*$/u;
+
+/**
+ * Trims a customer-typed name; returns it, or the message saying what is wrong. `what` only words the message.
+ *
+ * A name is 1 to 80 characters after trimming, each character counted once however it is encoded (a code point: an
+ * accented letter or an emoji is one, an emoji made of several joined by U+200D is each of its parts). It holds no
+ * control character, no half of a surrogate pair, no character that turns the text around it and no line or paragraph
+ * separator, and it shows something: a name made only of zero-width characters, soft hyphens and spaces is blank. A
+ * person may have no name at all, so for `Your` a value that is not text, or a name that shows nothing, has a character
+ * that can't be used rather than being blank.
+ */
 export function checkName(raw: unknown, what: NameKind): { name: string } | { problem: string } {
+  const unusable = { problem: `${what} name contains a character that can't be used` };
+  const blank = what === 'Your' ? unusable : { problem: `${what} name can't be blank` };
+  if (what === 'Your' && raw !== undefined && raw !== null && typeof raw !== 'string') return unusable;
   const name = typeof raw === 'string' ? raw.trim() : '';
-  if (!name) return { problem: `${what} name can't be blank` };
-  if (name.length > MAX_NAME) return { problem: MSG_NAME };
-  if (/\p{Cc}/u.test(name) || HALF_PAIR.test(name)) return { problem: `${what} name contains a character that can't be used` };
+  if (SHOWS_NOTHING.test(name)) return blank;
+  if ([...name].length > MAX_NAME) return { problem: MSG_NAME };
+  if (/\p{Cc}/u.test(name) || HALF_PAIR.test(name) || TURNING.test(name)) return unusable;
   return { name };
 }
 

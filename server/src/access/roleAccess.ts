@@ -30,21 +30,26 @@ export function ruleFragment(rule: Filter, table: TableDef, env: RuleEnv): SqlFr
   return sql === null ? null : { sql, params: marks.values };
 }
 
+/** How a table's record rule fits the table as it is now: no rule (every record), the rule as SQL, or a rule that no longer fits. */
+type RuleFit = { kind: 'all' } | { kind: 'rule'; fragment: SqlFragment } | { kind: 'unfit' };
+
 /**
- * The rule as SQL when it still fits the table as it is now, with nothing hidden from the role that it names; undefined
- * when it does not. It is judged as a save of the role would judge it (`filterProblems` in `save` mode), so a choice
- * that has been removed from its field, or a test the field's kind no longer has, does not fit.
+ * The rule as SQL when it still fits the table as it is now, with nothing hidden from the role that it names. It is
+ * judged as a save of the role would judge it (`filterProblems` in `save` mode), so a choice that has been removed from
+ * its field, or a test the field's kind no longer has, does not fit. A rule with no conditions is every record.
  */
-function fittingRule(rule: Filter | null, table: TableDef, hidden: ReadonlySet<string>, tables: ReadonlyMap<string, TableDef>, env: RuleEnv): SqlFragment | null | undefined {
-  if (rule === null) return null;
-  if (Object.keys(filterProblems(rule, { fields: table.fields, tables }, 'save')).length > 0) return undefined;
+function fittingRule(rule: Filter | null, table: TableDef, hidden: ReadonlySet<string>, tables: ReadonlyMap<string, TableDef>, env: RuleEnv): RuleFit {
+  if (rule === null) return { kind: 'all' };
+  if (Object.keys(filterProblems(rule, { fields: table.fields, tables }, 'save')).length > 0) return { kind: 'unfit' };
   const usable = new Set(ruleFields(table).map((f) => f.id));
-  if (rule.conditions.some((c) => !usable.has(c.fieldId) || hidden.has(c.fieldId))) return undefined;
+  if (rule.conditions.some((c) => !usable.has(c.fieldId) || hidden.has(c.fieldId))) return { kind: 'unfit' };
+  let fragment: SqlFragment | null;
   try {
-    return ruleFragment(rule, table, env);
+    fragment = ruleFragment(rule, table, env);
   } catch {
-    return undefined;
+    return { kind: 'unfit' };
   }
+  return fragment === null ? { kind: 'all' } : { kind: 'rule', fragment };
 }
 
 /**
@@ -62,9 +67,9 @@ export function roleAccess(role: RoleBody, tables: readonly TableDef[], env: Rul
     const filters = new Map<string, SqlFragment | null>();
     const misfits: string[] = [];
     for (const [id, entry] of Object.entries(open.tables)) {
-      const fragment = fittingRule(entry.records, byId.get(id)!, hidden.get(id)!, byId, env);
-      if (fragment === undefined) misfits.push(id);
-      else filters.set(id, fragment);
+      const fit = fittingRule(entry.records, byId.get(id)!, hidden.get(id)!, byId, env);
+      if (fit.kind === 'unfit') misfits.push(id);
+      else filters.set(id, fit.kind === 'rule' ? fit.fragment : null);
     }
     if (misfits.length > 0) {
       for (const id of misfits) delete open.tables[id];

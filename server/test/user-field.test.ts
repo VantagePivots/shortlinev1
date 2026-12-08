@@ -49,26 +49,36 @@ test('a person field is an indexed uuid column with no reference to the users; d
 });
 
 test('adding and deleting a person field, its table and its app wait for no one using the users table', async () => {
-  // A statement that waited for a lock would be cut off after this long and fail the test, rather than hang it.
-  const { w, assigned } = await setup(() => makeHarness({ statementTimeoutMs: 10_000 }));
+  // A statement that waited for a lock would be cut off after this long, and its step answer that the app is changing,
+  // rather than hang the test.
+  const { w, assigned } = await setup(() => makeHarness({ statementTimeoutMs: 3_000 }));
   const yard = await createTable(w.h.pool, w.ctx, 'Yard');
   await addField(w.h.pool, w.ctx, yard.id, { name: 'Boss', type: 'user' });
+  const helper = (await addField(w.h.pool, w.ctx, w.workOrders.id, { name: 'Helper', type: 'user' })).id;
   // A sign-up or a change of name in progress: it holds the users table against any change to it.
   const holder = await w.h.pool.connect();
+  const outcomes: Record<string, string> = {};
   try {
     await holder.query('begin');
     await holder.query('lock table core.users in row exclusive mode');
     await holder.query('select 1 from core.users limit 1');
-    const helper = (await addField(w.h.pool, w.ctx, w.workOrders.id, { name: 'Helper', type: 'user' })).id;
-    await deleteField(w.h.pool, w.ctx, helper);
-    await deleteField(w.h.pool, w.ctx, assigned);
-    await deleteTable(w.h.pool, w.ctx, yard.id);
-    await addField(w.h.pool, w.ctx, w.workOrders.id, { name: 'Assigned To', type: 'user' });
-    await deleteApp(w.h.pool, w.appId);
+    // Each step is tried whatever the one before it did, so every step that would wait (one adding a reference to the
+    // users table, say) is named on its own.
+    const steps: [string, () => Promise<unknown>][] = [
+      ['add a person field', () => addField(w.h.pool, w.ctx, w.workOrders.id, { name: 'Second', type: 'user' })],
+      ['delete a person field', () => deleteField(w.h.pool, w.ctx, helper)],
+      ['delete another', () => deleteField(w.h.pool, w.ctx, assigned)],
+      ['delete a table with one', () => deleteTable(w.h.pool, w.ctx, yard.id)],
+      ['delete the app', () => deleteApp(w.h.pool, w.appId)],
+    ];
+    for (const [step, run] of steps) outcomes[step] = await run().then(() => 'done', (err: Error) => err.message);
   } finally {
     await holder.query('rollback');
     holder.release();
   }
+  expect(outcomes).toEqual({
+    'add a person field': 'done', 'delete a person field': 'done', 'delete another': 'done', 'delete a table with one': 'done', 'delete the app': 'done',
+  });
   expect((await w.h.pool.query('select 1 from core.apps where id = $1', [w.appId])).rowCount).toBe(0);
 });
 
@@ -147,6 +157,26 @@ test('is me is judged for the person asking; a person field is filtered, sorted 
     return rows.map((r) => records.fields.map((f, i) => cellOf(r.values[f.id] ?? null, records.kinds[i]!)));
   });
   expect(exported).toEqual([[{ t: 'text', v: 'B' }, { t: 'text', v: 'Dana Reyes' }], [{ t: 'text', v: 'C' }, { t: 'text', v: 'Dana Reyes' }]]);
+});
+
+test('each record read looks a person up once, for the value, its name and the sort', async () => {
+  const { w, assigned, dana, order } = await setup();
+  const helper = (await addField(w.h.pool, w.ctx, w.workOrders.id, { name: 'Helper', type: 'user' })).id;
+  await w.reload();
+  await w.store.create(w.ctx, w.workOrders, { [w.f.title]: 'A', [assigned]: dana.userId, [helper]: w.ctx.userId });
+  await order('B', null);
+  const sent = vi.spyOn(w.h.pool, 'query');
+  const lookups = () => sent.mock.calls.map(([sql]) => String(sql)).filter((sql) => sql.includes(`r.${quoteIdent(columnName(assigned))}`))
+    .map((sql) => sql.split('from core.users').length - 1);
+  try {
+    const page = await w.store.list(w.ctx, w.workOrders, { sort: assigned });
+    expect(page.items.map((r) => [r.values[assigned], r.values[helper]])).toEqual([
+      [{ id: dana.userId, label: 'Dana Reyes' }, { id: w.ctx.userId, label: 'Ben Calaway' }], [null, null]]);
+    // One statement, with one lookup for each of the two person fields, whatever reads the name.
+    expect(lookups()).toEqual([2]);
+  } finally {
+    sent.mockRestore();
+  }
 });
 
 test('two people of one name are two groups, in the order of their ids', async () => {

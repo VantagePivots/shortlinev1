@@ -1,4 +1,3 @@
-// server/test/see-as.test.ts
 import { removeAdmin, addAdmin } from '../src/apps/service.js';
 import { setMemberRole } from '../src/accounts/people.js';
 import { saveHome } from '../src/apps/home.js';
@@ -7,7 +6,7 @@ import { createReport } from '../src/reports/service.js';
 import { deleteRole } from '../src/roles/service.js';
 import { addField } from '../src/schema/service.js';
 import { buildCrew, type Crew } from './crew.js';
-import { jpeg } from './files.js';
+import { jpeg, storedFile } from './files.js';
 import { entry } from './hauling.js';
 import { trackHarnesses } from './harness.js';
 import { list, summary } from './reporting.js';
@@ -77,7 +76,9 @@ test('a designer seeing the app as a role, as one of its people, is answered exa
 });
 
 test('every read of the app is answered to the designer seeing as a person byte for byte as that person is answered', async () => {
-  const { k, w, wo, r, form } = await setup();
+  const { k, w, wo, r, form, photos } = await setup();
+  const file = await storedFile(w.h, { accountId: w.ctx.accountId, tableId: wo, fieldId: photos, uploadedBy: w.ctx.userId, recordId: k.o.leak.id });
+  const theirs = await storedFile(w.h, { accountId: w.ctx.accountId, tableId: wo, fieldId: photos, uploadedBy: w.ctx.userId, recordId: k.o.seat.id });
   const asMiguel = seeing(k, w.cookie, k.roles.crew.id, k.people.miguel.userId);
   const miguel = k.as(k.people.miguel);
   const reads: ['GET' | 'POST', string, object?][] = [
@@ -89,7 +90,7 @@ test('every read of the app is answered to the designer seeing as a person byte 
     ['GET', `/api/reports/${r.shows}`], ['GET', `/api/reports/${r.shows}/run`], ['GET', `/api/reports/${r.byMachine}/run`], ['GET', `/api/reports/${r.costs}`],
     ['GET', `/api/reports/${r.shows}/export?format=csv`], ['GET', `/api/reports/${r.machines}/export?format=csv`],
     ['GET', `/api/apps/${w.appId}/people`], ['GET', `/api/apps/${w.appId}/members`], ['GET', `/api/apps/${w.appId}/roles`], ['GET', `/api/roles/${k.roles.crew.id}`],
-    ['GET', `/api/apps/${w.appId}/admins`], ['GET', `/api/tables/${wo}/files/count`],
+    ['GET', `/api/apps/${w.appId}/admins`], ['GET', `/api/tables/${wo}/files/count`], ['GET', `/api/files/${file}`], ['GET', `/api/files/${theirs}`],
     ['POST', `/api/tables/${wo}/reports/preview`, { name: 'X', ...list({ columns: [w.f.title] }) }],
   ];
   // The one thing the contract lets differ: a table's `access` says no add, change or delete while seeing as the role.
@@ -176,6 +177,25 @@ test('every write route of the app is refused in the same words while seeing as 
     const res = await asRosa(method, url, payload);
     expect([method, url, res.statusCode, res.json()]).toEqual([method, url, 403, SEEING]);
   }
+  // A body no route would take is refused for the seeing first, whatever is wrong with it: nothing of it is looked at.
+  const header = { cookie: w.cookie, 'x-shortline-see-as': `${w.appId}/${k.roles.office.id}/${k.people.rosa.userId}` };
+  const malformed: [string, string | undefined][] = [
+    ['{}', 'application/json'], ['[]', 'application/json'], ['"x"', 'application/json'], ['null', 'application/json'],
+    ['{"version":"x","values":5,"name":7,"fields":"x","ids":"x","reportIds":"x","role":5,"tables":"x"}', 'application/json'],
+    ['plain words', 'text/plain'], ['', undefined],
+  ];
+  const answers: unknown[] = [];
+  for (const [method, url] of writes) {
+    for (const [body, type] of malformed) {
+      const res = await w.h.app.inject({ method, url, headers: { ...header, ...(type ? { 'content-type': type } : {}) }, ...(body ? { payload: body } : {}) });
+      if (res.statusCode !== 403 || res.body !== JSON.stringify(SEEING)) answers.push([method, url, body, res.statusCode, res.body]);
+    }
+  }
+  expect(answers).toEqual([]);
+  // A body that cannot be read at all is answered so before anything else, the session included, as without the header.
+  const unreadable = async (headers: Record<string, string>) =>
+    (await w.h.app.inject({ method: 'PATCH', url: `/api/tables/${wo}/records/${k.o.leak.id}`, headers: { ...headers, 'content-type': 'application/json' }, payload: '{not json' })).body;
+  expect(await unreadable(header)).toBe(await unreadable({}));
   // An upload, which needs add or change, both of which Office has.
   const file = new FormData();
   file.append('file', new File([new Uint8Array(jpeg())], 'leak.jpg', { type: 'image/jpeg' }));
@@ -186,6 +206,49 @@ test('every write route of the app is refused in the same words while seeing as 
   // Routes that are not one app's are not narrowed by it: the owner still makes an app and invites a person.
   expect((await asRosa('POST', '/api/apps', { name: 'Yard' })).statusCode).toBe(201);
   expect((await asRosa('POST', '/api/account/invites', { email: 'sam@example.com' })).statusCode).toBe(201);
+});
+
+test('while seeing as a role, every pending file is not found: the designer\'s own upload and the person\'s alike', async () => {
+  const { k, w, wo, photos } = await setup();
+  const pending = (uploadedBy: string) => storedFile(w.h, { accountId: w.ctx.accountId, tableId: wo, fieldId: photos, uploadedBy });
+  const [mine, rosas] = [await pending(w.ctx.userId), await pending(k.people.rosa.userId)];
+  const missing = await k.as(w)('GET', `/api/files/${crypto.randomUUID()}`);
+  // Without the header each sees their own; seen as Office, as Rosa or as no one, neither is there.
+  expect((await k.as(w)('GET', `/api/files/${mine}`)).statusCode).toBe(200);
+  expect((await k.as(k.people.rosa)('GET', `/api/files/${rosas}`)).statusCode).toBe(200);
+  for (const person of [k.people.rosa.userId, undefined]) {
+    const asOffice = seeing(k, w.cookie, k.roles.office.id, person);
+    for (const id of [mine, rosas]) {
+      for (const url of [`/api/files/${id}`, `/api/files/${id}/thumb`]) {
+        const res = await asOffice('GET', url);
+        expect([url, res.statusCode, res.body]).toEqual([url, 404, missing.body]);
+      }
+    }
+  }
+});
+
+test('writing in another app while seeing this one as a role is done as ever; a malformed header on sign-in or an unknown route changes nothing', async () => {
+  const k = await buildCrew(makeHarness);
+  const { w } = k;
+  const yard = (await k.as(w)('POST', '/api/apps', { name: 'Yard' })).json().id as string;
+  const bins = (await k.as(w)('POST', `/api/apps/${yard}/tables`, { name: 'Bins' })).json().id as string;
+  const label = (await k.as(w)('POST', `/api/tables/${bins}/fields`, { name: 'Label', type: 'text' })).json().id as string;
+  const asCrew = seeing(k, w.cookie, k.roles.crew.id, k.people.miguel.userId);
+  const made = await asCrew('POST', `/api/tables/${bins}/records`, { values: { [label]: 'North bin' } });
+  expect([made.statusCode, made.json().values[label]]).toEqual([201, 'North bin']);
+  // The same request in the app being seen is refused.
+  expect((await asCrew('POST', `/api/tables/${w.workOrders.id}/records`, { values: { [w.f.title]: 'X' } })).json()).toEqual(SEEING);
+  for (const value of ['x', `${w.appId}/${k.roles.crew.id}/x`, `${w.appId}/${k.roles.crew.id}`, '']) {
+    const header = { 'x-shortline-see-as': value };
+    const login = await w.h.app.inject({ method: 'POST', url: '/api/auth/login', headers: header, payload: { email: 'miguel@example.com', password: 'member password 1' } });
+    expect([value, login.statusCode, Object.keys(login.json()).sort()]).toEqual([value, 200, Object.keys((await w.h.app.inject({
+      method: 'POST', url: '/api/auth/login', payload: { email: 'miguel@example.com', password: 'member password 1' } })).json()).sort()]);
+    for (const cookie of [w.cookie, undefined]) {
+      const res = await w.h.app.inject({ method: 'GET', url: '/api/no-such-route', headers: { ...header, ...(cookie ? { cookie } : {}) } });
+      const plain = await w.h.app.inject({ method: 'GET', url: '/api/no-such-route', headers: cookie ? { cookie } : {} });
+      expect([value, res.statusCode, res.body]).toEqual([value, plain.statusCode, plain.body]);
+    }
+  }
 });
 
 test('the header narrows only its own app for its own designers; a role or person that is gone ends it', async () => {
