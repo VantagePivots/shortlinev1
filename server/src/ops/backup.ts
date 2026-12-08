@@ -3,7 +3,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, open, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -28,7 +28,11 @@ export interface BackupManifest {
   tables: { table: string; rows: number }[];
   /** How many of the account's files are in `files/`. */
   files: number;
-  /** Files (and pictures' previews) whose bytes were not in the files directory, by their name in `files/`. */
+  /**
+   * Files (and pictures' previews) whose bytes were not in the files directory, by their name in `files/`. The bytes are
+   * copied after the backup's moment, so this can also be a file taken off its record while the backup ran (the sweep
+   * removes such bytes at once); its row is in the backup without them.
+   */
   missing: string[];
   sha256: Record<string, string>;
 }
@@ -340,6 +344,21 @@ export async function backupAccount(o: BackupOptions): Promise<{ dir: string; ma
   }
 }
 
+/** A backup that could not be restored is no backup: what was written is read back as a restore reads it, or the backup fails. */
+async function readBack(path: string, tables: { table: string; rows: number }[]): Promise<void> {
+  let lines: CoreLine[];
+  try {
+    lines = readCoreLines(await readFile(path, 'utf8'));
+  } catch (err) {
+    throw new Error(`The backup can't read back what it wrote (${(err as Error).message}), so it is not kept.`);
+  }
+  const written = tables.map((t) => `${t.table} ${t.rows}`).join(', ');
+  const read = tables.map((t) => `${t.table} ${lines.filter((l) => l.table === t.table).length}`).join(', ');
+  if (lines.length !== tables.reduce((n, t) => n + t.rows, 0) || read !== written) {
+    throw new Error(`The backup can't read back what it wrote (it wrote ${written}; it read ${read}), so it is not kept.`);
+  }
+}
+
 async function writeBackup(o: BackupOptions, accountId: string, at: Date, into: string): Promise<BackupManifest> {
   const schema = schemaName(accountId);
   const sha256: Record<string, string> = {};
@@ -350,6 +369,9 @@ async function writeBackup(o: BackupOptions, accountId: string, at: Date, into: 
   let migrations: string[];
   const tables: { table: string; rows: number }[] = [];
   try {
+    // Listed before the transaction, so their locks can be taken before its snapshot. A table dropped in between makes
+    // the lock fail and the backup with it (the next night's is whole); one made in between is not locked here, and
+    // pg_dump locks it itself.
     const recordTables = (await client.query<{ t: string }>(
       `select c.relname as t from pg_class c join pg_namespace n on n.oid = c.relnamespace
         where n.nspname = $1 and c.relkind in ('r', 'p') order by 1`, [schema])).rows.map((r) => r.t);
@@ -377,10 +399,7 @@ async function writeBackup(o: BackupOptions, accountId: string, at: Date, into: 
         const order = t.key.length > 0 ? ` order by ${t.key.map(quoteIdent).join(', ')}` : '';
         const rows = (await client.query<{ r: string }>(`select row_to_json(x)::text as r from ${coreName(t.table)} x where ${t.where}${order}`, [accountId])).rows;
         let text = '';
-        for (const { r } of rows) {
-          if (/[\n\r]/.test(r)) throw new Error(`A row of core.${t.table} holds a line break outside its text, which a backup line can't hold; the backup stops.`);
-          text += `{"t":${JSON.stringify(t.table)},"r":${r}}\n`;
-        }
+        for (const { r } of rows) text += `{"t":${JSON.stringify(t.table)},"r":${r}}\n`;
         hash.update(text);
         await out.write(text);
         tables.push({ table: t.table, rows: rows.length });
@@ -389,9 +408,12 @@ async function writeBackup(o: BackupOptions, accountId: string, at: Date, into: 
       await out.close();
     }
     sha256['core.jsonl'] = hash.digest('hex');
+    await readBack(join(into, 'core.jsonl'), tables);
     fileRows = (await client.query<{ id: string; has_thumb: boolean }>('select id, has_thumb from core.files where account_id = $1 order by id', [accountId])).rows;
 
-    await pgTool('pg_dump', ['--format=custom', '--no-owner', '--no-privileges', `--snapshot=${snapshot}`, `--schema=${schema}`],
+    // pg_dump takes its own locks too. Were a design change to queue for one of these tables, it would wait on this
+    // transaction's lock and pg_dump would queue behind it: a wait Postgres cannot see as a deadlock, ended here.
+    await pgTool('pg_dump', ['--format=custom', '--no-owner', '--no-privileges', '--lock-wait-timeout=60s', `--snapshot=${snapshot}`, `--schema=${schema}`],
       o.databaseUrl, { stdout: createWriteStream(join(into, 'schema.dump'), { flags: 'wx' }) });
     await client.query('commit');
     inTransaction = false;
@@ -434,6 +456,7 @@ export async function backupAll(o: { pool: Pool; databaseUrl: string; filesDir: 
   const keepDays = o.keepDays ?? 14;
   if (!Number.isInteger(keepDays) || keepDays < 1) throw new Error('keepDays must be a whole number of days, 1 or more');
   const now = o.now ?? (() => new Date());
+  await mkdir(o.outDir, { recursive: true });
   const ids = (await o.pool.query<{ id: string }>('select id from core.accounts order by id')).rows.map((r) => r.id);
   let made = 0;
   const failed: string[] = [];
@@ -449,6 +472,51 @@ export async function backupAll(o: { pool: Pool; databaseUrl: string; filesDir: 
   }
   await removeOld(o.outDir, now().getTime() - keepDays * 86_400_000);
   return { made, failed };
+}
+
+/** A line of `core.jsonl`: its place (from 1), its table, the row's JSON as it was written, and the row read from it. */
+export interface CoreLine { n: number; table: string; raw: string; row: Record<string, unknown> }
+
+/** A line of `core.jsonl` that can't be read, with its number. */
+export class UnreadableLine extends Error {
+  constructor(readonly line: number) {
+    super(`line ${line} of core.jsonl can't be read`);
+  }
+}
+
+const TABLE_NAME_RE = /^[a-z_][a-z0-9_]{0,62}$/;
+const LINE_HEAD = '{"t":"';
+
+/**
+ * Reads `core.jsonl`, as both the restore and the backup itself (reading back what it wrote) do. Lines are split at
+ * line feeds only: a row's JSON can hold any other character raw, U+2028 and U+2029 among them, and nothing here reads
+ * it with a pattern whose `.` would stop at one. Each line must be exactly `{"t":"<table>","r":<row object>}`.
+ */
+export function readCoreLines(text: string): CoreLine[] {
+  const out: CoreLine[] = [];
+  const all = text.split('\n');
+  if (all.at(-1) === '') all.pop();
+  for (const [i, line] of all.entries()) {
+    const end = line.indexOf('"', LINE_HEAD.length);
+    const table = line.startsWith(LINE_HEAD) && end > 0 ? line.slice(LINE_HEAD.length, end) : '';
+    const rest = line.slice(end + 1);
+    if (!TABLE_NAME_RE.test(table) || !rest.startsWith(',"r":{') || !line.endsWith('}')) throw new UnreadableLine(i + 1);
+    const raw = rest.slice(5, -1);
+    let whole: unknown;
+    let row: unknown;
+    try {
+      whole = JSON.parse(line);
+      row = JSON.parse(raw);
+    } catch {
+      throw new UnreadableLine(i + 1);
+    }
+    const keys = typeof whole === 'object' && whole !== null ? Object.keys(whole) : [];
+    if (keys.join() !== 't,r' || (whole as { t: unknown }).t !== table || typeof row !== 'object' || row === null || Array.isArray(row)) {
+      throw new UnreadableLine(i + 1);
+    }
+    out.push({ n: out.length + 1, table, raw, row: row as Record<string, unknown> });
+  }
+  return out;
 }
 
 /** One line a table, and one a missing file, as the commands print them. */

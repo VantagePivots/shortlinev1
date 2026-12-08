@@ -1,16 +1,16 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
 import { accountTables, backupAccount, backupAll, NOT_BACKED_UP } from '../src/ops/backup.js';
-import { connectionFor } from '../src/ops/pgTools.js';
+import { connectionFor, tooOldToRestore } from '../src/ops/pgTools.js';
 import { RestoreRefused, restoreAccount } from '../src/ops/restore.js';
 import { runMigrations } from '../src/migrate.js';
 import { createPool } from '../src/db.js';
 import { sweepOnce } from '../src/files/sweeper.js';
-import { qualified, schemaName } from '../src/tenant/names.js';
+import { columnName, qualified, schemaName } from '../src/tenant/names.js';
 import { filesIn, jpeg, upload } from './files.js';
 import { trackHarnesses, type Harness } from './harness.js';
 
@@ -57,7 +57,7 @@ async function farm(h: Harness, email: string, machines: string[]) {
     const rec = (await call('POST', `/api/tables/${equipment}/records`, { values: { [name]: m, ...(i === 0 ? { [photos]: [fileId, photoId] } : {}) } })).json();
     await call('POST', `/api/tables/${jobs}/records`, { values: { [machine]: rec.id, [cost]: '1250.5' } });
   }
-  return { o, call, appId, equipment, jobs, name, cost };
+  return { o, call, appId, equipment, jobs, name, photos, cost };
 }
 /** Every row of every one of the account's `core` tables, as text. */
 async function coreRows(pool: pg.Pool, accountId: string) {
@@ -141,6 +141,25 @@ test('a core table a later migration adds is backed up without being named, and 
   await expect(accountTables(h.pool)).rejects.toThrow(/core\.zz_stray/);
   await expect(backupAccount({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, accountId: a.o.accountId, outDir: out })).rejects.toThrow(/core\.zz_stray/);
   await h.pool.query('drop table core.zz_stray');
+  // A table of the account's that refers to one a backup leaves out could never be restored: it stops the backup too.
+  await h.pool.query('create table core.zz_signins (id uuid primary key, account_id uuid not null references core.accounts, session_id uuid references core.sessions)');
+  await expect(accountTables(h.pool)).rejects.toThrow(/core\.zz_signins refers to core\.sessions/);
+  await h.pool.query('drop table core.zz_signins');
+  // So does a ring no "on delete set null" key breaks.
+  await h.pool.query('create table core.zz_a (id uuid primary key, account_id uuid not null references core.accounts)');
+  await h.pool.query('create table core.zz_b (id uuid primary key, a_id uuid not null references core.zz_a)');
+  await h.pool.query('alter table core.zz_a add column b_id uuid references core.zz_b');
+  await expect(accountTables(h.pool)).rejects.toThrow('The tables core.zz_a, core.zz_b refer to each other in a ring');
+  await h.pool.query('drop table core.zz_a, core.zz_b cascade');
+  // A row that can't be written as one line of the backup (a json value keeps its own line breaks) is found when the
+  // backup reads back what it wrote: it fails, and keeps nothing.
+  await h.pool.query('create table core.zz_json (id uuid primary key, app_id uuid not null references core.apps, body json not null)');
+  await h.pool.query(`insert into core.zz_json values ('00000000-0000-4000-8000-000000000003', $1, '{"a":\n1}')`, [a.appId]);
+  const kept = await tempDir();
+  await expect(backupAccount({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, accountId: a.o.accountId, outDir: kept }))
+    .rejects.toThrow(/^The backup can't read back what it wrote \(line \d+ of core\.jsonl can't be read\), so it is not kept\.$/);
+  expect(await readdir(join(kept, a.o.accountId))).toEqual([]);
+  await h.pool.query('drop table core.zz_json');
   // So does a name that is not a plain identifier.
   await h.pool.query('create table core."Odd Name" (id uuid primary key, account_id uuid not null references core.accounts)');
   await expect(accountTables(h.pool)).rejects.toThrow(/Odd Name/);
@@ -149,8 +168,18 @@ test('a core table a later migration adds is backed up without being named, and 
 test('one account is restored into a scratch database, the same as it was, and the other is untouched', async () => {
   const h = await makeHarness();
   const [a, b] = [await farm(h, 'a@example.com', ['JD 8245R', 'Kubota M7']), await farm(h, 'b@example.com', ['Case 580'])];
+  // Characters a backup line must carry raw or escaped and read back the same: line and paragraph separators, a
+  // control character, a lone carriage return and a character outside the basic plane, in a file's name (as uploaded),
+  // in a text of core (a person's name) and in a record's value.
+  const odd = 'Ledger\u2028Jan\u2029\u0007 end\r 🚜';
+  const invoice = (await upload(h, a.o.cookie, a.equipment, a.photos, { name: 'Invoice\u2028Jan\u2029 🚜.txt', bytes: new TextEncoder().encode('paid') })).json();
+  expect(invoice.name).toBe('Invoice\u2028Jan\u2029 🚜.txt');
+  await h.pool.query('update core.users set name = $1 where id = $2', [odd, a.o.userId]);
+  await h.pool.query(`update ${qualified(a.o.accountId, a.equipment)} set ${columnName(a.name)} = $1 where id = 2`, [odd]);
   const out = await tempDir();
   const before = { a: await everything(h.pool, a.o.accountId), b: await everything(h.pool, b.o.accountId) };
+  expect(before.a.core.users!.some((u) => JSON.parse(u).name === odd)).toBe(true);
+  expect(before.a.records[`t_${a.equipment.replaceAll('-', '')}`]!.some((r) => Object.values(JSON.parse(r)).includes(odd))).toBe(true);
   expect(before.a.core.tables!.some((t) => JSON.parse(t).label_field_id === a.name)).toBe(true);
   const made = await backupAll({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, outDir: out });
   expect(made).toEqual({ made: 2, failed: [] });
@@ -158,7 +187,7 @@ test('one account is restored into a scratch database, the same as it was, and t
   const dir = join(out, a.o.accountId, stamp!);
   expect((await readdir(dir)).sort()).toEqual(['core.jsonl', 'files', 'manifest.json', 'schema.dump']);
   const manifest = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8'));
-  expect(manifest).toMatchObject({ format: 1, accountId: a.o.accountId, accountName: 'Farm of a@example.com', files: 2, missing: [] });
+  expect(manifest).toMatchObject({ format: 1, accountId: a.o.accountId, accountName: 'Farm of a@example.com', files: 3, missing: [] });
   expect(await readFile(join(dir, 'core.jsonl'), 'utf8')).not.toMatch(/token_hash|b@example\.com/);
 
   const target = await scratch(h);
@@ -174,7 +203,7 @@ test('one account is restored into a scratch database, the same as it was, and t
     expect((await target.pool.query('select count(*)::int as n from core.accounts')).rows).toEqual([{ n: 2 }]);
     expect((await target.pool.query("select password_hash is not null as has, email_verified_at is not null as verified from core.users where id = $1", [a.o.userId])).rows).toEqual([{ has: true, verified: true }]);
     const aFiles = (await filesIn(h.filesDir)).filter((f) => f.startsWith(schemaName(a.o.accountId)));
-    expect(aFiles).toHaveLength(3);
+    expect(aFiles).toHaveLength(4);
     expect((await filesIn(filesTo)).filter((f) => f.startsWith(schemaName(a.o.accountId)))).toEqual(aFiles);
     for (const f of aFiles) expect(sha256(await readFile(join(filesTo, f)))).toBe(sha256(await readFile(join(h.filesDir, f))));
     expect((await readdir(filesTo)).sort()).toEqual([schemaName(a.o.accountId), schemaName(b.o.accountId)].sort());
@@ -203,10 +232,14 @@ test('an account deleted from its database is restored into it: its files are no
   await h.pool.query(`drop schema ${schemaName(a.o.accountId)} cascade`);
   expect((await h.pool.query('select count(*)::int as n from core.file_removals where account_id = $1', [a.o.accountId])).rows).toEqual([{ n: 2 }]);
   await rm(join(h.filesDir, schemaName(a.o.accountId)), { recursive: true });
+  // One queued removal of that file id is another account's (as an edited backup could make it): it stays queued.
+  const [theirs] = (await h.pool.query<{ id: string }>('select file_id as id from core.file_removals where account_id = $1 order by file_id limit 1', [a.o.accountId])).rows;
+  await h.pool.query('update core.file_removals set account_id = $1 where file_id = $2', [b.o.accountId, theirs!.id]);
   await restoreAccount({ from: dir, databaseUrl: await dbUrl(h), filesDir: h.filesDir });
-  expect((await h.pool.query('select count(*)::int as n from core.file_removals where account_id = $1', [a.o.accountId])).rows).toEqual([{ n: 0 }]);
+  expect((await h.pool.query('select account_id, count(*)::int as n from core.file_removals group by 1')).rows).toEqual([{ account_id: b.o.accountId, n: 1 }]);
   const quiet = { warn: () => undefined, error: () => undefined };
-  expect(await sweepOnce(h.pool, h.files, quiet)).toEqual({ expired: 0, removed: 0, failed: 0 });
+  // That one removes the other account's key, which holds nothing; the restored account's bytes stay.
+  expect(await sweepOnce(h.pool, h.files, quiet)).toEqual({ expired: 0, removed: 1, failed: 0 });
   expect({ a: await everything(h.pool, a.o.accountId), b: await everything(h.pool, b.o.accountId) }).toEqual(before);
   for (const [f, sum] of bytes) expect(sha256(await readFile(join(h.filesDir, f)))).toBe(sum);
   // The owner signs in as before.
@@ -274,12 +307,15 @@ test('a restore is refused at another version, and leaves nothing when it fails 
     await target.pool.query("insert into public.schema_migrations (name) values ('999_later.sql')");
     await expect(restoreAccount({ from: dir, databaseUrl: target.url, filesDir: null })).rejects.toThrow(/^This backup was made at another version of Shortline: .*999_later\.sql/);
     await target.pool.query("delete from public.schema_migrations where name = '999_later.sql'");
-    // Half way: the account's rows and its first table are in when the database refuses its second table.
+    // Half way: the account's rows and its first table are in when the database refuses its second (pg_restore makes
+    // tables in name order, so the one refused is the one whose name sorts last), and says how many it already holds.
+    const last = [a.equipment, a.jobs].map((t) => `t_${t.replaceAll('-', '')}`).sort()[1]!;
     await target.pool.query(`create function public.refuse_jobs() returns event_trigger language plpgsql as $$
-      begin if exists (select 1 from pg_event_trigger_ddl_commands() where object_identity like '%.t_${a.jobs.replaceAll('-', '')}') then raise exception 'no more tables'; end if; end $$`);
+      begin if exists (select 1 from pg_event_trigger_ddl_commands() where command_tag = 'CREATE TABLE' and object_identity like '%.${last}') then
+        raise exception 'no more tables (% in)', (select count(*) from pg_tables where schemaname = '${schemaName(a.o.accountId)}'); end if; end $$`);
     await target.pool.query('create event trigger refuse_jobs on ddl_command_end execute function public.refuse_jobs()');
     const withTrigger = await wholeDatabase(target.pool);
-    await expect(restoreAccount({ from: dir, databaseUrl: target.url, filesDir: filesTo })).rejects.toThrow(/no more tables/);
+    await expect(restoreAccount({ from: dir, databaseUrl: target.url, filesDir: filesTo })).rejects.toThrow(/no more tables \(2 in\)/);
     expect(await wholeDatabase(target.pool)).toEqual(withTrigger);
     expect(await readdir(filesTo)).toEqual([]);
     await target.pool.query('drop event trigger refuse_jobs');
@@ -393,5 +429,107 @@ test('the database password reaches the tools only in their environment, and nev
     expect((await readdir(join(out, a.o.accountId))).length).toBe(1);
   } finally {
     if (was === undefined) delete process.env.PG_BIN; else process.env.PG_BIN = was;
+  }
+});
+
+/** A backup's `schema.dump` with `extra` written after its first table's statement, as someone editing the archive by hand would (its sum made to fit). */
+async function inject(dir: string, extra: string) {
+  const path = join(dir, 'schema.dump');
+  const buf = await readFile(path);
+  const at = buf.indexOf('CREATE TABLE acct_');
+  expect(buf[at - 5]).toBe(0);
+  const length = buf.readInt32LE(at - 4);
+  const changed = Buffer.from(buf.subarray(at, at + length).toString('utf8') + extra, 'utf8');
+  const head = Buffer.alloc(5);
+  head.writeInt32LE(changed.length, 1);
+  const edited = Buffer.concat([buf.subarray(0, at - 5), head, changed, buf.subarray(at + length)]);
+  await writeFile(path, edited);
+  const manifest = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8'));
+  manifest.sha256['schema.dump'] = sha256(edited);
+  await writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest));
+}
+
+test('a schema.dump edited to reach outside its account, or to run a command, is refused before anything runs; a genuine one restores', async () => {
+  const h = await makeHarness();
+  const a = await farm(h, 'a@example.com', ['JD 8245R']);
+  const fresh = async () => (await backupAccount({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, accountId: a.o.accountId, outDir: await tempDir() })).dir;
+  const target = await scratch(h);
+  const filesTo = await tempDir();
+  const flag = join(await tempDir(), 'ran');
+  try {
+    const empty = await wholeDatabase(target.pool);
+    let dir = await fresh();
+    await inject(dir, '\ncreate table public.injected_by_backup (x int);\n');
+    const outside = await restoreAccount({ from: dir, databaseUrl: target.url, filesDir: filesTo }).then(() => new Error('restored'), (e: unknown) => e as Error);
+    expect(outside).toBeInstanceOf(RestoreRefused);
+    expect(outside.message).toMatch(/^This backup's records part holds something a restore will not run, at line \d+ of its statements: create table public\.injected_by_backup \(x int\);$/);
+    expect((await target.pool.query("select to_regclass('public.injected_by_backup') as t")).rows).toEqual([{ t: null }]);
+    dir = await fresh();
+    await inject(dir, `\n\\! touch ${flag}\n`);
+    await expect(restoreAccount({ from: dir, databaseUrl: target.url, filesDir: filesTo })).rejects.toThrow(/at line \d+ of its statements: \\! touch /);
+    await expect(stat(flag)).rejects.toThrow();
+    expect(await wholeDatabase(target.pool)).toEqual(empty);
+    expect(await readdir(filesTo)).toEqual([]);
+    await restoreAccount({ from: await fresh(), databaseUrl: target.url, filesDir: filesTo });
+    expect((await target.pool.query('select count(*)::int as n from core.accounts')).rows).toEqual([{ n: 1 }]);
+  } finally {
+    await target.pool.end();
+  }
+});
+
+test('client tools too old to keep a backup from running psql commands are refused', async () => {
+  expect(tooOldToRestore('pg_restore', 16, 9)).toBe("pg_restore 16.9 is too old to restore a backup safely: 16.10 is the first that keeps a backup's statements from running as psql's own commands. Install the newest PostgreSQL 16 client tools.");
+  expect(tooOldToRestore('psql', 17, 5)).toMatch(/^psql 17\.5 is too old/);
+  expect([tooOldToRestore('psql', 16, 10), tooOldToRestore('pg_restore', 17, 6), tooOldToRestore('psql', 18, 0), tooOldToRestore('pg_dump', 16, 1)]).toEqual([null, null, null, null]);
+  const h = await makeHarness();
+  const a = await farm(h, 'a@example.com', ['JD 8245R']);
+  const { dir } = await backupAccount({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, accountId: a.o.accountId, outDir: await tempDir() });
+  const bin = await tempDir();
+  const real = execFileSync('sh', ['-c', 'command -v pg_restore'], { encoding: 'utf8' }).trim();
+  await writeFile(join(bin, 'pg_restore'), `#!/bin/sh\ncase "$1" in --version) echo "pg_restore (PostgreSQL) 16.9";; *) exec "${real}" "$@";; esac\n`);
+  await chmod(join(bin, 'pg_restore'), 0o755);
+  const target = await scratch(h);
+  const was = process.env.PG_BIN;
+  process.env.PG_BIN = bin;
+  try {
+    const empty = await wholeDatabase(target.pool);
+    await expect(restoreAccount({ from: dir, databaseUrl: target.url, filesDir: null })).rejects.toThrow(/pg_restore 16\.9 is too old to restore a backup safely/);
+    expect(await wholeDatabase(target.pool)).toEqual(empty);
+  } finally {
+    if (was === undefined) delete process.env.PG_BIN; else process.env.PG_BIN = was;
+    await target.pool.end();
+  }
+});
+
+test('the two commands: one line a table, a last line of what was made, and exit 0 or 1', async () => {
+  const h = await makeHarness();
+  const a = await farm(h, 'a@example.com', ['JD 8245R']);
+  const here = await tempDir();
+  const tsx = join(process.cwd(), '..', 'node_modules', '.bin', 'tsx');
+  const env = { ...process.env, DATABASE_URL: await dbUrl(h), FILES_DIR: h.filesDir, PUBLIC_URL: 'http://localhost:5173', SHORTLINE_DEV: '', INIT_CWD: here };
+  const run = (script: string, args: string[]) => new Promise<{ code: number; out: string[]; err: string }>((done) => {
+    execFile(tsx, [`src/ops/${script}.ts`, ...args], { env, encoding: 'utf8' }, (error, stdout, stderr) =>
+      done({ code: error ? Number(error.code ?? 1) : 0, out: stdout.trim().split('\n'), err: stderr }));
+  });
+  const id = a.o.accountId;
+  const one = await run('backup', ['--account', id, '--out', 'nightly']);
+  expect(one.code).toBe(0);
+  expect(one.out).toContain(`${id}  core.accounts  1`);
+  expect(one.out.at(-1)).toMatch(new RegExp(`^Backed up "Farm of a@example\\.com" \\(${id}\\) to ${here}/nightly/${id}/\\d{8}T\\d{9}Z\\.$`));
+  expect(await run('backup', ['--account', id, '--keep-days', '3', '--out', 'nightly'])).toMatchObject({ code: 1, err: expect.stringContaining('Usage: npm run backup') });
+  const all = await run('backup', ['--all', '--out', 'nightly']);
+  expect([all.code, all.out.at(-1)]).toEqual([0, `Made 1 backup in ${here}/nightly; none failed.`]);
+  const [stamp] = (await readdir(join(here, 'nightly', id))).sort();
+  const target = await scratch(h);
+  try {
+    const withPassword = new URL(target.url);
+    withPassword.password = 'secret';
+    expect(await run('restore', ['--from', `nightly/${id}/${stamp}`, '--to', withPassword.toString()])).toMatchObject({ code: 1, err: expect.stringContaining('Put the database password in PGPASSWORD, not in --to') });
+    const name = new URL(target.url).pathname.slice(1);
+    const restored = await run('restore', ['--from', `nightly/${id}/${stamp}`, '--to', name]);
+    expect([restored.code, restored.out.at(-1)]).toEqual([0, `Restored "Farm of a@example.com" (${id}) into ${name}, without its files.`]);
+    expect(await run('restore', ['--from', `nightly/${id}/${stamp}`, '--to', name])).toMatchObject({ code: 1, err: 'Nothing was restored: That account is already in this database. A restore never overwrites.\n' });
+  } finally {
+    await target.pool.end();
   }
 });

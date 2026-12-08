@@ -9,7 +9,10 @@ import { Readable } from 'node:stream';
 import { createPool, type Pool } from '../db.js';
 import { isUuid } from '../lib/common.js';
 import { quoteIdent, schemaName } from '../tenant/names.js';
-import { accountLayout, isProgram, linesOf, readArgs, sumOf, typedPath, type AccountLayout, type BackupManifest } from './backup.js';
+import {
+  accountLayout, isProgram, linesOf, readArgs, readCoreLines, sumOf, typedPath, UnreadableLine,
+  type AccountLayout, type BackupManifest, type CoreLine,
+} from './backup.js';
 import { connectionFor, pgTool } from './pgTools.js';
 
 /** A restore that was not begun, with why; nothing was written anywhere. */
@@ -23,9 +26,7 @@ export class RestoreRefused extends Error {
 const damaged = (why: string) => new RestoreRefused(`This backup is damaged: ${why}`);
 const FILE_NAME_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.thumb)?$/;
 const SUM_RE = /^[0-9a-f]{64}$/;
-const LINE_RE = /^\{"t":"([a-z_][a-z0-9_]{0,62})","r":(\{.*\})\}$/;
-
-interface Line { n: number; table: string; raw: string; row: Record<string, unknown> }
+type Line = CoreLine;
 interface Backup { manifest: BackupManifest; lines: Line[] }
 
 function isManifest(m: unknown): m is BackupManifest {
@@ -86,19 +87,12 @@ async function readBackup(from: string): Promise<Backup> {
   }
   for (const name of inFiles) if (!(`files/${name}` in manifest.sha256)) throw damaged(`files/${name} is not part of it.`);
 
-  const lines: Line[] = [];
-  const text2 = await readFile(join(from, 'core.jsonl'), 'utf8');
-  for (const [i, line] of text2.split('\n').entries()) {
-    if (line === '') continue;
-    const m = LINE_RE.exec(line);
-    let row: unknown;
-    try {
-      row = m ? JSON.parse(m[2]!) : null;
-    } catch {
-      row = null;
-    }
-    if (!m || typeof row !== 'object' || row === null || Array.isArray(row)) throw damaged(`line ${i + 1} of core.jsonl can't be read.`);
-    lines.push({ n: lines.length + 1, table: m[1]!, raw: m[2]!, row: row as Record<string, unknown> });
+  let lines: Line[];
+  try {
+    lines = readCoreLines(await readFile(join(from, 'core.jsonl'), 'utf8'));
+  } catch (err) {
+    if (err instanceof UnreadableLine) throw damaged(`${err.message}.`);
+    throw err;
   }
   const listed = new Set(manifest.tables.map((t) => t.table));
   if (listed.size !== manifest.tables.length) throw new RestoreRefused('This is not a backup Shortline can read: its manifest.json is damaged.');
@@ -144,9 +138,11 @@ async function checkTarget(client: Pool, backup: Backup, filesDir: string | null
     throw new RestoreRefused(`This backup was made at another version of Shortline: ${said.join('; ')}.`);
   }
   const layout = await accountLayout(client);
-  const theirs = layout.tables.map((t) => t.table).sort().join(', ');
-  const ours = manifest.tables.map((t) => t.table).sort().join(', ');
-  if (theirs !== ours) throw new RestoreRefused(`This backup was made at another version of Shortline: its tables of core are ${ours}; the database's are ${theirs}.`);
+  const theirs = new Set(layout.tables.map((t) => t.table));
+  const ours = new Set(manifest.tables.map((t) => t.table));
+  if (theirs.size !== ours.size || [...ours].some((t) => !theirs.has(t))) {
+    throw new RestoreRefused(`This backup was made at another version of Shortline: its tables of core are ${[...ours].sort().join(', ')}; the database's are ${[...theirs].sort().join(', ')}.`);
+  }
   checkLinks(layout, lines);
 
   const there = await client.query(
@@ -157,7 +153,9 @@ async function checkTarget(client: Pool, backup: Backup, filesDir: string | null
   if (taken > 0) throw new RestoreRefused(`${taken} of this account's people already ${taken === 1 ? 'has an account' : 'have accounts'} in this database.`);
   if (filesDir !== null) {
     const place = join(filesDir, schemaName(manifest.accountId));
-    if ((await readdir(place).catch(() => [])).length > 0) throw new RestoreRefused(`The files directory already holds files of that account (${place}). A restore never overwrites.`);
+    if ((await readdir(place).catch(() => [])).length > 0) {
+      throw new RestoreRefused(`The files directory already holds files of that account (${place}). A restore never overwrites. If a restore that did not finish left them there, remove that folder (and any .restore- folder beside it) and run the restore again.`);
+    }
   }
   return layout;
 }
@@ -179,6 +177,7 @@ const copyText = (s: string) => s.replace(/[\\\t\n\r]/g, (c) => ({ '\\': '\\\\',
  */
 function before(layout: AccountLayout, backup: Backup): string {
   const out: string[] = [
+    "set client_encoding = 'UTF8';",
     'begin;',
     'create temp table restore_line (n bigint not null, t text not null, r json not null) on commit drop;',
     'copy restore_line (n, t, r) from stdin;',
@@ -202,7 +201,7 @@ function before(layout: AccountLayout, backup: Backup): string {
       + ` where l.t = ${nameLiteral(table)} and p.${quoteIdent(column)} is not null and ${key.map((k) => `x.${quoteIdent(k)} = p.${quoteIdent(k)}`).join(' and ')};`);
   }
   // The account's files may have been queued for removal here when it was deleted; restored, their bytes must stay.
-  out.push("delete from core.file_removals where file_id in (select id from core.files where account_id = :'account');");
+  out.push("delete from core.file_removals where account_id = :'account' and file_id in (select id from core.files where account_id = :'account');");
   out.push('create function pg_temp.restore_check(uuid) returns void language plpgsql as $check$', 'begin');
   for (const t of backup.manifest.tables) {
     const where = layout.tables.find((x) => x.table === t.table)!.where;
@@ -256,10 +255,11 @@ export async function restoreAccount(o: { from: string; databaseUrl: string; fil
   let placed: { place: string; wasThere: boolean } | null = null;
   const work = await mkdtemp(join(tmpdir(), 'shortline-restore-'));
   try {
-    if (o.filesDir !== null) placed = await placeFiles(o.from, o.filesDir, manifest);
     const statements = join(work, 'schema.sql');
     await pgTool('pg_restore', ['--no-owner', '--no-privileges', '--no-tablespaces', `--schema=${schemaName(manifest.accountId)}`, '--file=-'],
       o.databaseUrl, { stdin: createReadStream(join(o.from, 'schema.dump')), stdout: createWriteStream(statements) });
+    checkStatements(await readFile(statements, 'utf8'), schemaName(manifest.accountId));
+    if (o.filesDir !== null) placed = await placeFiles(o.from, o.filesDir, manifest);
     const script = Readable.from((async function* () {
       yield before(layout, backup);
       yield* createReadStream(statements);
@@ -271,6 +271,7 @@ export async function restoreAccount(o: { from: string; databaseUrl: string; fil
       await rm(placed.place, { recursive: true, force: true });
       if (placed.wasThere) await mkdir(placed.place);
     }
+    if (err instanceof RestoreRefused) throw err;
     throw new Error(`The restore failed and nothing of it was kept: ${(err as Error).message}`);
   } finally {
     await rm(work, { recursive: true, force: true });
@@ -284,6 +285,87 @@ export async function restoreAccount(o: { from: string; databaseUrl: string; fil
     }
   }
   return manifest;
+}
+
+const IDENT = '[a-z_][a-z0-9_]{0,62}';
+const COLUMN_TYPE = '(?:bigint|integer|text|uuid|date|boolean|numeric\\(\\d{1,4},\\d{1,4}\\)|timestamp with time zone)';
+
+/**
+ * Every statement an account's schema is put back with, as pg_restore writes it: the session settings it begins with,
+ * and the tables, identities, rows, sequence values, keys, links and indexes the app makes in an account's schema, each
+ * naming only that schema. Anything else is refused: another schema, a role, an extension, a function, a view, a
+ * default or an index that calls anything, `COPY … FROM PROGRAM`.
+ */
+function statementShapes(schema: string): { statement: RegExp[]; copy: RegExp } {
+  const t = `${schema}\\.${IDENT}`;
+  const column = `    ${IDENT} ${COLUMN_TYPE}(?: DEFAULT (?:1|now\\(\\)|false))?(?: NOT NULL)?`;
+  return {
+    statement: [
+      /^SET (?:statement_timeout|lock_timeout|idle_in_transaction_session_timeout|transaction_timeout) = 0;$/,
+      /^SET client_encoding = 'UTF8';$/,
+      /^SET standard_conforming_strings = on;$/,
+      /^SET check_function_bodies = false;$/,
+      /^SET xmloption = content;$/,
+      /^SET client_min_messages = warning;$/,
+      /^SET row_security = off;$/,
+      /^SET default_tablespace = '';$/,
+      /^SET default_table_access_method = heap;$/,
+      /^SELECT pg_catalog\.set_config\('search_path', '', false\);$/,
+      new RegExp(`^CREATE TABLE ${t} \\(\\n${column}(?:,\\n${column})*\\n\\);$`),
+      new RegExp(`^ALTER TABLE ${t} ALTER COLUMN ${IDENT} ADD GENERATED (?:ALWAYS|BY DEFAULT) AS IDENTITY \\(\\n    SEQUENCE NAME ${t}\\n`
+        + '    START WITH \\d+\\n    INCREMENT BY \\d+\\n    NO MINVALUE\\n    NO MAXVALUE\\n    CACHE \\d+\\n\\);$'),
+      new RegExp(`^SELECT pg_catalog\\.setval\\('${t}', \\d+, (?:true|false)\\);$`),
+      new RegExp(`^ALTER TABLE ONLY ${t}\\n    ADD CONSTRAINT ${IDENT} PRIMARY KEY \\(${IDENT}\\);$`),
+      new RegExp(`^ALTER TABLE ONLY ${t}\\n    ADD CONSTRAINT ${IDENT} FOREIGN KEY \\(${IDENT}\\) REFERENCES ${t}\\(id\\) ON DELETE RESTRICT;$`),
+      new RegExp(`^CREATE INDEX ${IDENT} ON ${t} USING btree \\(${IDENT}\\);$`),
+    ],
+    copy: new RegExp(`^COPY ${t} \\(${IDENT}(?:, ${IDENT})*\\) FROM stdin;$`),
+  };
+}
+
+/**
+ * Checks the statements pg_restore made from `schema.dump` before any of them is run: a backup is input from outside,
+ * and these go to psql. They must sit inside pg_restore's own `\restrict` and `\unrestrict` lines (which keep psql
+ * from taking a line of them as a command of its own), every statement must be one of `statementShapes`, and no other
+ * line may begin with a backslash. A COPY's rows are data: they are skipped to their `\.`. The first line that does
+ * not fit refuses the restore, by its number.
+ */
+export function checkStatements(text: string, schema: string): void {
+  const shapes = statementShapes(schema);
+  const lines = text.split('\n');
+  const refuse = (n: number, line: string) =>
+    new RestoreRefused(`This backup's records part holds something a restore will not run, at line ${n} of its statements: ${line.slice(0, 160)}`);
+  let key: string | null = null;
+  let ended = false;
+  let inCopy = false;
+  let pending: { start: number; lines: string[] } | null = null;
+  for (const [i, line] of lines.entries()) {
+    const n = i + 1;
+    if (inCopy) {
+      if (line === '\\.') inCopy = false;
+      continue;
+    }
+    if (pending === null && (line === '' || line.startsWith('--'))) continue;
+    if (ended) throw refuse(n, line);
+    if (line.startsWith('\\')) {
+      const m = /^\\(restrict|unrestrict) ([A-Za-z0-9]{1,128})$/.exec(line);
+      if (pending !== null || !m || (m[1] === 'restrict') !== (key === null) || (m[1] === 'unrestrict' && m[2] !== key)) throw refuse(n, line);
+      if (m[1] === 'restrict') key = m[2]!;
+      else ended = true;
+      continue;
+    }
+    if (key === null) throw refuse(n, line);
+    if (pending === null && shapes.copy.test(line)) {
+      inCopy = true;
+      continue;
+    }
+    pending = pending === null ? { start: n, lines: [line] } : { start: pending.start, lines: [...pending.lines, line] };
+    if (line.endsWith(';')) {
+      if (!shapes.statement.some((shape) => shape.test(pending!.lines.join('\n')))) throw refuse(pending.start, pending.lines.join(' '));
+      pending = null;
+    }
+  }
+  if (!ended || inCopy || pending !== null) throw refuse(lines.length, 'the statements stop before their end');
 }
 
 /** Copies the backup's files to a folder of their own beside the account's place, then renames it into that place. */

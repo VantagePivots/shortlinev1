@@ -112,7 +112,8 @@ async function run(command: Command, name: string, password: string | null, io: 
 }
 
 function redact(text: string, password: string | null): string {
-  return password ? text.split(password).join('[password]') : text;
+  if (!password) return text;
+  return [password, encodeURIComponent(password)].reduce((t, p) => t.split(p).join('[password]'), text);
 }
 
 /** The major version of the PostgreSQL server at the URL. */
@@ -126,6 +127,22 @@ async function serverMajor(databaseUrl: string): Promise<number> {
   } finally {
     await client.end();
   }
+}
+
+/**
+ * The first release of each major version whose pg_restore wraps the statements it writes in `\restrict` and
+ * `\unrestrict`, and whose psql obeys them (the releases of August 2025): before them, a line of a backup's statements
+ * that begins with a backslash would run as psql's own command. From 18 on every release has it.
+ */
+export const RESTRICT_SINCE: Readonly<Record<number, number>> = { 13: 22, 14: 19, 15: 14, 16: 10, 17: 6 };
+
+/** Why a pg_restore or psql of this version must not restore a backup; null when it may. */
+export function tooOldToRestore(name: PgToolName, major: number, minor: number): string | null {
+  if (name === 'pg_dump' || major >= 18) return null;
+  const since = RESTRICT_SINCE[major];
+  if (since !== undefined && minor >= since) return null;
+  const why = since === undefined ? '' : `: ${major}.${since} is the first that keeps a backup's statements from running as psql's own commands`;
+  return `${name} ${major}.${minor} is too old to restore a backup safely${why}. Install the newest PostgreSQL ${major} client tools.`;
 }
 
 const VERB: Record<PgToolName, string> = { pg_dump: 'back up', pg_restore: 'restore into', psql: 'restore into' };
@@ -144,11 +161,15 @@ export async function pgTool(name: PgToolName, args: string[], databaseUrl: stri
 
   const version = new PassThroughText();
   await run(commandOf(['--version']), name, password, { stdout: version });
-  const toolMajor = Number(/\(PostgreSQL\) (\d+)/.exec(version.text)?.[1]);
+  const found = /\(PostgreSQL\) (\d+)(?:\.(\d+))?/.exec(version.text);
+  const toolMajor = Number(found?.[1]);
+  const toolMinor = Number(found?.[2] ?? 0);
   const server = await serverMajor(databaseUrl);
   if (!(toolMajor >= server)) {
     throw new Error(`${name} ${Number.isFinite(toolMajor) ? toolMajor : '(unknown version)'} can't ${VERB[name]} a PostgreSQL ${server} database. Install the PostgreSQL ${server} client tools.`);
   }
+  const tooOld = tooOldToRestore(name, toolMajor, toolMinor);
+  if (tooOld) throw new Error(tooOld);
   const connect = name === 'pg_restore' ? [] : [`--dbname=${toolUrl}`];
   await run(commandOf([...connect, ...args]), name, password, io);
 }
