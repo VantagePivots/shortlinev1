@@ -1,0 +1,54 @@
+# Written to Caddy's documentation and not run: no Caddy was started against this file. Read it, then run `caddy validate`.
+# Replace shortline.example.com below with your domain. Install it as /etc/caddy/Caddyfile and run `systemctl reload caddy`.
+#
+# Directives used, each on caddyserver.com/docs:
+#   servers (global option, timeouts: read_body, write, write_idle)  /docs/caddyfile/options
+#   request_body max_size                                            /docs/caddyfile/directives/request_body
+#   reverse_proxy, flush_interval, request_buffers, transport http   /docs/caddyfile/directives/reverse_proxy
+#   handle, root, try_files, file_server, encode, header             /docs/caddyfile/directives/{handle,root,try_files,file_server,encode,header}
+# reverse_proxy makes the client's address the last entry of X-Forwarded-For and does not believe one the client sent, which
+# is what the server's TRUST_PROXY=1 relies on (it reads the last entry, from one proxy). The server's own port (3000) must be closed to everyone but
+# this machine: the sign-up limit counts the address in that header. The X-File-Size header of an export passes unchanged.
+
+{
+	servers {
+		timeouts {
+			# A request may last 30 minutes (a slow upload on a phone, a large export).
+			read_body 30m
+			write 30m
+			# A download that sends nothing for a minute is ended. These are Caddy's defaults, written out.
+			read_body_idle 1m
+			write_idle 1m
+		}
+	}
+}
+
+shortline.example.com {
+	encode zstd gzip
+
+	# The payment provider's deliveries (/api/billing/events) are passed here like any other request.
+	handle /api/* {
+		# 25 MB for an upload and its preview, 20 MB for an import, with room for the form around them.
+		request_body {
+			max_size 32MB
+		}
+		reverse_proxy localhost:3000 {
+			# No request_buffers: a body goes to the server as it arrives, so its early refusals and the upload's progress mean something.
+			# A negative flush_interval sends each write at once, so an export's answer is not held back.
+			flush_interval -1
+			transport http {
+				response_header_timeout 30m
+				read_timeout 30m
+				write_timeout 30m
+			}
+		}
+	}
+
+	# The built web app: a file when there is one, a folder's index.html, and app.html for every other address.
+	handle {
+		root * /opt/shortline/web/dist
+		header /assets/* Cache-Control "public, max-age=31536000, immutable"
+		try_files {path} {path}/index.html /app.html
+		file_server
+	}
+}

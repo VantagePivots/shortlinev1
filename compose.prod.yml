@@ -1,0 +1,46 @@
+# Written and not built: there was no Docker daemon where this file was written. See docs/deploy.md, "What is provided and not proven".
+# Start it with: docker compose --env-file /etc/shortline/env -f compose.prod.yml up -d --build
+# /etc/shortline/env is the file docs/deploy.md describes, with two differences: DATABASE_URL names the host db
+# (postgres://shortline:<password>@db:5432/shortline) and the file also has POSTGRES_PASSWORD, the same password.
+# Put the reverse proxy in front of 127.0.0.1:3000 as docs/deploy.md describes.
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: shortline
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in /etc/shortline/env}
+      POSTGRES_DB: shortline
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shortline -d shortline"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  server:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: /etc/shortline/env
+    environment:
+      FILES_DIR: /data/files
+      PORT: "3000"
+    ports:
+      # Published on this machine only: the reverse proxy reaches it here and nobody else can.
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - files:/data/files
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  dbdata:
+  files:
