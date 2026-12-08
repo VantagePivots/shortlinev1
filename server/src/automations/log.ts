@@ -57,7 +57,7 @@ async function entries(pool: Pool, store: RecordStore, ctx: AccessContext, rows:
       id: r.id, automationId: r.automation_id, automationName: r.automation_name, tableId: r.table_id,
       record: r.record_id === null ? null : { id: r.record_id, label: names.get(r.table_id)?.get(r.record_id) ?? null },
       event: r.event, status: r.status, at: r.created_at.toISOString(), when: `${clock.day} ${hh}:${mm}`,
-      note: r.note, outcomes: r.outcomes, canRunAgain: r.status === 'failed' && r.enabled, attempt: r.attempt,
+      note: r.note, outcomes: r.outcomes, canRunAgain: r.status === 'failed' && r.enabled && !ctx.paused, attempt: r.attempt,
     };
   });
 }

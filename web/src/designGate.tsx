@@ -91,7 +91,7 @@ export function useDesignGate(appId: string, { title, retried: retriedBefore = f
 }
 
 /** Whether the reader would design `app` but for the account being paused (the server sends `frozen` only then). */
-function designsWhenOpen(app: AppDef): boolean {
+export function designsWhenOpen(app: AppDef): boolean {
   if (!app.frozen) return false;
   const { frozen: _frozen, ...open } = app;
   return designsApp([open], app.id);

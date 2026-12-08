@@ -127,10 +127,14 @@ test('a failed run cannot be run again while paused, and is still failed, ready 
   const call = as(m.h, m.cookie);
   await setState(m.h, m.ctx.accountId, 'paused', 'unpaid');
   const runId = (await m.h.pool.query('select id from core.automation_runs')).rows[0].id;
+  // The log is read as ever, and offers no run again while it would be refused.
+  const log = async () => (await call('GET', `/api/apps/${m.ctx.appId}/automation-runs`)).json().runs.map((r: { status: string; canRunAgain: boolean }) => [r.status, r.canRunAgain]);
+  expect(await log()).toEqual([['failed', false]]);
   const res = await call('POST', `/api/automation-runs/${runId}/again`);
   expect([res.statusCode, res.json().error.message]).toEqual([403, 'This account is paused because a payment failed, so nothing can be added or changed. Update the payment details on the Account page to carry on; everything is still here.']);
   expect((await m.h.pool.query('select status, note from core.automation_runs')).rows).toEqual([{ status: 'failed', note: 'It broke.' }]);
   await setState(m.h, m.ctx.accountId, 'active');
+  expect(await log()).toEqual([['failed', true]]);
   expect((await call('POST', `/api/automation-runs/${runId}/again`)).statusCode).toBe(200);
 });
 

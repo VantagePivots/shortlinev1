@@ -571,3 +571,14 @@ test.each([
   expect(screen.queryByText(RUN_UNSURE)).not.toBeInTheDocument();
   expect(button).toHaveFocus();
 });
+
+test('while the account is paused the owner still reads the run log, with its stopped runs and their words', async () => {
+  const paused = run('42', closeDone, { status: 'stopped', record: null, note: 'This account is paused, so the automation did not run.' });
+  mockApi({ ...base, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'owner', frozen: true }] }, [RUNS]: { body: { runs: [paused], next: null } } });
+  renderApp(<App />, '/apps/app1/automations/runs');
+  expect(await screen.findByRole('heading', { level: 1, name: 'Run log' })).toBeInTheDocument();
+  const stoppedRun = await screen.findByRole('article');
+  expect(stoppedRun).toHaveTextContent('Stopped');
+  expect(within(stoppedRun).getByText('This account is paused, so the automation did not run.')).toBeInTheDocument();
+  expect(within(stoppedRun).queryByRole('button', { name: 'Run again' })).not.toBeInTheDocument();
+});

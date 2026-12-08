@@ -4,6 +4,7 @@ import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type Infi
 import type { AppDef, RunEntry, RunPage } from '@shortline/shared';
 import { RESULT_NAMES } from '@shortline/shared/automations';
 import { designsApp } from '../access';
+import { designsWhenOpen } from '../designGate';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { APPS_KEY } from '../apps/AppListPage';
 import { holdProps } from '../tables/hold';
@@ -116,7 +117,9 @@ function RunLogGate({ appId }: { appId: string }) {
   const [retried, setRetried] = useState(false);
   const rerunning = retrying !== null && apps.isFetching;
   if (apps.data) {
-    if (!designsApp(apps.data, appId)) return <NoDesign takeFocus={retried} />;
+    // A paused account's log is still read: the stopped runs say why, and Run again is not offered.
+    const app = apps.data.find((a) => a.id === appId);
+    if (!designsApp(apps.data, appId) && !(app && designsWhenOpen(app))) return <NoDesign takeFocus={retried} />;
     return <RunLog appId={appId} focusHeading={retried} />;
   }
   const failure = apps.isError ? { error: apps.error, at: apps.errorUpdatedAt } : rerunning ? retrying : null;
