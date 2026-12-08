@@ -4,6 +4,7 @@ import { useLocation } from 'react-router-dom';
 import { App } from '../App';
 import { FormEntry } from './FormEntry';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
+import { standing } from '../account/fixtures';
 import { FORM_CHANGED, RECORD_CHANGED } from '../tables/saveFailure';
 import { NORTH, driverEntry, driverLoads, driverView, entry, everything, load, loadEntry, loads, loadView, pickerLists, saved1, ticketView } from './fixtures';
 import { people } from '../tables/fixtures';
@@ -1190,5 +1191,48 @@ describe('a person who holds a role', () => {
     expect(screen.getByRole('link', { name: 'Back to tables' })).toHaveAttribute('href', '/apps/app1');
     expect([screen.queryByRole('button', { name: 'Save' }), screen.queryByLabelText('Count')]).toEqual([null, null]);
     expect(calls('POST')).toEqual([]);
+  });
+});
+
+describe('a paused account', () => {
+  const FROZEN = { design: false, add: false, change: false, delete: false, export: true, readOnly: [] };
+  const NOT_OWNER = "This account is paused, so nothing can be added or changed. Ask Dana Reyes, the account's owner, about it; everything is still here.";
+  const OWNER_UNPAID = 'This account is paused because a payment failed, so nothing can be added or changed. Update the payment details on the Account page to carry on; everything is still here.';
+  const paused = (isOwner: boolean) => ({ ...base, 'GET /api/me': { body: { ...owner, isOwner } },
+    'GET /api/forms/fm1': { body: { ...loadView, table: { ...loadView.table, access: FROZEN } } },
+    'GET /api/account/standing': { body: standing({ state: 'paused', isOwner, usage: null, pausedWhy: isOwner ? 'unpaid' : null }) } });
+
+  test('a new entry: the page says it is paused, and who can restore it, in place of the form, before anything is typed', async () => {
+    for (const [isOwner, words] of [[false, NOT_OWNER], [true, OWNER_UNPAID]] as const) {
+      mockApi(paused(isOwner));
+      const page = renderApp(<App />, '/forms/fm1');
+      expect(await screen.findByText(words)).toBeVisible();
+      expect(screen.getByRole('heading', { level: 1, name: 'Load entry' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Back to tables' })).toHaveAttribute('href', '/apps/app1');
+      expect(screen.queryByText("Your role can't add records to this table.")).toBeNull();
+      expect([screen.queryByRole('button', { name: 'Save' }), screen.queryByRole('textbox')]).toEqual([null, null]);
+      page.unmount();
+    }
+    expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'POST')).toBe(false);
+  });
+
+  test('a save refused because the account was paused meanwhile keeps what was typed; Reload the form says why in its place, and its heading takes focus', async () => {
+    const routes: Record<string, { status?: number; body?: unknown }> = { ...base, 'GET /api/account/standing': { body: standing() },
+      'POST /api/forms/fm1/records': { status: 403, body: { error: { code: 'forbidden', message: OWNER_UNPAID } } } };
+    mockApi(routes);
+    renderApp(<App />, '/forms/fm1');
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Ticket'), 'T-88');
+    Object.assign(routes, paused(true));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(OWNER_UNPAID);
+    expect(within(alert).queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.getByLabelText('Ticket')).toHaveValue('T-88');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(await screen.findByRole('button', { name: 'Reload the form' }));
+    expect(await screen.findByText(OWNER_UNPAID)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Load entry' })).toHaveFocus());
   });
 });

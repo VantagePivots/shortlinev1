@@ -1,7 +1,10 @@
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import type { AppDef } from '@shortline/shared';
+import { pausedRefusal } from '@shortline/shared/billing';
 import { designsApp } from './access';
+import { usePausedWords } from './account/api';
 import { useSeeingAs } from './roles/seeAs';
 import { api, ApiFailure } from './api/client';
 import { isSessionEnded } from './auth/session';
@@ -57,9 +60,14 @@ export function useDesignGate(appId: string, { title, retried: retriedBefore = f
   const design = designsApp(apps.data, appId);
   const app = apps.data?.find((a) => a.id === appId);
   const fetching = apps.isFetching || busy;
+  const paused = usePausedWords();
 
   let element: ReactElement | null = null;
-  if (apps.data && !design) {
+  if (app && designsWhenOpen(app)) {
+    // Someone who designs the app but not while the account is paused is told that, as a form tells them; until the
+    // standing has been read, without whom to ask.
+    element = <PausedDesign title={title} app={app} words={paused ?? pausedRefusal({ owner: true }, null)} takeFocus={retried || focus} />;
+  } else if (apps.data && !design) {
     // An app the reader holds no place in is not there for them; in one they hold a role in, this page is not.
     const held = apps.data.some((a) => a.id === appId);
     element = <NotFound what={held ? 'page' : 'app'} backTo="/" backLabel="Back to your apps" takeFocus={retried || focus} />;
@@ -80,6 +88,29 @@ export function useDesignGate(appId: string, { title, retried: retriedBefore = f
   }
 
   return { apps, app, design, waiting: apps.data === undefined && !apps.isError, retried, markRetried: () => setRetried(true), element };
+}
+
+/** Whether the reader would design `app` but for the account being paused (the server sends `frozen` only then). */
+function designsWhenOpen(app: AppDef): boolean {
+  if (!app.frozen) return false;
+  const { frozen: _frozen, ...open } = app;
+  return designsApp([open], app.id);
+}
+
+/** A design page while the account is paused: why nothing can be changed, in place of the page. */
+function PausedDesign({ title, app, words, takeFocus }: { title: string; app: AppDef; words: string; takeFocus: boolean }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  // As first drawn: a heading that took focus stays one that can hold it.
+  const [focusing] = useState(takeFocus);
+  useEffect(() => {
+    if (focusing) heading.current?.focus();
+  }, []); // once, as the page is drawn
+  return (
+    <Page title={title} headingRef={focusing ? heading : undefined}>
+      <p className="limit-words">{words}</p>
+      <Link className="button" to={`/apps/${app.id}`}>{`Back to ${app.name}`}</Link>
+    </Page>
+  );
 }
 
 /** True for an answer that the reader may not do this to the app: on a design page, that they may no longer design it. */

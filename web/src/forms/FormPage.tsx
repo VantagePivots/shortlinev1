@@ -4,6 +4,7 @@ import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-q
 import type { FormView, RecordDto } from '@shortline/shared';
 import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { rightsOf } from '../access';
+import { usePausedWords } from '../account/api';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { AppScope } from '../people/api';
 import { Page } from '../ui';
@@ -63,7 +64,7 @@ function NotForRole({ view, message, justSaved = false, takeFocus = false }: { v
       <p className="form-table">{view.table.name}</p>
       <h1 ref={heading} tabIndex={-1}>{view.form.name}</h1>
       <p role="status" className="saved">{saved ? 'Saved' : ''}</p>
-      <p>{message}</p>
+      <p className="limit-words">{message}</p>
     </section>
   );
 }
@@ -72,12 +73,14 @@ function NewEntryPage({ formId }: { formId: string }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const form = useForm(formId);
+  // While the account is paused nothing can be added, and the page says so in place of the role's words.
+  const paused = usePausedWords();
   // Set once the form is drawn: what takes its place later takes focus too.
   const drawn = useRef(false);
   const wait = formWait(form);
   if (wait || !form.data) return wait;
   const view = form.data;
-  if (!rightsOf(view.table).add) return <NotForRole view={view} message={ROLE_MESSAGES.cantAdd} takeFocus={drawn.current} />;
+  if (!rightsOf(view.table).add) return <NotForRole view={view} message={paused ?? ROLE_MESSAGES.cantAdd} takeFocus={drawn.current} />;
   drawn.current = true;
 
   async function create(values: Record<string, WireValue>): Promise<RecordDto> {
@@ -114,6 +117,8 @@ function RecordThroughFormPage({ formId, recordId }: { formId: string; recordId:
   // Increased after each Reload, so the fresh copy starts a fresh edit; a successful save stays on the same one.
   const [generation, setGeneration] = useState(0);
   const form = useForm(formId);
+  // While the account is paused nothing can be changed, and the page says so in place of the role's words.
+  const paused = usePausedWords();
   const tableId = form.data?.table.id ?? '';
   const record = useQuery({
     queryKey: recordKey(tableId, recordId),
@@ -138,7 +143,7 @@ function RecordThroughFormPage({ formId, recordId }: { formId: string; recordId:
   if (wait || !form.data) return wait;
   const view = form.data;
   const back = backTo(view);
-  if (!rightsOf(view.table).change) return <NotForRole view={view} message={ROLE_MESSAGES.cantChange} justSaved={justSaved} takeFocus={drawn.current} />;
+  if (!rightsOf(view.table).change) return <NotForRole view={view} message={paused ?? ROLE_MESSAGES.cantChange} justSaved={justSaved} takeFocus={drawn.current} />;
 
   if (!opened.current || !record.data) {
     if (isNotFound(record.error)) return <NotFound what="record" backTo={back.to} backLabel={back.label} />;

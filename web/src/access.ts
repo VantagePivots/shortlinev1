@@ -13,10 +13,11 @@ export function rightsOf(table: TableDef): TableRights {
 }
 
 /**
- * Whether the reader may change the design of an app: everyone but a member holding a role in it, and nobody while the
- * tab is seeing that app as a role.
+ * Whether the reader may change the design of an app: everyone but a member holding a role in it, nobody while the
+ * account is paused (the app is frozen), and nobody while the tab is seeing that app as a role.
  */
 function mayDesign(app: AppDef): boolean {
+  if (app.frozen) return false;
   if (seeAs.current()?.appId === app.id) return false;
   return app.role !== 'member';
 }

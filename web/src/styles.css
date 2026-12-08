@@ -48,6 +48,7 @@ main { max-width: 640px; margin: 0 auto; padding: 16px; }
 .account-page legend { padding: 0; margin-bottom: 4px; font-weight: 600; }
 .account-page ul { margin: 0 0 12px; padding-left: 20px; }
 .account-page [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
+.limit-words { overflow-wrap: anywhere; }
 .account { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 h1 { font-size: 1.5rem; margin: 8px 0 16px; }

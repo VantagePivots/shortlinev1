@@ -5,6 +5,7 @@ import { defaultForm } from '@shortline/shared/forms';
 import type { AttachmentValue, CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
 import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { mayWrite, rightsOf } from '../access';
+import { usePausedWords } from '../account/api';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { AttachmentFiles, AttachmentInput } from '../files/AttachmentInput';
 import { UploadsHold } from '../files/UploadsHold';
@@ -69,6 +70,8 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
   const touched = useRef(new Set<string>());
   const shownRecord = useRef(record);
   const failed = useSaveFailure(RECORD_FORM);
+  // While the account is paused nothing can be changed, and the page says so where a role's limit would be said.
+  const paused = usePausedWords();
   // Messages under inputs, each cleared when its input changes.
   const [errors, setErrors] = useState<Record<string, string>>({});
   // A message from Reload the form when the table could not be fetched again.
@@ -179,7 +182,7 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
 
   return (
     <form onSubmit={(e) => void submit(e)} noValidate className="record-form">
-      {viewOnly ? <p className="hint">{READ_ONLY_NOTE}</p> : null}
+      {viewOnly ? <p className="hint limit-words">{(!rights.change && paused) || READ_ONLY_NOTE}</p> : null}
       <fieldset disabled={offer.lock} className="record-lock">
         {fields.map((field) => {
           const id = `record-field-${field.id}`;
@@ -291,6 +294,25 @@ function tableWait(table: UseQueryResult<TableDef>) {
 }
 
 /**
+ * A new record's page for someone who may not add one (their role, or a paused account): why, in place of the form. In
+ * place of a form that was drawn (its Reload found nothing can be added), its heading takes focus.
+ */
+function CantAdd({ back, message, takeFocus }: { back: { to: string; label: string }; message: string; takeFocus: boolean }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  // As first drawn: a heading that took focus stays one that can hold it.
+  const [focusing] = useState(takeFocus);
+  useEffect(() => {
+    if (focusing) heading.current?.focus();
+  }, []); // once, as the page is drawn
+  return (
+    <Page title="New record" headingRef={focusing ? heading : undefined}>
+      <Link className="back" to={back.to}>{back.label}</Link>
+      <p className="limit-words">{message}</p>
+    </Page>
+  );
+}
+
+/**
  * `/tables/:tableId/records/new`: the table's default form. `?link=<link field>&to=<record>` starts every entry linked to
  * that record, and Save then goes back to it.
  */
@@ -309,6 +331,10 @@ function NewRecordPage() {
     return defaultForm({ ...table.data, fields: table.data.fields.filter((f) => !readOnly.includes(f.id)) });
   }, [table.data]);
   const mayAdd = table.data ? rightsOf(table.data).add : false;
+  // While the account is paused nothing can be added, and the page says so in place of the role's words.
+  const paused = usePausedWords();
+  // Set once the entry is drawn: what takes its place later (a Reload found nothing can be added) takes focus.
+  const drawn = useRef(false);
 
   const prefill = table.data ? prefillFrom(table.data, params) : null;
   const parent = useQuery({
@@ -327,14 +353,7 @@ function NewRecordPage() {
   const back = { to: `/tables/${def.id}`, label: `Back to ${def.name}` };
   const design = rightsOf(def).design;
 
-  if (!mayAdd) {
-    return (
-      <Page title="New record">
-        <Link className="back" to={back.to}>{back.label}</Link>
-        <p>{ROLE_MESSAGES.cantAdd}</p>
-      </Page>
-    );
-  }
+  if (!mayAdd) return <CantAdd back={back} message={paused ?? ROLE_MESSAGES.cantAdd} takeFocus={drawn.current} />;
   if (prefill !== null && parent.isPending) return <p role="status" className="page">Loading linked record...</p>;
   if (form.fields.length === 0) {
     return (
@@ -361,6 +380,7 @@ function NewRecordPage() {
     }
   }
 
+  drawn.current = true;
   return (
     <AppScope.Provider value={def.appId}>
       <FormEntry table={def} form={form} timeZone="UTC" back={back} create={mutations.create} reloadForm={reloadForm}

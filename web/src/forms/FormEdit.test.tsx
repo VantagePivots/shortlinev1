@@ -7,6 +7,7 @@ import { App } from '../App';
 import { RECORD_CHANGED } from '../tables/saveFailure';
 import { recordKey } from '../tables/useRecords';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
+import { standing } from '../account/fixtures';
 import { entry, load, loadView, pickerLists, saved1, ticketView } from './fixtures';
 import { ApiFailure } from '../api/client';
 import { fileValue, gateSends, picked, type Send } from '../files/fakeSends';
@@ -584,5 +585,29 @@ describe('a save through a form after an automation changed the record', () => {
     expect(patches()).toHaveLength(1);
     expect(gets('/api/tables/t12/records/l1')).toHaveLength(2);
     expect(screen.getByLabelText('Tare')).toHaveValue('29500');
+  });
+});
+
+describe('a paused account', () => {
+  const FROZEN = { design: false, add: false, change: false, delete: false, export: true, readOnly: [] };
+  const NOT_OWNER = "This account is paused, so nothing can be added or changed. Ask Dana Reyes, the account's owner, about it; everything is still here.";
+  const OWNER_UNPAID = 'This account is paused because a payment failed, so nothing can be added or changed. Update the payment details on the Account page to carry on; everything is still here.';
+  const paused = (isOwner: boolean) => ({ ...base, 'GET /api/me': { body: { ...owner, isOwner } },
+    'GET /api/forms/fm1': { body: { ...loadView, table: { ...loadView.table, access: FROZEN } } },
+    'GET /api/account/standing': { body: standing({ state: 'paused', isOwner, usage: null, pausedWhy: isOwner ? 'unpaid' : null }) } });
+
+  test('a saved record through a form: the page says it is paused, and who can restore it, in place of the form, and reads nothing more', async () => {
+    for (const [isOwner, words] of [[false, NOT_OWNER], [true, OWNER_UNPAID]] as const) {
+      mockApi(paused(isOwner));
+      const page = renderApp(<App />, '/forms/fm1/records/l1');
+      expect(await screen.findByText(words)).toBeVisible();
+      expect(screen.getByRole('heading', { level: 1, name: 'Load entry' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Back to tables' })).toHaveAttribute('href', '/apps/app1');
+      expect(screen.queryByText("Your role can't change records in this table.")).toBeNull();
+      expect([screen.queryByRole('button', { name: 'Save' }), screen.queryByLabelText('Gross')]).toEqual([null, null]);
+      page.unmount();
+    }
+    expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'PATCH')).toBe(false);
+    expect(fetchMock.mock.calls.some((c) => String(c[0]) === '/api/tables/t12/records/l1')).toBe(false);
   });
 });

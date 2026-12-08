@@ -8,6 +8,8 @@ import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { field, formula, job, jobs, linkTable, machine, machines, NAME_ID, order, orders, record, table, withPerson, workOrder, YEAR_ID } from './fixtures';
 import { ApiFailure } from '../api/client';
 import { fileValue, gateSends, picked, type Send } from '../files/fakeSends';
+import { standing } from '../account/fixtures';
+import { READ_ONLY_NOTE } from './RecordPage';
 
 vi.mock('../files/transport', async (original) => ({ ...(await original<typeof import('../files/transport')>()), sendFile: vi.fn() }));
 
@@ -1114,5 +1116,71 @@ describe('a save after an automation changed the record', () => {
     expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument();
     expect(calls('PATCH')).toHaveLength(1);
     expect(notes).toHaveValue('Seal replaced');
+  });
+});
+
+describe('a paused account', () => {
+  const FROZEN = { design: false, add: false, change: false, delete: false, export: true, readOnly: [] };
+  const NOT_OWNER = "This account is paused, so nothing can be added or changed. Ask Dana Reyes, the account's owner, about it; everything is still here.";
+  const OWNER_TRIAL = 'This account is paused because its trial has ended, so nothing can be added or changed. Add payment details on the Account page to carry on; everything is still here.';
+  const OWNER_OPERATOR = 'Shortline has paused this account, so nothing can be added or changed. Write to support@shortline.example about it; everything is still here.';
+  const pausedBase = (isOwner: boolean, pausedWhy: 'trial' | 'operator' | null) => ({ ...base, 'GET /api/me': { body: { ...owner, isOwner } },
+    'GET /api/tables/t1': { body: { ...table, access: FROZEN } },
+    'GET /api/account/standing': { body: standing({ state: 'paused', isOwner, usage: null, pausedWhy }) } });
+
+  test('a new record: the page says it is paused, and who can restore it, before anything is typed', async () => {
+    for (const [isOwner, why, words] of [[false, null, NOT_OWNER], [true, 'trial', OWNER_TRIAL], [true, 'operator', OWNER_OPERATOR]] as const) {
+      mockApi(pausedBase(isOwner, why));
+      const page = renderApp(<App />, '/tables/t1/records/new');
+      expect(await screen.findByText(words)).toBeVisible();
+      expect(screen.queryByText(ROLE_MESSAGES.cantAdd)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+      expect(screen.queryByRole('textbox')).toBeNull();
+      expect(screen.getByRole('link', { name: 'Back to Tractors' })).toHaveAttribute('href', '/tables/t1');
+      page.unmount();
+    }
+    expect(calls('POST')).toHaveLength(0);
+  });
+
+  test('a role that cannot add still says what it said', async () => {
+    mockApi({ ...base, 'GET /api/tables/t1': { body: { ...table, access: { ...FROZEN, change: true } } }, 'GET /api/account/standing': { body: standing() } });
+    renderApp(<App />, '/tables/t1/records/new');
+    expect(await screen.findByText(ROLE_MESSAGES.cantAdd)).toBeVisible();
+  });
+
+  test('a saved record: it can be read, and the page says the account is paused where a role would say it can only view', async () => {
+    mockApi(pausedBase(false, null));
+    renderApp(<App />, '/tables/t1/records/r1');
+    expect(await screen.findByText(NOT_OWNER)).toBeVisible();
+    expect(screen.queryByText(READ_ONLY_NOTE)).toBeNull();
+    expect(screen.getByLabelText('Name')).toHaveTextContent('Tractor 1');
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+  });
+
+  test('a save refused because the account was paused meanwhile keeps what was typed, offers no Try again, and its Reload says why in place of the form', async () => {
+    const routes: Record<string, { status?: number; body?: unknown }> = { ...base, 'GET /api/account/standing': { body: standing() },
+      'POST /api/tables/t1/records': { status: 403, body: { error: { code: 'forbidden', message: OWNER_TRIAL } } } };
+    mockApi(routes);
+    const user = userEvent.setup();
+    renderApp(<App />, '/tables/t1/records/new');
+    await user.type(await screen.findByLabelText('Name'), 'Fendt 724');
+    // The account is paused while the page is open.
+    routes['GET /api/account/standing'] = { body: standing({ state: 'paused', pausedWhy: 'trial', usage: null }) };
+    routes['GET /api/tables/t1'] = { body: { ...table, access: FROZEN } };
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(OWNER_TRIAL);
+    expect(within(alert).queryByRole('button', { name: 'Try again' })).toBeNull();
+    // The 403 reads the standing again; the form stays as it was, with what was typed.
+    await vi.waitFor(() => expect(screen.getByRole('status', { name: 'Account' })).toHaveTextContent('This account is paused because its trial has ended'));
+    expect(screen.getByLabelText('Name')).toHaveValue('Fendt 724');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(await screen.findByRole('button', { name: 'Reload the form' }));
+    // The table read again says nothing can be added: the paused words stand in place of the form, and its heading has focus.
+    const heading = await screen.findByRole('heading', { name: 'New record' });
+    expect(screen.getByText(OWNER_TRIAL)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    await vi.waitFor(() => expect(heading).toHaveFocus());
   });
 });

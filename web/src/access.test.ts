@@ -35,3 +35,8 @@ test('a field may be changed only with the right to change and when the role doe
   expect([mayWrite(crew, 'f_name'), mayWrite(crew, 'f_year'), mayWrite({ ...crew, change: false }, 'f_name'), mayWrite(FULL_RIGHTS, 'f_year')])
     .toEqual([true, false, false, true]);
 });
+
+test('a frozen app is designed by nobody', () => {
+  const app = (over: object) => [{ id: 'a', name: 'Shop', ...over }];
+  expect([designsApp(app({ role: 'owner', frozen: true }), 'a'), designsApp(app({ role: 'admin', frozen: true }), 'a'), designsApp(app({ role: 'owner' }), 'a')]).toEqual([false, false, true]);
+});
