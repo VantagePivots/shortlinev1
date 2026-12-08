@@ -1161,7 +1161,9 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
       // (claimed or not yet) or has just finished. Any other reading is waited for.
       if (!(err instanceof AppError && err.code === 'busy')) throw err;
       const now = await ownRow(deps.pool, me, row.id);
-      if (now?.state === 'importing' || now?.state === 'imported') return settled(now);
+      // Gone since it was read (discarded, pushed out or swept): as every read of an import that is gone answers.
+      if (!now) throw notFound();
+      if (now.state === 'importing' || now.state === 'imported') return settled(now);
       if (deps.reads.runs(row.id)) throw beingAdded();
       throw err;
     }

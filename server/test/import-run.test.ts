@@ -411,6 +411,40 @@ test('Import pressed again while the first run reads the file, or while it adds,
   expect(await state(other.id)).toBe('checked');
 });
 
+test('Import pressed again on an import that is gone by the time its own run is found reading it is told the import is not found, and nothing is added', async () => {
+  const { s, upload, check, loads, file, me } = await setup();
+  const view = await upload(file);
+  const checked = (await check(view)).json() as ImportView;
+  const reading = gate();
+  const held = gate();
+  class Held extends RecordStore {
+    override async matchText(...a: Parameters<RecordStore['matchText']>) {
+      reading.release();
+      await held.held;
+      return super.matchText(...a);
+    }
+  }
+  const deps = { pool: s.h.pool, files: s.h.files, log: quiet, store: new Held(s.h.pool, authorize), reads: new ReadSlots() };
+  const body = { ready: 2, sourceVersion: checked.sourceVersion };
+  const first = runImport(deps, me, view.id, body).catch((err: unknown) => err);
+  let second: unknown;
+  try {
+    await reading.held;
+    // The second press reads the import (its first reading of the row), finds the account's slot held by this import's
+    // run, and reads the row again: just before that, the import is swept.
+    const swept = whenSent(/from core\.imports\s+where id = \$1 and user_id = \$2 and account_id = \$3/, 2,
+      () => s.h.pool.query('delete from core.imports where id = $1', [view.id]));
+    second = await runImport(deps, me, view.id, body).catch((err: unknown) => err);
+    await swept;
+    vi.restoreAllMocks();
+  } finally {
+    held.release();
+  }
+  expect(second).toMatchObject({ code: 'not_found' });
+  expect(await first).toMatchObject({ code: 'not_found' });
+  expect(await loads()).toEqual([]);
+});
+
 test('a check or a new reading of the file that lands while the run reads the file, before its claim, wins: the run claims nothing and adds nothing', async () => {
   const { s, upload, check, call, count, file, me, state } = await setup();
   const view = await upload(file);
