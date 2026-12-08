@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AutomationSummary } from '@shortline/shared';
 import { RUN_MESSAGES } from '@shortline/shared/automations';
@@ -25,6 +25,10 @@ export const SEE_FAILED = 'See what failed';
 export const SAVED_AUTOMATION: { readonly savedAutomation: true } = { savedAutomation: true };
 export const arrivedFromAutomation = (state: unknown): boolean =>
   typeof state === 'object' && state !== null && (state as { savedAutomation?: unknown }).savedAutomation === true;
+/** Said on arriving from the designer when a save whose answer was lost turned out to have gone through. */
+export const SAVED_FIRST_TIME = 'The automation was saved the first time you pressed Save, though the answer did not come back. It was saved once.';
+const arrivedSavedFirstTime = (state: unknown): boolean =>
+  arrivedFromAutomation(state) && (state as { firstTime?: unknown }).firstTime === true;
 
 /** Whether an automation is on, off, or turned off after failing, and how many of its last runs failed. */
 export function stateText(a: AutomationSummary): string {
@@ -64,6 +68,10 @@ export function AutomationsSection({ appId, arrived, landing }: { appId: string;
   const fetching = list.isFetching;
   // Taken when first drawn, so the page clearing its navigation state does not take it away before the list comes.
   const [wantsFocus, setWantsFocus] = useState(arrived);
+  // A save whose answer was lost that had gone through: said once the list is drawn, in a line drawn empty first.
+  const location = useLocation();
+  const [firstTime] = useState(() => arrivedSavedFirstTime(location.state));
+  const [savedNote, setSavedNote] = useState('');
   // A move on its way: every move button is held and a press does nothing until it is answered.
   const moving = useRef(false);
   const [held, setHeld] = useState(false);
@@ -104,6 +112,9 @@ export function AutomationsSection({ appId, arrived, landing }: { appId: string;
     setWantsFocus(false);
     heading.current?.focus();
   }, [wantsFocus, shown]);
+  useEffect(() => {
+    if (firstTime && shown) setSavedNote(SAVED_FIRST_TIME);
+  }, [firstTime, shown]);
 
   // The deleted automation's buttons are gone, so focus goes to the section's heading once the dialog has closed.
   useEffect(() => {
@@ -219,6 +230,7 @@ export function AutomationsSection({ appId, arrived, landing }: { appId: string;
       <h2 id={headingId} ref={heading} tabIndex={-1}>Automations</h2>
       <p role="status" className="hint">{rerunning ? LOADING : ''}</p>
       <p role="status" className="sr-only">{moved}</p>
+      {firstTime ? <p role="status" className="hint">{savedNote}</p> : null}
       {failure ? (
         <>
           <p key={failure.at} role="alert" className="hint">{automations ? `${AUTOMATIONS_STALE} ${failure.error.message}` : failure.error.message}</p>

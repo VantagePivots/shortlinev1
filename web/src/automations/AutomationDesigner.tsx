@@ -18,8 +18,8 @@ import { NotFound } from '../tables/TablePage';
 import { fetchAppTables, tablesKey } from '../tables/useRecords';
 import { LoadingLine, Page, TextField } from '../ui';
 import { actionControl, ActionsPart, goneRecords, keyed, openedAction, unfilledValues, unkeyed, type Keyed } from './ActionsPart';
-import { automationKey, createAutomation, fetchAutomation, refreshAutomations, updateAutomation } from './api';
-import { SAVED_AUTOMATION } from './AutomationsSection';
+import { automationKey, createAutomation, fetchAutomation, fetchAutomations, refreshAutomations, updateAutomation } from './api';
+import { SAVED_AUTOMATION, SAVED_FIRST_TIME } from './AutomationsSection';
 import { draftForTable, draftOf, holdTick, TriggerPart, triggerOf, type TriggerDraft } from './TriggerPart';
 
 export const LEAVE_AUTOMATION = 'Leave this page? The changes to this automation will be lost.';
@@ -74,6 +74,28 @@ const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringif
 const leaving = (d: Design) => ({ tableId: d.tableId, input: inputOf(d) });
 
 const sentence = (text: string) => (text.endsWith('.') ? text : `${text}.`);
+
+/**
+ * Whether a failed save may still have been saved: its answer never came, or the server failed while answering. A busy
+ * server and a session that ended write nothing.
+ */
+const mayHaveSaved = (err: unknown) => !(err instanceof ApiFailure) || err.status === 0 || (err.status >= 500 && err.code !== 'busy');
+
+/** An automation as it is compared with what was sent: its actions' ids (given by the server) and a linked record's name left out. */
+function comparable(input: AutomationInput): unknown {
+  const plain = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(plain);
+    if (typeof value !== 'object' || value === null) return value;
+    const entries = Object.entries(value);
+    // A linked record is named by its id; its name is the server's to give.
+    const { id } = value as { id?: unknown };
+    if (entries.length === 2 && typeof id === 'string' && 'label' in value) return { id };
+    return Object.fromEntries(entries.map(([k, v]) => [k, plain(v)]));
+  };
+  const { name, enabled, trigger, filter, actions } = input;
+  return plain({ name: name.trim(), enabled, trigger, filter, actions: actions.map(({ id: _id, ...rest }) => rest) });
+}
+const sameAutomation = (a: AutomationInput, b: AutomationInput) => sameJson(comparable(a), comparable(b));
 
 // ---------------------------------------------------------------------------------------------------------------
 // The pages
@@ -188,7 +210,7 @@ function NewAutomationPage({ appId }: { appId: string }) {
   const first = tables.data[0];
   if (!first) return <NoTables appId={appId} takeFocus={retried.retried} />;
   return <Designer appId={appId} table={first} tables={tablesMap(tables.data)} list={tables.data} automation={null} focusHeading={retried.retried}
-    save={(input) => createAutomation(input.tableId, input.body)} />;
+    save={(input) => createAutomation(input.tableId, input.body)} readSaved={(name) => readNamed(appId, name)} />;
 }
 
 function EditAutomationPage({ automationId }: { automationId: string }) {
@@ -214,6 +236,13 @@ function EditAutomationPage({ automationId }: { automationId: string }) {
 }
 
 const appPage = (appId: string) => `/apps/${encodeURIComponent(appId)}`;
+
+/** The app's automations named `name` (as the server compares names: trimmed, in any case), each read whole. */
+async function readNamed(appId: string, name: string): Promise<AutomationDef[]> {
+  const key = name.trim().toLowerCase();
+  const named = (await fetchAutomations(appId)).filter((a) => a.name.trim().toLowerCase() === key);
+  return Promise.all(named.map(async (a) => (await fetchAutomation(a.id)).automation));
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Failures
@@ -269,9 +298,11 @@ interface DesignerProps {
   save(input: Sending, version: number): Promise<AutomationDef>;
   /** The automation and its table as now saved, for saving over another person's changes. */
   readAgain?(): Promise<AutomationView>;
+  /** The app's automations now saved under `name`, each read whole: a new automation's save whose answer was lost is looked for among them. */
+  readSaved?(name: string): Promise<AutomationDef[]>;
 }
 
-function Designer({ appId, table: startTable, tables, list, automation, focusHeading, save, readAgain }: DesignerProps) {
+function Designer({ appId, table: startTable, tables, list, automation, focusHeading, save, readAgain, readSaved }: DesignerProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [design, setDesign] = useState(() => startingDesign(startTable, tables, automation));
@@ -284,6 +315,8 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
   // Set from the press until the answer, so a second press before the page draws again sends nothing.
   const out = useRef(false);
   const [failure, setFailure] = useState<Failure | null>(null);
+  // Set when a save's answer was lost: a refusal of a later save may be the first one having gone through.
+  const lost = useRef(false);
   // Each failed save, so the page brings its message to the person once it is drawn, and says repeated words again.
   const [failures, setFailures] = useState(0);
   const alertBox = useRef<HTMLDivElement>(null);
@@ -396,18 +429,43 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
     if (!canSave || out.current) return;
     out.current = true;
     setSaving(true);
+    const sent = input;
     try {
-      await save({ tableId: table.id, body: input }, overVersion ?? version);
-      await refreshAutomations(queryClient, appId);
-      leave.allowLeave();
-      navigate(appPage(appId), { state: SAVED_AUTOMATION });
+      await save({ tableId: table.id, body: sent }, overVersion ?? version);
+      await saved(false);
     } catch (err) {
       const next = failureOf(err, automation !== null);
+      if (lost.current && err instanceof ApiFailure && err.code === 'conflict' && await savedBefore(sent)) {
+        await saved(true);
+        return;
+      }
+      if (mayHaveSaved(err)) lost.current = true;
       failed(next);
       if (next.overwrite || Object.keys(next.fields).some((key) => key !== 'name')) readTablesAgain();
     } finally {
       out.current = false;
     }
+  }
+
+  /** On to the app page, as after every save; `firstTime`: a save whose answer was lost went through, and the page says so. */
+  async function saved(firstTime: boolean) {
+    await refreshAutomations(queryClient, appId);
+    leave.allowLeave();
+    navigate(appPage(appId), { state: firstTime ? { ...SAVED_AUTOMATION, firstTime: true } : SAVED_AUTOMATION });
+  }
+
+  /**
+   * After a save whose answer was lost, a refusal of the next one (the name taken, the version moved on) may be that first
+   * save, gone through: true when what is stored is exactly what was sent. A read that fails is no proof.
+   */
+  async function savedBefore(sent: AutomationInput): Promise<boolean> {
+    try {
+      if (automation && readAgain) return sameAutomation((await readAgain()).automation, sent);
+      if (!automation && readSaved) return (await readSaved(sent.name)).some((a) => a.tableId === table.id && sameAutomation(a, sent));
+    } catch {
+      return false;
+    }
+    return false;
   }
 
   function failed(next: Failure) {

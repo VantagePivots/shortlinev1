@@ -1,12 +1,13 @@
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { AutomationView, TableDef } from '@shortline/shared';
-import { AUTOMATION_MESSAGES, RUN_MESSAGES } from '@shortline/shared/automations';
+import { AUTOMATION_MESSAGES, RUN_MESSAGES, automationNameTaken } from '@shortline/shared/automations';
 import { FILTER_MESSAGES } from '@shortline/shared/filter';
 import { App } from '../App';
 import { field } from '../tables/fixtures';
 import { mockApi, mockApiGated, mockApiHolding, owner, renderApp } from '../test-utils';
 import { AUTOMATION_DELETED, LEAVE_AUTOMATION, NO_CONDITIONS, NO_TABLES, SAVING_AUTOMATION, TABLE_FIXED } from './AutomationDesigner';
+import { SAVED_FIRST_TIME } from './AutomationsSection';
 import { PLACEHOLDER_HINT } from './EmailActionEditor';
 import { addNet, closeDone, dueSoon, farmTables, orders, overdue, summaries, view } from './fixtures';
 import { ANY_CHANGE, SHORT_MONTH, ZONE_HINT } from './TriggerPart';
@@ -711,4 +712,73 @@ test('a record changed can be watched for a change of person, as the check allow
   await user.click(within(watched).getByLabelText('Due'));
   expect(within(trigger).getByText('When Assigned to or Due is changed')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+});
+
+describe('a save whose answer was lost, refused when sent again, is judged by what is stored', () => {
+  const lostAnswer = { status: 500, body: { error: { code: 'internal', message: 'Something went wrong. Try again.' } } };
+  const taken = { status: 409, body: { error: { code: 'conflict', message: automationNameTaken('Mark done'), fields: { name: automationNameTaken('Mark done') } } } };
+  const changed = { status: 409, body: { error: { code: 'conflict', message: AUTOMATION_MESSAGES.changed } } };
+  const markDone = { ...closeDone, id: 'au9', version: 1, name: 'Mark done', trigger: { kind: 'added' as const }, filter: { match: 'all' as const, conditions: [] },
+    actions: [{ id: 'ac7', kind: 'update' as const, linkFieldId: null, values: [{ fieldId: 'f_title', source: { from: 'fixed' as const, value: 'Finished' } }] }] };
+  const withMarkDone = [...summaries, { id: 'au9', tableId: 't20', tableName: 'Work Orders', name: 'Mark done', trigger: 'added' as const, enabled: true, offReason: null, failedInARow: 0 }];
+
+  test.each([
+    ['a new automation whose name is then taken by it', true],
+    ['a new automation whose name is taken by another', false],
+  ])('%s', async (_what, same) => {
+    mockApi({ ...base, 'POST /api/tables/t20/automations': lostAnswer });
+    renderApp(<App />, '/apps/app1/automations/new');
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByLabelText('Table'), 'Work Orders');
+    await user.type(screen.getByLabelText('Automation name'), 'Mark done');
+    await user.click(screen.getByRole('button', { name: 'Add action' }));
+    await user.click(within(group('Action 1')).getByRole('button', { name: 'Add field' }));
+    const line = within(within(group('Action 1')).getByRole('group', { name: 'Field 1' }));
+    await user.selectOptions(line.getByLabelText('Field'), 'Title');
+    await user.type(line.getByLabelText('Value'), 'Finished');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    const stored = same ? markDone : { ...markDone, enabled: false };
+    mockApi({ ...base, 'POST /api/tables/t20/automations': taken, 'GET /api/apps/app1/automations': { body: withMarkDone },
+      'GET /api/automations/au9': { body: view(stored) } });
+    await user.click(within(alert).getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(sent('POST')).toHaveLength(2));
+    if (same) {
+      const heading = await screen.findByRole('heading', { level: 2, name: 'Automations' });
+      await vi.waitFor(() => expect(heading).toHaveFocus());
+      await vi.waitFor(() => expect(announced()).toContain(SAVED_FIRST_TIME));
+      expect(screen.getByRole('group', { name: 'Mark done, place 4 of 4' })).toBeInTheDocument();
+    } else {
+      const name = screen.getByLabelText('Automation name');
+      await vi.waitFor(() => expect(name).toHaveAccessibleDescription(automationNameTaken('Mark done')));
+      expect(screen.getByRole('heading', { level: 1, name: 'New automation' })).toBeInTheDocument();
+    }
+    expect(sent('POST')).toHaveLength(2);
+  });
+
+  test.each([
+    ['a saved automation whose version then moved by that save', true],
+    ['a saved automation whose version moved by another save', false],
+  ])('%s', async (_what, same) => {
+    mockApi({ ...base, 'PATCH /api/automations/au2': lostAnswer });
+    renderApp(<App />, '/automations/au2/edit');
+    const user = userEvent.setup();
+    await user.click(await screen.findByLabelText('On'));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    const stored = same ? { ...closeDone, enabled: false, version: 5 } : { ...closeDone, name: 'Close done', version: 5 };
+    mockApi({ ...base, 'PATCH /api/automations/au2': changed, 'GET /api/automations/au2': { body: view(stored) } });
+    await user.click(within(alert).getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(2));
+    if (same) {
+      const heading = await screen.findByRole('heading', { level: 2, name: 'Automations' });
+      await vi.waitFor(() => expect(heading).toHaveFocus());
+      await vi.waitFor(() => expect(announced()).toContain(SAVED_FIRST_TIME));
+    } else {
+      await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(AUTOMATION_MESSAGES.changed));
+      expect(within(screen.getByRole('alert')).getByRole('button', { name: 'Save over their changes' })).toBeInTheDocument();
+      expect(screen.getByLabelText('On')).not.toBeChecked();
+    }
+    expect(sent('PATCH')).toHaveLength(2);
+  });
 });
