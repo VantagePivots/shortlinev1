@@ -3659,3 +3659,130 @@ test('the cap: a line as it nears, an add refused in the grid and in a form with
   await addInGrid('One that fits');
   await expect(page.getByText('One that fits').or(page.getByLabel('Name for record 5'))).toBeVisible();
 });
+
+/** Runs the billing clock for one account as if it were `daysFromNow` days ahead, and expects the server to take it. */
+async function billingTick(request: APIRequestContext, account: string, daysFromNow: number) {
+  const now = new Date(Date.now() + daysFromNow * 86_400_000).toISOString();
+  expect((await request.post('/api/dev/billing/tick', { data: { accountId: account, now } })).status()).toBe(200);
+}
+
+test('an account from trial to paid: payment details on the provider’s page, a plan moved up, a card that fails, paused, and restored by paying', async ({ page, request }, info) => {
+  test.setTimeout(90_000);   // four trips to the stand-in's page and back; WebKit takes about a minute
+  const email = await signUp(page, request, info, 'Calaway Farms');
+  await newApp(page, info, 'Shop');
+  await newTable(page, info, 'Machines');
+  await addField(page, info, { name: 'Name', kind: 'Text' });
+  const account = await accountId(page);
+  const plan = page.getByRole('region', { name: 'Plan', exact: true });
+  const line = page.getByRole('status', { name: 'Account' });
+  const lastEmail = async () => (await (await request.get(`/api/dev/last-email?to=${encodeURIComponent(email)}`)).json()) as { subject: string };
+
+  // The trial, with no card asked for.
+  await page.getByRole('link', { name: 'Account', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeVisible();
+  await expect(plan).toContainText('Starter: 5,000 records, $29 a month');
+  await expect(plan).toContainText('30 days left in your trial');
+  await expect(page.getByRole('region', { name: 'Records' })).toContainText('0 of 5,000 records');
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'account-trial');
+
+  // The trial now ends tomorrow, in the account's own day (the browser's, which sign-up gave it), so a card given now is charged at once.
+  const tomorrow = await page.evaluate(() => new Date(Date.now() + 86_400_000).toLocaleDateString('en-CA'));
+  expect((await request.put(`/api/dev/billing/${account}`, { data: { trialEndsOn: tomorrow } })).status()).toBe(204);
+  await page.reload();
+  await expect(plan).toContainText('1 day left in your trial');
+
+  // Payment details, on the provider's own page; back, and the page says so only once the provider has.
+  await press(info, plan.getByRole('button', { name: 'Add payment details' }));
+  await expect(page.getByRole('heading', { name: 'Stand-in payment page' })).toBeVisible();
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'standin-checkout');
+  await page.getByRole('button', { name: 'Pay for Starter, $29 a month' }).click();
+  await expect(plan).toContainText(/Your Starter plan is paid\. It renews on \d{4}-\d{2}-\d{2} for \$29\./);
+  await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeFocused();
+  expect(new URL(page.url()).search).toBe('');
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'account-paid');
+
+  // Up a plan, from the same page.
+  await press(info, plan.getByRole('button', { name: 'Change plan' }));
+  await page.getByRole('button', { name: 'Move to Farm' }).click();
+  await page.getByRole('button', { name: 'Back to Shortline' }).click();
+  await expect(plan).toContainText('Farm: 25,000 records, $59 a month');
+  await expect(plan).toContainText(/Your Farm plan is paid\. It renews on \d{4}-\d{2}-\d{2} for \$59\./);
+  await expect(page.getByRole('region', { name: 'Records' })).toContainText('0 of 25,000 records');
+
+  // The card fails: the owner is emailed, the page says so, and nothing else changes.
+  await press(info, plan.getByRole('button', { name: 'Payment details and invoices' }));
+  await page.getByRole('button', { name: 'The card fails' }).click();
+  await page.getByRole('button', { name: 'Back to Shortline' }).click();
+  await expect(plan).toContainText(/A payment failed\. Update the payment details by \d{4}-\d{2}-\d{2}; after that day the account is paused until it is paid\./);
+  await expect(plan.getByRole('button', { name: 'Update payment details' })).toBeVisible();
+  await expect(line).toContainText('A payment for this account failed.');
+  await expect.poll(async () => (await lastEmail()).subject).toBe('A payment for Calaway Farms failed');
+  await page.goto('/apps');
+  await page.getByRole('link', { name: 'Shop', exact: true }).click();
+  await page.getByRole('link', { name: 'Machines', exact: true }).click();
+  await page.getByRole('button', { name: 'New record' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('JD 8245R');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('main').getByText('JD 8245R', { exact: true }).or(page.getByLabel('Name for record 1', { exact: true })).first()).toBeVisible();
+
+  // Fifteen days on it is paused: read, export and print work; nothing can be added, and the page says so before anyone types.
+  await billingTick(request, account, 15);
+  await page.reload();
+  await expect(line).toContainText('This account is paused because a payment failed: nothing can be added or changed until the payment details are updated. Everything can still be read, exported and printed.');
+  await expect(page.getByRole('main').getByText('JD 8245R', { exact: true }).or(page.getByLabel('Name for record 1', { exact: true })).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'New record' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Add field' })).toHaveCount(0);
+  await page.goto(`${new URL(page.url()).pathname}/records/new`);
+  await expect(page.getByText('This account is paused because a payment failed, so nothing can be added or changed. Update the payment details on the Account page to carry on; everything is still here.')).toBeVisible();
+  await expect(page.getByRole('textbox')).toHaveCount(0);
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'paused-new-record');
+  await expect.poll(async () => (await lastEmail()).subject).toBe('Calaway Farms is paused');
+
+  // Paying restores it at once.
+  await press(info, line.getByRole('link', { name: 'Restore the account' }));
+  await expect(plan).toContainText('The account is paused because a payment failed and was not put right.');
+  await press(info, plan.getByRole('button', { name: 'Update payment details' }));
+  await page.getByRole('button', { name: 'The card is put right' }).click();
+  await page.getByRole('button', { name: 'Back to Shortline' }).click();
+  await expect(plan).toContainText(/Your Farm plan is paid\. It renews on \d{4}-\d{2}-\d{2} for \$59\./);
+  await expect(line).toBeEmpty();
+  await page.goto('/apps');
+  await page.getByRole('link', { name: 'Shop', exact: true }).click();
+  await page.getByRole('link', { name: 'Machines', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'New record' })).toBeVisible();
+});
+
+test('a trial that ends unpaid is paused, says so to the owner, and paying brings it back', async ({ page, request }, info) => {
+  const email = await signUp(page, request, info, 'North Forty');
+  const account = await accountId(page);
+  // Twenty-four days on, six are left: the reminder for the trial's last week goes out, once.
+  await billingTick(request, account, 24);
+  await billingTick(request, account, 24);
+  await expect.poll(async () => (await (await request.get(`/api/dev/last-email?to=${encodeURIComponent(email)}`)).json()).subject).toBe('Your Shortline trial ends in 7 days');
+  await billingTick(request, account, 31);
+  await page.getByRole('link', { name: 'Account', exact: true }).click();
+  const plan = page.getByRole('region', { name: 'Plan', exact: true });
+  await expect(plan).toContainText('Your trial has ended, so the account is paused. Add payment details to carry on; everything is still here.');
+  // A paused account is offered no New app.
+  await page.goto('/apps');
+  await expect(page.getByRole('heading', { name: 'Your apps' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'People' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'New app' })).toHaveCount(0);
+  await expectNoSidewaysScroll(page, info);
+  await page.getByRole('link', { name: 'Account', exact: true }).click();
+  await expect(plan).toContainText('Your trial has ended, so the account is paused.');
+  await press(info, page.getByRole('radio', { name: /^Farm:/ }));
+  await press(info, plan.getByRole('button', { name: 'Add payment details' }));
+  await page.getByRole('button', { name: 'Pay for Farm, $59 a month' }).click();
+  await expect(plan).toContainText(/Your Farm plan is paid\. It renews on \d{4}-\d{2}-\d{2} for \$59\./);
+  // Restored at once: the owner is offered New app again.
+  await page.goto('/apps');
+  await expect(page.getByRole('link', { name: 'New app' })).toBeVisible();
+  // Someone who goes back without paying is told nothing was added.
+  await page.goto('/account?left=1');
+  await expect(page.getByRole('status', { name: 'Payment' })).toContainText('No payment details were added.');
+});
