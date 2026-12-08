@@ -698,11 +698,11 @@ test('a new table from a file sent twice at once is made once; two imports makin
   const tableMade = gate();
   const secondInsert = whenSent(/^\s*insert into core\.tables/, 2);
   class Waits extends RecordStore {
-    override async bulkAdd(...a: Parameters<RecordStore['bulkAdd']>): Promise<BulkAdd> {
+    override async bulkAddToTableMadeHere(...a: Parameters<RecordStore['bulkAddToTableMadeHere']>): Promise<BulkAdd> {
       await secondInsert;
       await someoneWaits(s.h);
       tableMade.release();
-      return super.bulkAdd(...a);
+      return super.bulkAddToTableMadeHere(...a);
     }
   }
   const waits = new Waits(s.h.pool, authorize);
@@ -795,7 +795,7 @@ test('a new table\'s choice field is made with the list its check stored: a list
 });
 
 test('the check counts the automations an import can set off, as they are now, naming them only to a designer; only Import reads them for its records, and it queues a run for each record that sets one off', async () => {
-  const { s, upload, check, run, call, file } = await setup();
+  const { s, upload, check, run, call, file, problemLines } = await setup();
   const store = new RecordStore(s.h.pool, authorize, { watch: s.h.outbox });
   const automate = (name: string, trigger: Record<string, unknown>, enabled = true, conditions: unknown[] = []) => createAutomation(s.h.pool, store, s.ctx, s.loads.id, {
     name, enabled, trigger, filter: { match: 'all', conditions },
@@ -808,10 +808,16 @@ test('the check counts the automations an import can set off, as they are now, n
   await automate('Tell of a change', { kind: 'changed', fieldIds: [] });
   const read = vi.spyOn(s.h.outbox, 'forTable');
   const madeHere = vi.spyOn(RecordStore.prototype, 'bulkAddToTableMadeHere');
-  const view = await upload(file);
-  expect(view.check).toBeNull();
+  const first = await upload(file);
+  expect(first.check).toBeNull();
+  // A first check, then the file read again: a new reading has no check, and the line comes back with the next one.
+  expect((await check(first)).json().check).toMatchObject({ automationCount: 3 });
+  const view = (await call('PUT', `/api/imports/${first.id}/source`, { sheet: 0, firstLineNames: true, sourceVersion: first.sourceVersion })).json() as ImportView;
+  expect([view.sourceVersion, view.check]).toEqual([first.sourceVersion + 1, null]);
   const checked = (await check(view)).json() as ImportView;
   expect(checked.check).toMatchObject({ ready: 2, automationCount: 3, automations: ['Tell the office', 'Tell the yard', 'Heavy loads'] });
+  // The check's problem file is downloaded as the import is read.
+  expect((await problemLines(checked)).lines.length).toBeGreaterThan(1);
   // Turned off before Import, it is no longer counted once the import is read again.
   const { name, trigger, filter, actions } = yard;
   await updateAutomation(s.h.pool, store, s.ctx, yard.id, { name, enabled: false, trigger, filter, actions, version: yard.version });
@@ -824,11 +830,17 @@ test('the check counts the automations an import can set off, as they are now, n
   expect(told.json().check).toMatchObject({ automationCount: 2, automations: [] });
   const again = await call('GET', `/api/imports/${theirs.id}`, undefined, person.cookie);
   for (const said of [told.payload, again.payload]) for (const n of ['Tell the office', 'Heavy loads']) expect(said).not.toContain(n);
-  // Uploads, checks and reads judge records and add none: no automation of the table was read for its records.
+  // Uploads, checks, new readings, problem files and reads judge records and add none: no automation of the table was read for its records.
   expect(read).not.toHaveBeenCalled();
 
   const done = (await run(checked, 2)).json() as ImportView;
   expect(done.result).toMatchObject({ added: 2 });
+  expect(done.check).toMatchObject({ automationCount: 2, automations: ['Tell the office', 'Heavy loads'] });
+  expect(read).toHaveBeenCalledTimes(1);
+  // Import pressed again is answered with what the first press did, the line counted the same way, and adds nothing.
+  const second = await run(checked, 2);
+  expect([second.statusCode, second.json().result, second.json().check]).toEqual([200, done.result,
+    expect.objectContaining({ automationCount: 2, automations: ['Tell the office', 'Heavy loads'] })]);
   expect(read).toHaveBeenCalledTimes(1);
   expect(madeHere).not.toHaveBeenCalled();
   const added = (await s.store.list(s.ctx, s.loads, { limit: 10 })).items.map((r) => r.id);
