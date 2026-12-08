@@ -30,8 +30,9 @@
 // row; a field or table delete only reads automations, under the table rows it already holds, before it writes any
 // report or role. A record write takes its record's row, then (for key share) the rows of the automations it sets off,
 // then the effect row of the run that made it; it takes no table, field, form, report or role row after those. A bulk
-// add (an import's batch, a template's examples) is a record write: each batch's records, then the rows of the
-// automations they set off. Applying a template makes its automations last, after its example rows: every row it
+// add (an import's batch) is a record write: each batch's records, then the rows of the automations they set off; a
+// template's examples and a new table's first records go into a table made in the same transaction, with no
+// automation yet, and take no automation row. Applying a template makes its automations last, after its example rows: every row it
 // takes is of the app it is making, which no other transaction sees. Taking
 // them in any other order lets two design calls deadlock. Each call re-checks, after taking its locks, that the table
 // or field still belongs to the caller's app; one that finds its app or table gone answers not_found.
@@ -39,7 +40,11 @@
 // advisory lock on the import for its whole life; no design call reaches an import row, which has no foreign key to
 // an app, a table or a field. The run's transaction then takes its target table's core.tables row for share (a new
 // table's run takes none: it makes the table), so a design change of that table waits for the run, and the run
-// compares the table's fields with those it was built from before it adds a line.
+// compares the table's fields with those it was built from before it adds a line. Then, as any bulk add, each batch's
+// records and, for key share, the rows of the table's automations those records set off (read before the transaction
+// opens; a new table has none), after which it takes no design row: an automation's save, which takes the table's row
+// before its own, waits for the run; an automation's delete waits for the run's key share or, begun first, is waited
+// for and its automation left out.
 // A role's save and a formula's change take every core.tables row of the app, so they wait behind a running import into
 // any table of that app; past the statement limit such a call is answered as busy (`appChanging`). In turn a run whose
 // table row such a waiting call already holds (it took the rows of smaller id first) waits behind that call, and past
