@@ -15,6 +15,10 @@ export const UNKNOWN_FIELD = 'Unknown field';
  * field its writer does not receive: the field is not named, and only someone who designs the app can mend it.
  */
 export const GIVEN_VALUE_BROKEN = 'A value this app fills in for you no longer works. Ask the person who set up the app to fix it.';
+/** The record store's answer to a save from a version that is no longer the record's, when a person changed it since. */
+export const RECORD_CHANGED = 'Someone else changed this record. Reload to see their changes.';
+/** The same answer when the record's last change was an automation's. */
+export const RECORD_CHANGED_BY_AUTOMATION = 'An automation changed this record after you opened it.';
 
 /** A plain field, a link, an attachment or a person field: a form can take a value for it. */
 export function isFormInputField(field: FieldDef): boolean {

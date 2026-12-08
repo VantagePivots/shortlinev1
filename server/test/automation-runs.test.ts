@@ -66,6 +66,23 @@ test('a work order that comes to be Done is closed today, in the account\'s time
   expect((await m.h.pool.query('select depth from core.automation_runs order by id')).rows.map((r) => r.depth)).toEqual([1, 1, 2]);
 });
 
+test('a save refused because an automation changed the record since it was read says an automation did; one refused for a person\'s change says someone else did', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'Close finished work orders', closeDone(m));
+  const order = await m.store.create(m.ctx, m.orders, { [m.f.title]: 'Hydraulic leak', [m.f.machine]: m.r.jd.id, [m.f.status]: 'Open', [m.f.hours]: '6' });
+  const done = await m.store.update(m.ctx, m.orders, order.id, order.version, { [m.f.status]: 'Done' });
+  await m.h.worker.drain();                                                           // Closed on is set: the record is one version on
+  const save = (version: number, hours: string) => m.h.app.inject({ method: 'PATCH', url: `/api/tables/${m.orders.id}/records/${order.id}`,
+    headers: { cookie: m.cookie }, payload: { version, values: { [m.f.hours]: hours } } });
+  const byAutomation = await save(done.version, '7');
+  expect([byAutomation.statusCode, byAutomation.json()]).toEqual([409, { error: { code: 'conflict', message: 'An automation changed this record after you opened it.' } }]);
+  // The person's own save from the version they read now, then a second save from before it: someone else.
+  const now = await m.store.get(m.ctx, m.orders, order.id);
+  expect((await save(now.version, '8')).statusCode).toBe(200);
+  const byPerson = await save(now.version, '9');
+  expect([byPerson.statusCode, byPerson.json()]).toEqual([409, { error: { code: 'conflict', message: 'Someone else changed this record. Reload to see their changes.' } }]);
+});
+
 test('an action that cannot be done fails in plain words, and the actions after it are not run', async () => {
   const m = await buildFarm(makeHarness);
   const two = { ...addNet(m), actions: [...addNet(m).actions, { id: '', kind: 'add' as const, tableId: m.units.id, values: [{ fieldId: m.f.unitName, source: { from: 'field' as const, fieldId: m.f.ticket } }] }] };

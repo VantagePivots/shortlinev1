@@ -7,7 +7,7 @@ import { automationContext, meOf } from '../access/context.js';
 import { AUTOMATION_MESSAGES } from '@shortline/shared/automations';
 import { isDay } from '@shortline/shared/dates';
 import { FILTER_MESSAGES, cleanFilter, filterProblems, fieldValueKind, isRecordId } from '@shortline/shared/filter';
-import { GIVEN_VALUE_BROKEN, UNKNOWN_FIELD, todayIn } from '@shortline/shared/forms';
+import { GIVEN_VALUE_BROKEN, RECORD_CHANGED, RECORD_CHANGED_BY_AUTOMATION, UNKNOWN_FIELD, todayIn } from '@shortline/shared/forms';
 import { EMPTY_GROUP, REPORT_LIMITS, REPORT_MESSAGES, checkReport, groupLabel, reportFieldUses } from '@shortline/shared/reports';
 import { PERSON_MESSAGES, ROLE_MESSAGES, linkedFromText } from '@shortline/shared/roles';
 import { peopleOfApp } from '../accounts/people.js';
@@ -1057,12 +1057,16 @@ export class RecordStore {
       return written;
     }
 
-    // No match: either the record is gone or outside the filter, or someone else got there first.
+    // No match: either the record is gone or outside the filter, or someone else got there first: a person, or an
+    // automation (whose writes carry its own id as their writer).
     const q = new Params();
     const exists = [`id = ${q.add(rid)}::bigint`];
     if (decision.recordFilter) exists.push(q.fragment(decision.recordFilter));
-    const found = await this.guarded(() => this.pool.query(`select 1 from ${target} where ${exists.join(' and ')}`, this.bound(q)));
-    if (found.rowCount) throw new AppError('conflict', 'Someone else changed this record. Reload to see their changes.');
+    const found = await this.guarded(() => this.pool.query<{ by_automation: boolean }>(
+      `select exists (select 1 from core.automations a where a.id = r.updated_by) as by_automation from ${target} r where ${exists.join(' and ')}`,
+      this.bound(q)));
+    const [row] = found.rows;
+    if (row) throw new AppError('conflict', row.by_automation ? RECORD_CHANGED_BY_AUTOMATION : RECORD_CHANGED);
     throw notFound();
   }
 
