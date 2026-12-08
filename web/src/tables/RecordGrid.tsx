@@ -9,7 +9,7 @@ import { PeopleNotice } from '../people/PersonPicker';
 import { usePhone } from '../usePhone';
 import { CellEditor } from './CellEditor';
 import { FieldMenu } from './FieldMenu';
-import { sendAgainIfUntouched } from './afterChange';
+import { sameAsSent, sendAgainIfUntouched } from './afterChange';
 import { listNames, maySendAgain, saveFailure, type SaveFailure } from './saveFailure';
 import { fetchRecord, useRecords, type Sort } from './useRecords';
 import { displayText, filesOf, isCalculated, recordNameField, toWire } from './values';
@@ -17,9 +17,10 @@ import { displayText, filesOf, isCalculated, recordNameField, toWire } from './v
 type CellErrors = Record<string, Record<string, string>>; // record id -> field id -> message
 /**
  * A save that failed for a reason that is not a field message. Each failure is a new object so the cell notices a repeat.
- * `seq` is the commit it was for: only a failure of the cell's latest commit may be retried.
+ * `seq` is the commit it was for: only a failure of the cell's latest commit may be retried. `n` counts the grid's
+ * failures, so the newest is the highest.
  */
-type Failure = Exclude<SaveFailure, { kind: 'fields' } | { kind: 'formChanged' }> & { seq: number };
+type Failure = Exclude<SaveFailure, { kind: 'fields' } | { kind: 'formChanged' }> & { seq: number; n: number };
 /**
  * The last value committed from a cell that no save has confirmed yet. `seq` rises with every commit from that cell,
  * so a save that returns for an older commit cannot clear or replace it.
@@ -97,6 +98,21 @@ export function RecordGrid({ table }: { table: TableDef }) {
   failedRef.current = failed;
   const unsavedRef = useRef(unsaved);
   unsavedRef.current = unsaved;
+  // What each cell showed when the person began changing it (typing in it, or choosing or committing a value), or, once a
+  // save of theirs from it came back while more of theirs was still to go, what that save left in it. Kept while the cell
+  // holds something of theirs no save has confirmed; nothing from it is sent over a value other than this.
+  const seen = useRef(new Map<string, CellValue>());
+  // Cells whose box holds typing not yet committed.
+  const typing = useRef(new Set<string>());
+  // The words of the refusal a record's save was sent again past, and the version the grid's own saves have carried the
+  // record to since: a later send found to be over a change the person has not seen is refused with these words while the
+  // grid's copy is that version, and with the standing words once anything else has changed the record.
+  const movedBy = useRef(new Map<string, { words: string; version: number }>());
+  // The records as last drawn, by id.
+  const drawn = useRef(new Map<string, RecordDto>());
+  const failureCount = useRef(0);
+  // The newest failure the retry alert has told.
+  const retryShown = useRef(0);
   // What each cell is told about its failure, one object per failure (and per whether a save is out) so the cell sees a
   // repeat as new.
   const shownFailures = useRef(new WeakMap<Failure, Map<boolean, { retry: boolean; saving: boolean }>>());
@@ -114,11 +130,53 @@ export function RecordGrid({ table }: { table: TableDef }) {
     });
   }
 
-  function setCellFailure(recordId: string, fieldId: string, failure: Failure | undefined) {
+  /** Sets or clears a cell's failure; a failure set is counted as the grid's newest. */
+  function setCellFailure(recordId: string, fieldId: string, failure: Omit<Failure, 'n'> | undefined) {
+    const counted = failure ? ({ ...failure, n: (failureCount.current += 1) } as Failure) : undefined;
     setFailed((all) => {
       const { [cellKey(recordId, fieldId)]: _old, ...rest } = all;
-      return failure ? { ...rest, [cellKey(recordId, fieldId)]: failure } : rest;
+      return counted ? { ...rest, [cellKey(recordId, fieldId)]: counted } : rest;
     });
+  }
+
+  /** Changes the unsaved values at once, so what follows in the same turn sees the change. */
+  function changeUnsaved(change: (all: Record<string, Unsaved>) => Record<string, Unsaved>) {
+    unsavedRef.current = change(unsavedRef.current);
+    setUnsaved(unsavedRef.current);
+  }
+
+  /** The newest copy of a record the grid holds: as drawn, as a save from it returned, or as given. */
+  function newestOf(record: RecordDto): RecordDto {
+    return [drawn.current.get(record.id), lastSaved.current.get(record.id)]
+      .reduce<RecordDto>((best, r) => (r && r.version > best.version ? r : best), record);
+  }
+
+  /** The person begins changing a cell: what it shows now is what they saw, unless they have been changing it already. */
+  function began(record: RecordDto, field: FieldDef) {
+    const key = cellKey(record.id, field.id);
+    if (!seen.current.has(key)) seen.current.set(key, unsavedRef.current[key]?.value ?? record.values[field.id] ?? null);
+  }
+
+  /** Forgets what a cell showed once it holds nothing of the person's: no typing, no unsaved value, no save out. */
+  function settle(key: string) {
+    if (!typing.current.has(key) && !unsavedRef.current[key] && !isOut(key)) seen.current.delete(key);
+  }
+
+  function typingIn(record: RecordDto, field: FieldDef, now: boolean) {
+    const key = cellKey(record.id, field.id);
+    if (now) {
+      began(record, field);
+      typing.current.add(key);
+    } else {
+      typing.current.delete(key);
+      settle(key);
+    }
+  }
+
+  /** The fields of a record the person has changed and no save has confirmed: unsaved, out, or being typed in. */
+  function touchedFields(recordId: string): string[] {
+    const keys = new Set([...Object.keys(unsavedRef.current), ...Object.keys(outRef.current), ...typing.current]);
+    return fields.map((f) => f.id).filter((fieldId) => keys.has(cellKey(recordId, fieldId)));
   }
 
   /**
@@ -149,9 +207,11 @@ export function RecordGrid({ table }: { table: TableDef }) {
    */
   function save(record: RecordDto, field: FieldDef, value: CellValue, again = false) {
     const key = cellKey(record.id, field.id);
+    began(record, field);
+    typing.current.delete(key);
     const seq = (commits.current.get(key) ?? 0) + 1;
     commits.current.set(key, seq);
-    setUnsaved((all) => ({ ...all, [key]: { seq, value } }));
+    changeUnsaved((all) => ({ ...all, [key]: { seq, value } }));
     // After a conflict nothing is sent for this record until Reload. A cell being typed in when the record locked hands
     // over its text here, so it stays on screen and marked with the record's other unsaved values.
     if (lockedRef.current.has(record.id)) return;
@@ -167,14 +227,37 @@ export function RecordGrid({ table }: { table: TableDef }) {
         return;
       }
       const version = Math.max(versions.current.get(record.id) ?? 0, record.version);
-      const kept = lastSaved.current.get(record.id);
-      const read = kept && kept.version > record.version ? kept : record;
-      const send = (at: number) => list.update(record.id, at, { [field.id]: toWire(value) });
+      const read = newestOf(record);
+      // What the cell showed before the person changed it; a value the grid has since learned of in its place is one they
+      // have not seen, so nothing is sent over it.
+      const before = (fieldId: string) => (seen.current.has(cellKey(record.id, fieldId)) ? seen.current.get(cellKey(record.id, fieldId)) ?? null : read.values[fieldId] ?? null);
+      if (!sameAsSent(before(field.id), read.values[field.id] ?? null)) {
+        countOut(key, -1);
+        lock(record.id);
+        const moved = movedBy.current.get(record.id);
+        setCellFailure(record.id, field.id, { kind: 'conflict', message: moved?.version === read.version ? moved.words : RECORD_CHANGED, seq });
+        return;
+      }
+      let sentAt = version;
+      const send = (at: number) => {
+        sentAt = at;
+        return list.update(record.id, at, { [field.id]: toWire(value) });
+      };
       try {
         // Refused because the record changed since it was read (an automation's change after the last save, say): sent
-        // once more under the new version when this field still holds what the page had read.
-        const saved = await send(version).catch((refusal: unknown) =>
-          sendAgainIfUntouched(refusal, version, read.values, [field.id], () => fetchRecord(table.id, record.id), send));
+        // once more under the new version when every field of the line the person has changed still holds what the grid
+        // showed before they changed it.
+        const saved = await send(version).catch((refusal: unknown) => {
+          const changed = [...new Set([field.id, ...touchedFields(record.id)])];
+          const shown = Object.fromEntries(changed.map((fieldId) => [fieldId, before(fieldId)]));
+          return sendAgainIfUntouched(refusal, version, shown, changed, () => fetchRecord(table.id, record.id), async (at) => {
+            const again = await send(at);
+            if (refusal instanceof Error) movedBy.current.set(record.id, { words: refusal.message, version: again.version });
+            return again;
+          });
+        });
+        const moved = movedBy.current.get(record.id);
+        if (moved && moved.version === sentAt) moved.version = saved.version;
         // The server saved it, so its version counts for the record's next save even when the cell was replaced since.
         versions.current.set(record.id, Math.max(versions.current.get(record.id) ?? 0, saved.version));
         if (saved.version > (lastSaved.current.get(record.id)?.version ?? 0)) lastSaved.current.set(record.id, saved);
@@ -182,11 +265,14 @@ export function RecordGrid({ table }: { table: TableDef }) {
         countOut(key, -1);
         setGoneNotice(false);
         // Only the save for the cell's latest commit confirms it.
-        setUnsaved((all) => {
+        changeUnsaved((all) => {
           if (all[key]?.seq !== seq) return all;
           const { [key]: _done, ...rest } = all;
           return rest;
         });
+        // The person's own value is what the cell now holds as saved; with more of theirs still to go, it is what they saw.
+        if (seen.current.has(key)) seen.current.set(key, saved.values[field.id] ?? null);
+        settle(key);
         setCellError(record.id, field.id, undefined);
         setCellFailure(record.id, field.id, undefined);
       } catch (err) {
@@ -232,7 +318,8 @@ export function RecordGrid({ table }: { table: TableDef }) {
   function discard(record: RecordDto, field: FieldDef): boolean {
     const key = cellKey(record.id, field.id);
     if (lockedRef.current.has(record.id) || isOut(key)) return false;
-    setUnsaved((all) => without(all, new Set([key])));
+    changeUnsaved((all) => without(all, new Set([key])));
+    settle(key);
     setCellError(record.id, field.id, undefined);
     setCellFailure(record.id, field.id, undefined);
     return true;
@@ -281,7 +368,12 @@ export function RecordGrid({ table }: { table: TableDef }) {
     for (const id of records) for (const field of fields) keys.add(cellKey(id, field.id));
     for (const key of Object.keys(unsavedRef.current)) if (records.has(recordOf(key))) keys.add(key);
     for (const key of Object.keys(failedRef.current)) if (records.has(recordOf(key))) keys.add(key);
-    setUnsaved((all) => without(all, keys));
+    changeUnsaved((all) => without(all, keys));
+    for (const key of keys) {
+      seen.current.delete(key);
+      typing.current.delete(key);
+    }
+    for (const id of records) movedBy.current.delete(id);
     setFailed((all) => without(all, keys));
     setErrors((all) => Object.fromEntries(Object.entries(all).map(([id, mine]) => [id, Object.fromEntries(Object.entries(mine).filter(([fieldId]) => !keys.has(cellKey(id, fieldId))))])));
     for (const id of records) {
@@ -306,7 +398,10 @@ export function RecordGrid({ table }: { table: TableDef }) {
     lockedRef.current = new Set();
     setLocked(lockedRef.current);
     setErrors({});
-    setUnsaved({});
+    changeUnsaved(() => ({}));
+    seen.current.clear();
+    typing.current.clear();
+    movedBy.current.clear();
     versions.current.clear();
     lastSaved.current.clear();
     // Every cell starts again: answers to saves sent before now change nothing, and none is out.
@@ -317,6 +412,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
     setGeneration(generationRef.current);
   }
 
+  drawn.current = new Map(list.records.map((r) => [r.id, r]));
   const loadFailure = list.error && list.records.length === 0 ? list.error.message : null;
   // A record's name in a message: what it is named by, or its place in the list. Alerts only name records on screen.
   const onScreen = new Set(list.records.map((r) => r.id));
@@ -347,10 +443,12 @@ export function RecordGrid({ table }: { table: TableDef }) {
   const stuckAlert = stuckLatest
     ? `${stuckLatest.message} Reload shows the saved ${stuckKeys.length > 1 ? 'values' : 'value'} of ${listNames(stuckKeys.map((key) => `${fieldName(key)} in ${nameOf(recordOf(key))}`))}; what you typed there will be replaced.`
     : null;
-  const retryEntry = outside.filter(([, f]) => !(f.kind === 'refused' && f.stuck)).at(-1);
-  const retryLatest = retryEntry?.[1];
-  // Keyed on the cell and its commit, so the same words for another cell, or for the same cell again, are a fresh alert.
-  const retryKey = retryEntry ? `${retryEntry[0]}:${retryEntry[1].seq}` : '';
+  const retrying = outside.filter(([, f]) => !(f.kind === 'refused' && f.stuck)).map(([, f]) => f);
+  const retryLatest = retrying.at(-1);
+  // Keyed on the newest failure it has told, so the same words for another cell, or for the same cell again, are a fresh
+  // alert, and an older failure left once a newer one is saved is not said again.
+  retryShown.current = Math.max(retryShown.current, ...retrying.map((f) => f.n));
+  const retryKey = String(retryShown.current);
   const loadMoreFailure = list.error && list.records.length > 0 ? list.error.message : null;
 
   // Person cells pick from the app's people; the grid, not each cell, says while they are read and why they could not be.
@@ -465,6 +563,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
                           onCommit={(v) => save(record, field, v)}
                           onRetry={() => retry(record, field)}
                           onDiscard={() => discard(record, field)}
+                          onTyping={(now) => typingIn(record, field, now)}
                           quiet
                         />
                       </td>

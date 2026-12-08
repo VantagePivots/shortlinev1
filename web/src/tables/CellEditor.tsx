@@ -45,6 +45,11 @@ interface Props {
   onDiscard?: () => boolean;
   /** A person field says nothing about reading the app's people: the page says it once for all its person fields. */
   quiet?: boolean;
+  /**
+   * A grid cell: told true as the person starts typing in the box, and false once that typing ends (committed, sent back
+   * with Escape, handed over as the record locks, or the box goes away), after any commit it made.
+   */
+  onTyping?: (typing: boolean) => void;
 }
 
 const toDraft = (value: CellValue): string => (value === null || typeof value === 'boolean' || isLinkValue(value) ? '' : String(value));
@@ -82,7 +87,7 @@ const means = (parsed: CellValue, value: CellValue): boolean => parsed === value
 
 const sameLink = (a: LinkValue | null, b: CellValue) => (a === null ? b === null : isLinkValue(b) && b.id === a.id);
 
-export function CellEditor({ field, value, error, onCommit, label, id, live = false, required = false, readOnly = false, failure, locked = false, onRetry, onDiscard, quiet = false }: Props) {
+export function CellEditor({ field, value, error, onCommit, label, id, live = false, required = false, readOnly = false, failure, locked = false, onRetry, onDiscard, quiet = false, onTyping }: Props) {
   const generated = useId();
   const inputId = id ?? generated;
   const errorId = `${generated}-error`;
@@ -91,6 +96,15 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
   const sent = useRef<{ value: CellValue } | null>(null);
   // Set while the box holds typing not yet committed. A value arriving then must not replace what is being typed.
   const dirty = useRef(false);
+  const typingTold = useRef(onTyping);
+  typingTold.current = onTyping;
+  /** Typing not yet committed is over: the box no longer holds it. */
+  const typed = () => {
+    if (!dirty.current) return;
+    dirty.current = false;
+    typingTold.current?.(false);
+  };
+  useEffect(() => typed, []); // the box goes away
 
   // A newer value (a save that came back, a reload, a change made elsewhere) replaces the draft, unless the draft
   // already means that value or the box holds typing not yet committed.
@@ -104,9 +118,9 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
   // on screen and marked with the record's other unsaved values and sends nothing. Before paint, so it is never shown unmarked.
   useLayoutEffect(() => {
     if (!locked || !dirty.current) return;
-    dirty.current = false;
     const next = parse(field, draft);
     if (!means(next, value)) onCommit(next);
+    typed();
   }, [locked]); // runs only as the cell locks
 
   // A failed save forgets what was sent, so tapping away from the cell and back tries again.
@@ -184,16 +198,20 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
 
   function commit(fromEnter: boolean) {
     if (readOnly) return;
-    dirty.current = false;
     const next = parse(field, draft);
     if (means(next, value)) {
+      typed();
       // Nothing new typed: leaving a cell whose save failed (or pressing Enter in it) sends its unsaved value again.
       if (failure?.retry) onRetry?.();
       return;
     }
-    if (!fromEnter && sent.current && sent.current.value === next) return;
+    if (!fromEnter && sent.current && sent.current.value === next) {
+      typed();
+      return;
+    }
     sent.current = { value: next };
     onCommit(next);
+    typed();
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
@@ -203,10 +221,10 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
       commit(true);
     } else if (e.key === 'Escape' && !live) {
       // The box goes back to the cell's value; the grid then drops that value too, unless a save of it is still out.
-      dirty.current = false;
       setDraft(toDraft(value));
       sent.current = null;
       onDiscard?.();
+      typed();
     }
   }
 
@@ -224,7 +242,10 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
           // goes back to showing its value.
           if (readOnly) return;
           setDraft(e.target.value);
-          dirty.current = !live;
+          if (!live && !dirty.current) {
+            dirty.current = true;
+            onTyping?.(true);
+          }
           sent.current = null;
           if (live) onCommit(parse(field, e.target.value));
         }}

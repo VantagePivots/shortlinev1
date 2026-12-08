@@ -1819,6 +1819,198 @@ describe('a save after an automation changed the record', () => {
   });
 });
 
+describe('the grid sends nothing over a change the person has not seen, whichever cell they left first', () => {
+  const AUTOMATION_CHANGED = 'An automation changed this record after you opened it.';
+  const lockedByAutomation = `Hydraulic leak: ${AUTOMATION_CHANGED} Reload shows the saved values; what you typed in that record will be replaced.`;
+  const lockedByOthers = 'Hydraulic leak was changed by someone else. Reload shows the saved values; what you typed in that record will be replaced.';
+  const closing: TableDef = {
+    id: 't1', appId: 'app1', name: 'Work Orders', labelFieldId: null,
+    fields: [
+      field('f_title', 't1', 'Title', 'text', null, 0),
+      { ...field('f_status', 't1', 'Status', 'choice', null, 1), options: ['Open', 'Done'] },
+      field('f_hours', 't1', 'Hours', 'number', null, 2),
+      field('f_notes', 't1', 'Notes', 'text', null, 3),
+    ],
+  };
+
+  /**
+   * One work order. Marked Done, it is answered, and an automation then writes Notes, raising its version once more. A save
+   * under an older version is refused with the automation's words. `wait(n)` may hold the nth PATCH; a PATCH whose values
+   * `offline` picks is lost on the way.
+   */
+  function serve({ wait = () => undefined, offline = () => false }: { wait?(n: number): Promise<void> | void; offline?(values: Record<string, unknown>): boolean } = {}) {
+    let patched = 0;
+    let stored: RecordDto = {
+      id: 'r1', version: 1, label: 'Hydraulic leak', createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
+      values: { f_title: 'Hydraulic leak', f_status: 'Open', f_hours: null, f_notes: null },
+    };
+    fetchMock.mockResponse(async (req) => {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/me') return JSON.stringify(owner);
+      if (req.method === 'GET' && url.pathname === '/api/tables/t1/records') return JSON.stringify({ items: [stored], nextCursor: null });
+      if (req.method === 'GET' && url.pathname === '/api/tables/t1/records/r1') return JSON.stringify(stored);
+      if (req.method === 'PATCH' && url.pathname === '/api/tables/t1/records/r1') {
+        patched += 1;
+        const n = patched;
+        await wait(n);
+        const body = JSON.parse(await req.text()) as { version: number; values: Record<string, unknown> };
+        if (offline(body.values)) return Promise.reject(new Error('offline')) as never;
+        if (body.version !== stored.version) return json(409, { error: { code: 'conflict', message: AUTOMATION_CHANGED } }) as never;
+        const typed = Object.fromEntries(Object.entries(body.values).map(([id, v]) => [id, id === 'f_hours' && v !== null ? Number(v) : v]));
+        const answer = { ...stored, version: stored.version + 1, values: { ...stored.values, ...typed } as RecordDto['values'] };
+        stored = body.values.f_status === 'Done'
+          ? { ...answer, version: answer.version + 1, values: { ...answer.values, f_notes: 'Closed by the office' } }
+          : answer;
+        return JSON.stringify(answer);
+      }
+      return json(404, { error: { code: 'not_found', message: 'Not found' } }) as never;
+    });
+    return { stored: () => stored };
+  }
+
+  function gate() {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    return { held, release: () => release() };
+  }
+  const sentValues = () => patches().map((c) => (JSON.parse(String(c[1]?.body)) as { values: unknown }).values);
+
+  async function markDone(user: ReturnType<typeof userEvent.setup>) {
+    await user.selectOptions(await screen.findByLabelText('Status for record 1'), 'Done');
+    await vi.waitFor(() => expect(patches()).toHaveLength(1));
+    await vi.waitFor(() => expect(screen.getByLabelText('Status for record 1')).toHaveValue('Done'));
+  }
+
+  test('Done, then Hours, then Notes typed before the Hours retry is answered: the line locks and Notes is never sent', async () => {
+    const resend = gate();
+    const server = serve({ wait: (n) => (n === 3 ? resend.held : undefined) });
+    renderApp(<RecordGrid table={closing} />);
+    const user = userEvent.setup();
+    await markDone(user);
+    await user.type(screen.getByLabelText('Hours for record 1'), '3.5{Enter}');
+    // The refusal was met, the record read again (Hours untouched there), and Hours is sent again and held.
+    await vi.waitFor(() => expect(patches()).toHaveLength(3));
+    const notes = screen.getByLabelText('Notes for record 1');
+    await user.type(notes, 'Seal replaced');
+    resend.release();
+    await vi.waitFor(() => expect(screen.getByLabelText('Hours for record 1')).toHaveValue('3.5'));
+    await user.keyboard('{Enter}');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(lockedByAutomation);
+    expect(within(alert).getByRole('button', { name: 'Reload' })).toBeInTheDocument();
+    expect(sentValues()).toEqual([{ f_status: 'Done' }, { f_hours: '3.5' }, { f_hours: '3.5' }]);
+    expect(notes).toHaveValue('Seal replaced');
+    expect(notes).toHaveAccessibleDescription('Not saved');
+    expect(server.stored().values.f_notes).toBe('Closed by the office');
+  });
+
+  test('Notes being typed while the refused Hours is read again: the line locks and nothing more is sent', async () => {
+    const first = gate();
+    const server = serve({ wait: (n) => (n === 2 ? first.held : undefined) });
+    renderApp(<RecordGrid table={closing} />);
+    const user = userEvent.setup();
+    await markDone(user);
+    await user.type(screen.getByLabelText('Hours for record 1'), '3.5{Enter}');
+    await vi.waitFor(() => expect(patches()).toHaveLength(2));
+    const notes = screen.getByLabelText('Notes for record 1');
+    await user.type(notes, 'Seal replaced');
+    first.release();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(lockedByAutomation);
+    expect(patches()).toHaveLength(2);
+    expect(notes).toHaveValue('Seal replaced');
+    await vi.waitFor(() => expect(notes).toHaveAccessibleDescription('Not saved'));
+    expect(screen.getByLabelText('Hours for record 1')).toHaveAccessibleDescription('Not saved');
+    expect(server.stored().values).toMatchObject({ f_hours: null, f_notes: 'Closed by the office' });
+  });
+
+  test('Notes left while the refused Hours is still out waits its turn, and the line locks with neither sent again', async () => {
+    const first = gate();
+    const server = serve({ wait: (n) => (n === 2 ? first.held : undefined) });
+    renderApp(<RecordGrid table={closing} />);
+    const user = userEvent.setup();
+    await markDone(user);
+    await user.type(screen.getByLabelText('Hours for record 1'), '3.5{Enter}');
+    await vi.waitFor(() => expect(patches()).toHaveLength(2));
+    await user.type(screen.getByLabelText('Notes for record 1'), 'Seal replaced{Enter}');
+    first.release();
+    expect(await screen.findByRole('alert')).toHaveTextContent(lockedByAutomation);
+    expect(patches()).toHaveLength(2);
+    expect(server.stored().values.f_notes).toBe('Closed by the office');
+  });
+
+  test('a Notes left Not saved by a lost connection keeps Hours\' refusal standing once the automation has written Notes', async () => {
+    // Every save of Notes is lost, so leaving the cell (which sends it again) leaves it Not saved.
+    const server = serve({ offline: (values) => 'f_notes' in values });
+    renderApp(<RecordGrid table={closing} />);
+    const user = userEvent.setup();
+    const notes = await screen.findByLabelText('Notes for record 1');
+    await user.type(notes, 'Seal replaced{Enter}');
+    await vi.waitFor(() => expect(notes).toHaveAccessibleDescription('Not saved'));
+    await user.selectOptions(screen.getByLabelText('Status for record 1'), 'Done');
+    await vi.waitFor(() => expect(sentValues()).toContainEqual({ f_status: 'Done' }));
+    await vi.waitFor(() => expect(screen.getByLabelText('Status for record 1')).toHaveValue('Done'));
+    await vi.waitFor(() => expect(notes).toHaveAccessibleDescription('Not saved'));
+    await user.type(screen.getByLabelText('Hours for record 1'), '3.5{Enter}');
+    await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(lockedByAutomation));
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    // After Done, Hours was sent once, and nothing more: neither Hours again nor Notes.
+    expect(sentValues().slice(sentValues().findIndex((v) => JSON.stringify(v) === JSON.stringify({ f_status: 'Done' })))).toEqual([{ f_status: 'Done' }, { f_hours: '3.5' }]);
+    expect(notes).toHaveValue('Seal replaced');
+    expect(server.stored().values.f_notes).toBe('Closed by the office');
+  });
+
+  test('Try saving again on a Notes left Not saved, after the list showed someone else\'s Notes, locks the line and sends nothing', async () => {
+    const server = serve({ offline: () => true });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderApp(<RecordGrid table={closing} />, '/', client);
+    const user = userEvent.setup();
+    const notes = await screen.findByLabelText('Notes for record 1');
+    await user.type(notes, 'Seal replaced{Enter}');
+    await vi.waitFor(() => expect(notes).toHaveAccessibleDescription('Not saved'));
+    // Someone else writes Notes; the list is read again, and the cell still shows what was typed.
+    const before = server.stored();
+    fetchMock.mockResponse(async (req) => {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/me') return JSON.stringify(owner);
+      const now = { ...before, version: 2, values: { ...before.values, f_notes: 'Ordered a seal' } };
+      if (req.method === 'GET' && url.pathname === '/api/tables/t1/records') return JSON.stringify({ items: [now], nextCursor: null });
+      return JSON.stringify({ ...now, version: 3, values: { ...now.values, f_notes: 'Seal replaced' } });
+    });
+    await act(() => client.invalidateQueries({ queryKey: ['records', 't1'] }));
+    await vi.waitFor(() => expect(fetchMock.mock.calls.filter((c) => String(c[0]).includes('/api/tables/t1/records?'))).toHaveLength(2));
+    expect(notes).toHaveValue('Seal replaced');
+    await user.click(screen.getByRole('button', { name: 'Try saving again' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(lockedByOthers);
+    expect(patches()).toHaveLength(1);
+    expect(notes).toHaveValue('Seal replaced');
+  });
+});
+
+test('once the newest failed cell is saved, the alert left for an older failure is not said again', async () => {
+  let second = 0;
+  answerLists((req) => {
+    if (req.method !== 'PATCH') return undefined;
+    if (req.url.endsWith('/r1')) return failed500() as never;
+    second += 1;
+    return second === 1 ? (failed500() as never) : (json(200, { ...record(2, { f_name: 'Tractor 2', [YEAR_ID]: 2030 }), version: 2 }) as never);
+  });
+  renderApp(<RecordGrid table={table} />);
+  await editYear('2020');
+  const first = await screen.findByRole('alert');
+  const cell = screen.getByLabelText('Year for record 2');
+  fireEvent.change(cell, { target: { value: '2030' } });
+  fireEvent.keyDown(cell, { key: 'Enter' });
+  await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
+  const newest = screen.getByRole('alert');
+  // Enter in the failed cell sends it again; it is saved, and the first cell's failure is still to be told.
+  fireEvent.keyDown(cell, { key: 'Enter' });
+  await vi.waitFor(() => expect(patches()).toHaveLength(3));
+  await vi.waitFor(() => expect(cell).not.toHaveAccessibleDescription('Not saved'));
+  expect(screen.getByRole('alert')).toBe(newest);
+  expect(newest).toHaveTextContent('Something went wrong. Try again.');
+});
+
 test('the same words for a second cell\'s failure are a fresh alert, said again', async () => {
   answerLists((req) => (req.method === 'PATCH' ? (failed500() as never) : undefined));
   renderApp(<RecordGrid table={table} />);
