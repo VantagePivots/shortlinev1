@@ -274,7 +274,8 @@ function RecipientLine({ m, recipient, lineKey, table, textFields, personFields,
 
   function fresh(kind: ToKind): MailTo {
     if (kind === 'address') return { kind, address: '' };
-    return { kind, fieldId: (kind === 'field' ? textFields : personFields)[0]?.id ?? '' };
+    // Nothing is chosen for the designer: the check marks the line until a field is.
+    return { kind, fieldId: '' };
   }
 
   function chooseKind(kind: ToKind) {

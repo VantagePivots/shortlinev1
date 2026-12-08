@@ -17,7 +17,7 @@ import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailu
 import { NotFound } from '../tables/TablePage';
 import { fetchAppTables, tablesKey } from '../tables/useRecords';
 import { LoadingLine, Page, TextField } from '../ui';
-import { actionControl, ActionsPart, goneRecords, keyed, unkeyed, type Keyed } from './ActionsPart';
+import { actionControl, ActionsPart, goneRecords, keyed, openedAction, unfilledValues, unkeyed, type Keyed } from './ActionsPart';
 import { automationKey, createAutomation, fetchAutomation, refreshAutomations, updateAutomation } from './api';
 import { SAVED_AUTOMATION } from './AutomationsSection';
 import { draftForTable, draftOf, holdTick, TriggerPart, triggerOf, type TriggerDraft } from './TriggerPart';
@@ -61,7 +61,7 @@ function startingDesign(table: TableDef, tables: ReadonlyMap<string, TableDef>, 
   if (!automation) return { name: '', tableId: table.id, enabled: true, trigger: draftOf(null, table, tables), dateChosen: false, filter: NO_FILTER, actions: [] };
   return { name: automation.name, tableId: table.id, enabled: automation.enabled, trigger: draftOf(automation.trigger, table, tables),
     dateChosen: automation.trigger?.kind === 'date',
-    filter: automation.filter ?? NO_FILTER, actions: (Array.isArray(automation.actions) ? automation.actions : []).map((a) => keyed(a)) };
+    filter: automation.filter ?? NO_FILTER, actions: (Array.isArray(automation.actions) ? automation.actions : []).map((a) => keyed(openedAction(a))) };
 }
 
 /** What the design would check and save: the body as designed, templates as typed. */
@@ -294,9 +294,9 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
   const table = automation ? startTable : (tables.get(design.tableId) ?? startTable);
   const input = inputOf(design);
   const checked = checkAutomation(input, table, tables, 'save');
-  // The check's problems, and what the page knows the server will refuse that the check cannot: a typed link to a record
-  // the automation was read with as gone.
-  const problems: Record<string, string> = { ...goneRecords(input.actions), ...(checked.ok ? {} : checked.problems) };
+  // The check's problems, and what the page knows the server will refuse or take wrongly that the check cannot: a typed link
+  // to a record the automation was read with as gone, and a typed value not yet typed.
+  const problems: Record<string, string> = { ...goneRecords(input.actions), ...unfilledValues(input.actions), ...(checked.ok ? {} : checked.problems) };
   const fits = Object.keys(problems).length === 0;
   // The server's words go where the design's own check has none.
   const shownProblems: Record<string, string> = { ...(failure?.fields ?? {}), ...problems };

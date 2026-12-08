@@ -7,7 +7,7 @@ import { MoveButtons } from '../ui';
 import { EmailEditor, emailControl, emailDrawn, type RecipientMemory } from './EmailActionEditor';
 import { actionControl as recordControl, drawnByEditor, RecordEditor, type FocusLater, type FocusTarget, type Memory } from './RecordActionEditor';
 
-export { FIELDS_WAIT, goneRecords, NO_MORE_FIELDS, REQUIRED_HINT, TABLE_GONE_NAME } from './RecordActionEditor';
+export { FIELDS_WAIT, goneRecords, NO_MORE_FIELDS, openedAction, REQUIRED_HINT, TABLE_GONE_NAME, unfilledValues } from './RecordActionEditor';
 
 /**
  * The control a message about a place inside an action is about, in the action's line (`line`, keyed `key`): the email's

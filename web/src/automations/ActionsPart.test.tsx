@@ -39,13 +39,13 @@ test('the farm manager builds Add net to inventory from nothing and saves it', a
   await user.click(one.getByRole('button', { name: 'Add field' }));
   const line = within(one.getByRole('group', { name: 'Field 1' }));
   await vi.waitFor(() => expect(line.getByLabelText('Field')).toHaveFocus());
-  // The fields of Farm Units, the table the link points to.
-  expect(options(line.getByLabelText('Field'))).toEqual(['Name', 'Inventory']);
+  // The fields of Farm Units, the table the link points to; none is chosen yet.
+  expect(options(line.getByLabelText('Field'))).toEqual(['', 'Name', 'Inventory']);
   await user.selectOptions(line.getByLabelText('Field'), 'Inventory');
-  expect(options(line.getByLabelText('Set to'))).toEqual(['A typed value', 'A field of this record', 'Increased by', 'Decreased by']);
+  expect(options(line.getByLabelText('Set to'))).toEqual(['A typed value', 'A field of this record', 'Increased by', 'Decreased by', 'Empty']);
   await user.selectOptions(line.getByLabelText('Set to'), 'Increased by');
-  // Only the load's fields that hold numbers, its formula among them.
-  expect(options(line.getByLabelText('By field'))).toEqual(['Gross', 'Tare', 'Net weight']);
+  // Only the load's fields that hold numbers, its formula among them; none is chosen yet.
+  expect(options(line.getByLabelText('By field'))).toEqual(['', 'Gross', 'Tare', 'Net weight']);
   await user.selectOptions(line.getByLabelText('By field'), 'Net weight');
   const save = screen.getByRole('button', { name: 'Save' });
   expect(save).toBeEnabled();
@@ -70,7 +70,7 @@ test('the foreman builds Close finished work orders: Closed on set to today, and
   await user.click(inAction(1).getByRole('button', { name: 'Add field' }));
   const closed = within(inAction(1).getByRole('group', { name: 'Field 1' }));
   await user.selectOptions(closed.getByLabelText('Field'), 'Closed on');
-  expect(options(closed.getByLabelText('Set to'))).toEqual(['A typed value', 'A field of this record', 'Today']);
+  expect(options(closed.getByLabelText('Set to'))).toEqual(['A typed value', 'A field of this record', 'Today', 'Empty']);
   await user.selectOptions(closed.getByLabelText('Set to'), 'Today');
 
   await user.click(screen.getByRole('button', { name: 'Add action' }));
@@ -82,17 +82,21 @@ test('the foreman builds Close finished work orders: Closed on set to today, and
   expect(inAction(2).getByText('This table requires: Machine.')).toBeInTheDocument();
   await user.click(inAction(2).getByRole('button', { name: 'Add field' }));
   const hMachine = within(inAction(2).getByRole('group', { name: 'Field 1' }));
-  expect(hMachine.getByLabelText('Field')).toHaveDisplayValue('Machine');
+  await user.selectOptions(hMachine.getByLabelText('Field'), 'Machine');
   // A new record has nothing to increase, and a link takes only a link to the same table.
   await user.selectOptions(hMachine.getByLabelText('Set to'), 'A field of this record');
-  expect(options(hMachine.getByLabelText('From field'))).toEqual(['Equipment']);
+  expect(options(hMachine.getByLabelText('From field'))).toEqual(['', 'Equipment']);
+  await user.selectOptions(hMachine.getByLabelText('From field'), 'Equipment');
   // Cost is not set yet: the table's required field is, so only Cost is left to choose.
   await user.click(inAction(2).getByRole('button', { name: 'Add field' }));
   const hCost = within(inAction(2).getByRole('group', { name: 'Field 2' }));
-  expect(options(hCost.getByLabelText('Field'))).toEqual(['Cost', 'Day']);
+  expect(options(hCost.getByLabelText('Field'))).toEqual(['', 'Cost', 'Day']);
+  await user.selectOptions(hCost.getByLabelText('Field'), 'Cost');
+  // A new record's fields start empty, so emptying one is not offered.
   expect(options(hCost.getByLabelText('Set to'))).toEqual(['A typed value', 'A field of this record']);
   await user.selectOptions(hCost.getByLabelText('Set to'), 'A field of this record');
-  expect(options(hCost.getByLabelText('From field'))).toEqual(['Cost']);
+  expect(options(hCost.getByLabelText('From field'))).toEqual(['', 'Cost']);
+  await user.selectOptions(hCost.getByLabelText('From field'), 'Cost');
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await vi.waitFor(() => expect(posted()).toHaveLength(1));
   expect(posted()[0]).toEqual(['/api/tables/t20/automations', blankIds(input(closeDone))]);
@@ -158,7 +162,7 @@ test('a new automation is saved: while it is out every control of its actions is
   await user.click(screen.getByRole('button', { name: 'Add action' }));
   await user.click(inAction(1).getByRole('button', { name: 'Add field' }));
   const line = within(inAction(1).getByRole('group', { name: 'Field 1' }));
-  expect(line.getByLabelText('Field')).toHaveDisplayValue('Title');
+  await user.selectOptions(line.getByLabelText('Field'), 'Title');
   await user.type(line.getByLabelText('Value'), 'Finished');
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await vi.waitFor(() => expect(posted()).toHaveLength(1));
@@ -192,6 +196,7 @@ test('a line of an action that adds a record keeps the settings of each table it
   expect(two.queryByRole('group', { name: 'Field 1' })).toBeNull();
   expect(two.getByText(AUTOMATION_MESSAGES.valuesNeeded)).toBeInTheDocument();
   await user.click(two.getByRole('button', { name: 'Add field' }));
+  await user.selectOptions(within(two.getByRole('group', { name: 'Field 1' })).getByLabelText('Field'), 'Name');
   await user.type(within(two.getByRole('group', { name: 'Field 1' })).getByLabelText('Value'), 'Spare');
   await user.selectOptions(two.getByLabelText('Table'), 'Service History');
   expect(within(two.getByRole('group', { name: 'Field 1' })).getByLabelText('Field')).toHaveDisplayValue('Machine');
@@ -211,7 +216,8 @@ test('a line of an action that adds a record keeps the settings of each table it
   await user.selectOptions(line.getByLabelText('Field'), 'Cost');
   expect(line.getByLabelText('Value')).toHaveValue('12');
   await user.selectOptions(line.getByLabelText('Set to'), 'Increased by');
-  expect(line.getByLabelText('By field')).toHaveDisplayValue('Cost');
+  expect(line.getByLabelText('By field')).toHaveDisplayValue('');
+  await user.selectOptions(line.getByLabelText('By field'), 'Cost');
   await user.selectOptions(line.getByLabelText('Set to'), 'A typed value');
   expect(line.getByLabelText('Value')).toHaveValue('12');
   await user.click(one.getByRole('button', { name: 'Remove field 2' }));
@@ -239,7 +245,7 @@ test('a choice that is no longer offered is listed by its name and marked; a sch
   const trigger = within(await screen.findByRole('group', { name: 'Trigger' }));
   await user.selectOptions(trigger.getByLabelText('Runs when'), 'On a schedule');
   await user.selectOptions(trigger.getByLabelText('Run for'), 'Once, with no record');
-  expect(options(within(inAction(1).getByRole('group', { name: 'Field 1' })).getByLabelText('Set to'))).toEqual(['A typed value', 'Today']);
+  expect(options(within(inAction(1).getByRole('group', { name: 'Field 1' })).getByLabelText('Set to'))).toEqual(['A typed value', 'Today', 'Empty']);
   expect(inAction(1).getByText(AUTOMATION_MESSAGES.noRecord)).toBeInTheDocument();
   const machineLine = within(inAction(2).getByRole('group', { name: 'Field 1' }));
   // The stored way is still shown, so it is seen and can be changed.
@@ -313,7 +319,7 @@ test('a typed link to a record that no longer exists is marked at its Value and 
   expect(patched()[0]).toEqual({ ...chosen, version: 4 });
 });
 
-test('a typed link to a record that no longer exists can be cleared, without choosing another, and the mark lifts', async () => {
+test('a typed link to a record that no longer exists can be cleared, without choosing another; the field is emptied by choosing Empty', async () => {
   mockApi({ ...base, 'GET /api/automations/au2': { body: view(withLink(null)) }, 'PATCH /api/automations/au2': { body: { ...closeDone, version: 5 } } });
   renderApp(<App />, '/automations/au2/edit');
   const user = userEvent.setup();
@@ -325,7 +331,11 @@ test('a typed link to a record that no longer exists can be cleared, without cho
   expect(line.queryByText(FILTER_MESSAGES.recordGone)).toBeNull();
   expect(line.queryByRole('button', { name: 'Clear' })).toBeNull();
   await vi.waitFor(() => expect(line.getByRole('searchbox', { name: 'Search for Value' })).toHaveFocus());
-  expect(line.getByRole('searchbox', { name: 'Search for Value' })).not.toHaveAttribute('aria-describedby');
+  // Cleared, it is a typed value not yet given, never an instruction to empty the field.
+  expect(line.getByRole('searchbox', { name: 'Search for Value' })).toHaveAccessibleDescription(AUTOMATION_MESSAGES.fixed);
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await user.selectOptions(line.getByLabelText('Set to'), 'Empty');
+  expect(line.queryByText(AUTOMATION_MESSAGES.fixed)).toBeNull();
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await vi.waitFor(() => expect(patched()).toHaveLength(1));
   expect(patched()[0].actions[0].values[1]).toEqual({ fieldId: 'f_machine', source: { from: 'fixed', value: null } });
@@ -359,6 +369,7 @@ test('a change action keeps the settings of each record it has been given; Remov
   await user.selectOptions(one.getByLabelText('Record'), 'The record in Equipment');
   expect(one.queryByRole('group', { name: 'Field 1' })).toBeNull();
   await user.click(one.getByRole('button', { name: 'Add field' }));
+  await user.selectOptions(within(one.getByRole('group', { name: 'Field 1' })).getByLabelText('Field'), 'Name');
   // Equipment has one field to set, and it has its line now.
   expect(one.getByRole('button', { name: 'Add field' })).toBeDisabled();
   expect(one.getByText(NO_MORE_FIELDS)).toBeInTheDocument();
@@ -480,4 +491,65 @@ test('from Increased by to Decreased by, the field it is by stays', async () => 
   expect(line.getByLabelText('By field')).toHaveDisplayValue('Net weight');
   await user.selectOptions(line.getByLabelText('Set to'), 'Decreased by');
   expect(line.getByLabelText('By field')).toHaveDisplayValue('Net weight');
+});
+
+test('a new line is no instruction until it is filled: nothing is chosen for the designer, and emptying a field is chosen in Set to', async () => {
+  mockApi({ ...base, 'PATCH /api/automations/au2': { body: { ...closeDone, version: 5 } } });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  const one = within(await screen.findByRole('group', { name: 'Action 1' }));
+  const save = screen.getByRole('button', { name: 'Save' });
+  expect(save).toBeEnabled();
+  await user.click(one.getByRole('button', { name: 'Add field' }));
+  const line = within(one.getByRole('group', { name: 'Field 2' }));
+  // No field is chosen for the designer: the line is marked, and Save is unavailable until it is filled.
+  expect(line.getByLabelText('Field')).toHaveDisplayValue('');
+  expect(line.getByLabelText('Field')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.valueField);
+  expect(line.queryByLabelText('Value')).toBeNull();
+  expect(save).toBeDisabled();
+  await user.selectOptions(line.getByLabelText('Field'), 'Title');
+  // A typed value with nothing typed is not a value: it never means "empty this field".
+  expect(line.getByLabelText('Set to')).toHaveDisplayValue('A typed value');
+  expect(line.getByLabelText('Value')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.fixed);
+  expect(save).toBeDisabled();
+  await user.type(line.getByLabelText('Value'), 'x');
+  expect(save).toBeEnabled();
+  await user.clear(line.getByLabelText('Value'));
+  expect(line.getByLabelText('Value')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.fixed);
+  expect(save).toBeDisabled();
+  // Emptying the field is a choice of its own.
+  expect(options(line.getByLabelText('Set to'))).toEqual(['A typed value', 'A field of this record', 'Empty']);
+  await user.selectOptions(line.getByLabelText('Set to'), 'Empty');
+  expect(line.queryByLabelText('Value')).toBeNull();
+  expect(save).toBeEnabled();
+  // Increased by and From field start with nothing chosen.
+  await user.selectOptions(line.getByLabelText('Field'), 'Cost');
+  await user.selectOptions(line.getByLabelText('Set to'), 'Increased by');
+  expect(line.getByLabelText('By field')).toHaveDisplayValue('');
+  expect(save).toBeDisabled();
+  await user.selectOptions(line.getByLabelText('Set to'), 'A field of this record');
+  expect(line.getByLabelText('From field')).toHaveDisplayValue('');
+  expect(line.getByLabelText('From field')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.sourceField);
+  expect(save).toBeDisabled();
+  await user.selectOptions(line.getByLabelText('Set to'), 'Empty');
+  await user.click(save);
+  await vi.waitFor(() => expect(patched()).toHaveLength(1));
+  expect(patched()[0].actions[0].values[1]).toEqual({ fieldId: 'f_cost', source: { from: 'fixed', value: null } });
+});
+
+test('a design saved with a field emptied opens as it was saved: Set to says Empty, and it is sent back unchanged', async () => {
+  const emptied = { ...closeDone, actions: [{ ...closeDone.actions[0]!, values: [...(closeDone.actions[0] as { values: unknown[] }).values,
+    { fieldId: 'f_title', source: { from: 'fixed', value: null } }] }, closeDone.actions[1]!] } as typeof closeDone;
+  mockApi({ ...base, 'GET /api/automations/au2': { body: view(emptied) }, 'PATCH /api/automations/au2': { body: { ...emptied, version: 5 } } });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  const line = within(within(await screen.findByRole('group', { name: 'Action 1' })).getByRole('group', { name: 'Field 2' }));
+  expect(line.getByLabelText('Field')).toHaveDisplayValue('Title');
+  expect(line.getByLabelText('Set to')).toHaveDisplayValue('Empty');
+  expect(line.queryByLabelText('Value')).toBeNull();
+  await user.click(screen.getByLabelText('On'));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(patched()).toHaveLength(1));
+  const { id: _i, appId: _a, tableId: _t, version: _v, offReason: _o, ...stored } = emptied;
+  expect(patched()[0]).toEqual({ ...stored, enabled: false, version: 4 });
 });

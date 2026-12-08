@@ -93,8 +93,11 @@ test('an address can be one a field of the record holds; up to ten addresses, an
   await vi.waitFor(() => expect(second.getByLabelText('Address')).toHaveFocus());
   expect(options(second.getByLabelText('Send to'))).toEqual(['An address', 'An address held in a field']);
   await user.selectOptions(second.getByLabelText('Send to'), 'An address held in a field');
-  // The fields that hold text.
-  expect(options(second.getByLabelText('Field'))).toEqual(['Title', 'Foreman email']);
+  // The fields that hold text; none is chosen for the designer, and Save waits for one.
+  expect(second.getByLabelText('Field')).toHaveDisplayValue('');
+  expect(second.getByLabelText('Field')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.toField);
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  expect(options(second.getByLabelText('Field'))).toEqual(['', 'Title', 'Foreman email']);
   await user.selectOptions(second.getByLabelText('Field'), 'Foreman email');
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await vi.waitFor(() => expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'PATCH')).toBe(true));
@@ -137,8 +140,9 @@ test('an address can be the person a field holds', async () => {
   const second = within(one.getByRole('group', { name: 'Address 2' }));
   expect(options(second.getByLabelText('Send to'))).toEqual(['An address', 'An address held in a field', 'The person in a field']);
   await user.selectOptions(second.getByLabelText('Send to'), 'The person in a field');
-  expect(options(second.getByLabelText('Field'))).toEqual(['Assigned to']);
-  expect(second.getByLabelText('Field')).toHaveDisplayValue('Assigned to');
+  expect(options(second.getByLabelText('Field'))).toEqual(['', 'Assigned to']);
+  expect(second.getByLabelText('Field')).toHaveDisplayValue('');
+  await user.selectOptions(second.getByLabelText('Field'), 'Assigned to');
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await vi.waitFor(() => expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'PATCH')).toBe(true));
   expect(body('PATCH').actions[0].to).toEqual([{ kind: 'address', address: 'foreman@example.com' }, { kind: 'person', fieldId: 'f_who' }]);

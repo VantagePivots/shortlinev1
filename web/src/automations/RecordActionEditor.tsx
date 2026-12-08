@@ -32,11 +32,19 @@ export const NO_MORE_FIELDS = 'No other field of this table can be set.';
 /** In `Table`, for the table an action names that is no longer one of the app's. */
 export const TABLE_GONE_NAME = 'A table no longer in this app';
 
-const FROMS: readonly From[] = ['fixed', 'field', 'today', 'increase', 'decrease'];
-const FROM_NAMES: Record<From, string> = {
-  fixed: 'A typed value', field: 'A field of this record', today: 'Today', increase: 'Increased by', decrease: 'Decreased by',
+/**
+ * A way of setting a field, as `Set to` lists it: where its value comes from, or `empty`, a typed value of nothing, which
+ * empties the field. A typed value with nothing typed yet is not a value, so emptying a field is always chosen.
+ */
+type Way = From | 'empty';
+const WAYS: readonly Way[] = ['fixed', 'field', 'today', 'increase', 'decrease', 'empty'];
+const WAY_NAMES: Record<Way, string> = {
+  fixed: 'A typed value', field: 'A field of this record', today: 'Today', increase: 'Increased by', decrease: 'Decreased by', empty: 'Empty',
 };
-const isFrom = (v: string): v is From => (FROMS as readonly string[]).includes(v);
+const isWay = (v: string): v is Way => (WAYS as readonly string[]).includes(v);
+const wayOf = (source: ValueSource): Way => (source.from === 'fixed' && source.value === null ? 'empty' : source.from);
+/** A typed value with nothing typed, or only spaces: a line not yet filled in. */
+const unfilled = (source: ValueSource) => source.from === 'fixed' && typeof source.value === 'string' && source.value.trim() === '';
 const byPosition = (fields: readonly FieldDef[]) => [...fields].sort((a, b) => a.position - b.position);
 const M = AUTOMATION_MESSAGES;
 /** The messages of a setting that are about where its value comes from, shown under `Set to`. */
@@ -82,12 +90,13 @@ function targetOf(action: RecordAction, table: TableDef, tables: ReadonlyMap<str
   return link?.type === 'link' && link.config?.kind === 'link' ? tables.get(link.config.targetTableId) : undefined;
 }
 
-/** The ways a field can be set, in the order `Set to` lists them. */
-function waysFor(field: FieldDef | undefined, adding: boolean, hasRecord: boolean): From[] {
-  const ways: From[] = ['fixed'];
+/** The ways a field can be set, in the order `Set to` lists them. A new record's fields start empty, and a tick box is never empty. */
+function waysFor(field: FieldDef | undefined, adding: boolean, hasRecord: boolean): Way[] {
+  const ways: Way[] = ['fixed'];
   if (hasRecord) ways.push('field');
   if (field?.type === 'date') ways.push('today');
   if (field?.type === 'number' && !adding && hasRecord) ways.push('increase', 'decrease');
+  if (field && !adding && field.type !== 'checkbox') ways.push('empty');
   return ways;
 }
 
@@ -217,8 +226,8 @@ interface SettingsProps {
 }
 
 /**
- * `Fields to set`: the list's message, a line for each field set, and `Add field`, which adds a line on the first field not
- * yet set and puts focus on its `Field`. Remove puts focus on the next line's `Field`, else the one before, else Add field.
+ * `Fields to set`: the list's message, a line for each field set, and `Add field`, which adds a line with nothing chosen
+ * (the check marks it until a field is) and puts focus on its `Field`. Remove puts focus on the next line's `Field`, else the one before, else Add field.
  */
 function Settings({ n, action, target, table, tables, problems, held, hasRecord, memory, focusLater, onValues }: SettingsProps) {
   const part = valuesPart(action.key);
@@ -229,9 +238,8 @@ function Settings({ n, action, target, table, tables, problems, held, hasRecord,
   const full = values.length >= AUTOMATION_LIMITS.maxSettings;
 
   function add() {
-    const field = free[0];
-    if (held || full || !field) return;
-    const setting: FieldSetting = { fieldId: field.id, source: { from: 'fixed', value: null } };
+    if (held || full || free.length === 0) return;
+    const setting: FieldSetting = { fieldId: '', source: { from: 'fixed', value: '' } };
     onValues([...values, setting]);
     focusLater({ selector: fieldSelectOf(settingKey(setting)) });
   }
@@ -295,55 +303,57 @@ function SettingLine({ m, setting, target, table, tables, adding, hasRecord, tak
   const field = settable.find((f) => f.id === setting.fieldId);
   const choices = settable.filter((f) => f.id === setting.fieldId || !taken.has(f.id));
   const ways = waysFor(field, adding, hasRecord);
+  const way = wayOf(source);
   const fitting = (to: FieldDef) => byPosition(table.fields).filter((f) => fieldValueKind(f, scope) !== null && sourceFits(f, to, scope));
   const numbers = byPosition(table.fields).filter((f) => fieldValueKind(f, scope) === 'number');
 
   // Where the line's message is drawn: under `Field`, under `Set to`, or under the value's own control.
-  const valueDrawn = source.from === 'fixed' ? field !== undefined : source.from !== 'today';
+  const valueDrawn = way === 'fixed' ? field !== undefined : way !== 'today' && way !== 'empty';
   const at = !problem ? null : problem === M.valueField ? 'field' : ABOUT_SOURCE.includes(problem) || !valueDrawn ? 'from' : 'value';
   const messageId = `${id}-problem`;
   const message = problem ? <p id={messageId} className="field-error">{problem}</p> : null;
   const describe = (where: 'field' | 'from' | 'value') =>
     (at === where ? { 'aria-describedby': messageId, 'aria-invalid': true as const } : {});
 
-  /** A way of setting a field with nothing chosen yet: nothing typed, or the first field of this record that fits. */
-  function fresh(from: From, to: FieldDef | undefined): ValueSource {
-    if (from === 'fixed') return { from, value: null };
-    if (from === 'today') return { from };
-    if (from === 'field') return { from, fieldId: (to ? fitting(to)[0]?.id : undefined) ?? '' };
-    return { from, fieldId: numbers[0]?.id ?? '' };
+  /** A way of setting a field with nothing chosen yet: nothing typed, no field of this record, or nothing (`empty`). */
+  function fresh(to: Way): ValueSource {
+    if (to === 'empty') return { from: 'fixed', value: null };
+    if (to === 'fixed') return { from: to, value: '' };
+    if (to === 'today') return { from: to };
+    return { from: to, fieldId: '' };
   }
   const remember = () => {
     const kept = memory.sources.get(key) ?? new Map<string, ValueSource>();
     memory.sources.set(key, kept);
-    kept.set(`${setting.fieldId} ${source.from}`, source);
+    kept.set(`${setting.fieldId} ${way}`, source);
   };
-  const recall = (fieldId: string, from: From) => memory.sources.get(key)?.get(`${fieldId} ${from}`);
+  const recall = (fieldId: string, to: Way) => memory.sources.get(key)?.get(`${fieldId} ${to}`);
 
   function chooseField(fieldId: string) {
     const next = settable.find((f) => f.id === fieldId);
     if (held || !next || fieldId === setting.fieldId) return;
     remember();
-    const from = waysFor(next, adding, hasRecord).includes(source.from) ? source.from : 'fixed';
-    onChange({ fieldId, source: recall(fieldId, from) ?? fresh(from, next) });
+    const to = waysFor(next, adding, hasRecord).includes(way) ? way : 'fixed';
+    onChange({ fieldId, source: recall(fieldId, to) ?? fresh(to) });
   }
 
-  function chooseFrom(from: From) {
-    if (held || from === source.from) return;
+  function chooseWay(to: Way) {
+    if (held || to === way) return;
     remember();
     // From an increase to a decrease (or back) the field it is by stays.
-    const step = (from === 'increase' || from === 'decrease') && (source.from === 'increase' || source.from === 'decrease')
-      ? { from, fieldId: source.fieldId } : null;
-    onChange({ fieldId: setting.fieldId, source: recall(setting.fieldId, from) ?? step ?? fresh(from, field) });
+    const step = (to === 'increase' || to === 'decrease') && (source.from === 'increase' || source.from === 'decrease')
+      ? { from: to, fieldId: source.fieldId } : null;
+    onChange({ fieldId: setting.fieldId, source: recall(setting.fieldId, to) ?? step ?? fresh(to) });
   }
 
   const take = (next: ValueSource) => { if (!held) onChange({ fieldId: setting.fieldId, source: next }); };
 
   let value: ReactNode = null;
-  if (source.from === 'fixed' && field) {
-    value = <FixedValue key={field.id} id={`${id}-value`} field={field} value={source.value} error={at === 'value' ? problem : undefined}
-      held={held} onValue={(v) => take({ from: 'fixed', value: v })} />;
-  } else if (source.from === 'fixed') {
+  if (way === 'fixed' && field) {
+    // Emptied by a person, the box is a typed value of nothing yet, never `Empty`.
+    value = <FixedValue key={field.id} id={`${id}-value`} field={field} value={source.from === 'fixed' ? source.value : null} error={at === 'value' ? problem : undefined}
+      held={held} onValue={(v) => take({ from: 'fixed', value: v ?? '' })} />;
+  } else if (source.from === 'fixed' && way === 'fixed' && setting.fieldId !== '') {
     // The field is not known (its table, or the field, is gone): the value is shown as stored and takes no change.
     value = <StoredValue id={`${id}-value`} value={source.value} />;
   } else if (source.from === 'field' || source.from === 'increase' || source.from === 'decrease') {
@@ -373,16 +383,17 @@ function SettingLine({ m, setting, target, table, tables, adding, hasRecord, tak
           <label htmlFor={`${id}-field`}>Field</label>
           <select id={`${id}-field`} data-control="field" value={setting.fieldId} {...hold} {...describe('field')}
             onChange={(e) => chooseField(e.target.value)}>
-            {field ? null : <option value={setting.fieldId}>{target?.fields.find((f) => f.id === setting.fieldId)?.name ?? FIELD_GONE_NAME}</option>}
+            {field ? null : setting.fieldId === '' ? <option value="" />
+              : <option value={setting.fieldId}>{target?.fields.find((f) => f.id === setting.fieldId)?.name ?? FIELD_GONE_NAME}</option>}
             {choices.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
           </select>
           {at === 'field' ? message : null}
         </div>
         <div className="field">
           <label htmlFor={`${id}-from`}>Set to</label>
-          <select id={`${id}-from`} data-control="from" value={source.from} {...hold} {...describe('from')}
-            onChange={(e) => { const from = e.target.value; if (isFrom(from) && ways.includes(from)) chooseFrom(from); }}>
-            {FROMS.filter((f) => ways.includes(f) || f === source.from).map((f) => <option key={f} value={f}>{FROM_NAMES[f]}</option>)}
+          <select id={`${id}-from`} data-control="from" value={way} {...hold} {...describe('from')}
+            onChange={(e) => { const to = e.target.value; if (isWay(to) && ways.includes(to)) chooseWay(to); }}>
+            {WAYS.filter((w) => ways.includes(w) || w === way).map((w) => <option key={w} value={w}>{WAY_NAMES[w]}</option>)}
           </select>
           {at === 'from' ? message : null}
         </div>
@@ -409,6 +420,30 @@ export function goneRecords(actions: readonly AutomationAction[]): Record<string
     });
   });
   return gone;
+}
+
+/**
+ * The typed values with nothing typed yet, by place: a line not filled in, which the check would take as emptying the
+ * field. The page marks each at its `Value` and holds Save back until a value is typed or `Empty` is chosen.
+ */
+export function unfilledValues(actions: readonly AutomationAction[]): Record<string, string> {
+  const marks: Record<string, string> = {};
+  actions.forEach((action, n) => {
+    if (action.kind === 'email' || !Array.isArray(action.values)) return;
+    action.values.forEach(({ source }, m) => {
+      if (unfilled(source)) marks[`actions.${n}.values.${m}`] = M.fixed;
+    });
+  });
+  return marks;
+}
+
+/**
+ * An action as the designer opens it: a typed value of blank text, which a design saved before `Empty` was a choice could
+ * hold, emptied the field, so it opens as `Empty`.
+ */
+export function openedAction(action: AutomationAction): AutomationAction {
+  if (action.kind === 'email' || !Array.isArray(action.values)) return action;
+  return { ...action, values: action.values.map((v) => (unfilled(v.source) ? { ...v, source: { from: 'fixed', value: null } } : v)) };
 }
 
 const isLinkRef = (v: unknown): v is LinkRef => typeof v === 'object' && v !== null && typeof (v as { id?: unknown }).id === 'string';
