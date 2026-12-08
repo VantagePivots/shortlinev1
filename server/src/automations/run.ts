@@ -35,7 +35,10 @@ interface Running {
   /** The names an email gives: the automation's, its app's and its account's. */
   names: { automation: string; app: string; account: string };
   table: TableDef; tables: ReadonlyMap<string, TableDef>;
-  /** The record the run is for, as `readExact` read it; a formula that cannot be worked out is not among its values. None for a run with no record. */
+  /**
+   * The record the run is for, as `readExact` read it, and read again after an action changed it; a formula that cannot
+   * be worked out is not among its values. None for a run with no record.
+   */
   values: Record<string, ExportValue>;
   /** The account's day, read when an action first needs it. */
   today(): Promise<string>;
@@ -43,8 +46,11 @@ interface Running {
   shown(): Readonly<Record<string, string>>;
 }
 
-/** An action's outcome before it is keyed by its action; `uncounted` as for `Ended`. */
-interface Did { status: 'done' | 'failed'; text: string; uncounted?: true }
+/**
+ * An action's outcome before it is keyed by its action; `uncounted` as for `Ended`. `changedOwn`: it changed the run's own
+ * record, so an action after it reads the record again.
+ */
+interface Did { status: 'done' | 'failed'; text: string; uncounted?: true; changedOwn?: true }
 
 /** How far a run got: the action in hand, and the outcomes written once its actions are reached (until then, its stored ones stand). */
 interface Progress { actionId: string | null; outcomes: RunOutcome[] | null }
@@ -146,15 +152,20 @@ async function carryOut(deps: WorkerDeps, run: ClaimedRun, progress: Progress): 
     if (trigger.kind !== 'schedule') return { status: 'stopped', note: RUN_MESSAGES.changedSince };
   }
 
-  let values: Record<string, ExportValue> = {};
-  if (run.recordId !== null) {
+  // The run's record as it is now, or how the run ends when it cannot be read.
+  const readRecord = async (recordId: string): Promise<{ values: Record<string, ExportValue> } | { ended: Ended }> => {
     try {
-      values = (await store.readExact(ctx, table, run.recordId)).values;
+      return { values: (await store.readExact(ctx, table, recordId)).values };
     } catch (err) {
       if (!(err instanceof AppError) || err.code === 'busy') throw err;
-      if (err.code === 'not_found') return { status: 'stopped', note: RUN_MESSAGES.recordGone };
-      return { status: 'failed', note: err.message };
+      return { ended: err.code === 'not_found' ? { status: 'stopped', note: RUN_MESSAGES.recordGone } : { status: 'failed', note: err.message } };
     }
+  };
+  let values: Record<string, ExportValue> = {};
+  if (run.recordId !== null) {
+    const read = await readRecord(run.recordId);
+    if ('ended' in read) return read.ended;
+    values = read.values;
   }
   let day: Promise<string> | undefined;
   let shown: Record<string, string> | undefined;
@@ -163,12 +174,13 @@ async function carryOut(deps: WorkerDeps, run: ClaimedRun, progress: Progress): 
     deps, run, auto: ctx, accountId: auto.account_id, table, tables, values,
     names: { automation: auto.name, app: auto.app_name, account: auto.account_name },
     today: () => (day ??= accountTimeZone(pool, auto.account_id).then((zone) => todayIn(zone, now()))),
-    shown: () => (shown ??= shownValues(table, tables, values)),
+    shown: () => (shown ??= shownValues(table, tables, running.values)),
   };
 
   const outcomes: RunOutcome[] = [];
   progress.outcomes = outcomes;
-  for (const [n, action] of checked.automation.actions.entries()) {
+  const actions = checked.automation.actions;
+  for (const [n, action] of actions.entries()) {
     const actionId = action.id === '' ? String(n) : action.id;
     const earlier = run.outcomes.find((o) => o.actionId === actionId && o.status === 'done');
     if (earlier) {
@@ -191,6 +203,13 @@ async function carryOut(deps: WorkerDeps, run: ClaimedRun, progress: Progress): 
     progress.actionId = null;
     outcomes.push({ actionId, status: did.status, text: did.text });
     if (did.status === 'failed') return { status: 'failed', note: null, ...(did.uncounted ? { uncounted: true as const } : {}) };
+    // The next action works from the record as this one left it, as a Run again from here would.
+    if (did.changedOwn && run.recordId !== null && n < actions.length - 1) {
+      const read = await readRecord(run.recordId);
+      if ('ended' in read) return read.ended;
+      running.values = read.values;
+      shown = undefined;
+    }
   }
   return { status: 'done', note: null };
 }
@@ -278,7 +297,8 @@ async function act(r: Running, action: StoredAction, cause: WriteCause): Promise
   const { set, add, parts } = await settings(r, action.values, target);
   try {
     const changed = await store.changeFor(r.auto, target, targetId, { set, add }, cause);
-    return { status: 'done', text: changed.already ? RUN_MESSAGES.alreadyDone : runWords.changed(target.name, changed.label, parts) };
+    const own = target.id === r.table.id && targetId === r.run.recordId;
+    return { status: 'done', text: changed.already ? RUN_MESSAGES.alreadyDone : runWords.changed(target.name, changed.label, parts), ...(own ? { changedOwn: true as const } : {}) };
   } catch (err) {
     return { status: 'failed', text: refused(err, target, 'update') };
   }

@@ -149,6 +149,30 @@ test('a mail provider that refuses twenty times in a row does not turn the autom
     .toEqual({ enabled: true, off_reason: null, failed_in_a_row: 0 });
 });
 
+test('an action sees what the action before it changed on the run\'s record: a first delivery and a Run again send the same words', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'Close finished', { trigger: { kind: 'reaches' }, filter: { match: 'all', conditions: [{ fieldId: m.f.status, op: 'is', value: 'Done' }] },
+    actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: m.f.closedOn, source: { from: 'today' } }] },
+      { id: '', kind: 'add', tableId: m.history.id, values: [{ fieldId: m.f.hMachine, source: { from: 'field', fieldId: m.f.machine } }, { fieldId: m.f.hDay, source: { from: 'field', fieldId: m.f.closedOn } }] },
+      { id: '', kind: 'email', to: typed('office@example.com'), subject: '{Title} closed on {Closed on}', body: 'Closed on {Closed on}' }] });
+  await order(m, { [m.f.status]: 'Done' });
+  // The first delivery's provider refuses the mail, and keeps what it was given.
+  const given: string[] = [];
+  const refusing: Mailer = { send: async (msg) => { given.push(`${msg.subject} | ${msg.text}`); throw new Error('refused'); } };
+  const first = new Worker({ pool: m.h.pool, mailer: refusing, now: () => NOW, log: quiet, store: new RecordStore(m.h.pool, authorize, { watch: m.h.outbox, now: () => NOW }) });
+  await first.drain();
+  expect((await last(m))[0]).toBe('failed');
+  // The copy made by the second action holds the day the first one set.
+  expect((await m.store.list(m.ctx, m.history, {})).items.map((r) => r.values[m.f.hDay])).toEqual(['2026-12-10']);
+  const failed = (await listRuns(m.h.pool, m.store, m.ctx, {})).runs[0]!;
+  await runAgain(m.h.pool, m.store, m.ctx, failed.id, m.h.outbox);
+  const before = m.h.mailer.sent.length;
+  await m.h.worker.drain();
+  const again = m.h.mailer.sent.slice(before).map((msg) => `${msg.subject} | ${msg.text}`);
+  expect(given).toEqual([`Hydraulic leak closed on 2026-12-10 | Closed on 2026-12-10\n\nSent by the automation "Close finished" in the Farm app.`]);
+  expect(again).toEqual(given);
+});
+
 test('a mail provider that never answers is given up on, and the run fails as for a refusal', async () => {
   const m = await buildFarm(makeHarness);
   await m.automate(m.orders, 'New work order', mail(typed('a@example.com')));
