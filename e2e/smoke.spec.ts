@@ -3609,6 +3609,7 @@ function fillBlanks(row: string): string {
 }
 
 test('the cap: a line as it nears, an add refused in the grid and in a form with nothing lost, room again after a delete', async ({ page, request }, info) => {
+  test.slow(); // many saves, reloads and two screenshots
   const email = await signUp(page, request, info, 'Calaway Farms');
   await newApp(page, info, 'Shop');
   await newTable(page, info, 'Machines');
