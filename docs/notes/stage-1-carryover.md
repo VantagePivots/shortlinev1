@@ -13,6 +13,8 @@ Items deliberately left for later stages.
 - The limit of three uploads at once per person is counted in one server process's memory, and each process runs its own sweeper (harmless: removals can be repeated), so both need a look before there is more than one process. Opening the disk store also clears its temporary folder, so two server processes sharing one `FILES_DIR` would cut off each other's unfinished uploads.
 - The export folder is the system's temporary folder (`AppDeps.exportDir` in tests). Each export is one file in a folder of its own there (`shortline-export-…`) for as long as it takes to make and send, removed when its answer ends. A start removes only export folders last changed more than an hour ago, each on its own (a link of that name judged by itself, so one whose target is gone is removed), logging any it cannot remove and starting regardless, so two server processes sharing a temporary folder do not clear each other's files, and a folder left by a crash stays until a start more than an hour later.
 - The page saves nothing from an export answer that lacks `X-File-Size` or whose bytes do not match it (`The file didn't arrive whole, so it was not saved. Try again.`), so a proxy in front of the API must pass `X-File-Size` and must not hold an export's answer back until it is whole.
+- The automation email limit is one number for every account (`AUTOMATION_LIMITS.mailsPerDay`, 200 a day); a mail provider's own rate limits and its bounces are still to meet.
+- An account whose time zone is changed has its schedules follow at the next tick, and a schedule whose time already passed that day in the new zone can run twice that day or not at all.
 
 ## Formulas, later
 
@@ -134,6 +136,33 @@ Items deliberately left for later stages.
 - Deleting a record deletes the values and files of fields its role hides, counted nowhere in the question.
 - A file opened in its own tab while seeing as a role is fetched as the designer.
 - `Print` is hidden without the export right, and a person who can read a report on screen can still print the screen.
+- Automations and roles, as stage 5 left them. Every automation route needs the right to design the app (`requireDesign`, with `'read'` for the three reads), and a role holder is refused each. The Automations section, the designer and the run log are drawn only for those the apps list says design the app, so not while seeing the app as a role. An automation reads and writes as the app (`automationContext`: a context with no `member`), so `authorize` must go on answering a context without `member` as unlimited. A save's answer holds nothing an automation read. A record an automation adds or changes carries the automation's id as `created_by` and `updated_by`, which is no person's id: a later stage that reads either as a person must expect an automation's id there. An outcome's words can name a record or a value, and only designers read the log. An email goes to whoever its design names, and where that is taken from a field (`An address held in a field`, `The person in a field`), anyone who may change that field chooses who is sent the email's fields, fields their own role hides included. A person recipient is emailed only while they are one of the app's people, and a person no longer in the account reads as an empty field.
+
+## Automations, later
+
+- Calling other systems (webhooks).
+- Text messages.
+- Approvals.
+- A formula as an action's value, and a link set to the record the automation ran for.
+- An action that sets a Person field.
+- A dry run of an automation on a chosen record.
+- A schedule that runs once when any record meets its conditions.
+- An email's bounce. Today a mail the provider took is `Sent`, whatever became of it.
+- An email in anything but plain text.
+- A literal `{Name}` in an email that is also a field's name: it is always replaced.
+- Copying a record's files.
+- `Select all` in `Only when one of these changes`.
+- Turning an automation on or off from the app page's list (today only in the designer).
+- A filter of the run log by record and by day.
+- A run log entry that links to the records its actions wrote (it names them in words).
+- A `date` trigger looks at the records whose date is the due day when the tick comes: a date changed after that day's time has passed gets no run for that day.
+- `changed` and `reaches` are judged when the record itself is saved: a lookup or rollup that changes because another table's record did sets nothing off.
+- An automation that adds a load's weight to its farm unit does not take it back when the load is changed or deleted; a rollup field is the tool for a total that follows its records.
+- A save that sends a list of files for an attachment field counts as a change even when the list is the same.
+- A run's actions are run for the record as it is when the worker takes the run, a moment after the save, not as it was at the save.
+- Runs are run in the order they were queued by one server process; with more than one process two runs for one record can run out of order.
+- A server stopped between sending an email and noting it sends that one email again when the run is taken again.
+- Each tick reads every date and schedule automation of every account (one indexed statement); at many thousands of accounts it should read only the automations whose time of day lies in the tick's window.
 
 ## Before real users
 
@@ -170,15 +199,18 @@ Items deliberately left for later stages.
 - A made export file waiting to be sent to a client that has stopped reading stays on disk, with its file open, for as long as the connection stays up (ten stalled downloads were ten files at once): its place among the three is given back once it is made, but nothing in the app ends a stalled send. The proxy in front of the server should (a send timeout), or a limit goes in with the per-account export limit.
 - Exports and the home page, measured on the development machine (two cores) against a server started with `tsx`, over a list of 50,000 records and 30 fields (12 text, 8 number, 3 date, 2 checkbox, 2 choice, a link, a formula and a lookup), sorted by a date and a number, each from request to last byte: the CSV export (27.0 MB) took 2.6 to 3.6 s and the `.xlsx` export (6.8 MB) 3.9 to 4.9 s. On a freshly started server the peak resident memory went from 109 MB idle to 309 MB after the first export and 344 MB after the eighth (four of each). With the heap held to 64 MB (`--max-old-space-size=64`) the exports still finished (CSV 5.7 to 7.0 s, `.xlsx` 14.9 to 15.7 s, peak 251 to 261 MB), so the memory is the runtime's own room. Only one size was measured (50,000 records), so how the peak changes with a report's size is not known. Page 1 of the same report took 63 to 72 ms. An export holds one database connection for as long as its records take to read. A server process makes at most three files at once, and one account can take all three; a limit per account belongs with the limit on concurrent record reads, and more than one server process multiplies the three. Eight tiles opening at once (sixteen requests sent together from another process on the same machine, four lists and four summaries over one table) were all answered in 95 to 144 ms over 5,000 records, where the eight runs took 13 to 28 ms each alone, and in 405 to 553 ms over 50,000 records, where they took 33 to 170 ms each alone (639 ms one after another). LibreOffice 24.2 reads the 50,000-record workbook as written: all 1,500,030 cells equal the CSV's (once the CSV's byte-order mark and guarding apostrophes are set aside), and `unzip -t` finds no fault in it; a CSV's guarded text opens there as text with its apostrophe, never worked out.
 - Still to check in real programs and on real devices: an exported `.xlsx` and CSV opened in Excel (Windows and Mac), Numbers and Google Sheets (both files; the text that looks like a formula; a number of 16 or more digits; dates); that an iPhone's Safari saves the file from `Export`, offers to open it and keeps the spaces of its name (the WebKit the browser tests run downloads it with each space as `_`); printing to a real printer and through AirPrint from an iPhone, and whether Safari repeats a group's `(continued)` head on paper (where a browser does not, a group that runs over a sheet is not named again); a chart with VoiceOver and TalkBack.
+- Automations, measured on the development machine (two cores, with other work running beside it, load average 7 to 9) against a server started with `tsx`, statements read from the server's log with `log_statement` on in a scratch database, six runs each after one to warm up. A load saved through `POST /api/tables/:tableId/records`: with no automation on its table, 11 to 43 ms and 12 statements; with one automation with no conditions, 18 to 59 ms and 13 statements (the run's enqueue is the one more); with ten automations each with three conditions on formulas (Net > 0, Tons > 1, Heavy ticked), 24 to 53 ms and 14 statements (one statement judges all ten after the insert, one queues their runs). Some samples of the last two counted one to seven statements more: the worker's, taking the run as the save answered. From a save's answer to its run being `done`: 11 to 40 ms for the one automation, and 117 to 405 ms for the last of the ten runs. A schedule matching 1,000 records (each run setting a date field to today): 10.3 s from its tick to its last record's run being done, 1,001 runs (the finding run and one for each record), all `Done`. With no automation at all a server sends 18 statements a minute when idle: one each 5 seconds for the worker's pass (12) and six for the tick. Not measured: a second server process, a real mail provider, a save on a table whose conditions use a lookup or rollup over many records.
+- Each server process runs its own worker and tick (the tick's advisory lock keeps two from queueing the same minute, and `skip locked` two from taking one run), but a second process has not been run. The tick and the log's sweep each run once when the server starts as well as every minute and every hour.
+- The worker's runs share the pool of ten connections with requests, and a tick holds one connection for its lock while it reads with another, so two of the ten for the length of a tick.
+- The log's hourly sweep numbers every run of every app (`row_number() over (partition by app_id order by id desc)` over the whole table) to keep 10,000 an app; with many accounts it should walk app by app.
+- A schedule that runs for each record finds its records as a report does: at 100,000 records it reads and sorts them all before taking the first 1,000.
+- The `/api/dev/…` routes (the last email, `settle`, `tick` and `mail-refused`) exist only with `SHORTLINE_DEV=1`.
 
 ## Stage 7 (import)
 
 - Attachments in import.
 - Imported dates must be held to years 1 to 9999. A date column can hold dates outside them, and a list sorted by a date field holding one fails after its first page.
-
-## Stage 6 (automations)
-
-- A save of an automation whose body, checked again under the locks, reads or writes a table it did not lock (what it reads through changed between the first check and the locks) is answered `busy` (`Someone else is changing this app. Try again.`) and writes nothing, so an automation never stores a table it uses that its save did not hold.
+- Records imported through `RecordStore` set off automations like any others, 50,000 imported records being 50,000 runs. Import needs to say whether it does, or to write without the watcher.
 
 ## Known limits
 
@@ -234,3 +266,12 @@ Items deliberately left for later stages.
 - In a person picker a role holder reads the email of anyone who gave no name, and the email beside the name of anyone whose name another person of the app shares.
 - A gone link given by a form is told to the owner together with their other problems on the form, not on its own after them.
 - While a designer sees an app as a role, the pages show what the role's people may do (New record, Save, Delete, forms) as the role allows it; every write to what the role can see is refused 403 in the words `You are seeing this app as a role, so nothing can be changed.`, with what was typed kept and no `Reload`; a write to what the role cannot see is not found, as it is for the role's people.
+- A save of an automation whose body, checked again under the locks, reads or writes a table it did not lock (what it reads through changed between the first check and the locks) is answered `busy` (`Someone else is changing this app. Try again.`) and writes nothing, so an automation never stores a table it uses that its save did not hold.
+- An automation's runs are delivered at least once and each write once. A run left by a stopped server is taken again ten minutes after it was claimed.
+- A failed run is run again as the automation is now. An email's recipients are noted by their place in its list, so a list or an address changed before `Run again` can skip the wrong one. A mail provider that delivers after the 30-second timeout leaves that mail uncounted, the run failed, and `Run again` sends it again.
+- `Run again` on a schedule's run that found its records queues only the records not already queued for that day.
+- Deleting an automation deletes its run log.
+- A schedule's day of the month past the month's end runs on its last day. A time of day the clocks skip runs just after the gap, and one they repeat runs once. A server down for more than 24 hours over a schedule's time does not run that morning. The tick comes up to a minute after the time of day.
+- Deleting an automation while a tick is queueing it fails that minute's tick, and the next tick queues what it missed. An automation whose stored trigger cannot be read is not ticked, and the server's log warns of it at every tick.
+- Three more rare deadlocks answer `busy` or are tried again: a run's write racing the delete of its own automation; an automation's save racing a delete of a table it names; two runs writing the same two records in opposite orders.
+

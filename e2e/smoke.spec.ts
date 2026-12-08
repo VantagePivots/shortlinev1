@@ -2731,3 +2731,108 @@ test.describe(() => {
     await expect(page.getByRole('button', { name: 'Run again' })).toHaveCount(0);
   });
 });
+
+test.describe(() => {
+  // The account's time zone is the browser's at sign-up: a zone where it is about midday, so 06:00 today has passed and tomorrow's has not.
+  test.use({ timezoneId: middayZone() });
+  const localDay = (page: Page) => page.evaluate(() => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()));
+  /** The minute before 06:00 and 06:00 itself, `days` days from today, in the browser's time zone, which is the account's. */
+  const sixOclock = (page: Page, days: number) => page.evaluate((d) => {
+    const now = new Date();
+    const six = new Date(now.getFullYear(), now.getMonth(), now.getDate() + d, 6, 0, 0);
+    return { from: new Date(six.getTime() - 60_000).toISOString(), to: six.toISOString() };
+  }, days);
+
+  test('automations by the clock: overdue work orders are emailed at 06:00 in the account\'s time zone, once each, and an email the provider refused is sent when its run is run again', async ({ page, request }, info) => {
+    await signUpAndOpenShop(page, request, info);
+    const made = await haulingApp(page);
+    const today = await localDay(page);
+    const to = `foreman+${info.project.name}-${Date.now()}@example.com`;
+    const orderOf = (title: string, status: string, due: string) => api<Made>(page, 'POST', `/api/tables/${made.orders}/records`,
+      { values: { [made.f.title]: title, [made.f.machine]: made.jd, [made.f.status]: status, [made.f.due]: due } });
+    await orderOf('Hydraulic leak', 'Open', addDays(today, -1));
+    await orderOf('Tyres', 'Done', addDays(today, -10));
+    await orderOf('Filter', 'Waiting', addDays(today, 1));
+
+    // The foreman designs the rule on the app page.
+    await page.goto(`/apps/${made.app}/automations/new`);
+    await page.getByLabel('Table', { exact: true }).selectOption({ label: 'Work Orders' });
+    await page.getByLabel('Automation name', { exact: true }).fill('Overdue work orders');
+    const trigger = page.getByRole('group', { name: 'Trigger', exact: true });
+    await trigger.getByLabel('Runs when', { exact: true }).selectOption({ label: 'On a schedule' });
+    await expect(trigger.getByLabel('Time of day', { exact: true })).toHaveValue('06:00');
+    await expect(trigger.getByText('Every day at 06:00', { exact: true })).toBeVisible();
+    for (const [n, fieldName, condition, choice] of [[1, 'Due', 'is before', null], [2, 'Status', 'is not', 'Done']] as const) {
+      await press(info, page.getByRole('button', { name: 'Add condition', exact: true }));
+      const line = page.getByRole('group', { name: `Condition ${n}`, exact: true });
+      await line.getByLabel('Field', { exact: true }).selectOption({ label: fieldName });
+      await line.getByLabel('Condition', { exact: true }).selectOption({ label: condition });
+      if (choice) await line.getByLabel('Choice', { exact: true }).selectOption({ label: choice });
+    }
+    await press(info, page.getByRole('button', { name: 'Add action', exact: true }));
+    const action = page.getByRole('group', { name: 'Action 1', exact: true });
+    await action.getByLabel('Does', { exact: true }).selectOption({ label: 'Send an email' });
+    await action.getByLabel('Address', { exact: true }).fill(to);
+    await action.getByLabel('Subject', { exact: true }).fill('Overdue: ');
+    await action.getByLabel('Field to insert', { exact: true }).selectOption({ label: 'Title' });
+    await press(info, action.getByRole('button', { name: 'Insert into Subject', exact: true }));
+    await expect(action.getByLabel('Subject', { exact: true })).toHaveValue('Overdue: {Title}');
+    await action.getByLabel('Message', { exact: true }).fill('Machine: {Machine}\nDue: ');
+    await action.getByLabel('Field to insert', { exact: true }).selectOption({ label: 'Due' });
+    await press(info, action.getByRole('button', { name: 'Insert into Message', exact: true }));
+    await expect(action.getByLabel('Message', { exact: true })).toHaveValue('Machine: {Machine}\nDue: {Due}');
+    if (isPhone(info)) {
+      await expectTall(page.locator('.automation-design select'));
+      await expectTall(page.locator('.automation-design button'));
+      await expectTall(page.locator('.automation-design input:not([type="checkbox"]), .automation-design textarea'));
+    }
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'automation-email');
+    await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+    const section = page.getByRole('region', { name: 'Automations', exact: true });
+    await expect(section.getByRole('group', { name: 'Overdue work orders, place 1 of 1', exact: true })).toContainText('Work Orders. On');
+
+    // This morning's 06:00 falls due: one work order is overdue and not done, and the foreman is emailed about it.
+    const morning = await sixOclock(page, 0);
+    expect(await api(page, 'POST', '/api/dev/automations/tick', { appId: made.app, ...morning })).toEqual({ queued: 1 });
+    await settle(page, made.app);
+    const read = async () => (await (await request.get(`/api/dev/last-email?to=${encodeURIComponent(to)}`)).json()) as { subject: string; text: string; fromName: string };
+    expect(await read()).toEqual({ to, fromName: 'Calaway Farms', subject: 'Overdue: Hydraulic leak',
+      text: `Machine: JD 8245R\nDue: ${addDays(today, -1)}\n\nSent by the automation "Overdue work orders" in the Shop app.` });
+    // The same morning again queues nothing: each due run is one run.
+    expect(await api(page, 'POST', '/api/dev/automations/tick', { appId: made.app, ...morning })).toEqual({ queued: 0 });
+
+    await press(info, section.getByRole('link', { name: 'Run log', exact: true }));
+    const entries = page.getByRole('article');
+    await expect(entries).toHaveCount(2);
+    await expect(entries.nth(0)).toContainText(`Done: Sent to ${to}.`);
+    await expect(entries.nth(0).getByRole('link', { name: 'Open Hydraulic leak', exact: true })).toBeVisible();
+    await expect(entries.nth(1)).toContainText('Done: 1 record matched. It has a run of its own.');
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'run-log-morning');
+
+    // Tomorrow's 06:00, with the mail provider refusing the foreman's address: the run fails and says which email.
+    await api(page, 'PUT', '/api/dev/mail-refused', { to, refused: true });
+    expect(await api(page, 'POST', '/api/dev/automations/tick', { appId: made.app, ...(await sixOclock(page, 1)) })).toEqual({ queued: 1 });
+    await settle(page, made.app);
+    await page.getByLabel('Result', { exact: true }).selectOption({ label: 'Failed' });
+    await expect(entries).toHaveCount(1);
+    await expect(entries.first()).toContainText(`Failed: The email to ${to} could not be sent.`);
+    await shot(page, info, 'run-log-failed');
+    // The provider takes mail again; the run is run again from the log, and the email arrives.
+    await api(page, 'PUT', '/api/dev/mail-refused', { to, refused: false });
+    await press(info, entries.first().getByRole('button', { name: 'Run again', exact: true }));
+    await expect(page.locator('.run-log [role="status"]')).toHaveText('It will run again shortly.');
+    await settle(page, made.app);
+    await page.getByLabel('Result', { exact: true }).selectOption({ label: 'Every result' });
+    await expect(entries).toHaveCount(4);
+    await expect(entries.locator('.run-status')).toHaveText(['Done', 'Done', 'Done', 'Done']);
+    expect((await read()).subject).toBe('Overdue: Hydraulic leak');
+
+    // Reopened, the email reads as it was written.
+    await page.goto(`/apps/${made.app}`);
+    await press(info, section.getByRole('link', { name: 'Edit Overdue work orders', exact: true }));
+    await expect(page.getByRole('group', { name: 'Action 1', exact: true }).getByLabel('Subject', { exact: true })).toHaveValue('Overdue: {Title}');
+    await expect(page.getByRole('group', { name: 'Action 1', exact: true }).getByLabel('Message', { exact: true })).toHaveValue('Machine: {Machine}\nDue: {Due}');
+  });
+});
