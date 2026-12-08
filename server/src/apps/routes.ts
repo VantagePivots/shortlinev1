@@ -1,22 +1,29 @@
 import type { FastifyInstance } from 'fastify';
+import { TEMPLATE_MESSAGES } from '@shortline/shared/templates';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { authorize, isSeeingAs, seeingAsRefusal } from '../access/authorize.js';
 import { resolveAppContext, type Caller } from '../access/context.js';
 import { appMembers, appPeople, setMemberRole } from '../accounts/people.js';
 import { isUuid, notFound, validateName } from '../lib/common.js';
-import { storeError } from '../records/store.js';
+import { RecordStore, storeError } from '../records/store.js';
 import { requireDesign } from '../schema/service.js';
+import { applyTemplate, summaryOf } from '../templates/apply.js';
+import { TEMPLATES, templateOf } from '../templates/index.js';
 import { readHome, saveHome } from './home.js';
 import {
   addAdmin, createApp, deleteApp, listAdmins, listApps, removeAdmin, renameApp,
 } from './service.js';
 
 const nameOf = (body: unknown): unknown => (body as { name?: unknown } | null | undefined)?.name;
+const templateIn = (body: unknown): unknown => (body as { template?: unknown } | null | undefined)?.template;
 
 export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool }): void {
   const { pool } = deps;
+  const store = new RecordStore(pool, authorize, { log: app.log });
   const guard = { preHandler: app.requireUser };
+
+  app.get('/api/templates', guard, async () => TEMPLATES.map(summaryOf));
 
   app.get('/api/apps', guard, async (req) => {
     try {
@@ -28,7 +35,12 @@ export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool }): v
 
   app.post('/api/apps', guard, async (req, reply) => {
     if (!req.me.isOwner) throw new AppError('forbidden', 'Only the account owner can create apps');
-    const created = await createApp(pool, req.me.accountId, validateName(nameOf(req.body), 'App'));
+    const name = validateName(nameOf(req.body), 'App');
+    const sent = templateIn(req.body);
+    if (sent === undefined || sent === null) return reply.status(201).send(await createApp(pool, req.me.accountId, name));
+    const template = templateOf(sent);
+    if (!template) throw new AppError('invalid', 'Some fields need attention', { template: TEMPLATE_MESSAGES.unknown });
+    const { app: created } = await applyTemplate(pool, store, req.me, template, name);
     return reply.status(201).send(created);
   });
 

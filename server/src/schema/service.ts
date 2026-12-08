@@ -13,7 +13,12 @@
 // their foreign keys would take it anyway; a role create `for no key update`, so two creates count one after the other); a field or table delete, whose role writes change no key, does not (taking
 // it there, after its table rows, would break the order). A save of an app's home list takes the app's row, then the
 // chosen reports' rows in id order, then its home rows; a report, table or app delete reaches home rows last, through
-// the foreign key. Report writes take the table's row and then their own; no call takes a report row and then a table
+// the foreign key. Then core.example_records rows, last of all: a table or app delete reaches them through the foreign
+// key, applying a template inserts them as its last step (it takes design rows only of the app it is making, which no
+// other transaction sees until it commits; a design call given a client inside a transaction joins it and inherits the
+// caller's lock order, its locks added to those the caller holds), and removing examples deletes them holding no other
+// design row.
+// Report writes take the table's row and then their own; no call takes a report row and then a table
 // or field row. Deleting a field takes its table's row and the field's row (lockField) and then every report row of
 // that table (reportsWithoutField); deleting a table removes its own fields, forms and reports through the foreign
 // keys, last, while holding the table's row. A call that touches two tables locks both core.tables rows in id order; changing a formula's text locks
