@@ -48,6 +48,20 @@ test('an automation is made last in its app, read back as it was written, change
   expect((await listAutomations(m.h.pool, m.ctx)).map((a) => a.name)).toEqual(['Overdue work orders']);
 });
 
+test('two saves of one automation from the same version at once, 20 times: one is written, the other is told someone else saved it', async () => {
+  const m = await buildFarm(makeHarness);
+  const a = await m.automate(m.loads, 'Add net', addNet(m));
+  for (let round = 0; round < 20; round++) {
+    const version = round + 1;
+    const save = (name: string) => updateAutomation(m.h.pool, m.store, m.ctx, a.id, { ...input(a), name, version });
+    const racing = await Promise.allSettled([save(`Net ${round} A`), save(`Net ${round} B`)]);
+    expect([round, racing.map((r) => r.status).sort()]).toEqual([round, ['fulfilled', 'rejected']]);
+    expect(racing.find((r) => r.status === 'rejected')).toMatchObject({ reason: { code: 'conflict', message: CHANGED } });
+    const won = (racing.find((r) => r.status === 'fulfilled') as PromiseFulfilledResult<AutomationDef>).value;
+    expect([won.version, (await row(m, a.id)).version, (await row(m, a.id)).name]).toEqual([version + 1, version + 1, won.name]);
+  }
+});
+
 test('saving an automation on again starts its count of failed runs afresh; turning it off by hand forgets why it was off', async () => {
   const m = await buildFarm(makeHarness);
   const a = await m.automate(m.loads, 'Add net', addNet(m));
@@ -101,9 +115,14 @@ test('a body that does not fit is refused by place and writes nothing; names are
   expect((await m.h.pool.query('select name from core.automations order by position')).rows.map((r) => r.name)).toEqual(['Add net', 'Set machine']);
   // The 51st is refused; two creates racing for the 50th place: one gets it.
   for (let n = 3; n <= 49; n++) await m.automate(m.loads, `Rule ${n}`, addNet(m));
-  const racing = await Promise.allSettled([m.automate(m.loads, 'Fifty A', addNet(m)), m.automate(m.loads, 'Fifty B', addNet(m))]);
-  expect(racing.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
-  expect(racing.find((r) => r.status === 'rejected')).toMatchObject({ reason: { code: 'invalid', message: 'An app can have up to 50 automations' } });
+  for (let round = 0; round < 20; round++) {
+    const racing = await Promise.allSettled([m.automate(m.loads, `Fifty A ${round}`, addNet(m)), m.automate(m.loads, `Fifty B ${round}`, addNet(m))]);
+    expect([round, racing.map((r) => r.status).sort()]).toEqual([round, ['fulfilled', 'rejected']]);
+    expect(racing.find((r) => r.status === 'rejected')).toMatchObject({ reason: { code: 'invalid', message: 'An app can have up to 50 automations' } });
+    expect((await m.h.pool.query('select count(*)::int as n from core.automations where app_id = $1', [m.appId])).rows[0].n).toBe(50);
+    // The winner goes, so the next round races for the 50th place again.
+    await deleteAutomation(m.h.pool, m.ctx, (racing.find((r) => r.status === 'fulfilled') as PromiseFulfilledResult<AutomationDef>).value.id);
+  }
   await deleteApp(m.h.pool, m.appId);
   expect((await m.h.pool.query('select 1 from core.automations where app_id = $1', [m.appId])).rowCount).toBe(0);
 });

@@ -19,15 +19,21 @@
 // keys, last, while holding the table's row. A call that touches two tables locks both core.tables rows in id order; changing a formula's text locks
 // every core.tables row of its app in id order, since what depends on a formula can be on any table. A record table's
 // own lock is only taken while holding its core.tables row; a link's target record table is locked before the linking
-// table is altered, the same order a record delete takes them in. Taking them in any other order lets two design calls
-// deadlock. Each call re-checks, after taking its locks, that the table or field still belongs to the caller's app; one
-// that finds its app or table gone answers not_found.
+// table is altered, the same order a record delete takes them in. Automation rows (core.automations) come after home rows,
+// in id order, then core.automation_runs rows, then core.automation_effects rows. A save of an automation takes the
+// app's row (a create and a reorder), the core.tables row of every table it reads or writes in id order, then its own
+// row; a field or table delete only reads automations, under the table rows it already holds, before it writes any
+// report or role. A record write takes its record's row, then (for key share) the rows of the automations it sets off,
+// then the effect row of the run that made it; it takes no table, field, form, report or role row after those. Taking
+// them in any other order lets two design calls deadlock. Each call re-checks, after taking its locks, that the table
+// or field still belongs to the caller's app; one that finds its app or table gone answers not_found.
 import { randomUUID } from 'node:crypto';
 import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
 import { ATTACHMENT_CANT } from '@shortline/shared/files';
 import { PERSON_CANT } from '@shortline/shared/roles';
 import { checkFormula, formulaErrorText, recordNameField } from '@shortline/shared/formula';
 import { authorize, isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
+import { automationsBlockingField, automationsBlockingTable } from '../automations/uses.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { formsLacking } from '../forms/lacking.js';
@@ -244,6 +250,7 @@ export async function deleteTable(pool: Pool, ctx: AccessContext, tableId: strin
     if ((await linkTargetsOf(client, id)).some((t) => !targets.includes(t))) throw appChanging();
     const dependents = await dependentsOfTable(client, id);
     if (dependents.length > 0) throw new AppError('conflict', `Other fields depend on this table: ${dependents.join(', ')}`);
+    await automationsBlockingTable(client, id);
     for (const target of targets) {
       if (locked.has(target)) await client.query(`lock table ${qualified(ctx.accountId, target)} in share row exclusive mode`);
     }
@@ -520,6 +527,7 @@ export async function deleteField(pool: Pool, ctx: AccessContext, fieldId: strin
     const current = await lockField(client, ctx, fieldId);
     const dependents = await dependentsOfField(client, current.id);
     if (dependents.length > 0) throw new AppError('conflict', `Other fields depend on this field: ${dependents.join(', ')}`);
+    await automationsBlockingField(client, ctx.appId, current.id);
     await reportsWithoutField(client, current.table_id, current.id);
     await rolesWithoutField(client, ctx.appId, current.table_id, current.id);
     if (hasColumn(current.type)) {

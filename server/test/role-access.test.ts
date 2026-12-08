@@ -6,6 +6,7 @@ import { authorize } from '../src/access/authorize.js';
 import { resolveAppContext, resolveTableContext } from '../src/access/context.js';
 import { ruleFragment } from '../src/access/roleAccess.js';
 import { addAdmin, removeAdmin } from '../src/apps/service.js';
+import { createAutomation } from '../src/automations/service.js';
 import { holdPlace, setMemberRole } from '../src/accounts/people.js';
 import { Params } from '../src/records/params.js';
 import { deleteRole, readRole, updateRole } from '../src/roles/service.js';
@@ -355,6 +356,8 @@ test('a member with no role gets the same 404 as another account on every route 
   const report = (await k.as(w)('POST', `/api/tables/${wo}/reports`, { name: 'Titles', kind: 'list', filter: { match: 'all', conditions: [] }, columns: [w.f.title], sort: [], groupBy: null, totals: [] })).json().id as string;
   const form = (await k.as(w)('POST', `/api/tables/${wo}/forms`, { name: 'Entry', fields: [{ fieldId: w.f.title }] })).json().id as string;
   const body = { name: 'X', tables: {} };
+  const auto = await createAutomation(w.h.pool, w.store, w.ctx, wo, { name: 'Close', enabled: true, trigger: { kind: 'added' }, filter: { match: 'all', conditions: [] },
+    actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: w.f.status, source: { from: 'fixed', value: 'Done' } }] }] });
   const reads: [string, string][] = [
     ['GET', `/api/apps/${app}/tables`], ['GET', `/api/apps/${app}/forms`], ['GET', `/api/apps/${app}/reports`], ['GET', `/api/apps/${app}/home`], ['GET', `/api/apps/${app}/people`],
     ['GET', `/api/tables/${wo}`], ['GET', `/api/tables/${wo}/records`], ['GET', `/api/tables/${wo}/records/${k.o.leak.id}`], ['GET', `/api/tables/${wo}/forms`],
@@ -368,6 +371,8 @@ test('a member with no role gets the same 404 as another account on every route 
     ['PATCH', `/api/reports/${report}`, {}], ['DELETE', `/api/reports/${report}`], ['PUT', `/api/apps/${app}/home`, { reportIds: [], version: 1 }],
     ['GET', `/api/apps/${app}/roles`], ['POST', `/api/apps/${app}/roles`, body], ['GET', `/api/roles/${role}`], ['PATCH', `/api/roles/${role}`, { ...body, version: 1 }], ['DELETE', `/api/roles/${role}`],
     ['GET', `/api/apps/${app}/members`], ['PUT', `/api/apps/${app}/members/${k.people.dana.userId}`, { role: null }], ['GET', `/api/apps/${app}/admins`],
+    ['GET', `/api/apps/${app}/automations`], ['POST', `/api/tables/${wo}/automations`, {}], ['GET', `/api/automations/${auto.id}`],
+    ['PATCH', `/api/automations/${auto.id}`, {}], ['DELETE', `/api/automations/${auto.id}`], ['PUT', `/api/apps/${app}/automations/order`, { ids: [auto.id] }],
   ];
   // Routes that address a file or a form's record by its own id.
   const photos = (await addField(w.h.pool, w.ctx, wo, { name: 'Photos', type: 'attachment' })).id;

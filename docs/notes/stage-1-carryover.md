@@ -176,6 +176,10 @@ Items deliberately left for later stages.
 - Attachments in import.
 - Imported dates must be held to years 1 to 9999. A date column can hold dates outside them, and a list sorted by a date field holding one fails after its first page.
 
+## Stage 6 (automations)
+
+- A save of an automation whose body, checked again under the locks, reads or writes a table it did not lock (what it reads through changed between the first check and the locks) is answered `busy` (`Someone else is changing this app. Try again.`) and writes nothing, so an automation never stores a table it uses that its save did not hold.
+
 ## Known limits
 
 - Dropped fields still count toward Postgres's 1,600-column limit per table.

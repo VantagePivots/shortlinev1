@@ -1,6 +1,7 @@
 import { removeAdmin, addAdmin } from '../src/apps/service.js';
 import { setMemberRole } from '../src/accounts/people.js';
 import { saveHome } from '../src/apps/home.js';
+import { createAutomation } from '../src/automations/service.js';
 import { createForm } from '../src/forms/service.js';
 import { createReport } from '../src/reports/service.js';
 import { deleteRole } from '../src/roles/service.js';
@@ -37,7 +38,9 @@ async function setup() {
   await saveHome(w.h.pool, w.ctx, { reportIds: [r.shows, r.costs, r.machines], version: 1 });
   const form = (await createForm(w.h.pool, w.store, w.ctx, wo, { name: 'Job', fields: [entry(f.title, { required: true }), entry(f.status), entry(k.assigned)] })).id;
   const photos = (await addField(w.h.pool, w.ctx, wo, { name: 'Photos', type: 'attachment' })).id;
-  return { k, w, f, wo, r, form, photos };
+  const auto = await createAutomation(w.h.pool, w.store, w.ctx, wo, { name: 'Close', enabled: true, trigger: { kind: 'added' }, filter: { match: 'all', conditions: [] },
+    actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: f.status, source: { from: 'fixed', value: 'Done' } }] }] });
+  return { k, w, f, wo, r, form, photos, auto };
 }
 
 test('a designer seeing the app as a role, as one of its people, is answered exactly as that person is', async () => {
@@ -76,7 +79,7 @@ test('a designer seeing the app as a role, as one of its people, is answered exa
 });
 
 test('every read of the app is answered to the designer seeing as a person byte for byte as that person is answered', async () => {
-  const { k, w, wo, r, form, photos } = await setup();
+  const { k, w, wo, r, form, photos, auto } = await setup();
   const file = await storedFile(w.h, { accountId: w.ctx.accountId, tableId: wo, fieldId: photos, uploadedBy: w.ctx.userId, recordId: k.o.leak.id });
   const theirs = await storedFile(w.h, { accountId: w.ctx.accountId, tableId: wo, fieldId: photos, uploadedBy: w.ctx.userId, recordId: k.o.seat.id });
   const asMiguel = seeing(k, w.cookie, k.roles.crew.id, k.people.miguel.userId);
@@ -92,6 +95,7 @@ test('every read of the app is answered to the designer seeing as a person byte 
     ['GET', `/api/apps/${w.appId}/people`], ['GET', `/api/apps/${w.appId}/members`], ['GET', `/api/apps/${w.appId}/roles`], ['GET', `/api/roles/${k.roles.crew.id}`],
     ['GET', `/api/apps/${w.appId}/admins`], ['GET', `/api/tables/${wo}/files/count`], ['GET', `/api/files/${file}`], ['GET', `/api/files/${theirs}`],
     ['POST', `/api/tables/${wo}/reports/preview`, { name: 'X', ...list({ columns: [w.f.title] }) }],
+    ['GET', `/api/apps/${w.appId}/automations`], ['GET', `/api/automations/${auto.id}`],
   ];
   const answer = (res: { statusCode: number; body: string; headers: Record<string, unknown> }) =>
     [res.statusCode, res.headers['content-type'], res.headers['content-disposition'], res.body];
@@ -125,14 +129,14 @@ test('nothing can be changed while seeing as a role, in the role\'s own rights o
 });
 
 test('every write route of the app is refused in the same words while seeing as a role that may do everything, and nothing is written', async () => {
-  const { k, w, f, wo, r, form, photos } = await setup();
+  const { k, w, f, wo, r, form, photos, auto } = await setup();
   const owner = k.as(w);
   /** What the owner reads of the app: everything a write could change. */
   const state = async () => {
     const out: unknown[] = [];
     for (const url of [`/api/apps`, `/api/apps/${w.appId}/tables`, `/api/tables/${wo}/records?limit=200`, `/api/tables/${w.equipment.id}/records`, `/api/apps/${w.appId}/forms`,
       `/api/forms/${form}`, `/api/apps/${w.appId}/reports`, `/api/apps/${w.appId}/home`, `/api/apps/${w.appId}/roles`, `/api/roles/${k.roles.office.id}`,
-      `/api/apps/${w.appId}/members`, `/api/apps/${w.appId}/admins`, `/api/tables/${wo}/files/count`]) out.push([url, (await owner('GET', url)).body]);
+      `/api/apps/${w.appId}/members`, `/api/apps/${w.appId}/admins`, `/api/tables/${wo}/files/count`, `/api/apps/${w.appId}/automations`]) out.push([url, (await owner('GET', url)).body]);
     out.push((await w.h.pool.query('select count(*)::int as n from core.files')).rows);
     return out;
   };
@@ -166,6 +170,11 @@ test('every write route of the app is refused in the same words while seeing as 
     ['PUT', `/api/apps/${w.appId}/home`, { reportIds: [], version: 1 }],
     ['PATCH', `/api/apps/${w.appId}`, { name: 'Renamed' }], ['DELETE', `/api/apps/${w.appId}`],
     ['PUT', `/api/apps/${w.appId}/admins/${k.people.nobody.userId}`], ['DELETE', `/api/apps/${w.appId}/admins/${k.people.nobody.userId}`],
+    // Automations.
+    ['POST', `/api/tables/${wo}/automations`, { name: 'Other', enabled: true, filter: { match: 'all', conditions: [] }, trigger: { kind: 'added' },
+      actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: f.status, source: { from: 'fixed', value: 'Open' } }] }] }],
+    ['PATCH', `/api/automations/${auto.id}`, { name: 'Renamed', enabled: false, version: 1 }],
+    ['PUT', `/api/apps/${w.appId}/automations/order`, { ids: [auto.id] }], ['DELETE', `/api/automations/${auto.id}`],
   ];
   for (const [method, url, payload] of writes) {
     const res = await asRosa(method, url, payload);
