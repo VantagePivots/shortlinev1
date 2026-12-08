@@ -91,6 +91,7 @@ test('every message a person sees is worded here', () => {
     newNothing: 'Keep at least one column as a field',
     tooManyChoices: "This column has more than 100 different values, so it can't be a choice list. Make it text.",
     notChecked: 'Check the file before importing it',
+    noneReady: 'No line of this file is ready to import. Fix the file or the matching and check it again.',
     changed: 'Things have changed since the check, so nothing was added. Check the file again.',
     monthFirst: 'Dates written like 03/04/2025 are read month first: March 4, 2025.',
     calculated: 'it is calculated',

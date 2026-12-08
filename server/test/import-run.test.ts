@@ -1,12 +1,15 @@
 import pg from 'pg';
 import type { Me } from '@shortline/shared';
 import { IMPORT_MESSAGES as M, type ImportView } from '@shortline/shared/import';
+import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { setMemberRole } from '../src/accounts/people.js';
 import { authorize } from '../src/access/authorize.js';
+import { addAdmin } from '../src/apps/service.js';
 import type { FilesLog } from '../src/files/meta.js';
 import { importLock, ReadSlots, runImport } from '../src/import/service.js';
 import { type BulkAdd, RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
-import { deleteField, updateField } from '../src/schema/service.js';
+import { deleteField, listTables, updateField } from '../src/schema/service.js';
 import { qualified } from '../src/tenant/names.js';
 import { expectFilesAgree, gate } from './files.js';
 import { trackHarnesses } from './harness.js';
@@ -32,7 +35,43 @@ async function setup() {
     r.values[s.f.gross], r.values[s.f.tare], r.values[base.paid], r.values[base.grade], r.values[s.f.notes], r.values[s.f.net]];
   const me: Me = { userId: s.ctx.userId, email: 'x@example.com', accountId: s.ctx.accountId, accountName: 'Test Farm', isOwner: true };
   const state = async (id: string) => (await s.h.pool.query<{ state: string }>('select state from core.imports where id = $1', [id])).rows[0]?.state;
-  return { ...base, run, loads, values, me, state };
+  /** The app's tables with this name, ignoring case. */
+  const tablesNamed = async (name: string) => (await listTables(s.h.pool, s.ctx.appId)).filter((t) => t.name.toLowerCase() === name.toLowerCase());
+  /** What the account's schema holds: its record tables, their indexes and sequences, by name. */
+  const schemaObjects = async () => (await s.h.pool.query<{ name: string }>(
+    `select relname as name from pg_class where relnamespace = (select relnamespace from pg_class where oid = $1::regclass) order by 1`,
+    [qualified(s.ctx.accountId, s.loads.id)])).rows.map((r) => r.name);
+  /** Every field of the app's tables, by its table. */
+  const allFields = async () => (await s.h.pool.query<{ n: number }>(
+    'select count(*)::int as n from core.fields f join core.tables t on t.id = f.table_id where t.app_id = $1', [s.ctx.appId])).rows[0]!.n;
+  /** A new table from a file of deliveries: uploaded to the app, and checked as `newTable` (named `name`). */
+  const newTableOf = (name: string) => ({ name, fields: [
+    { column: 0, skip: false, name: 'Ticket', kind: 'text' }, { column: 1, skip: false, name: 'Hauled', kind: 'date' }, { column: 2, skip: false, name: 'Crop', kind: 'choice' },
+    { column: 3, skip: false, name: 'Tons', kind: 'number' }, { column: 4, skip: true, name: 'Paid', kind: 'checkbox' }] });
+  const deliveries = async (lines: string[][], name = 'Deliveries', cookie = s.cookie) => {
+    const view = await base.upload(csvOf(['Ticket', 'Hauled', 'Crop', 'Tons', 'Paid'], lines), 'Deliveries 2025.csv', `/api/apps/${s.ctx.appId}/imports`, cookie);
+    const res = await call('POST', `/api/imports/${view.id}/check`, { newTable: newTableOf(name), sourceVersion: view.sourceVersion }, cookie);
+    expect(res.statusCode).toBe(200);
+    return res.json() as ImportView;
+  };
+  return { ...base, run, loads, values, me, state, tablesNamed, schemaObjects, allFields, newTableOf, deliveries };
+}
+
+/** Deliveries as an office kept them: the second line has a day and a weight that are not, and its crop is the first's in other letters. */
+const DELIVERED: string[][] = [['00123', '10/3/2025', 'Potatoes', '25.06', 'yes'], ['00124', 'soon', 'potatoes', 'heavy', 'no'], ['00125', '2025-10-04', 'Sweet corn', '(1.5)', '']];
+
+/** `n` deliveries, every one ready, of two crops. */
+const manyDeliveries = (n: number) => Array.from({ length: n }, (_, i) => [`D-${i}`, '2025-10-03', i % 2 ? 'Potatoes' : 'Sweet corn', String(20 + (i % 7)), '']);
+
+/** Refuses the `at`th statement the test's connections send that `which` picks, as a deadlock Postgres broke would end it. */
+function failing(which: RegExp, at: number) {
+  const query = pg.Client.prototype.query;
+  let seen = 0;
+  vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+    const text = typeof args[0] === 'string' ? args[0] : String((args[0] as { text?: unknown })?.text);
+    if (which.test(text) && ++seen === at) return Promise.reject(Object.assign(new Error('deadlock detected'), { code: '40P01' }));
+    return (query as (...a: unknown[]) => unknown).apply(this, args);
+  } as typeof query);
 }
 
 test('Import adds exactly the ready lines, as the person, each value as its field holds it; the answer says how many, and the import is finished', async () => {
@@ -109,13 +148,22 @@ test('nothing is added before a check, with a number the check did not give, for
   expect(await loads()).toEqual([]);
 });
 
-test('a check that found no ready line has nothing to import: the import stays checked', async () => {
-  const { upload, check, run, loads, state } = await setup();
+test('a check that found no ready line has nothing to import, into a table or a new one: the import stays checked, and nothing is made', async () => {
+  const { s, upload, check, run, loads, state, call, tablesNamed } = await setup();
   const view = await upload(csvOf(NAMES, [['T-1', 'soon', 'North 40', 'Truck 1', '1', '1', '', '', '']]));
-  expect((await check(view)).json().check).toMatchObject({ ready: 0, problemLines: 1 });
-  const res = await run(view, 0);
-  expect([res.statusCode, res.json().error]).toEqual([409, { code: 'conflict', message: M.notChecked }]);
+  const checked = (await check(view)).json() as ImportView;
+  expect(checked.check).toMatchObject({ ready: 0, problemLines: 1 });
+  const res = await run(checked, 0);
+  expect([res.statusCode, res.json().error]).toEqual([409, { code: 'conflict', message: M.noneReady }]);
   expect([await state(view.id), await loads()]).toEqual(['checked', []]);
+
+  const fresh = await upload(csvOf(['Ticket', 'Tons'], [['00123', 'heavy']]), 'Deliveries 2025.csv', `/api/apps/${s.ctx.appId}/imports`);
+  const newTable = { name: 'Deliveries', fields: [{ column: 0, skip: false, name: 'Ticket', kind: 'text' }, { column: 1, skip: false, name: 'Tons', kind: 'number' }] };
+  const none = (await call('POST', `/api/imports/${fresh.id}/check`, { newTable, sourceVersion: fresh.sourceVersion })).json() as ImportView;
+  expect(none.check).toMatchObject({ ready: 0, problemLines: 1 });
+  const refused = await run(none, 0);
+  expect([refused.statusCode, refused.json().error]).toEqual([409, { code: 'conflict', message: M.noneReady }]);
+  expect([await state(fresh.id), await tablesNamed('Deliveries')]).toEqual(['checked', []]);
 });
 
 test('a record the lines link to is deleted after the check, or a choice is taken off its field: nothing is added, the person is told to check again, and the second check is right', async () => {
@@ -373,4 +421,155 @@ test('a file is kept for its run however late in its day the run starts', async 
   expect((await run(checked, 2)).json().result).toMatchObject({ added: 2 });
   const due = await s.h.pool.query<{ later: boolean }>(`select not_before > now() + interval '30 minutes' as later from core.file_removals where file_id = $1`, [view.id]);
   expect(due.rows).toEqual([{ later: true }]);
+});
+
+test('a new table from a file: the table and its fields are made and the lines added in one transaction; a name taken meanwhile makes nothing', async () => {
+  const { s, call, run, tablesNamed, schemaObjects, allFields, deliveries, newTableOf, state } = await setup();
+  const [one, two] = [await deliveries(DELIVERED), await deliveries(DELIVERED)];
+  const res = await run(one, 2);
+  expect(res.json()).toMatchObject({ state: 'imported', target: { kind: 'new' }, result: { added: 2, tableName: 'Deliveries' } });
+  const [made] = await tablesNamed('Deliveries');
+  expect(res.json().result.tableId).toBe(made!.id);
+  expect(made!.fields.map((f) => [f.name, f.type, f.required, f.options])).toEqual([
+    ['Ticket', 'text', false, null], ['Hauled', 'date', false, null], ['Crop', 'choice', false, ['Potatoes', 'Sweet corn']], ['Tons', 'number', false, null]]);
+  // Its records are named by its first field, as a table a person makes is.
+  expect(made!.labelFieldId).toBeNull();
+  const records = (await s.store.list(s.ctx, made!, {})).items.map((r) => made!.fields.map((f) => r.values[f.id]));
+  expect(records).toEqual([['00123', '2025-10-03', 'Potatoes', 25.06], ['00125', '2025-10-04', 'Sweet corn', -1.5]]);
+  expect((await call('GET', `/api/imports/${one.id}`)).json()).toEqual(res.json());
+  // The second import of the same name: its table cannot be made, so nothing of it is, and it can be checked under another name.
+  const [objects, fields] = [await schemaObjects(), await allFields()];
+  const taken = await run(two, 2);
+  expect([taken.statusCode, taken.json().error]).toEqual([422, { code: 'invalid', message: 'Some fields need attention', fields: { name: 'A table named "Deliveries" already exists' } }]);
+  expect([await tablesNamed('Deliveries'), await schemaObjects(), await allFields(), await state(two.id)]).toEqual([[made], objects, fields, 'checked']);
+  const again = (await call('POST', `/api/imports/${two.id}/check`, { newTable: newTableOf('Deliveries 2'), sourceVersion: two.sourceVersion })).json() as ImportView;
+  expect((await run(again, 2)).json().result).toMatchObject({ added: 2, tableName: 'Deliveries 2' });
+});
+
+test('a new table whose last batch of records, or whose last field, fails leaves no table, no field, no record and nothing in the schema; run again, it is made once', async () => {
+  const { s, run, tablesNamed, schemaObjects, allFields, deliveries, state } = await setup();
+  const checked = await deliveries(manyDeliveries(1200));
+  expect(checked.check).toMatchObject({ ready: 1200, problemLines: 0 });
+  const before = [await schemaObjects(), await allFields()];
+  const nothingMade = async () => expect([await tablesNamed('Deliveries'), await schemaObjects(), await allFields(), await state(checked.id)])
+    .toEqual([[], ...before, 'checked']);
+  const busy = [503, { code: 'busy', message: 'Someone else is changing this app. Try again.' }];
+  // The third and last insert of records.
+  failing(/^\s*insert into "acct_/, 3);
+  const lastRecords = await run(checked, 1200);
+  vi.restoreAllMocks();
+  expect([lastRecords.statusCode, lastRecords.json().error]).toEqual(busy);
+  await nothingMade();
+  // The column of the fourth and last field.
+  failing(/^\s*alter table "acct_/, 4);
+  const lastField = await run(checked, 1200);
+  vi.restoreAllMocks();
+  expect([lastField.statusCode, lastField.json().error]).toEqual(busy);
+  await nothingMade();
+  const done = await run(checked, 1200);
+  expect(done.json()).toMatchObject({ state: 'imported', result: { added: 1200, tableName: 'Deliveries' } });
+  const [made] = await tablesNamed('Deliveries');
+  expect(made!.fields).toHaveLength(4);
+  expect((await s.h.pool.query(`select count(*)::int as n from ${qualified(s.ctx.accountId, made!.id)}`)).rows).toEqual([{ n: 1200 }]);
+});
+
+test('a new table from a file sent twice at once is made once; two imports making one name at once make one table, and the other is told the name is taken, with nothing of it left', async () => {
+  const { s, run, call, tablesNamed, schemaObjects, allFields, deliveries, state } = await setup();
+  const checked = await deliveries(DELIVERED);
+  const both = await Promise.all([run(checked, 2), run(checked, 2)]);
+  const done = both.filter((r) => r.statusCode === 200);
+  expect(done.length).toBeGreaterThanOrEqual(1);
+  for (const r of both) {
+    if (r.statusCode === 200) expect(r.json()).toEqual(done[0]!.json());
+    else expect([r.statusCode, r.json().error]).toEqual([409, { code: 'conflict', message: M.importing }]);
+  }
+  const [made] = await tablesNamed('Deliveries');
+  expect(await tablesNamed('Deliveries')).toHaveLength(1);
+  expect((await s.store.list(s.ctx, made!, {})).items).toHaveLength(2);
+  const later = await run(checked, 2);
+  expect([later.statusCode, later.json()]).toEqual([200, done[0]!.json()]);
+  expect((await call('GET', `/api/imports/${checked.id}`)).json()).toEqual(done[0]!.json());
+
+  const [one, two] = [await deliveries(DELIVERED, 'Sales'), await deliveries(DELIVERED, 'Sales')];
+  const [objects, fields] = [await schemaObjects(), await allFields()];
+  const raced = await Promise.all([run(one, 2), run(two, 2)]);
+  expect(raced.map((r) => r.statusCode).sort()).toEqual([200, 422]);
+  const won = raced.find((r) => r.statusCode === 200)!.json() as ImportView;
+  const lost = raced.find((r) => r.statusCode === 422)!;
+  expect(lost.json().error).toEqual({ code: 'invalid', message: 'Some fields need attention', fields: { name: 'A table named "Sales" already exists' } });
+  expect((await tablesNamed('Sales')).map((t) => t.id)).toEqual([won.result!.tableId]);
+  // What the schema gained is the winner's table alone, and the fields its four.
+  const own = `t_${won.result!.tableId.replaceAll('-', '')}`;
+  const gained = (await schemaObjects()).filter((n) => !objects.includes(n));
+  expect(gained.length).toBeGreaterThan(0);
+  expect(gained.every((n) => n.startsWith(own))).toBe(true);
+  expect(await allFields()).toBe(fields + 4);
+  expect(await state(won.id === one.id ? two.id : one.id)).toBe('checked');
+});
+
+test('a new table from a file is made only by whoever designs the app, and never while the app is seen as a role', async () => {
+  const { s, run, tablesNamed, deliveries, state } = await setup();
+  const person = await holder(s.h, { cookie: s.cookie, ctx: s.ctx }, 'office@example.com', { [s.units.id]: rule(), [s.trucks.id]: rule(), [s.loads.id]: rule({ add: true }) });
+  await addAdmin(s.h.pool, s.ctx.appId, person.userId);
+  const theirs = await deliveries(DELIVERED, 'Deliveries', person.cookie);
+  // No longer an App admin: a role holder adds records, and designs nothing.
+  await setMemberRole(s.h.pool, s.ctx, person.userId, { role: person.roleId });
+  const refused = await run(theirs, 2, person.cookie);
+  expect([refused.statusCode, refused.json().error]).toEqual([403, { code: 'forbidden', message: "You don't have access to this app" }]);
+  expect([await state(theirs.id), await tablesNamed('Deliveries')]).toEqual(['checked', []]);
+  const mine = await deliveries(DELIVERED, 'Deliveries');
+  const seeing = await s.h.app.inject({ method: 'POST', url: `/api/imports/${mine.id}/run`,
+    headers: { cookie: s.cookie, 'x-shortline-see-as': `${s.ctx.appId}/${person.roleId}` }, payload: { ready: 2, sourceVersion: mine.sourceVersion } });
+  expect([seeing.statusCode, seeing.json().error]).toEqual([403, { code: 'forbidden', message: ROLE_MESSAGES.seeingAs }]);
+  expect([await state(mine.id), await tablesNamed('Deliveries')]).toEqual(['checked', []]);
+  // An App admin again, they make it.
+  await addAdmin(s.h.pool, s.ctx.appId, person.userId);
+  expect((await run(theirs, 2, person.cookie)).json()).toMatchObject({ state: 'imported', result: { added: 2, tableName: 'Deliveries' } });
+});
+
+test('a new table is made and its records added on the run\'s one connection: nothing is read or written on another while its transaction is open', async () => {
+  const { s, run, deliveries } = await setup();
+  const checked = await deliveries(manyDeliveries(600));
+  const log: string[] = [];
+  const query = s.h.pool.query.bind(s.h.pool) as (...a: unknown[]) => unknown;
+  vi.spyOn(s.h.pool, 'query').mockImplementation(((...a: unknown[]) => {
+    log.push(`pool ${String(a[0])}`);
+    return query(...a);
+  }) as never);
+  const watch = watchConnections({ h: s.h }, async (sql) => {
+    log.push(`run ${sql}`);
+  });
+  try {
+    expect((await run(checked, 600)).json().result).toMatchObject({ added: 600, tableName: 'Deliveries' });
+    const said = (sql: string) => (/pg_try_advisory_lock/.test(sql) ? 'lock' : /pg_advisory_unlock/.test(sql) ? 'unlock' : sql.trim().split(/\s+/).slice(0, 2).join(' ').toLowerCase());
+    const field = ['select id', 'select count(*)::int', 'insert into', 'alter table'];
+    expect(watch.sent.map(said)).toEqual(['lock', 'update core.imports', 'begin', 'select 1', 'insert into', 'create table', ...field, ...field, ...field, ...field,
+      'select id,', 'select id,', 'insert into', 'insert into', 'update core.imports', 'commit', 'unlock']);
+    expect(watch.released).toEqual([undefined]);
+    const open = log.slice(log.indexOf('run begin'), log.indexOf('run commit') + 1);
+    expect(open.length).toBeGreaterThan(20);
+    expect(open.filter((l) => !l.startsWith('run '))).toEqual([]);
+  } finally {
+    watch.restore();
+  }
+});
+
+test('a new table\'s choice field is made with the list its check stored: a list the designer would refuse is told under its column, and a list gone is a change since the check; nothing is made', async () => {
+  const { s, run, tablesNamed, allFields, deliveries, state } = await setup();
+  const checked = await deliveries(DELIVERED);
+  const stored = (await s.h.pool.query<{ choices: unknown }>(`select checked->'choices' as choices from core.imports where id = $1`, [checked.id])).rows[0]!.choices;
+  expect(stored).toEqual({ 2: ['Potatoes', 'Sweet corn'] });
+  const fields = await allFields();
+  const plant = (choices: unknown) => s.h.pool.query(`update core.imports set checked = jsonb_set(checked, '{choices}', $2::jsonb) where id = $1`, [checked.id, JSON.stringify(choices)]);
+  await plant({ 2: ['Potatoes', 'POTATOES'] });
+  const repeated = await run(checked, 2);
+  expect([repeated.statusCode, repeated.json().error]).toEqual([422, { code: 'invalid', message: 'Some fields need attention', fields: { 'fields.2': "Choices can't repeat" } }]);
+  for (const choices of [{}, { 2: [] }]) {
+    await plant(choices);
+    const gone = await run(checked, 2);
+    expect([gone.statusCode, gone.json().error]).toEqual([409, { code: 'conflict', message: M.changed }]);
+  }
+  expect([await tablesNamed('Deliveries'), await allFields(), await state(checked.id)]).toEqual([[], fields, 'checked']);
+  await plant(stored);
+  expect((await run(checked, 2)).json().result).toMatchObject({ added: 2 });
 });

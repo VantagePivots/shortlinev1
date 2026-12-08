@@ -8,12 +8,12 @@
 // always first, so no bytes go while a row that names them can be read. An import a live run is adding is changed,
 // discarded, pushed out and swept by nothing, and none of those wait for the run (a change whose statement began just
 // before the run's claim committed waits for the row at most `ROW_WAIT_MS`). A run adds the lines its import's check
-// called ready, all of them or none, in one transaction, under its uploader's rights as they are when it starts; it
-// keeps its file from the sweep while it reads it. A check leaves a file of the lines that are not ready (its problem
-// file), stored under an id of its own that is claimed before a byte of it is stored:
-// the claim falls due a day after the check, as any upload's does (`FILE_LIMITS.pendingHours`, no shorter than
-// `IMPORT_LIMITS.keptHours`), and at once when the next check or a new reading of the file replaces it, or the
-// import's row is deleted. A file the row does not name is never sent.
+// called ready, all of them or none, in one transaction (for a new table, with the table and its fields), under its
+// uploader's rights as they are when it starts; it keeps its file from the sweep while it reads it. A check leaves a
+// file of the lines that are not ready (its problem file), stored under an id of its own that is claimed before a byte
+// of it is stored: the claim falls due a day after the check, as any upload's does (`FILE_LIMITS.pendingHours`, no
+// shorter than `IMPORT_LIMITS.keptHours`), and at once when the next check or a new reading of the file replaces it, or
+// the import's row is deleted. A file the row does not name is never sent.
 import { randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import type { FieldDef, LinkConfig, TableDef } from '@shortline/shared';
@@ -40,7 +40,7 @@ import { labelField } from '../records/readPlan.js';
 import type { BulkAdd, RecordStore } from '../records/store.js';
 import { validateRecordInput } from '../records/validate.js';
 import { getTable, getTables } from '../schema/load.js';
-import { designError, requireDesign } from '../schema/service.js';
+import { addField, createTable, designError, requireDesign } from '../schema/service.js';
 import { fileKey } from '../tenant/names.js';
 import { cellText, type ImportCell, isBlankLine, plainText, refuse, type SheetLine } from './cells.js';
 import { firstLineIsNames, KindGuess, namedColumns, proposeMatch, proposeNewTable } from './guess.js';
@@ -799,6 +799,7 @@ export async function problemFile(deps: ImportDeps, me: Caller, importId: string
 const RUN_FILE_HOURS = 1;
 
 const notChecked = () => new AppError('conflict', IMPORT_MESSAGES.notChecked);
+const noneReady = () => new AppError('conflict', IMPORT_MESSAGES.noneReady);
 const changed = () => new AppError('conflict', IMPORT_MESSAGES.changed);
 
 /** A whole number as a body sent it, or null: anything else is a number that matches nothing. */
@@ -812,7 +813,8 @@ function runRefusal(row: ImportRow, sourceVersion: number | null, ready: number 
   if (row.state === 'imported') return finished();
   if (row.state === 'importing') return null;
   if (sourceVersion !== row.source_version) return sourceChanged();
-  if (row.state === 'uploaded' || row.checked === null || row.checked.ready === 0) return notChecked();
+  if (row.state === 'uploaded' || row.checked === null) return notChecked();
+  if (row.checked.ready === 0) return noneReady();
   return ready === row.checked.ready ? null : changed();
 }
 
@@ -839,17 +841,19 @@ async function designMoved(deps: ImportDeps, table: TableDef): Promise<boolean> 
  * answers what the first one did.
  *
  * In this order: the caller's own import and its place (`ownImport`, `placeOf`); by its state, a finished import is
- * answered as it stands, and one not checked, checked for another reading of the file (`sourceVersion`) or with
- * another number of ready lines (`ready`) is refused; the right to add (`bulkAdd`), and the saved match against the
- * fields the person may write now; a read slot for the whole run; when a column is a link, or a role's record rule may
- * leave a line out of the person's sight, the file read once before anything is taken, to learn every text the links
- * hold and which lines would be out of sight. Then on one connection held to the end: the import's advisory lock
- * (`importLock`), taken or the run is another's that is alive; the claim, a statement of its own that commits, moving the
- * import to `importing` only while it is checked for that reading with that number; and the work, one transaction that
- * takes the import's row first, reads the file again, adds each batch's ready lines (`bulk.add`), refuses a number added
- * that is not the check's, and sets the import `imported` with its result. Should the work fail, the import is set back
- * to `checked` on the same connection and nothing was added; a run that dies leaves it `importing`, which the next read
- * sets back (`ownImport`). The lock goes when the connection is given back.
+ * answered as it stands, and one not checked, checked for another reading of the file (`sourceVersion`) or with another
+ * number of ready lines (`ready`) is refused, and one whose check found no ready line; for a table, the right to add
+ * (`bulkAdd`) and the saved match against the fields the person may write now; for a new table, the right to design the
+ * app (`requireDesign`) and a choice list stored for each of its choice columns; a read slot for the whole run; when a
+ * column is a link, or a role's record rule may leave a line out of the person's sight, the file read once before
+ * anything is taken, to learn every text the links hold and which lines would be out of sight. Then on one connection
+ * held to the end: the import's advisory lock (`importLock`), taken or the run is another's that is alive; the claim, a
+ * statement of its own that commits, moving the import to `importing` only while it is checked for that reading with
+ * that number; and the work, one transaction that takes the import's row first, for a new table makes it with its
+ * fields on the same connection (`makeTable`), reads the file again, adds each batch's ready lines (`bulk.add`),
+ * refuses a number added that is not the check's, and sets the import `imported` with its result. Should the work fail,
+ * the import is set back to `checked` on the same connection and nothing was added, nor a table made; a run that dies
+ * leaves it `importing`, which the next read sets back (`ownImport`). The lock goes when the connection is given back.
  */
 export async function runImport(deps: ImportDeps, me: Caller, importId: string, raw: unknown): Promise<ImportView> {
   return plainly(deps.log, 'write', async () => {
@@ -866,41 +870,53 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
     if (row.state !== 'checked' && row.state !== 'importing') return settled(row);
     const refused = runRefusal(row, sourceVersion, ready);
     if (refused) throw refused;
-    if (!table || !('match' in row.setup)) {
+    let into: Into | null = null;
+    let target: TableTarget | null = null;
+    let newTable: { table: NewTable; choices: Record<string, string[]> } | null = null;
+    if (table && 'match' in row.setup) {
+      const bulk = await deps.store.bulkAdd(ctx, table);
+      target = await targetOf(deps, ctx, table, bulk);
+      const match = row.setup.match;
+      if (!matchHolds(match, target.fields)) throw changed();
+      let judging: Judging;
+      try {
+        judging = await judgingTable(deps, ctx, bulk, match, row.source.columns);
+      } catch (err) {
+        throw err instanceof AppError && err.code === 'invalid' ? changed() : err;
+      }
+      into = { table, bulk, columns: judging.columns, fields: judging.fields };
+    } else if (!table && 'newTable' in row.setup) {
       await requireDesign(ctx, null);
-      throw new Error('a new table is not made from a file by this run');
+      // Every choice column of the table has the list its check collected, never an empty one.
+      const lists = isObject(row.checked?.choices) ? row.checked.choices : {};
+      const listed = (column: number) => Array.isArray(lists[column]) && (lists[column] as unknown[]).length > 0;
+      if (!row.setup.newTable.fields.every((f) => f.skip || f.kind !== 'choice' || listed(f.column))) throw changed();
+      newTable = { table: row.setup.newTable, choices: lists as Record<string, string[]> };
+    } else {
+      throw changed();
     }
-    const bulk = await deps.store.bulkAdd(ctx, table);
-    const target = await targetOf(deps, ctx, table, bulk);
-    const match = row.setup.match;
-    if (!matchHolds(match, target.fields)) throw changed();
-    let judging: Judging;
-    try {
-      judging = await judgingTable(deps, ctx, bulk, match, row.source.columns);
-    } catch (err) {
-      throw err instanceof AppError && err.code === 'invalid' ? changed() : err;
-    }
-    const { columns, fields } = judging;
     const numbers = numbersOf(row);
     const finder = new LinkFinder(deps.store, ctx);
-    const judged = (line: SheetLine) => judgeLine(line, columns, bulk.problems, fields, finder, numbers);
+    const judged = (line: SheetLine, made: Into) => judgeLine(line, made.columns, made.bulk.problems, made.fields, finder, numbers);
     const release = deps.reads.take();
     /** The lines whose records the person could not see once added: problem lines, as the check counted them. */
     const away = new Set<number>();
-    let done: ImportRow;
+    let done: { row: ImportRow; made: Into };
     try {
       // The file's claim falls due no sooner than the run could end, so the sweep never takes the bytes it reads.
       await deps.pool.query(
         `update core.file_removals set not_before = greatest(not_before, now() + make_interval(hours => $3::int)) where file_id = $1 and account_id = $2`,
         [row.id, ctx.accountId, RUN_FILE_HOURS]);
-      // A record rule is a role's alone: for anyone else no line is out of sight, and no statement asks.
+      // A record rule is a role's alone: for anyone else no line is out of sight, and no statement asks. A new table has
+      // no link and no rule, and is read nowhere but on the run's connection.
       const ruled = Boolean(ctx.member);
-      if (ruled || columns.some((c) => c.target !== null)) {
+      const tableInto = into;
+      if (tableInto && (ruled || tableInto.columns.some((c) => c.target !== null))) {
         for await (const batch of batchesOf(deps, ctx.accountId, row)) {
-          await finder.learn(batch, columns);
+          await finder.learn(batch, tableInto.columns);
           if (ruled) {
-            const inSight = batch.map(judged).filter((j) => j.input !== null);
-            if (inSight.length > 0) for (const n of await bulk.unseen(inSight.map((j) => j.input!))) away.add(inSight[n]!.line);
+            const inSight = batch.map((line) => judged(line, tableInto)).filter((j) => j.input !== null);
+            if (inSight.length > 0) for (const n of await tableInto.bulk.unseen(inSight.map((j) => j.input!))) away.add(inSight[n]!.line);
           }
           await breathe();
         }
@@ -928,17 +944,18 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
             // The import's own row, first in the lock order.
             const held = await c.query(`select 1 from core.imports where id = $1 and state = 'importing' for update`, [row.id]);
             if (held.rowCount === 0) throw changed();
+            const made = into ?? await makeTable(deps, c, ctx, newTable!.table, newTable!.choices, row.source.columns);
             let added = 0;
             for await (const batch of batchesOf(deps, ctx.accountId, row)) {
-              const inputs = batch.map(judged).filter((j) => j.input !== null && !away.has(j.line)).map((j) => j.input!);
-              added += (await bulk.add(c, inputs)).length;
+              const inputs = batch.map((line) => judged(line, made)).filter((j) => j.input !== null && !away.has(j.line)).map((j) => j.input!);
+              added += (await made.bulk.add(c, inputs)).length;
               await breathe();
             }
             if (added !== ready) throw changed();
-            const result: ImportResult = { added, tableId: table.id, tableName: table.name };
+            const result: ImportResult = { added, tableId: made.table.id, tableName: made.table.name };
             const { rows } = await c.query<ImportRow>(
               `update core.imports set state = 'imported', result = $2::jsonb where id = $1 returning ${ROW}`, [row.id, JSON.stringify(result)]);
-            return rows[0]!;
+            return { row: rows[0]!, made };
           });
         } catch (err) {
           releaseWith = rollbackFailure(client);
@@ -946,10 +963,12 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
             // Nothing was added: the import is checked again. Should this fail, the next read of it sets it back.
             await client.query(`update core.imports set state = 'checked' where id = $1 and state = 'importing'`, [row.id]).catch(() => undefined);
           }
+          // The new table refused as the designer refuses it: its name taken since the check, or a field it can't have.
+          if (err instanceof Unmade) throw err.answer;
           const answer = designError(err);
           // A record the check passed that the store now refuses, or fields no longer those of the check: things have changed.
           if (answer instanceof AppError && answer.code === 'invalid') throw changed();
-          if (!(answer instanceof AppError && answer.code === 'conflict') && await designMoved(deps, table)) throw changed();
+          if (table && !(answer instanceof AppError && answer.code === 'conflict') && await designMoved(deps, table)) throw changed();
           throw answer;
         }
       } finally {
@@ -966,7 +985,61 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
     } finally {
       release();
     }
-    bulk.committed();
-    return viewOf(done, target);
+    done.made.bulk.committed();
+    return viewOf(done.row, target);
   }, WORDS);
+}
+
+/** What a run adds into once its transaction is open: the table, the store's add for it, and the columns that go into its fields. */
+interface Into { table: TableDef; bulk: BulkAdd; columns: JudgedColumn[]; fields: FieldDef[] }
+
+/** A new table refused as the designer refuses one, in the answer the person is given: not a change since the check. */
+class Unmade extends Error {
+  constructor(readonly answer: AppError) {
+    super(answer.message);
+  }
+}
+
+/**
+ * Makes a checked new table on the run's connection, inside its transaction: the table (`createTable`), then a field for
+ * each kept column in the file's order (`addField`), a choice column's with the choices its check collected, then the
+ * table as made, read on the same connection, and the store's add for it. Every rule a person making the table meets
+ * holds: the right to design, the table's name unique in the app, and the designer's limits on fields and choices. A
+ * name taken since the check is the field message `name`; a field the designer will not make is its column's
+ * (`fields.<column>`).
+ */
+async function makeTable(
+  deps: ImportDeps, client: PoolClient, ctx: AccessContext, newTable: NewTable, choices: Record<string, string[]>, names: readonly string[],
+): Promise<Into> {
+  const refused = (fields: Record<string, string>) => new Unmade(new AppError('invalid', 'Some fields need attention', fields));
+  let made: TableDef;
+  try {
+    made = await createTable(client, ctx, newTable.name);
+  } catch (err) {
+    if (err instanceof AppError && err.code === 'conflict') throw refused({ name: err.message });
+    if (err instanceof AppError && err.code === 'invalid') throw new Unmade(err);
+    throw err;
+  }
+  const columnOf = new Map<string, number>();
+  for (const f of newTable.fields) {
+    if (f.skip) continue;
+    try {
+      const field = await addField(client, ctx, made.id, { name: f.name, type: f.kind, ...(f.kind === 'choice' ? { options: choices[f.column] } : {}) });
+      columnOf.set(field.id, f.column);
+    } catch (err) {
+      if (err instanceof AppError && (err.code === 'invalid' || err.code === 'conflict')) {
+        throw refused({ [`fields.${f.column}`]: Object.values(err.fields ?? {})[0] ?? err.message });
+      }
+      throw err;
+    }
+  }
+  const table = await getTable(client, made.id);
+  if (!table) throw notFound();
+  const bulk = await deps.store.bulkAdd(ctx, table);
+  const fields = [...bulk.fields].sort((a, b) => a.position - b.position);
+  const columns = fields.filter((f) => columnOf.has(f.id)).map((field) => {
+    const index = columnOf.get(field.id)!;
+    return { index, name: names[index] ?? field.name, field, target: null, by: null };
+  });
+  return { table, bulk, columns, fields };
 }
