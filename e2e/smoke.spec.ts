@@ -3265,6 +3265,7 @@ async function holdRecords(appId: string, tableName: string): Promise<{ release:
   try {
     const { rows } = await client.query<{ account: string; table: string }>(
       'select a.account_id::text as account, t.id::text as table from core.tables t join core.apps a on a.id = t.app_id where t.app_id = $1 and t.name = $2', [appId, tableName]);
+    // The record table's name as `qualified` in server/src/tenant/names.ts makes it: acct_<account id>.t_<table id>, each in hex.
     const hex = (id: string) => id.replaceAll('-', '');
     await client.query('begin');
     await client.query(`lock table acct_${hex(rows[0]!.account)}.t_${hex(rows[0]!.table)} in share mode`);
@@ -3315,7 +3316,7 @@ test.describe(() => {
     await expect(page.getByText('Line 3,000: Date "25/12/2025" is not a date: dates are read month first')).toBeVisible();
     await expect(page.getByText('Line 4,001: Truck "Truck 3" matches no record in Trucks')).toBeVisible();
     await expectNoSidewaysScroll(page, info);
-    await shot(page, info, 'import-check');
+    await shot(page, info, 'import-check-4000');
 
     // The 12 as a file, with a column that says what to fix.
     const downloading = page.waitForEvent('download');
@@ -3363,13 +3364,13 @@ test.describe(() => {
     try {
       await press(info, page.getByRole('button', { name: 'Import the 12 ready records' }));
       await expect(page.getByText('Importing...', { exact: true })).toBeVisible();
-      await page.goto(app.url);
-      await expect(page.getByRole('button', { name: `Rename app ${app.name}` })).toBeVisible();
+      await page.goto('/');
+      await expect(page.getByRole('heading', { name: 'Your apps' })).toBeVisible();
       await page.goto(checkUrl);
       await expect(page.getByText('Importing...', { exact: true })).toBeVisible();
       await expect(page.getByRole('button', { name: 'Import the 12 ready records' })).toHaveAttribute('aria-disabled', 'true');
-      await expectNoSidewaysScroll(page, info);
-      await shot(page, info, 'import-importing');
+      // Only what the screen shows: a whole-page shot takes longer, and the hold is let go as soon as it can be.
+      await page.screenshot({ path: `screenshots/${info.project.name}-import-importing.png` });
     } finally {
       await held.release();
     }
