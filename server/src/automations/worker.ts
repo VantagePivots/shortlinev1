@@ -6,6 +6,7 @@ import { AUTOMATION_LIMITS } from '@shortline/shared/automations';
 import type { Pool } from '../db.js';
 import { reasonOf } from '../files/meta.js';
 import { pgCode } from '../lib/common.js';
+import { Passes } from '../lib/passes.js';
 import type { Mailer } from '../mail/mailer.js';
 import type { RecordStore, StoreLog } from '../records/store.js';
 import { runClaimed } from './run.js';
@@ -58,39 +59,29 @@ export async function claimNext(pool: Pool): Promise<ClaimedRun | null> {
 }
 
 /**
- * Runs runs one after another. Every pass, however it was started (the poll, `nudge`, `drain`), is the one promise the
- * worker holds, so a process runs one run at a time, and `stop()` waits for it. A pass never rejects: a failure to take a
- * run (the database is not there) ends the pass and is logged once, and the next poll tries again; what goes wrong in a
- * run is that run's result (`runClaimed`).
+ * Runs runs one after another, in the passes of a `Passes` runner: a process runs one run at a time, and `stop()` waits
+ * for it. A failure to take a run (the database is not there) ends the pass and is logged once, and the next poll tries
+ * again; what goes wrong in a run is that run's result (`runClaimed`).
  */
 export class Worker {
-  private pass: Promise<number> | null = null;
-  private timer: ReturnType<typeof setInterval> | null = null;
-  /** Set while `stop` waits: the pass ends once the run in hand has its result. */
-  private halting = false;
-  /** A nudge came while a pass was going: the pass looks once more before it ends, so a run queued as it ends is not left for the poll. */
-  private nudged = false;
+  private readonly passes: Passes;
 
-  constructor(private readonly deps: WorkerDeps) {}
+  constructor(private readonly deps: WorkerDeps) {
+    // `runNext` is read at each step, so a test may watch it.
+    this.passes = new Passes(
+      async () => ((await this.runNext()) ? 'counted' : 'none'),
+      (err) => this.deps.log.warn({ pgCode: pgCode(err) ?? '', pgMessage: reasonOf(err) }, 'automation worker could not take a run'),
+    );
+  }
 
   /** Whether `start` was called and `stop` was not. */
   get started(): boolean {
-    return this.timer !== null;
+    return this.passes.started;
   }
 
   /** Takes and runs runs one after another until none is left to take; answers how many it ran. A call while a pass is going joins that pass. */
   drain(): Promise<number> {
-    if (this.pass) return this.pass;
-    const pass = this.loop().finally(() => {
-      this.pass = null;
-      // A nudge between the pass's last look and its end starts the next pass.
-      if (this.nudged) {
-        this.nudged = false;
-        this.nudge();
-      }
-    });
-    this.pass = pass;
-    return pass;
+    return this.passes.drain();
   }
 
   /** Takes and runs one run; false when there was none to take. `drain` is a loop of it. */
@@ -103,9 +94,7 @@ export class Worker {
 
   /** A run was queued in this process: a pass starts now, unless one is going or the worker is not started. */
   nudge(): void {
-    if (!this.started) return;
-    if (this.pass) this.nudged = true;
-    else void this.drain();
+    this.passes.nudge();
   }
 
   /**
@@ -113,41 +102,11 @@ export class Worker {
    * one at once, for the runs waiting when it starts. The timer never keeps the process up.
    */
   start(pollMs = POLL_MS): void {
-    if (this.timer) return;
-    this.timer = setInterval(() => this.nudge(), pollMs);
-    this.timer.unref();
-    this.nudge();
+    this.passes.start(pollMs, () => this.nudge());
   }
 
   /** No pass starts by itself any more; resolves once the run in progress, if any, has its result written. */
-  async stop(): Promise<void> {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
-    const pass = this.pass;
-    if (!pass) return;
-    this.halting = true;
-    try {
-      await pass;
-    } finally {
-      this.halting = false;
-    }
-  }
-
-  private async loop(): Promise<number> {
-    let ran = 0;
-    while (!this.halting) {
-      // A nudge from here on may be for a run this look does not see.
-      this.nudged = false;
-      let took: boolean;
-      try {
-        took = await this.runNext();
-      } catch (err) {
-        this.deps.log.warn({ pgCode: pgCode(err) ?? '', pgMessage: reasonOf(err) }, 'automation worker could not take a run');
-        break;
-      }
-      if (took) ran += 1;
-      else if (!this.nudged) break;
-    }
-    return ran;
+  stop(): Promise<void> {
+    return this.passes.stop();
   }
 }

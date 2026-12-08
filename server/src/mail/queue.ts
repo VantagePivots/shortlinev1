@@ -7,7 +7,8 @@ import type { Pool } from '../db.js';
 import { reasonOf } from '../files/meta.js';
 import { pgCode } from '../lib/common.js';
 import type { Queryable } from '../schema/load.js';
-import { SmtpRefused, type Mailer } from './mailer.js';
+import { Passes, type Step } from '../lib/passes.js';
+import { LINE_BREAKS, SmtpRefused, type Mailer } from './mailer.js';
 
 export type MailKind = 'verify' | 'invite' | 'cap' | 'trial' | 'payment' | 'paused' | 'reset' | 'notice' | 'test';
 export interface QueuedMail { kind: MailKind; accountId: string | null; to: string; subject: string; text: string; fromName?: string }
@@ -30,7 +31,6 @@ const SEND_TIMEOUT_MS = 30_000;
 const POLL_MS = 15_000;
 const MAX_SUBJECT = 200;
 const MAX_ERROR = 300;
-const BREAKS = /[\r\n\0]/;
 const NOT_IN_TIME = 'The mailer did not answer in time';
 
 /** At most `n` characters, a character being what the database counts as one. */
@@ -43,7 +43,7 @@ const cut = (text: string, n: number): string => [...text].slice(0, n).join('');
 export async function queueMail(q: Queryable, mail: QueuedMail, at?: Date): Promise<void> {
   const to = mail.to.trim();
   // Nothing a person typed may add a header.
-  if (BREAKS.test(to) || (mail.fromName !== undefined && BREAKS.test(mail.fromName))) {
+  if (LINE_BREAKS.test(to) || (mail.fromName !== undefined && LINE_BREAKS.test(mail.fromName))) {
     throw new Error('a mail address or name with a line break');
   }
   const subject = cut(mail.subject.replace(/\s+/g, ' ').trim(), MAX_SUBJECT);
@@ -57,63 +57,38 @@ export async function queueMail(q: Queryable, mail: QueuedMail, at?: Date): Prom
 interface ClaimedMail { id: string; kind: MailKind; to_address: string; subject: string; body: string; from_name: string | null; attempts: number }
 
 /**
- * Sends what is waiting and due, one mail after another. Every pass, however it was started (the poll, `nudge`, `drain`),
- * is the one promise the worker holds, so a process sends one mail at a time, and `stop()` waits for it. A pass never
- * rejects: a failure to take or note a mail (the database is not there) ends the pass and is logged, and the next poll
- * tries again.
+ * Sends what is waiting and due, one mail after another, in the passes of a `Passes` runner: a process sends one mail at a
+ * time, and `stop()` waits for it. A failure to take or note a mail (the database is not there) ends the pass and is
+ * logged, and the next poll tries again.
  */
 export class MailWorker {
-  private pass: Promise<number> | null = null;
-  private timer: ReturnType<typeof setInterval> | null = null;
-  /** Set while `stop` waits: the pass ends once the mail in hand is noted. */
-  private halting = false;
-  /** A nudge came while a pass was going: the pass looks once more before it ends. */
-  private nudged = false;
+  private readonly passes: Passes;
 
-  constructor(private readonly deps: MailWorkerDeps) {}
+  constructor(private readonly deps: MailWorkerDeps) {
+    this.passes = new Passes(
+      () => this.sendNext(),
+      (err) => this.deps.log.warn({ pgCode: pgCode(err) ?? '', pgMessage: reasonOf(err) }, 'mail worker could not take or note a mail'),
+    );
+  }
 
   /** Sends what is waiting and due, one mail after another, until none is left; answers how many it sent. A call while a pass is going joins that pass. */
   drain(): Promise<number> {
-    if (this.pass) return this.pass;
-    const pass = this.loop().finally(() => {
-      this.pass = null;
-      // A nudge between the pass's last look and its end starts the next pass.
-      if (this.nudged) {
-        this.nudged = false;
-        this.nudge();
-      }
-    });
-    this.pass = pass;
-    return pass;
+    return this.passes.drain();
   }
 
   /** Mail was queued in this process: a pass starts now, unless one is going or the worker is not started. */
   nudge(): void {
-    if (this.timer === null) return;
-    if (this.pass) this.nudged = true;
-    else void this.drain();
+    this.passes.nudge();
   }
 
   /** A pass every `pollMs` (15,000 unless given), and one at once. The timer never keeps the process up. */
   start(pollMs = POLL_MS): void {
-    if (this.timer) return;
-    this.timer = setInterval(() => this.nudge(), pollMs);
-    this.timer.unref();
-    this.nudge();
+    this.passes.start(pollMs, () => this.nudge());
   }
 
   /** No pass starts by itself any more; resolves once the mail being sent, if any, is noted. */
-  async stop(): Promise<void> {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
-    const pass = this.pass;
-    if (!pass) return;
-    this.halting = true;
-    try {
-      await pass;
-    } finally {
-      this.halting = false;
-    }
+  stop(): Promise<void> {
+    return this.passes.stop();
   }
 
   /** The worker's clock for a statement: null for the database's own (`coalesce($n::timestamptz, now())`). */
@@ -121,26 +96,8 @@ export class MailWorker {
     return this.deps.now ? this.deps.now() : null;
   }
 
-  private async loop(): Promise<number> {
-    let sent = 0;
-    while (!this.halting) {
-      // A nudge from here on may be for a mail this look does not see.
-      this.nudged = false;
-      let result: 'sent' | 'not sent' | 'none';
-      try {
-        result = await this.sendNext();
-      } catch (err) {
-        this.deps.log.warn({ pgCode: pgCode(err) ?? '', pgMessage: reasonOf(err) }, 'mail worker could not take or note a mail');
-        break;
-      }
-      if (result === 'sent') sent += 1;
-      else if (result === 'none' && !this.nudged) break;
-    }
-    return sent;
-  }
-
-  /** Takes one mail that is due and tries it once; `none` when there was none to take. */
-  private async sendNext(): Promise<'sent' | 'not sent' | 'none'> {
+  /** Takes one mail that is due and tries it once: `counted` when it was sent, `uncounted` when not, `none` when there was none to take. */
+  private async sendNext(): Promise<Step> {
     const { pool, log } = this.deps;
     const { rows } = await pool.query<ClaimedMail>(
       `update core.mail set status = 'sending', claimed_at = coalesce($1::timestamptz, now()), attempts = attempts + 1
@@ -162,7 +119,7 @@ export class MailWorker {
     }
     if (failure === undefined) {
       await pool.query(`update core.mail set status = 'sent', sent_at = coalesce($2::timestamptz, now()), body = '', last_error = null where id = $1`, [mail.id, this.now()]);
-      return 'sent';
+      return 'counted';
     }
     const lastError = cut(failure instanceof Error ? failure.message : String(failure), MAX_ERROR);
     const permanent = failure instanceof SmtpRefused && failure.permanent;
@@ -177,7 +134,7 @@ export class MailWorker {
       await pool.query(`update core.mail set status = 'failed', body = '', last_error = $2 where id = $1`, [mail.id, lastError]);
       log.error(details, 'mail given up');
     }
-    return 'not sent';
+    return 'uncounted';
   }
 
   /** The mailer's answer, or a rejection once `sendTimeoutMs` have passed without one. */

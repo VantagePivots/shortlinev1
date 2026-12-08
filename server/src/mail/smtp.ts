@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
-import { ATOM_CHARS, isMailAddress, SmtpRefused, type MailMessage, type Mailer } from './mailer.js';
+import { ATOM_CHARS, isMailAddress, LINE_BREAKS, SmtpRefused, type MailMessage, type Mailer } from './mailer.js';
 
 export interface SmtpOptions {
   host: string; port: number; secure: boolean; user: string | null; password: string | null;
@@ -71,14 +71,13 @@ function heloName(hostname: string): string {
 }
 
 const PRINTABLE = /^[\x20-\x7e]*$/;
-const BREAKS = /[\r\n\0]/;
 const MAX_LINE = 78;
 
 /** One mail as it is handed over: headers, a blank line, the text as base64 in lines of 76. Lines end CRLF. */
 export function mimeMessage(msg: MailMessage, from: string, at: Date, id: string): string {
   if (!PRINTABLE.test(msg.to)) throw new SmtpRefused(ADDRESS_BEYOND_ASCII, true);
   if (!isMailAddress(msg.to) || !isMailAddress(from)) throw new SmtpRefused(NOT_AN_ADDRESS, true);
-  if (BREAKS.test(msg.subject) || BREAKS.test(msg.fromName ?? '')) throw new SmtpRefused(LINE_BREAK, true);
+  if (LINE_BREAKS.test(msg.subject) || LINE_BREAKS.test(msg.fromName ?? '')) throw new SmtpRefused(LINE_BREAK, true);
   const domain = from.slice(from.indexOf('@') + 1);
   const head = [
     fromHeader(msg.fromName || 'Shortline', from),
@@ -269,7 +268,7 @@ class Conversation {
 
   /** Writes one command (which can never hold a line break) and reads its reply. */
   async command(line: string, codes: number[], permanentIfRefused = false): Promise<Reply> {
-    if (BREAKS.test(line)) throw new SmtpRefused(LINE_BREAK, true);
+    if (LINE_BREAKS.test(line)) throw new SmtpRefused(LINE_BREAK, true);
     this.write(`${line}\r\n`);
     return this.expect(codes, permanentIfRefused);
   }

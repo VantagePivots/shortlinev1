@@ -10,6 +10,9 @@ export class SmtpRefused extends Error {
   constructor(readonly reply: string, readonly permanent: boolean) { super(reply); this.name = 'SmtpRefused'; }
 }
 
+/** A line break or a NUL: what no header, name or address of a mail may hold. */
+export const LINE_BREAKS = /[\r\n\0]/;
+
 /** The characters of an atom (RFC 5322), as a class for a pattern: a plain address's local part, and a name written as it is. */
 export const ATOM_CHARS = "A-Za-z0-9!#$%&'*+/=?^_`{|}~\\-";
 const LABEL = '[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?';
