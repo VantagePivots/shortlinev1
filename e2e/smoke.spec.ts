@@ -1857,8 +1857,8 @@ test('a person field: work orders assigned from the grid and the record page, an
   for (const t of ['Hydraulic leak', 'Replace filter']) await api(page, 'POST', `/api/tables/${tableId}/records`, { values: { [title!]: t } });
   await page.reload();
 
-  // The app has one person here, the owner, so `is me` is proved only against records assigned to no one; against
-  // another person's records it is proved in the end-to-end test of roles.
+  // The app has one person here, the owner, so `is me` is proved only against records assigned to no one; a report's
+  // `is me` against another person's records is proved by the server's tests of the person field.
   if (isPhone(info)) {
     // Assigned on the record page, which is how a phone changes a record; the list has the app's people after No one.
     await openRecord(page, info, 1);
@@ -2136,6 +2136,18 @@ test.describe(() => {
     expect([dueTried.status(), await dueTried.json()]).toEqual([422,
       { error: { code: 'invalid', message: 'Some fields need attention', fields: { [made.f.due]: "You can't change this field" } } }]);
     expect(((await (await page.request.get(leakPath)).json()) as { values: Record<string, unknown> }).values[made.f.due]).toBe(leakNow.values[made.f.due]);
+    // Giving his own work order to Rosa would put it out of his sight: refused in the role's words, his pick kept, and
+    // the work order still his.
+    await page.goto(`/tables/${made.orders}/records/${made.leak}`);
+    const assignedTo = page.getByLabel('Assigned To', { exact: true });
+    await assignedTo.selectOption({ label: 'Rosa Lind' });
+    await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+    await expect(page.getByRole('alert')).toContainText('Not saved: with these values this would not be a record you can see.');
+    await expect(assignedTo.locator('option:checked')).toHaveText('Rosa Lind');
+    const stillHis = (await (await page.request.get(leakPath)).json()) as { values: Record<string, { id: string } | null> };
+    expect(stillHis.values[made.f.assigned]?.id).toBe(made.miguelId);
+    // Put back as saved, so leaving asks nothing.
+    await assignedTo.selectOption({ label: 'Miguel Ortiz' });
     // A work order that is not his, a report that totals Cost and a design page are not there for him; the server says the same to his session.
     await page.goto(`/tables/${made.orders}/records/${made.seat}`);
     await expect(page.getByText("This record doesn't exist or you don't have access to it.")).toBeVisible();
@@ -2181,9 +2193,21 @@ test.describe(() => {
     await expect(page.locator('.report-totals-block')).toContainText('4 records');
     await expect(page.locator('.report-totals-block')).toContainText('Sum of Cost 1950.6');
     await page.goto(`/tables/${made.orders}`);
-    await expect(page.getByRole('button', { name: 'New record' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Add field' })).toHaveCount(0);
     await expectNoSidewaysScroll(page, info);
+    // She adds a work order through New record, and deletes it from its own page.
+    await press(info, page.getByRole('button', { name: 'New record' }));
+    await page.getByLabel('Title', { exact: true }).fill('Oil change');
+    await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+    await expect(page.getByRole('heading', { level: 1, name: 'Work Orders' })).toBeVisible();
+    await expect(page.locator('.grid tbody tr')).toHaveCount(5);
+    await openRecord(page, info, 5);
+    await expect(page.getByLabel('Title', { exact: true })).toHaveValue('Oil change');
+    await press(info, page.getByRole('button', { name: 'Delete', exact: true }));
+    await press(info, page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }));
+    await expect(page.getByRole('heading', { level: 1, name: 'Work Orders' })).toBeVisible();
+    await expect(page.locator('.grid tbody tr')).toHaveCount(4);
+    await expect(page.locator('.grid tbody')).not.toContainText('Oil change');
   });
 
   test('seeing the app as a role; then a role changed while a page is open, and the mechanic\'s own export and print', async ({ page, request }, info) => {
@@ -2209,6 +2233,8 @@ test.describe(() => {
     // A role nobody holds, named by one 60-letter word: the banner still fits a phone, and it is deleted while being seen.
     const longName = 'W'.repeat(60);
     const long = await asOwner<{ id: string }>('POST', `/api/apps/${made.app}/roles`, { ...crewBody(), name: longName });
+    // A role nobody needs, deleted later through the Roles page.
+    await asOwner('POST', `/api/apps/${made.app}/roles`, { ...crewBody(), name: 'Spare' });
 
     // The owner checks the role without signing in as anyone: from the Roles page, as the mechanic.
     await page.goto(`/apps/${made.app}/roles`);
@@ -2227,17 +2253,31 @@ test.describe(() => {
     if (isPhone(info)) await expectTwoRowBanner(page, info, banner);
     await shot(page, info, 'role-see-as');
 
-    // Nothing can be changed while seeing: his own work order has no Save, and a change sent with the tab's own header is refused.
-    const read = page.waitForRequest((req) => req.url().endsWith(`/api/tables/${made.orders}/records/${made.leak}`));
+    // His own work order shows what the role lets him do: Save, Title to type in, Due only shown. Nothing can be changed
+    // while seeing: Save says so in the server's words, twice with no Reload, and what was typed stays.
+    const leakPath = `/api/tables/${made.orders}/records/${made.leak}`;
+    const leakAt = (await (await page.request.get(leakPath)).json()) as { version: number; values: Record<string, unknown> };
+    const read = page.waitForRequest((req) => req.url().endsWith(leakPath));
     await page.goto(`/tables/${made.orders}/records/${made.leak}`);
     const seeAsValue = (await (await read).allHeaders())['x-shortline-see-as'];
     expect(seeAsValue).toBe(`${made.app}/${crew.id}/${made.miguelId}`);
-    await expect(page.getByText('Your role can view this record but not change it.')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
-    await expect(page.getByLabel('Title', { exact: true })).toHaveText('Hydraulic leak');
+    const seenTitle = page.getByLabel('Title', { exact: true });
+    await expect(seenTitle).toHaveValue('Hydraulic leak');
+    await expect(page.getByText('Your role can view this record but not change it.')).toHaveCount(0);
+    expect(await page.getByLabel('Due', { exact: true }).evaluate((el) => el.tagName)).toBe('OUTPUT');
     await expect(page.getByLabel('Cost', { exact: true })).toHaveCount(0);
-    const leakPath = `/api/tables/${made.orders}/records/${made.leak}`;
-    const leakAt = (await (await page.request.get(leakPath)).json()) as { version: number; values: Record<string, unknown> };
+    await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0);
+    await seenTitle.fill('Hydraulic leak, typed while seeing');
+    for (let n = 0; n < 2; n += 1) {
+      const answered = page.waitForResponse((res) => res.request().method() === 'PATCH' && res.url().endsWith(leakPath));
+      await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+      expect((await answered).status()).toBe(403);
+      await expect(page.getByRole('alert')).toHaveText('You are seeing this app as a role, so nothing can be changed.');
+    }
+    await expect(page.getByRole('button', { name: /^Reload/ })).toHaveCount(0);
+    await expect(seenTitle).toHaveValue('Hydraulic leak, typed while seeing');
+    // Put back as saved, so leaving asks nothing.
+    await seenTitle.fill('Hydraulic leak');
     const tried = await page.request.patch(leakPath, { headers: { 'x-shortline-see-as': seeAsValue! }, data: { values: { [made.f.status]: 'Done' }, version: leakAt.version } });
     expect([tried.status(), ((await tried.json()) as { error: { message: string } }).error.message]).toEqual([403, 'You are seeing this app as a role, so nothing can be changed.']);
 
@@ -2276,6 +2316,15 @@ test.describe(() => {
     await expect(banner).toHaveCount(0);
     await expect(page.getByRole('alert')).toHaveCount(0);
     await expect(page.getByRole('listitem').filter({ hasText: 'Shop crew' })).toContainText('1 person');
+    // A role nobody needs is deleted through the page: its question, then the list and the server without it.
+    await press(info, page.getByRole('button', { name: 'Delete Spare', exact: true }));
+    const question = page.getByRole('alertdialog', { name: 'Delete "Spare"? This can\'t be undone.' });
+    await press(info, question.getByRole('button', { name: 'Delete', exact: true }));
+    await expect(question).toHaveCount(0);
+    await expect(page.getByRole('heading', { level: 1, name: 'Roles' })).toBeFocused();
+    await expect(page.getByRole('link', { name: 'Edit Spare', exact: true })).toHaveCount(0);
+    const rolesLeft = (await (await page.request.get(`/api/apps/${made.app}/roles`)).json()) as { name: string }[];
+    expect(rolesLeft.map((r) => r.name).sort()).toEqual(['Shop crew', longName].sort());
     await page.goto(`/tables/${made.orders}`);
     await expect(page.locator('.grid tbody tr')).toHaveCount(4);
     const leakNow = (await (await page.request.get(leakPath)).json()) as { version: number; values: Record<string, unknown> };
@@ -2293,19 +2342,31 @@ test.describe(() => {
     await press(info, page.getByRole('link', { name: 'Back to your apps', exact: true }));
     await press(info, page.getByRole('link', { name: 'Shop', exact: true }));
     await expect(page.getByRole('heading', { level: 1, name: 'Roles' })).toBeFocused();
-    await expect(page.getByRole('status', { name: 'Seeing as a role' })).toHaveText('The role or person you were seeing this app as is no longer there, so you are back to designing.');
+    // Said where the band was, for everyone to see.
+    const ended = page.getByRole('status', { name: 'Seeing as a role' });
+    await expect(ended).toHaveText('The role or person you were seeing this app as is no longer there, so you are back to designing.');
+    await expect(ended).toBeVisible();
+    expect((await ended.boundingBox())!.height).toBeGreaterThan(1);
     await expect(banner).toHaveCount(0);
     await expect(page.getByRole('alert')).toHaveCount(0);
+    // The list drawn first, so the deleted role's absence is read from it.
+    await expect(page.getByRole('button', { name: 'See the app as Shop crew', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: `See the app as ${longName}`, exact: true })).toHaveCount(0);
 
-    // Signing out while seeing ends it: the mechanic, signing in on the same tab, gets no banner and his own view.
+    // Signing out while seeing ends it: the tab keeps nothing of it once signed out, and the mechanic, signing in on the
+    // same tab, gets no banner and his own view.
     await press(info, page.getByRole('button', { name: 'See the app as Shop crew', exact: true }));
     await expect(banner).toBeVisible();
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await page.waitForURL(/\/signin(\?|$)/);
+    expect(await page.evaluate(() => sessionStorage.getItem('shortline.seeAs'))).toBeNull();
+    await page.getByLabel('Email').fill(made.miguel);
+    await page.getByLabel('Password').fill(PASSWORD);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await expect(page.getByRole('heading', { name: 'Your apps' })).toBeVisible();
+    await expect(banner).toHaveCount(0);
 
     // The mechanic exports and prints the list: his two work orders, without Cost.
-    await signInAs(page, made.miguel);
-    await expect(banner).toHaveCount(0);
-    expect(await page.evaluate(() => sessionStorage.getItem('shortline.seeAs'))).toBeNull();
     await page.goto(`/reports/${made.list}`);
     await expect(page.locator('.report-totals-block')).toContainText('2 records');
     const [download] = await Promise.all([page.waitForEvent('download'), press(info, page.getByRole('group', { name: 'Export', exact: true }).getByRole('button', { name: 'CSV file', exact: true }))]);
