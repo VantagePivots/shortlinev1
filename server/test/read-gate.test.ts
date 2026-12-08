@@ -7,7 +7,11 @@ import { authorize } from '../src/access/authorize.js';
 import { RecordStore } from '../src/records/store.js';
 import { qualified } from '../src/tenant/names.js';
 import { trackHarnesses, type Harness } from './harness.js';
+import { addField } from '../src/schema/service.js';
 import { buildWorkshop, list, summary } from './reporting.js';
+import { addNet, buildFarm } from './farm.js';
+import { importing } from './importing.js';
+import { storedFile } from './files.js';
 
 const makeHarness = trackHarnesses();
 /** A read that ends when the test says. */
@@ -193,6 +197,9 @@ test('every read of records, in stages 6 and 7 and in reports, goes through the 
   const { ctx, workOrders: table } = w;
   const none = { match: 'all' as const, conditions: [] };
   const id = (await w.order({ title: 'Leak', machine: w.m.jd.id })).id;
+  const photos = (await addField(w.h.pool, ctx, table.id, { name: 'Photos', type: 'attachment' })).id;
+  await w.reload();
+  const file = await storedFile(w.h, { accountId: ctx.accountId, tableId: table.id, fieldId: photos, uploadedBy: ctx.userId, recordId: id });
   const calls: [string, () => Promise<unknown>][] = [
     ['list', () => store.list(ctx, table, {})],
     ['get', () => store.get(ctx, table, id)],
@@ -203,6 +210,8 @@ test('every read of records, in stages 6 and 7 and in reports, goes through the 
     ['matching', () => store.matching(ctx, table, { filter: none }, 10)],
     ['readExact', () => store.readExact(ctx, table, id)],
     ['matchText', () => store.matchText(ctx, table, null, ['Leak'])],
+    ['readableFile', () => store.readableFile(ctx, w.workOrders, file)],
+    ['existingIds', () => store.existingIds(ctx, table, [id])],
   ];
   for (const [name, call] of calls) {
     asked.length = 0;
@@ -213,6 +222,53 @@ test('every read of records, in stages 6 and 7 and in reports, goes through the 
   const made = await store.create(ctx, table, { [w.f.title]: 'Belt' });
   await store.update(ctx, table, made.id, made.version, { [w.f.title]: 'Belt 2' });
   expect(asked).toEqual([]);
+});
+
+test('every place that makes a store gives it the account\'s limit: a read through each family of routes is seen by the gate', async () => {
+  const asked: string[] = [];
+  class Spy extends ReadGate {
+    override run<T>(accountId: string, read: () => Promise<T>): Promise<T> { asked.push(accountId); return super.run(accountId, read); }
+  }
+  const reads = new Spy();
+  /** Runs `ask`, which answers a 2xx, and says what the gate was asked for while it ran. */
+  const through = async (accountId: string, ask: () => Promise<{ statusCode: number; body: string }>) => {
+    asked.length = 0;
+    const res = await ask();
+    expect([res.statusCode < 300, res.body.slice(0, 200)]).toEqual([true, res.body.slice(0, 200)]);
+    return asked.includes(accountId);
+  };
+  const seen: Record<string, boolean> = {};
+
+  const m = await buildFarm(makeHarness, { reads });
+  const call = (method: 'GET' | 'POST', url: string, payload?: object) =>
+    m.h.app.inject({ method, url, headers: { cookie: m.cookie }, ...(payload ? { payload } : {}) });
+  const account = m.ctx.accountId;
+  const load = await m.store.create(m.ctx, m.loads, { [m.f.ticket]: 'T-1', [m.f.unit]: m.r.north.id });
+  seen.records = await through(account, () => call('GET', `/api/tables/${m.loads.id}/records`));
+  const report = { name: 'Loads', kind: 'list', filter: { match: 'all', conditions: [] }, columns: [m.f.ticket], sort: [], groupBy: null, totals: [] };
+  seen.reports = await through(account, () => call('POST', `/api/tables/${m.loads.id}/reports/preview`, report));
+  const form = { name: 'Load entry', fields: [{ fieldId: m.f.unit, hidden: false, required: false, default: m.r.north.id, keep: true }] };
+  const formId = (await call('POST', `/api/tables/${m.loads.id}/forms`, form)).json().id as string;
+  seen.forms = await through(account, () => call('GET', `/api/forms/${formId}`));
+  const role = { name: 'JD crew', tables: { [m.equipment.id]: { add: false, change: false, delete: false, export: false, fields: {}, records: null },
+    [m.orders.id]: { add: false, change: true, delete: false, export: false, fields: {},
+    records: { match: 'all', conditions: [{ fieldId: m.f.machine, op: 'is', value: { id: m.r.jd.id, label: null } }] } } } };
+  seen.roles = await through(account, () => call('POST', `/api/apps/${m.appId}/roles`, role));
+  await m.automate(m.loads, 'Add net', addNet(m));
+  expect((await call('POST', `/api/tables/${m.loads.id}/records`, { values: { [m.f.ticket]: 'T-2', [m.f.unit]: m.r.north.id } })).statusCode).toBe(201);
+  seen.automations = await through(account, () => call('GET', `/api/apps/${m.appId}/automation-runs`));
+  const templated = (await call('POST', '/api/apps', { name: 'Loads', template: 'load-sheets' })).json().id as string;
+  seen.apps = await through(account, () => call('GET', `/api/apps/${templated}/examples`));
+
+  const imp = await importing(() => makeHarness({ reads }));
+  const upload = await imp.upload(imp.file);
+  seen.import = await through(imp.s.ctx.accountId, () => imp.check(upload));
+  const photos = (await addField(imp.s.h.pool, imp.s.ctx, imp.s.loads.id, { name: 'Photos', type: 'attachment' })).id;
+  const row = await imp.s.store.create(imp.s.ctx, imp.s.loads, { [imp.s.f.unit]: imp.s.r.north.id, [imp.s.f.truck]: imp.s.r.truck1.id });
+  const fileId = await storedFile(imp.s.h, { accountId: imp.s.ctx.accountId, tableId: imp.s.loads.id, fieldId: photos, uploadedBy: imp.s.ctx.userId, recordId: row.id });
+  seen.files = await through(imp.s.ctx.accountId, () => imp.s.h.app.inject({ method: 'GET', url: `/api/files/${fileId}`, headers: { cookie: imp.s.cookie } }));
+
+  expect(seen).toEqual({ records: true, reports: true, forms: true, roles: true, automations: true, apps: true, import: true, files: true });
 });
 
 /** The health check's connections to the harness's database, as the server lists them. */

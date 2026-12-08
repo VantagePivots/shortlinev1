@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { ReadGate } from '../src/records/readGate.js';
 import type { Filter, ReportDef, TableDef } from '@shortline/shared';
 import { GIVEN_VALUE_BROKEN, NOT_ON_FORM } from '@shortline/shared/forms';
 import { reportFieldUses } from '@shortline/shared/reports';
@@ -141,7 +142,7 @@ test('the owner and an App admin are told what they were told before, with every
 test('a table a role does not name is absent everywhere, as the far end of a link too; a hidden record-name field names records by their number', async () => {
   const { k, w, f, wo } = await setup();
   await createForm(w.h.pool, w.store, w.ctx, w.equipment.id, { name: 'New machine', fields: [entry(f.name), entry(f.make)] });
-  const only = await createRole(w.h.pool, w.ctx, { name: 'Counter', tables: { [wo]: { add: false, change: false, delete: false, export: true, fields: {}, records: null } } });
+  const only = await createRole(w.h.pool, w.ctx, { name: 'Counter', tables: { [wo]: { add: false, change: false, delete: false, export: true, fields: {}, records: null } } }, new ReadGate());
   await setMemberRole(w.h.pool, w.ctx, k.people.nobody.userId, { role: only.id });
   const counter = k.as(k.people.nobody);
   expect((await counter('GET', `/api/apps/${w.appId}/tables`)).json().map((t: TableDef) => t.name)).toEqual(['Work Orders']);
@@ -163,7 +164,7 @@ test('a table a role does not name is absent everywhere, as the far end of a lin
   // designer, and names no field to the role's people.
   expect(w.equipment.labelFieldId).toBeNull();
   const noName = await createRole(w.h.pool, w.ctx, { name: 'Nameless', tables: { [wo]: { add: false, change: false, delete: false, export: true, fields: {}, records: null },
-    [w.equipment.id]: { add: false, change: false, delete: false, export: true, fields: { [f.name]: 'hidden' }, records: null } } });
+    [w.equipment.id]: { add: false, change: false, delete: false, export: true, fields: { [f.name]: 'hidden' }, records: null } } }, new ReadGate());
   await setMemberRole(w.h.pool, w.ctx, k.people.nobody.userId, { role: noName.id });
   const named = async () => [(await counter('GET', `/api/tables/${wo}/records/${k.o.leak.id}`)).json().values[f.machine],
     (await counter('GET', `/api/tables/${w.equipment.id}/records`)).json().items.map((r: { label: string }) => r.label)];
@@ -483,7 +484,7 @@ test('a hidden choice default no longer listed tells a role holder the app needs
 test('a form of a table the role does not name answers as one that does not exist, and a save without the right is refused before its values are looked at', async () => {
   const { k, w, f, wo, form } = await setup();
   const machines = (await createForm(w.h.pool, w.store, w.ctx, w.equipment.id, { name: 'New machine', fields: [entry(f.name)] })).id;
-  const only = await createRole(w.h.pool, w.ctx, { name: 'Counter', tables: { [wo]: { add: false, change: false, delete: false, export: true, fields: { [f.cost]: 'hidden' }, records: null } } });
+  const only = await createRole(w.h.pool, w.ctx, { name: 'Counter', tables: { [wo]: { add: false, change: false, delete: false, export: true, fields: { [f.cost]: 'hidden' }, records: null } } }, new ReadGate());
   await setMemberRole(w.h.pool, w.ctx, k.people.nobody.userId, { role: only.id });
   const counter = k.as(k.people.nobody);
   const missing = '00000000-0000-4000-8000-000000000000';
@@ -569,7 +570,7 @@ test('a report that uses a hidden field anywhere does not exist for that reader:
   // A role that hides Equipment's Make, and so Work Orders' lookup of it.
   const nobody = k.as(k.people.nobody);
   const all = { add: false, change: false, delete: false, export: true, fields: {}, records: null };
-  const noMake = await createRole(w.h.pool, w.ctx, { name: 'No make', tables: { [wo]: all, [eq]: { ...all, fields: { [f.make]: 'hidden' } } } });
+  const noMake = await createRole(w.h.pool, w.ctx, { name: 'No make', tables: { [wo]: all, [eq]: { ...all, fields: { [f.make]: 'hidden' } } } }, new ReadGate());
   await setMemberRole(w.h.pool, w.ctx, k.people.nobody.userId, { role: noMake.id });
   const byMake = await make(wo, 'By make', summary({ groups: [{ fieldId: f.machineMake, bucket: null, dir: 'asc' }], values: [] }));
   const deere = await make(wo, 'Deere jobs', list({ columns: [f.title], filter: cond(f.machineMake, 'is', 'Deere') }));
@@ -580,7 +581,7 @@ test('a report that uses a hidden field anywhere does not exist for that reader:
   expect((await nobody('GET', `/api/reports/${withMake}/run`)).json().columns).toEqual([f.title]);
 
   // A role that does not name Equipment: a filter on a machine, a grouping by it, or a lookup through it, does not exist.
-  const counter = await createRole(w.h.pool, w.ctx, { name: 'Counter', tables: { [wo]: all } });
+  const counter = await createRole(w.h.pool, w.ctx, { name: 'Counter', tables: { [wo]: all } }, new ReadGate());
   await setMemberRole(w.h.pool, w.ctx, k.people.nobody.userId, { role: counter.id });
   const onJd = await make(wo, 'On the JD', list({ columns: [f.title], filter: cond(f.machine, 'is', { id: w.m.jd.id, label: null }) }));
   const withMachine = await make(wo, 'Jobs and machines', list({ columns: [f.title, f.machine] }));

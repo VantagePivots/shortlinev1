@@ -1,4 +1,5 @@
 import type { Me } from '@shortline/shared';
+import { ReadGate } from '../src/records/readGate.js';
 import { FILE_LIMITS } from '@shortline/shared/files';
 import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ColumnMatch, type ImportView, tableNameTaken } from '@shortline/shared/import';
 import { authorize } from '../src/access/authorize.js';
@@ -504,7 +505,7 @@ test('who may check is who may import: anyone else\'s import is not found, a rol
   expect([seeing.statusCode, seeing.json().error]).toEqual([403, { code: 'forbidden', message: SEEING }]);
   // The role holder checks their own; once their role may no longer add, they are refused in its words.
   expect((await check(theirs, theirs.match, adder.cookie)).json().check).toMatchObject({ ready: 2, problemLines: 5 });
-  await updateRole(s.h.pool, s.ctx, adder.roleId, { name: 'adder@example.com', version: 1, tables: { ...others, [s.loads.id]: rule() } });
+  await updateRole(s.h.pool, s.ctx, adder.roleId, { name: 'adder@example.com', version: 1, tables: { ...others, [s.loads.id]: rule() } }, new ReadGate());
   const lost = await check(theirs, theirs.match, adder.cookie);
   expect([lost.statusCode, lost.json().error.message]).toEqual([403, "Your role can't add records to this table."]);
   const me: Me = { userId: s.ctx.userId, email: 'x@example.com', accountId: s.ctx.accountId, accountName: 'Test Farm', isOwner: true };
@@ -647,7 +648,7 @@ test('a link whose table\'s record name is hidden from the importer is not offer
   expect((mine.target as typeof target).fields.find((f) => f.id === s.f.unit)!.link!.by[0]).toEqual({ fieldId: null, name: 'Its name' });
   // With Code hidden too, there is nothing to find a farm unit by: the field cannot be imported into.
   await updateRole(s.h.pool, s.ctx, hider.roleId, { name: 'hider@example.com', version: 1,
-    tables: { [s.units.id]: rule({ fields: { [s.f.unitName]: 'hidden', [code]: 'hidden' } }), [s.trucks.id]: rule(), [s.loads.id]: rule({ add: true }) } });
+    tables: { [s.units.id]: rule({ fields: { [s.f.unitName]: 'hidden', [code]: 'hidden' } }), [s.trucks.id]: rule(), [s.loads.id]: rule({ add: true }) } }, new ReadGate());
   const now = (await call('GET', `/api/imports/${theirs.id}`, undefined, hider.cookie)).json() as ImportView;
   const after = now.target as typeof target;
   expect(after.fields.some((f) => f.id === s.f.unit)).toBe(false);

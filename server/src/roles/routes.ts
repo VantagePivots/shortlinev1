@@ -27,18 +27,18 @@ export function registerRoleRoutes(app: FastifyInstance, deps: { pool: Pool; rea
 
   app.post<{ Params: { appId: string } }>('/api/apps/:appId/roles', guard, async (req, reply) => {
     const ctx = await resolveAppContext(pool, req.me, req.params.appId);
-    const role = await createRole(pool, ctx, bodyOf(req.body), app.log, reads);
+    const role = await createRole(pool, ctx, bodyOf(req.body), reads, app.log);
     return reply.status(201).send(role);
   });
 
   app.get<{ Params: { roleId: string } }>('/api/roles/:roleId', guard, async (req) => {
     const ctx = await roleContext(req.me, req.params.roleId);
-    return readRole(pool, ctx, req.params.roleId, app.log, reads);
+    return readRole(pool, ctx, req.params.roleId, reads, app.log);
   });
 
   app.patch<{ Params: { roleId: string } }>('/api/roles/:roleId', guard, async (req) => {
     const ctx = await roleContext(req.me, req.params.roleId);
-    return updateRole(pool, ctx, req.params.roleId, bodyOf(req.body), app.log, reads);
+    return updateRole(pool, ctx, req.params.roleId, bodyOf(req.body), reads, app.log);
   });
 
   app.delete<{ Params: { roleId: string } }>('/api/roles/:roleId', guard, async (req, reply) => {

@@ -452,9 +452,11 @@ export class RecordStore {
     if (table.appId !== ctx.appId) throw notFound();
     const wanted = [...new Set(ids.filter(isRecordId))];
     if (wanted.length === 0) return new Set();
-    const { rows } = await this.guarded(() => this.pool.query<{ id: string }>(
-      `select id::text as id from ${qualified(ctx.accountId, table.id)} where id = any($1::bigint[])`, [wanted]));
-    return new Set(rows.map((r) => r.id));
+    return this.reading(ctx, async () => {
+      const { rows } = await this.guarded(() => this.pool.query<{ id: string }>(
+        `select id::text as id from ${qualified(ctx.accountId, table.id)} where id = any($1::bigint[])`, [wanted]));
+      return new Set(rows.map((r) => r.id));
+    });
   }
 
   /**
@@ -1686,20 +1688,22 @@ export class RecordStore {
   async readableFile(ctx: AccessContext, table: TableDef, fileId: string): Promise<FileRow> {
     const decision = await this.decide(ctx, table, 'view');
     if (!isUuid(fileId)) throw notFound();
-    const file = await this.guarded(() => findFile(this.pool, ctx.accountId, table.id, fileId));
-    const field = file ? table.fields.find((f) => f.id === file.fieldId && f.type === 'attachment') : undefined;
-    if (!file || !field || decision.hiddenFieldIds.has(field.id)) throw notFound();
-    if (file.recordId === null) {
-      if (!isSeeingAs(ctx) && file.uploadedBy !== null && file.uploadedBy === ctx.userId) return file;
-      throw notFound();
-    }
-    const p = new Params();
-    const where = [`id = ${p.add(file.recordId)}::bigint`];
-    if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
-    const found = await this.guarded(() =>
-      this.pool.query(`select 1 from ${qualified(ctx.accountId, table.id)} where ${where.join(' and ')}`, this.bound(p)));
-    if (!found.rowCount) throw notFound();
-    return file;
+    return this.reading(ctx, async () => {
+      const file = await this.guarded(() => findFile(this.pool, ctx.accountId, table.id, fileId));
+      const field = file ? table.fields.find((f) => f.id === file.fieldId && f.type === 'attachment') : undefined;
+      if (!file || !field || decision.hiddenFieldIds.has(field.id)) throw notFound();
+      if (file.recordId === null) {
+        if (!isSeeingAs(ctx) && file.uploadedBy !== null && file.uploadedBy === ctx.userId) return file;
+        throw notFound();
+      }
+      const p = new Params();
+      const where = [`id = ${p.add(file.recordId)}::bigint`];
+      if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
+      const found = await this.guarded(() =>
+        this.pool.query(`select 1 from ${qualified(ctx.accountId, table.id)} where ${where.join(' and ')}`, this.bound(p)));
+      if (!found.rowCount) throw notFound();
+      return file;
+    });
   }
 
   /** Runs a report read, answering its error as `storeError` says, with the report's own words for a cut-off statement. */

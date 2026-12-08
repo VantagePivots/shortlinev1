@@ -1,4 +1,5 @@
 import type { TableRule } from '@shortline/shared';
+import { ReadGate } from '../src/records/readGate.js';
 import { FILE_LIMITS } from '@shortline/shared/files';
 import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ImportView } from '@shortline/shared/import';
 import type { ExportCell } from '../src/export/rows.js';
@@ -237,8 +238,8 @@ test('who may import is asked again once the body is read: a role changed while 
     try {
       // The upload's claim is made once its first bytes are read, after who may import was asked.
       await claimed.held;
-      const { version } = await readRole(s.h.pool, s.ctx, adder.roleId);
-      await updateRole(s.h.pool, s.ctx, adder.roleId, { name: 'adder@example.com', version, tables: { ...others, [s.loads.id]: loads } });
+      const { version } = await readRole(s.h.pool, s.ctx, adder.roleId, new ReadGate());
+      await updateRole(s.h.pool, s.ctx, adder.roleId, { name: 'adder@example.com', version, tables: { ...others, [s.loads.id]: loads } }, new ReadGate());
     } finally {
       claimed.restore();
       held.release();

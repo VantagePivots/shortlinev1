@@ -1,6 +1,7 @@
 // The stage's example of people in an app: the workshop (reporting.ts) with a person field on Work Orders, a rollup of
 // Cost on Equipment, two roles, and four people of the account who hold them, or nothing.
 import type { FastifyInstance } from 'fastify';
+import { ReadGate } from '../src/records/readGate.js';
 import type { Me, RecordDto, RoleDef, TableRule } from '@shortline/shared';
 import type { AccessContext } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
@@ -54,11 +55,11 @@ export async function buildCrew(make: () => Promise<Harness>): Promise<Crew> {
       [wo]: rule({ change: true, export: true, fields: { [w.f.cost]: 'hidden', [w.f.due]: 'readOnly' },
         records: { match: 'all', conditions: [{ fieldId: assigned, op: 'isMe', value: null }] } }),
       [eq]: rule({}),
-    } }),
+    } }, new ReadGate()),
     office: await createRole(h.pool, w.ctx, { name: 'Office', tables: {
       [wo]: rule({ add: true, change: true, delete: true, export: true }),
       [eq]: rule({ add: true, change: true, delete: true, export: true }),
-    } }),
+    } }, new ReadGate()),
   };
   await setMemberRole(h.pool, w.ctx, people.miguel.userId, { role: roles.crew.id });
   await setMemberRole(h.pool, w.ctx, people.dana.userId, { role: roles.crew.id });

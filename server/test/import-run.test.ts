@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { ReadGate } from '../src/records/readGate.js';
 import type { Me } from '@shortline/shared';
 import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ImportView } from '@shortline/shared/import';
 import { ROLE_MESSAGES } from '@shortline/shared/roles';
@@ -617,7 +618,7 @@ test('a role holder imports under their own rights: the lines their role would n
   const lost = await holder(s.h, { cookie: s.cookie, ctx: s.ctx }, 'lost@example.com', { [s.units.id]: rule(), [s.trucks.id]: rule(), [s.loads.id]: rule({ add: true }) });
   const mine = await upload(csvOf(NAMES, lines.slice(0, 1)), 'loads.csv', undefined, lost.cookie);
   const mineChecked = (await check(mine, mine.match, lost.cookie)).json() as ImportView;
-  await updateRole(s.h.pool, s.ctx, lost.roleId, { name: 'lost@example.com', version: 1, tables: { [s.units.id]: rule(), [s.trucks.id]: rule(), [s.loads.id]: rule() } });
+  await updateRole(s.h.pool, s.ctx, lost.roleId, { name: 'lost@example.com', version: 1, tables: { [s.units.id]: rule(), [s.trucks.id]: rule(), [s.loads.id]: rule() } }, new ReadGate());
   const refused = await run(mineChecked, 1, lost.cookie);
   expect([refused.statusCode, refused.json().error.message]).toEqual([403, "Your role can't add records to this table."]);
   expect([await state(mine.id), (await loads()).length]).toEqual(['checked', 2]);

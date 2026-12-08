@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { ReadGate } from '../src/records/readGate.js';
 import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { authorize, type Authorize } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
@@ -166,7 +167,7 @@ async function crewSetup(tables: (k: Awaited<ReturnType<typeof buildCrew>>) => R
   const crew = k.roles.crew;
   const over = tables(k);
   const laid = Object.fromEntries(Object.entries(crew.tables).map(([id, rule]) => [id, { ...rule, ...(id === wo ? { add: true } : {}), ...over[id] }]));
-  await updateRole(k.w.h.pool, k.w.ctx, crew.id, { ...crew, tables: laid });
+  await updateRole(k.w.h.pool, k.w.ctx, crew.id, { ...crew, tables: laid }, new ReadGate());
   const store = new RecordStore(k.w.h.pool, authorize, { now: () => NOW });
   const miguel = await k.ctxOf(k.people.miguel);
   const t = k.w.workOrders;
@@ -231,7 +232,7 @@ test('a person left empty is left empty, as create leaves it; a read-only person
   // The right comes before the kind: a read-only person field sent anything, empty or not, is read-only.
   const crew = k.roles.crew;
   const wo = t.id;
-  await updateRole(k.w.h.pool, k.w.ctx, crew.id, { ...crew, version: 2, tables: { ...crew.tables, [wo]: { ...crew.tables[wo]!, add: true, fields: { [k.assigned]: 'readOnly' } } } });
+  await updateRole(k.w.h.pool, k.w.ctx, crew.id, { ...crew, version: 2, tables: { ...crew.tables, [wo]: { ...crew.tables[wo]!, add: true, fields: { [k.assigned]: 'readOnly' } } } }, new ReadGate());
   const fixed = await store.bulkAdd(await k.ctxOf(k.people.miguel), t);
   for (const sent of [k.people.miguel.userId, k.people.dana.userId, null, '']) {
     expect([sent, fixed.problems({ [f.title]: 'x', [k.assigned]: sent })]).toEqual([sent, { [k.assigned]: "You can't change this field" }]);

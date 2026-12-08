@@ -97,7 +97,7 @@ function checkedBody(name: ReturnType<typeof sentName>, raw: unknown, tables: re
  * A role just saved, as answered: named (`named`), or, when the names cannot be read in time (`busy`), as it was saved,
  * with no names. The save is done by then, so its answer must not say it was not.
  */
-async function namedOnceSaved(pool: Pool, ctx: AccessContext, role: RoleDef, tables: readonly TableDef[], log: StoreLog, reads?: ReadGate): Promise<RoleDef> {
+async function namedOnceSaved(pool: Pool, ctx: AccessContext, role: RoleDef, tables: readonly TableDef[], log: StoreLog, reads: ReadGate): Promise<RoleDef> {
   try {
     return await named(pool, ctx, role, tables, log, reads);
   } catch (err) {
@@ -111,7 +111,7 @@ async function namedOnceSaved(pool: Pool, ctx: AccessContext, role: RoleDef, tab
  * record store under the designer's own context, so a name is null only for a record that is gone or a person no longer
  * of the app. What is stored keeps no name.
  */
-async function named(pool: Pool, ctx: AccessContext, role: RoleDef, tables: readonly TableDef[], log: StoreLog, reads?: ReadGate): Promise<RoleDef> {
+async function named(pool: Pool, ctx: AccessContext, role: RoleDef, tables: readonly TableDef[], log: StoreLog, reads: ReadGate): Promise<RoleDef> {
   const store = new RecordStore(pool, authorize, { log, reads });
   const out: RoleBody['tables'] = {};
   for (const [tableId, entry] of Object.entries(role.tables)) {
@@ -151,7 +151,7 @@ export async function listRoles(pool: Pool, ctx: AccessContext, log: StoreLog = 
  * without tables and fields that are not the app's, so the role can still be opened and saved again. Whether a rule
  * still fits its table is for the role editor to show.
  */
-export async function readRole(pool: Pool, ctx: AccessContext, roleId: string, log: StoreLog = NO_LOG, reads?: ReadGate): Promise<RoleDef> {
+export async function readRole(pool: Pool, ctx: AccessContext, roleId: string, reads: ReadGate, log: StoreLog = NO_LOG): Promise<RoleDef> {
   return plainlyRoles(log, 'read', async () => {
     await requireDesign(ctx, null, 'read');
     const row = await ownRole(pool, ctx, roleId);
@@ -184,7 +184,7 @@ export async function readRole(pool: Pool, ctx: AccessContext, roleId: string, l
  * in one app take its row one after the other, so the second counts the first's role, even in an app with no tables;
  * the row lock does not stop the app's other saves, which take it `for key share`.
  */
-export async function createRole(pool: Pool, ctx: AccessContext, raw: unknown, log: StoreLog = NO_LOG, reads?: ReadGate): Promise<RoleDef> {
+export async function createRole(pool: Pool, ctx: AccessContext, raw: unknown, reads: ReadGate, log: StoreLog = NO_LOG): Promise<RoleDef> {
   return plainlyRoles(log, 'write', async () => {
     await requireDesign(ctx, null);
     const name = sentName(raw);
@@ -216,7 +216,7 @@ export async function createRole(pool: Pool, ctx: AccessContext, raw: unknown, l
  * against the tables as they are under the lock, and written with the version raised by one. A refused update leaves
  * the role as it was.
  */
-export async function updateRole(pool: Pool, ctx: AccessContext, roleId: string, raw: unknown, log: StoreLog = NO_LOG, reads?: ReadGate): Promise<RoleDef> {
+export async function updateRole(pool: Pool, ctx: AccessContext, roleId: string, raw: unknown, reads: ReadGate, log: StoreLog = NO_LOG): Promise<RoleDef> {
   return plainlyRoles(log, 'write', async () => {
     await requireDesign(ctx, null);
     const stored = await ownRole(pool, ctx, roleId);

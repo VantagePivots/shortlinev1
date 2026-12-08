@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { ReadGate } from '../src/records/readGate.js';
 import { Readable } from 'node:stream';
 import type { PoolClient } from 'pg';
 import type { MockInstance } from 'vitest';
@@ -78,7 +79,7 @@ test('an import is read back with the fields as they are now, and is no longer t
   expect(other.json()).toEqual(mine);
   // A role made to hide Notes: the import says so the next time it is read.
   await updateRole(s.h.pool, s.ctx, adder.roleId, { name: 'adder@example.com', version: 1,
-    tables: { ...others, [s.loads.id]: rule({ add: true, fields: { [s.f.notes]: 'hidden' } }) } });
+    tables: { ...others, [s.loads.id]: rule({ add: true, fields: { [s.f.notes]: 'hidden' } }) } }, new ReadGate());
   const narrowed = (await as(adder.cookie)('GET', `/api/imports/${theirs.id}`)).json() as ImportView;
   expect((narrowed.target as Extract<ImportView['target'], { kind: 'table' }>).fields.map((f) => f.name)).not.toContain('Notes');
   // Their place gone, the import is gone for them.
@@ -474,7 +475,7 @@ test('while its app is seen as a role, an import is not read, its source is not 
   expect(await dueNow()).toEqual([]);
   // A role holder who may no longer add is refused before the file is read (its bytes are gone, and that is not what is said).
   const theirs = await upload(loads, 'theirs.csv', undefined, adder.cookie);
-  await updateRole(s.h.pool, s.ctx, adder.roleId, { name: 'adder@example.com', version: 1, tables: { ...others, [s.loads.id]: rule() } });
+  await updateRole(s.h.pool, s.ctx, adder.roleId, { name: 'adder@example.com', version: 1, tables: { ...others, [s.loads.id]: rule() } }, new ReadGate());
   await s.h.files.delete(fileKey(s.ctx.accountId, theirs.id));
   const refused = await as(adder.cookie)('PUT', `/api/imports/${theirs.id}/source`, { sheet: 0, firstLineNames: false, sourceVersion: 1 });
   expect([refused.statusCode, refused.json()]).toEqual([403, { error: { code: 'forbidden', message: "Your role can't add records to this table." } }]);

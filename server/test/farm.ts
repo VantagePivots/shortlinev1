@@ -1,5 +1,6 @@
 // Farm Units and Loads, Equipment, Work Orders and Service History for the automation tests: the farm manager's and the shop foreman's examples.
 import type { AutomationDef, AutomationInput, Me, RecordDto, TableDef, TableRule } from '@shortline/shared';
+import { ReadGate } from '../src/records/readGate.js';
 import { authorize, type AccessContext } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
 import { setMemberRole } from '../src/accounts/people.js';
@@ -73,7 +74,7 @@ export async function person(m: Farm, email: string, role?: { name: string; tabl
   const me: Me = { userId: made.userId, email, accountId: m.ctx.accountId, accountName: 'Test Farm', isOwner: false };
   if (!role) return { ...made, me, roleId: null };
   const whole = (r: Partial<TableRule>): TableRule => ({ add: false, change: false, delete: false, export: false, fields: {}, records: null, ...r });
-  const def = await createRole(m.h.pool, m.ctx, { name: role.name, tables: Object.fromEntries(Object.entries(role.tables).map(([id, r]) => [id, whole(r)])) });
+  const def = await createRole(m.h.pool, m.ctx, { name: role.name, tables: Object.fromEntries(Object.entries(role.tables).map(([id, r]) => [id, whole(r)])) }, new ReadGate());
   await setMemberRole(m.h.pool, m.ctx, made.userId, { role: def.id });
   return { ...made, me, roleId: def.id };
 }

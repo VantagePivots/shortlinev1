@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { ReadGate } from '../src/records/readGate.js';
 import pg from 'pg';
 import type { Condition, Filter } from '@shortline/shared';
 import { SEE_AS_HEADER } from '@shortline/shared/roles';
@@ -45,7 +46,7 @@ test('the owner and an App admin are as before; a role holder is a member with w
   const parts = (await k.as(w)('POST', `/api/apps/${w.appId}/tables`, { name: 'Parts' })).json().id as string;
   expect((await authorize(await k.ctxOf(k.people.miguel), 'view', parts)).allowed).toBe(false);
   // A role that adds, with a rule that asks for me, fills the person field.
-  const adds = await updateRole(w.h.pool, w.ctx, k.roles.crew.id, { ...k.roles.crew, tables: { ...k.roles.crew.tables, [wo]: { ...k.roles.crew.tables[wo]!, add: true } } });
+  const adds = await updateRole(w.h.pool, w.ctx, k.roles.crew.id, { ...k.roles.crew, tables: { ...k.roles.crew.tables, [wo]: { ...k.roles.crew.tables[wo]!, add: true } } }, new ReadGate());
   expect(adds.version).toBe(2);
   expect((await authorize(await k.ctxOf(k.people.miguel), 'add', wo)).fill).toEqual({ fieldIds: [k.assigned], userId: k.people.miguel.userId });
   expect((await authorize(await k.ctxOf(k.people.miguel), 'change', wo)).fill).toBeUndefined();
@@ -156,7 +157,7 @@ test('a stored rule judged against the fields as they are now: a field whose kin
     return res.statusCode === 200 ? (res.json().items as { values: Record<string, unknown> }[]).map((r) => r.values[w.f.title]).sort() : res.statusCode;
   };
   const withRule = async (conditions: Condition[]) => updateRole(w.h.pool, w.ctx, k.roles.crew.id,
-    { ...k.roles.crew, version: (await readRole(w.h.pool, w.ctx, k.roles.crew.id)).version, tables: { ...k.roles.crew.tables, [wo]: { ...k.roles.crew.tables[wo]!, records: { match: 'all', conditions } } } });
+    { ...k.roles.crew, version: (await readRole(w.h.pool, w.ctx, k.roles.crew.id, new ReadGate())).version, tables: { ...k.roles.crew.tables, [wo]: { ...k.roles.crew.tables[wo]!, records: { match: 'all', conditions } } } }, new ReadGate());
   // A choice the rule names is removed from the field: the rule can no longer be judged as it was saved. A field
   // change is refused that (`rolesUseChoice`), so the choice is taken off as a stored field of before could hold it.
   await withRule([c(k.assigned, 'isMe'), c(w.f.status, 'anyOf', ['Open', 'Waiting'])]);
@@ -202,7 +203,7 @@ test("a member's context costs three statements more than an admin's, four with 
   expect([ownerCalls, adminCalls, memberCalls]).toEqual([1, 1, 4]);
   // Shop crew's rule asks for work orders due from today on, as the clock given says.
   await updateRole(w.h.pool, w.ctx, k.roles.crew.id, { ...k.roles.crew, version: 1, tables: { ...k.roles.crew.tables,
-    [wo]: { ...k.roles.crew.tables[wo]!, records: { match: 'all', conditions: [c(k.assigned, 'isMe'), c(w.f.due, 'onOrAfter', { period: 'today' })] } } } });
+    [wo]: { ...k.roles.crew.tables[wo]!, records: { match: 'all', conditions: [c(k.assigned, 'isMe'), c(w.f.due, 'onOrAfter', { period: 'today' })] } } } }, new ReadGate());
   const at = (iso: string) => resolveAppContext(w.h.pool, k.people.miguel.me, w.appId, { now: () => new Date(iso) });
   const [datedCalls, early] = await counted(() => at('2026-12-01T12:00:00Z'));
   expect(datedCalls).toBe(5);
@@ -296,7 +297,7 @@ test("a role holder's rule is in every statement the store sends over the table,
   const entry = (rights: object) => ({ add: false, change: false, delete: false, export: false, fields: {}, records: null, ...rights });
   await updateRole(w.h.pool, w.ctx, k.roles.crew.id, { name: 'Shop crew', version: 1, tables: {
     [wo]: entry({ change: true, delete: true, export: true, records: { match: 'all', conditions: [c(k.assigned, 'isMe')] } }), [eq]: entry({}),
-  } });
+  } }, new ReadGate());
   const file = await storedFile(w.h, { accountId: w.ctx.accountId, tableId: wo, fieldId: photos, uploadedBy: w.ctx.userId, recordId: k.o.leak.id });
   const ctx = await k.ctxOf(k.people.miguel);
   const miguel = k.people.miguel.userId;

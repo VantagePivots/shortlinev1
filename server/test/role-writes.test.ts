@@ -1,4 +1,5 @@
 import { GIVEN_VALUE_BROKEN, UNKNOWN_FIELD } from '@shortline/shared/forms';
+import { ReadGate } from '../src/records/readGate.js';
 import { PERSON_MESSAGES } from '@shortline/shared/roles';
 import { RecordStore } from '../src/records/store.js';
 import { authorize } from '../src/access/authorize.js';
@@ -32,7 +33,7 @@ async function setup(over: object = { add: true, delete: true }) {
   const k = await buildCrew(makeHarness);
   const wo = k.w.workOrders.id;
   const crew = k.roles.crew;
-  await updateRole(k.w.h.pool, k.w.ctx, crew.id, { ...crew, tables: { ...crew.tables, [wo]: { ...crew.tables[wo]!, ...over } } });
+  await updateRole(k.w.h.pool, k.w.ctx, crew.id, { ...crew, tables: { ...crew.tables, [wo]: { ...crew.tables[wo]!, ...over } } }, new ReadGate());
   const store = new RecordStore(k.w.h.pool, authorize, { now: () => NOW });
   const whole = (id: string) => k.w.store.get(k.w.ctx, k.w.workOrders, id);      // as the owner sees it
   return { k, store, wo, miguel: await k.ctxOf(k.people.miguel), whole, f: k.w.f, t: k.w.workOrders };
@@ -70,7 +71,7 @@ test('a new record gets its maker in the person field the rule asks for, shown o
     const { k, store, whole, f, t } = await setup();
     const crew = k.roles.crew;
     await updateRole(k.w.h.pool, k.w.ctx, crew.id, { ...crew, version: 2,
-      tables: { ...crew.tables, [t.id]: { ...crew.tables[t.id]!, add: true, fields: how ? { [k.assigned]: how } : {} } } });
+      tables: { ...crew.tables, [t.id]: { ...crew.tables[t.id]!, add: true, fields: how ? { [k.assigned]: how } : {} } } }, new ReadGate());
     const miguel = await k.ctxOf(k.people.miguel);
     const his = { id: k.people.miguel.userId, label: 'Miguel Ortiz' };
     expect([how, (await whole((await store.create(miguel, t, { [f.title]: 'Belt' })).id)).values[k.assigned]]).toEqual([how, his]);
@@ -95,7 +96,7 @@ test('a link may only point at a record the writer can see', async () => {
   const crew = k.roles.crew;
   const eq = k.w.equipment.id;
   await updateRole(k.w.h.pool, k.w.ctx, crew.id, { ...crew, version: 2, tables: { ...crew.tables, [t.id]: { ...crew.tables[t.id]!, fields: {} },
-    [eq]: { ...crew.tables[eq]!, records: { match: 'all', conditions: [{ fieldId: f.make, op: 'isNot', value: 'Kubota' }] } } } });
+    [eq]: { ...crew.tables[eq]!, records: { match: 'all', conditions: [{ fieldId: f.make, op: 'isNot', value: 'Kubota' }] } } } }, new ReadGate());
   const miguel = await k.ctxOf(k.people.miguel);
   const gone = { code: 'invalid', fields: { [f.machine]: 'That record no longer exists' } };
   await expect(store.update(miguel, t, k.o.leak.id, 1, { [f.machine]: k.w.m.kubota.id })).rejects.toMatchObject(gone);
@@ -112,12 +113,12 @@ test('a record that others link to: the question counts the linking records its 
   expect(await del(app, app.m.jd.id)).toEqual({ code: 'conflict', message: 'This record is linked from 2 records in Work Orders. Remove those links first.' });
   // A role that may delete machines and sees only its own work orders: Dana sees one of the Kubota's two.
   const crew = k.roles.crew;
-  await updateRole(app.h.pool, app.ctx, crew.id, { ...crew, version: 2, tables: { ...crew.tables, [app.equipment.id]: { ...crew.tables[app.equipment.id]!, delete: true } } });
+  await updateRole(app.h.pool, app.ctx, crew.id, { ...crew, version: 2, tables: { ...crew.tables, [app.equipment.id]: { ...crew.tables[app.equipment.id]!, delete: true } } }, new ReadGate());
   expect(await del(k.people.dana, app.m.kubota.id)).toEqual({ code: 'conflict',
     message: "This record is linked from 1 record in Work Orders and 1 other record you can't see. It can't be deleted until those links are removed." });
   expect(await del(k.people.dana, app.m.jd.id)).toEqual({ code: 'conflict', message: "This record is linked from 2 other records you can't see, so it can't be deleted." });
   // A role that does not open Work Orders at all is told a number and nothing else.
-  await updateRole(app.h.pool, app.ctx, crew.id, { name: 'Shop crew', version: 3, tables: { [app.equipment.id]: { ...crew.tables[app.equipment.id]!, delete: true } } });
+  await updateRole(app.h.pool, app.ctx, crew.id, { name: 'Shop crew', version: 3, tables: { [app.equipment.id]: { ...crew.tables[app.equipment.id]!, delete: true } } }, new ReadGate());
   expect(await del(k.people.miguel, app.m.jd.id)).toEqual({ code: 'conflict', message: "This record is linked from 2 other records you can't see, so it can't be deleted." });
 });
 
@@ -211,7 +212,7 @@ test('a new record linking a machine the writer cannot see is refused and nothin
   const crew = k.roles.crew;
   const eq = k.w.equipment.id;
   await updateRole(k.w.h.pool, k.w.ctx, crew.id, { ...crew, version: 2, tables: { ...crew.tables, [t.id]: { ...crew.tables[t.id]!, add: true },
-    [eq]: { ...crew.tables[eq]!, records: { match: 'all', conditions: [{ fieldId: f.make, op: 'isNot', value: 'Kubota' }] } } } });
+    [eq]: { ...crew.tables[eq]!, records: { match: 'all', conditions: [{ fieldId: f.make, op: 'isNot', value: 'Kubota' }] } } } }, new ReadGate());
   const miguel = await k.ctxOf(k.people.miguel);
   const count = async () => (await k.w.store.list(k.w.ctx, t, { limit: 200 })).items.length;
   const before = await count();
@@ -254,7 +255,7 @@ async function machineHidden(base: Awaited<ReturnType<typeof setup>>, more: obje
   const { k, f, t } = base;
   const crew = k.roles.crew;
   await updateRole(k.w.h.pool, k.w.ctx, crew.id, { ...crew, version: 2, tables: { ...crew.tables,
-    [t.id]: { ...crew.tables[t.id]!, add: true, delete: true, fields: { [f.cost]: 'hidden', [f.machine]: 'hidden' } }, ...more } });
+    [t.id]: { ...crew.tables[t.id]!, add: true, delete: true, fields: { [f.cost]: 'hidden', [f.machine]: 'hidden' } }, ...more } }, new ReadGate());
   return k.ctxOf(k.people.miguel);
 }
 
@@ -330,7 +331,7 @@ test('a link out of sight is told together with the save\'s other problems', asy
   const crew = k.roles.crew;
   const eq = k.w.equipment.id;
   await updateRole(k.w.h.pool, k.w.ctx, crew.id, { ...crew, version: 2, tables: { ...crew.tables, [t.id]: { ...crew.tables[t.id]!, fields: {} },
-    [eq]: { ...crew.tables[eq]!, records: { match: 'all', conditions: [{ fieldId: f.make, op: 'isNot', value: 'Kubota' }] } } } });
+    [eq]: { ...crew.tables[eq]!, records: { match: 'all', conditions: [{ fieldId: f.make, op: 'isNot', value: 'Kubota' }] } } } }, new ReadGate());
   const miguel = await k.ctxOf(k.people.miguel);
   expect(await answer(store.update(miguel, t, k.o.leak.id, 1, { [f.status]: 'Nope', [f.machine]: k.w.m.kubota.id, [k.assigned]: 'nobody' })))
     .toEqual({ code: 'invalid', message: ATTENTION, fields: { [f.status]: 'Pick one of the listed choices', [f.machine]: 'That record no longer exists',

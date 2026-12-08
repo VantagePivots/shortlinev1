@@ -1,4 +1,5 @@
 import type { ImportView } from '@shortline/shared/import';
+import { ReadGate } from '../src/records/readGate.js';
 import { addAdmin } from '../src/apps/service.js';
 import { createForm } from '../src/forms/service.js';
 import { createRole } from '../src/roles/service.js';
@@ -138,7 +139,7 @@ test('a form\'s save, an import\'s source, check and run, and a role\'s save are
   const { s } = i;
   const call = as(s.h, s.cookie);
   const form = await createForm(s.h.pool, s.store, s.ctx, s.loads.id, loadEntry(s));
-  const role = await createRole(s.h.pool, s.ctx, { name: 'Crew', tables: {} });
+  const role = await createRole(s.h.pool, s.ctx, { name: 'Crew', tables: {} }, new ReadGate());
   const onTable = await i.upload(i.file);
   const onNew = await i.upload(i.file, 'weigh-ins.csv', `/api/apps/${s.ctx.appId}/imports`);
   // Both are checked before the pause, so a run is the next thing asked of them.
