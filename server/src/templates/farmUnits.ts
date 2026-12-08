@@ -36,9 +36,10 @@ export const farmUnits: TemplateDef = {
         { name: 'Farm unit', type: 'link', to: 'units', required: true },
         { name: 'Crop', type: 'link', to: 'crops', required: true },
         { name: 'Tons', type: 'number', required: true },
-        // Each harvest is over its own unit's acres, so a yield is added up over the harvests of a season, never over every harvest ever entered.
+        // Each harvest is over its own unit's acres, so a yield is added up over the harvests of a season, never over every
+        // harvest ever entered. Shown to three decimal places; blank when the unit has no acres.
         { name: 'Acres', type: 'lookup', link: 'Farm unit', field: 'Acres' },
-        { name: 'Tons per acre', type: 'formula', formula: '[Tons] / [Acres]' },
+        { name: 'Tons per acre', type: 'formula', formula: 'round([Tons] / [Acres], 3)' },
         { name: 'Notes', type: 'text' },
       ],
       examples: [

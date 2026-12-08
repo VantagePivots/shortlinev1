@@ -164,6 +164,13 @@ test('Farm units and yield in its second season: last season\'s harvest is out o
   expect(nested(yields.groups)[0]).toEqual(['Circle 12', 3, '34.222', '4277.75', [['Potatoes', 2, '32.222', '4027.75'], ['Wheat', 1, '2', '250']]]);
   // Every harvest ever entered is still on the unit and on hand by crop: those are totals, not a season's yield.
   expect((await m.rows('Farm Units', ['Name', 'Tons harvested']))[2]).toEqual(['Circle 12', 8177.75]);
+  // A harvest's tons per acre is shown to three decimal places: 100.01 t off North 40's 40 acres is 2.5, not 2.50025.
+  const north = await named('Farm Units', 'North 40');
+  await m.store.create(m.ctx, harvest, { [m.id(harvest, 'Date')]: '2026-08-01', [m.id(harvest, 'Farm unit')]: north,
+    [m.id(harvest, 'Crop')]: await named('Crops', 'Wheat'), [m.id(harvest, 'Tons')]: '100.01' });
+  expect((await m.rows('Harvest', ['Tons', 'Tons per acre'])).find((r) => r[0] === 100.01)).toEqual([100.01, 2.5]);
+  const after = await m.run('Yield per acre by farm unit and crop, last 12 months') as SummaryResult;
+  expect(nested(after.groups)[1]).toEqual(['North 40', 2, '5.91', '236.41', [['Wheat', 2, '5.91', '236.41']]]);
 });
 
 test('Load sheets: net is worked out, loads this month by farm unit and by month are what the scale said, and the entry form saves a load', async () => {
