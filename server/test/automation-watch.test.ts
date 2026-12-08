@@ -42,6 +42,36 @@ async function statements(pool: Pool, run: () => Promise<unknown>): Promise<stri
     for (const spy of [connecting, onPool, ...lent]) spy.mockRestore();
   }
 }
+/**
+ * Runs `run` with every transaction it starts stopped once it holds a record it is about to change (the statement that
+ * reads the record as it was), until `held()` resolves; each client is wrapped once, and put back as it was after.
+ */
+async function stoppedAtHold<T>(pool: Pool, held: () => Promise<void>, run: () => Promise<T>): Promise<T> {
+  const connect = pool.connect.bind(pool) as (done?: unknown) => Promise<PoolClient> | undefined;
+  const lent = new Map<PoolClient, { mockRestore(): void }>();
+  const connecting = vi.spyOn(pool, 'connect').mockImplementation(((done?: unknown) => {
+    if (done !== undefined) return connect(done);
+    return connect()!.then((c) => {
+      if (!lent.has(c)) {
+        const query = c.query.bind(c) as (...args: unknown[]) => Promise<unknown>;
+        lent.set(c, vi.spyOn(c, 'query').mockImplementation((async (...args: unknown[]) => {
+          const res = await query(...args);
+          if (typeof args[0] === 'string' && args[0].includes('::text as snap from ')) await held();
+          return res;
+        }) as never));
+      }
+      return c;
+    });
+  }) as never);
+  try {
+    return await run();
+  } finally {
+    for (const spy of [connecting, ...lent.values()]) spy.mockRestore();
+  }
+}
+/** Whether any statement of this test's own database is waiting on a lock. */
+const lockWaits = async (pool: Pool) => (await pool.query<{ n: number }>(
+  `select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rows[0]!.n > 0;
 const load = (m: Farm, gross: string | null, unit: string | null = m.r.north.id) =>
   m.store.create(m.ctx, m.loads, { [m.f.ticket]: 'T', ...(unit ? { [m.f.unit]: unit } : {}), ...(gross ? { [m.f.gross]: gross, [m.f.tare]: '30000' } : {}) });
 
@@ -182,12 +212,14 @@ test('two saves of one record at once: the one that waits sees the other\'s resu
     await other.query('begin');
     await other.query(`update ${qualified(m.ctx.accountId, m.orders.id)} set ${quoteIdent(columnName(m.f.status))} = 'Done', version = version + 1 where id = $1`, [order.id]);
     const mine = m.store.update(m.ctx, m.orders, order.id, order.version, { [m.f.status]: 'Done', [m.f.hours]: '4' }).then(() => 'saved', (e: { code?: string }) => e.code);
-    for (;;) {
-      const { rows } = await m.h.pool.query<{ n: number }>(
-        `select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query like $1`, ['select %::text as snap from %for update']);
-      if (rows[0]!.n > 0) break;
-      await new Promise((r) => setImmediate(r));
+    let waiting = false;
+    for (let polls = 0; !waiting && polls < 20_000; polls++) {
+      waiting = (await m.h.pool.query<{ n: number }>(
+        `select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like $1`,
+        ['select %::text as snap from %for no key update'])).rows[0]!.n > 0;
+      if (!waiting) await new Promise((r) => setImmediate(r));
     }
+    expect(waiting).toBe(true);
     // Its runs are queued in its own transaction, as this store's would be.
     await m.h.outbox.enqueue(other, m.appId, [{ automationId: (await m.h.pool.query<{ id: string }>(`select id from core.automations where name = 'Close finished'`)).rows[0]!.id,
       recordId: order.id, event: 'reaches', judged: true, depth: 1, causeRunId: null }]);
@@ -202,6 +234,53 @@ test('two saves of one record at once: the one that waits sees the other\'s resu
   const now = await m.store.get(m.ctx, m.orders, order.id);
   await m.store.update(m.ctx, m.orders, order.id, now.version, { [m.f.status]: 'Done', [m.f.hours]: '4' });
   expect(await names(m)).toEqual(['Close finished', 'Hours']);
+});
+
+test('a save that links to a record being changed does not wait for that change: the record is held only as its own update holds it', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.units, 'Any change', { trigger: { kind: 'changed', fieldIds: [] },
+    actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: m.f.unitName, source: { from: 'fixed', value: 'x' } }] }] });
+  let release!: () => void;
+  const released = new Promise<void>((r) => { release = r; });
+  let holding!: () => void;
+  const isHeld = new Promise<void>((r) => { holding = r; });
+  const seen = await stoppedAtHold(m.h.pool, async () => { holding(); await released; }, async () => {
+    // North 40 is being changed, and its save holds it; a load added for it meanwhile links to it.
+    const change = m.store.update(m.ctx, m.units, m.r.north.id, m.r.north.version, { [m.f.inventory]: '5' });
+    await isHeld;
+    let settled = false;
+    const adding = load(m, null).then((r) => { settled = true; return r.values[m.f.unit]; }, (e: { code?: string }) => { settled = true; return e.code; });
+    let waited = false;
+    for (let polls = 0; !settled && !waited && polls < 20_000; polls++) {
+      waited = await lockWaits(m.h.pool);
+      if (!waited) await new Promise((r) => setImmediate(r));
+    }
+    release();
+    return [waited, await adding, (await change).version];
+  });
+  expect(seen).toEqual([false, { id: m.r.north.id, label: 'North 40' }, 2]);
+  expect(await names(m)).toEqual(['Any change']);
+});
+
+test('two saves that link to each other\'s records at once, each holding its own record first, both go through', async () => {
+  const m = await buildFarm(makeHarness);
+  const lastLoad = (await addField(m.h.pool, m.ctx, m.units.id, { name: 'Last load', type: 'link', config: { targetTableId: m.loads.id } })).id;
+  await m.reload();
+  await m.automate(m.units, 'Unit changed', { trigger: { kind: 'changed', fieldIds: [] },
+    actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: m.f.unitName, source: { from: 'fixed', value: 'x' } }] }] });
+  await m.automate(m.loads, 'Load changed', { trigger: { kind: 'changed', fieldIds: [] },
+    actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: m.f.ticket, source: { from: 'fixed', value: 'x' } }] }] });
+  const made = await load(m, null, null);
+  // Neither save goes on to link to the other's record until both hold their own.
+  let holds = 0;
+  let both!: () => void;
+  const bothHeld = new Promise<void>((r) => { both = r; });
+  const saved = await stoppedAtHold(m.h.pool, async () => { holds += 1; if (holds === 2) both(); await bothHeld; }, () => Promise.allSettled([
+    m.store.update(m.ctx, m.units, m.r.north.id, m.r.north.version, { [lastLoad]: made.id }),
+    m.store.update(m.ctx, m.loads, made.id, made.version, { [m.f.unit]: m.r.north.id }),
+  ]));
+  expect(saved.map((s) => (s.status === 'fulfilled' ? 'saved' : (s.reason as { code?: string }).code))).toEqual(['saved', 'saved']);
+  expect((await names(m)).sort()).toEqual(['Load changed', 'Unit changed']);
 });
 
 test('an update and the runs it queues are one transaction, and it asks of automations only what it must', async () => {
@@ -262,7 +341,7 @@ test('an automation deleted while a save it would set off is inside its transact
         // The delete commits only once the save's queueing is waiting on the automation it deletes.
         for (let polls = 0; !settled && polls < 20_000; polls++) {
           const { rows } = await m.h.pool.query<{ n: number }>(
-            `select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query like $1`, ['with live as (%']);
+            `select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like $1`, ['with live as (%']);
           if (rows[0]!.n > 0) { waited = true; break; }
           await new Promise((r) => setImmediate(r));
         }

@@ -627,7 +627,8 @@ export class RecordStore {
    * Made after every refusal of the writer's own and before the write's transaction: the automations
    * (`watch.forTable`) and what judging them needs are read here, under `guarded`, and every statement the transaction
    * will send is built and its values counted. Inside the transaction, an update's `before` holds the record's row
-   * (`for update`, at the version given and under the writer's record filter, as the update itself matches) and reads it
+   * (`for no key update`, the lock the update itself takes, so a save that links to the record is not made to wait; at
+   * the version given and under the writer's record filter, as the update itself matches) and reads it
    * as it was, then the verdicts before when there is a `reaches`. Once the record is written, `after` finds the fields
    * whose stored value differs from before (compared by the database, so 2 and 2.000 are one number), reads the
    * verdicts after, and queues a run for each automation that fires:
@@ -668,7 +669,7 @@ export class RecordStore {
         const p = new Params();
         const where = [`r.id = ${p.add(change.id)}::bigint`, `r.version = ${p.add(change.version)}::integer`];
         if (change.filter) where.push(p.fragment(change.filter));
-        hold = { sql: `select ${withFiles(p)}::text as snap from ${target} as r where ${where.join(' and ')} for update`, values: this.bound(p) };
+        hold = { sql: `select ${withFiles(p)}::text as snap from ${target} as r where ${where.join(' and ')} for no key update`, values: this.bound(p) };
       }
       if (autos.some((a) => a.kind === 'changed')) {
         const q = new Params();
@@ -1114,7 +1115,8 @@ export class RecordStore {
    *
    * Every message is told at once: those of `set`, and under each field of `add` one that is not a field of the table the
    * caller can see, not a number field, read-only, also in `set`, or whose amount is not a number a number field holds.
-   * In the transaction the record's row is held first (`for update`, under the caller's record filter) and read as it
+   * In the transaction the record's row is held first (`for no key update`, as `update` holds it, under the caller's
+   * record filter) and read as it
    * is, with whether each sum would reach 10^15, which a number field cannot hold (`NUMBER_TOO_LARGE`, and nothing is
    * written); so the sum checked is the sum written, and two runs adding to one record add one after the other. A
    * change with nothing to make writes nothing and answers the record as it is.
@@ -1163,7 +1165,7 @@ export class RecordStore {
     const sums = adds.map(([fieldId, amount], i) =>
       `, (abs(coalesce(r.${quoteIdent(columnName(fieldId))}, 0) + ${h.add(amount)}::numeric) >= ${TOO_LARGE_AT}) as _o${i}`);
     if (decision.recordFilter) where.push(h.fragment(decision.recordFilter));
-    const holdSql = `select ${snap}::text as snap${sums.join('')} from ${target} as r where ${where.join(' and ')} for update`;
+    const holdSql = `select ${snap}::text as snap${sums.join('')} from ${target} as r where ${where.join(' and ')} for no key update`;
     const holdValues = this.bound(h);
 
     const p = new Params();
