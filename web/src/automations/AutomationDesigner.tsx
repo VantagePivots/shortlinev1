@@ -218,7 +218,9 @@ function EditAutomationPage({ automationId }: { automationId: string }) {
   const apps = useApps();
   const retried = useRetried();
   // The server answers only someone who may design the automation's app; anyone else is told there is no such page.
-  const view = useQuery({ queryKey: automationKey(automationId), queryFn: () => fetchAutomation(automationId) });
+  // The design, its `On` and its version are taken once, from the read drawn first: that read is made for this visit, never
+  // one kept from an earlier visit (the read is dropped as the page is left).
+  const view = useQuery({ queryKey: automationKey(automationId), queryFn: () => fetchAutomation(automationId), gcTime: 0 });
   const appId = view.data?.table.appId ?? '';
   const design = view.data !== undefined && designsApp(apps.data, appId);
   const tables = useTables(appId, design);

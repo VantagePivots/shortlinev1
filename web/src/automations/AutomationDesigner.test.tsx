@@ -782,3 +782,23 @@ describe('a save whose answer was lost, refused when sent again, is judged by wh
     expect(sent('PATCH')).toHaveLength(2);
   });
 });
+
+test('an automation opened again shows what is stored now, not what was read the first time', async () => {
+  mockApi(base);
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  expect(await screen.findByLabelText('Automation name')).toHaveValue('Close finished work orders');
+  await user.click(screen.getByRole('link', { name: 'Back to the app' }));
+  await screen.findByRole('heading', { level: 2, name: 'Automations' });
+  // Saved elsewhere meanwhile: renamed, turned off, a later version.
+  const now = { ...closeDone, name: 'Close done', enabled: false, version: 9 };
+  mockApi({ ...base, 'GET /api/automations/au2': { body: view(now) }, 'PATCH /api/automations/au2': { body: { ...now, version: 10 } } });
+  await user.click(screen.getByRole('link', { name: 'Edit Close finished work orders' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'Edit Close done' })).toBeInTheDocument();
+  expect(screen.getByLabelText('Automation name')).toHaveValue('Close done');
+  expect(screen.getByLabelText('On')).not.toBeChecked();
+  await user.type(screen.getByLabelText('Automation name'), '!');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+  expect(sent('PATCH')[0]).toMatchObject({ name: 'Close done!', enabled: false, version: 9 });
+});
