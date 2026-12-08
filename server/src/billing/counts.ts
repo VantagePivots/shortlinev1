@@ -54,7 +54,7 @@ export async function whoIs(q: Queryable, who: Counter): Promise<Who> {
  * the one address of the process is kept here.
  */
 let publicUrl: string | null = null;
-export function setPublicUrl(url: string): void { publicUrl = url.replace(/\/+$/, ''); }
+export function setPublicUrl(url: string | null): void { publicUrl = url === null ? null : url.replace(/\/+$/, ''); }
 
 interface CountRow { plan: string; record_cap: number | null; records: string; cap_level: number }
 
@@ -80,18 +80,28 @@ export async function reserve(c: PoolClient, who: Counter, n: number): Promise<v
   const cap = capOf(row);
   const after = records + n;
   if (after > cap) throw new CapReached(records, cap, capRefusal({ records, cap, adding: n }, await whoIs(c, who)));
-  const level = Math.max(row.cap_level, THRESHOLD[capLevel(after, cap)]);
+  // The level the count was at before this add under the cap as it is now: a stored level above it is left over from a
+  // cap that has since changed (a move up a plan), and the climb starts again from the count's own.
+  const was = Math.min(row.cap_level, THRESHOLD[capLevel(records, cap)]);
+  let level = Math.max(was, THRESHOLD[capLevel(after, cap)]);
+  // A threshold is used up only by a letter that can be queued: without an owner or an address for its links it is kept
+  // for the next add.
+  let owner: { email: string; account: string } | undefined;
+  if (level > was) {
+    owner = (await c.query<{ email: string; account: string }>(
+      `select u.email::text as email, a.name as account from core.users u join core.accounts a on a.id = u.account_id
+        where u.account_id = $1 and u.is_owner`, [who.accountId])).rows[0];
+    if (!owner || publicUrl === null) level = was;
+  }
   await c.query('update core.billing set record_count = record_count + $2, cap_level = $3, updated_at = now() where account_id = $1',
     [who.accountId, n, level]);
-  if (level === row.cap_level) return;
-  const { rows } = await c.query<{ email: string; account: string }>(
-    `select u.email::text as email, a.name as account from core.users u join core.accounts a on a.id = u.account_id
-      where u.account_id = $1 and u.is_owner`, [who.accountId]);
-  const owner = rows[0];
-  if (!owner || publicUrl === null) return;
+  if (level === was || !owner || publicUrl === null) return;
   await queueMail(c, {
     kind: 'cap', accountId: who.accountId, to: owner.email,
-    ...capLetter({ publicUrl, to: owner.email, accountName: owner.account, plan: row.plan as PlanId, records: after, cap, level: level as 80 | 95 | 100 }),
+    ...capLetter({
+      publicUrl, to: owner.email, accountName: owner.account, plan: row.plan as PlanId, records: after, cap,
+      level: level as 80 | 95 | 100, ownCap: cap !== planOf(row.plan as PlanId).records,
+    }),
   });
 }
 

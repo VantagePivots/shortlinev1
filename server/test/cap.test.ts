@@ -1,4 +1,5 @@
 import { addAdmin } from '../src/apps/service.js';
+import { setPublicUrl } from '../src/billing/counts.js';
 import { buildFarm } from './farm.js';
 import { trackHarnesses, type Harness } from './harness.js';
 
@@ -77,7 +78,7 @@ test('one email at each threshold of a climb, to the owner, and again only after
   await addN(1);                                             // 20: all of them
   expect((await capMail(h)).map((m) => m[1])).toEqual(['Calaway Farms has used 80% of its records', 'Calaway Farms has used 95% of its records', 'Calaway Farms has used all of its records']);
   const last = h.mailer.sent.at(-1)!.text;
-  expect(last).toMatch(/^Calaway Farms has used all 20 records its Starter plan holds, so new records can't be added now\. Everything already there can still be read, changed, exported and printed\.\n\nTo add records again, delete records you no longer need or move up a plan: http:\/\/localhost:5173\/account\n\nThe next plan up, Farm, holds 25,000 records for \$59 a month\.\n\n--\nShortline \(http:\/\/localhost:5173\) sent this to dana@example\.com because you are the owner of the Calaway Farms account\.$/);
+  expect(last).toMatch(/^Calaway Farms has used all 20 records it is set to hold, so new records can't be added now\. Everything already there can still be read, changed, exported and printed\.\n\nTo add records again, delete records you no longer need or move up a plan: http:\/\/localhost:5173\/account\n\nThe next plan up, Farm, holds 25,000 records for \$59 a month\.\n\n--\nShortline \(http:\/\/localhost:5173\) sent this to dana@example\.com because you are the owner of the Calaway Farms account\.$/);
   await drop(2);                                             // 18: below 95, still over 80
   await addN(1);                                             // 19: 95% again, a new climb to it
   expect((await capMail(h)).map((m) => m[1]).slice(3)).toEqual(['Calaway Farms has used 95% of its records']);
@@ -126,4 +127,44 @@ test('an automation refused at the cap fails its run in the cap\'s words, and is
   await m.h.worker.drain();
   expect(await units()).toEqual([...before, 'T-4']);
   expect((await m.h.pool.query('select enabled from core.automations where id = $1', [a.id])).rows).toEqual([{ enabled: true }]);
+});
+
+test('an account that moves up a plan after filling its cap is emailed again at 80% of the new one', async () => {
+  const h = await makeHarness();
+  const f = await farm(h);
+  await setCap(h, f.o.accountId, 3);
+  for (const n of ['A', 'B', 'C']) await f.add(f.call, n);
+  expect((await capMail(h)).map((m) => m[1]).at(-1)).toBe('Calaway Farms has used all of its records');
+  const sent = (await capMail(h)).length;
+  await setCap(h, f.o.accountId, 20);
+  for (let i = 0; i < 12; i += 1) await f.add(f.call, `n${i}`);        // 15 of 20: under 80%
+  expect((await capMail(h)).length).toBe(sent);
+  await f.add(f.call, 'n12');                                           // 16 of 20
+  expect((await capMail(h)).slice(sent)).toEqual([['dana@example.com', 'Calaway Farms has used 80% of its records']]);
+  await f.add(f.call, 'n13');
+  expect((await capMail(h)).length).toBe(sent + 1);
+});
+
+test('a threshold reached while the process has no address for its letters is not used up: the letter goes at the next add', async () => {
+  const h = await makeHarness();
+  const f = await farm(h);
+  await setCap(h, f.o.accountId, 10);
+  for (let i = 0; i < 7; i += 1) await f.add(f.call, `n${i}`);
+  setPublicUrl(null);
+  try { await f.add(f.call, 'eight'); } finally { setPublicUrl('http://localhost:5173'); }   // 8 of 10: 80%, no address
+  expect(await capMail(h)).toEqual([]);
+  expect((await h.pool.query('select cap_level from core.billing where account_id = $1', [f.o.accountId])).rows).toEqual([{ cap_level: 0 }]);
+  await f.add(f.call, 'nine');
+  expect((await capMail(h)).map((m) => m[1])).toEqual(['Calaway Farms has used 80% of its records']);
+});
+
+test('the letter of an account with a cap of its own does not name its plan\'s cap', async () => {
+  const h = await makeHarness();
+  const f = await farm(h);
+  await setCap(h, f.o.accountId, 2);
+  for (const n of ['A', 'B']) await f.add(f.call, n);
+  await h.mail.drain();
+  const text = h.mailer.sent.at(-1)!.text;
+  expect(text).toMatch(/^Calaway Farms has used all 2 records it is set to hold, so new records can't be added now\./);
+  expect(text).not.toMatch(/Starter plan holds/);
 });
