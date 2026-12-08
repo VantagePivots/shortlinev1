@@ -537,3 +537,35 @@ test('a refusal that the run is not failed, when the run cannot then be read, sa
   expect(RUN_UNKNOWN).toBe("It isn't known whether this will run again. Check again to see.");
   expect(button).toHaveFocus();
 });
+
+test('a Run again answered with this run at a later attempt was set to run by this press, whatever it has done since', async () => {
+  mockApi(base);
+  renderApp(<App />, '/apps/app1/automations/runs');
+  const user = userEvent.setup();
+  const first = await screen.findByRole('article', { name: 'Add net to inventory, 2026-12-10 06:00' });
+  // Run so soon that it was done before the answer was sent.
+  const done = { ...failed, status: 'done' as const, attempt: 2, canRunAgain: false, outcomes: [{ actionId: 'ac1', status: 'done' as const, text: 'Changed South 80 in Farm Units: Inventory increased by 30000.' }] };
+  mockApi({ ...base, [AGAIN]: { body: done } });
+  await user.click(within(first).getByRole('button', { name: 'Run again' }));
+  expect(await screen.findByText(RUN_SET)).toHaveAttribute('role', 'status');
+  expect(screen.queryByText(RUN_AGAIN_ALREADY)).not.toBeInTheDocument();
+  expect(first.querySelector('.run-status')).toHaveTextContent('Done');
+  expect(fetchMock.mock.calls.map((c) => String(c[0]))).not.toContain('/api/automation-runs/41');
+  await vi.waitFor(() => expect(first).toHaveFocus());
+});
+
+test.each([
+  ['a server failure', { status: 500, body: { error: { code: 'internal', message: 'Something went wrong. Try again.' } } }],
+  ['an answer that is not a run', { body: { ok: true } }],
+])('Run again answered with %s, when the run cannot then be read, says it is not known without saying no answer came', async (_what, answer) => {
+  mockApi(base);
+  renderApp(<App />, '/apps/app1/automations/runs');
+  const user = userEvent.setup();
+  const first = await screen.findByRole('article', { name: 'Add net to inventory, 2026-12-10 06:00' });
+  const button = within(first).getByRole('button', { name: 'Run again' });
+  mockApi({ ...base, [AGAIN]: answer, [RUN]: busy });
+  await user.click(button);
+  expect(await screen.findByRole('alert')).toHaveTextContent(RUN_UNKNOWN);
+  expect(screen.queryByText(RUN_UNSURE)).not.toBeInTheDocument();
+  expect(button).toHaveFocus();
+});

@@ -2720,7 +2720,7 @@ test.describe(() => {
 
     // The load is given its farm unit, and the run is run again from the log: South 80 gets the weight, once.
     await api(page, 'PATCH', `/api/tables/${made.loads}/records/${stray.id}`, { version: stray.version, values: { [made.f.unit]: made.south } });
-    // The request is held back until the button has been seen held, so a second press while it is out is known to do nothing.
+    // The request is held back until the button has been seen held: Run again is held (aria-disabled) while its request is out.
     let answer!: () => void;
     const answered = new Promise<void>((resolve) => { answer = resolve; });
     await page.route('**/api/automation-runs/*/again', async (route) => { await answered; await route.continue(); });
@@ -2728,10 +2728,11 @@ test.describe(() => {
     await press(info, runAgain);
     await expect(runAgain).toHaveAttribute('aria-disabled', 'true');
     answer();
+    // The answer is the run at its next attempt, so it was set to run by this press, however far the worker has taken it since.
     await expect(page.locator('.run-log [role="status"]')).toHaveText('It will run again shortly.');
     await expect(entries.first()).toBeFocused();
-    // The run is drawn from the answer: waiting to run, or already taken by the worker; either way it offers no Run again.
-    await expect(entries.first().locator('.run-status')).toHaveText(/^(Waiting to run|Running)$/);
+    // The run is drawn from the answer: waiting to run, taken by the worker, or already done; it offers no Run again.
+    await expect(entries.first().locator('.run-status')).toHaveText(/^(Waiting to run|Running|Done)$/);
     await expect(runAgain).toHaveCount(0);
     await page.unroute('**/api/automation-runs/*/again');
     await expectNoSidewaysScroll(page, info);

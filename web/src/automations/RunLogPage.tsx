@@ -25,7 +25,7 @@ export const RUNS_STALE = "The run log couldn't be read again, so what is shown 
 export const notRunAgain = (message: string) => `Not run again. ${message}`;
 /** `Run again` was sent but no answer came, and the run could not be read to learn whether it was taken. */
 export const RUN_UNSURE = "Shortline didn't answer, so it isn't known whether this will run again. Check again to see.";
-/** `Run again` was refused in the server's words that the run is not failed, and the run could not be read to learn why. */
+/** `Run again` was answered (a refusal that the run is not failed, a failure, an answer that is not a run), and the run could not be read to learn what came of it. */
 export const RUN_UNKNOWN = "It isn't known whether this will run again. Check again to see.";
 /** `Run again` of a run that is no longer there. */
 export const RUN_GONE = 'This run or its automation has been deleted.';
@@ -91,6 +91,8 @@ async function readRun(runId: string): Promise<RunEntry> {
 /** The server read the request and said, in its own words, why it did not take it. */
 const statedRefusal = (err: unknown) => err instanceof ApiFailure && err.fromServer && err.status >= 400 && err.status < 500;
 const waitingToRun = (run: RunEntry) => run.status === 'queued' || run.status === 'running';
+/** No answer came from Shortline: the connection was lost, or a gateway in between said it had none. */
+const noAnswer = (err: unknown) => !(err instanceof ApiFailure) || err.status === 0 || (!err.fromServer && (err.status === 502 || err.status === 504));
 
 /** `/apps/:appId/automations/runs`: the app's runs, newest first, 50 at a time, by automation and by result (`?automation=&result=`). */
 export function RunLogPage(): ReactNode {
@@ -283,7 +285,8 @@ function RunLog({ appId, focusHeading }: { appId: string; focusHeading: boolean 
   }
 
   /**
-   * Sends Run again once. Taken: the run is drawn from the answer and the status line says so. Refused in the server's own
+   * Sends Run again once. Taken (the answer is this run at a later attempt, which only this press can have queued, whatever
+   * the run has done since): the run is drawn from the answer and the status line says so. Refused in the server's own
    * words: a fresh alert. Any other answer, or the refusal that it was not failed: the run is read and drawn as it is now,
    * and what is said is judged from its attempt against the one shown when it was pressed. Gone: said, and the log read again.
    */
@@ -304,10 +307,10 @@ function RunLog({ appId, focusHeading }: { appId: string; focusHeading: boolean 
       let failure: unknown = null;
       try {
         const answer = await runAgain(run.id);
-        // Judged as a run read back is: this run, run again since it was shown or no longer failed.
+        // This run at a later attempt was queued by this press; one no longer failed is judged as a run read back is.
         if (isRun(answer) && answer.id === run.id && (answer.attempt > run.attempt || answer.status !== 'failed')) {
           draw(answer);
-          setSaid(waitingToRun(answer) ? 'set' : 'already');
+          setSaid(answer.attempt > run.attempt || waitingToRun(answer) ? 'set' : 'already');
           focus(answer.id);
           return;
         }
@@ -327,8 +330,8 @@ function RunLog({ appId, focusHeading }: { appId: string; focusHeading: boolean 
         now = await readRun(run.id);
       } catch (err) {
         if (statedRefusal(err) && codeOf(err) === 'not_found') return await gone();
-        // The server did answer when it refused: only what came of it is not known.
-        alert(stated ? RUN_UNKNOWN : RUN_UNSURE);
+        // When the server answered, only what came of it is not known.
+        alert(noAnswer(failure) ? RUN_UNSURE : RUN_UNKNOWN);
         return;
       } finally {
         setChecking(false);
