@@ -32,6 +32,8 @@ export interface AppDeps {
   exportDir?: string;
   /** Where a record write queues its automations' runs (one for the pool unless given). */
   outbox?: Outbox;
+  /** The process's worker: never started here; only the dev route `settle` drains it. */
+  worker?: import('./automations/worker.js').Worker;
 }
 
 declare module 'fastify' {
@@ -111,7 +113,7 @@ export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstanc
   app.register(async (instance) => registerFileRoutes(instance, deps));
   app.register(async (instance) => registerReportRoutes(instance, deps));
   app.register(async (instance) => registerRoleRoutes(instance, deps));
-  app.register(async (instance) => registerAutomationRoutes(instance, deps));
+  app.register(async (instance) => registerAutomationRoutes(instance, { ...deps, outbox }));
 
   return app;
 }

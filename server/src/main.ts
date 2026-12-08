@@ -8,6 +8,7 @@ import { DiskFileStore } from './files/store.js';
 import { clearExports } from './reports/export.js';
 import { SWEEP_EVERY_MS, startSweeper, sweepOnce } from './files/sweeper.js';
 import { stopOnSignals } from './shutdown.js';
+import { makeAutomations } from './automations/start.js';
 
 const config = loadConfig(process.env);
 let app: ReturnType<typeof buildApp> | undefined;
@@ -38,7 +39,16 @@ await runMigrations(startup);
 await startup.end();
 
 const pool = createPool(config.databaseUrl, onError, { statementTimeoutMs: config.statementTimeoutMs });
-const server = buildApp({ pool, mailer: new ConsoleMailer(), config, files }, { logger: true });
+const mailer = new ConsoleMailer();
+// What the automations' worker logs goes to the server's log once there is one, as connection errors do.
+const automations = makeAutomations({
+  pool, mailer,
+  log: {
+    warn: (details, message) => (app ? app.log.warn(details, message) : console.warn(message, details)),
+    error: (details, message) => (app ? app.log.error(details, message) : console.error(message, details)),
+  },
+});
+const server = buildApp({ pool, mailer, config, files, outbox: automations.outbox, worker: automations.worker }, { logger: true });
 app = server;
 // Folders an export left in the temporary directory when a server stopped while making it: those more than an hour
 // old are removed (a live export, this server's or another's, is seconds old). One that cannot be is logged, and the server
@@ -47,7 +57,9 @@ await clearExports(tmpdir(), { log: (code, name) => server.log.warn({ code, name
 
 await server.listen({ port: config.port, host: '0.0.0.0' });
 const sweeper = startSweeper((signal) => sweepOnce(pool, files, server.log, { signal }), SWEEP_EVERY_MS);
+automations.start();
 stopOnSignals(process, {
   sweeper, server, pool, exit: (code) => process.exit(code),
   log: { info: (message) => server.log.info(message), error: (message) => server.log.error(message) },
+  others: [{ what: 'the automations', stop: () => automations.stop() }],
 });

@@ -12,7 +12,13 @@ export interface ShutdownParts {
   exit(code: number): void;
   /** HARD_STOP_MS unless given. */
   hardStopMs?: number;
+  /** Other work of the process, each stopped with the sweeper and the server and waited for before the pool is ended; `what` names it in the log. */
+  others?: { what: string; stop(): Promise<void> }[];
 }
+
+/** `a`, `a and b`, `a, b and c`. */
+const inWords = (items: readonly string[]): string =>
+  items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
 
 const SIGNALS = ['SIGINT', 'SIGTERM'] as const;
 
@@ -29,9 +35,10 @@ export function stopOnSignals(signals: { on(signal: string, listener: (signal: s
     }
     stopping = true;
     log.info(`${signal} received, stopping`);
-    const waitingFor = new Set(['the file sweep', 'open requests']);
+    const others = parts.others ?? [];
+    const waitingFor = new Set(['the file sweep', 'open requests', ...others.map((o) => o.what)]);
     const hardStop = setTimeout(() => {
-      log.error(`Stopped after ${hardStopMs / 1000} s still waiting for ${[...waitingFor].join(' and ')}`);
+      log.error(`Stopped after ${hardStopMs / 1000} s still waiting for ${inWords([...waitingFor])}`);
       exit(1);
     }, hardStopMs);
     // The hard stop is never itself what keeps the process up.
@@ -48,11 +55,12 @@ export function stopOnSignals(signals: { on(signal: string, listener: (signal: s
         waitingFor.delete(pending);
       }
     };
-    // Each is waited for whatever the other does, so a failed close never cuts a sweep's batch short; the pool is ended
-    // only once both are done, whether or not they stopped cleanly.
+    // Each is waited for whatever the others do, so a failed close never cuts a sweep's batch or a run short; the pool is
+    // ended only once all are done, whether or not they stopped cleanly.
     await Promise.all([
       settle('the file sweep', 'the file sweep', () => parts.sweeper.stop()),
       settle('open requests', 'the server', () => parts.server.close()),
+      ...others.map((o) => settle(o.what, o.what, () => o.stop())),
     ]);
     waitingFor.add('the database pool to close');
     await settle('the database pool to close', 'the database pool', () => parts.pool.end());

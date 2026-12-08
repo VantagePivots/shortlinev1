@@ -1,25 +1,40 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
-import type { AutomationView, Me } from '@shortline/shared';
+import type { AutomationView, Me, RunEntry, RunPage } from '@shortline/shared';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { authorize } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext } from '../access/context.js';
+import type { Config } from '../config.js';
 import type { Pool } from '../db.js';
-import { notFound } from '../lib/common.js';
+import { AppError } from '../errors.js';
+import { isUuid, notFound } from '../lib/common.js';
 import { RecordStore } from '../records/store.js';
+import { appIdOfRun, listRuns, readRun, runAgain } from './log.js';
+import type { Outbox } from './outbox.js';
 import {
   appIdOfAutomation, createAutomation, deleteAutomation, listAutomations, readAutomation, reorderAutomations, updateAutomation,
 } from './service.js';
+import type { Worker } from './worker.js';
+
+/** How long `settle` waits for an app's runs, and how often it looks. */
+const SETTLE_MS = 10_000;
+const SETTLE_EVERY_MS = 50;
+const STILL_GOING = 'Runs are still going. Try again.';
 
 // A body that is not an object is treated as an empty one; the service answers what is missing.
 const bodyOf = (body: unknown): Record<string, unknown> =>
   body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
 
 /**
- * The automation routes. Each resolves the caller's context as its path names it (the app, the table, or the app the
- * automation belongs to) and leaves to the service whether they may design the app.
+ * The automation routes and the run log's. Each resolves the caller's context as its path names it (the app, the table,
+ * or the app the automation or run belongs to) and leaves to the service whether they may design the app. `outbox` is
+ * told of a run queued again, so `worker`, when it is this process's, takes it at once; `worker` is otherwise only
+ * drained by the dev route.
  */
-export function registerAutomationRoutes(app: FastifyInstance, deps: { pool: Pool }): void {
-  const { pool } = deps;
+export function registerAutomationRoutes(
+  app: FastifyInstance, deps: { pool: Pool; outbox: Outbox; worker?: Worker; config: Pick<Config, 'devMode'> },
+): void {
+  const { pool, outbox, worker } = deps;
   const store = new RecordStore(pool, authorize, { log: app.log });
   const guard = { preHandler: app.requireUser };
 
@@ -62,4 +77,49 @@ export function registerAutomationRoutes(app: FastifyInstance, deps: { pool: Poo
     await deleteAutomation(pool, ctx, req.params.automationId, app.log);
     return reply.status(204).send();
   });
+
+  /** The caller's context for the app a run belongs to; not_found for any id that names no run. */
+  async function contextOfRun(me: Me, runId: string) {
+    const appId = await appIdOfRun(pool, runId, app.log);
+    if (!appId) throw notFound();
+    return resolveAppContext(pool, me, appId);
+  }
+
+  app.get<{ Params: { appId: string } }>('/api/apps/:appId/automation-runs', guard, async (req): Promise<RunPage> => {
+    const ctx = await resolveAppContext(pool, req.me, req.params.appId);
+    return listRuns(pool, store, ctx, req.query as Record<string, unknown>);
+  });
+
+  app.get<{ Params: { runId: string } }>('/api/automation-runs/:runId', guard, async (req): Promise<RunEntry> => {
+    const ctx = await contextOfRun(req.me, req.params.runId);
+    return readRun(pool, store, ctx, req.params.runId);
+  });
+
+  app.post<{ Params: { runId: string } }>('/api/automation-runs/:runId/again', guard, async (req): Promise<RunEntry> => {
+    const ctx = await contextOfRun(req.me, req.params.runId);
+    return runAgain(pool, store, ctx, req.params.runId, outbox);
+  });
+
+  // Only with SHORTLINE_DEV=1: lets the browser checks wait until what an app's saves set off has run. It runs what is
+  // waiting with this process's worker, then looks again until no run of the app is going or due, for ten seconds at most.
+  if (deps.config.devMode && worker) {
+    const going = worker;
+    app.post('/api/dev/automations/settle', async (req): Promise<{ ran: number }> => {
+      const appId = (req.body as { appId?: unknown } | null)?.appId;
+      if (!isUuid(appId)) throw notFound();
+      const until = Date.now() + SETTLE_MS;
+      let ran = 0;
+      for (;;) {
+        ran += await going.drain();
+        const { rows } = await pool.query<{ n: number }>(
+          `select count(*)::int as n from core.automation_runs
+            where app_id = $1 and (status = 'running' or (status = 'queued' and run_after <= now()))`,
+          [appId],
+        );
+        if (rows[0]!.n === 0) return { ran };
+        if (Date.now() >= until) throw new AppError('busy', STILL_GOING);
+        await sleep(SETTLE_EVERY_MS);
+      }
+    });
+  }
 }

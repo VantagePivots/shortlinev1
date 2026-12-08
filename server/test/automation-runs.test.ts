@@ -192,36 +192,41 @@ test('a worker that is not started runs nothing when nudged; started, a nudge st
   };
   const w = new Worker({ pool: m.h.pool, mailer: m.h.mailer, now: () => NOW, store, log: { warn: () => undefined, error: () => undefined } });
   const runNext = vi.spyOn(w, 'runNext');
-  await load(m, '30001');
-  await load(m, '30001');
-  expect(w.started).toBe(false);
-  w.nudge();
-  expect(runNext).not.toHaveBeenCalled();
-  w.start(3_600_000);
-  expect([w.started, runNext.mock.calls.length]).toEqual([true, 1]);              // a pass at once, for what is waiting
-  await inChange;
-  // Stopping while the first run is in hand: the stop waits for it, and the second run is left for later.
-  let stopped = false;
-  const stopping = w.stop().then(() => { stopped = true; });
-  expect(w.started).toBe(false);
-  await new Promise((r) => setImmediate(r));
-  expect(stopped).toBe(false);
-  release();
-  await stopping;
-  expect(await statuses(m)).toEqual(['done', 'queued']);
-  w.nudge();
-  expect(runNext).toHaveBeenCalledTimes(1);
-  // Started again, a nudge starts a pass, which a drain joins.
-  w.start(3_600_000);
-  expect(await w.drain()).toBe(1);
-  await load(m, '30001');
-  const before = runNext.mock.calls.length;
-  w.nudge();
-  expect(runNext.mock.calls.length).toBe(before + 1);
-  expect(await w.drain()).toBe(1);
-  await w.stop();
-  expect(await statuses(m)).toEqual(['done', 'done', 'done']);
-  runNext.mockRestore();
+  try {
+    await load(m, '30001');
+    await load(m, '30001');
+    expect(w.started).toBe(false);
+    w.nudge();
+    expect(runNext).not.toHaveBeenCalled();
+    w.start(3_600_000);
+    expect([w.started, runNext.mock.calls.length]).toEqual([true, 1]);              // a pass at once, for what is waiting
+    await inChange;
+    // Stopping while the first run is in hand: the stop waits for it, and the second run is left for later.
+    let stopped = false;
+    const stopping = w.stop().then(() => { stopped = true; });
+    expect(w.started).toBe(false);
+    await new Promise((r) => setImmediate(r));
+    expect(stopped).toBe(false);
+    release();
+    await stopping;
+    expect(await statuses(m)).toEqual(['done', 'queued']);
+    w.nudge();
+    expect(runNext).toHaveBeenCalledTimes(1);
+    // Started again, a nudge starts a pass, which a drain joins.
+    w.start(3_600_000);
+    expect(await w.drain()).toBe(1);
+    await load(m, '30001');
+    const before = runNext.mock.calls.length;
+    w.nudge();
+    expect(runNext.mock.calls.length).toBe(before + 1);
+    expect(await w.drain()).toBe(1);
+    await w.stop();
+    expect(await statuses(m)).toEqual(['done', 'done', 'done']);
+  } finally {
+    release();
+    await w.stop();
+    runNext.mockRestore();
+  }
 });
 
 test('an automation deleted while its run is under way: the action\'s write is undone with the run, and nothing is logged as having gone wrong', async () => {
@@ -469,7 +474,7 @@ test('a run queued just as a pass finds nothing left to take is run by that pass
   const w = new Worker(depsOf(m));
   const runNext = w.runNext.bind(w);
   let queueOne = true;
-  vi.spyOn(w, 'runNext').mockImplementation(async () => {
+  const spy = vi.spyOn(w, 'runNext').mockImplementation(async () => {
     const took = await runNext();
     // The run is queued, and the worker nudged, after the pass's claim found nothing and before the pass ends.
     if (!took && queueOne) {
@@ -479,8 +484,12 @@ test('a run queued just as a pass finds nothing left to take is run by that pass
     }
     return took;
   });
-  w.start(3_600_000);
-  expect(await w.drain()).toBe(1);
-  await w.stop();
+  try {
+    w.start(3_600_000);
+    expect(await w.drain()).toBe(1);
+  } finally {
+    await w.stop();
+    spy.mockRestore();
+  }
   expect(await statuses(m)).toEqual(['done']);
 });

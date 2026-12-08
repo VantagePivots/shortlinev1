@@ -40,7 +40,9 @@ async function setup() {
   const photos = (await addField(w.h.pool, w.ctx, wo, { name: 'Photos', type: 'attachment' })).id;
   const auto = await createAutomation(w.h.pool, w.store, w.ctx, wo, { name: 'Close', enabled: true, trigger: { kind: 'added' }, filter: { match: 'all', conditions: [] },
     actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: f.status, source: { from: 'fixed', value: 'Done' } }] }] });
-  return { k, w, f, wo, r, form, photos, auto };
+  const run = (await w.h.pool.query(`insert into core.automation_runs (automation_id, app_id, event, status, finished_at) values ($1, $2, 'added', 'failed', now()) returning id::text as id`,
+    [auto.id, w.appId])).rows[0].id as string;
+  return { k, w, f, wo, r, form, photos, auto, run };
 }
 
 test('a designer seeing the app as a role, as one of its people, is answered exactly as that person is', async () => {
@@ -79,7 +81,7 @@ test('a designer seeing the app as a role, as one of its people, is answered exa
 });
 
 test('every read of the app is answered to the designer seeing as a person byte for byte as that person is answered', async () => {
-  const { k, w, wo, r, form, photos, auto } = await setup();
+  const { k, w, wo, r, form, photos, auto, run } = await setup();
   const file = await storedFile(w.h, { accountId: w.ctx.accountId, tableId: wo, fieldId: photos, uploadedBy: w.ctx.userId, recordId: k.o.leak.id });
   const theirs = await storedFile(w.h, { accountId: w.ctx.accountId, tableId: wo, fieldId: photos, uploadedBy: w.ctx.userId, recordId: k.o.seat.id });
   const asMiguel = seeing(k, w.cookie, k.roles.crew.id, k.people.miguel.userId);
@@ -96,6 +98,7 @@ test('every read of the app is answered to the designer seeing as a person byte 
     ['GET', `/api/apps/${w.appId}/admins`], ['GET', `/api/tables/${wo}/files/count`], ['GET', `/api/files/${file}`], ['GET', `/api/files/${theirs}`],
     ['POST', `/api/tables/${wo}/reports/preview`, { name: 'X', ...list({ columns: [w.f.title] }) }],
     ['GET', `/api/apps/${w.appId}/automations`], ['GET', `/api/automations/${auto.id}`],
+    ['GET', `/api/apps/${w.appId}/automation-runs`], ['GET', `/api/automation-runs/${run}`],
   ];
   const answer = (res: { statusCode: number; body: string; headers: Record<string, unknown> }) =>
     [res.statusCode, res.headers['content-type'], res.headers['content-disposition'], res.body];
@@ -129,14 +132,14 @@ test('nothing can be changed while seeing as a role, in the role\'s own rights o
 });
 
 test('every write route of the app is refused in the same words while seeing as a role that may do everything, and nothing is written', async () => {
-  const { k, w, f, wo, r, form, photos, auto } = await setup();
+  const { k, w, f, wo, r, form, photos, auto, run } = await setup();
   const owner = k.as(w);
   /** What the owner reads of the app: everything a write could change. */
   const state = async () => {
     const out: unknown[] = [];
     for (const url of [`/api/apps`, `/api/apps/${w.appId}/tables`, `/api/tables/${wo}/records?limit=200`, `/api/tables/${w.equipment.id}/records`, `/api/apps/${w.appId}/forms`,
       `/api/forms/${form}`, `/api/apps/${w.appId}/reports`, `/api/apps/${w.appId}/home`, `/api/apps/${w.appId}/roles`, `/api/roles/${k.roles.office.id}`,
-      `/api/apps/${w.appId}/members`, `/api/apps/${w.appId}/admins`, `/api/tables/${wo}/files/count`, `/api/apps/${w.appId}/automations`]) out.push([url, (await owner('GET', url)).body]);
+      `/api/apps/${w.appId}/members`, `/api/apps/${w.appId}/admins`, `/api/tables/${wo}/files/count`, `/api/apps/${w.appId}/automations`, `/api/apps/${w.appId}/automation-runs`]) out.push([url, (await owner('GET', url)).body]);
     out.push((await w.h.pool.query('select count(*)::int as n from core.files')).rows);
     return out;
   };
@@ -175,6 +178,7 @@ test('every write route of the app is refused in the same words while seeing as 
       actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: f.status, source: { from: 'fixed', value: 'Open' } }] }] }],
     ['PATCH', `/api/automations/${auto.id}`, { name: 'Renamed', enabled: false, version: 1 }],
     ['PUT', `/api/apps/${w.appId}/automations/order`, { ids: [auto.id] }], ['DELETE', `/api/automations/${auto.id}`],
+    ['POST', `/api/automation-runs/${run}/again`],
   ];
   for (const [method, url, payload] of writes) {
     const res = await asRosa(method, url, payload);

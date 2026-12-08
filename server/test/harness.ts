@@ -140,7 +140,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
     const quiet = { warn: () => undefined, error: () => undefined };
     const worker = new Worker({ pool, mailer, now, log: quiet, store: new RecordStore(pool, authorize, { watch: outbox, now }) });
     app = buildApp({
-      pool, mailer, config, files, exportDir, outbox,
+      pool, mailer, config, files, exportDir, outbox, worker,
       ...(opts.uploadIdleMs === undefined ? {} : { uploadIdleMs: opts.uploadIdleMs }),
       ...(opts.uploadDeadlineMs === undefined ? {} : { uploadDeadlineMs: opts.uploadDeadlineMs }),
     });

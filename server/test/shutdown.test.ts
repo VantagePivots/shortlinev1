@@ -134,3 +134,34 @@ test('a pool that fails to end says so, clears the hard stop and ends the proces
   expect(p.logged.at(-1)).toBe('Stopping the database pool failed: the pool is already closed');
   expect(clears).toHaveBeenCalledWith(timer);
 });
+
+test('other work of the process is stopped with the sweeper and the server, and the pool is ended only once it has stopped', async () => {
+  const signals = new EventEmitter();
+  const p = parts();
+  const work = gate();
+  stopOnSignals(signals, { ...p.parts, others: [{ what: 'the automations', stop: async () => { p.done.push('automations stopping'); await work.held; p.done.push('automations stopped'); } }] });
+  signals.emit('SIGTERM', 'SIGTERM');
+  await Promise.resolve();
+  expect(p.done).toEqual(['sweeper stopping', 'server closing', 'automations stopping']);
+  p.requests.release();
+  p.sweep.release();
+  await vi.waitFor(() => expect(p.done).toContain('sweeper stopped'));
+  expect(p.done).not.toContain('pool ended');
+  work.release();
+  await p.exited.held;
+  expect(p.done.slice(-3)).toEqual(['automations stopped', 'pool ended', 'exit 0']);
+});
+
+test('the hard stop names other work of the process still going, after the sweep and the requests', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const signals = new EventEmitter();
+  const p = parts();
+  const work = gate();
+  stopOnSignals(signals, { ...p.parts, others: [{ what: 'the automations', stop: () => work.held }] });
+  signals.emit('SIGTERM', 'SIGTERM');
+  vi.advanceTimersByTime(HARD_STOP_MS);
+  expect(p.logged.at(-1)).toBe('Stopped after 25 s still waiting for the file sweep, open requests and the automations');
+  p.sweep.release();
+  p.requests.release();
+  work.release();
+});

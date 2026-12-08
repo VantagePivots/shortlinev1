@@ -358,6 +358,8 @@ test('a member with no role gets the same 404 as another account on every route 
   const body = { name: 'X', tables: {} };
   const auto = await createAutomation(w.h.pool, w.store, w.ctx, wo, { name: 'Close', enabled: true, trigger: { kind: 'added' }, filter: { match: 'all', conditions: [] },
     actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: w.f.status, source: { from: 'fixed', value: 'Done' } }] }] });
+  const run = (await w.h.pool.query(`insert into core.automation_runs (automation_id, app_id, event, status, finished_at) values ($1, $2, 'added', 'failed', now()) returning id::text as id`,
+    [auto.id, app])).rows[0].id as string;
   const reads: [string, string][] = [
     ['GET', `/api/apps/${app}/tables`], ['GET', `/api/apps/${app}/forms`], ['GET', `/api/apps/${app}/reports`], ['GET', `/api/apps/${app}/home`], ['GET', `/api/apps/${app}/people`],
     ['GET', `/api/tables/${wo}`], ['GET', `/api/tables/${wo}/records`], ['GET', `/api/tables/${wo}/records/${k.o.leak.id}`], ['GET', `/api/tables/${wo}/forms`],
@@ -373,6 +375,7 @@ test('a member with no role gets the same 404 as another account on every route 
     ['GET', `/api/apps/${app}/members`], ['PUT', `/api/apps/${app}/members/${k.people.dana.userId}`, { role: null }], ['GET', `/api/apps/${app}/admins`],
     ['GET', `/api/apps/${app}/automations`], ['POST', `/api/tables/${wo}/automations`, {}], ['GET', `/api/automations/${auto.id}`],
     ['PATCH', `/api/automations/${auto.id}`, {}], ['DELETE', `/api/automations/${auto.id}`], ['PUT', `/api/apps/${app}/automations/order`, { ids: [auto.id] }],
+    ['GET', `/api/apps/${app}/automation-runs`], ['POST', `/api/automation-runs/${run}/again`],
   ];
   // Routes that address a file or a form's record by its own id.
   const photos = (await addField(w.h.pool, w.ctx, wo, { name: 'Photos', type: 'attachment' })).id;
@@ -381,6 +384,7 @@ test('a member with no role gets the same 404 as another account on every route 
     ['GET', `/api/files/${file}`], ['GET', `/api/files/${file}/thumb`],
     ['POST', `/api/forms/${form}/records`, { values: { [w.f.title]: 'X' } }],
     ['PATCH', `/api/forms/${form}/records/${k.o.leak.id}`, { version: 1, values: { [w.f.title]: 'X' } }],
+    ['GET', `/api/automation-runs/${run}`],
   ];
   const stranger = k.as({ cookie: (await w.h.signUpVerified()).cookie });
   const nobody = k.as(k.people.nobody);
@@ -407,6 +411,9 @@ test('a member with no role gets the same 404 as another account on every route 
       expect([method, hidden, res.statusCode, res.body]).toEqual([method, hidden, 404, missing.body]);
     }
   }
+  // One run of the log is never refused, only not found, and nothing above ran it again.
+  expect([(await miguel('GET', `/api/automation-runs/${run}`)).statusCode, (await miguel('GET', `/api/automation-runs/${run}`)).json()]).toEqual([404, NOT_FOUND]);
+  expect((await w.h.pool.query('select status, attempt from core.automation_runs where id = $1', [run])).rows).toEqual([{ status: 'failed', attempt: 1 }]);
   expect((await miguel('GET', '/api/apps')).json()).toEqual([{ id: app, name: 'Shop', role: 'member' }]);
   expect((await nobody('GET', '/api/apps')).json()).toEqual([]);
   // The account's people and their emails are the owner's page alone, whoever holds a role or no place at all.
