@@ -130,6 +130,8 @@ export const runWords = {
   notChanged: (table: string, problems: readonly Problem[]): string => `Not changed in ${table}. ${problemsText(problems)}`,
   linkEmpty: (field: string): string => `${field} is empty on this record, so there was no record to change.`,
   targetGone: (): string => 'The record to change no longer exists.',
+  /** A run's record deleted after some of its actions were done, before the next could read it. */
+  recordGoneMidRun: (): string => 'Stopped: the record this run was for no longer exists. The actions before this one were done.',
   sent: (addresses: readonly string[]): string => `Sent to ${addresses.join(', ')}.`,
   mailRefused: (address: string): string => `The email to ${address} could not be sent.`,
   noAddress: (field: string): string => `${field} is empty on this record, so there was no address to send to.`,

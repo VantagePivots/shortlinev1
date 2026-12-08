@@ -78,6 +78,7 @@ test('what a run did, in words', () => {
     .toBe('Not changed in Farm Units. Inventory: That number is too large for this field.');
   expect(runWords.linkEmpty('Farm unit')).toBe('Farm unit is empty on this record, so there was no record to change.');
   expect(runWords.targetGone()).toBe('The record to change no longer exists.');
+  expect(runWords.recordGoneMidRun()).toBe('Stopped: the record this run was for no longer exists. The actions before this one were done.');
   expect(runWords.sent(['foreman@example.com', 'office@example.com'])).toBe('Sent to foreman@example.com, office@example.com.');
   expect(runWords.mailRefused('foreman@example.com')).toBe('The email to foreman@example.com could not be sent.');
   expect(runWords.noAddress('Foreman email')).toBe('Foreman email is empty on this record, so there was no address to send to.');

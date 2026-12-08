@@ -187,6 +187,53 @@ test('an action sees what the action before it changed on the run\'s record: a f
   expect(again).toEqual(given);
 });
 
+test('an action sees a record an action before it added: an email of a rollup that counts it sends the same words first and on Run again', async () => {
+  const m = await buildFarm(makeHarness);
+  await addField(m.h.pool, m.ctx, m.equipment.id, { name: 'Services', type: 'rollup',
+    config: { childTableId: m.history.id, linkFieldId: m.f.hMachine, fn: 'count', targetFieldId: null } });
+  await m.reload();
+  await m.automate(m.equipment, 'Log a service', { trigger: { kind: 'changed', fieldIds: [m.f.machineName] },
+    actions: [{ id: '', kind: 'add', tableId: m.history.id, values: [{ fieldId: m.f.hMachine, source: { from: 'fixed', value: { id: m.r.jd.id, label: 'JD 8245R' } } }] },
+      { id: '', kind: 'email', to: typed('office@example.com'), subject: '{Name}: {Services} services', body: 'Services so far: {Services}' }] });
+  await m.store.update(m.ctx, m.equipment, m.r.jd.id, m.r.jd.version, { [m.f.machineName]: 'JD 8245R tractor' });
+  const given: string[] = [];
+  const refusing: Mailer = { send: async (msg) => { given.push(`${msg.subject} | ${msg.text}`); throw new Error('refused'); } };
+  const first = new Worker({ pool: m.h.pool, mailer: refusing, now: () => NOW, log: quiet, store: new RecordStore(m.h.pool, authorize, { watch: m.h.outbox, now: () => NOW }) });
+  await first.drain();
+  expect((await last(m))[0]).toBe('failed');
+  const failed = (await listRuns(m.h.pool, m.store, m.ctx, {})).runs[0]!;
+  await runAgain(m.h.pool, m.store, m.ctx, failed.id, m.h.outbox);
+  const before = m.h.mailer.sent.length;
+  await m.h.worker.drain();
+  const again = m.h.mailer.sent.slice(before).map((msg) => `${msg.subject} | ${msg.text}`);
+  expect(given).toEqual([`JD 8245R tractor: 1 services | Services so far: 1\n\nSent by the automation "Log a service" in the Farm app.`]);
+  expect(again).toEqual(given);
+});
+
+test('a record deleted between two actions stops the run in words true of the actions already done', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'Close finished', { trigger: { kind: 'reaches' }, filter: { match: 'all', conditions: [{ fieldId: m.f.status, op: 'is', value: 'Done' }] },
+    actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: m.f.closedOn, source: { from: 'today' } }] },
+      { id: '', kind: 'email', to: typed('office@example.com'), subject: '{Title} closed', body: 'Closed on {Closed on}' }] });
+  const made = await order(m, { [m.f.status]: 'Done' });
+  // The record is deleted the moment the first action's change is made, before the second action reads it.
+  class Deleting extends RecordStore {
+    override async changeFor(...args: Parameters<RecordStore['changeFor']>) {
+      const done = await super.changeFor(...args);
+      await m.store.delete(m.ctx, m.orders, made.id);
+      return done;
+    }
+  }
+  const worker = new Worker({ pool: m.h.pool, mailer: m.h.mailer, now: () => NOW, log: quiet, store: new Deleting(m.h.pool, authorize, { watch: m.h.outbox, now: () => NOW }) });
+  const before = m.h.mailer.sent.length;
+  await worker.drain();
+  const run = (await listRuns(m.h.pool, m.store, m.ctx, {})).runs[0]!;
+  expect([run.status, run.note, run.outcomes.map((o) => `${o.status}: ${o.text}`)]).toEqual(['stopped',
+    'Stopped: the record this run was for no longer exists. The actions before this one were done.',
+    ['done: Changed Hydraulic leak in Work Orders: Closed on set to 2026-12-10.']]);
+  expect(m.h.mailer.sent.length).toBe(before);
+});
+
 test('a mail provider that never answers is given up on, and the run fails as for a refusal', async () => {
   const m = await buildFarm(makeHarness);
   await m.automate(m.orders, 'New work order', mail(typed('a@example.com')));
