@@ -1,6 +1,7 @@
 // web/src/reports/ReportDesigner.test.tsx
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { QueryClient } from '@tanstack/react-query';
 import type { ListResult, ReportDef, ReportView, SummaryResult, TableDef } from '@shortline/shared';
 import { field } from '../tables/fixtures';
 import { FIELD_GONE_NAME } from '@shortline/shared/filter';
@@ -8,6 +9,7 @@ import { REPORT_MESSAGES } from '@shortline/shared/reports';
 import { App } from '../App';
 import { machine } from '../tables/fixtures';
 import { mockApi, mockApiGated, mockApiHolding, owner, renderApp } from '../test-utils';
+import { reportKey } from './api';
 import { appTables, loadsByUnit, loadsByUnitResult, loadsByUnitView, loadsResult, loadsThisMonth, loadsView, openByMachine, openPage1, openView, workOrders } from './fixtures';
 import { FIX_PARTS, NO_ORDER_FIELDS, NO_REPORT_FIELDS, PREVIEW_STALE, REPORT_DELETED, SAVING_REPORT, TABLE_DELETED, previewShowsText } from './ReportDesigner';
 
@@ -1028,5 +1030,38 @@ describe('Try again after the first read failed', () => {
     await user.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
     await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Not found' })).toHaveFocus());
+  });
+});
+
+describe('a report opened again in its designer', () => {
+  /** What an earlier visit read: since then the report was renamed and saved elsewhere (version 3 now). */
+  const earlier: ReportView = { ...openView, report: { ...openByMachine, name: 'Open orders (before)', version: 2, columns: ['f_title'] } };
+  const withEarlierRead = () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(reportKey('rp1'), earlier);
+    return client;
+  };
+
+  test('shows what is stored now, never the design an earlier visit read, and saves under the version now stored', async () => {
+    const gate = mockApiHolding({ ...base, 'PATCH /api/reports/rp1': { body: { ...openByMachine, version: 4 } } }, 'GET /api/reports/rp1');
+    renderApp(<App />, '/reports/rp1/edit', withEarlierRead());
+    expect(await screen.findByText('Loading report...')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Report name')).not.toBeInTheDocument();
+    gate.release();
+    const name = await screen.findByLabelText('Report name');
+    expect(name).toHaveValue('Open work orders by machine');
+    const user = userEvent.setup();
+    await user.type(name, ' (shop)');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+    expect(sent('PATCH')[0]).toMatchObject({ name: 'Open work orders by machine (shop)', version: 3, columns: openByMachine.columns });
+  });
+
+  test('when the new read fails, its failure and Try again are shown, never the earlier design', async () => {
+    mockApi({ ...base, 'GET /api/reports/rp1': { status: 503, body: { error: { code: 'busy', message: 'Shortline is busy. Try again in a moment.' } } } });
+    renderApp(<App />, '/reports/rp1/edit', withEarlierRead());
+    expect(await screen.findByRole('alert')).toHaveTextContent('Shortline is busy. Try again in a moment.');
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Report name')).not.toBeInTheDocument();
   });
 });

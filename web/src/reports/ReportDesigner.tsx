@@ -152,9 +152,11 @@ export function ReportDesigner() {
  * again has no data and goes back to loading, so the failure Try again asks about stays on screen, its button held and
  * keeping focus, until the read is answered. Once Try again was pressed, what is drawn next takes focus: the loading
  * line, the page that says what is not there, a new failure's Try again; the designer puts it on its heading.
+ * `fresh` is false while what the query holds was read before the page opened: it is not drawn, and the page waits for its
+ * own read as if it held nothing.
  */
-function waiting(query: UseQueryResult<unknown>, what: 'table' | 'report', retry: Retry, name: string): ReactNode {
-  if (query.data) return null;
+function waiting(query: UseQueryResult<unknown>, what: 'table' | 'report', retry: Retry, name: string, fresh = true): ReactNode {
+  if (query.data && fresh) return null;
   const asked = retry.asked[name];
   if (asked && query.isFetching) return <ReadFailure message={asked.message} at={asked.at} fetching retried onRetry={() => undefined} />;
   if (query.isPending && query.fetchStatus !== 'idle') return <LoadingLine text={`Loading ${what}...`} takeFocus={retry.retried} />;
@@ -227,7 +229,12 @@ function EditReportPage({ reportId }: { reportId: string }) {
   const view = useQuery({ queryKey: reportKey(reportId), queryFn: () => fetchReport(reportId) });
   const tables = useTables(view.data?.table);
   const retry = useRetry();
-  const wait = waiting(view, 'report', retry, 'report');
+  // The design, and the version a save is sent under, come only from a read made for this visit, never from a copy an
+  // earlier visit left in the cache. Once one has landed the designer stays drawn, whatever a later read of it meets.
+  const readThisVisit = useRef(false);
+  if (view.isSuccess && view.isFetchedAfterMount) readThisVisit.current = true;
+  const fresh = readThisVisit.current;
+  const wait = waiting(view, 'report', retry, 'report', fresh);
   if (wait || !view.data) return wait;
   if (!rightsOf(view.data.table).design) return <NoDesign takeFocus={retry.retried} />;
   const waitTables = waiting(tables, 'table', retry, 'tables');
