@@ -4,7 +4,9 @@ import type {
 } from '@shortline/shared';
 import { isSeeingAs, seeingAsRefusal, type AccessContext, type Action, type Authorize, type Decision } from '../access/authorize.js';
 import { meOf } from '../access/context.js';
-import { FILTER_MESSAGES, fieldValueKind, isRecordId } from '@shortline/shared/filter';
+import { AUTOMATION_MESSAGES } from '@shortline/shared/automations';
+import { isDay } from '@shortline/shared/dates';
+import { FILTER_MESSAGES, filterProblems, fieldValueKind, isRecordId } from '@shortline/shared/filter';
 import { GIVEN_VALUE_BROKEN, UNKNOWN_FIELD, todayIn } from '@shortline/shared/forms';
 import { EMPTY_GROUP, REPORT_LIMITS, REPORT_MESSAGES, checkReport, groupLabel, reportFieldUses } from '@shortline/shared/reports';
 import { PERSON_MESSAGES, ROLE_MESSAGES, linkedFromText } from '@shortline/shared/roles';
@@ -19,7 +21,7 @@ import { columnName, fieldIdFromConstraint, qualified, quoteIdent } from '../ten
 import { FORMULA_BUDGET, type FormulaBudget } from './formulaSql.js';
 import { filterSql } from './filterSql.js';
 import { Params } from './params.js';
-import type { ExportRecord } from '../export/rows.js';
+import { trimNumber, type ExportRecord } from '../export/rows.js';
 import { ValueLevel, foldText, groupSql, totalSql, type GroupSql } from './reportSql.js';
 import { buildReadPlan, relatedTableIds, rowToDto, rowToExport, type ReadPlan, type Related, type RelatedTable, type SortCast } from './readPlan.js';
 import { FIELD_REQUIRED, checkFileIds, checkValue, isMissingInput, validateRecordInput, type Validated } from './validate.js';
@@ -1292,5 +1294,99 @@ export class RecordStore {
       const seen = Number(rows[0]!.seen);
       return new AppError('conflict', linkedFromText(seen, seen > 0 ? child.name : null, n - seen));
     }));
+  }
+
+  // What an automation reads of a table. A run reads under its own context (`automationContext`), through the same
+  // decision, plan and record filter as anyone's read.
+
+  /**
+   * The record as `get` reads it, under the caller's `view` decision and record filter, with every value as the
+   * database gave it (`rowToExport`): a number is its decimal text without the zeros at the end of its fraction
+   * (`1000.000000` reads `1000`), a link and a person field read `{ id, label }` (a person no longer in the account
+   * reads `null`, as the record page shows it), and an attachment field its files. With the record's name.
+   * `not_found` when the record is gone or outside the record filter.
+   */
+  async readExact(ctx: AccessContext, table: TableDef, id: string): Promise<ExportRecord & { label: string }> {
+    const decision = await this.decide(ctx, table, 'view');
+    const rid = recordId(id);
+    const p = new Params();
+    const plan = await this.plan(ctx, table, decision, p);
+    const where = [`r.id = ${p.add(rid)}::bigint`];
+    if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
+    const { rows } = await this.guarded(() => this.pool.query<Row>(
+      `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r${plan.from} where ${where.join(' and ')}`, this.bound(p)));
+    const row = rows[0];
+    if (!row) throw notFound();
+    const exact = rowToExport(plan, row);
+    for (const f of plan.fields) {
+      const value = exact.values[f.id];
+      if (plan.readAs.get(f.id) === 'number' && typeof value === 'string') exact.values[f.id] = trimNumber(value);
+    }
+    const [record] = await this.guarded(() => this.fillFiles(this.pool, ctx, table, plan, [exact]));
+    return { id: record!.id, label: row._label as string, values: record!.values as ExportRecord['values'] };
+  }
+
+  /**
+   * The ids of the records the caller's `view` decision lets through that pass `filter` and, with `on`, hold the day
+   * `on.date` in the date field `on.fieldId`: in id order, at most `limit`. Judged as a report's run is: a filter that
+   * does not fit the table as it is now, an `on` field that holds no date, and a field the caller's plan cannot read
+   * are each `invalid` `AUTOMATION_MESSAGES.needsFixing` with the problem under its place (`filter.<n>`, or
+   * `trigger.fieldId`). One statement over a choosing plan of the fields named, whose values are worked out once per
+   * record behind a fence (`ValueLevel`); "today" is the day in the account's time zone at the store's clock. A
+   * statement cut off by the time limit is `busy` `AUTOMATION_MESSAGES.tooSlow`. A `limit` that is not a positive whole
+   * number, or an `on.date` that is not a day, is a mistake of the caller: a plain `Error`.
+   */
+  async matching(
+    ctx: AccessContext, table: TableDef, body: { filter: Filter; on?: { fieldId: string; date: string } }, limit: number,
+  ): Promise<string[]> {
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('The records an automation runs for were asked for with a limit that is not a positive whole number');
+    const on = body.on;
+    if (on && !isDay(on.date)) throw new Error('The records an automation runs for were asked for with a date that is not a day');
+    const slow = () => new AppError('busy', AUTOMATION_MESSAGES.tooSlow);
+    try {
+      const decision = await this.decide(ctx, table, 'view');
+      const related = await this.related(ctx, table);
+      const tables = tablesOf(related);
+      const scope = { fields: table.fields, tables };
+      const needsFixing = (problems: Record<string, string>): void => {
+        if (Object.keys(problems).length > 0) throw new AppError('invalid', AUTOMATION_MESSAGES.needsFixing, problems);
+      };
+      const problems = filterProblems(body.filter, scope, 'run');
+      const onField = on ? table.fields.find((f) => f.id === on.fieldId) : undefined;
+      if (on && (!onField || fieldValueKind(onField, scope) !== 'date')) problems['trigger.fieldId'] = AUTOMATION_MESSAGES.dateField;
+      needsFixing(problems);
+
+      const timeZone = await accountTimeZone(this.pool, ctx.accountId);
+      const p = new Params();
+      const named = new Set([...body.filter.conditions.map((c) => c.fieldId), ...(on ? [on.fieldId] : [])]);
+      const choose = await this.plan(ctx, table, decision, p, { related, timeZone, only: named });
+      // A field hidden from the caller, or a formula past the budget or damaged, has no value to judge.
+      body.filter.conditions.forEach((c, n) => {
+        const field = table.fields.find((f) => f.id === c.fieldId)!;
+        if (choose.value(c.fieldId) === null && fieldValueKind(field, scope) !== 'attachment') problems[`filter.${n}`] = FILTER_MESSAGES.cantFilter;
+      });
+      if (on && choose.value(on.fieldId) === null) problems['trigger.fieldId'] = AUTOMATION_MESSAGES.dateField;
+      needsFixing(problems);
+
+      const level = new ValueLevel('q');
+      const refs = new Map<string, string>();
+      for (const fieldId of named) {
+        const value = choose.value(fieldId);
+        if (value) refs.set(fieldId, level.add(value.sql));
+      }
+      const from = `select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from}`
+        + `${decision.recordFilter ? ` where ${p.fragment(decision.recordFilter)}` : ''} offset 0`;
+      const env = { accountId: ctx.accountId, table, tables, today: todayIn(timeZone, this.now()), recordId: level.recordId, me: meOf(ctx) };
+      const conditions = [
+        filterSql(body.filter, refs, p, env),
+        on ? filterSql({ match: 'all', conditions: [{ fieldId: on.fieldId, op: 'is', value: { date: on.date } }] }, refs, p, env) : null,
+      ].filter((c): c is string => c !== null);
+      const sql = `select q._rid::text as id from (${from}) as q${conditions.length > 0 ? ` where ${conditions.join(' and ')}` : ''}
+        order by q._rid limit ${p.add(limit)}`;
+      const { rows } = await this.pool.query<{ id: string }>(sql, this.bound(p));
+      return rows.map((r) => r.id);
+    } catch (err) {
+      throw storeError(err, this.log, 'automations', slow);
+    }
   }
 }
