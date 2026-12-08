@@ -79,6 +79,8 @@ export interface ImportView {
   target: ImportTarget; source: ImportSource;
   match: ColumnMatch[] | null; newTable: NewTable | null;
   check: ImportCheck | null; result: ImportResult | null;
+  /** For a finished import whose check left a file of the lines with problems: until when that file can be downloaded, as the account's local day and time (`2026-12-09 14:05`); null otherwise. */
+  problemsKeptUntil: string | null;
 }
 
 /** `PUT /api/imports/:id/source`: `separator` only for a CSV file, and the one found when left out; `sourceVersion` the reading of the file the page holds. */
@@ -118,7 +120,7 @@ export const IMPORT_MESSAGES = {
   noSheetLines: 'This workbook has no lines in any sheet.',
   sheet: 'Choose one of the sheets of this workbook',
   busy: 'Other files are being read right now. Try again in a moment.',
-  gone: 'This import is no longer kept. Upload the file again.',
+  gone: 'This import is no longer kept. If it was finished, its records are already in the table; upload the file again only if it was not.',
   finished: 'This import is finished. Upload a file to import again.',
   match: 'Match each column to a field or skip it',
   matchField: 'Choose a field of this table that takes a value',

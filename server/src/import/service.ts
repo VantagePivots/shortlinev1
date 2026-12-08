@@ -252,9 +252,32 @@ function matchNow(match: readonly ColumnMatch[], fields: readonly ImportField[])
 interface ImportRow {
   id: string; app_id: string; table_id: string | null; file_name: string; format: ImportFormat; size: number;
   state: ImportState; source_version: number; source: StoredSource; setup: Setup; checked: (ImportCheck & Record<string, unknown>) | null;
-  result: ImportResult | null; problems_file_id: string | null; checks: number;
+  result: ImportResult | null; problems_file_id: string | null; checks: number; created_at: Date; time_zone: string;
 }
-const ROW = 'id, app_id, table_id, file_name, format, size_bytes::int as size, state, source_version, source, setup, checked, result, problems_file_id, checks';
+const ROW = `id, app_id, table_id, file_name, format, size_bytes::int as size, state, source_version, source, setup, checked, result, problems_file_id, checks,
+  created_at, coalesce((select a.time_zone from core.accounts a where a.id = core.imports.account_id), 'UTC') as time_zone`;
+
+/** A moment as the day and time an account reads it, to the minute (`2026-12-09 14:05`; seconds are cut, never rounded up). UTC for a zone the runtime does not know. */
+function minuteIn(timeZone: string, at: Date): string {
+  const format = (zone: string) => {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(at);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+    return `${get('year').padStart(4, '0')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`;
+  };
+  try {
+    return format(timeZone);
+  } catch {
+    return format('UTC');
+  }
+}
+
+/** Until when a finished import's problem file can be downloaded: as long as the import is kept, a day after its upload. Null while it is not finished, or when its check left no file. */
+function problemsKeptUntil(row: ImportRow): string | null {
+  if (row.state !== 'imported' || row.problems_file_id === null) return null;
+  return minuteIn(row.time_zone, new Date(row.created_at.getTime() + IMPORT_LIMITS.keptHours * 3_600_000));
+}
 
 /** The import as every route answers it, from its row and the target as it is now (null for a new table). */
 function viewOf(row: ImportRow, target: TableTarget | null): ImportView {
@@ -268,7 +291,7 @@ function viewOf(row: ImportRow, target: TableTarget | null): ImportView {
     source: { format: row.format, fileName: row.file_name, size: row.size, sheets, sheet, firstLineNames, columns, sample, lines, separator },
     match: target && 'match' in row.setup ? matchNow(row.setup.match, target.fields) : null,
     newTable: 'newTable' in row.setup ? row.setup.newTable : null,
-    check, result: row.result,
+    check, result: row.result, problemsKeptUntil: problemsKeptUntil(row),
   };
 }
 

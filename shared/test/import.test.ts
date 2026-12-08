@@ -80,7 +80,7 @@ test('every message a person sees is worded here', () => {
     noSheetLines: 'This workbook has no lines in any sheet.',
     sheet: 'Choose one of the sheets of this workbook',
     busy: 'Other files are being read right now. Try again in a moment.',
-    gone: 'This import is no longer kept. Upload the file again.',
+    gone: 'This import is no longer kept. If it was finished, its records are already in the table; upload the file again only if it was not.',
     finished: 'This import is finished. Upload a file to import again.',
     match: 'Match each column to a field or skip it',
     matchField: 'Choose a field of this table that takes a value',

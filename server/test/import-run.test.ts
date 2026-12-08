@@ -92,6 +92,33 @@ test('Import adds exactly the ready lines, as the person, each value as its fiel
   await expectFilesAgree(s.h);
 });
 
+test('a finished import says until when its lines with problems can be downloaded, in the account\'s time zone; otherwise it says nothing of it', async () => {
+  const { s, upload, check, run, call, file } = await setup();
+  await s.h.pool.query(`update core.accounts set time_zone = 'America/Chicago' where id = $1`, [s.ctx.accountId]);
+  const view = await upload(file);
+  expect(view.problemsKeptUntil).toBeNull();
+  const checked = (await check(view)).json() as ImportView;
+  expect(checked).toMatchObject({ state: 'checked', problemsKeptUntil: null });
+  // An hour old, at 59.9 seconds past a minute: the time said is a day after its upload, to the minute, never rounded up.
+  await s.h.pool.query(`update core.imports set created_at = date_trunc('minute', now()) - interval '1 hour' + interval '59.9 seconds' where id = $1`, [view.id]);
+  /** The day and time a day after the upload, as Postgres writes it in a zone. */
+  const dayAfter = async (zone: string) => (await s.h.pool.query<{ at: string }>(
+    `select to_char((created_at + interval '24 hours') at time zone $2, 'YYYY-MM-DD HH24:MI') as at from core.imports where id = $1`, [view.id, zone])).rows[0]!.at;
+  const done = (await run(checked, 2)).json() as ImportView;
+  expect(done).toMatchObject({ state: 'imported', problemsKeptUntil: await dayAfter('America/Chicago') });
+  expect(done.problemsKeptUntil).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  expect((await call('GET', `/api/imports/${view.id}`)).json()).toEqual(done);
+  // A zone half an hour off the hour.
+  await s.h.pool.query(`update core.accounts set time_zone = 'Asia/Kolkata' where id = $1`, [s.ctx.accountId]);
+  const kolkata = await dayAfter('Asia/Kolkata');
+  expect(kolkata).not.toBe(done.problemsKeptUntil);
+  expect((await call('GET', `/api/imports/${view.id}`)).json().problemsKeptUntil).toBe(kolkata);
+  // Finished with every line ready: no file to download.
+  const clean = await upload(csvOf(NAMES, [['T-1', '2025-10-03', 'North 40', 'Truck 1', '1', '1', '', '', '']]));
+  const all = (await check(clean)).json() as ImportView;
+  expect((await run(all, 1)).json()).toMatchObject({ state: 'imported', problemsKeptUntil: null });
+});
+
 test('Import sent twice at once adds once: the second is answered the finished import or told the import is being added, and sent again later answers what the first did', async () => {
   const { upload, check, run, loads, call, file } = await setup();
   const view = await upload(file);
