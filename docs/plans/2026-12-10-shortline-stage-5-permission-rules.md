@@ -352,6 +352,7 @@ Two lines elsewhere in the notes are settled with these: "Filtering by 'me' (nee
 | `NO_RECORDS_ADD` (`web/src/tables/RecordGrid.tsx`) | `No records yet. Use New record to add one.` | the grid, for someone who may add but not design |
 | `NO_RECORDS_SEEN` (`web/src/tables/RecordGrid.tsx`) | `No records.` | the grid, without the right to add and without a record rule |
 | `NO_RECORDS_RULED` (`web/src/tables/RecordGrid.tsx`) | `No records you can see.` | the grid, when the reader's role has a record rule on the table (`access.ruled`) |
+| `listPartText(result, false)` (`web/src/reports/ReportResult.tsx`) | `Records 1–100 of 2,100, page 1 of 21.` (without ` Use Print on the report to print every record.`) | the printed line of a list's own page, for a reader whose role can't export or print |
 | `ROLES_STALE` (`web/src/roles/RolesPage.tsx`) | `The roles couldn't be read again, so this list may be out of date.` (then the failure's words) | the Roles page, over a list already shown |
 | `Loading roles...`, `Loading role...` (`RolesPage.tsx`, `RoleEditor.tsx`) | as written | the Roles page and the role editor while they read |
 | `SAVE_OVER_HINT` (`web/src/roles/RoleEditor.tsx`) | `Save over their changes keeps what you chose here and replaces what they saved.` | the role editor's conflict alert, beside `Save over their changes` |

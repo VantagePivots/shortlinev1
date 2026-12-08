@@ -1908,7 +1908,8 @@ test('a person field: work orders assigned from the grid and the record page, an
 /** Signs the person on the page out through the header, then in as `email`, and waits for their apps. */
 async function signInAs(page: Page, email: string) {
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
-  await page.goto('/signin');
+  // The app moves to Sign in itself once the session has ended.
+  await page.waitForURL(/\/signin(\?|$)/);
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Password').fill(PASSWORD);
   await page.getByRole('button', { name: 'Sign in' }).click();
@@ -1919,6 +1920,7 @@ async function signInAs(page: Page, email: string) {
  * The owner signs up through the pages and opens Shop; then, through the API as the owner: Equipment and Work Orders
  * (Title, Equipment, Status, Due, Cost, Assigned To), the reports Open work orders by machine and Work orders on the home
  * page and Costs off it, Miguel Ortiz and Rosa Lind invited and joined, and four work orders. Answers the ids and emails.
+ * The page stays signed in as the owner; `request` is signed in as nobody when it returns.
  */
 async function shopWithPeople(page: Page, request: APIRequestContext, info: TestInfo) {
   const ownerEmail = await signUpAndOpenShop(page, request, info);
@@ -1959,6 +1961,8 @@ async function shopWithPeople(page: Page, request: APIRequestContext, info: Test
     const mail = (await (await request.get(`/api/dev/last-email?to=${encodeURIComponent(email)}`)).json()) as { text: string };
     const token = new URL(mail.text.match(/https?:\S+/)![0]).searchParams.get('token');
     expect((await request.post('/api/auth/accept-invite', { data: { token, password: PASSWORD } })).ok()).toBe(true);
+    // Joining signs the request context in as them; signing out leaves it signed in as nobody again.
+    expect((await request.post('/api/auth/logout')).status()).toBe(204);
     return email;
   };
   const miguel = await join('miguel', 'Miguel Ortiz');
@@ -2004,7 +2008,7 @@ async function bannerRows(banner: Locator) {
 test.describe(() => {
   test.use({ timezoneId: middayZone() });
 
-  test('roles: Shop crew sees its own work orders without Cost and changes only Status; Office sees them all', async ({ page, request }, info) => {
+  test('roles: Shop crew sees its own work orders and cannot see Cost or change Due; Office sees them all', async ({ page, request }, info) => {
     // It signs three people in, one after another, and builds two roles in the editor; WebKit has taken over 20 s for less.
     test.setTimeout(150_000);
     const made = await shopWithPeople(page, request, info);
@@ -2051,6 +2055,8 @@ test.describe(() => {
 
     // The People page gives each their role.
     await press(info, page.getByRole('link', { name: 'People', exact: true }));
+    // Both start with no place in the app: the App admin they held while their work orders were made is gone.
+    for (const name of ['Miguel Ortiz', 'Rosa Lind']) await expect(page.getByLabel(`Role of ${name}`, { exact: true }).locator('option:checked')).toHaveText('No role');
     await page.getByLabel('Role of Miguel Ortiz', { exact: true }).selectOption({ label: 'Shop crew' });
     await expect(page.getByRole('status')).toHaveText('Miguel Ortiz now has the role Shop crew.');
     await page.getByLabel('Role of Rosa Lind', { exact: true }).selectOption({ label: 'Office' });
@@ -2060,6 +2066,7 @@ test.describe(() => {
 
     // The mechanic: one app, no way to change it, and the home tiles count his two open work orders.
     await signInAs(page, made.miguel);
+    await expect(page.locator('main').getByRole('link')).toHaveText(['Shop']);
     await press(info, page.getByRole('link', { name: 'Shop', exact: true }));
     await expect(page.getByRole('heading', { level: 1, name: 'Shop' })).toBeVisible();
     for (const name of ['New table', 'Rename app Shop']) await expect(page.getByRole('button', { name })).toHaveCount(0);
@@ -2077,6 +2084,18 @@ test.describe(() => {
     await expect(page.getByRole('link', { name: 'Edit report' })).toHaveCount(0);
     await expect(page.getByRole('group', { name: 'Export', exact: true })).toBeVisible();
 
+    // The list that shows Cost to the office shows him Title, Status and Due of his two.
+    await page.goto(`/reports/${made.list}`);
+    await expect(page.getByRole('heading', { level: 1, name: 'Work orders' })).toBeVisible();
+    if (isPhone(info)) await expect(page.locator('.record-cards > li')).toHaveCount(2);
+    else {
+      // The first heading is the record's Open link's own column.
+      await expect(page.getByRole('table').getByRole('columnheader')).toHaveText(['Open', 'Title', 'Status', 'Due']);
+      await expect(page.getByRole('table').locator('tbody tr')).toHaveText([/Hydraulic leak/, /Replace filter/]);
+    }
+    await expect(page.locator('.report-totals-block')).toContainText('2 records');
+    await expect(page.locator('body')).not.toContainText('Cost');
+
     // The table: two records, no design control, Status changed on the record page and Due only shown.
     await page.goto(`/tables/${made.orders}`);
     await expect(page.getByRole('heading', { level: 1, name: 'Work Orders' })).toBeVisible();
@@ -2091,9 +2110,20 @@ test.describe(() => {
     expect(await page.getByLabel('Due', { exact: true }).evaluate((el) => el.tagName)).toBe('OUTPUT');
     await expect(page.getByLabel('Cost', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0);
-    await page.getByLabel('Status', { exact: true }).selectOption({ label: 'Waiting' });
+    await page.getByLabel('Status', { exact: true }).selectOption({ label: 'Done' });
     await press(info, page.getByRole('button', { name: 'Save', exact: true }));
     await expect(page.getByRole('heading', { level: 1, name: 'Work Orders' })).toBeVisible();
+    // The grid shows his change: Hydraulic leak is Done.
+    if (isPhone(info)) await expect(page.locator('.grid tbody tr').filter({ hasText: 'Hydraulic leak' })).toContainText('Done');
+    else await expect(page.getByLabel('Status for record 1', { exact: true })).toHaveValue('Done');
+    // The server refuses Due to his session, in its own words, and keeps it.
+    const leakPath = `/api/tables/${made.orders}/records/${made.leak}`;
+    const leakNow = (await (await page.request.get(leakPath)).json()) as { version: number; values: Record<string, unknown> };
+    expect(leakNow.values[made.f.status]).toBe('Done');
+    const dueTried = await page.request.patch(leakPath, { data: { version: leakNow.version, values: { [made.f.due]: '2030-01-01' } } });
+    expect([dueTried.status(), await dueTried.json()]).toEqual([422,
+      { error: { code: 'invalid', message: 'Some fields need attention', fields: { [made.f.due]: "You can't change this field" } } }]);
+    expect(((await (await page.request.get(leakPath)).json()) as { values: Record<string, unknown> }).values[made.f.due]).toBe(leakNow.values[made.f.due]);
     // A work order that is not his, a report that totals Cost and a design page are not there for him; the server says the same to his session.
     await page.goto(`/tables/${made.orders}/records/${made.seat}`);
     await expect(page.getByText("This record doesn't exist or you don't have access to it.")).toBeVisible();
@@ -2101,16 +2131,40 @@ test.describe(() => {
     await expect(page.getByText("This report doesn't exist or you don't have access to it.")).toBeVisible();
     await page.goto(`/tables/${made.orders}/reports/new`);
     await expect(page.getByText("This page doesn't exist or you don't have access to it.")).toBeVisible();
-    for (const path of [`/api/tables/${made.orders}/records/${made.seat}`, `/api/apps/${made.app}/roles`]) {
-      expect([path, (await page.request.get(path)).status()]).toEqual([path, path.endsWith('/roles') ? 403 : 404]);
-    }
-    const all = await (await page.request.get(`/api/tables/${made.orders}`)).text();
-    expect(all).not.toContain('Cost');
+    // His session is told the same: another person's record and the report of Cost answer exactly as ids that name
+    // nothing; the design routes are refused in the app's words.
+    const nobody = '00000000-0000-4000-8000-000000000000';
+    const answer = async (path: string, method: 'GET' | 'POST' = 'GET', data?: unknown) => {
+      const res = await page.request.fetch(path, { method, ...(data === undefined ? {} : { data }) });
+      return [res.status(), await res.text()];
+    };
+    const seatAnswer = await answer(`/api/tables/${made.orders}/records/${made.seat}`);
+    expect(seatAnswer[0]).toBe(404);
+    expect(seatAnswer).toEqual(await answer(`/api/tables/${made.orders}/records/${nobody}`));
+    const costsAnswer = await answer(`/api/reports/${made.costs}`);
+    expect(costsAnswer[0]).toBe(404);
+    expect(costsAnswer).toEqual(await answer(`/api/reports/${nobody}`));
+    const refused = JSON.stringify({ error: { code: 'forbidden', message: "You don't have access to this app" } });
+    expect(JSON.parse(String((await answer(`/api/apps/${made.app}/roles`))[1]))).toEqual(JSON.parse(refused));
+    expect((await answer(`/api/apps/${made.app}/roles`))[0]).toBe(403);
+    const newReport = await answer(`/api/tables/${made.orders}/reports`, 'POST',
+      { name: 'Mine', kind: 'list', filter: noFilter, columns: [made.f.title], sort: [], groupBy: null, totals: [] });
+    expect([newReport[0], JSON.parse(String(newReport[1]))]).toEqual([403, JSON.parse(refused)]);
+    // The table as his session reads it: no Cost in its fields, and no Cost value in his two records.
+    const def = await page.request.get(`/api/tables/${made.orders}`);
+    expect(def.status()).toBe(200);
+    expect(((await def.json()) as { fields: { name: string }[] }).fields.map((f) => f.name)).toEqual(['Title', 'Equipment', 'Status', 'Due', 'Assigned To']);
+    const rows = await page.request.get(`/api/tables/${made.orders}/records`);
+    expect(rows.status()).toBe(200);
+    const items = ((await rows.json()) as { items: { values: Record<string, unknown> }[] }).items;
+    expect(items).toHaveLength(2);
+    for (const item of items) expect(Object.keys(item.values)).not.toContain(made.f.cost);
 
-    // Office: every work order, Cost and its sum, and the same report with both machines.
+    // Office: every work order, Cost and its sum, and the same report with both machines; the mechanic's Done leaves
+    // JD 8245R one open work order (Replace filter), Kubota M7 one (Seat cushion), and Tyres was Done already.
     await signInAs(page, made.rosa);
     await page.goto(`/reports/${made.byMachine}`);
-    await expect(page.getByRole('table').getByRole('row')).toHaveText([/Equipment\s*Count/, /JD 8245R\s*2/, /Kubota M7\s*1/, /Total\s*3/]);
+    await expect(page.getByRole('table').getByRole('row')).toHaveText([/Equipment\s*Count/, /JD 8245R\s*1/, /Kubota M7\s*1/, /Total\s*2/]);
     await page.goto(`/reports/${made.costs}`);
     await expect(page.locator('.report-totals-block')).toContainText('4 records');
     await expect(page.locator('.report-totals-block')).toContainText('Sum of Cost 1950.6');

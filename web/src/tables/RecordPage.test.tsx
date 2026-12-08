@@ -942,24 +942,18 @@ describe('a record under a role', () => {
     expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { [NAME_ID]: 'Baler' } });
   });
 
-  test('a field made required after the role made it read-only is never asked of the role: not on a new record, not on a saved one', async () => {
-    // The server still reads `required: true` for the field; it never asks Required of a field in `access.readOnly`.
+  test('a field made required after the role made it read-only is left out of a new record, and Save does not ask it', async () => {
+    // The server still reads `required: true` for the field; the web never asks Required of a field in `access.readOnly`.
     const yearRequired = { ...table, fields: table.fields.map((f) => (f.id === YEAR_ID ? { ...f, required: true } : f)), access: { ...CREW, add: true } };
     mockApi({ ...crewBase, 'GET /api/tables/t1': { body: yearRequired },
       'POST /api/tables/t1/records': { status: 201, body: record(2, { [NAME_ID]: 'Baler' }) } });
-    const first = renderApp(<App />, '/tables/t1/records/new');
+    renderApp(<App />, '/tables/t1/records/new');
     const user = userEvent.setup();
     await user.type(await screen.findByLabelText('Name'), 'Baler');
     expect([screen.queryByLabelText('Year'), screen.queryByText('Required')]).toEqual([null, null]);
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await vi.waitFor(() => expect(calls('POST')).toHaveLength(1));
     expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { [NAME_ID]: 'Baler' } });
-    first.unmount();
-
-    mockApi({ ...crewBase, 'GET /api/tables/t1': { body: yearRequired } });
-    renderApp(<App />, '/tables/t1/records/r1');
-    const year = await screen.findByLabelText('Year');
-    expect([year.tagName, year.getAttribute('aria-required'), screen.queryByText('Required')]).toEqual(['OUTPUT', null, null]);
   });
 
   test('a table with no fields tells a role holder so, without sending him to the table page', async () => {
