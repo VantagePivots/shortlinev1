@@ -11,7 +11,7 @@ import { type BulkAdd, RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
 import { deleteField, listTables, updateField } from '../src/schema/service.js';
 import { qualified } from '../src/tenant/names.js';
-import { expectFilesAgree, gate } from './files.js';
+import { expectFilesAgree, gate, lockWaits } from './files.js';
 import { trackHarnesses } from './harness.js';
 import { NAMES, holder, importing, rule } from './importing.js';
 import { watchConnections } from './reporting.js';
@@ -213,7 +213,7 @@ test('a record the lines link to is deleted after the check, or a choice is take
   expect(await loads()).toHaveLength(1);
 });
 
-test('a field a column goes into, deleted after the check or while the run is under way, adds nothing and says to check again', async () => {
+test('a field a column goes into, deleted after the check or while the run reads the file, adds nothing and says to check again', async () => {
   const { s, paid, upload, check, run, count, file, me, state } = await setup();
   const view = await upload(file);
   await check(view);
@@ -222,20 +222,17 @@ test('a field a column goes into, deleted after the check or while the run is un
   expect([res.statusCode, res.json().error]).toEqual([409, { code: 'conflict', message: M.changed }]);
   expect([await count(), await state(view.id)]).toEqual([0, 'checked']);
 
-  // Under way: the store was asked before the field went, the records are added after.
+  // Under way: the store was asked and the fields read before the field went; the file is read, then the records added.
   const other = await upload(file);
   const checked = (await check(other)).json() as ImportView;
   expect(checked.check).toMatchObject({ ready: 2 });
   const held = gate();
   const reached = gate();
   class Held extends RecordStore {
-    override async bulkAdd(...a: Parameters<RecordStore['bulkAdd']>): Promise<BulkAdd> {
-      const bulk = await super.bulkAdd(...a);
-      return { ...bulk, add: async (client, inputs) => {
-        reached.release();
-        await held.held;
-        return bulk.add(client, inputs);
-      } };
+    override async matchText(...a: Parameters<RecordStore['matchText']>) {
+      reached.release();
+      await held.held;
+      return super.matchText(...a);
     }
   }
   const running = runImport({ pool: s.h.pool, files: s.h.files, log: quiet, store: new Held(s.h.pool, authorize), reads: new ReadSlots() }, me, other.id,
@@ -245,6 +242,58 @@ test('a field a column goes into, deleted after the check or while the run is un
   held.release();
   expect(await running).toMatchObject({ code: 'conflict', message: M.changed });
   expect([await count(), await state(other.id)]).toEqual([0, 'checked']);
+});
+
+test('a choice taken off a field after the run read the table is seen by the run, which adds nothing; one sent while the run adds waits for it, and the records are the design\'s they were checked by', async () => {
+  const { s, grade, upload, check, count, file, me, state, loads } = await setup();
+  const view = await upload(file);
+  const checked = (await check(view)).json() as ImportView;
+  // Line 2 holds the grade `no. 2`.
+  expect(checked.check).toMatchObject({ ready: 2 });
+  const holding = (where: 'matchText' | 'add') => {
+    const held = gate();
+    const reached = gate();
+    class Held extends RecordStore {
+      override async matchText(...a: Parameters<RecordStore['matchText']>) {
+        if (where === 'matchText') {
+          reached.release();
+          await held.held;
+        }
+        return super.matchText(...a);
+      }
+      override async bulkAdd(...a: Parameters<RecordStore['bulkAdd']>): Promise<BulkAdd> {
+        const bulk = await super.bulkAdd(...a);
+        return { ...bulk, add: async (client, inputs) => {
+          if (where === 'add') {
+            reached.release();
+            await held.held;
+          }
+          return bulk.add(client, inputs);
+        } };
+      }
+    }
+    const running = runImport({ pool: s.h.pool, files: s.h.files, log: quiet, store: new Held(s.h.pool, authorize), reads: new ReadSlots() }, me, view.id,
+      { ready: 2, sourceVersion: checked.sourceVersion }).catch((err: unknown) => err);
+    return { running, reached: reached.held, release: held.release };
+  };
+  // Taken off while the run reads the file, before its transaction: the run sees the design moved, and adds nothing.
+  const early = holding('matchText');
+  await early.reached;
+  await updateField(s.h.pool, s.ctx, grade, { options: ['No. 1'] });
+  early.release();
+  expect(await early.running).toMatchObject({ code: 'conflict', message: M.changed });
+  expect([await count(), await state(view.id)]).toEqual([0, 'checked']);
+  await updateField(s.h.pool, s.ctx, grade, { options: ['No. 1', 'No. 2'] });
+
+  // Sent while the run adds: the change waits for the table's row, which the run holds until it has committed.
+  const late = holding('add');
+  await late.reached;
+  const change = updateField(s.h.pool, s.ctx, grade, { options: ['No. 1', 'No. 2', 'No. 3'] });
+  await vi.waitFor(async () => expect(await lockWaits(s.h)).toBeGreaterThanOrEqual(1), { timeout: 5000 });
+  late.release();
+  expect(await late.running).toMatchObject({ state: 'imported', result: { added: 2 } });
+  expect((await change).options).toEqual(['No. 1', 'No. 2', 'No. 3']);
+  expect((await loads()).map((r) => r.values[grade])).toEqual(['No. 2', 'No. 1']);
 });
 
 test('while a run is adding, the import reads as being added at once, and a second run, a check, a new reading and a discard are refused; then it is imported', async () => {
@@ -384,7 +433,10 @@ test('1,200 lines are one transaction of three inserts on one connection; a fail
   try {
     expect((await run(checked, 1200)).json().result).toMatchObject({ added: 1200 });
     const said = (sql: string) => (/pg_try_advisory_lock/.test(sql) ? 'lock' : /pg_advisory_unlock/.test(sql) ? 'unlock' : sql.trim().split(/\s+/).slice(0, 2).join(' ').toLowerCase());
-    expect(watch.sent.map(said)).toEqual(['lock', 'update core.imports', 'begin', 'select 1', 'insert into', 'insert into', 'insert into', 'update core.imports', 'commit', 'unlock']);
+    // The import's row, then the table's row and its design (its table, then its fields), then the three inserts.
+    expect(watch.sent.map(said)).toEqual(['lock', 'update core.imports', 'begin', 'select 1', 'select 1', 'select id,', 'select id,',
+      'insert into', 'insert into', 'insert into', 'update core.imports', 'commit', 'unlock']);
+    expect(watch.sent.filter((sql) => /for share/.test(sql))).toEqual(['select 1 from core.tables where id = $1 for share']);
     expect(watch.released).toEqual([undefined]);
   } finally {
     watch.restore();

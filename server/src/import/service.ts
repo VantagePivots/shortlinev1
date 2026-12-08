@@ -9,7 +9,9 @@
 // discarded, pushed out and swept by nothing, and none of those wait for the run (a change whose statement began just
 // before the run's claim committed waits for the row at most `ROW_WAIT_MS`). A run adds the lines its import's check
 // called ready, all of them or none, in one transaction (for a new table, with the table and its fields), under its
-// uploader's rights as they are when it starts; it keeps its file from the sweep while it reads it. A check leaves a
+// uploader's rights as they are when it starts; it keeps its file from the sweep while it reads it. That transaction
+// takes the import's row, then the table's `core.tables` row `for share` (the lock order of schema/service.ts, extended:
+// an import's row first, then design rows in their order), so the table's design cannot change while its lines go in. A check leaves a
 // file of the lines that are not ready (its problem file), stored under an id of its own that is claimed before a byte
 // of it is stored: the claim falls due a day after the check, as any upload's does (`FILE_LIMITS.pendingHours`, no
 // shorter than `IMPORT_LIMITS.keptHours`); it is removed at once when the next check or a new reading of the file
@@ -1006,16 +1008,20 @@ function matchHolds(match: readonly ColumnMatch[], fields: readonly ImportField[
   return match.every((m, i) => now[i]!.fieldId === m.fieldId && now[i]!.by === m.by);
 }
 
-/** Whether the table's fields are no longer those the run was asked for with: one gone, or of another kind, requirement or choices. */
-async function designMoved(deps: ImportDeps, table: TableDef): Promise<boolean> {
-  const shape = (fields: readonly FieldDef[]) => JSON.stringify(
-    [...fields].sort((a, b) => (a.id < b.id ? -1 : 1)).map((f) => [f.id, f.type, f.required, f.options ?? null]));
-  try {
-    const now = await getTable(deps.pool, table.id);
-    return now === null || shape(now.fields) !== shape(table.fields);
-  } catch {
-    return false;
-  }
+/** A table's fields as a run compares them: each field's id, kind, requirement and choices. */
+const designOf = (fields: readonly FieldDef[]): string => JSON.stringify(
+  [...fields].sort((a, b) => (a.id < b.id ? -1 : 1)).map((f) => [f.id, f.type, f.required, f.options ?? null]));
+
+/**
+ * In the run's transaction, after the import's row: the table's `core.tables` row, `for share`, so that no design call
+ * (each takes the row `for update`) can change the table until the run commits; then its fields, read on the run's
+ * connection, compared with those the run was built from. A table gone, or whose fields are no longer those (one gone or
+ * added, or of another kind, requirement or choices), is a change since the check.
+ */
+async function holdDesign(client: PoolClient, table: TableDef): Promise<void> {
+  const held = await client.query('select 1 from core.tables where id = $1 for share', [table.id]);
+  const now = held.rowCount === 0 ? null : await getTable(client, table.id);
+  if (now === null || designOf(now.fields) !== designOf(table.fields)) throw changed();
 }
 
 /**
@@ -1031,9 +1037,11 @@ async function designMoved(deps: ImportDeps, table: TableDef): Promise<boolean> 
  * anything is taken, to learn every text the links hold and which lines would be out of sight. Then on one connection
  * held to the end: the import's advisory lock (`importLock`), taken or the run is another's that is alive; the claim, a
  * statement of its own that commits, moving the import to `importing` only while it is checked for that reading with
- * that number, by the check whose match the run was built from (no check began since it was read); and the work, one transaction that takes the import's row first, for a new table makes it with its
- * fields on the same connection (`makeTable`), reads the file again, adds each batch's ready lines (`bulk.add`),
- * refuses a number added that is not the check's, and sets the import `imported` with its result. Should the work fail,
+ * that number, by the check whose match the run was built from (no check began since it was read); and the work, one
+ * transaction that takes the import's row first, then for a table holds the table's row and compares its design
+ * (`holdDesign`), or for a new table makes it with its fields on the same connection (`makeTable`), reads the file
+ * again, adds each batch's ready lines (`bulk.add`), refuses a number added that is not the check's, and sets the
+ * import `imported` with its result. Should the work fail,
  * the import is set back to `checked` on the same connection and nothing was added, nor a table made; a run that dies
  * leaves it `importing`, which the next read sets back (`ownImport`). The lock goes when the connection is given back.
  */
@@ -1132,9 +1140,11 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
         }
         try {
           done = await transactionOn(client, async (c) => {
-            // The import's own row, first in the lock order.
+            // The import's own row, first in the lock order; then, for a table, the table's row (`holdDesign`). A new table's
+            // row is the run's own, made in this transaction.
             const held = await c.query(`select 1 from core.imports where id = $1 and state = 'importing' for update`, [row.id]);
             if (held.rowCount === 0) throw changed();
+            if (into) await holdDesign(c, into.table);
             const made = into ?? await makeTable(deps, c, ctx, newTable!.table, newTable!.choices, row.source.columns);
             let added = 0;
             for await (const batch of batchesOf(deps, ctx.accountId, row)) {
@@ -1159,9 +1169,9 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
           // The file took too long to read: said so, not as a change since the check.
           if (isTooSlow(err)) throw err;
           const answer = designError(err);
-          // A record the check passed that the store now refuses, or fields no longer those of the check: things have changed.
+          // A record the check passed that the store now refuses: things have changed. (The table's design cannot have moved
+          // once `holdDesign` held its row.)
           if (answer instanceof AppError && answer.code === 'invalid') throw changed();
-          if (table && !(answer instanceof AppError && answer.code === 'conflict') && await designMoved(deps, table)) throw changed();
           throw answer;
         }
       } finally {
