@@ -446,8 +446,9 @@ test('what automations cost a save: one look at a table with none, a few stateme
   counts.change.push(await change(m.store));
   // No watcher; a table with no automation (+ the look); one with no conditions (an add: + the run; a change: + the row
   // held, the fields that differ, the run); one with conditions besides (+ the judging statement: the related tables and
-  // the time zone are read once, for it and the read-back); twelve with conditions, the same.
-  expect(counts).toEqual({ add: [7, 8, 9, 10, 10], change: [7, 8, 11, 12, 12] });
+  // the time zone are read once, for it and the read-back); twelve with conditions, the same. An add also counts its
+  // record (two statements on the account's billing row); a change counts nothing.
+  expect(counts).toEqual({ add: [9, 10, 11, 12, 12], change: [7, 8, 11, 12, 12] });
   // Refused by the role or by the values: no statement asks anything of automations.
   const refusing = new RecordStore(m.h.pool, byTable({ [m.loads.id]: { allowed: false }, [m.orders.id]: { allowed: false } }), { now: () => NOW, watch: m.h.outbox });
   const refused = await statements(m.h.pool, async () => {

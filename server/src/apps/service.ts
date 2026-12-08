@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AppDef, Me } from '@shortline/shared';
 import { holdPlace } from '../accounts/people.js';
+import { release } from '../billing/counts.js';
 import type { Db, Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { isUniqueViolation, notFound } from '../lib/common.js';
@@ -52,7 +53,8 @@ export async function renameApp(pool: Pool, appId: string, name: string): Promis
 }
 
 /**
- * Locks the app row, then every table row (the lock order in schema/service.ts), before dropping anything. Tables of
+ * Locks the app row, then every table row (the lock order in schema/service.ts), before dropping anything; gives the
+ * records of every table back to the account's count once, after the last drop. Tables of
  * the app may link to each other in any direction, so each drop also drops the links that point at it.
  */
 export async function deleteApp(pool: Pool, appId: string): Promise<void> {
@@ -61,8 +63,11 @@ export async function deleteApp(pool: Pool, appId: string): Promise<void> {
     const accountId = app.rows[0]?.account_id;
     if (!accountId) throw notFound();
     const tables = await client.query<{ id: string }>('select id from core.tables where app_id = $1 order by id for update', [appId]);
-    for (const t of tables.rows) await dropTableInTransaction(client, accountId, t.id, { cascade: true });
+    let dropped = 0;
+    for (const t of tables.rows) dropped += await dropTableInTransaction(client, accountId, t.id, { cascade: true });
     await client.query('delete from core.apps where id = $1', [appId]);
+    // Last, once everything is dropped: the records go back to the account's count (the lock order in schema/service.ts).
+    await release(client, accountId, dropped);
   });
 }
 

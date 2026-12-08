@@ -3,6 +3,7 @@ import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
 import { createPool, encodingProblem } from './db.js';
 import { runMigrations } from './migrate.js';
+import { recountMissing } from './billing/counts.js';
 import { ConsoleMailer } from './mail/mailer.js';
 import { MailWorker } from './mail/queue.js';
 import { SmtpMailer, smtpOptions } from './mail/smtp.js';
@@ -38,6 +39,9 @@ try {
   process.exit(1);
 }
 await runMigrations(startup);
+// Every account never yet counted afresh is counted, so one made before counting began has its true count before any
+// request can add to it.
+await recountMissing(startup, { warn: (details, message) => console.warn(message, details) });
 await startup.end();
 
 const pool = createPool(config.databaseUrl, onError, { statementTimeoutMs: config.statementTimeoutMs });

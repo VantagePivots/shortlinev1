@@ -11,6 +11,7 @@ import { accountTimeZone } from '../accounts/timeZone.js';
 import { saveHome } from '../apps/home.js';
 import { createApp } from '../apps/service.js';
 import { createAutomation } from '../automations/service.js';
+import { counterOf, reserve } from '../billing/counts.js';
 import type { Pool, PoolClient } from '../db.js';
 import { createForm, plainly } from '../forms/service.js';
 import { appChanging } from '../lib/common.js';
@@ -269,6 +270,8 @@ export async function applyTemplate(
       // The automations last, through the service their designer's save calls: a new app's inventory starts from
       // nothing, not from its examples.
       for (const a of template.automations ?? []) await createAutomation(client, store, ctx, made.tableId(a.table), automationInput(made, a));
+      // The examples counted once, after every row of the app is made: the account's billing row is the last row this takes.
+      await reserve(client, counterOf(ctx), examples);
       const result: Applied = { app, tables, examples };
       if (opts.after) await opts.after(client, ctx, result);
       return result;

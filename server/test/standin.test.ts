@@ -7,11 +7,6 @@ const makeHarness = trackHarnesses();
 const NOW = new Date('2026-12-07T15:00:00Z');
 async function standin() {
   const h = await makeHarness();
-  // Until the billing migration makes it, the table is made here with the migration's own statement.
-  await h.pool.query(`create table core.standin (
-    id text primary key, kind text not null check (kind in ('checkout', 'subscription', 'portal')),
-    account_id uuid references core.accounts on delete cascade, body jsonb not null,
-    created_at timestamptz not null default now())`);
   const o = await h.signUpVerified('dana@example.com');
   const told: { type: string; subscriptionId: string | null; checkoutId: string | null }[] = [];
   const p = new StandinProvider({ pool: h.pool, publicUrl: 'http://localhost:5173', now: () => NOW });

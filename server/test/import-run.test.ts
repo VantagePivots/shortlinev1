@@ -551,9 +551,10 @@ test('1,200 lines are one transaction of three inserts on one connection; a fail
   try {
     expect((await run(checked, 1200)).json().result).toMatchObject({ added: 1200 });
     const said = (sql: string) => (/pg_try_advisory_lock/.test(sql) ? 'lock' : /pg_advisory_unlock/.test(sql) ? 'unlock' : sql.trim().split(/\s+/).slice(0, 2).join(' ').toLowerCase());
-    // The import's row, then the table's row and its design (its table, then its fields), then the three inserts.
+    // The import's row, then the table's row and its design (its table, then its fields), then the three inserts, then
+    // the records counted once, on the account's billing row.
     expect(watch.sent.map(said)).toEqual(['lock', 'update core.imports', 'begin', 'select 1', 'select 1', 'select id,', 'select id,',
-      'insert into', 'insert into', 'insert into', 'update core.imports', 'commit', 'unlock']);
+      'insert into', 'insert into', 'insert into', 'select plan,', 'update core.billing', 'update core.imports', 'commit', 'unlock']);
     expect(watch.sent.filter((sql) => /for share/.test(sql))).toEqual(['select 1 from core.tables where id = $1 for share']);
     expect(watch.released).toEqual([undefined]);
   } finally {
@@ -804,7 +805,7 @@ test('a new table is made and its records added on the run\'s one connection: no
     const said = (sql: string) => (/pg_try_advisory_lock/.test(sql) ? 'lock' : /pg_advisory_unlock/.test(sql) ? 'unlock' : sql.trim().split(/\s+/).slice(0, 2).join(' ').toLowerCase());
     const field = ['select id', 'select count(*)::int', 'insert into', 'alter table'];
     expect(watch.sent.map(said)).toEqual(['lock', 'update core.imports', 'begin', 'select 1', 'insert into', 'create table', ...field, ...field, ...field, ...field,
-      'select id,', 'select id,', 'select t.xmin', 'insert into', 'insert into', 'update core.imports', 'commit', 'unlock']);
+      'select id,', 'select id,', 'select t.xmin', 'insert into', 'insert into', 'select plan,', 'update core.billing', 'update core.imports', 'commit', 'unlock']);
     expect([watched.mock.calls.length, madeHere.mock.calls.length]).toEqual([0, 1]);
     expect(watch.released).toEqual([undefined]);
     const open = log.slice(log.indexOf('run begin'), log.indexOf('run commit') + 1);

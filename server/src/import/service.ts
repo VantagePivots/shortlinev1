@@ -31,6 +31,7 @@ import { isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/autho
 import { resolveAppContext, resolveTableContext, type Caller } from '../access/context.js';
 import { seenTable } from '../access/seen.js';
 import { automationsSetOffByAdding, automationsTold } from '../automations/service.js';
+import { counterOf, reserve } from '../billing/counts.js';
 import { rollbackFailure, transactionOn, withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { csvCell } from '../export/csv.js';
@@ -1225,6 +1226,8 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
               await breathe();
             }
             if (added !== ready) throw changed();
+            // Counted once, as the run's last step before it marks the import: the account's billing row is the last row it takes.
+            await reserve(c, counterOf(ctx), made.bulk.added);
             const result: ImportResult = { added, tableId: made.table.id, tableName: made.table.name };
             const { rows } = await c.query<ImportRow>(
               `update core.imports set state = 'imported', result = $2::jsonb where id = $1 returning ${ROW}`, [row.id, JSON.stringify(result)]);

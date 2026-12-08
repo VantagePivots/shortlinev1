@@ -285,7 +285,7 @@ test('reads of a table with no attachment field, and reads for labels, run no fi
   }
 });
 
-test('a record delete is one statement on a table with no attachment field, and one transaction with its files on a table with one', async () => {
+test('a record delete is one transaction, with its files on a table with an attachment field', async () => {
   const { s, photos, base, pending } = await setup();
   const load = await s.store.create(s.ctx, s.loads, { ...base, [photos]: [await pending(photos)] });
   const truck = await s.store.create(s.ctx, s.trucks, { [s.f.truckName]: 'Truck 3' });
@@ -295,7 +295,7 @@ test('a record delete is one statement on a table with no attachment field, and 
     .map((sql) => (sql.startsWith('delete from core.files') ? 'delete files' : sql.split(' ')[0]));
   try {
     await s.store.delete(s.ctx, s.trucks, truck.id);
-    expect(statements()).toEqual(['delete']);
+    expect(statements()).toEqual(['begin', 'delete', 'commit']);
     sent.mockClear();
     await s.store.delete(s.ctx, s.loads, load.id);
     expect(statements()).toEqual(['begin', 'delete', 'delete files', 'commit']);

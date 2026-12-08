@@ -106,7 +106,7 @@ test('which tables hold an account’s rows is read from the database itself: pa
   const { tables: found, later } = await accountTables(h.pool);
   const tables = found.map((t) => t.table);
   expect(tables[0]).toBe('accounts');
-  for (const [child, parent] of [['users', 'accounts'], ['apps', 'accounts'], ['tables', 'apps'], ['fields', 'tables'], ['reports', 'tables'], ['app_members', 'roles']] as [string, string][]) {
+  for (const [child, parent] of [['users', 'accounts'], ['apps', 'accounts'], ['tables', 'apps'], ['fields', 'tables'], ['reports', 'tables'], ['app_members', 'roles'], ['billing', 'accounts']] as [string, string][]) {
     expect([child, tables.indexOf(child) > tables.indexOf(parent), tables.includes(child)]).toEqual([child, true, true]);
   }
   // The one ring: a table's record-name field is put in once every field is in.

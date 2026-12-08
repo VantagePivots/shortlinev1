@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Me } from '@shortline/shared';
+import { TRIAL_DAYS, TRIAL_PLAN } from '@shortline/shared/plans';
 import type { Config } from '../config.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
@@ -48,6 +49,9 @@ export async function signUp(
     await withTransaction(deps.pool, async (c) => {
       await c.query('insert into core.accounts (id, name, time_zone) values ($1, $2, $3)',
         [accountId, input.accountName, await knownTimeZone(c, input.timeZone)]);
+      // The account's billing row: a trial whose last day is counted from the account's own today.
+      await c.query(`insert into core.billing (account_id, plan, trial_ends_on)
+        select id, $2, (now() at time zone time_zone)::date + $3::int from core.accounts where id = $1`, [accountId, TRIAL_PLAN, TRIAL_DAYS]);
       await createTenantSchema(c, accountId);
       await c.query(
         'insert into core.users (id, account_id, email, password_hash, is_owner, name) values ($1, $2, $3, $4, true, $5)',

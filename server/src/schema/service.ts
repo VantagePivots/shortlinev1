@@ -8,7 +8,8 @@
 //   7. core.roles rows, in id order, then member rows (core.app_members, core.app_admins);
 //   8. core.app_home_reports rows;
 //   9. core.automations rows, in id order, then core.automation_runs rows, then core.automation_effects rows;
-//  10. core.example_records rows, last of all.
+//  10. core.example_records rows;
+//  11. core.billing, the account's row, last of all.
 // Taking them in any other order lets two calls deadlock. Each call re-checks, after taking its locks, that the table
 // or field still belongs to the caller's app; one that finds its app or table gone answers not_found. A design call
 // given a client inside a transaction joins it and inherits the caller's lock order, its locks added to those the
@@ -68,6 +69,14 @@
 // waits for it at most a short lock timeout, then reads the row again. An import's insert takes only what its foreign
 // keys take: its account's and its uploader's rows, for key share, after an advisory lock on its uploader that keeps one
 // person's uploads one after another.
+//
+// Billing. The account's core.billing row is the last row any call takes: a record write reaches it once its record,
+// its automations' rows and its effect row are written, and a table or app delete once everything it drops is dropped
+// (dropTableInTransaction answers what it dropped, and deleteTable and deleteApp give it back once, after the last
+// drop and the app's own row). A bulk add does not reach it per batch: the transaction that holds the batches counts
+// them once, as its last step (an import's run before it marks its import imported, a template once its automations
+// are made). No call takes a billing row and then an app, table, form, field, report, role, member, home, automation or
+// record row.
 import { randomUUID } from 'node:crypto';
 import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
 import { ATTACHMENT_CANT } from '@shortline/shared/files';
@@ -75,6 +84,7 @@ import { tableNameTaken } from '@shortline/shared/import';
 import { PERSON_CANT } from '@shortline/shared/roles';
 import { checkFormula, formulaErrorText, recordNameField } from '@shortline/shared/formula';
 import { authorize, isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
+import { release } from '../billing/counts.js';
 import { automationsBlockingField, automationsBlockingTable } from '../automations/uses.js';
 import { withTransaction, type Db, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
@@ -157,15 +167,25 @@ export async function lockTables(client: PoolClient, appId: string, tableIds: st
 }
 
 /**
- * Drops the record table and its definition. Shared by deleteTable and deleteApp so both stay in one transaction.
- * `cascade` also drops other tables' link constraints that point at this one; only deleteApp, which drops every table
- * of the app, asks for it.
+ * Drops the record table and its definition, and answers how many records went with it. Shared by deleteTable and
+ * deleteApp so both stay in one transaction; each gives the records back to the account's count (`release`) once,
+ * after its last drop, so the billing row is the last row it takes. The record table is locked as the drop would lock
+ * it before its records are counted, so no add can commit between the count and the drop. `cascade` also drops other
+ * tables' link constraints that point at this one; only deleteApp, which drops every table of the app, asks for it.
  */
 export async function dropTableInTransaction(
   client: PoolClient, accountId: string, tableId: string, opts: { cascade: boolean },
-): Promise<void> {
-  await client.query(`drop table if exists ${qualified(accountId, tableId)}${opts.cascade ? ' cascade' : ''}`);
+): Promise<number> {
+  const records = qualified(accountId, tableId);
+  let count = 0;
+  const { rows } = await client.query<{ there: boolean }>('select to_regclass($1) is not null as there', [records]);
+  if (rows[0]?.there) {
+    await client.query(`lock table ${records} in access exclusive mode`);
+    count = Number((await client.query<{ n: string }>(`select count(*)::text as n from ${records}`)).rows[0]!.n);
+  }
+  await client.query(`drop table if exists ${records}${opts.cascade ? ' cascade' : ''}`);
   await client.query('delete from core.tables where id = $1', [tableId]);
+  return count;
 }
 
 export async function createTable(pool: Db, ctx: AccessContext, rawName: string): Promise<TableDef> {
@@ -300,7 +320,8 @@ export async function deleteTable(pool: Pool, ctx: AccessContext, tableId: strin
       if (locked.has(target)) await client.query(`lock table ${qualified(ctx.accountId, target)} in share row exclusive mode`);
     }
     await rolesWithoutTable(client, ctx.appId, id);
-    await dropTableInTransaction(client, ctx.accountId, id, { cascade: false });
+    const dropped = await dropTableInTransaction(client, ctx.accountId, id, { cascade: false });
+    await release(client, ctx.accountId, dropped);
   });
 }
 

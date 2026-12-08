@@ -13,6 +13,7 @@ import { GIVEN_VALUE_BROKEN, RECORD_CHANGED, RECORD_CHANGED_BY_AUTOMATION, UNKNO
 import { EMPTY_GROUP, REPORT_LIMITS, REPORT_MESSAGES, checkReport, groupLabel, reportFieldUses } from '@shortline/shared/reports';
 import { PERSON_MESSAGES, ROLE_MESSAGES, linkedFromText } from '@shortline/shared/roles';
 import { peopleOfApp } from '../accounts/people.js';
+import { counterOf, release, reserve } from '../billing/counts.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { inTransaction, withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
@@ -327,9 +328,13 @@ export interface BulkAdd extends BulkCheck {
    * added, is refused as `create` refuses it, with its place, before anything is written. A refusal by the database (a
    * record linked to deleted meanwhile) gives the place of the first record that links to it. Once written, the runs of
    * the automations the records set off are queued on `client`, as `create` queues one record's (`watchAdded`): one
-   * statement more for the batch, and one before it that judges them when an automation has conditions.
+   * statement more for the batch, and one before it that judges them when an automation has conditions. The records
+   * are not counted here: `added` keeps their tally, and the owner of the transaction counts them once, as its last step
+   * (`reserve`), so the account's billing row is held only for the moment before the commit.
    */
   add(client: PoolClient, inputs: readonly Record<string, unknown>[]): Promise<string[]>;
+  /** How many records `add` has written through this object: what the transaction that holds them counts with `reserve` before it commits. */
+  readonly added: number;
   /** For the owner of the transaction to call once it has committed: tells the watcher when `add` queued any run. */
   committed(): void;
 }
@@ -646,10 +651,12 @@ export class RecordStore {
    * saved is one its writer cannot see: the whole write is rolled back and answered `ROLE_MESSAGES.outOfSight`.
    * Resolves to undefined when the write matched nothing. The write may change the record's files after its row (see
    * `saveFiles`); the read-back reads them on the same client. `reads`: the related tables and the time zone as this
-   * save already read them (for its automations), so they are not read twice.
+   * save already read them (for its automations), so they are not read twice. `last`, when given, runs after the
+   * read-back and before the commit, as the transaction's last step: an add counts its record there (`reserve`).
    */
   private async writeAndRead(
     ctx: AccessContext, table: TableDef, view: Decision, write: (c: PoolClient) => Promise<Row | undefined>, reads: SaveReads | null = null,
+    last?: (c: PoolClient) => Promise<void>,
   ): Promise<RecordDto | undefined> {
     // Built before the transaction so that no second connection is taken while this one is held.
     const p = new Params();
@@ -669,6 +676,7 @@ export class RecordStore {
           this.bound(p));
         if (!rows[0]) throw new AppError('invalid', ROLE_MESSAGES.outOfSight);
         const [record] = await this.fillFiles(c, ctx, table, plan, [rowToDto(plan, rows[0])]);
+        if (last) await last(c);
         return record;
       });
     } catch (err) {
@@ -1121,7 +1129,7 @@ export class RecordStore {
       await watching?.after(c, String(row.id), null);
       if (cause) await this.watch?.noteEffect(c, cause, { tableId: table.id, recordId: String(row.id) });
       return row;
-    }, watching?.reads))!;
+    }, watching?.reads, (c) => reserve(c, counterOf(ctx), 1)))!;
     watching?.committed();
     return made;
   }
@@ -1262,8 +1270,10 @@ export class RecordStore {
       const kept = new Set(passed.map((r) => r.n));
       return rows.flatMap((_, i) => (kept.has(i + 1) ? [] : [i]));
     };
+    let added = 0;
     return {
       fields, readOnlyFieldIds: decision.readOnlyFieldIds,
+      get added() { return added; },
       problems: (input) => {
         const checked = check(input);
         return checked.ok ? null : checked.fields;
@@ -1318,6 +1328,7 @@ export class RecordStore {
           }
           // The runs the batch sets off, queued on `client` as `create` queues a record's in its own transaction.
           await watch?.after(client, ids);
+          added += ids.length;
           return ids;
         } catch (err) {
           if (err instanceof AppError) throw err;
@@ -1468,9 +1479,10 @@ export class RecordStore {
 
   /**
    * The one way a record is deleted, under `decision`'s record filter and, when `version` is given, only while the
-   * record is at that version (judged by the deleting statement itself). A table with an attachment field removes the
-   * record's files in the same transaction; one without deletes with the one statement. A delete refused because records
-   * link here rolls both back and names the linking field. Any other database error is answered as `storeError` says.
+   * record is at that version (judged by the deleting statement itself), in a transaction: the delete, the record's files
+   * when the table has an attachment field, then the record given back to the account's count (`release`), last. A
+   * delete refused because records link here rolls it all back and names the linking field. Any other database error is
+   * answered as `storeError` says.
    */
   private async deleteRow(
     ctx: AccessContext, table: TableDef, decision: Decision, rid: string, version?: number,
@@ -1480,15 +1492,15 @@ export class RecordStore {
     if (version !== undefined) where.push(`version = ${p.add(version)}::integer`);
     if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
     const sql = `delete from ${qualified(ctx.accountId, table.id)} where ${where.join(' and ')}`;
+    const files = table.fields.some((f) => f.type === 'attachment');
     try {
-      const count = table.fields.some((f) => f.type === 'attachment')
-        ? await withTransaction(this.pool, async (c) => {
-          const n = (await c.query(sql, this.bound(p))).rowCount;
-          if (n) await deleteRecordFiles(c, ctx.accountId, table.id, rid);
-          return n;
-        })
-        : (await this.pool.query(sql, this.bound(p))).rowCount;
-      return { deleted: Boolean(count) };
+      const count = await withTransaction(this.pool, async (c) => {
+        const n = (await c.query(sql, this.bound(p))).rowCount ?? 0;
+        if (n && files) await deleteRecordFiles(c, ctx.accountId, table.id, rid);
+        await release(c, ctx.accountId, n);
+        return n;
+      });
+      return { deleted: count > 0 };
     } catch (err) {
       const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
       if (fieldId !== null) return { linkedField: fieldId };
