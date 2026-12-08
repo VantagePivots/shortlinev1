@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { withTransaction, type Pool } from '../db.js';
 import { AppError } from '../errors.js';
-import { isUniqueViolation } from '../lib/common.js';
+import { AUTH_MESSAGES } from '@shortline/shared/auth';
+import { isUniqueViolation, isUuid, notFound } from '../lib/common.js';
 import { hashPassword } from '../auth/passwords.js';
 import { inviteLetter } from '../mail/letters.js';
 import { queueMail } from '../mail/queue.js';
-import { createSession, hashToken, INVITE_DAYS, newToken, type AuthDeps } from '../auth/service.js';
+import { createSession, hashToken, INVITE_DAYS, inviteAgain, newToken, type AuthDeps } from '../auth/service.js';
 
 export interface Member { userId: string; email: string; isOwner: boolean; pending: boolean }
 
@@ -48,6 +49,47 @@ export async function inviteMember(
     if (isUniqueViolation(err)) throw new AppError('conflict', MSG_EMAIL_TAKEN);
     throw err;
   }
+}
+
+/** Sends a pending person a new invitation link; their older links stop working. Their email address. */
+export async function resendInvite(deps: AuthDeps, accountId: string, accountName: string, userId: string): Promise<string> {
+  if (!isUuid(userId)) throw notFound();
+  return withTransaction(deps.pool, async (c) => {
+    // A plain read takes no lock: the person's links are taken before the person, inside inviteAgain, as accepting takes them.
+    const { rows } = await c.query<{ email: string; joined: boolean }>(
+      'select email::text as email, (password_hash is not null) as joined from core.users where id = $1 and account_id = $2',
+      [userId, accountId],
+    );
+    const person = rows[0];
+    if (!person) throw notFound();
+    if (person.joined) throw new AppError('conflict', AUTH_MESSAGES.joined);
+    if (await inviteAgain(c, deps.config.publicUrl, { userId, accountId, accountName })) return person.email;
+    // Accepted or taken back since the read: which one decides the answer.
+    const { rows: now } = await c.query('select 1 from core.users where id = $1 and account_id = $2', [userId, accountId]);
+    throw now.length ? new AppError('conflict', AUTH_MESSAGES.joined) : notFound();
+  });
+}
+
+/**
+ * Takes a pending person's invitation back: they, their links and any place they were given in an app are removed. Their
+ * email address. The links go first and then the person, the order accepting an invitation takes them; a refusal rolls
+ * the links back.
+ */
+export async function revokeInvite(deps: AuthDeps, accountId: string, userId: string): Promise<string> {
+  if (!isUuid(userId)) throw notFound();
+  return withTransaction(deps.pool, async (c) => {
+    await c.query('delete from core.email_tokens where user_id = $1', [userId]);
+    const { rows } = await c.query<{ email: string; joined: boolean }>(
+      `select email::text as email, (password_hash is not null) as joined from core.users
+       where id = $1 and account_id = $2 for update`,
+      [userId, accountId],
+    );
+    const person = rows[0];
+    if (!person) throw notFound();
+    if (person.joined) throw new AppError('conflict', AUTH_MESSAGES.joined);
+    await c.query('delete from core.users where id = $1 and account_id = $2 and password_hash is null', [userId, accountId]);
+    return person.email;
+  });
 }
 
 /**

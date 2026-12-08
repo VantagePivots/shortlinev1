@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { AppError } from '../errors.js';
 import { emailField, nameField, parse, passwordField, setSessionCookie } from '../auth/routes.js';
 import type { AuthDeps } from '../auth/service.js';
-import { acceptInvite, inviteMember, listMembers } from './members.js';
+import { acceptInvite, inviteMember, listMembers, resendInvite, revokeInvite } from './members.js';
 
 const inviteBody = z.object({ email: emailField, name: nameField });
 const acceptBody = z.object({
@@ -27,6 +27,19 @@ export function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps): voi
     await inviteMember(deps, req.me.accountId, req.me.accountName, email, name ?? null);
     deps.mail.nudge();
     return reply.status(201).send({ ok: true });
+  });
+
+  app.post<{ Params: { userId: string } }>('/api/account/invites/:userId/resend', guard, async (req, reply) => {
+    if (!req.me.isOwner) throw new AppError('forbidden', 'Only the account owner can invite people');
+    await resendInvite(deps, req.me.accountId, req.me.accountName, req.params.userId);
+    deps.mail.nudge();
+    return reply.status(204).send();
+  });
+
+  app.delete<{ Params: { userId: string } }>('/api/account/invites/:userId', guard, async (req, reply) => {
+    if (!req.me.isOwner) throw new AppError('forbidden', 'Only the account owner can invite people');
+    await revokeInvite(deps, req.me.accountId, req.params.userId);
+    return reply.status(204).send();
   });
 
   app.post('/api/auth/accept-invite', async (req, reply) => {
