@@ -15,10 +15,10 @@ import { capOf, recount } from '../billing/counts.js';
 import { setComp, setPaused, type BillingDeps } from '../billing/service.js';
 import { billingOf } from '../billing/standing.js';
 import { testLetter } from '../mail/letters.js';
-import { isMailAddress, type Mailer } from '../mail/mailer.js';
+import { ConsoleMailer, isMailAddress, type Mailer } from '../mail/mailer.js';
 import { loadLegal, productionProblems, signUpClosedBecause } from '../startup.js';
 import { quoteIdent, schemaName } from '../tenant/names.js';
-import { backupAccount } from './backup.js';
+import { backupAccount, typedPath } from './backup.js';
 
 export interface AdminDeps { pool: Pool; config: Config; billing: BillingDeps; mailer: Mailer & { check?(): Promise<void> }; env: NodeJS.ProcessEnv; now?: () => Date }
 
@@ -301,6 +301,9 @@ async function mailTest(deps: AdminDeps, to: string): Promise<{ code: number; ou
   } catch (err) {
     return { code: 1, out: `The test mail was not sent: ${reasonOf(err)}` };
   }
+  if (deps.mailer instanceof ConsoleMailer) {
+    return { code: 1, out: `The test mail was only printed to the server's log, because no SMTP address (SMTP_URL) is set. Nothing was sent to ${to}.` };
+  }
   return { code: 0, out: `Sent. Look for "Shortline mail test" at ${to}.` };
 }
 
@@ -352,28 +355,51 @@ async function deleteAccount(deps: AdminDeps, a: Found, yes: string | true | und
     return { code: 1, out: `Type the account's name exactly to delete it: --yes "${a.name}". Nothing was deleted.` };
   }
   if (typeof backupTo !== 'string') return { code: 1, out: 'A backup is made first: add --backup-to <folder>. Nothing was deleted.' };
-  const outDir = resolve(backupTo);
+  // The folder is read from where the operator typed the command.
+  const outDir = typedPath(backupTo);
   const accountFiles = join(deps.config.filesDir, schemaName(a.id));
   if (outDir === accountFiles || outDir.startsWith(accountFiles + sep)) {
     return { code: 1, out: 'The backup folder is inside the account\'s own files, which are deleted with it. Choose another folder. Nothing was deleted.' };
   }
+  const { rows } = await deps.pool.query<{ customer_id: string | null; subscription_id: string | null }>(
+    'select customer_id, subscription_id from core.billing where account_id = $1', [a.id]);
+  const provider = rows[0] ?? { customer_id: null, subscription_id: null };
+  // Paused first, so nothing is written to the account between the backup's moment and the drop. Whatever goes wrong
+  // from here on leaves it paused, and the line says how to restore it.
+  await setPaused(deps.billing, a.id, true);
+  const left = `${a.name} is left paused: restore it with "restore ${a.id}".`;
+  let dir: string;
   try {
-    await backupAccount({ pool: deps.pool, databaseUrl: deps.config.databaseUrl, filesDir: deps.config.filesDir, accountId: a.id, outDir });
+    const made = await backupAccount({ pool: deps.pool, databaseUrl: deps.config.databaseUrl, filesDir: deps.config.filesDir, accountId: a.id, outDir });
+    dir = made.dir;
+    if (made.manifest.missing.length > 0) {
+      const n = made.manifest.missing.length;
+      return { code: 1, out: `The backup is missing ${n} ${n === 1 ? 'file' : 'files'} that were not found in ${deps.config.filesDir} (is FILES_DIR the server's?). `
+        + `Nothing was deleted. ${left} The backup is kept at ${dir}.` };
+    }
   } catch (err) {
-    return { code: 1, out: `The backup could not be made, so nothing was deleted: ${reasonOf(err)}` };
+    return { code: 1, out: `The backup could not be made, so nothing was deleted. ${left} ${reasonOf(err)}` };
   }
   const client = await deps.pool.connect();
   try {
     await client.query('begin');
+    await client.query("set local lock_timeout = '60s'");
     await client.query(`drop schema if exists ${quoteIdent(schemaName(a.id))} cascade`);
     await client.query('delete from core.accounts where id = $1', [a.id]);
     await client.query('commit');
   } catch (err) {
     await client.query('rollback').catch(() => undefined);
-    return { code: 1, out: `The account could not be deleted, though it was backed up to ${outDir}: ${reasonOf(err)}` };
+    const busy = (err as { code?: unknown }).code === '55P03';
+    return { code: 1, out: `${busy ? 'The account was busy and its tables could not be locked within a minute' : `The account could not be deleted and nothing was changed`}. ${reasonOf(err)}. ${left} The backup is kept at ${dir}.` };
   } finally {
     client.release();
   }
-  await rm(accountFiles, { recursive: true, force: true });
-  return { code: 0, out: `${a.name} is backed up to ${outDir}, and deleted: its records, its people and its files. If it was paying, stop its plan at the payment provider.` };
+  try {
+    await rm(accountFiles, { recursive: true, force: true });
+  } catch (err) {
+    return { code: 1, out: `${a.name} is deleted from the database and backed up to ${dir}, but its files could not be removed from ${accountFiles}: ${reasonOf(err)}. Remove that folder by hand.` };
+  }
+  const ids = [provider.customer_id ? `customer ${plain(provider.customer_id)}` : null, provider.subscription_id ? `subscription ${plain(provider.subscription_id)}` : null].filter((x) => x !== null);
+  const hand = ids.length > 0 ? `Stop its plan at the payment provider: ${ids.join(', ')}.` : 'It had no plan at the payment provider.';
+  return { code: 0, out: `${a.name} is backed up to ${dir}, and deleted: its records, its people and its files. ${hand}` };
 }
