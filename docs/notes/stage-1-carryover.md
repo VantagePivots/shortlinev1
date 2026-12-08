@@ -205,6 +205,7 @@ Items deliberately left for later stages.
 - The log's hourly sweep numbers every run of every app (`row_number() over (partition by app_id order by id desc)` over the whole table) to keep 10,000 an app; with many accounts it should walk app by app.
 - A schedule that runs for each record finds its records as a report does: at 100,000 records it reads and sorts them all before taking the first 1,000.
 - The `/api/dev/…` routes (the last email, `settle`, `tick` and `mail-refused`) exist only with `SHORTLINE_DEV=1`.
+- While the console mailer is in use (development, with no mail provider), the server's output holds each automation's mail whole (its addresses, subject and message), and the last 50 mails are kept in memory for the development routes (`/api/dev/last-email`).
 
 ## Stage 7 (import)
 
@@ -216,6 +217,7 @@ Items deliberately left for later stages.
 
 - Dropped fields still count toward Postgres's 1,600-column limit per table.
 - Numbers beyond about 15 significant digits display rounded.
+- A stored number of more than 15 significant digits reaches a page rounded, because record values travel to the page as JSON numbers. The pages send a number as the text that was typed, so nothing is rounded on the way in.
 - A record's number in a report list passes through a JavaScript number, while its group's total is exact decimal text from the database, so a value with more than 15 significant digits can show differently from its total.
 - A report's link condition names one record by id. When that record is deleted the report still runs, and until the condition is changed it matches as if no record held that link: `is` matches no record and `is not` matches every record, and the report's words say `a record that no longer exists`. The designer shows `That record no longer exists` under the record, and saving the report again is refused until the condition is fixed.
 - The designer can open on a copy of the report read up to five minutes before (the page's cached read), and is not redrawn when the fresh read arrives. Nothing is overwritten: the version check catches it on `Save`, which then offers `Save over their changes`.
