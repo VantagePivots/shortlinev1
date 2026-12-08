@@ -83,7 +83,7 @@ async function accountPart(deps: BillingDeps, accountId: string, at: Date): Prom
       const r = Math.max(-1, ...DUE_REMINDER_DAYS.filter((n) => days >= n));
       if (r >= 0 && await notice(c, accountId, `due${r}`, row.past_due_since.toISOString())) {
         await mailOwner(c, accountId, 'payment', (o) => paymentLetter({
-          publicUrl: deps.publicUrl, to: o.to, accountName: o.accountName, plan: row.plan, payBy, when: r >= 13 ? 'day13' : 'day7',
+          publicUrl: deps.publicUrl, to: o.to, accountName: o.accountName, plan: row.plan, payBy, when: r < 13 ? 'day7' : days > 13 ? 'last' : 'day13',
         }));
         part.reminded += 1;
       }

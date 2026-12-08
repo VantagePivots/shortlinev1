@@ -61,18 +61,20 @@ export function capLetter(a: { publicUrl: string; to: string; accountName: strin
   };
 }
 
-const PAYMENT_FIRST_LINE: Record<'now' | 'day7' | 'day13', (plan: string, account: string) => string> = {
+const PAYMENT_FIRST_LINE: Record<'now' | 'day7' | 'day13' | 'last', (plan: string, account: string) => string> = {
   now: (plan, account) => `The payment for the ${plan} plan of ${account} did not go through.`,
   day7: (plan, account) => `The payment for the ${plan} plan of ${account} is still unpaid.`,
   day13: (plan, account) => `The payment for the ${plan} plan of ${account} is still unpaid, and tomorrow is the last day.`,
+  last: (plan, account) => `The payment for the ${plan} plan of ${account} is still unpaid, and today is the last day.`,
 };
 
-/** To the owner when a payment fails (`now`) and while it stays unpaid (`day7`, `day13`). `payBy` is the last day to put it right, `YYYY-MM-DD` in the account's time zone. */
-export function paymentLetter(a: { publicUrl: string; to: string; accountName: string; plan: PlanId; payBy: string; when: 'now' | 'day7' | 'day13' }): Letter {
+/** To the owner when a payment fails (`now`) and while it stays unpaid (`day7`, `day13`, and `last` for a reminder that is late, sent on the last day itself). `payBy` is the last day to put it right, `YYYY-MM-DD` in the account's time zone. */
+export function paymentLetter(a: { publicUrl: string; to: string; accountName: string; plan: PlanId; payBy: string; when: 'now' | 'day7' | 'day13' | 'last' }): Letter {
   const subject = {
     now: `A payment for ${a.accountName} failed`,
     day7: `A payment for ${a.accountName} is still unpaid`,
     day13: `Tomorrow is the last day to pay for ${a.accountName}`,
+    last: `Today is the last day to pay for ${a.accountName}`,
   }[a.when];
   return {
     subject,
@@ -115,7 +117,7 @@ export function trialLetter(a: { publicUrl: string; to: string; accountName: str
     subject,
     text: `${first}\n\n`
       + `The ${plan.name} plan is ${priceText(plan.monthlyCents)} a month for up to ${num(plan.records)} records, with as many people as you like.\n\n`
-      + `If you do nothing, the account is paused ${a.days === 0 ? 'after today' : 'on that day'}: everything stays where it is and can still be read, exported and printed, and adding payment details brings it back.\n\n`
+      + `If you do nothing, the account is paused after ${a.days === 0 ? 'today' : 'that day'}: everything stays where it is and can still be read, exported and printed, and adding payment details brings it back.\n\n`
       + whyLine(a.publicUrl, a.to, `you are the owner of the ${a.accountName} account`),
   };
 }

@@ -44,7 +44,7 @@ test('a trial: one email at 7 days left and one at 1, however often the clock ru
   expect(await a.row()).toMatchObject({ state: 'paused', why: 'trial' });
   expect(await subjects(h)).toEqual(['Your Shortline trial ends in 7 days', 'Your Shortline trial ends tomorrow', 'Calaway Farms is paused']);
   const first = h.mailer.sent.find((m) => m.subject === 'Your Shortline trial ends in 7 days')!.text;
-  expect(first).toMatch(/^The trial of Calaway Farms ends on \d{4}-\d{2}-\d{2}\. To carry on after that day, add payment details: http:\/\/localhost:5173\/account\n\nThe Starter plan is \$29 a month for up to 5,000 records, with as many people as you like\.\n\nIf you do nothing, the account is paused on that day: everything stays where it is and can still be read, exported and printed, and adding payment details brings it back\.\n\n--\n/);
+  expect(first).toMatch(/^The trial of Calaway Farms ends on \d{4}-\d{2}-\d{2}\. To carry on after that day, add payment details: http:\/\/localhost:5173\/account\n\nThe Starter plan is \$29 a month for up to 5,000 records, with as many people as you like\.\n\nIf you do nothing, the account is paused after that day: everything stays where it is and can still be read, exported and printed, and adding payment details brings it back\.\n\n--\n/);
   expect(h.mailer.sent.at(-1)!.text).toMatch(/^The trial of Calaway Farms has ended\./);
 });
 
@@ -89,6 +89,22 @@ test('a failing payment: reminders on day 7 and day 13, paused the day after its
   await h.provider.fix(subs[0]!);
   await h.billing.drainEvents();
   expect((await a.row()).state).toBe('active');
+});
+
+test('a payment reminder that is late, first sent on the last day to pay, says today', async () => {
+  let now = new Date('2026-12-07T15:00:00Z');
+  const h = await makeHarness({ now: () => now });
+  const a = await account(h, undefined, true);
+  await h.provider.fail(await subscribe(h, a.me));
+  await h.billing.drainEvents();
+  const sinceDay = (await a.row()).since!.toISOString().slice(0, 10);
+  now = on(addDays(sinceDay, 14));
+  expect(await tickAt(h, now)).toMatchObject({ reminded: 1 });
+  await h.mail.drain();
+  const sent = h.mailer.sent.at(-1)!;
+  expect(sent.subject).toBe('Today is the last day to pay for Calaway Farms');
+  expect(sent.text).toMatch(/^The payment for the Starter plan of Calaway Farms is still unpaid, and today is the last day\.\n\n/);
+  expect(await tickAt(h, now)).toMatchObject({ reminded: 0 });
 });
 
 test('a plan that was stopped is paused once its paid time is over, and not a moment before; so is one stopped before it began', async () => {

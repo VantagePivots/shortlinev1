@@ -428,6 +428,8 @@ test('the letters about a failing payment and a paused account say what the plan
   expect(paymentLetter({ ...base, when: 'day7' })).toEqual({ subject: 'A payment for Calaway Farms is still unpaid', text: `The payment for the Starter plan of Calaway Farms is still unpaid.\n\n${rest}` });
   expect(paymentLetter({ ...base, when: 'day13' })).toEqual({ subject: 'Tomorrow is the last day to pay for Calaway Farms',
     text: `The payment for the Starter plan of Calaway Farms is still unpaid, and tomorrow is the last day.\n\n${rest}` });
+  expect(paymentLetter({ ...base, when: 'last' })).toEqual({ subject: 'Today is the last day to pay for Calaway Farms',
+    text: `The payment for the Starter plan of Calaway Farms is still unpaid, and today is the last day.\n\n${rest}` });
   const firstLines = { trial: 'The trial of Calaway Farms has ended.', unpaid: 'The payment for Calaway Farms was not put right in time.', ended: 'The plan of Calaway Farms has ended.', operator: 'Shortline has paused Calaway Farms.' } as const;
   for (const why of ['trial', 'unpaid', 'ended', 'operator'] as const) {
     const letter = pausedLetter({ publicUrl: base.publicUrl, to: base.to, accountName: base.accountName, why });
