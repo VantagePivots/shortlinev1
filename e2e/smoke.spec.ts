@@ -60,15 +60,15 @@ async function addField(page: Page, info: TestInfo, field: { name: string; kind:
 
 const PASSWORD = 'correct horse 1';
 
-/** Signs up a new account, follows the emailed link and signs in: the page is then on `Your apps`. Answers the email. */
-async function signUp(page: Page, request: APIRequestContext, info: TestInfo) {
+/** Signs up a new account (named `accountName`), follows the emailed link and signs in: the page is then on `Your apps`. Answers the email. */
+async function signUp(page: Page, request: APIRequestContext, info: TestInfo, accountName = 'Calaway Farms') {
   const email = `owner+${info.project.name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`;
   const password = PASSWORD;
 
   // Sign up, then follow the emailed link.
   await page.goto('/signup');
   await expectNoSidewaysScroll(page, info);
-  await page.getByLabel('Business name').fill('Calaway Farms');
+  await page.getByLabel('Business name').fill(accountName);
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Sign up' }).click();
@@ -160,6 +160,11 @@ function addDays(day: string, days: number): string {
   const d = new Date(`${day}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
+}
+
+/** The signed-in person's account id; read through the page's own session, which the test's `request` does not share. */
+async function accountId(page: Page): Promise<string> {
+  return (await (await page.request.get('/api/me')).json()).accountId;
 }
 
 /** Opens the nth record (from 1) of the table on screen: a phone has the pinned link, a desktop the Open link of the row. */
@@ -3602,3 +3607,54 @@ function fillBlanks(row: string): string {
   if (cells[at(4)] === '') cells[at(4)] = 'Truck 2';
   return cells.join(',');
 }
+
+test('the cap: a line as it nears, an add refused in the grid and in a form with nothing lost, room again after a delete', async ({ page, request }, info) => {
+  const email = await signUp(page, request, info, 'Calaway Farms');
+  await newApp(page, info, 'Shop');
+  await newTable(page, info, 'Machines');
+  await addField(page, info, { name: 'Name', kind: 'Text' });
+  expect((await request.put(`/api/dev/billing/${await accountId(page)}`, { data: { cap: 5 } })).status()).toBe(204);
+  const line = page.getByRole('status', { name: 'Account' });
+  const addInGrid = async (name: string) => {
+    await page.getByRole('button', { name: 'New record' }).click();
+    await page.getByLabel('Name', { exact: true }).fill(name);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Rename table Machines' })).toBeVisible();
+  };
+  for (const name of ['JD 8245R', 'Kubota M7', 'Case 580']) await addInGrid(name);
+  await expect(line).toBeEmpty();
+  await addInGrid('Fendt 724'); // 4 of 5: 80%
+  await page.reload();
+  await expect(line).toContainText('You have used 4 of your 5 records.');
+  await expect(line.getByRole('link', { name: 'See plans' })).toBeVisible();
+  await expectTall(line.getByRole('link', { name: 'See plans' }));
+  await expectNoSidewaysScroll(page, info);
+  await addInGrid('Deere S780'); // 5 of 5
+  await page.reload();
+  await expect(line).toContainText('You have used all 5 of your records, so no more can be added.');
+  await shot(page, info, 'cap-full-table');
+  const tableUrl = page.url();
+  // A sixth, through a form of the table: refused in words, and what was typed is still there.
+  await page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'New form' }).click();
+  await page.getByLabel('Form name').fill('Machine entry');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'Fill in Machine entry' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('One too many');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('This account has used all 5 of its records, so this one was not added. Delete records you no longer need, or move up a plan on the Account page.');
+  await expect(page.getByLabel('Name', { exact: true })).toHaveValue('One too many');
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'cap-refused-form');
+  // The owner was emailed at the last threshold.
+  const mail = await (await request.get(`/api/dev/last-email?to=${encodeURIComponent(email)}`)).json();
+  expect(mail.subject).toBe('Calaway Farms has used all of its records');
+  // Everything else still works: a record is deleted, and that makes room at once.
+  await page.goto(tableUrl);
+  await expect(page.getByRole('button', { name: 'Rename table Machines' })).toBeVisible();
+  await openRecord(page, info, 3);
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Rename table Machines' })).toBeVisible();
+  await addInGrid('One that fits');
+  await expect(page.getByText('One that fits').or(page.getByLabel('Name for record 5'))).toBeVisible();
+});
