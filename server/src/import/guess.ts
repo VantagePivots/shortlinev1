@@ -128,22 +128,46 @@ const isProblemColumn = (name: string): boolean => PROBLEM_KEYS.has(matchKey(nam
 const BY_KIND: readonly NewFieldKind[] = ['number', 'date', 'checkbox'];
 
 /**
+ * A name's key with one unit in round brackets at its end set aside (`Gross (lb)` as `Gross`), when something is left
+ * before it; any other name's key as it is. Only for proposing a match: the name stored and shown is the whole one.
+ */
+function unitlessKey(name: string): string {
+  const trimmed = name.trimEnd();
+  const open = trimmed.lastIndexOf('(');
+  if (!trimmed.endsWith(')') || open < 0 || trimmed.indexOf(')', open) !== trimmed.length - 1) return matchKey(name);
+  const before = matchKey(trimmed.slice(0, open));
+  return before === '' ? matchKey(name) : before;
+}
+
+/**
  * For each column, the field it most likely goes into, or none: first by name (`matchKey`, never an empty key), each
- * field once, a problem file's two columns never; then a number, date or checkbox column to the one field of its kind
- * still free, when it is also the one such column still free. A link's text is proposed as naming the first way the
- * link offers: the record itself, unless its name is hidden from the importer.
+ * field once, a problem file's two columns never; then, for a column still without one, by name with a unit in brackets
+ * at the end set aside on either side or both (`Gross`, `Gross (lb)`, `Gross (kg)`), only when exactly one free field
+ * is left that way; then a number, date or checkbox column to the one field of its kind still free, when it is also
+ * the one such column still free. A link's text is proposed as naming the first way the link offers: the record itself,
+ * unless its name is hidden from the importer.
  */
 export function proposeMatch(columns: readonly string[], kinds: readonly NewFieldKind[], fields: readonly ImportField[]): ColumnMatch[] {
   // A kind of field added later takes no column until `isImportableType` says it can.
   const usable = fields.filter((f) => isImportableType(f.type));
   const taken = new Set<string>();
-  const matched: (string | null)[] = columns.map((name) => {
+  const named = columns.map((name) => matchKey(name) !== '' && !isProblemColumn(name));
+  const matched: (string | null)[] = columns.map((name, i) => {
+    if (!named[i]) return null;
     const key = matchKey(name);
-    if (key === '' || isProblemColumn(name)) return null;
     const f = usable.find((x) => !taken.has(x.id) && matchKey(x.name) === key);
     if (!f) return null;
     taken.add(f.id);
     return f.id;
+  });
+  // Every whole name has had its chance first, so a unit set aside never takes a field another column names exactly.
+  columns.forEach((name, i) => {
+    if (!named[i] || matched[i] !== null) return;
+    const keys = [matchKey(name), unitlessKey(name)];
+    const found = usable.filter((x) => !taken.has(x.id) && [matchKey(x.name), unitlessKey(x.name)].some((k) => keys.includes(k)));
+    if (found.length !== 1) return;
+    matched[i] = found[0]!.id;
+    taken.add(found[0]!.id);
   });
   for (const kind of BY_KIND) {
     const freeColumns = columns.flatMap((name, i) => (matched[i] === null && kinds[i] === kind && !isProblemColumn(name) ? [i] : []));

@@ -3168,11 +3168,11 @@ test.describe(() => {
     await expect(heading).toBeFocused();
     await expect(page.getByText('loads last year.csv, 8 lines')).toBeVisible();
     const goesInto = (column: string) => page.getByRole('group', { name: column, exact: true }).getByLabel('Goes into');
-    for (const [column, field] of [['Ticket', 'Ticket'], ['Date', 'Date'], ['Farm Unit', 'Farm unit (required)'], ['Crop', 'Crop'], ['Truck', 'Truck (required)'], ['Gross', 'Gross'], ['Tare', 'Tare'], ['Net', 'Skip this column']] as const) {
+    for (const [column, field] of [['Ticket', 'Ticket'], ['Date', 'Date'], ['Farm Unit', 'Farm unit (required)'], ['Crop', 'Crop'], ['Truck', 'Truck (required)'], ['Gross', 'Gross (lb)'], ['Tare', 'Tare (lb)'], ['Net', 'Skip this column']] as const) {
       await expect(goesInto(column).locator('option:checked')).toHaveText(field);
     }
     await expect(page.getByRole('group', { name: 'Farm Unit', exact: true }).getByLabel('Find the Farm Units record by').locator('option:checked')).toHaveText('Its name');
-    await expect(page.getByText("Net can't be imported into: it is calculated.")).toBeVisible();
+    await expect(page.getByText("Net (lb) can't be imported into: it is calculated.")).toBeVisible();
     await expect(page.getByText("Ticket photo can't be imported into: files can't be imported.")).toBeVisible();
     await expect(page.getByRole('group', { name: 'Ticket', exact: true }).getByText('For example: L-00001, L-00002, L-00003')).toBeVisible();
     await expect(page.getByRole('table', { name: 'First lines of the file' }).getByRole('row')).toHaveCount(9);

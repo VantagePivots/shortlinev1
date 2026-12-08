@@ -61,6 +61,31 @@ test('columns are matched to fields by name whatever the capitals, spaces and pu
   expect(proposeMatch([], [], fields)).toEqual([]);
 });
 
+test('a unit in brackets at the end of a name is set aside when columns are matched by name, on both sides, and never makes a wrong guess', () => {
+  const ids = (columns: string[], fields: ImportField[]) => proposeMatch(columns, columns.map(() => 'text' as const), fields).map((m) => m.fieldId);
+  const gross = field('Gross (lb)', 'number');
+  expect(ids(['Gross'], [gross])).toEqual(['f_gross_(lb)']);
+  expect(ids(['gross (LB)'], [gross])).toEqual(['f_gross_(lb)']);
+  // Another unit is still the same quantity by name: proposed, and the person can change it.
+  expect(ids(['Gross (kg)'], [gross])).toEqual(['f_gross_(lb)']);
+  expect(ids(['Net hauled'], [field('Net hauled (lb)', 'number')])).toEqual(['f_net_hauled_(lb)']);
+  expect(ids(['Area'], [field('Area (acres)', 'number')])).toEqual(['f_area_(acres)']);
+  // Two fields the column would match without their units: none is proposed.
+  expect(ids(['Weight'], [field('Weight (lb)', 'number'), field('Weight (kg)', 'number')])).toEqual([null]);
+  // A field named exactly as the column wins over one that matches only without its unit, whichever comes first, in any column order.
+  expect(ids(['Gross'], [gross, field('Gross', 'number')])).toEqual(['f_gross']);
+  expect(ids(['Gross (lb)'], [field('Gross', 'number'), gross])).toEqual(['f_gross_(lb)']);
+  expect(ids(['Gross', 'Gross (lb)'], [gross])).toEqual([null, 'f_gross_(lb)']);
+  // Nothing is left of a name that is all brackets, so it is compared whole; one trailing part only; brackets inside a name stay.
+  expect(ids(['Net (lb)'], [field('(lb)', 'number')])).toEqual([null]);
+  expect(ids(['(lb)'], [field('(lb)', 'number')])).toEqual(['f_(lb)']);
+  expect(ids(['Gross'], [field('Gross ()', 'number')])).toEqual(['f_gross_()']);
+  expect(ids(['Tare (scale 2)'], [field('Tare (scale 2) (lb)', 'number')])).toEqual(['f_tare_(scale_2)_(lb)']);
+  expect(ids(['Tare'], [field('Tare (scale 2) (lb)', 'number')])).toEqual([null]);
+  expect(ids(['Tank level'], [field('Tank (front) level', 'number')])).toEqual([null]);
+  expect(ids(['Tank front level'], [field('Tank (front) level', 'number')])).toEqual(['f_tank_(front)_level']);
+});
+
 test('a new table is offered under the file\'s name, a field for each column with its guessed kind, names made usable and different', () => {
   expect(proposeNewTable('Deliveries 2025.xlsx', ['Ticket', 'Date', 'Ticket', '', 'What to fix'], ['text', 'date', 'number', 'choice', 'text'])).toEqual({
     name: 'Deliveries 2025',
