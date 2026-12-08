@@ -24,8 +24,12 @@ export class RestoreRefused extends Error {
 }
 
 const damaged = (why: string) => new RestoreRefused(`This backup is damaged: ${why}`);
-// A stored file's name: its lower-case id, and `.thumb` for its thumbnail.
-const isFileName = (name: string): boolean => { const id = name.replace(/\.thumb$/, ''); return isUuid(id) && id === id.toLowerCase(); };
+// A stored file's name: its id, and `.thumb` for its thumbnail. The id must be lower case: the file store names a file
+// by its id's lower-case text, so an upper-case name would be a file on disk that no record points to.
+const isFileName = (name: string): boolean => {
+  const id = name.replace(/\.thumb$/, '');
+  return isUuid(id) && id === id.toLowerCase();
+};
 const SUM_RE = /^[0-9a-f]{64}$/;
 type Line = CoreLine;
 interface Backup { manifest: BackupManifest; lines: Line[] }

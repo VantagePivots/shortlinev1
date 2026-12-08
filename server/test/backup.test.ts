@@ -390,6 +390,47 @@ test('a backup cut short or edited is refused, and so is one whose people alread
   }
 });
 
+test('a backup whose manifest names a stored file wrongly is refused, and one that names them rightly is not', async () => {
+  const h = await makeHarness();
+  const a = await farm(h, 'a@example.com', ['JD 8245R']);
+  const out = await tempDir();
+  const target = await scratch(h);
+  try {
+    const empty = await wholeDatabase(target.pool);
+    const fresh = async () => (await backupAccount({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, accountId: a.o.accountId, outDir: await tempDir() })).dir;
+    const keysOf = async (dir: string) => Object.keys(JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')).sha256 as object);
+    const [id] = (await keysOf(await fresh())).filter((k) => /^files\/[0-9a-f-]{36}$/.test(k)).map((k) => k.slice(6));
+    const bad: [string, string][] = [
+      ['a path out of the folder', 'files/../x'],
+      ['an upper-case id', `files/${id!.toUpperCase()}`],
+      ['two thumbnail endings', `files/${id}.thumb.thumb`],
+      ['a trailing newline', `files/${id}\n`],
+      ['an empty name', 'files/'],
+    ];
+    const said: Record<string, string> = {};
+    for (const [why, key] of bad) {
+      const dir = await fresh();
+      const manifest = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8'));
+      manifest.sha256[key] = sha256('');
+      await writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest));
+      const err = await restoreAccount({ from: dir, databaseUrl: target.url, filesDir: out }).catch((e: unknown) => e);
+      said[why] = `${err instanceof RestoreRefused ? 'refused' : 'not refused'}: ${(err as Error | undefined)?.message}`;
+      expect([why, await wholeDatabase(target.pool), await readdir(out)]).toEqual([why, empty, []]);
+    }
+    expect(said).toEqual(Object.fromEntries(bad.map(([why]) => [why, 'refused: This is not a backup Shortline can read: its manifest.json is damaged.'])));
+    // The control: a backup whose manifest names a file and its thumbnail by their lower-case ids is read and restored.
+    const dir = await fresh();
+    const keys = await keysOf(dir);
+    expect(keys).toContain(`files/${id}`);
+    expect(keys.some((k) => k.endsWith('.thumb'))).toBe(true);
+    await restoreAccount({ from: dir, databaseUrl: target.url, filesDir: out });
+    expect((await target.pool.query('select count(*)::int as n from core.accounts where id = $1', [a.o.accountId])).rows[0].n).toBe(1);
+    expect((await readdir(out)).length).toBeGreaterThan(0);
+  } finally {
+    await target.pool.end();
+  }
+});
+
 test('old backups are removed after their days, but never an account’s newest', async () => {
   const h = await makeHarness();
   const a = await farm(h, 'a@example.com', ['JD 8245R']);
