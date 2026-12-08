@@ -66,4 +66,13 @@ export const equipment: TemplateDef = {
       conditions: [{ field: 'Assigned to', op: 'isMe', value: null }, { field: 'Status', op: 'isNot', value: 'Done' }],
       columns: ['Title', 'Equipment', 'Status', 'Due'], sort: [{ field: 'Due', dir: 'asc' }] },
   ],
+  // Made off: the shop turns it on once its work orders are given to the people who should hear of them.
+  automations: [
+    { table: 'orders', name: 'Tell the shop about overdue work orders', enabled: false,
+      trigger: { kind: 'schedule', repeat: { every: 'day' }, at: '06:00', each: true },
+      conditions: [
+        { field: 'Due', op: 'before', value: { period: 'today' } }, { field: 'Status', op: 'isNot', value: 'Done' },
+        { field: 'Assigned to', op: 'notEmpty', value: null }],
+      actions: [{ kind: 'email', to: ['Assigned to'], subject: 'Overdue: {Title}', body: 'Machine: {Equipment}\nDue: {Due}' }] },
+  ],
 };

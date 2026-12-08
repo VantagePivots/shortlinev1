@@ -1,13 +1,18 @@
 import type { ListResult, Me, RecordDto, SummaryGroup, SummaryResult, TableDef } from '@shortline/shared';
+import { examplesRemovedText } from '@shortline/shared/templates';
 import { authorize } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
 import { readHome } from '../src/apps/home.js';
+import { listRuns } from '../src/automations/log.js';
+import { listAutomations, readAutomation, updateAutomation } from '../src/automations/service.js';
+import { tickWindow } from '../src/automations/tick.js';
 import { createThroughForm } from '../src/forms/records.js';
 import { listAppForms, readForm } from '../src/forms/service.js';
 import { RecordStore } from '../src/records/store.js';
 import { listAppReports, runReport } from '../src/reports/service.js';
 import { listTables } from '../src/schema/service.js';
 import { applyTemplate, summaryOf } from '../src/templates/apply.js';
+import { removeExamples } from '../src/templates/examples.js';
 import { TEMPLATES, templateOf } from '../src/templates/index.js';
 import type { TemplateDef } from '../src/templates/model.js';
 import { schemaName } from '../src/tenant/names.js';
@@ -16,11 +21,16 @@ import { trackHarnesses, type Harness } from './harness.js';
 const makeHarness = trackHarnesses();
 /** 2026-12-08 in UTC, the zone an account has in these tests. */
 const NOW = new Date('2026-12-08T20:30:00Z');
+const quiet = { warn: () => undefined, error: () => undefined };
+/** Every automation run, oldest first. */
+const runsOf = async (h: Harness) => (await h.pool.query<{ automation_id: string; record_id: string | null; status: string }>(
+  'select automation_id, record_id::text as record_id, status from core.automation_runs order by id')).rows;
 
 async function make(templateId: string, h?: Harness, now: Date = NOW) {
   const harness = h ?? await makeHarness();
   const owner = await harness.signUpVerified();
-  const store = new RecordStore(harness.pool, authorize, { now: () => now });
+  // A store that watches writes, as the app's routes have: the examples a template adds are written through it.
+  const store = new RecordStore(harness.pool, authorize, { now: () => now, watch: harness.outbox });
   const template = templateOf(templateId)!;
   const applied = await applyTemplate(harness.pool, store, owner, template, template.appName, { now: () => now });
   const me: Me = { userId: owner.userId, email: 'x@example.com', accountId: owner.accountId, accountName: 'Test Farm', isOwner: true };
@@ -233,22 +243,26 @@ test('on the first and last day of a year and of a month, every template opens o
       }
     }
   }
-});
+  // Twenty-four apps are made, each with its examples and automations: past the default 20 s on a busy machine.
+}, 90_000);
 
 test('a template that fails at its last step leaves nothing behind: no app, no table in the account\'s area, no row of any kind', async () => {
   const h = await makeHarness();
   const owner = await h.signUpVerified();
-  const store = new RecordStore(h.pool, authorize, { now: () => NOW });
+  const store = new RecordStore(h.pool, authorize, { now: () => NOW, watch: h.outbox });
   for (const template of TEMPLATES) {
     await expect(applyTemplate(h.pool, store, owner, template, 'Mine', { now: () => NOW, after: async (client, ctx, made) => {
       // Everything is there to see inside the transaction, examples and all.
       const seen = await client.query<{ n: number }>('select count(*)::int as n from core.example_records');
       expect([made.examples > 0, seen.rows[0]!.n, ctx.appId]).toEqual([true, made.examples, made.app.id]);
+      const automations = await client.query<{ n: number }>('select count(*)::int as n from core.automations');
+      expect(automations.rows[0]!.n).toBe(template.automations?.length ?? 0);
       throw new Error('stop');
     } })).rejects.toThrow('stop');
     const left = await h.pool.query<{ n: string }>(
       `select (select count(*) from core.apps) + (select count(*) from core.tables) + (select count(*) from core.fields) + (select count(*) from core.forms)
             + (select count(*) from core.reports) + (select count(*) from core.app_home_reports) + (select count(*) from core.example_records)
+            + (select count(*) from core.automations) + (select count(*) from core.automation_runs)
             + (select count(*) from pg_tables where schemaname = $1) as n`, [schemaName(owner.accountId)]);
     expect(left.rows[0]!.n).toBe('0');
   }
@@ -296,8 +310,11 @@ test('templates over HTTP: the list for anyone signed in; an app from one for th
     about: 'Keep a list of your machines and the work done on each, and see what is due, what is overdue and what each machine has cost.',
     makes: ['Tables: Equipment, Work Orders', 'Form: New work order',
       'Reports: Open work orders by machine, Overdue work orders, Cost by machine this year, Open work orders by status, My open work orders',
+      'Automation: Tell the shop about overdue work orders',
       '8 example records you can remove in one step'] });
-  expect(listed.json().map((t: { makes: string[] }) => t.makes[3])).toEqual([
+  expect(listed.json().map((t: { makes: string[] }) => t.makes.filter((line) => /^Automations?: /.test(line)))).toEqual([
+    ['Automation: Tell the shop about overdue work orders'], [], ['Automation: Add a load to its farm unit\'s inventory']]);
+  expect(listed.json().map((t: { makes: string[] }) => t.makes.at(-1))).toEqual([
     '8 example records you can remove in one step', '11 example records you can remove in one step', '10 example records you can remove in one step']);
   expect((await as()('GET', '/api/templates')).statusCode).toBe(401);
 
@@ -332,12 +349,96 @@ test('no template names a record: no form gives a link a default, and no report 
   for (const t of TEMPLATES) {
     for (const form of t.forms) for (const e of form.fields) if (e.default !== undefined) expect([t.id, e.field, kind(t, form.table, e.field)]).not.toContain('link');
     for (const r of t.reports) for (const c of r.conditions ?? []) expect([t.id, r.name, kind(t, r.table, c.field)]).not.toContain('link');
+    for (const a of t.automations ?? []) for (const c of a.conditions ?? []) expect([t.id, a.name, kind(t, a.table, c.field)]).not.toContain('link');
     // Nor a person: a condition on a person field asks only for the reader, or for none.
     for (const r of t.reports) {
       for (const c of r.conditions ?? []) {
         if (kind(t, r.table, c.field) === 'user') expect([t.id, r.name, c.op]).toEqual([t.id, r.name, expect.stringMatching(/^(isMe|isNotMe|empty|notEmpty)$/)]);
       }
     }
+    // An automation is no person, so its conditions on a person field ask only whether it holds anyone.
+    for (const a of t.automations ?? []) {
+      for (const c of a.conditions ?? []) {
+        if (kind(t, a.table, c.field) === 'user') expect([t.id, a.name, c.op]).toEqual([t.id, a.name, expect.stringMatching(/^(empty|notEmpty)$/)]);
+      }
+    }
     expect(new Set(t.tables.map((x) => x.key)).size).toBe(t.tables.length);
   }
+});
+
+test('Load sheets makes its automation on, as one saved by hand: the examples did not set it off, and a load of 50,000 lb net added afterwards leaves its farm unit\'s inventory at 50,000', async () => {
+  const m = await make('load-sheets');
+  const units = m.tables.get('Farm Units')!;
+  const loads = m.tables.get('Loads')!;
+  const listed = await listAutomations(m.h.pool, m.ctx);
+  expect(listed).toEqual([{ id: expect.any(String), tableId: loads.id, tableName: 'Loads', name: 'Add a load to its farm unit\'s inventory',
+    trigger: 'added', enabled: true, offReason: null, failedInARow: 0 }]);
+  expect((await readAutomation(m.h.pool, m.store, m.ctx, listed[0]!.id)).automation).toMatchObject({
+    trigger: { kind: 'added' }, filter: { match: 'all', conditions: [] },
+    actions: [{ kind: 'update', linkFieldId: m.id(loads, 'Farm unit'), values: [{ fieldId: m.id(units, 'Inventory (lb)'), source: { from: 'increase', fieldId: m.id(loads, 'Net (lb)') } }] }] });
+  // Made before the examples, it was not there to be set off by them: the examples came with the app, not into the farm units' inventory.
+  expect(await runsOf(m.h)).toEqual([]);
+  expect(await m.rows('Farm Units', ['Name', 'Acres', 'Inventory (lb)'])).toEqual([['North 40', 40, null], ['South 80', 80, null]]);
+
+  const north = (await m.store.list(m.ctx, units, { limit: 1 })).items[0]!;
+  const truck = (await m.store.list(m.ctx, m.tables.get('Trucks')!, { limit: 1 })).items[0]!;
+  const saved = await createThroughForm(m.h.pool, m.store, m.ctx, m.forms.get('Load entry')!,
+    { [m.id(loads, 'Farm unit')]: north.id, [m.id(loads, 'Truck')]: truck.id, [m.id(loads, 'Gross (lb)')]: '80000', [m.id(loads, 'Tare (lb)')]: '30000' });
+  expect(saved.values[m.id(loads, 'Net (lb)')]).toBe(50000);
+  expect(await runsOf(m.h)).toEqual([{ automation_id: listed[0]!.id, record_id: saved.id, status: 'queued' }]);
+  expect(await m.h.worker.drain()).toBe(1);
+  expect(await m.rows('Farm Units', ['Name', 'Inventory (lb)'])).toEqual([['North 40', 50000], ['South 80', null]]);
+});
+
+test('Remove the example records keeps an example farm unit whose inventory an added load raised, as one that was changed, and says so', async () => {
+  const m = await make('load-sheets');
+  const units = m.tables.get('Farm Units')!;
+  const loads = m.tables.get('Loads')!;
+  const trucks = m.tables.get('Trucks')!;
+  const north = (await m.store.list(m.ctx, units, { limit: 1 })).items[0]!;
+  // The person's own truck, so that the only example the load holds on to is the farm unit it raised.
+  const mine = await m.store.create(m.ctx, trucks, { [m.id(trucks, 'Name')]: 'Truck 9' });
+  await m.store.create(m.ctx, loads, { [m.id(loads, 'Farm unit')]: north.id, [m.id(loads, 'Truck')]: mine.id, [m.id(loads, 'Gross (lb)')]: '80000', [m.id(loads, 'Tare (lb)')]: '30000' });
+  await m.h.worker.drain();
+  expect((await m.store.get(m.ctx, units, north.id)).version).toBe(2);
+  // An example is unchanged exactly while it is at version 1, whoever changed it: the automation's change counts as a person's would.
+  const removed = await removeExamples(m.h.pool, m.store, m.ctx);
+  expect(removed).toEqual({ removed: 9, changed: 1, linked: 0 });
+  expect(examplesRemovedText(removed)).toBe('Removed 9 example records. 1 was kept because it was changed.');
+  expect(await m.rows('Farm Units', ['Name', 'Inventory (lb)'])).toEqual([['North 40', 50000]]);
+  expect(await m.rows('Trucks', ['Name'])).toEqual([['Truck 9']]);
+});
+
+test('Equipment and work orders makes its overdue email off; turned on with one press, each morning at 06:00 it emails the person a late work order is assigned to, and an unassigned one sends nothing and fails nothing', async () => {
+  const h = await makeHarness({ now: () => NOW });
+  const m = await make('equipment', h);
+  const orders = m.tables.get('Work Orders')!;
+  const listed = await listAutomations(m.h.pool, m.ctx);
+  expect(listed).toEqual([{ id: expect.any(String), tableId: orders.id, tableName: 'Work Orders', name: 'Tell the shop about overdue work orders',
+    trigger: 'schedule', enabled: false, offReason: null, failedInARow: 0 }]);
+  const made = (await readAutomation(m.h.pool, m.store, m.ctx, listed[0]!.id)).automation;
+  expect(made).toMatchObject({ version: 1, enabled: false,
+    trigger: { kind: 'schedule', repeat: { every: 'day' }, at: '06:00', each: true },
+    filter: { match: 'all', conditions: [
+      { fieldId: m.id(orders, 'Due'), op: 'before', value: { period: 'today' } },
+      { fieldId: m.id(orders, 'Status'), op: 'isNot', value: 'Done' },
+      { fieldId: m.id(orders, 'Assigned to'), op: 'notEmpty', value: null }] },
+    actions: [{ kind: 'email', to: [{ kind: 'person', fieldId: m.id(orders, 'Assigned to') }], subject: 'Overdue: {Title}', body: 'Machine: {Equipment}\nDue: {Due}' }] });
+  expect(await runsOf(m.h)).toEqual([]);
+
+  // One press: the automation saved again as it is, on.
+  const { name, trigger, filter, actions } = made;
+  expect(await updateAutomation(m.h.pool, m.store, m.ctx, made.id, { name, enabled: true, trigger, filter, actions, version: 1 })).toMatchObject({ enabled: true, version: 2 });
+  // Two work orders are overdue and open: the leak, due three days ago, is given to the owner; the seat cushion, due yesterday, to nobody.
+  const leak = (await m.store.list(m.ctx, orders, { limit: 1 })).items[0]!;
+  await m.store.update(m.ctx, orders, leak.id, leak.version, { [m.id(orders, 'Assigned to')]: m.owner.userId });
+  const email = (await m.h.pool.query<{ email: string }>('select email from core.users where id = $1', [m.owner.userId])).rows[0]!.email;
+  const before = m.h.mailer.sent.length;
+  expect(await tickWindow(m.h.pool, quiet, new Date('2026-12-09T05:59:00Z'), new Date('2026-12-09T06:00:00Z'), m.ctx.appId)).toBe(1);
+  expect(await m.h.worker.drain()).toBe(2);
+  expect(m.h.mailer.sent.slice(before)).toEqual([{ to: email, fromName: expect.any(String), subject: 'Overdue: Hydraulic leak at the rear remote',
+    text: 'Machine: JD 8245R\nDue: 2026-12-05\n\nSent by the automation "Tell the shop about overdue work orders" in the Shop app.' }]);
+  const log = (await listRuns(m.h.pool, m.store, m.ctx, {})).runs;
+  expect(log.map((r) => [r.record?.label ?? null, r.status, r.outcomes.map((o) => o.text)])).toEqual([
+    ['Hydraulic leak at the rear remote', 'done', [`Sent to ${email}.`]], [null, 'done', ['1 record matched. It has a run of its own.']]]);
 });

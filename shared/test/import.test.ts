@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { FILE_LIMITS } from '../src/files.js';
 import {
   BY_RECORD_NAME, CSV_SEPARATORS, IMPORT_LIMITS, SEPARATOR_TEXT, NEW_FIELD_KINDS, NEW_FIELD_KIND_NAMES, IMPORT_MESSAGES, PROBLEM_COLUMNS, addedText, cannotText, checkedText, columnName, echoCell, firstProblemsText, importButtonText,
-  cellTooLong, importableFields, isImportableType, linesText, linkProblem, matchKey, problemText, moreProblemsText, requiredUnmatchedText, roundedText,
+  automationsText, cellTooLong, importableFields, isImportableType, linesText, linkProblem, matchKey, problemText, moreProblemsText, requiredUnmatchedText, roundedText,
 } from '../src/import.js';
 import type { FieldDef, FieldType } from '../src/types.js';
 
@@ -38,6 +38,10 @@ test('counts are worded for one and for many, grouped in threes', () => {
   expect(firstProblemsText(100, 212)).toBe('Showing the first 100 problems. The file of problem lines has all 212 lines.');
   expect(roundedText(1)).toBe('1 number had more than 6 decimal places and was rounded to 6.');
   expect(roundedText(3)).toBe('3 numbers had more than 6 decimal places and were rounded to 6.');
+  expect(automationsText(['Add a load to its farm unit\'s inventory'])).toBe(
+    'Importing these lines will run 1 automation for each record added: Add a load to its farm unit\'s inventory.');
+  expect(automationsText(['Add net to inventory', 'Tell the office'])).toBe(
+    'Importing these lines will run 2 automations for each record added: Add net to inventory, Tell the office.');
   expect(requiredUnmatchedText(['Farm unit', 'Truck'])).toBe('Farm unit, Truck are required and have no column, so every line will have a problem.');
   expect(requiredUnmatchedText(['Truck'])).toBe('Truck is required and has no column, so every line will have a problem.');
   expect(cannotText('Net', IMPORT_MESSAGES.calculated)).toBe("Net can't be imported into: it is calculated.");

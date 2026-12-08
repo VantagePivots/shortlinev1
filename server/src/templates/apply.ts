@@ -1,7 +1,8 @@
-// Making an app from a template: every table, field, form, report, the home list and the example records, through the
-// same design services and record store a person's own requests go through, all on one connection in one transaction.
+// Making an app from a template: every table, field, form, report, the home list, the automations and the example
+// records, through the same design services and record store a person's own requests go through, all on one
+// connection in one transaction.
 // What is made is seen by nobody else until it commits, and a failure anywhere leaves nothing at all.
-import type { AppDef, FieldType, ReportGroup, ReportInput, TableDef } from '@shortline/shared';
+import type { AppDef, AutomationAction, AutomationInput, FieldType, ReportGroup, ReportInput, TableDef } from '@shortline/shared';
 import { addDays, isDay } from '@shortline/shared/dates';
 import { todayIn } from '@shortline/shared/forms';
 import type { TemplateSummary } from '@shortline/shared/templates';
@@ -9,6 +10,7 @@ import type { AccessContext } from '../access/authorize.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { saveHome } from '../apps/home.js';
 import { createApp } from '../apps/service.js';
+import { createAutomation } from '../automations/service.js';
 import type { Pool, PoolClient } from '../db.js';
 import { createForm, plainly } from '../forms/service.js';
 import { appChanging } from '../lib/common.js';
@@ -16,7 +18,9 @@ import type { BulkAdd, RecordStore } from '../records/store.js';
 import { createReport } from '../reports/service.js';
 import { getTable } from '../schema/load.js';
 import { addField, createTable, designTransaction, updateTable } from '../schema/service.js';
-import type { TemplateDay, TemplateDef, TemplateField, TemplateGroup, TemplateReport, TemplateTable, TemplateValue } from './model.js';
+import type {
+  TemplateAutomation, TemplateCondition, TemplateDay, TemplateDef, TemplateField, TemplateGroup, TemplateReport, TemplateTable, TemplateValue,
+} from './model.js';
 
 const names = (xs: readonly { name: string }[]): string => xs.map((x) => x.name).join(', ');
 const exampleCount = (t: TemplateDef): number => t.tables.reduce((n, table) => n + table.examples.length, 0);
@@ -29,6 +33,7 @@ export function summaryOf(t: TemplateDef): TemplateSummary {
       `Tables: ${names(t.tables)}`,
       `${t.forms.length === 1 ? 'Form' : 'Forms'}: ${names(t.forms)}`,
       `Reports: ${names(t.reports)}`,
+      ...(t.automations?.length ? [`${t.automations.length === 1 ? 'Automation' : 'Automations'}: ${names(t.automations)}`] : []),
       `${exampleCount(t)} example records you can remove in one step`,
     ],
   };
@@ -137,10 +142,14 @@ async function addFields(client: PoolClient, ctx: AccessContext, made: Made): Pr
   }
 }
 
+/** A report's or an automation's conditions, by field id. */
+const filterOf = (made: Made, table: string, match: 'all' | 'any' | undefined, conditions: TemplateCondition[] | undefined) =>
+  ({ match: match ?? 'all', conditions: (conditions ?? []).map((c) => ({ fieldId: made.fieldId(table, c.field), op: c.op, value: c.value })) });
+
 function reportInput(made: Made, r: TemplateReport): ReportInput {
   const id = (field: string) => made.fieldId(r.table, field);
   const group = (g: TemplateGroup): ReportGroup => ({ fieldId: id(g.field), bucket: g.bucket ?? null, dir: g.dir ?? 'asc' });
-  const filter = { match: r.match ?? 'all', conditions: (r.conditions ?? []).map((c) => ({ fieldId: id(c.field), op: c.op, value: c.value })) };
+  const filter = filterOf(made, r.table, r.match, r.conditions);
   if (r.kind === 'list') {
     return {
       name: r.name, filter, kind: 'list', columns: r.columns.map(id),
@@ -154,6 +163,21 @@ function reportInput(made: Made, r: TemplateReport): ReportInput {
     values: (r.values ?? []).map((v) => ({ fieldId: id(v.field), fn: v.fn })),
     ...(r.chart ? { chart: r.chart } : {}),
   };
+}
+
+/** What the automations' create service is given for a template's automation: each field by id, a new action's id left for the service to give. */
+function automationInput(made: Made, a: TemplateAutomation): AutomationInput {
+  const actions = a.actions.map((action): AutomationAction => {
+    if (action.kind === 'email') {
+      return { id: '', kind: 'email', to: action.to.map((field) => ({ kind: 'person', fieldId: made.fieldId(a.table, field) })), subject: action.subject, body: action.body };
+    }
+    const { to } = made.link(a.table, action.link);
+    return {
+      id: '', kind: 'update', linkFieldId: made.fieldId(a.table, action.link),
+      values: action.values.map((v) => ({ fieldId: made.fieldId(to, v.field), source: { from: v.source.from, fieldId: made.fieldId(a.table, v.source.field) } })),
+    };
+  });
+  return { name: a.name, enabled: a.enabled, trigger: a.trigger, filter: filterOf(made, a.table, a.match, a.conditions), actions };
 }
 
 const YEARLY = /^(\d{2})-(\d{2})$/;
@@ -224,6 +248,9 @@ export async function applyTemplate(
         if (r.home) home.push(report.id);
       }
       await saveHome(client, ctx, { reportIds: home, version: 1 }, store.log);
+      // The automations, through the service their designer's save calls, before the examples. The examples are added
+      // watching nothing, so they set none off: a new app's inventory starts from nothing, not from its examples.
+      for (const a of template.automations ?? []) await createAutomation(client, store, ctx, made.tableId(a.table), automationInput(made, a));
       // The examples, table by table: a table's examples link only to examples of tables before it.
       const tables = new Map<string, TableDef>();
       let examples = 0;
@@ -232,7 +259,7 @@ export async function applyTemplate(
         tables.set(t.key, table);
         made.exampleIds.set(t.key, new Map());
         if (t.examples.length === 0) continue;
-        const bulk = await store.bulkAdd(ctx, table);
+        const bulk = await store.bulkAdd(ctx, table, { watch: false });
         bulks.push(bulk);
         const ids = await bulk.add(client, t.examples.map((e) => exampleInput(made, t, e.values, today)));
         t.examples.forEach((e, n) => {

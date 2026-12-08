@@ -7,6 +7,7 @@ import { resolveAppContext, type Caller } from '../access/context.js';
 import { appMembers, appPeople, setMemberRole } from '../accounts/people.js';
 import { isUuid, notFound, validateName } from '../lib/common.js';
 import { RecordStore, storeError } from '../records/store.js';
+import type { WriteWatcher } from '../records/watch.js';
 import { requireDesign } from '../schema/service.js';
 import { applyTemplate, summaryOf } from '../templates/apply.js';
 import { examplesState, removeExamples } from '../templates/examples.js';
@@ -19,9 +20,9 @@ import {
 const nameOf = (body: unknown): unknown => (body as { name?: unknown } | null | undefined)?.name;
 const templateIn = (body: unknown): unknown => (body as { template?: unknown } | null | undefined)?.template;
 
-export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool }): void {
+export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool; outbox: WriteWatcher }): void {
   const { pool } = deps;
-  const store = new RecordStore(pool, authorize, { log: app.log });
+  const store = new RecordStore(pool, authorize, { log: app.log, watch: deps.outbox });
   const guard = { preHandler: app.requireUser };
 
   app.get('/api/templates', guard, async () => TEMPLATES.map(summaryOf));

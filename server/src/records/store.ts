@@ -107,6 +107,8 @@ export interface StoreOptions { limits?: StoreLimits; log?: StoreLog; now?: () =
 interface Judging {
   sound: ReadonlySet<string>;
   verdicts(c: PoolClient, recordId: string): Promise<ReadonlyMap<string, boolean>>;
+  /** `verdicts` for many records by one statement, for each of `recordIds`; one the statement does not read meets none. */
+  verdictsOf(c: PoolClient, recordIds: readonly string[]): Promise<ReadonlyMap<string, ReadonlyMap<string, boolean>>>;
   /** What judging read that the save's own read-back reads too, so it is read once a save: null when judging read neither. */
   reads: SaveReads | null;
 }
@@ -306,10 +308,12 @@ export interface BulkAdd {
    * its place among `inputs` under `fields.record`), none. Their ids, in the order given. At most `BULK_BATCH` a call,
    * written by one statement for each `BULK_BYTES` of their values (one for an ordinary batch). A record that links to one its writer may not see, or that its writer could not see once
    * added, is refused as `create` refuses it, with its place, before anything is written. A refusal by the database (a
-   * record linked to deleted meanwhile) gives the place of the first record that links to it.
+   * record linked to deleted meanwhile) gives the place of the first record that links to it. Once written, the runs of
+   * the automations the records set off are queued on `client`, as `create` queues one record's (`watchAdded`): one
+   * statement more for the batch, and one before it that judges them when an automation has conditions.
    */
   add(client: PoolClient, inputs: readonly Record<string, unknown>[]): Promise<string[]>;
-  /** For the owner of the transaction to call once it has committed. Nothing today: where stage 6 tells its worker that runs were queued. */
+  /** For the owner of the transaction to call once it has committed: tells the watcher when `add` queued any run. */
   committed(): void;
 }
 
@@ -784,6 +788,42 @@ export class RecordStore {
   }
 
   /**
+   * What a bulk add does for its table's automations, or null when the store has no watcher or no automation of the
+   * table can be set off by a new record: for each record of a batch, what `watchFor` does for one `create` adds, with
+   * a person's write's depth. Made before the batches, with the automations and what judging them needs read here;
+   * once a batch is written, `after` judges its records by one statement (`verdictsOf`, none when no automation has
+   * conditions) and queues their runs by one, on the batch's client, record by record in the order given and each
+   * record's in the app's order. `committed` tells the watcher, once the caller's transaction committed, when anything
+   * was queued.
+   */
+  private async watchAdded(ctx: AccessContext, table: TableDef): Promise<{ after(c: PoolClient, recordIds: readonly string[]): Promise<void>; committed(): void } | null> {
+    const watch = this.watch;
+    if (!watch) return null;
+    const found = await this.guarded(() => watch.forTable(table.id));
+    const autos = found.filter((a) => a.kind === 'added' || a.kind === 'reaches');
+    if (autos.length === 0) return null;
+    const judging = await this.guarded(() => this.judging(ctx, table, autos));
+    let queued = 0;
+    return {
+      after: async (c, recordIds) => {
+        const met = autos.some((a) => judging.sound.has(a.id)) ? await judging.verdictsOf(c, recordIds) : new Map<string, ReadonlyMap<string, boolean>>();
+        const fired: Fired[] = [];
+        for (const recordId of recordIds) {
+          for (const a of autos) {
+            const judged = judging.sound.has(a.id);
+            if (judged && met.get(recordId)?.get(a.id) === false) continue;
+            fired.push({ automationId: a.id, recordId, event: a.kind, judged, depth: 1, causeRunId: null });
+          }
+        }
+        queued += await watch.enqueue(c, ctx.appId, fired);
+      },
+      committed: () => {
+        if (queued > 0) watch.queued();
+      },
+    };
+  }
+
+  /**
    * The record's row as JSON, keyed by column name, over the alias `r`; with `files`, each of those attachment fields
    * gains a key of its own holding its files' ids in the order the store keeps them, so a change of files is a change.
    */
@@ -825,7 +865,7 @@ export class RecordStore {
       sound.add(a.id);
       if (filter.conditions.length > 0) filters.set(a.id, filter);
     }
-    const none: Judging = { sound, verdicts: async () => new Map(), reads: null };
+    const none: Judging = { sound, verdicts: async () => new Map(), verdictsOf: async () => new Map(), reads: null };
     if (filters.size === 0) return none;
 
     const timeZone = await accountTimeZone(this.pool, ctx.accountId);
@@ -858,18 +898,29 @@ export class RecordStore {
       aliases.set(id, alias);
     }
     const at = p.values.length;
+    const idParam = p.add(null);
+    const from = `${qualified(ctx.accountId, table.id)} as r${choose.from}`;
     const sql = `select ${columns.join(', ')}
-      from (select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from} where r.id = ${p.add(null)}::bigint offset 0) as q`;
+      from (select ${level.select} from ${from} where r.id = ${idParam}::bigint offset 0) as q`;
+    // The same for a batch of records (a bulk add's), each row naming its record; only the bound ids differ.
+    const many = `select ${level.recordId}::text as _rid, ${columns.join(', ')}
+      from (select ${level.select} from ${from} where r.id = any(${idParam}::bigint[]) offset 0) as q`;
     // Checked before anything is written, so a statement too large is answered before the transaction.
     this.bound(p);
+    const met = (row: Row | undefined) => new Map([...aliases].map(([automationId, alias]) => [automationId, row?.[alias] === true]));
     return {
       sound,
       reads: read ? { tables: read, timeZone } : null,
       verdicts: async (c, recordId) => {
         const values = [...p.values];
         values[at] = recordId;
-        const row = (await c.query<Row>(sql, values)).rows[0];
-        return new Map([...aliases].map(([id, alias]) => [id, row?.[alias] === true]));
+        return met((await c.query<Row>(sql, values)).rows[0]);
+      },
+      verdictsOf: async (c, recordIds) => {
+        const values = [...p.values];
+        values[at] = recordIds;
+        const found = new Map((await c.query<Row>(many, values)).rows.map((row) => [String(row._rid), row]));
+        return new Map(recordIds.map((recordId) => [recordId, met(found.get(recordId))]));
       },
     };
   }
@@ -1063,9 +1114,13 @@ export class RecordStore {
    * makes before it reads anything), `unseen`, and `add`, which writes a batch with one statement on the caller's
    * transaction. Nothing is read back. A person field the role's rule fills is the maker's, as in `create`, and a person
    * field sent null or '' is left empty, as `create` leaves it; a file or a person is never taken (`BULK_NO_FILES`,
-   * `BULK_NO_PEOPLE`), and a field the writer may not change is refused as read-only whatever its kind.
+   * `BULK_NO_PEOPLE`), and a field the writer may not change is refused as read-only whatever its kind. The table's
+   * automations a new record can set off are read here (`watchAdded`), on the store's pool, so a caller asks before its
+   * transaction opens. Records added in the transaction that made their table (a template's examples, a new table's
+   * first records) are added with `watch: false`: nothing is read outside that transaction, which the pool could not
+   * see into anyway, and they set off no automation.
    */
-  async bulkAdd(ctx: AccessContext, table: TableDef): Promise<BulkAdd> {
+  async bulkAdd(ctx: AccessContext, table: TableDef, opts: { watch?: boolean } = {}): Promise<BulkAdd> {
     const decision = await this.decide(ctx, table, 'add');
     const view = await this.decide(ctx, table, 'view');
     const fields = this.visibleFields(table, decision);
@@ -1110,6 +1165,7 @@ export class RecordStore {
       if (checked.ok) for (const id of later) checked.values[id] = fill!.userId;
       return checked;
     };
+    const watching = opts.watch === false ? null : await this.watchAdded(ctx, table);
     const target = qualified(ctx.accountId, table.id);
     const names = columns.map((f) => quoteIdent(columnName(f.id)));
     /** One array for each column, so the values bound do not grow with the number of records. */
@@ -1213,7 +1269,8 @@ export class RecordStore {
             // Identity values are given in the order the rows arrive, which the statement fixes; sorted, they are the piece's order.
             ids.push(...made.map((r) => r.id).sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1)));
           }
-          // Stage 6 (automations): what `create` does to queue the runs a record added sets off is done here, for the batch, on `client`.
+          // The runs the batch sets off, queued on `client` as `create` queues a record's in its own transaction.
+          await watching?.after(client, ids);
           return ids;
         } catch (err) {
           if (err instanceof AppError) throw err;
@@ -1227,7 +1284,7 @@ export class RecordStore {
           throw storeError(err, this.log);
         }
       },
-      committed: () => undefined,
+      committed: () => watching?.committed(),
     };
   }
 

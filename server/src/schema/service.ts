@@ -29,7 +29,10 @@
 // app's row (a create and a reorder), the core.tables row of every table it reads or writes in id order, then its own
 // row; a field or table delete only reads automations, under the table rows it already holds, before it writes any
 // report or role. A record write takes its record's row, then (for key share) the rows of the automations it sets off,
-// then the effect row of the run that made it; it takes no table, field, form, report or role row after those. Taking
+// then the effect row of the run that made it; it takes no table, field, form, report or role row after those. A bulk
+// add (an import's batch, a template's examples) is a record write: each batch's records, then the rows of the
+// automations they set off. Applying a template makes its automations after its home list and before its examples,
+// so their rows come before its example rows. Taking
 // them in any other order lets two design calls deadlock. Each call re-checks, after taking its locks, that the table
 // or field still belongs to the caller's app; one that finds its app or table gone answers not_found.
 // An import's own row (core.imports) is taken before any of these, by the import's run, which holds a session

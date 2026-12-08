@@ -3165,8 +3165,12 @@ test.describe(() => {
     await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
     await expect(page.getByRole('link', { name: /ticket\.png/ })).toBeVisible();
     await expectNoSidewaysScroll(page, info);
+    // The template's automation adds the load's net weight to South 80's inventory: once it has run (whether the
+    // server's worker or the wait ran it), that example is changed and is kept as one, beside the crop and the truck the load links to.
+    const settled = await page.request.post('/api/dev/automations/settle', { data: { appId: new URL(app.url).pathname.split('/')[2] } });
+    expect(settled.status()).toBe(200);
     await page.goto(app.url);
-    await removeExamples(page, info, 'Removed 7 example records. 3 were kept because other records link to them.');
+    await removeExamples(page, info, 'Removed 7 example records. 1 was kept because it was changed. 2 were kept because other records link to them.');
     // Only the load typed in is left on the page.
     const month = page.getByRole('article').filter({ has: page.getByRole('heading', { level: 3, name: 'Loads this month', exact: true }) });
     await expect(month.getByText('1 record', { exact: true })).toBeVisible();

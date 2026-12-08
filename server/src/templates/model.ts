@@ -1,6 +1,6 @@
-// What a template is: data. Tables, fields, forms, reports and example records, each named in words; `applyTemplate`
-// turns the names into ids as it makes each thing through the service a person's own request would call.
-import type { DateBucket, DateValue, FilterOp, ReportChart, RollupFn, SortDir, TotalFn } from '@shortline/shared';
+// What a template is: data. Tables, fields, forms, reports, automations and example records, each named in words;
+// `applyTemplate` turns the names into ids as it makes each thing through the service a person's own request would call.
+import type { DateBucket, DateValue, FilterOp, ReportChart, RollupFn, ScheduleRepeat, SortDir, TotalFn } from '@shortline/shared';
 import type { TemplateId } from '@shortline/shared/templates';
 
 /**
@@ -31,7 +31,22 @@ export interface TemplateGroup { field: string; bucket?: DateBucket; dir?: SortD
 export type TemplateReport = { table: string; name: string; home?: boolean; match?: 'all' | 'any'; conditions?: TemplateCondition[] } & (
   | { kind: 'list'; columns: string[]; sort?: { field: string; dir: SortDir }[]; groupBy?: TemplateGroup; totals?: { field: string; fn: TotalFn }[] }
   | { kind: 'summary'; groups: TemplateGroup[]; values?: { field: string; fn: TotalFn }[]; chart?: ReportChart });
+/** What sets an automation off: a record added to its table, or a schedule (for each record that meets its conditions, or once). */
+export type TemplateTrigger = { kind: 'added' } | { kind: 'schedule'; repeat: ScheduleRepeat; at: string; each: boolean };
+/**
+ * What an automation does. `update`: changes the record its table's link field `link` points to, each of that table's
+ * fields named in `values` moved by a number field of its own table (`source.field`). `email`: to the person each of its own table's
+ * person fields `to` holds; the subject and body name its fields as `{Field name}`. A template knows no address.
+ */
+export type TemplateAction =
+  | { kind: 'update'; link: string; values: { field: string; source: { from: 'increase' | 'decrease'; field: string } }[] }
+  | { kind: 'email'; to: string[]; subject: string; body: string };
+/** An automation of a table's: a condition names no record and no person (an automation is no person), as a report's names no record. */
+export interface TemplateAutomation {
+  table: string; name: string; enabled: boolean; trigger: TemplateTrigger;
+  match?: 'all' | 'any'; conditions?: TemplateCondition[]; actions: TemplateAction[];
+}
 export interface TemplateDef {
   id: TemplateId; name: string; about: string; appName: string;
-  tables: TemplateTable[]; forms: TemplateForm[]; reports: TemplateReport[];
+  tables: TemplateTable[]; forms: TemplateForm[]; reports: TemplateReport[]; automations?: TemplateAutomation[];
 }

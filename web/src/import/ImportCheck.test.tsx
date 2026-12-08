@@ -45,8 +45,28 @@ test('the check page says how many lines are ready and how many are not, each pr
   expect(screen.getByText('loads 2025.xlsx, 4,000 lines')).toBeInTheDocument();
 });
 
+test('the check page names the automations each record added will run: one, several, or none and no line', async () => {
+  const one: ImportView = { ...checkedImport, check: { ...checkedImport.check!, automations: ['Add a load to its farm unit\'s inventory'] } };
+  mockApi({ ...base, 'GET /api/imports/imp1': { body: one } });
+  const first = renderApp(<App />, '/imports/imp1/check');
+  expect(await screen.findByText(
+    'Importing these lines will run 1 automation for each record added: Add a load to its farm unit\'s inventory.')).toBeInTheDocument();
+  first.unmount();
+
+  const two: ImportView = { ...checkedImport, check: { ...checkedImport.check!, automations: ['Add net to inventory', 'Tell the office'] } };
+  mockApi({ ...base, 'GET /api/imports/imp1': { body: two } });
+  const second = renderApp(<App />, '/imports/imp1/check');
+  expect(await screen.findByText('Importing these lines will run 2 automations for each record added: Add net to inventory, Tell the office.')).toBeInTheDocument();
+  second.unmount();
+
+  mockApi(base);
+  renderApp(<App />, '/imports/imp1/check');
+  expect(await screen.findByText('3,988 lines are ready and 12 have problems.')).toBeInTheDocument();
+  expect(screen.queryByText(/^Importing these lines will run/)).not.toBeInTheDocument();
+});
+
 test('a check with nothing wrong shows no list and no file; one with nothing ready offers no Import and says why; 100 shown of more says where the rest are', async () => {
-  const clean: ImportView = { ...checkedImport, check: { ready: 4000, problemLines: 0, first: [], monthFirst: false, rounded: 0 } };
+  const clean: ImportView = { ...checkedImport, check: { ready: 4000, problemLines: 0, first: [], monthFirst: false, rounded: 0, automations: [] } };
   mockApi({ ...base, 'GET /api/imports/imp1': { body: clean } });
   const first = renderApp(<App />, '/imports/imp1/check');
   expect(await screen.findByText('4,000 lines are ready.')).toBeInTheDocument();
@@ -56,7 +76,7 @@ test('a check with nothing wrong shows no list and no file; one with nothing rea
   first.unmount();
 
   const problems = Array.from({ length: 100 }, (_, i) => ({ line: i + 2, column: 'Date', text: 'never', message: 'is not a date' }));
-  const none: ImportView = { ...checkedImport, check: { ready: 0, problemLines: 212, first: problems, monthFirst: false, rounded: 0 } };
+  const none: ImportView = { ...checkedImport, check: { ready: 0, problemLines: 212, first: problems, monthFirst: false, rounded: 0, automations: [] } };
   mockApi({ ...base, 'GET /api/imports/imp1': { body: none } });
   renderApp(<App />, '/imports/imp1/check');
   expect(await screen.findByText('0 lines are ready and 212 have problems.')).toBeInTheDocument();
@@ -463,7 +483,7 @@ test('while the problem file is fetched its button is held and says so, and a se
 
 test('the problem file has one address per import: the import is read first, so a check made since elsewhere is shown, and the file handed over is that check\'s', async () => {
   const csv = 'Line in file,What to fix\r\n';
-  const since: ImportView = { ...checkedImport, check: { ready: 3993, problemLines: 7, first: [{ line: 17, column: 'Date', text: '13/45/2025', message: IMPORT_MESSAGES.notDate }], monthFirst: true, rounded: 3 } };
+  const since: ImportView = { ...checkedImport, check: { ready: 3993, problemLines: 7, first: [{ line: 17, column: 'Date', text: '13/45/2025', message: IMPORT_MESSAGES.notDate }], monthFirst: true, rounded: 3, automations: [] } };
   let read = checkedImport;
   const order: string[] = [];
   fetchMock.mockResponse(async (req) => {
@@ -508,7 +528,7 @@ test('the problem file has one address per import: the import is read first, so 
 test('the result says how many lines were not added, in the singular too, and offers no file when every line was added', async () => {
   expect(notAddedText(1)).toBe('1 line had a problem and was not added. Download it, fix it in the file and import it again.');
   expect(notAddedText(1200)).toBe('1,200 lines had problems and were not added. Download them, fix them in the file and import it again.');
-  const all: ImportView = { ...doneImport, check: { ready: 4000, problemLines: 0, first: [], monthFirst: false, rounded: 0 }, result: { added: 4000, tableId: 't12', tableName: 'Loads' } };
+  const all: ImportView = { ...doneImport, check: { ready: 4000, problemLines: 0, first: [], monthFirst: false, rounded: 0, automations: [] }, result: { added: 4000, tableId: 't12', tableName: 'Loads' } };
   mockApi({ ...base, 'GET /api/imports/imp1': { body: all } });
   renderApp(<App />, '/imports/imp1/done');
   expect(await screen.findByText('4,000 records were added to Loads.')).toBeInTheDocument();

@@ -119,15 +119,16 @@ export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstanc
   app.register(async (instance) => registerAuthRoutes(instance, deps));
 
   app.register(async (instance) => registerAccountRoutes(instance, deps));
-  app.register(async (instance) => registerAppRoutes(instance, deps));
-  app.register(async (instance) => registerSchemaRoutes(instance, deps));
+  // Every route that writes records queues the runs of the automations they set off here.
   const outbox = deps.outbox ?? new Outbox(deps.pool);
+  app.register(async (instance) => registerAppRoutes(instance, { ...deps, outbox }));
+  app.register(async (instance) => registerSchemaRoutes(instance, deps));
   app.register(async (instance) => registerRecordRoutes(instance, { ...deps, outbox }));
   app.register(async (instance) => registerFormRoutes(instance, { ...deps, outbox }));
   // One receiver for every upload, so a person's uploads at once are counted together, whatever they are sent for.
   const receiver = uploadReceiver({ pool: deps.pool, files: deps.files, log: app.log, idleMs: deps.uploadIdleMs, deadlineMs: deps.uploadDeadlineMs });
   app.register(async (instance) => registerFileRoutes(instance, { ...deps, receiver }));
-  app.register(async (instance) => registerImportRoutes(instance, { ...deps, receiver }));
+  app.register(async (instance) => registerImportRoutes(instance, { ...deps, receiver, outbox }));
   app.register(async (instance) => registerReportRoutes(instance, deps));
   app.register(async (instance) => registerRoleRoutes(instance, deps));
   app.register(async (instance) => registerAutomationRoutes(instance, { ...deps, outbox }));

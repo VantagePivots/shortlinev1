@@ -13,6 +13,7 @@ import type { ReceiveOptions, UploadReceiver } from '../files/receive.js';
 import { contentDisposition } from '../files/routes.js';
 import type { FileStore } from '../files/store.js';
 import { RecordStore } from '../records/store.js';
+import type { WriteWatcher } from '../records/watch.js';
 import { FILE_SIZE_HEADER } from '../reports/routes.js';
 import {
   checkImport, createImport, discardImport, type ImportDeps, importKind, mayImport, problemFile, ReadSlots, readImport, runImport, setSource,
@@ -26,10 +27,10 @@ const IMPORT_FILE: ReceiveOptions = {
   thumb: false,
 };
 
-export function registerImportRoutes(app: FastifyInstance, deps: { pool: Pool; files: FileStore; receiver: UploadReceiver }): void {
+export function registerImportRoutes(app: FastifyInstance, deps: { pool: Pool; files: FileStore; receiver: UploadReceiver; outbox: WriteWatcher }): void {
   const { pool, files, receiver } = deps;
   const log: FilesLog = app.log;
-  const service: ImportDeps = { pool, files, store: new RecordStore(pool, authorize, { log }), log, reads: new ReadSlots() };
+  const service: ImportDeps = { pool, files, store: new RecordStore(pool, authorize, { log, watch: deps.outbox }), log, reads: new ReadSlots() };
 
   /** Asks who may import here, then reads the file in and keeps it as an import; a file that cannot be kept is removed. */
   async function upload(req: FastifyRequest, reply: FastifyReply, place: { tableId: string } | { appId: string }) {

@@ -69,7 +69,7 @@ test('a field goes to one column: chosen for another, it is taken from the first
 });
 
 test('Check sends every column with its field and how a link is found; while it is out the page says so and holds the button; then the page moves on', async () => {
-  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
+  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0, automations: [] } };
   const routes = { ...base, 'POST /api/imports/imp1/check': { body: checked } };
   const gate = mockApiGated(routes, ['POST /api/imports/imp1/check']);
   renderApp(<App />, '/imports/imp1');
@@ -96,7 +96,7 @@ test('a link whose records\' name is hidden from the person offers no `Its name`
   const fields = (loadsImport.target as Extract<ImportView['target'], { kind: 'table' }>).fields.map((f) => (f.id === 'f_unit'
     ? { ...f, link: { tableName: 'Farm Units', by: [{ fieldId: 'f_unit_code', name: 'Code' }, { fieldId: 'f_unit_name', name: 'Name' }] } } : f));
   const hidden: ImportView = { ...loadsImport, target: { ...loadsImport.target, fields } as ImportView['target'] };
-  const checked: ImportView = { ...hidden, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
+  const checked: ImportView = { ...hidden, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0, automations: [] } };
   const routes = { ...base, 'GET /api/imports/imp1': { body: hidden }, 'POST /api/imports/imp1/check': { body: checked } };
   mockApi(routes);
   renderApp(<App />, '/imports/imp1');
@@ -814,7 +814,7 @@ test('an import drawn from memory that is no longer kept says so', async () => {
 });
 
 test('a check answered as passed after another source arrived is not put over the newer import: the page stays, reads the import again and says the check was for the file as read before', async () => {
-  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
+  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0, automations: [] } };
   const routes: Parameters<typeof mockApi>[0] = { ...base, 'POST /api/imports/imp1/check': { body: checked } };
   const gate = mockApiGated(routes, ['POST /api/imports/imp1/check']);
   const client = testClient();
@@ -840,7 +840,7 @@ test('a check answered as passed after another source arrived is not put over th
 });
 
 test('a check that passes after its page was left is kept, and moves nobody from where they went', async () => {
-  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
+  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0, automations: [] } };
   const gate = mockApiGated({ ...base, 'POST /api/imports/imp1/check': { body: checked } }, ['POST /api/imports/imp1/check']);
   const client = testClient();
   renderApp(<App />, '/imports/imp1', client);
@@ -856,7 +856,7 @@ test('a check that passes after its page was left is kept, and moves nobody from
 });
 
 test('a page come back to while an earlier visit\'s check is out takes it over: it says Checking, and when the check passes it moves to the check', async () => {
-  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
+  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0, automations: [] } };
   const routes = { ...base, 'POST /api/imports/imp1/check': { body: checked } };
   const gate = mockApiGated(routes, ['POST /api/imports/imp1/check']);
   const client = testClient();
@@ -899,7 +899,7 @@ test('a page come back to while an earlier visit\'s check is out says what came 
 });
 
 test('P-h: with two copies of the page drawn, leaving one does not silence the other: its check passes and it moves to the check', async () => {
-  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0 } };
+  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0, automations: [] } };
   const gate = mockApiGated({ ...base, 'POST /api/imports/imp1/check': { body: checked } }, ['POST /api/imports/imp1/check']);
   const client = testClient();
   const a = renderApp(<App />, '/imports/imp1', client);

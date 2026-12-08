@@ -5,6 +5,7 @@ import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { setMemberRole } from '../src/accounts/people.js';
 import { authorize } from '../src/access/authorize.js';
 import { addAdmin } from '../src/apps/service.js';
+import { createAutomation, updateAutomation } from '../src/automations/service.js';
 import type { FilesLog } from '../src/files/meta.js';
 import { checkImport, importLock, ReadSlots, runImport } from '../src/import/service.js';
 import { BULK_BATCH, type BulkAdd, RecordStore } from '../src/records/store.js';
@@ -787,4 +788,33 @@ test('a new table\'s choice field is made with the list its check stored: a list
   expect([await tablesNamed('Deliveries'), await allFields(), await state(checked.id)]).toEqual([[], fields, 'checked']);
   await plant(stored);
   expect((await run(checked, 2)).json().result).toMatchObject({ added: 2 });
+});
+
+test('the check says which automations each record added will run, as they are now, and the import queues a run of each for every record it adds', async () => {
+  const { s, upload, check, run, call, file } = await setup();
+  const store = new RecordStore(s.h.pool, authorize, { watch: s.h.outbox });
+  const automate = (name: string, trigger: Record<string, unknown>, enabled = true) => createAutomation(s.h.pool, store, s.ctx, s.loads.id, {
+    name, enabled, trigger, filter: { match: 'all', conditions: [] },
+    actions: [{ id: '', kind: 'email', to: [{ kind: 'address', address: 'office@example.com' }], subject: 'Load {Ticket}', body: 'Added.' }] });
+  const office = await automate('Tell the office', { kind: 'added' });
+  const yard = await automate('Tell the yard', { kind: 'added' });
+  await automate('Tell nobody', { kind: 'added' }, false);
+  await automate('Tell of a change', { kind: 'changed', fieldIds: [] });
+  const view = await upload(file);
+  expect(view.check).toBeNull();
+  const checked = (await check(view)).json() as ImportView;
+  expect(checked.check).toMatchObject({ ready: 2, automations: ['Tell the office', 'Tell the yard'] });
+  // Turned off before Import, it is no longer named once the import is read again.
+  const { name, trigger, filter, actions } = yard;
+  await updateAutomation(s.h.pool, store, s.ctx, yard.id, { name, enabled: false, trigger, filter, actions, version: yard.version });
+  expect((await call('GET', `/api/imports/${checked.id}`)).json().check.automations).toEqual(['Tell the office']);
+
+  const done = (await run(checked, 2)).json() as ImportView;
+  expect(done.result).toMatchObject({ added: 2 });
+  const added = (await s.store.list(s.ctx, s.loads, { limit: 10 })).items.map((r) => r.id);
+  const runs = await s.h.pool.query<{ automation_id: string; record_id: string }>('select automation_id, record_id::text as record_id from core.automation_runs order by id');
+  expect(runs.rows).toEqual(added.map((id) => ({ automation_id: office.id, record_id: id })));
+  const before = s.h.mailer.sent.length;
+  expect(await s.h.worker.drain()).toBe(2);
+  expect(s.h.mailer.sent.slice(before).map((m) => m.subject).sort()).toEqual(['Load T-1', 'Load T-5']);
 });

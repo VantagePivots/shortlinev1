@@ -28,6 +28,7 @@ import {
 import { isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext, type Caller } from '../access/context.js';
 import { seenTable } from '../access/seen.js';
+import { addedAutomationNames } from '../automations/service.js';
 import { rollbackFailure, transactionOn, withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { csvCell } from '../export/csv.js';
@@ -363,10 +364,13 @@ function matchNow(match: readonly ColumnMatch[], fields: readonly ImportField[])
   });
 }
 
+/** A check as stored: the automations it names are the table's as the import is answered, never stored. */
+type StoredCheck = Omit<ImportCheck, 'automations'>;
+
 /** What core.imports holds of an import, as `ownImport` reads it. */
 interface ImportRow {
   id: string; app_id: string; table_id: string | null; file_name: string; format: ImportFormat; size: number;
-  state: ImportState; source_version: number; source: StoredSource; setup: Setup; checked: (ImportCheck & Record<string, unknown>) | null;
+  state: ImportState; source_version: number; source: StoredSource; setup: Setup; checked: (StoredCheck & Record<string, unknown>) | null;
   result: ImportResult | null; problems_file_id: string | null; checks: number; created_at: Date; time_zone: string;
 }
 const ROW = `id, app_id, table_id, file_name, format, size_bytes::int as size, state, source_version, source, setup, checked, result, problems_file_id, checks,
@@ -395,10 +399,11 @@ function problemsKeptUntil(row: ImportRow): string | null {
 }
 
 /** The import as every route answers it, from its row and the target as it is now (null for a new table). */
-function viewOf(row: ImportRow, target: TableTarget | null): ImportView {
+function viewOf(row: ImportRow, target: TableTarget | null, automations: readonly string[]): ImportView {
   const { sheets, sheet, firstLineNames, columns, sample, lines, separator } = row.source;
   const check = row.checked === null ? null : {
     ready: row.checked.ready, problemLines: row.checked.problemLines, first: row.checked.first, monthFirst: row.checked.monthFirst, rounded: row.checked.rounded,
+    automations: [...automations],
   };
   return {
     id: row.id, appId: row.app_id, state: row.state, sourceVersion: row.source_version,
@@ -408,6 +413,14 @@ function viewOf(row: ImportRow, target: TableTarget | null): ImportView {
     newTable: 'newTable' in row.setup ? row.setup.newTable : null,
     check, result: row.result, problemsKeptUntil: problemsKeptUntil(row),
   };
+}
+
+/**
+ * `viewOf`, with the automations each record added to the table will run as they are now (`addedAutomationNames`) once
+ * the import is checked: none for a new table, which has none, and no statement before a check.
+ */
+async function answer(deps: ImportDeps, row: ImportRow, target: TableTarget | null): Promise<ImportView> {
+  return viewOf(row, target, row.checked !== null && target ? await addedAutomationNames(deps.pool, target.tableId) : []);
 }
 
 const ownRow = async (q: Pool | PoolClient, me: Caller, importId: string): Promise<ImportRow | undefined> => (await q.query<ImportRow>(
@@ -593,7 +606,7 @@ export async function createImport(deps: ImportDeps, me: Caller, before: { ctx: 
       return { row: rows[0]!, pushed: out.rows };
     });
     for (const gone of pushed) await letFilesGo(deps, gone);
-    return viewOf(row, target);
+    return answer(deps, row, target);
   }, WORDS);
 }
 
@@ -602,7 +615,7 @@ export async function readImport(deps: ImportDeps, me: Caller, importId: string)
   return plainly(deps.log, 'read', async () => {
     const row = await ownImport(deps, me, importId);
     const { ctx, table } = await placeOf(deps, me, row, 'read');
-    return viewOf(row, table ? await tableTarget(deps, ctx, table) : null);
+    return answer(deps, row, table ? await tableTarget(deps, ctx, table) : null);
   }, WORDS);
 }
 
@@ -653,7 +666,7 @@ export async function setSource(deps: ImportDeps, me: Caller, importId: string, 
       throw sourceChanged();
     }
     if (updated.replaced !== null) await removeNow(deps, ctx.accountId, updated.replaced);
-    return viewOf(updated, target);
+    return answer(deps, updated, target);
   }, WORDS);
 }
 
@@ -745,8 +758,8 @@ function choiceLists(choices: ReadonlyMap<number, KindGuess>): Record<string, st
   return lists;
 }
 
-/** What a check found, as core.imports.checked holds it: the `ImportCheck`, and a new table's choice lists by column. */
-type Checked = ImportCheck & { choices?: Record<string, string[]> };
+/** What a check found, as core.imports.checked holds it: the `ImportCheck` but its automations, which are read as the import is answered, and a new table's choice lists by column. */
+type Checked = StoredCheck & { choices?: Record<string, string[]> };
 
 /** Lets the event loop run between batches, so a long file does not hold the server. */
 const breathe = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -979,7 +992,7 @@ export async function checkImport(deps: ImportDeps, me: Caller, importId: string
     if (waited) return afterWaiting(deps, me, row.id);
     if (!updated) return refuseAsNow(deps, me, row);
     if (updated.replaced !== null) await removeNow(deps, ctx.accountId, updated.replaced);
-    return viewOf(updated, target);
+    return answer(deps, updated, target);
   }, WORDS);
 }
 
@@ -1097,7 +1110,7 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
     const ready = wholeNumber(body.ready);
     /** The answer by the import as it now stands, once the run can go no further: a finished import's view, or why not. */
     const settled = async (now: ImportRow): Promise<ImportView> => {
-      if (now.state === 'imported') return viewOf(now, table ? await tableTarget(deps, ctx, table) : null);
+      if (now.state === 'imported') return answer(deps, now, table ? await tableTarget(deps, ctx, table) : null);
       throw runRefusal(now, sourceVersion, ready) ?? (now.state === 'importing' ? beingAdded() : changed());
     };
     if (row.state !== 'checked' && row.state !== 'importing') return settled(row);
@@ -1105,6 +1118,7 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
     if (refused) throw refused;
     let into: Into | null = null;
     let target: TableTarget | null = null;
+    let automations: string[] = [];
     let newTable: { table: NewTable; choices: Record<string, string[]> } | null = null;
     if (table && 'match' in row.setup) {
       const bulk = await deps.store.bulkAdd(ctx, table);
@@ -1118,6 +1132,8 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
         throw err instanceof AppError && err.code === 'invalid' ? changed() : err;
       }
       into = { table, bulk, columns: judging.columns, fields: judging.fields };
+      // The automations its records will set off, named in the answer as the bulk add found them, before the run's connection is taken.
+      automations = await addedAutomationNames(deps.pool, table.id);
     } else if (!table && 'newTable' in row.setup) {
       await requireDesign(ctx, null);
       // Every choice column of the table has the list its check collected, never an empty one.
@@ -1234,7 +1250,7 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
       release();
     }
     done.made.bulk.committed();
-    return viewOf(done.row, target);
+    return viewOf(done.row, target, automations);
   }, WORDS);
 }
 
@@ -1283,7 +1299,8 @@ async function makeTable(
   }
   const table = await getTable(client, made.id);
   if (!table) throw notFound();
-  const bulk = await deps.store.bulkAdd(ctx, table);
+  // A table made in this transaction has no automation to set off.
+  const bulk = await deps.store.bulkAdd(ctx, table, { watch: false });
   const fields = [...bulk.fields].sort((a, b) => a.position - b.position);
   const columns = fields.filter((f) => columnOf.has(f.id)).map((field) => {
     const index = columnOf.get(field.id)!;

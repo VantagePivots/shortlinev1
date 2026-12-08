@@ -18,7 +18,7 @@ const column = (name: string) => screen.getByRole('group', { name });
 const checks = () => fetchMock.mock.calls.filter((c) => c[1]?.method === 'POST' && String(c[0]).endsWith('/check')).map((c) => JSON.parse(String(c[1]?.body)));
 
 test('each column is offered as a field with its guessed kind; the table and the fields can be renamed, a kind changed, a column skipped; Check sends them all', async () => {
-  mockApi({ ...base, 'POST /api/imports/imp2/check': { body: { ...newImport, state: 'checked', check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0 } } } });
+  mockApi({ ...base, 'POST /api/imports/imp2/check': { body: { ...newImport, state: 'checked', check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0, automations: [] } } } });
   renderApp(<App />, '/imports/imp2');
   const user = userEvent.setup();
   expect(await screen.findByRole('heading', { name: 'New table from a file' })).toBeInTheDocument();
@@ -98,7 +98,7 @@ test('a message for a column that is skipped is said in the alert, as there is n
 });
 
 test('Check holds the page while it is out and says so; then the page moves on with what was sent', async () => {
-  const checked: ImportView = { ...newImport, state: 'checked', check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0 } };
+  const checked: ImportView = { ...newImport, state: 'checked', check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0, automations: [] } };
   const routes: Parameters<typeof mockApi>[0] = { ...base, 'POST /api/imports/imp2/check': { body: checked } };
   const gate = mockApiGated(routes, ['POST /api/imports/imp2/check']);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

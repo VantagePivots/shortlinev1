@@ -20,7 +20,7 @@ import { PERSON_MESSAGES } from '@shortline/shared/roles';
 import type { AccessContext } from '../access/authorize.js';
 import { seenTable } from '../access/seen.js';
 import { namesInApp } from '../accounts/people.js';
-import type { Pool, PoolClient } from '../db.js';
+import type { Db, Pool, PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { plainly, recordNames, type Names, type PlainWords } from '../forms/service.js';
 import { appChanging, checkName, isUniqueViolation, isUuid, notFound } from '../lib/common.js';
@@ -127,8 +127,11 @@ function wantedOf(a: StoredAutomation, table: TableDef, tables: ReadonlyMap<stri
   return wanted;
 }
 
-/** What a body names, as looked up under the caller's context: its records, one read per target table, and its people. */
-async function lookUp(pool: Pool, store: RecordStore, ctx: AccessContext, a: StoredAutomation, table: TableDef, tables: ReadonlyMap<string, TableDef>): Promise<Named> {
+/**
+ * What a body names, as looked up under the caller's context: its records, one read per target table, and its people.
+ * The records are read by the store, on its own pool, so a record made in a transaction `q` is inside is not found.
+ */
+async function lookUp(pool: Queryable, store: RecordStore, ctx: AccessContext, a: StoredAutomation, table: TableDef, tables: ReadonlyMap<string, TableDef>): Promise<Named> {
   const scope = scopeOf(table, tables);
   const people = a.filter.conditions.map((c) => personOf(c, scope)).filter((id): id is string => id !== null);
   return {
@@ -213,7 +216,7 @@ const refuseIf = (c: Checked): void => {
  * people it names, with every problem together. What was found serves the check under the locks and the answer; what the
  * body uses says which tables the save locks.
  */
-async function prepare(pool: Pool, store: RecordStore, ctx: AccessContext, tableId: string, raw: unknown): Promise<{ named: Named; uses: Set<string> }> {
+async function prepare(pool: Queryable, store: RecordStore, ctx: AccessContext, tableId: string, raw: unknown): Promise<{ named: Named; uses: Set<string> }> {
   const tables = byId(await listTables(pool, ctx.appId));
   const table = tables.get(tableId);
   if (!table) throw notFound();
@@ -251,7 +254,7 @@ const savedColumns = (a: StoredAutomation, uses: { fields: Set<string>; tables: 
 // Confinement and answers
 
 /** The table's id, when it is one of the caller's app; not_found otherwise, a malformed id before any query. */
-async function ownTableId(pool: Pool, ctx: AccessContext, tableId: string): Promise<string> {
+async function ownTableId(pool: Queryable, ctx: AccessContext, tableId: string): Promise<string> {
   if (!isUuid(tableId)) throw notFound();
   const { rows } = await pool.query<{ id: string }>('select id from core.tables where id = $1 and app_id = $2', [tableId, ctx.appId]);
   if (!rows[0]) throw notFound();
@@ -318,6 +321,16 @@ export async function appIdOfAutomation(pool: Pool, automationId: string, log: S
   });
 }
 
+/**
+ * The names of the table's automations that are on and run when a record is added, in the app's order: each runs for
+ * every record added to the table, as an import adds them. One statement.
+ */
+export async function addedAutomationNames(q: Queryable, tableId: string): Promise<string[]> {
+  const { rows } = await q.query<{ name: string }>(
+    `select name from core.automations where table_id = $1 and enabled and trigger_kind = 'added' order by position, id`, [tableId]);
+  return rows.map((r) => r.name);
+}
+
 /** The app's automations, in their order, each with its table's name. */
 export async function listAutomations(pool: Pool, ctx: AccessContext, log: StoreLog = NO_LOG): Promise<AutomationSummary[]> {
   return plainlyAutomations(log, 'read', async () => {
@@ -348,15 +361,17 @@ export async function readAutomation(
 /**
  * Makes an automation of a table, last in its app's order. Under the app's row and then the rows of every table it reads
  * or writes: the check against the tables as they are then, the count (at most `AUTOMATION_LIMITS.maxAutomations`; two
- * creates at once count one after the other), then the insert.
+ * creates at once count one after the other), then the insert. Given a client inside a transaction as `db`, every read and
+ * the save are made on it and the save joins that transaction (`designTransaction`), as an app made from a template
+ * makes its automations; the records a body names are still looked up by the store, outside it (`lookUp`).
  */
-export async function createAutomation(pool: Pool, store: RecordStore, ctx: AccessContext, tableId: string, raw: unknown): Promise<AutomationDef> {
+export async function createAutomation(db: Db, store: RecordStore, ctx: AccessContext, tableId: string, raw: unknown): Promise<AutomationDef> {
   return plainlyAutomations(store.log, 'write', async () => {
     await requireDesign(ctx, null);
-    const ownTable = await ownTableId(pool, ctx, tableId);
-    const { named, uses } = await prepare(pool, store, ctx, ownTable, raw);
+    const ownTable = await ownTableId(db, ctx, tableId);
+    const { named, uses } = await prepare(db, store, ctx, ownTable, raw);
     const id = randomUUID();
-    return designTransaction(pool, async (client) => {
+    return designTransaction(db, async (client) => {
       const app = await client.query('select 1 from core.apps where id = $1 for no key update', [ctx.appId]);
       if (!app.rowCount) throw notFound();
       const locked = await lockTables(client, ctx.appId, [...uses]);

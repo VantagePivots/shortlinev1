@@ -7,7 +7,8 @@ import { APP_NOT_MADE, APP_NOT_THERE_YET, APP_UNSURE, CREATE_WAITS } from './New
 
 const templates: TemplateSummary[] = [
   { id: 'equipment', name: 'Equipment and work orders', about: 'Keep a list of your machines and the work done on each.', appName: 'Shop',
-    makes: ['Tables: Equipment, Work Orders', 'Form: New work order', 'Reports: Overdue work orders', '8 example records you can remove in one step'] },
+    makes: ['Tables: Equipment, Work Orders', 'Form: New work order', 'Reports: Overdue work orders', 'Automation: Tell the shop about overdue work orders',
+      '8 example records you can remove in one step'] },
   { id: 'farm-units', name: 'Farm units and yield', about: 'Keep your farm units and what came off each.', appName: 'Farm', makes: ['Tables: Farm Units, Crops, Harvest'] },
   { id: 'load-sheets', name: 'Load sheets', about: 'Enter each load on a phone.', appName: 'Loads', makes: ['Tables: Farm Units, Crops, Trucks, Loads'] },
 ];
@@ -30,7 +31,8 @@ test('the page offers Start empty and the three templates, each with its sentenc
   expect(within(group).getByRole('radio', { name: 'Start empty' })).toHaveAccessibleDescription('No tables yet. You add your own.');
   const equipment = within(group).getByRole('radio', { name: 'Equipment and work orders' });
   expect(equipment).toHaveAccessibleDescription(
-    'Keep a list of your machines and the work done on each. Tables: Equipment, Work Orders Form: New work order Reports: Overdue work orders 8 example records you can remove in one step');
+    'Keep a list of your machines and the work done on each. Tables: Equipment, Work Orders Form: New work order Reports: Overdue work orders '
+    + 'Automation: Tell the shop about overdue work orders 8 example records you can remove in one step');
   const name = screen.getByLabelText('App name');
   expect(name).toHaveFocus();
   expect(name).toHaveValue('');

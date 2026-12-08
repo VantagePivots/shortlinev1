@@ -2,6 +2,7 @@ import type { PoolClient } from 'pg';
 import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { authorize, type Authorize } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
+import { createAutomation } from '../src/automations/service.js';
 import { withTransaction } from '../src/db.js';
 import { BULK_BATCH, BULK_BYTES, BULK_MATCH_FIELD, BULK_NO_FILES, BULK_NO_PEOPLE, RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
@@ -473,4 +474,81 @@ test('deleteUnchanged judges the version in the statement that deletes: a change
   }
   expect((await store.get(s.ctx, s.loads, made.id)).values[s.f.notes]).toBe('wet');
   expect(await queuedIds(s.h)).toEqual([]);
+});
+
+/** The runs queued, oldest first. */
+const queuedRuns = async (s: { h: { pool: { query: (sql: string) => Promise<{ rows: unknown[] }> } } }) => (await s.h.pool.query(
+  'select automation_id, record_id::text as record_id, event, judged, depth, status from core.automation_runs order by id')).rows as
+  { automation_id: string; record_id: string; event: string; judged: boolean; depth: number; status: string }[];
+
+/** An automation of Loads that emails the office, set off as `trigger` says. */
+const tellOffice = (s: Awaited<ReturnType<typeof setup>>['s'], store: RecordStore, name: string, parts: Record<string, unknown>) =>
+  createAutomation(s.h.pool, store, s.ctx, s.loads.id, { name, enabled: true, filter: { match: 'all', conditions: [] },
+    actions: [{ id: '', kind: 'email', to: [{ kind: 'address', address: 'office@example.com' }], subject: 'Load {Ticket}', body: 'Added.' }], ...parts });
+
+test('with an automation on that runs when a record is added, 1,200 records added in bulk queue 1,200 runs in the transaction that adds them, and none when it is rolled back', async () => {
+  const { s, load, count } = await setup();
+  const store = new RecordStore(s.h.pool, authorize, { watch: s.h.outbox });
+  const on = await tellOffice(s, store, 'Tell the office', { trigger: { kind: 'added' } });
+  await tellOffice(s, store, 'Tell nobody', { trigger: { kind: 'added' }, enabled: false });
+  await tellOffice(s, store, 'Tell of a change', { trigger: { kind: 'changed', fieldIds: [] } });
+  const inputs = Array.from({ length: 1200 }, (_, i) => load(i + 1));
+  const nudged = vi.spyOn(s.h.outbox, 'onQueued');
+
+  const undone = await store.bulkAdd(s.ctx, s.loads);
+  await expect(withTransaction(s.h.pool, async (client) => {
+    for (let at = 0; at < inputs.length; at += BULK_BATCH) await undone.add(client, inputs.slice(at, at + BULK_BATCH));
+    // Inside the transaction the runs are there with their records.
+    expect((await client.query<{ n: number }>('select count(*)::int as n from core.automation_runs')).rows[0]!.n).toBe(1200);
+    throw new Error('stop');
+  })).rejects.toThrow('stop');
+  expect([await count(), (await queuedRuns(s)).length]).toEqual([0, 0]);
+
+  const ids: string[] = [];
+  const bulk = await store.bulkAdd(s.ctx, s.loads);
+  const sent = await withTransaction(s.h.pool, (client) => statements(client, async () => {
+    for (let at = 0; at < inputs.length; at += BULK_BATCH) ids.push(...await bulk.add(client, inputs.slice(at, at + BULK_BATCH)));
+  }));
+  // Each insert of 500 records, then the one statement that queues their runs: no condition, so nothing is judged.
+  expect(sent.map((sql) => sql.trim().split(/\s+/).slice(0, 2).join(' '))).toEqual(Array(3).fill(['insert into', 'with live']).flat());
+  // The worker is told once the owner of the transaction says it committed, and not before.
+  expect(nudged).not.toHaveBeenCalled();
+  bulk.committed();
+  expect(nudged).toHaveBeenCalledTimes(1);
+  const runs = await queuedRuns(s);
+  expect(runs.map((r) => r.record_id)).toEqual(ids);
+  expect(runs.every((r) => r.automation_id === on.id && r.event === 'added' && r.judged && r.depth === 1 && r.status === 'queued')).toBe(true);
+  expect(await count()).toBe(1200);
+});
+
+test('a batch queues what create queues for each of its records: an automation with conditions runs for those that meet them, judged by one statement a batch, and one that comes to meet its conditions likewise', async () => {
+  const { s, load } = await setup();
+  const store = new RecordStore(s.h.pool, authorize, { watch: s.h.outbox });
+  const heavy = await tellOffice(s, store, 'Heavy loads', { trigger: { kind: 'added' },
+    filter: { match: 'all', conditions: [{ fieldId: s.f.net, op: 'gt', value: '51000' }] } });
+  const eleven = await tellOffice(s, store, 'Tickets from T-11', { trigger: { kind: 'reaches' },
+    filter: { match: 'all', conditions: [{ fieldId: s.f.ticket, op: 'startsWith', value: 'T-11' }] } });
+  const inputs = Array.from({ length: 1200 }, (_, i) => load(i + 1));
+  const ids: string[] = [];
+  const bulk = await store.bulkAdd(s.ctx, s.loads);
+  const sent = await withTransaction(s.h.pool, (client) => statements(client, async () => {
+    for (let at = 0; at < inputs.length; at += BULK_BATCH) ids.push(...await bulk.add(client, inputs.slice(at, at + BULK_BATCH)));
+  }));
+  // Each insert, then the statement that judges the batch's records, then the one that queues their runs.
+  expect(sent.map((sql) => sql.trim().split(/\s+/)[0])).toEqual(Array(3).fill(['insert', 'select', 'with']).flat());
+  bulk.committed();
+  // Net is gross less 30,000: over 51,000 from the 1,000th load on. Tickets T-11, T-110 to T-119 and T-1100 to T-1199.
+  const runs = await queuedRuns(s);
+  const of = (id: string) => runs.filter((r) => r.automation_id === id).map((r) => r.record_id);
+  expect(of(heavy.id)).toEqual(ids.slice(999));
+  const tickets = (n: number) => /^11/.test(String(n));
+  expect(of(eleven.id)).toEqual(ids.filter((_, i) => tickets(i + 1)));
+  expect(of(eleven.id)).toHaveLength(111);
+  // For each record, its runs in the app's order of automations, as create queues them.
+  expect(runs.filter((r) => r.record_id === ids[1100]).map((r) => r.automation_id)).toEqual([heavy.id, eleven.id]);
+  expect(runs.every((r) => r.judged && r.depth === 1 && r.status === 'queued')).toBe(true);
+
+  // One record added by create beside them queues the same as one of the batch that is like it.
+  const one = await store.create(s.ctx, s.loads, load(1150));
+  expect((await queuedRuns(s)).filter((r) => r.record_id === one.id).map((r) => [r.automation_id, r.event])).toEqual([[heavy.id, 'added'], [eleven.id, 'reaches']]);
 });

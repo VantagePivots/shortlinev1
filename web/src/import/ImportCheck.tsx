@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { useIsMutating, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
-  checkedText, firstProblemsText, IMPORT_LIMITS, IMPORT_MESSAGES, importButtonText, linesText, problemText, roundedText, type ImportView,
+  automationsText, checkedText, firstProblemsText, IMPORT_LIMITS, IMPORT_MESSAGES, importButtonText, linesText, problemText, roundedText, type ImportView,
 } from '@shortline/shared/import';
 import { ApiFailure, refusedByServer } from '../api/client';
 import { isSessionEnded } from '../auth/session';
@@ -363,6 +363,7 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
       <p role="status">{checkedText(check)}</p>
       {check.monthFirst ? <p className="hint">{IMPORT_MESSAGES.monthFirst}</p> : null}
       {check.rounded > 0 ? <p className="hint">{roundedText(check.rounded)}</p> : null}
+      {check.automations.length > 0 ? <p className="hint">{automationsText(check.automations)}</p> : null}
       {problems ? (
         <>
           {check.first.length > 0 ? (

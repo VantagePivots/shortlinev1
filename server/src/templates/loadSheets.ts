@@ -10,6 +10,7 @@ export const loadSheets: TemplateDef = {
       fields: [
         { name: 'Name', type: 'text', required: true },
         { name: 'Acres', type: 'number' },
+        { name: 'Inventory (lb)', type: 'number' },
         { name: 'Loads', type: 'rollup', from: 'loads', link: 'Farm unit', fn: 'count' },
         { name: 'Net hauled (lb)', type: 'rollup', from: 'loads', link: 'Farm unit', fn: 'sum', field: 'Net (lb)' },
       ],
@@ -62,5 +63,9 @@ export const loadSheets: TemplateDef = {
       conditions: [{ field: 'Date', op: 'is', value: { period: 'thisMonth' } }],
       columns: ['Ticket', 'Date', 'Farm unit', 'Crop', 'Truck', 'Gross (lb)', 'Tare (lb)', 'Net (lb)', 'Ticket photo'],
       sort: [{ field: 'Date', dir: 'desc' }, { field: 'Ticket', dir: 'asc' }], totals: [{ field: 'Net (lb)', fn: 'sum' }] },
+  ],
+  automations: [
+    { table: 'loads', name: 'Add a load to its farm unit\'s inventory', enabled: true, trigger: { kind: 'added' },
+      actions: [{ kind: 'update', link: 'Farm unit', values: [{ field: 'Inventory (lb)', source: { from: 'increase', field: 'Net (lb)' } }] }] },
   ],
 };

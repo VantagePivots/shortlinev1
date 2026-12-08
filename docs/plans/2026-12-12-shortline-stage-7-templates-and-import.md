@@ -134,7 +134,7 @@ Task 0 writes these two files whole, as they are here; both lanes build against 
 export type TemplateId = 'equipment' | 'farm-units' | 'load-sheets';
 export const TEMPLATE_IDS: readonly TemplateId[] = ['equipment', 'farm-units', 'load-sheets'];
 
-/** A template as the new-app page shows it. `makes` is one line for each kind of thing it makes, in the order tables, forms, reports, example records. */
+/** A template as the new-app page shows it. `makes` is one line for each kind of thing it makes, in the order tables, forms, reports, automations (when it makes any), example records. */
 export interface TemplateSummary { id: TemplateId; name: string; about: string; appName: string; makes: string[] }
 
 /** How many records of the app are still marked as a template's examples. */
@@ -222,6 +222,7 @@ export interface ImportCheck {
   first: ImportProblem[];               // at most IMPORT_LIMITS.problemsShown
   monthFirst: boolean;                  // a date such as 03/04/2025 was read, month first
   rounded: number;                      // numbers that had more than 6 decimal places
+  automations: string[];                // the table's automations that are on and run when a record is added, as they are now (Task 17)
 }
 export interface ImportResult { added: number; tableId: string; tableName: string }
 
@@ -500,6 +501,7 @@ Every other route is unchanged. Pages: `/apps/new` (making an app), `/tables/:ta
 | `checkedText(check)` | `3,988 lines are ready and 12 have problems.`; `1 line is ready and 1 has problems.`; `4,000 lines are ready.` | the check page's status line |
 | `firstProblemsText(shown, lines)` | `Showing the first 100 problems. The file of problem lines has all 212 lines.` | under the check page's list when there are more |
 | `roundedText(count)` | `3 numbers had more than 6 decimal places and were rounded to 6.` | the check page |
+| `automationsText(names)` | `Importing these lines will run 1 automation for each record added: Add a load to its farm unit's inventory.`; `Importing these lines will run 2 automations for each record added: Add net to inventory, Tell the office.` | the check page, when the table has automations that are on and run when a record is added (`ImportCheck.automations`, Task 17) |
 | `importButtonText(ready)` | `Import the 3,988 ready records`; `Import the 1 ready record` | the check page's button |
 | `addedText(result)` | `3,988 records were added to Loads.`; `1 record was added to Loads.` | the result page |
 | `requiredUnmatchedText(names)` | `Farm unit, Truck are required and have no column, so every line will have a problem.` | the match page's status line beside `Check` |

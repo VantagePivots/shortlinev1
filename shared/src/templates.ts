@@ -1,7 +1,7 @@
 export type TemplateId = 'equipment' | 'farm-units' | 'load-sheets';
 export const TEMPLATE_IDS: readonly TemplateId[] = ['equipment', 'farm-units', 'load-sheets'];
 
-/** A template as the new-app page shows it. `makes` is one line for each kind of thing it makes, in the order tables, forms, reports, example records. */
+/** A template as the new-app page shows it. `makes` is one line for each kind of thing it makes, in the order tables, forms, reports, automations (when it makes any), example records. */
 export interface TemplateSummary { id: TemplateId; name: string; about: string; appName: string; makes: string[] }
 
 /** How many records of the app are still marked as a template's examples. */
