@@ -129,7 +129,7 @@ function wantedOf(a: StoredAutomation, table: TableDef, tables: ReadonlyMap<stri
 
 /**
  * What a body names, as looked up under the caller's context: its records, one read per target table, and its people.
- * The records are read by the store, on its own pool, so a record made in a transaction `q` is inside is not found.
+ * The records are read by the store, on its own pool, so a record made in a transaction that `pool` (a client) is inside is not found.
  */
 async function lookUp(pool: Queryable, store: RecordStore, ctx: AccessContext, a: StoredAutomation, table: TableDef, tables: ReadonlyMap<string, TableDef>): Promise<Named> {
   const scope = scopeOf(table, tables);

@@ -1,60 +1,73 @@
-// Lock order for design changes, everywhere: app row, then table row, then form row, then field row, then report rows
-// in id order (core.apps, core.tables, core.forms, core.fields, core.reports), then core.app_home_reports rows. Role
-// rows (core.roles) come after report rows and before home rows, in id order, and member rows (core.app_members,
-// core.app_admins) after them: a role save takes every core.tables row of its app in id order and then its own row; a
-// field delete takes its app's role rows after its reports' rows, a field change that takes a choice off after the
-// field's row, a table delete before it drops the table; a change of
-// a person's place in an app (a role, App admin, or none) takes the app's row, then the person's core.users row (`for
-// no key update`), then the role's row (`for key share`), then the member rows, so two changes of one person's place
-// come one after the other. No call takes a role row and then a table, form, field or report row, nor a member row and
-// then a users row, but for a table delete's own: its drop reaches the table's own fields, forms and reports (and their
-// entries and home rows) last, through the foreign keys, after its role rows and under its table row, which any call
-// that takes those rows first already holds. Every call that writes core.roles or core.app_members takes the app's row first (`for key share`, as
-// their foreign keys would take it anyway; a role create `for no key update`, so two creates count one after the other); a field or table delete, whose role writes change no key, does not (taking
-// it there, after its table rows, would break the order). A save of an app's home list takes the app's row, then the
-// chosen reports' rows in id order, then its home rows; a report, table or app delete reaches home rows last, through
-// the foreign key. Then core.example_records rows, last of all: a table or app delete reaches them through the foreign
-// key, applying a template inserts them before its automations, its last step (it takes design rows only of the app it is making, which no
-// other transaction sees until it commits; a design call given a client inside a transaction joins it and inherits the
-// caller's lock order, its locks added to those the caller holds), and removing examples deletes them holding no other
-// design row.
-// Report writes take the table's row and then their own; no call takes a report row and then a table
-// or field row. Deleting a field takes its table's row and the field's row (lockField) and then every report row of
-// that table (reportsWithoutField); deleting a table removes its own fields, forms and reports through the foreign
-// keys, last, while holding the table's row. A call that touches two tables locks both core.tables rows in id order; changing a formula's text locks
-// every core.tables row of its app in id order, since what depends on a formula can be on any table. A record table's
-// own lock is only taken while holding its core.tables row; a link's target record table is locked before the linking
-// table is altered, the same order a record delete takes them in. Automation rows (core.automations) come after home rows,
-// in id order, then core.automation_runs rows, then core.automation_effects rows. A save of an automation takes the
-// app's row (a create and a reorder), the core.tables row of every table it reads or writes in id order, then its own
-// row; a field or table delete only reads automations, under the table rows it already holds, before it writes any
-// report or role. A record write takes its record's row, then (for key share) the rows of the automations it sets off,
-// then the effect row of the run that made it; it takes no table, field, form, report or role row after those. A bulk
-// add (an import's batch) is a record write: each batch's records, then the rows of the automations they set off; a
-// template's examples and a new table's first records go into a table made in the same transaction, with no
-// automation yet, and take no automation row. Applying a template makes its automations last, after its example rows: every row it
-// takes is of the app it is making, which no other transaction sees. Taking
-// them in any other order lets two design calls deadlock. Each call re-checks, after taking its locks, that the table
-// or field still belongs to the caller's app; one that finds its app or table gone answers not_found.
-// An import's own row (core.imports) is taken before any of these, by the import's run, which holds a session
-// advisory lock on the import for its whole life; no design call reaches an import row, which has no foreign key to
-// an app, a table or a field. The run's transaction then takes its target table's core.tables row for share (a new
-// table's run takes none: it makes the table), so a design change of that table waits for the run, and the run
-// compares the table's fields with those it was built from before it adds a line. Only then does it read the table's
-// automations a record added can set off (on the pool, taking no lock; a new table has none): an automation's save,
-// which takes the table's row before its own, now waits for the run, so what it read stays true until it commits.
-// Then, as any bulk add, each batch's records and, for key share, the rows of the automations those records set off,
-// after which it takes no design row; an automation's delete waits for the run's key share or, begun first, is waited
-// for and its automation left out.
-// A role's save and a formula's change take every core.tables row of the app, so they wait behind a running import into
-// any table of that app; past the statement limit such a call is answered as busy (`appChanging`). In turn a run whose
-// table row such a waiting call already holds (it took the rows of smaller id first) waits behind that call, and past
-// the same limit is answered as busy and adds nothing. One waits for the other; neither deadlocks.
-// A check's, a new reading's or a discard's write of an import row whose statement began
-// just before a run's claim committed can find the row held by the run's work; it waits for it at most a short lock
-// timeout, then reads the row again. An import's insert takes only what its foreign keys take: its account's and its
-// uploader's rows, for key share, after an advisory lock on its uploader that keeps one person's uploads one after
-// another.
+// Lock order, everywhere, in the order rows are taken:
+//   1. core.imports, an import's own row (taken only by the import's run; see below);
+//   2. core.apps, the app's row;
+//   3. core.tables rows, in id order;
+//   4. core.forms rows;
+//   5. core.fields, the field's row;
+//   6. core.reports rows, in id order;
+//   7. core.roles rows, in id order, then member rows (core.app_members, core.app_admins);
+//   8. core.app_home_reports rows;
+//   9. core.automations rows, in id order, then core.automation_runs rows, then core.automation_effects rows;
+//  10. core.example_records rows, last of all.
+// Taking them in any other order lets two calls deadlock. Each call re-checks, after taking its locks, that the table
+// or field still belongs to the caller's app; one that finds its app or table gone answers not_found. A design call
+// given a client inside a transaction joins it and inherits the caller's lock order, its locks added to those the
+// caller holds.
+//
+// Tables, fields and reports. A call that touches two tables locks both core.tables rows in id order; changing a
+// formula's text locks every core.tables row of its app in id order, since what depends on a formula can be on any
+// table. A record table's own lock is only taken while holding its core.tables row; a link's target record table is
+// locked before the linking table is altered, the same order a record delete takes them in. Report writes take the
+// table's row and then their own; no call takes a report row and then a table or field row. Deleting a field takes its
+// table's row and the field's row (lockField) and then every report row of that table (reportsWithoutField); deleting a
+// table removes its own fields, forms and reports through the foreign keys, last, while holding the table's row.
+//
+// Roles and members. A role save takes every core.tables row of its app in id order and then its own row; a field
+// delete takes its app's role rows after its reports' rows, a field change that takes a choice off after the field's
+// row, a table delete before it drops the table. A change of a person's place in an app (a role, App admin, or none)
+// takes the app's row, then the person's core.users row (`for no key update`), then the role's row (`for key share`),
+// then the member rows, so two changes of one person's place come one after the other. No call takes a role row and
+// then a table, form, field or report row, nor a member row and then a users row, but for a table delete's own: its
+// drop reaches the table's own fields, forms and reports (and their entries and home rows) last, through the foreign
+// keys, after its role rows and under its table row, which any call that takes those rows first already holds. Every
+// call that writes core.roles or core.app_members takes the app's row first (`for key share`, as their foreign keys
+// would take it anyway; a role create `for no key update`, so two creates count one after the other); a field or table
+// delete, whose role writes change no key, does not (taking it there, after its table rows, would break the order).
+//
+// Home rows. A save of an app's home list takes the app's row, then the chosen reports' rows in id order, then its home
+// rows; a report, table or app delete reaches home rows last, through the foreign key.
+//
+// Automations. A save of an automation takes the app's row (a create and a reorder), the core.tables row of every table
+// it reads or writes in id order, then its own row; a field or table delete only reads automations, under the table
+// rows it already holds, before it writes any report or role. A record write takes its record's row, then (for key
+// share) the rows of the automations it sets off, then the effect row of the run that made it; it takes no table,
+// field, form, report or role row after those. A bulk add into an existing table is a record write: each batch's
+// records, then the rows of the automations they set off.
+//
+// Examples and templates. A table or app delete reaches core.example_records rows through the foreign key, and removing
+// examples deletes them holding no other design row. Applying a template takes rows only of the app it is making, which
+// no other transaction sees until it commits, so its own order cannot deadlock with another's: its tables, fields,
+// forms, reports and home rows, then its example records and their rows (added to tables made in the same transaction,
+// with no automation yet, so they take no automation row), then its automations, last. A new table made from a file
+// takes its first records the same way.
+//
+// Imports. An import's run holds a session advisory lock on the import for its whole life, and its transaction takes
+// the import's row first; no design call reaches an import row, which has no foreign key to an app, a table or a field.
+// The run then takes its target table's core.tables row for share (a new table's run takes none: it makes the table),
+// so a design change of that table waits for the run, and compares the table's fields with those it was built from
+// before it adds a line. Only then does it read the table's automations a record added can set off (on the pool, taking
+// no lock; a new table has none): an automation's save, which takes the table's row before its own, now waits for the
+// run, so what it read stays true until it commits. Then, as any bulk add, each batch's records and, for key share, the
+// rows of the automations those records set off, after which it takes no design row; an automation's delete waits for
+// the run's key share or, begun first, is waited for and its automation left out. A role's save and a formula's change
+// take every core.tables row of the app, so they wait behind a running import into any table of that app; past the
+// statement limit such a call is answered as busy (`appChanging`). In turn a run whose table row such a waiting call
+// already holds (it took the rows of smaller id first) waits behind that call, and past the same limit is answered as
+// busy and adds nothing. One waits for the other; neither deadlocks. A check's, a new reading's or a discard's write of
+// an import row whose statement began just before a run's claim committed can find the row held by the run's work; it
+// waits for it at most a short lock timeout, then reads the row again. An import's insert takes only what its foreign
+// keys take: its account's and its uploader's rows, for key share, after an advisory lock on its uploader that keeps one
+// person's uploads one after another.
 import { randomUUID } from 'node:crypto';
 import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
 import { ATTACHMENT_CANT } from '@shortline/shared/files';
