@@ -3594,6 +3594,24 @@ test('an account from trial to paid: payment details on the provider’s page, a
   await expect(page.getByRole('heading', { name: 'Stand-in payment page' })).toBeVisible();
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'standin-checkout');
+  // The person leaves the provider's page without paying and comes back to the address a paid return uses: the address
+  // alone proves nothing, so the page does not say the plan is paid or starts, and still shows the trial.
+  const providerPage = page.url();
+  const checkout = providerPage.split('/').pop()!;
+  await page.goto(`/account?checkout=${checkout}`);
+  await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeVisible();
+  const payment = page.getByRole('status', { name: 'Payment' });
+  await expect(payment).toHaveText(/Waiting for the payment provider to confirm\.\.\.|The payment provider has not confirmed yet\./);
+  await expect(plan).toContainText('1 day left in your trial');
+  await expect(plan).not.toContainText(/is paid|starts on|renews on/);
+  await press(info, plan.getByRole('button', { name: 'Check again' }));
+  await expect(payment).toHaveText(/Waiting for the payment provider to confirm\.\.\.|The payment provider has not confirmed yet\./);
+  await expect(plan).not.toContainText(/is paid|starts on|renews on/);
+  await expect(plan).toContainText('1 day left in your trial');
+  await expectNoSidewaysScroll(page, info);
+  // Only one checkout can be started at a time, so the page offers no second: paying goes through the provider's page already open.
+  await expect(plan.getByRole('button', { name: 'Add payment details' })).toHaveCount(0);
+  await page.goto(providerPage);
   await page.getByRole('button', { name: 'Pay for Starter, $29 a month' }).click();
   await expect(plan).toContainText(/Your Starter plan is paid\. It renews on \d{4}-\d{2}-\d{2} for \$29\./);
   await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeFocused();
@@ -3690,6 +3708,11 @@ test('the site can be read with no script: what Shortline is, the three template
   const page = await context.newPage();
   const requests: string[] = [];
   page.on('request', (r) => requests.push(new URL(r.url()).pathname));
+  const pictures: { path: string; status: number; type: string }[] = [];
+  page.on('response', (r) => {
+    const path = new URL(r.url()).pathname;
+    if (path.startsWith('/site/')) pictures.push({ path, status: r.status(), type: r.headers()['content-type'] ?? '' });
+  });
   await page.goto('/');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Tables, forms and reports for your operation, at one flat price');
   for (const name of ['Equipment and work orders', 'Farm units and yield', 'Load sheets']) await expect(page.getByRole('heading', { name })).toBeVisible();
@@ -3702,6 +3725,13 @@ test('the site can be read with no script: what Shortline is, the three template
   await page.getByRole('img').last().scrollIntoViewIfNeeded();
   await expect.poll(() => requests.filter((p) => p.startsWith('/site/')).length).toBe(3);
   expect(requests.filter((p) => !p.startsWith('/site/'))).toEqual(['/']);
+  // Each picture is a picture: answered 200 as an image (not the app's page or a 404), and drawn with a width.
+  expect(pictures.map((r) => r.path).sort()).toEqual(['/site/equipment.png', '/site/farm-units.png', '/site/load-sheets.png']);
+  for (const r of pictures) {
+    expect(r.status, `${r.path} is answered`).toBe(200);
+    expect(r.type, `${r.path} is an image`).toMatch(/^image\//);
+  }
+  await expect.poll(() => page.getByRole('img').evaluateAll((all) => all.map((img) => (img as HTMLImageElement).naturalWidth))).toEqual([720, 720, 720]);
   expect((await page.getByRole('link', { name: 'Sign up' }).first().boundingBox())!.height).toBeGreaterThanOrEqual(48);
   await page.getByRole('link', { name: 'See pricing' }).click();
   await expect(page.getByRole('heading', { name: 'Pricing', level: 1 })).toBeVisible();
