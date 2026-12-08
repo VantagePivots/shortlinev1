@@ -1202,7 +1202,8 @@ export class RecordStore {
    * the `view` decision and its record filter, so a record the person may not see is neither found nor counted, and a
    * field hidden from them is refused as a field that is not text, in the same words. One statement whatever the number
    * of texts. The plan's whole select list is carried in the statement so that every value the plan bound has its
-   * place; nothing reads those columns, and the planner leaves them out.
+   * place; nothing reads those columns, and the planner leaves them out. With no texts it answers [] at once and reads
+   * nothing, so `by` is not looked at.
    */
   async matchText(ctx: AccessContext, table: TableDef, by: string | null, texts: readonly string[]): Promise<{ matches: number; id: string | null }[]> {
     const decision = await this.decide(ctx, table, 'view');
@@ -1238,31 +1239,10 @@ export class RecordStore {
     if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version > MAX_VERSION) {
       throw new AppError('invalid', 'Reload the record and try again');
     }
-    const target = qualified(ctx.accountId, table.id);
-    const p = new Params();
-    const where = [`id = ${p.add(id)}::bigint`, `version = ${p.add(version)}::integer`];
-    if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
-    const sql = `delete from ${target} where ${where.join(' and ')}`;
-    let deleted: number | null;
-    try {
-      deleted = table.fields.some((f) => f.type === 'attachment')
-        ? await withTransaction(this.pool, async (c) => {
-          const count = (await c.query(sql, this.bound(p))).rowCount;
-          if (count) await deleteRecordFiles(c, ctx.accountId, table.id, id);
-          return count;
-        })
-        : (await this.pool.query(sql, this.bound(p))).rowCount;
-    } catch (err) {
-      const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
-      if (fieldId !== null) return 'linked';
-      throw storeError(err, this.log);
-    }
-    if (deleted) return 'deleted';
-    const q = new Params();
-    const exists = [`id = ${q.add(id)}::bigint`];
-    if (decision.recordFilter) exists.push(q.fragment(decision.recordFilter));
-    const found = await this.guarded(() => this.pool.query(`select 1 from ${target} where ${exists.join(' and ')}`, this.bound(q)));
-    return found.rowCount ? 'changed' : 'gone';
+    const done = await this.deleteRow(ctx, table, decision, id, version);
+    if ('linkedField' in done) return 'linked';
+    if (done.deleted) return 'deleted';
+    return (await this.inReach(ctx, table, decision, id)) ? 'changed' : 'gone';
   }
 
   /**
@@ -1330,6 +1310,46 @@ export class RecordStore {
     const [row] = found.rows;
     if (row) throw new AppError('conflict', row.by_automation ? RECORD_CHANGED_BY_AUTOMATION : RECORD_CHANGED);
     throw notFound();
+  }
+
+  /** Whether the record is there and within `decision`'s record filter: what tells a write that matched nothing because the record changed from one that is not in reach. */
+  private async inReach(ctx: AccessContext, table: TableDef, decision: Decision, rid: string): Promise<boolean> {
+    const q = new Params();
+    const exists = [`id = ${q.add(rid)}::bigint`];
+    if (decision.recordFilter) exists.push(q.fragment(decision.recordFilter));
+    const found = await this.guarded(() =>
+      this.pool.query(`select 1 from ${qualified(ctx.accountId, table.id)} where ${exists.join(' and ')}`, this.bound(q)));
+    return Boolean(found.rowCount);
+  }
+
+  /**
+   * The one way a record is deleted, under `decision`'s record filter and, when `version` is given, only while the
+   * record is at that version (judged by the deleting statement itself). A table with an attachment field removes the
+   * record's files in the same transaction; one without deletes with the one statement. A delete refused because records
+   * link here rolls both back and names the linking field. Any other database error is answered as `storeError` says.
+   */
+  private async deleteRow(
+    ctx: AccessContext, table: TableDef, decision: Decision, rid: string, version?: number,
+  ): Promise<{ deleted: boolean } | { linkedField: string }> {
+    const p = new Params();
+    const where = [`id = ${p.add(rid)}::bigint`];
+    if (version !== undefined) where.push(`version = ${p.add(version)}::integer`);
+    if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
+    const sql = `delete from ${qualified(ctx.accountId, table.id)} where ${where.join(' and ')}`;
+    try {
+      const count = table.fields.some((f) => f.type === 'attachment')
+        ? await withTransaction(this.pool, async (c) => {
+          const n = (await c.query(sql, this.bound(p))).rowCount;
+          if (n) await deleteRecordFiles(c, ctx.accountId, table.id, rid);
+          return n;
+        })
+        : (await this.pool.query(sql, this.bound(p))).rowCount;
+      return { deleted: Boolean(count) };
+    } catch (err) {
+      const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
+      if (fieldId !== null) return { linkedField: fieldId };
+      throw storeError(err, this.log);
+    }
   }
 
   /**
@@ -1470,27 +1490,9 @@ export class RecordStore {
   async delete(ctx: AccessContext, table: TableDef, id: string): Promise<void> {
     const decision = await this.decide(ctx, table, 'delete');
     const rid = recordId(id);
-    const p = new Params();
-    const where = [`id = ${p.add(rid)}::bigint`];
-    if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
-    const sql = `delete from ${qualified(ctx.accountId, table.id)} where ${where.join(' and ')}`;
-    let deleted: number | null;
-    try {
-      // A table with an attachment field removes the record's files in the same transaction; one without deletes with
-      // the one statement. A delete refused because records link here rolls both back.
-      deleted = table.fields.some((f) => f.type === 'attachment')
-        ? await withTransaction(this.pool, async (c) => {
-          const count = (await c.query(sql, this.bound(p))).rowCount;
-          if (count) await deleteRecordFiles(c, ctx.accountId, table.id, rid);
-          return count;
-        })
-        : (await this.pool.query(sql, this.bound(p))).rowCount;
-    } catch (err) {
-      const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
-      if (fieldId !== null) throw await this.linkedFrom(ctx, fieldId, rid);
-      throw storeError(err, this.log);
-    }
-    if (!deleted) throw notFound();
+    const done = await this.deleteRow(ctx, table, decision, rid);
+    if ('linkedField' in done) throw await this.linkedFrom(ctx, done.linkedField, rid);
+    if (!done.deleted) throw notFound();
   }
 
   /**

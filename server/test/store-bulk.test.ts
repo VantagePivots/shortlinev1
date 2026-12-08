@@ -320,6 +320,16 @@ test('deleteUnchanged deletes a record at the version given and tells apart one 
   await expect(noDelete.deleteUnchanged(w.ctx, w.equipment, w.m.kubota.id, 1)).rejects.toMatchObject({ code: 'forbidden' });
 });
 
+test('deleteUnchanged refuses a version no record can have, as update does, and deletes nothing', async () => {
+  const w = await buildWorkshop(makeHarness);
+  for (const version of [0, -1, 1.5, 2 ** 31, Number.NaN, '1' as unknown as number]) {
+    await expect(w.store.deleteUnchanged(w.ctx, w.equipment, w.m.case.id, version))
+      .rejects.toMatchObject({ code: 'invalid', message: 'Reload the record and try again' });
+  }
+  expect(await w.store.deleteUnchanged(w.ctx, w.equipment, w.m.case.id, 2 ** 31 - 1)).toBe('changed');
+  expect((await w.store.get(w.ctx, w.equipment, w.m.case.id)).id).toBe(w.m.case.id);
+});
+
 test('deleteUnchanged takes the record\'s files with it, as delete does', async () => {
   const { s, store, photo } = await setup();
   const made = await store.create(s.ctx, s.loads, { [s.f.unit]: s.r.north.id, [s.f.truck]: s.r.truck1.id });
