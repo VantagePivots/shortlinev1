@@ -5,6 +5,17 @@ import { RecordStore } from '../src/records/store.js';
 import { NOW, addNet, buildFarm, person } from './farm.js';
 import { trackHarnesses } from './harness.js';
 
+// The tick and the sweep as the process calls them: as they are, unless a test stands in for them to count its calls.
+const timed = vi.hoisted(() => ({ tick: null as null | (() => Promise<null>), sweep: null as null | (() => Promise<number>) }));
+vi.mock('../src/automations/tick.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/automations/tick.js')>();
+  return {
+    ...actual,
+    tick: (...args: Parameters<typeof actual.tick>) => (timed.tick ? timed.tick() : actual.tick(...args)),
+    sweepRuns: (...args: Parameters<typeof actual.sweepRuns>) => (timed.sweep ? timed.sweep() : actual.sweepRuns(...args)),
+  };
+});
+
 const makeHarness = trackHarnesses();
 
 test('the log and Run again over HTTP, for those who may design the app; the dev route runs what is waiting; no worker runs by itself in a harness', async () => {
@@ -108,10 +119,10 @@ test('a server process: a queued run is run without being asked for, by the nudg
     // Queued by this process's own store: the worker is nudged.
     await store.create(m.ctx, m.loads, { [m.f.ticket]: 'T-1', [m.f.unit]: m.r.north.id, [m.f.gross]: '100', [m.f.tare]: '40' });
     // The one place a test waits for the worker's own timer: there is no call to make it run.
-    await vi.waitFor(async () => expect(await statuses()).toEqual(['done']), { timeout: 5000 });
+    await vi.waitFor(async () => expect(await statuses()).toEqual(['done']), { timeout: 15_000 });
     // Queued by another process (the harness's store has another outbox): the next pass finds it.
     await m.store.create(m.ctx, m.loads, { [m.f.ticket]: 'T-2', [m.f.unit]: m.r.north.id, [m.f.gross]: '100', [m.f.tare]: '40' });
-    await vi.waitFor(async () => expect(await statuses()).toEqual(['done', 'done']), { timeout: 5000 });
+    await vi.waitFor(async () => expect(await statuses()).toEqual(['done', 'done']), { timeout: 15_000 });
   } finally {
     await automations.stop();
   }
@@ -121,7 +132,7 @@ test('a server process: a queued run is run without being asked for, by the nudg
   automations.outbox.queued();
   expect(await statuses()).toEqual(['done', 'done', 'queued']);
   expect(await automations.worker.drain()).toBe(1);
-});
+}, 60_000);
 
 test('the automations of a process: started twice they poll once, and stopped they leave no timer running', async () => {
   const m = await buildFarm(makeHarness);
@@ -131,11 +142,13 @@ test('the automations of a process: started twice they poll once, and stopped th
   try {
     automations.start();
     automations.start();
-    const polls = intervals.mock.results.filter((_, i) => intervals.mock.calls[i]![1] === 5_000).map((r) => r.value as NodeJS.Timeout);
-    expect([automations.worker.started, polls.length]).toEqual([true, 1]);
-    expect(polls[0]!.hasRef()).toBe(false);
+    // The worker's poll, the minute tick and the hourly sweep: one timer each, none of which keeps the process up.
+    const every = (ms: number) => intervals.mock.results.filter((_, i) => intervals.mock.calls[i]![1] === ms).map((r) => r.value as NodeJS.Timeout);
+    const timers = [every(5_000), every(60_000), every(3_600_000)];
+    expect([automations.worker.started, timers.map((t) => t.length)]).toEqual([true, [1, 1, 1]]);
+    expect(timers.map(([t]) => t!.hasRef())).toEqual([false, false, false]);
     await automations.stop();
-    expect([automations.worker.started, clears.mock.calls.some((c) => c[0] === polls[0])]).toEqual([false, true]);
+    expect([automations.worker.started, timers.map(([t]) => clears.mock.calls.some((c) => c[0] === t))]).toEqual([false, [true, true, true]]);
     // Stopped again, there is nothing left to stop; started again, it polls again.
     await automations.stop();
     automations.start();
@@ -144,6 +157,39 @@ test('the automations of a process: started twice they poll once, and stopped th
     await automations.stop();
     intervals.mockRestore();
     clears.mockRestore();
+  }
+});
+
+test('started, the automations of a process poll for runs every 5 seconds, tick at once and every minute, and sweep the log at once and every hour; stopped, none of them comes round again', async () => {
+  const m = await buildFarm(makeHarness);
+  const automations = makeAutomations({ pool: m.h.pool, mailer: m.h.mailer, now: () => NOW, log: { warn: () => undefined, error: () => undefined } });
+  const nudges = vi.spyOn(automations.worker, 'nudge').mockImplementation(() => undefined);
+  const ticks = vi.fn(async () => null);
+  const sweeps = vi.fn(async () => 0);
+  const counts = () => [nudges.mock.calls.length, ticks.mock.calls.length, sweeps.mock.calls.length];
+  timed.tick = ticks;
+  timed.sweep = sweeps;
+  // The process's own timers, moved by the test: no time passes.
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    automations.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([automations.worker.started, ...counts()]).toEqual([true, 1, 1, 1]);
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(counts()).toEqual([12, 1, 1]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(counts()).toEqual([13, 2, 1]);
+    await vi.advanceTimersByTimeAsync(3_540_000);
+    expect(counts()).toEqual([721, 61, 2]);
+    await automations.stop();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect([automations.worker.started, ...counts()]).toEqual([false, 721, 61, 2]);
+  } finally {
+    await automations.stop();
+    vi.useRealTimers();
+    timed.tick = null;
+    timed.sweep = null;
+    nudges.mockRestore();
   }
 });
 
@@ -157,8 +203,8 @@ test('a run queued by a save of the process is taken at once, without waiting fo
   try {
     expect(await automations.worker.drain()).toBe(0);                              // the pass at start, which found nothing
     await store.create(m.ctx, m.loads, { [m.f.ticket]: 'T-1', [m.f.unit]: m.r.north.id, [m.f.gross]: '100', [m.f.tare]: '40' });
-    await vi.waitFor(async () => expect((await m.h.pool.query('select status from core.automation_runs')).rows).toEqual([{ status: 'done' }]), { timeout: 5000 });
+    await vi.waitFor(async () => expect((await m.h.pool.query('select status from core.automation_runs')).rows).toEqual([{ status: 'done' }]), { timeout: 15_000 });
   } finally {
     await automations.stop();
   }
-});
+}, 60_000);

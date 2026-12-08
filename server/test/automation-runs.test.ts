@@ -360,13 +360,15 @@ test('two automations that set each other off stop three deep, and the fourth is
 });
 
 test('a run that meets a busy database waits and is tried again, three times in all; a fault of the code fails it in plain words and is logged', async () => {
-  const m = await buildFarm(makeHarness, { statementTimeoutMs: 300 });
+  const m = await buildFarm(makeHarness);
   const a = await m.automate(m.loads, 'Add net', addNet(m));
   await load(m, '100');
   const holder = await m.h.pool.connect();
   try {
     await holder.query('begin');
     await holder.query(`lock table ${qualified(m.ctx.accountId, m.units.id)} in access exclusive mode`);
+    // Only the runs' statements are limited, and to a second, which nothing but the wait for the lock comes near.
+    await m.h.limitStatements(1000);
     for (const tries of [1, 2]) {
       expect(await m.h.worker.drain()).toBe(1);
       const row = (await m.h.pool.query(`select status, tries, run_after > now() as waits, outcomes from core.automation_runs`)).rows[0];
@@ -376,6 +378,7 @@ test('a run that meets a busy database waits and is tried again, three times in 
     }
     await m.h.worker.drain();
   } finally {
+    await m.h.limitStatements(null);
     await holder.query('rollback');
     holder.release();
   }
@@ -393,7 +396,7 @@ test('a run that meets a busy database waits and is tried again, three times in 
 });
 
 test('busy met inside an action: the run waits 30 seconds a try with what was done kept, is not counted as failed, and after three tries fails that action in the store\'s words', async () => {
-  const m = await buildFarm(makeHarness, { statementTimeoutMs: 300 });
+  const m = await buildFarm(makeHarness);
   const a = await m.automate(m.orders, 'Close finished', closeDone(m));
   const order = await m.store.create(m.ctx, m.orders, { [m.f.title]: 'Leak', [m.f.machine]: m.r.jd.id, [m.f.status]: 'Done', [m.f.hours]: '6' });
   const closed = 'done: Changed Leak in Work Orders: Closed on set to 2026-12-10.';
@@ -401,16 +404,22 @@ test('busy met inside an action: the run waits 30 seconds a try with what was do
   try {
     await holder.query('begin');
     await holder.query(`lock table ${qualified(m.ctx.accountId, m.history.id)} in access exclusive mode`);
+    await m.h.limitStatements(1000);
     for (const tries of [1, 2]) {
+      // The database's clock before and after the try: the wait was set from a moment between the two, however long the try took.
+      const before = (await m.h.pool.query(`select now()::text as at`)).rows[0].at as string;
       expect(await m.h.worker.drain()).toBe(1);
-      const row = (await m.h.pool.query(`select status, tries, round(extract(epoch from run_after - now())) as wait, claimed_at, outcomes from core.automation_runs`)).rows[0];
-      expect([row.status, row.tries, Number(row.wait), row.claimed_at, row.outcomes.map((o: RunOutcome) => `${o.status}: ${o.text}`)])
-        .toEqual(['queued', tries, 30 * tries, null, [closed]]);
+      const row = (await m.h.pool.query(
+        `select status, tries, run_after - make_interval(secs => $2::int) between $1::timestamptz and now() as waits, claimed_at, outcomes from core.automation_runs`,
+        [before, 30 * tries])).rows[0];
+      expect([row.status, row.tries, row.waits, row.claimed_at, row.outcomes.map((o: RunOutcome) => `${o.status}: ${o.text}`)])
+        .toEqual(['queued', tries, true, null, [closed]]);
       expect((await state(m, a.id)).failed_in_a_row).toBe(0);
       await m.h.pool.query('update core.automation_runs set run_after = now()');
     }
     expect(await m.h.worker.drain()).toBe(1);
   } finally {
+    await m.h.limitStatements(null);
     await holder.query('rollback');
     holder.release();
   }

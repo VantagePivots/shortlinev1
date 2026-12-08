@@ -32,6 +32,13 @@ export interface Harness {
   worker: Worker;
   signUpVerified(email?: string, accountName?: string): Promise<{ userId: string; accountId: string; cookie: string }>;
   invitedMember(ownerCookie: string, email: string): Promise<{ userId: string; cookie: string }>;
+  /**
+   * From now on every statement of the pool runs under this time limit in milliseconds, or, given null, under none again.
+   * The pool's idle connections are closed, and each new one takes the limit as it starts, so a test builds its data with
+   * no limit and puts one only on the statements it tests. A connection a test holds keeps the limit it had. Not for a
+   * harness made with `statementTimeoutMs`, whose own limit comes first.
+   */
+  limitStatements(ms: number | null): Promise<void>;
   /** Closes the app, drops the database and removes the files directory. Closing again does nothing more. */
   close(): Promise<void>;
 }
@@ -182,6 +189,12 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
         const cookie = String(accept.headers['set-cookie']).split(';')[0]!;
         const me = await openApp.inject({ method: 'GET', url: '/api/me', headers: { cookie } });
         return { userId: me.json().userId as string, cookie };
+      },
+      async limitStatements(ms: number | null) {
+        if (ms !== null && (!Number.isInteger(ms) || ms < 1)) throw new Error('A statement time limit is a positive whole number of milliseconds');
+        await openPool.query(ms === null ? `alter database ${dbName} reset statement_timeout` : `alter database ${dbName} set statement_timeout = ${ms}`);
+        const idle = await Promise.all(Array.from({ length: openPool.idleCount }, () => openPool.connect()));
+        for (const client of idle) client.release(true);
       },
       close() {
         closing ??= (async () => {

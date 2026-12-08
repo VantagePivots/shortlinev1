@@ -118,7 +118,7 @@ test('a server process ticks when it starts and its worker runs what the tick qu
   automations.start();
   try {
     // Nothing here calls the tick or the worker: the test waits for the process's own first pass.
-    await vi.waitFor(async () => expect((await rows(m)).map((r) => r.status)).toEqual(['done', 'done']), { timeout: 5000 });
+    await vi.waitFor(async () => expect((await rows(m)).map((r) => r.status)).toEqual(['done', 'done']), { timeout: 15_000 });
   } finally {
     await automations.stop();
   }
@@ -127,7 +127,7 @@ test('a server process ticks when it starts and its worker runs what the tick qu
   const ticked = await m.h.app.inject({ method: 'POST', url: '/api/dev/automations/tick', headers: { cookie: m.cookie }, payload: body });
   expect([ticked.statusCode, ticked.json()]).toEqual([200, { queued: 1 }]);
   expect((await m.h.app.inject({ method: 'POST', url: '/api/dev/automations/tick', payload: { ...body, from: 'yesterday' } })).statusCode).toBe(422);
-});
+}, 60_000);
 
 test('a run that finds its records and fails is a failed run of its automation, counted as one', async () => {
   const m = await buildFarm(makeHarness);

@@ -44,16 +44,19 @@ test('roles over HTTP: made, read, listed, changed and deleted by the owner and 
 });
 
 test('a role read or save cut off by the statement time limit answers busy and changes nothing', async () => {
-  const w = await buildWorkshop(() => makeHarness({ statementTimeoutMs: 300 }));
+  const w = await buildWorkshop(makeHarness);
   const call = (method: 'GET' | 'POST', payload?: object) => w.h.app.inject({ method, url: `/api/apps/${w.appId}/roles`, headers: { cookie: w.cookie }, ...(payload ? { payload } : {}) });
   const holder = await w.h.pool.connect();
   try {
     await holder.query('begin');
     await holder.query('lock table core.roles in access exclusive mode');
+    // Only the requests' statements are limited, and to a second, which nothing but the wait for the lock comes near.
+    await w.h.limitStatements(1000);
     for (const res of [await call('GET'), await call('POST', { name: 'X', tables: {} })]) {
       expect([res.statusCode, res.json()]).toEqual([503, { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } }]);
     }
   } finally {
+    await w.h.limitStatements(null);
     await holder.query('rollback');
     holder.release();
   }
@@ -61,7 +64,7 @@ test('a role read or save cut off by the statement time limit answers busy and c
 });
 
 test('a role saved whose records\' names cannot be read in time after the save is answered as saved, its names left out, and not as busy', async () => {
-  const w = await buildWorkshop(() => makeHarness({ statementTimeoutMs: 300 }));
+  const w = await buildWorkshop(makeHarness);
   const call = (method: 'POST' | 'PATCH', url: string, payload: object) => w.h.app.inject({ method, url, headers: { cookie: w.cookie }, payload });
   const rule = (version?: number) => ({ name: 'JD crew', ...(version ? { version } : {}), tables: {
     [w.equipment.id]: { add: false, change: false, delete: false, export: false, fields: {}, records: null },
@@ -74,11 +77,13 @@ test('a role saved whose records\' names cannot be read in time after the save i
     await holder.query('begin');
     // The equipment's records, which only the names after the save read.
     await holder.query(`lock table ${qualified(w.ctx.accountId, w.equipment.id)} in access exclusive mode`);
+    await w.h.limitStatements(1000);
     const changed = await call('PATCH', `/api/roles/${made.json().id as string}`, rule(1));
     expect([changed.statusCode, changed.json().version, changed.json().tables[w.workOrders.id].records.conditions[0].value]).toEqual([200, 2, { id: w.m.jd.id, label: null }]);
     const another = await call('POST', `/api/apps/${w.appId}/roles`, { ...rule(), name: 'JD crew 2' });
     expect([another.statusCode, another.json().version, another.json().tables[w.workOrders.id].records.conditions[0].value]).toEqual([201, 1, { id: w.m.jd.id, label: null }]);
   } finally {
+    await w.h.limitStatements(null);
     await holder.query('rollback');
     holder.release();
   }

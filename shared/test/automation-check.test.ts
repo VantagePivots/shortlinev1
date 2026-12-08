@@ -488,7 +488,7 @@ test('any value at all is answered with problems or the automation as stored, an
       subject: [{ t: 'Load ' }, { f: 'ticket' }, { t: ' in' }], body: [{ t: 'Ticket ' }, { f: 'ticket' }] }] } }]);
 });
 
-test('review round 1: what each part may hold, so the check is never looser than what an automation can do', () => {
+test('what each part may hold, so the check is never looser than what an automation can do', () => {
   // `each` is true only when it is not given.
   for (const each of [null, 'yes', 0]) {
     expect(checkAutomation({ ...overdue, trigger: { ...overdue.trigger, each } }, wo, all, 'save'), String(each)).toEqual({ ok: false, problems: { 'trigger.each': M.each } });
@@ -503,7 +503,7 @@ test('review round 1: what each part may hold, so the check is never looser than
   expect(checkAutomation(mail({ body: [{ t: '' }] }), wo, all, 'run')).toEqual({ ok: false, problems: { 'actions.0.body': M.body } });
 });
 
-test('review round 1: a template names only a field whose value is text a person can read', () => {
+test('a template names only a field whose value is text a person can read', () => {
   const mapped: TableDef = { ...units, fields: [...units.fields, field('fu', 'map', 'Map', 'attachment', null, 2)] };
   const loadsMap = withFields(loads, field('lo', 'umap', 'Unit map', 'lookup', { kind: 'lookup', linkFieldId: 'unit', targetFieldId: 'map' }, 5),
     field('lo', 'lost', 'Lost', 'lookup', { kind: 'lookup', linkFieldId: 'gone', targetFieldId: 'inv' }, 6),
@@ -520,7 +520,7 @@ test('review round 1: a template names only a field whose value is text a person
   expect(mayNameInTemplate(wo.fields.find((f) => f.id === 'machine')!, { fields: wo.fields, tables: all })).toBe(true);
 });
 
-test('review round 1: an action that adds a record is refused when it can never succeed', () => {
+test('an action that adds a record is refused when it can never succeed', () => {
   const owned = table('ow', 'Owned', [{ ...field('ow', 'oname', 'Name', 'text', null, 0), required: true },
     { ...field('ow', 'owner', 'Owner', 'user', null, 1), required: true }, { ...field('ow', 'plan', 'Plan', 'attachment', null, 2), required: true },
     { ...field('ow', 'done', 'Done', 'checkbox', null, 3), required: true }, field('ow', 'onote', 'Note', 'text', null, 4)]);
@@ -543,7 +543,7 @@ test('review round 1: an action that adds a record is refused when it can never 
   expect(checkAutomation(change(0, { values: [{ fieldId: 'closed', source: { from: 'fixed', value: null } }] }), wo, all, 'save').ok).toBe(true);
 });
 
-test('review round 1: only data an object holds is read; a getter is never called', () => {
+test('only data an object holds is read; a getter is never called', () => {
   const trap = Object.defineProperty({}, 'kind', { get() { throw new Error('read'); }, enumerable: true });
   const list: unknown[] = [];
   Object.defineProperty(list, 0, { get() { throw new Error('read'); }, enumerable: true });
