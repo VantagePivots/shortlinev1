@@ -159,6 +159,17 @@ test('the separator a file uses is told, and a semicolon file\'s commas are deci
   expect([readNumber(comma[1]?.cells[1] ?? null), readNumber(comma[1]?.cells[2] ?? null)]).toEqual([{ ok: true, value: '12345' }, { ok: false, reason: IMPORT_MESSAGES.notNumber }]);
 });
 
+test('a CSV file is read with the separator asked for, its sep= line still passed over and not numbered', () => {
+  const read = (text: string, sep: ',' | ';' | '\t') => {
+    const csv = openCsv(text, sep);
+    return [csv.separator, [...csv.lines()].map((l) => [l.line, ...l.cells.map(cellText)])];
+  };
+  expect(read('Ticket;Net\nT-1;1,5\n', ',')).toEqual([',', [[1, 'Ticket;Net'], [2, 'T-1;1', '5']]]);
+  expect(read('a,b;c\td\n', '\t')).toEqual(['\t', [[1, 'a,b;c', 'd']]]);
+  expect(read('sep=|\na|b;c\n', ';')).toEqual([';', [[1, 'a|b', 'c']]]);
+  expect(read('\uFEFFsep=;\na;b,c\n', ',')).toEqual([',', [[1, 'a;b', 'c']]]);
+});
+
 test('malformed UTF-16 is refused as a file that cannot be read, never turned into replacement characters', () => {
   for (const bytes of [[0xff, 0xfe, 0x61], [0xfe, 0xff, 0x00], [0xff, 0xfe, 0x00, 0xd8, 0x61, 0x00], [0xfe, 0xff, 0xdc, 0x00, 0x00, 0x61]]) {
     expect(thrown(() => decodeText(Buffer.from(bytes)))).toMatchObject({ code: 'invalid', message: IMPORT_MESSAGES.unreadable });

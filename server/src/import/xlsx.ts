@@ -442,6 +442,7 @@ async function open(bytes: Buffer, limits: WorkbookLimits): Promise<OpenSheet> {
 
   return {
     sheets: ordered.map((s) => s.name),
+    separator: null,
     async *lines(sheet: number): AsyncGenerator<SheetLine> {
       const chosen = Number.isInteger(sheet) ? ordered[sheet] : undefined;
       if (chosen === undefined) throw refuse(IMPORT_MESSAGES.sheet);

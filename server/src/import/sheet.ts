@@ -1,24 +1,36 @@
-// A file to import, opened the same way whatever it is: the names of its sheets (none for a CSV file) and the lines of
-// the one chosen. A stored file is read back whole into memory first; it is at most the import's file limit.
+// A file to import, opened the same way whatever it is: the names of its sheets (none for a CSV file), what a CSV
+// file's values are separated by, and the lines of the sheet chosen. A stored file is read back whole into memory
+// first; it is at most the import's file limit.
 import type { Readable } from 'node:stream';
-import { IMPORT_LIMITS, IMPORT_MESSAGES, type ImportFormat } from '@shortline/shared/import';
+import { CSV_SEPARATORS, type CsvSeparator, IMPORT_LIMITS, IMPORT_MESSAGES, type ImportFormat } from '@shortline/shared/import';
 import { AppError } from '../errors.js';
 import { FileMissing, type FileStore } from '../files/store.js';
 import { refuse, type SheetLine } from './cells.js';
-import { decodeText, readCsv } from './csv.js';
+import { decodeText, openCsv } from './csv.js';
 import { openWorkbook } from './xlsx.js';
 
-export interface OpenSheet { sheets: string[]; lines(sheet: number): AsyncGenerator<SheetLine> }
+/**
+ * `separator`: what a CSV file's values are separated by, when it is one of `CSV_SEPARATORS`; null for a workbook, and
+ * for a file whose `sep=` line names another character. Whoever reads the file's numbers passes
+ * `commaGroups: separator !== ';'`.
+ */
+export interface OpenSheet { sheets: string[]; separator: CsvSeparator | null; lines(sheet: number): AsyncGenerator<SheetLine> }
 
-/** A file's bytes opened as what `format` says: a CSV file has no sheets (`[]`) and `lines(0)` is its lines. */
-export async function openBytes(bytes: Buffer, format: ImportFormat): Promise<OpenSheet> {
+const isSeparator = (sep: string): sep is CsvSeparator => (CSV_SEPARATORS as readonly string[]).includes(sep);
+
+/**
+ * A file's bytes opened as what `format` says: a CSV file has no sheets (`[]`) and `lines(0)` is its lines, split by
+ * `separator` when it is given, else by the one the file says or uses. `separator` is not read for a workbook.
+ */
+export async function openBytes(bytes: Buffer, format: ImportFormat, separator?: CsvSeparator): Promise<OpenSheet> {
   if (format === 'xlsx') return openWorkbook(bytes);
-  const text = decodeText(bytes);
+  const csv = openCsv(decodeText(bytes), separator);
   return {
     sheets: [],
+    separator: isSeparator(csv.separator) ? csv.separator : null,
     async *lines(sheet: number): AsyncGenerator<SheetLine> {
       if (sheet !== 0) throw refuse(IMPORT_MESSAGES.sheet);
-      yield* readCsv(text);
+      yield* csv.lines();
     },
   };
 }
@@ -40,7 +52,7 @@ async function whole(stream: Readable, most: number): Promise<Buffer> {
 }
 
 /** A stored import file, read whole into memory (it is at most `IMPORT_LIMITS.maxFileBytes`) and opened; a file that is not there is `not_found` with `IMPORT_MESSAGES.gone`. */
-export async function openSheet(files: FileStore, key: string, format: ImportFormat): Promise<OpenSheet> {
+export async function openSheet(files: FileStore, key: string, format: ImportFormat, separator?: CsvSeparator): Promise<OpenSheet> {
   let file;
   try {
     file = await files.get(key);
@@ -52,5 +64,5 @@ export async function openSheet(files: FileStore, key: string, format: ImportFor
     file.stream.destroy();
     throw refuse(IMPORT_MESSAGES.unreadable);
   }
-  return openBytes(await whole(file.stream, IMPORT_LIMITS.maxFileBytes), format);
+  return openBytes(await whole(file.stream, IMPORT_LIMITS.maxFileBytes), format, separator);
 }

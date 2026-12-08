@@ -1,0 +1,54 @@
+// The import's routes. A file is uploaded for a table or for a new table of an app by the upload receiver every upload
+// goes through (files/receive.ts), counted with the person's other uploads: who may import is asked before any byte of
+// the body is read, and a file that cannot be kept as an import leaves nothing behind. An import is then read back by
+// its uploader alone.
+import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { authorize } from '../access/authorize.js';
+import type { Pool } from '../db.js';
+import type { FilesLog } from '../files/meta.js';
+import type { ReceiveOptions, UploadReceiver } from '../files/receive.js';
+import type { FileStore } from '../files/store.js';
+import { RecordStore } from '../records/store.js';
+import { createImport, type ImportDeps, importKind, mayImport, ReadSlots, readImport } from './service.js';
+
+/** An import's file: a CSV file or a workbook up to the import's own limit, answered in the import's own words, with no thumbnail. */
+const IMPORT_FILE: ReceiveOptions = {
+  maxBytes: IMPORT_LIMITS.maxFileBytes,
+  words: { noFile: IMPORT_MESSAGES.noFile, empty: IMPORT_MESSAGES.empty, tooLarge: IMPORT_MESSAGES.tooLarge, notText: IMPORT_MESSAGES.kind },
+  kindOf: importKind,
+  thumb: false,
+};
+
+export function registerImportRoutes(app: FastifyInstance, deps: { pool: Pool; files: FileStore; receiver: UploadReceiver }): void {
+  const { pool, files, receiver } = deps;
+  const log: FilesLog = app.log;
+  const service: ImportDeps = { pool, files, store: new RecordStore(pool, authorize, { log }), log, reads: new ReadSlots() };
+
+  /** Asks who may import here, then reads the file in and keeps it as an import; a file that cannot be kept is removed. */
+  async function upload(req: FastifyRequest, reply: FastifyReply, place: { tableId: string } | { appId: string }) {
+    const at = await mayImport(service, req.me, place);
+    const release = receiver.takeSlot(at.ctx.userId);
+    try {
+      const file = await receiver.receive(req, at.ctx.accountId, IMPORT_FILE);
+      try {
+        return reply.status(201).send(await createImport(service, req.me, at, file));
+      } catch (err) {
+        await receiver.abandon(at.ctx.accountId, file.id, err);
+        throw err;
+      }
+    } finally {
+      release();
+    }
+  }
+
+  receiver.register(app, IMPORT_FILE.maxBytes, (scope) => {
+    scope.post<{ Params: { tableId: string } }>('/api/tables/:tableId/imports', { preHandler: scope.requireUser },
+      (req, reply) => upload(req, reply, { tableId: req.params.tableId }));
+    scope.post<{ Params: { appId: string } }>('/api/apps/:appId/imports', { preHandler: scope.requireUser },
+      (req, reply) => upload(req, reply, { appId: req.params.appId }));
+  });
+
+  app.get<{ Params: { importId: string } }>('/api/imports/:importId', { preHandler: app.requireUser },
+    (req) => readImport(service, req.me, req.params.importId));
+}

@@ -12,6 +12,7 @@ import { registerFormRoutes } from './forms/routes.js';
 import { registerAccountRoutes } from './accounts/routes.js';
 import { registerFileRoutes } from './files/routes.js';
 import { uploadReceiver } from './files/receive.js';
+import { registerImportRoutes } from './import/routes.js';
 import { registerReportRoutes } from './reports/routes.js';
 import { registerRoleRoutes } from './roles/routes.js';
 import { registerAutomationRoutes } from './automations/routes.js';
@@ -126,6 +127,7 @@ export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstanc
   // One receiver for every upload, so a person's uploads at once are counted together, whatever they are sent for.
   const receiver = uploadReceiver({ pool: deps.pool, files: deps.files, log: app.log, idleMs: deps.uploadIdleMs, deadlineMs: deps.uploadDeadlineMs });
   app.register(async (instance) => registerFileRoutes(instance, { ...deps, receiver }));
+  app.register(async (instance) => registerImportRoutes(instance, { ...deps, receiver }));
   app.register(async (instance) => registerReportRoutes(instance, deps));
   app.register(async (instance) => registerRoleRoutes(instance, deps));
   app.register(async (instance) => registerAutomationRoutes(instance, { ...deps, outbox }));

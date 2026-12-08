@@ -4,7 +4,7 @@
 // and empty cells past the most columns are only counted, so a file of separators or one giant cell never becomes
 // millions of cells in memory. Nothing is unguarded here: the cells are
 // the file's, and `plainText` unguards when a value is read.
-import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
+import { type CsvSeparator, IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
 import { AppError } from '../errors.js';
 import { type ImportCell, isBlankLine, refuse, type SheetLine } from './cells.js';
 
@@ -225,24 +225,32 @@ function sepLine(text: string, at: number): { sep: string; next: number } | null
   return m?.[1] === undefined ? null : { sep: m[1], next: at + m[0].length };
 }
 
-/** Where a CSV text's sheet starts and the separator its cells are split by: the one a `sep=` line names, else the one its first lines use. */
-function layout(text: string): { sep: string; start: number } {
+/**
+ * Where a CSV text's sheet starts and the separator its cells are split by: `given` when there is one, else the one a
+ * `sep=` line names, else the one its first lines use. A `sep=` line is passed over either way.
+ */
+function layout(text: string, given?: CsvSeparator): { sep: string; start: number } {
   const at = text.startsWith('\uFEFF') ? 1 : 0;
   const named = sepLine(text, at);
-  return named ? { sep: named.sep, start: named.next } : { sep: findSeparator(text, at), start: at };
+  const start = named ? named.next : at;
+  return { sep: given ?? named?.sep ?? findSeparator(text, at), start };
 }
 
 /** A CSV text opened: the separator its cells are split by, found once, and its lines. */
 export interface OpenCsv {
-  /** The separator: the one a `sep=` line names, else the one its first lines use. A caller reading the file's numbers passes `commaGroups: false` when it is a semicolon: there a comma is a decimal comma. */
+  /**
+   * The separator: the one asked for, else the one a `sep=` line names (any character), else the one its first lines use
+   * (one of `CSV_SEPARATORS`). A caller reading the file's numbers passes `commaGroups: false` when it is a semicolon:
+   * there a comma is a decimal comma.
+   */
   separator: string;
   /** The lines of the text, each numbered from 1 as a spreadsheet numbers them; a line with nothing in it is not given, and keeps its number. */
   lines(): Generator<SheetLine>;
 }
 
-/** A CSV text opened once: its separator found, and its lines to read as often as wanted. */
-export function openCsv(text: string): OpenCsv {
-  const { sep, start } = layout(text);
+/** A CSV text opened once: its separator found, or the one given, and its lines to read as often as wanted. */
+export function openCsv(text: string, separator?: CsvSeparator): OpenCsv {
+  const { sep, start } = layout(text, separator);
   return {
     separator: sep,
     *lines(): Generator<SheetLine> {

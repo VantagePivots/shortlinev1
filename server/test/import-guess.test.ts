@@ -122,6 +122,7 @@ test('no column is matched by an empty key, by a problem file\'s column, or to a
 
 test('the guess keeps the designer\'s own limits for a choice list, and names a table with nothing usable in the shared words', () => {
   expect(MAX_OPTIONS).toBe(IMPORT_LIMITS.maxChoices);
+  expect(MAX_OPTION_LENGTH).toBe(IMPORT_LIMITS.maxChoiceChars);
   const long = 'L'.repeat(MAX_OPTION_LENGTH + 1);
   expect(guess([long, long, 'a', 'a']).kind()).toBe('text');
   expect(proposeNewTable('\u0007.csv', ['a'], ['text']).name).toBe(IMPORT_MESSAGES.importedTable);
