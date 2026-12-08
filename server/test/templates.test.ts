@@ -48,7 +48,7 @@ async function make(templateId: string, h?: Harness, now: Date = NOW) {
       return v !== null && typeof v === 'object' && !Array.isArray(v) ? v.label : v;
     }));
   };
-  return { h: harness, owner, store, template, applied, ctx, reports, forms, tables, run, listOf, summaryOfReport, rows, id };
+  return { h: harness, owner, store, template, summary: summaryOf(template), applied, ctx, reports, forms, tables, run, listOf, summaryOfReport, rows, id };
 }
 
 test('every template makes its tables with their fields in the order written, its forms, its reports, a home page of four and its example records', async () => {
@@ -103,18 +103,29 @@ test('Equipment and work orders: service due, overdue and cost by machine are wo
   expect([saved.values[m.id(orders, 'Status')], saved.values[m.id(orders, 'Serial number')]]).toEqual(['Open', '1RW8245RCJD012345']);
 });
 
-test('Farm units and yield: yield per acre by unit, what is on hand by crop, and a harvest entry dated today', async () => {
+/** A summary's groups, each with its groups under it: label, count, values. */
+const nested = (groups: SummaryGroup[]): unknown[] => groups.map((g) => [g.label, g.count, ...g.values, ...(g.groups ? [nested(g.groups)] : [])]);
+
+test('Farm units and yield: each harvest\'s tons per acre, yield per acre by unit and crop, what is on hand by crop, and a harvest entry dated today', async () => {
   const m = await make('farm-units');
-  expect(await m.rows('Farm Units', ['Name', 'Acres', 'Tons harvested', 'Yield per acre'])).toEqual([
-    ['North 40', 40, 136.4, 3.41], ['South 80', 80, 838.8, 10.49], ['Circle 12', 125, 4027.75, 32.22]]);
-  expect(await m.summaryOfReport('Yield by farm unit')).toEqual({
-    groups: [['Circle 12', 1, '32.22', '4027.75'], ['North 40', 1, '3.41', '136.4'], ['South 80', 1, '10.49', '838.8']], total: [3, '15.3733', '5002.95'] });
+  expect(m.summary.makes).toEqual(['Tables: Farm Units, Crops, Harvest', 'Form: Harvest entry',
+    'Reports: Yield per acre by farm unit and crop, last 12 months, Inventory by crop, Harvest by crop, last 12 months, Harvest by farm unit',
+    '11 example records you can remove in one step']);
+  expect(await m.rows('Farm Units', ['Name', 'Acres', 'Tons harvested'])).toEqual([
+    ['North 40', 40, 136.4], ['South 80', 80, 838.8], ['Circle 12', 125, 4027.75]]);
+  expect(await m.rows('Harvest', ['Date', 'Farm unit', 'Crop', 'Tons', 'Acres', 'Tons per acre'])).toEqual([
+    ['2026-10-02', 'Circle 12', 'Potatoes', 2187.5, 125, 17.5], ['2026-10-04', 'Circle 12', 'Potatoes', 1840.25, 125, 14.722],
+    ['2026-08-20', 'South 80', 'Sweet corn', 742, 80, 9.275], ['2026-07-28', 'North 40', 'Wheat', 136.4, 40, 3.41],
+    ['2026-09-12', 'South 80', 'Sweet corn', 96.8, 80, 1.21]]);
+  const yields = await m.run('Yield per acre by farm unit and crop, last 12 months') as SummaryResult;
+  expect(nested(yields.groups)).toEqual([
+    ['Circle 12', 2, '32.222', '4027.75', [['Potatoes', 2, '32.222', '4027.75']]],
+    ['North 40', 1, '3.41', '136.4', [['Wheat', 1, '3.41', '136.4']]],
+    ['South 80', 2, '10.485', '838.8', [['Sweet corn', 2, '10.485', '838.8']]]]);
   const inventory = await m.listOf('Inventory by crop');
   expect([inventory.total, inventory.totals]).toEqual([3, ['2892.45']]);
   expect(await m.rows('Crops', ['Name', 'Tons harvested', 'Tons sold', 'Tons on hand'])).toEqual([
     ['Potatoes', 4027.75, 1800, 2227.75], ['Sweet corn', 838.8, 310.5, 528.3], ['Wheat', 136.4, null, 136.4]]);
-  expect(await m.rows('Harvest', ['Date', 'Crop', 'Tons'])).toEqual([
-    ['2026-10-02', 'Potatoes', 2187.5], ['2026-10-04', 'Potatoes', 1840.25], ['2026-08-20', 'Sweet corn', 742], ['2026-07-28', 'Wheat', 136.4], ['2026-09-12', 'Sweet corn', 96.8]]);
   expect(await m.summaryOfReport('Harvest by crop, last 12 months')).toEqual({
     groups: [['Potatoes', 2, '4027.75'], ['Sweet corn', 2, '838.8'], ['Wheat', 1, '136.4']], total: [5, '5002.95'] });
   expect(await m.listOf('Harvest by farm unit')).toMatchObject({ total: 5, totals: ['5002.95'],
@@ -126,6 +137,23 @@ test('Farm units and yield: yield per acre by unit, what is on hand by crop, and
   const saved = await createThroughForm(m.h.pool, m.store, m.ctx, m.forms.get('Harvest entry')!,
     { [m.id(harvest, 'Farm unit')]: unit.id, [m.id(harvest, 'Crop')]: crop.id, [m.id(harvest, 'Tons')]: '12.5' });
   expect(saved.values[m.id(harvest, 'Date')]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('Farm units and yield in its second season: last season\'s harvest is out of the yield, and two crops on one unit read apart', async () => {
+  const m = await make('farm-units');
+  const harvest = m.tables.get('Harvest')!;
+  const named = async (tableName: string, name: string) => (await m.store.list(m.ctx, m.tables.get(tableName)!, { limit: 200 })).items
+    .find((r) => r.values[m.id(m.tables.get(tableName)!, 'Name')] === name)!.id;
+  const circle = await named('Farm Units', 'Circle 12');
+  const add = (date: string, crop: string, tons: string) => m.store.create(m.ctx, harvest,
+    { [m.id(harvest, 'Date')]: date, [m.id(harvest, 'Farm unit')]: circle, [m.id(harvest, 'Crop')]: crop, [m.id(harvest, 'Tons')]: tons });
+  // Last year's potatoes off Circle 12, and wheat on the same circle this summer, in rotation.
+  await add('2025-10-03', await named('Crops', 'Potatoes'), '3900');
+  await add('2026-07-30', await named('Crops', 'Wheat'), '250');
+  const yields = await m.run('Yield per acre by farm unit and crop, last 12 months') as SummaryResult;
+  expect(nested(yields.groups)[0]).toEqual(['Circle 12', 3, '34.222', '4277.75', [['Potatoes', 2, '32.222', '4027.75'], ['Wheat', 1, '2', '250']]]);
+  // Every harvest ever entered is still on the unit and on hand by crop: those are totals, not a season's yield.
+  expect((await m.rows('Farm Units', ['Name', 'Tons harvested']))[2]).toEqual(['Circle 12', 8177.75]);
 });
 
 test('Load sheets: net is worked out, loads this month by farm unit and by month are what the scale said, and the entry form saves a load', async () => {
@@ -171,18 +199,22 @@ test('on the first and last day of a year and of a month, every template opens o
         const dates = t.fields.filter((f) => f.type === 'date' && f.name !== 'Due').map((f) => f.name);
         for (const row of await m.rows(t.name, dates)) for (const d of row) if (d !== null) expect(d as string <= today, `${template.id} ${t.name}: ${String(d)} on ${today}`).toBe(true);
       }
+      if (template.id === 'load-sheets') {
+        expect((await m.summaryOfReport('Loads by month')).groups.map((g) => g[0])).toEqual([lastMonth(today), month(today)]);
+        expect((await m.summaryOfReport('Loads this month by farm unit')).total[0]).toBe(3);
+      }
+      if (template.id === 'farm-units') {
+        expect((await m.summaryOfReport('Harvest by crop, last 12 months')).total).toEqual([5, '5002.95']);
+        // A season of every unit and crop, each harvest once: the yields of the first day the app is made, whatever day that is.
+        const yields = await m.run('Yield per acre by farm unit and crop, last 12 months') as SummaryResult;
+        expect(nested(yields.groups).map((g) => (g as unknown[]).slice(0, 3))).toEqual([['Circle 12', 2, '32.222'], ['North 40', 1, '3.41'], ['South 80', 2, '10.485']]);
+      }
+      if (template.id === 'equipment') {
+        // The tires done today are this year's cost on every day of it; the seat cushion, due yesterday, is last year's on 1 January.
+        expect((await m.summaryOfReport('Cost by machine this year')).groups.find((g) => g[0] === 'Kubota M7')?.[2]).toBe(today.endsWith('-01-01') ? '2480' : '2622');
+        expect((await m.listOf('Overdue work orders')).total).toBe(2);
+      }
     }
-    const loads = await make('load-sheets', h, now);
-    expect((await loads.summaryOfReport('Loads by month')).groups.map((g) => g[0])).toEqual([lastMonth(today), month(today)]);
-    expect((await loads.summaryOfReport('Loads this month by farm unit')).total[0]).toBe(3);
-
-    const farm = await make('farm-units', h, now);
-    expect((await farm.summaryOfReport('Harvest by crop, last 12 months')).total).toEqual([5, '5002.95']);
-
-    const shop = await make('equipment', h, now);
-    // The tires done today are this year's cost on every day of it; the seat cushion, due yesterday, is last year's on 1 January.
-    expect((await shop.summaryOfReport('Cost by machine this year')).groups.find((g) => g[0] === 'Kubota M7')?.[2]).toBe(today.endsWith('-01-01') ? '2480' : '2622');
-    expect((await shop.listOf('Overdue work orders')).total).toBe(2);
   }
 });
 

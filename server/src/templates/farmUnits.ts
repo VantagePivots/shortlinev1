@@ -3,7 +3,7 @@ import type { TemplateDef } from './model.js';
 export const farmUnits: TemplateDef = {
   id: 'farm-units',
   name: 'Farm units and yield',
-  about: 'Keep your farm units, what each one grew and what came off it, with the yield per acre of each unit and how much of each crop you hold.',
+  about: 'Keep your farm units, what each one grew and what came off it, with the yield per acre of each unit and crop over the last 12 months and how much of each crop you hold.',
   appName: 'Farm',
   tables: [
     { key: 'units', name: 'Farm Units',
@@ -12,7 +12,6 @@ export const farmUnits: TemplateDef = {
         { name: 'Acres', type: 'number' },
         { name: 'Irrigation', type: 'choice', options: ['Center pivot', 'Wheel line', 'Drip', 'Rill', 'Dryland'] },
         { name: 'Tons harvested', type: 'rollup', from: 'harvest', link: 'Farm unit', fn: 'sum', field: 'Tons' },
-        { name: 'Yield per acre', type: 'formula', formula: 'round([Tons harvested] / [Acres], 2)' },
       ],
       examples: [
         { key: 'north', values: { Name: 'North 40', Acres: '40', Irrigation: 'Wheel line' } },
@@ -37,6 +36,9 @@ export const farmUnits: TemplateDef = {
         { name: 'Farm unit', type: 'link', to: 'units', required: true },
         { name: 'Crop', type: 'link', to: 'crops', required: true },
         { name: 'Tons', type: 'number', required: true },
+        // Each harvest is over its own unit's acres, so a yield is added up over the harvests of a season, never over every harvest ever entered.
+        { name: 'Acres', type: 'lookup', link: 'Farm unit', field: 'Acres' },
+        { name: 'Tons per acre', type: 'formula', formula: '[Tons] / [Acres]' },
         { name: 'Notes', type: 'text' },
       ],
       examples: [
@@ -54,8 +56,10 @@ export const farmUnits: TemplateDef = {
     ] },
   ],
   reports: [
-    { table: 'units', name: 'Yield by farm unit', home: true, kind: 'summary',
-      groups: [{ field: 'Name' }], values: [{ field: 'Yield per acre', fn: 'avg' }, { field: 'Tons harvested', fn: 'sum' }], chart: { type: 'bar', value: 1 } },
+    // A unit's yield of a crop is its harvests' tons per acre added up, over the same window as the harvest by crop below.
+    { table: 'harvest', name: 'Yield per acre by farm unit and crop, last 12 months', home: true, kind: 'summary',
+      conditions: [{ field: 'Date', op: 'is', value: { period: 'lastDays', days: 366 } }],
+      groups: [{ field: 'Farm unit' }, { field: 'Crop' }], values: [{ field: 'Tons per acre', fn: 'sum' }, { field: 'Tons', fn: 'sum' }], chart: { type: 'bar', value: 1 } },
     { table: 'crops', name: 'Inventory by crop', home: true, kind: 'list',
       columns: ['Name', 'Tons harvested', 'Tons sold', 'Tons on hand'], sort: [{ field: 'Name', dir: 'asc' }], totals: [{ field: 'Tons on hand', fn: 'sum' }] },
     // The last 366 days hold the most recent season of every crop on any day of the year, where "this year" is empty all spring.
