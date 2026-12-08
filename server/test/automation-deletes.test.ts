@@ -71,7 +71,9 @@ test('a save of an automation that adds records to a table racing that table\'s 
     if (saved.status === 'fulfilled') {
       expect([deleted.status, (deleted as PromiseRejectedResult).reason.message, exists, naming]).toEqual(['rejected', `Automations depend on this table: Log ${round}`, 1, 1]);
     } else {
-      expect([deleted.status, saved.reason.code, saved.reason.fields, exists, naming]).toEqual(['fulfilled', 'invalid', { 'actions.0.tableId': 'Choose a table of this app' }, 0, 0]);
+      // The check reads the tables, then their fields, in two queries: it can see the table and miss its field, so either refusal is right.
+      expect([deleted.status, saved.reason.code, exists, naming]).toEqual(['fulfilled', 'invalid', 0, 0]);
+      expect([{ 'actions.0.tableId': 'Choose a table of this app' }, { 'actions.0.values.0': 'Choose a field that can be given a value' }]).toContainEqual(saved.reason.fields);
     }
   }
 });
