@@ -4,7 +4,9 @@
 import type { FieldDef, FieldSetting, LinkRef, RunOutcome, TableDef } from '@shortline/shared';
 import {
   AUTOMATION_LIMITS, AUTOMATION_MESSAGES, RUN_MESSAGES, automationPlace, checkAutomation, roundPlaces, runWords, type StoredAction,
+  type StoredAutomation,
 } from '@shortline/shared/automations';
+import { addDays } from '@shortline/shared/dates';
 import { fieldValueKind } from '@shortline/shared/filter';
 import { todayIn } from '@shortline/shared/forms';
 import type { AccessContext } from '../access/authorize.js';
@@ -19,8 +21,11 @@ import { listTables } from '../schema/service.js';
 import { RunTakenAgain, sendEmail } from './mail.js';
 import type { ClaimedRun, WorkerDeps } from './worker.js';
 
-/** How a run ended: its status and, for a run stopped or failed before any action, why. */
-interface Ended { status: 'done' | 'failed' | 'stopped'; note: string | null }
+/**
+ * How a run ended: its status and, for a run stopped or failed before any action, why. `uncounted`: a run that found
+ * its records, which is neither a success nor a failure of its automation.
+ */
+interface Ended { status: 'done' | 'failed' | 'stopped'; note: string | null; uncounted?: true }
 
 /** What a run reads once and its actions share. */
 interface Running {
@@ -28,7 +33,7 @@ interface Running {
   /** The names an email gives: the automation's, its app's and its account's. */
   names: { automation: string; app: string; account: string };
   table: TableDef; tables: ReadonlyMap<string, TableDef>;
-  /** The record the run is for, as `readExact` read it; a formula that cannot be worked out is not among its values. */
+  /** The record the run is for, as `readExact` read it; a formula that cannot be worked out is not among its values. None for a run with no record. */
   values: Record<string, ExportValue>;
   /** The account's day, read when an action first needs it. */
   today(): Promise<string>;
@@ -48,6 +53,9 @@ const yesNo = (v: boolean): string => (v ? 'Yes' : 'No');
 const negated = (text: string): string => (text.startsWith('-') ? text.slice(1) : /^0(?:\.0*)?$/.test(text) ? text : `-${text}`);
 /** A sentence as it is, or with a full stop when it has none. */
 const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
+/** The words of an automation that needs changing before it can run, with each problem under its place. */
+const needsFixing = (problems: Readonly<Record<string, string>>): string =>
+  `${AUTOMATION_MESSAGES.needsFixing}${Object.entries(problems).map(([key, message]) => ` ${automationPlace(key)}: ${sentence(message)}`).join('')}`;
 /** An action's effect is noted on the run; a run deleted with its automation meanwhile fails that note's foreign key. */
 const runWentWithItsAutomation = (err: unknown): boolean => isForeignKeyViolation(err)
   && String((err as { constraint?: unknown }).constraint ?? '').startsWith('automation_effects');
@@ -121,23 +129,30 @@ async function carryOut(deps: WorkerDeps, run: ClaimedRun, progress: Progress): 
   const table = tables.get(auto.table_id);
   if (!table) return { status: 'failed', note: AUTOMATION_MESSAGES.needsFixing };
   const checked = checkAutomation(auto.definition, table, tables, 'run');
-  if (!checked.ok) {
-    const problems = Object.entries(checked.problems).map(([key, message]) => ` ${automationPlace(key)}: ${sentence(message)}`);
-    return { status: 'failed', note: `${AUTOMATION_MESSAGES.needsFixing}${problems.join('')}` };
-  }
+  if (!checked.ok) return { status: 'failed', note: needsFixing(checked.problems) };
   // Its conditions were never judged for this record: whatever the automation is now, its actions are not run.
   if (!run.judged) return { status: 'stopped', note: RUN_MESSAGES.changedSince };
-  // A run with no record is a schedule's or a date's own, which this worker does not run yet.
-  if (run.recordId === null) throw new Error('A run with no record was taken, and no such run is run yet');
 
   const ctx = automationContext(auto.account_id, auto.app_id, run.automationId);
-  let values: Record<string, ExportValue>;
-  try {
-    values = (await store.readExact(ctx, table, run.recordId)).values;
-  } catch (err) {
-    if (!(err instanceof AppError) || err.code === 'busy') throw err;
-    if (err.code === 'not_found') return { status: 'stopped', note: RUN_MESSAGES.recordGone };
-    return { status: 'failed', note: err.message };
+  // A run with no record is a date's or a schedule's own: it finds the records to run for, or, for a schedule that runs
+  // once, runs its actions with none. Queued for a trigger the automation no longer has, it is not run.
+  const trigger = checked.automation.trigger;
+  if (run.recordId === null) {
+    if (trigger.kind === 'date' || (trigger.kind === 'schedule' && trigger.each)) {
+      return findRecords(deps, run, ctx, table, checked.automation, progress);
+    }
+    if (trigger.kind !== 'schedule') return { status: 'stopped', note: RUN_MESSAGES.changedSince };
+  }
+
+  let values: Record<string, ExportValue> = {};
+  if (run.recordId !== null) {
+    try {
+      values = (await store.readExact(ctx, table, run.recordId)).values;
+    } catch (err) {
+      if (!(err instanceof AppError) || err.code === 'busy') throw err;
+      if (err.code === 'not_found') return { status: 'stopped', note: RUN_MESSAGES.recordGone };
+      return { status: 'failed', note: err.message };
+    }
   }
   let day: Promise<string> | undefined;
   let shown: Record<string, string> | undefined;
@@ -159,7 +174,8 @@ async function carryOut(deps: WorkerDeps, run: ClaimedRun, progress: Progress): 
       continue;
     }
     const cause: WriteCause = {
-      runId: run.id, actionId, automationId: run.automationId, depth: run.depth, forRecord: { tableId: table.id, recordId: run.recordId },
+      runId: run.id, actionId, automationId: run.automationId, depth: run.depth,
+      forRecord: run.recordId === null ? null : { tableId: table.id, recordId: run.recordId },
     };
     let did: Did;
     progress.actionId = actionId;
@@ -175,6 +191,52 @@ async function carryOut(deps: WorkerDeps, run: ClaimedRun, progress: Progress): 
     if (did.status === 'failed') return { status: 'failed', note: null };
   }
   return { status: 'done', note: null };
+}
+
+/**
+ * A date's or a schedule's run that finds its records: those that meet the conditions now (for a date trigger, those
+ * whose date field holds the day the run fell due on, moved by the trigger's days), in id order. One run is queued for
+ * each of the first `scheduleRecords`, with this run's event and due day, this run as its cause, and its conditions
+ * judged; each record and day once, however often this is run. It runs no action itself, and is neither a success nor a
+ * failure of its automation, unless it fails.
+ */
+async function findRecords(
+  deps: WorkerDeps, run: ClaimedRun, ctx: AccessContext, table: TableDef, automation: StoredAutomation, progress: Progress,
+): Promise<Ended | null> {
+  const { trigger } = automation;
+  if (run.dueKey === null) throw new Error('A run that finds its records was queued without the day it fell due');
+  const on = trigger.kind === 'date' ? { fieldId: trigger.fieldId, date: addDays(run.dueKey, -trigger.days) } : null;
+  const limit = AUTOMATION_LIMITS.scheduleRecords;
+  let ids: string[];
+  try {
+    ids = await deps.store.matching(ctx, table, { filter: automation.filter, ...(on ? { on } : {}) }, limit + 1);
+  } catch (err) {
+    if (!(err instanceof AppError) || err.code === 'busy') throw err;
+    return { status: 'failed', note: err.code === 'invalid' && err.fields ? needsFixing(err.fields) : err.message };
+  }
+  const found = ids.slice(0, limit);
+  if (found.length > 0) {
+    try {
+      // Queued only while the run is still this delivery's: running, and taken no more times since.
+      await deps.pool.query(
+        `insert into core.automation_runs (automation_id, app_id, record_id, event, due_key, depth, attempt, judged, cause_run_id, status)
+         select $1, $2, u.id, $3, $4, 1, 1, true, $5, 'queued'
+           from unnest($6::bigint[]) with ordinality as u(id, n)
+          where exists (select 1 from core.automation_runs where id = $5 and status = 'running' and tries = $7)
+          order by u.n
+         on conflict (automation_id, (coalesce(record_id, 0)), due_key) where due_key is not null do nothing`,
+        [run.automationId, ctx.appId, run.event, run.dueKey, run.id, found, run.tries],
+      );
+    } catch (err) {
+      // The automation was deleted, and this run with it.
+      if (isForeignKeyViolation(err)) return null;
+      throw err;
+    }
+  }
+  progress.outcomes = [{ actionId: '', status: 'done', text: runWords.matched(found.length) }];
+  return ids.length > limit
+    ? { status: 'stopped', note: RUN_MESSAGES.matchedTooMany, uncounted: true }
+    : { status: 'done', note: null, uncounted: true };
 }
 
 /** One action: its write through the store, and its words. What the store refuses is the action's failure in its own words. */
@@ -199,8 +261,9 @@ async function act(r: Running, action: StoredAction, cause: WriteCause): Promise
       return { status: 'failed', text: refused(err, target, 'add') };
     }
   }
+  if (r.run.recordId === null) throw new Error('An action that changes a record was run with no record');
   let target = r.table;
-  let targetId = r.run.recordId!;
+  let targetId = r.run.recordId;
   if (action.linkFieldId !== null) {
     const link = r.table.fields.find((f) => f.id === action.linkFieldId);
     const linked = link?.config?.kind === 'link' ? r.tables.get(link.config.targetTableId) : undefined;
@@ -336,7 +399,7 @@ async function putBack(deps: WorkerDeps, run: ClaimedRun, outcomes: readonly Run
  * Step 5: the run's result, written only while it is still this delivery's: running, and not taken again since (a
  * delivery that was overtaken writes nothing). Then, as a statement of its own, a run done starts its automation's count
  * of failed runs again, and a run failed adds one to it, turning the automation off at `AUTOMATION_LIMITS.failuresToOff`.
- * A stopped run counts as neither.
+ * A stopped run counts as neither, nor does a run that found its records.
  */
 async function writeResult(deps: WorkerDeps, run: ClaimedRun, ended: Ended, outcomes: readonly RunOutcome[]): Promise<void> {
   const { pool } = deps;
@@ -345,7 +408,7 @@ async function writeResult(deps: WorkerDeps, run: ClaimedRun, ended: Ended, outc
       where id = $1 and status = 'running' and tries = $5`,
     [run.id, ended.status, ended.note, JSON.stringify(outcomes), run.tries],
   );
-  if (!written.rowCount) return;
+  if (!written.rowCount || ended.uncounted) return;
   if (ended.status === 'done') {
     await pool.query('update core.automations set failed_in_a_row = 0 where id = $1 and failed_in_a_row <> 0', [run.automationId]);
   } else if (ended.status === 'failed') {

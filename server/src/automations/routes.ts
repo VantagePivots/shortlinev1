@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import type { AutomationView, Me, RunEntry, RunPage } from '@shortline/shared';
 import { accountTimeZone } from '../accounts/timeZone.js';
+import { MSG_UNREADABLE } from '../app.js';
 import { authorize } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext } from '../access/context.js';
 import type { Config } from '../config.js';
@@ -14,12 +15,21 @@ import type { Outbox } from './outbox.js';
 import {
   appIdOfAutomation, createAutomation, deleteAutomation, listAutomations, readAutomation, reorderAutomations, updateAutomation,
 } from './service.js';
+import { tickWindow } from './tick.js';
 import type { Worker } from './worker.js';
 
 /** How long `settle` waits for an app's runs, and how often it looks. */
 const SETTLE_MS = 10_000;
 const SETTLE_EVERY_MS = 50;
 const STILL_GOING = 'Runs are still going. Try again.';
+
+/** An instant as ISO 8601 writes it, with its offset: `2026-12-11T13:59:00Z`. */
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+const instantOf = (v: unknown): Date | null => {
+  if (typeof v !== 'string' || !INSTANT.test(v)) return null;
+  const at = new Date(v);
+  return Number.isNaN(at.getTime()) ? null : at;
+};
 
 // A body that is not an object is treated as an empty one; the service answers what is missing.
 const bodyOf = (body: unknown): Record<string, unknown> =>
@@ -29,7 +39,7 @@ const bodyOf = (body: unknown): Record<string, unknown> =>
  * The automation routes and the run log's. Each resolves the caller's context as its path names it (the app, the table,
  * or the app the automation or run belongs to) and leaves to the service whether they may design the app. `outbox` is
  * told of a run queued again, so `worker`, when it is this process's, takes it at once; `worker` is otherwise only
- * drained by the dev route.
+ * drained or nudged by the dev routes.
  */
 export function registerAutomationRoutes(
   app: FastifyInstance, deps: { pool: Pool; outbox: Outbox; worker?: Worker; config: Pick<Config, 'devMode'> },
@@ -120,6 +130,18 @@ export function registerAutomationRoutes(
         if (Date.now() >= until) throw new AppError('busy', STILL_GOING);
         await sleep(SETTLE_EVERY_MS);
       }
+    });
+
+    // Lets the browser checks bring a morning round without waiting for it: queues what fell due for one app after `from`
+    // and up to `to`, as a tick would, each automation and day once, and tells this process's worker.
+    app.post('/api/dev/automations/tick', async (req): Promise<{ queued: number }> => {
+      const body = bodyOf(req.body);
+      const from = instantOf(body.from);
+      const to = instantOf(body.to);
+      if (!isUuid(body.appId) || !from || !to) throw new AppError('invalid', MSG_UNREADABLE);
+      const queued = await tickWindow(pool, app.log, from, to, body.appId);
+      going.nudge();
+      return { queued };
     });
   }
 }
