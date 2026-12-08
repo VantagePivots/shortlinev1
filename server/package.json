@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "tsx watch src/main.ts",
     "start": "tsx src/main.ts",
+    "backup": "tsx src/ops/backup.ts",
+    "restore": "tsx src/ops/restore.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
