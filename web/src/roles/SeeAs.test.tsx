@@ -187,6 +187,11 @@ test('while seeing, a record of a table the role truly may not change has no Sav
   expect(await screen.findByRole('alert')).toHaveTextContent('You are seeing this app as a role, so nothing can be changed.');
   expect(headerOf('/api/tables/t1/records/r1')).toBe('app1/role1');
   expect(screen.getByLabelText('Name for record 1')).toHaveValue('Tractor 1');
+  // Sent again it would be refused again: no retry is offered, and leaving the cell sends nothing; the value typed stays.
+  expect(screen.queryByRole('button', { name: 'Try saving again' })).toBeNull();
+  await user.click(screen.getByLabelText('Name for record 1'));
+  expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'PATCH')).toHaveLength(1);
+  expect(screen.getByLabelText('Year for record 1')).toHaveValue('2020');
 });
 
 const seeing = { status: 403, body: { error: { code: 'forbidden', message: ROLE_MESSAGES.seeingAs } } };

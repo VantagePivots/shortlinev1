@@ -13,6 +13,8 @@ test('the app list shows apps and hides New app from non-owners', async () => {
   expect(screen.getByRole('link', { name: 'Barn' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'New app' })).not.toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: 'People' })).not.toBeInTheDocument();
+  // The account's people are read by the owner only.
+  expect(fetchMock.mock.calls.map((c) => String(c[0]))).not.toContain('/api/account/members');
 });
 
 test('creating an app with a taken name shows the conflict message by the name box', async () => {

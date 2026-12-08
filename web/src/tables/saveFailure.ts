@@ -95,6 +95,8 @@ export const notSaved = (message: string): string => `Not saved. ${message}`;
 
 /** True when the same save may be sent again on its own: it may work, or it was refused only once. */
 export function maySendAgain(failure: SaveFailure): boolean {
+  // Refused because the app is being seen as a role: sent again it is refused again, so it is not offered.
+  if (failure.kind === 'refused' && failure.message === ROLE_MESSAGES.seeingAs) return false;
   return failure.kind === 'retry' || failure.kind === 'unauthenticated' || (failure.kind === 'refused' && !failure.stuck);
 }
 

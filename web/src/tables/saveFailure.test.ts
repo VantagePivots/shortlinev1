@@ -37,6 +37,7 @@ test('a save refused because the app is being seen as a role is never stuck: it 
   const second = saveFailure(seeing, [], first);
   expect([first, second]).toEqual([{ kind: 'refused', message: ROLE_MESSAGES.seeingAs, stuck: false }, { kind: 'refused', message: ROLE_MESSAGES.seeingAs, stuck: false }]);
   expect(saveOffer(second)).toEqual({ alert: ROLE_MESSAGES.seeingAs, fields: {}, tryAgain: false, reload: false, lock: false });
+  expect(maySendAgain(second)).toBe(false);
 });
 
 test('refused twice in a row the same way is stuck; a different refusal or anything between is not', () => {

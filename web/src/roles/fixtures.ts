@@ -16,6 +16,7 @@ export const workOrders: TableDef = {
   appId: 'app1',
   name: 'Work Orders',
   labelFieldId: F.title,
+  nameFieldId: F.title,
   fields: [
     field(F.title, WO, 'Title', 'text', 0, { required: true }),
     field(F.machine, WO, 'Equipment', 'link', 1, { config: { kind: 'link', targetTableId: EQ } }),
@@ -35,6 +36,7 @@ export const machines: TableDef = {
   appId: 'app1',
   name: 'Equipment',
   labelFieldId: F.name,
+  nameFieldId: F.name,
   fields: [
     field(F.name, EQ, 'Name', 'text', 0),
     field(F.total, EQ, 'Total cost', 'rollup', 1, { config: { kind: 'rollup', childTableId: WO, linkFieldId: F.machine, fn: 'sum', targetFieldId: F.cost } }),

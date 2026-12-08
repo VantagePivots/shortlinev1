@@ -86,11 +86,16 @@ test('a rename the server refuses shows its message by the name box, and Cancel 
 });
 
 test('an app admin can rename the app but has no Delete app', async () => {
-  mockApi({ ...base, 'GET /api/me': { body: member } });
+  // The account's people are the owner's only.
+  mockApi({ ...base, 'GET /api/me': { body: member },
+    'GET /api/account/members': { status: 403, body: { error: { code: 'forbidden', message: "You don't have access to this app" } } } });
   renderApp(<App />, '/apps/app1');
   expect(await screen.findByRole('button', { name: 'Rename app Shop' })).toBeInTheDocument();
   await screen.findByRole('link', { name: 'Tractors' });
   expect(screen.queryByRole('button', { name: 'Delete app' })).not.toBeInTheDocument();
+  const asked = fetchMock.mock.calls.map((c) => String(c[0]));
+  expect([asked.includes('/api/account/members'), asked.some((u) => u.endsWith('/admins'))]).toEqual([false, false]);
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 test('the owner deletes the app after confirming and lands on the app list', async () => {

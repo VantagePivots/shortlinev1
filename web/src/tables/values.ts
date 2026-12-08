@@ -36,7 +36,7 @@ export function recordNameField(table: TableDef): FieldDef | null {
  * The id of the field the server names this reader's records by (`nameFieldId`, null when none names them), or, from a
  * table read without it, the field the shared rule gives.
  */
-export function nameFieldOf(table: TableDef & { nameFieldId?: string | null }): string | null {
+export function nameFieldOf(table: TableDef): string | null {
   return table.nameFieldId !== undefined ? table.nameFieldId : recordNameField(table)?.id ?? null;
 }
 

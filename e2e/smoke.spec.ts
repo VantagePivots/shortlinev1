@@ -2198,10 +2198,12 @@ test.describe(() => {
     // She adds a work order through New record, and deletes it from its own page.
     await press(info, page.getByRole('button', { name: 'New record' }));
     await page.getByLabel('Title', { exact: true }).fill('Oil change');
+    const created = page.waitForResponse((res) => res.request().method() === 'POST' && res.url().endsWith(`/api/tables/${made.orders}/records`));
     await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+    const oilId = ((await (await created).json()) as { id: string }).id;
     await expect(page.getByRole('heading', { level: 1, name: 'Work Orders' })).toBeVisible();
     await expect(page.locator('.grid tbody tr')).toHaveCount(5);
-    await openRecord(page, info, 5);
+    await page.goto(`/tables/${made.orders}/records/${oilId}`);
     await expect(page.getByLabel('Title', { exact: true })).toHaveValue('Oil change');
     await press(info, page.getByRole('button', { name: 'Delete', exact: true }));
     await press(info, page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }));

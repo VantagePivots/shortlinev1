@@ -87,8 +87,13 @@ function Head({ field, required, htmlFor, requiredId }: { field: FieldDef; requi
   );
 }
 
+/** A link the app gives a new record that names a record the reader cannot see: the form names no record (no id). */
+export const FILLED_BY_APP = 'Filled in by this app';
+const givenUnseen = (field: FieldDef, value: CellValue) => field.type === 'link' && isLinkValue(value) && value.id === '';
+
 /** A value the reader cannot change: as text, or for files, each one to open. */
 function ShownLine({ field, value }: { field: FieldDef; value: CellValue }) {
+  if (givenUnseen(field, value)) return <CalculatedLine field={field} value={FILLED_BY_APP} />;
   const files = field.type === 'attachment' ? filesOf(value) : [];
   if (files.length === 0) return <CalculatedLine field={field} value={value} />;
   return (
