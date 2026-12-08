@@ -202,6 +202,42 @@ test('changed means a stored value differs: an empty text sent empty, a number s
   expect(await names(m)).toEqual(['Any change', 'Any change']);
 });
 
+test('the comparison that finds what a save changed makes the record\'s JSON once, not once for each of its fields, and finds the same fields', async () => {
+  const m = await buildFarm(makeHarness);
+  const photos = (await addField(m.h.pool, m.ctx, m.orders.id, { name: 'Photos', type: 'attachment' })).id;
+  await m.reload();
+  await m.automate(m.orders, 'Any change', { trigger: { kind: 'changed', fieldIds: [] }, actions: setTitle(m) });
+  const pending = () => storedFile(m.h, { accountId: m.ctx.accountId, tableId: m.orders.id, fieldId: photos, uploadedBy: m.ctx.userId });
+  const [a, b] = [await pending(), await pending()];
+  const order = await m.store.create(m.ctx, m.orders, { [m.f.title]: 'Leak', [photos]: [a] });
+  // The comparison as the save sends it, with its values.
+  const connect = m.h.pool.connect.bind(m.h.pool) as (done?: unknown) => Promise<PoolClient> | undefined;
+  const lent: { mock: { calls: unknown[][] }; mockRestore(): void }[] = [];
+  const connecting = vi.spyOn(m.h.pool, 'connect').mockImplementation(((done?: unknown) => {
+    if (done !== undefined) return connect(done);
+    return connect()!.then((c) => {
+      lent.push(vi.spyOn(c, 'query'));
+      return c;
+    });
+  }) as never);
+  let sent: [string, unknown[]][];
+  try {
+    await m.store.update(m.ctx, m.orders, order.id, order.version, { [m.f.hours]: '3', [photos]: [a, b] });
+  } finally {
+    sent = lent.flatMap((spy) => spy.mock.calls.filter((call) => typeof call[0] === 'string' && call[0].includes('jsonb_each('))
+      .map((call) => [call[0] as string, call[1] as unknown[]] as [string, unknown[]]));
+    for (const spy of [connecting, ...lent]) spy.mockRestore();
+  }
+  expect(sent).toHaveLength(1);
+  const [sql, values] = sent[0]!;
+  // Made in a select of its own that is not folded into the comparison, and each key compared with what it made; the
+  // plan's text cannot show the difference (it prints the made JSON in place of its reference).
+  expect(sql).toMatch(/cross join lateral \(select \(?to_jsonb\(r\).* as j offset 0\) as a /s);
+  expect([sql.match(/to_jsonb/g)?.length, sql.includes('is distinct from (a.j -> b.key)')]).toEqual([1, true]);
+  const changed = new Set((await m.h.pool.query<{ changed: string[] }>(sql, values)).rows[0]!.changed);
+  expect([changed.has(columnName(m.f.hours)), changed.has(columnName(photos)), changed.has(columnName(m.f.title))]).toEqual([true, true, false]);
+});
+
 test('two saves of one record at once: the one that waits sees the other\'s result, so it is refused as stale and queues nothing', async () => {
   const m = await buildFarm(makeHarness);
   await m.automate(m.orders, 'Close finished', closeDone(m));

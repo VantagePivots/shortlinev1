@@ -94,6 +94,19 @@ test('"a record comes to meet the conditions" is refused, under the condition, f
   expect((await post(m.orders.id, { ...overdue(m), name: 'Overdue', enabled: true })).statusCode).toBe(201);
 });
 
+test('every problem of a save is answered in the page\'s order, from the shared check and the server\'s own lookups alike', async () => {
+  const m = await buildFarm(makeHarness);
+  const gone = { id: '999999', label: null };
+  const setMachine = { id: '', kind: 'update' as const, linkFieldId: null, values: [{ fieldId: m.f.title, source: { from: 'fixed' as const, value: 'x' } },
+    { fieldId: m.f.machine, source: { from: 'fixed' as const, value: gone } }] };
+  const fromLookups = await m.automate(m.orders, ' ', { trigger: { kind: 'added' }, actions: [setMachine, setMachine],
+    filter: { match: 'all', conditions: [{ fieldId: m.f.status, op: 'is', value: 'Open' }, { fieldId: m.f.machine, op: 'is', value: gone }] } }).catch((err: unknown) => err);
+  expect(Object.keys((fromLookups as { fields: object }).fields)).toEqual(['name', 'filter.1', 'actions.0.values.1', 'actions.1.values.1']);
+  const fromCheck = await createAutomation(m.h.pool, m.store, m.ctx, m.orders.id, { name: ' ', enabled: 'yes', trigger: { kind: 'date', fieldId: m.f.title, days: 1, at: '6' },
+    filter: { match: 'all', conditions: [{ fieldId: 'nope', op: 'is', value: 'x' }] }, actions: [{ id: '', kind: 'update', linkFieldId: null, values: [] }, { id: '', kind: 'nothing' }] }).catch((err: unknown) => err);
+  expect(Object.keys((fromCheck as { fields: object }).fields)).toEqual(['name', 'enabled', 'trigger.fieldId', 'trigger.at', 'filter.0', 'actions.0.values', 'actions.1']);
+});
+
 test('a body that does not fit is refused by place and writes nothing; names are unique in an app ignoring case; an app holds 50', async () => {
   const m = await buildFarm(makeHarness);
   const net = await m.automate(m.loads, 'Add net', addNet(m));

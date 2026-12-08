@@ -45,7 +45,9 @@ test('the log and Run again over HTTP, for those who may design the app; the dev
     const other = await stranger(method, url);
     expect([method, other.statusCode, other.json()]).toEqual([method, 404, notFound]);
     expect([method, (await nobody(method, url)).body]).toEqual([method, other.body]);
-    expect([method, (await member(method, url)).statusCode, (await member(method, url)).json().error]).toEqual([method, 403, NO_DESIGN]);
+    // The log is refused to a role holder; one run, read or run again, is not found to them.
+    const theirs = await member(method, url);
+    expect([method, theirs.statusCode, theirs.body]).toEqual(method === 'GET' ? [method, 403, JSON.stringify({ error: NO_DESIGN })] : [method, 404, other.body]);
     expect([method, (await seeing(method, url)).json().error]).toEqual([method, method === 'GET' ? NO_DESIGN : SEEING]);
     expect((await as()(method, url)).statusCode).toBe(401);
   }
@@ -87,10 +89,11 @@ test('Run again over HTTP tells the app\'s worker at once, and settle answers bu
   } finally {
     clock.mockRestore();
   }
+  // A body with no app's id is one that could not be read, saying where; an app with nothing waiting has nothing to run.
   for (const payload of [{}, { appId: 'x' }, { appId: crypto.randomUUID() }]) {
     const res = await m.h.app.inject({ method: 'POST', url: '/api/dev/automations/settle', payload });
     expect([payload, res.statusCode, res.json()]).toEqual([payload, ...(payload.appId === undefined || payload.appId === 'x'
-      ? [404, { error: { code: 'not_found', message: 'Not found' } }] : [200, { ran: 0 }])]);
+      ? [422, { error: { code: 'invalid', message: 'That request could not be read', fields: { appId: 'Choose an app' } } }] : [200, { ran: 0 }])]);
   }
 });
 

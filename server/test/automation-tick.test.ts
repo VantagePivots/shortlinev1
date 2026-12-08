@@ -1,4 +1,6 @@
+import { sweepLogged } from '../src/automations/start.js';
 import { TICK_LOCK, sweepRuns, tick, tickWindow } from '../src/automations/tick.js';
+import type { Pool } from '../src/db.js';
 import { NOW, buildFarm, overdue, type Farm } from './farm.js';
 import { trackHarnesses } from './harness.js';
 
@@ -95,4 +97,46 @@ test('the log keeps 90 days and each app\'s newest 10,000 runs, whichever is les
   await m.h.pool.query(`insert into core.automation_mail (account_id, day, sent) values ($1, '2026-12-01', 5), ($1, '2026-12-09', 7)`, [m.ctx.accountId]);
   await sweepRuns(m.h.pool, NOW);
   expect((await m.h.pool.query('select day::text as day from core.automation_mail')).rows).toEqual([{ day: '2026-12-09' }]);
+});
+
+test('the first tick ever looks one minute back, not a day: a morning that passed before it is not queued', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'Overdue', overdue(m));
+  // Five minutes after 06:00 in Los Angeles, with no tick before it.
+  expect(await tick({ pool: m.h.pool, log: quiet, now: () => at('2026-12-10T14:05:00Z') })).toEqual({ queued: 0 });
+  expect([await rows(m), (await m.h.pool.query('select ticked_at from core.automation_clock')).rows[0].ticked_at]).toEqual([[], at('2026-12-10T14:05:00Z')]);
+});
+
+test('a tick that fails says so in the server\'s log and leaves the clock where it was, so the next tick covers its minute', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'Overdue', overdue(m));
+  await m.h.pool.query(`update core.automation_clock set ticked_at = $1`, [at('2026-12-10T13:59:00Z')]);
+  // The clock is read and written on the tick's own connection; the automations are read on the pool, which fails.
+  const cut = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+  const failing = { connect: () => m.h.pool.connect(), query: () => Promise.reject(cut) } as unknown as Pool;
+  const warned: unknown[][] = [];
+  await expect(tick({ pool: failing, log: { warn: (...args) => { warned.push(args); } }, now: () => NOW })).rejects.toBe(cut);
+  expect(warned).toEqual([[{ pgCode: '57014', pgMessage: 'canceling statement due to statement timeout' }, 'automation tick failed']]);
+  expect((await m.h.pool.query('select ticked_at from core.automation_clock')).rows[0].ticked_at).toEqual(at('2026-12-10T13:59:00Z'));
+  expect(await tick({ pool: m.h.pool, log: quiet, now: () => at('2026-12-10T14:01:00Z') })).toEqual({ queued: 1 });
+});
+
+test('the 90 days of the log are counted from when a run finished, not from when it was queued', async () => {
+  const m = await buildFarm(makeHarness);
+  const a = await m.automate(m.orders, 'Overdue', overdue(m));
+  const add = (status: string, queuedAgo: string, finishedAgo: string) => m.h.pool.query(
+    `insert into core.automation_runs (automation_id, app_id, event, status, created_at, finished_at) values ($1, $2, 'schedule', $3, $5::timestamptz - $4::interval, $5::timestamptz - $6::interval)`,
+    [a.id, m.appId, status, queuedAgo, NOW, finishedAgo]);
+  await add('done', '120 days', '1 day');                                              // queued long ago, run again and finished yesterday
+  await add('failed', '91 days', '91 days');
+  expect(await sweepRuns(m.h.pool, NOW)).toBe(1);
+  expect((await m.h.pool.query('select status from core.automation_runs')).rows).toEqual([{ status: 'done' }]);
+});
+
+test('a sweep that fails says so in the server\'s log and is thrown on', async () => {
+  const cut = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+  const warned: unknown[][] = [];
+  const log = { warn: (...args: unknown[]) => { warned.push(args); }, error: () => undefined };
+  await expect(sweepLogged({ query: () => Promise.reject(cut) } as unknown as Pool, log, () => NOW)).rejects.toBe(cut);
+  expect(warned).toEqual([[{ pgCode: '57014', pgMessage: 'canceling statement due to statement timeout' }, 'automation sweep failed']]);
 });

@@ -5,6 +5,8 @@ import { AppError } from '../errors.js';
 const MAX_NAME = 80;
 /** What every name check says of a name that is too long. */
 export const MSG_NAME = 'Keep the name under 80 characters';
+/** What a request whose body or query cannot be read is answered. */
+export const MSG_UNREADABLE = 'That request could not be read';
 /** Half of a surrogate pair: the database cannot hold it, and the driver would write it as another character. */
 const HALF_PAIR = new RegExp(LONE_SURROGATE.source);   // without the `g` flag, so `test` keeps no position between calls
 

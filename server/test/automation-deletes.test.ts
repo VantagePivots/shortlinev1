@@ -1,7 +1,8 @@
 import type { AutomationInput } from '@shortline/shared';
-import { deleteAutomation } from '../src/automations/service.js';
-import { addField, deleteField, deleteTable } from '../src/schema/service.js';
-import { addNet, buildFarm, closeDone, overdue } from './farm.js';
+import { resolveAppContext } from '../src/access/context.js';
+import { createAutomation, deleteAutomation } from '../src/automations/service.js';
+import { addField, createTable, deleteField, deleteTable } from '../src/schema/service.js';
+import { addNet, buildFarm, closeDone, none, overdue } from './farm.js';
 import { trackHarnesses } from './harness.js';
 
 const makeHarness = trackHarnesses();
@@ -56,4 +57,35 @@ test('a save that names a field racing that field\'s delete, 20 times: never an 
         { 'trigger.fieldIds': 'Choose fields of this table that a person fills in, each once' }, 0, 0]);
     }
   }
+});
+
+test('a save of an automation that adds records to a table racing that table\'s delete, 20 times: never an automation writing to a table that is gone', async () => {
+  const m = await buildFarm(makeHarness);
+  for (let round = 0; round < 20; round++) {
+    const extra = await createTable(m.h.pool, m.ctx, `Extra ${round}`);
+    const note = (await addField(m.h.pool, m.ctx, extra.id, { name: 'Note', type: 'text' })).id;
+    const body = { trigger: { kind: 'added' as const }, actions: [{ id: '', kind: 'add' as const, tableId: extra.id, values: [{ fieldId: note, source: { from: 'fixed' as const, value: 'x' } }] }] };
+    const [saved, deleted] = await Promise.allSettled([m.automate(m.orders, `Log ${round}`, body), deleteTable(m.h.pool, m.ctx, extra.id)]);
+    const naming = (await m.h.pool.query('select 1 from core.automations where $1::uuid = any(uses_tables)', [extra.id])).rowCount;
+    const exists = (await m.h.pool.query('select 1 from core.tables where id = $1', [extra.id])).rowCount;
+    if (saved.status === 'fulfilled') {
+      expect([deleted.status, (deleted as PromiseRejectedResult).reason.message, exists, naming]).toEqual(['rejected', `Automations depend on this table: Log ${round}`, 1, 1]);
+    } else {
+      expect([deleted.status, saved.reason.code, saved.reason.fields, exists, naming]).toEqual(['fulfilled', 'invalid', { 'actions.0.tableId': 'Choose a table of this app' }, 0, 0]);
+    }
+  }
+});
+
+test('a table delete asks only its own app\'s automations whether they depend on it', async () => {
+  const m = await buildFarm(makeHarness);
+  const shop = (await m.h.app.inject({ method: 'POST', url: '/api/apps', headers: { cookie: m.cookie }, payload: { name: 'Shop' } })).json().id as string;
+  const there = await resolveAppContext(m.h.pool, m.me, shop);
+  const bench = await createTable(m.h.pool, there, 'Bench');
+  const tool = (await addField(m.h.pool, there, bench.id, { name: 'Tool', type: 'text' })).id;
+  const theirs = await createAutomation(m.h.pool, m.store, there, bench.id, { name: 'Shop rule', enabled: true, filter: none, trigger: { kind: 'added' },
+    actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: tool, source: { from: 'fixed', value: 'x' } }] }] });
+  // A row of another app that names this app's table, as no save would write it: it is not this app's to answer for.
+  await m.h.pool.query('update core.automations set uses_tables = uses_tables || $2::uuid where id = $1', [theirs.id, m.history.id]);
+  await deleteTable(m.h.pool, m.ctx, m.history.id);
+  expect((await m.h.pool.query('select 1 from core.tables where id = $1', [m.history.id])).rowCount).toBe(0);
 });

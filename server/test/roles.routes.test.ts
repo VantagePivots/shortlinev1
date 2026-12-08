@@ -1,4 +1,5 @@
 import { addAdmin } from '../src/apps/service.js';
+import { qualified } from '../src/tenant/names.js';
 import { trackHarnesses } from './harness.js';
 import { buildWorkshop } from './reporting.js';
 
@@ -57,6 +58,31 @@ test('a role read or save cut off by the statement time limit answers busy and c
     holder.release();
   }
   expect((await call('GET')).json()).toEqual([]);
+});
+
+test('a role saved whose records\' names cannot be read in time after the save is answered as saved, its names left out, and not as busy', async () => {
+  const w = await buildWorkshop(() => makeHarness({ statementTimeoutMs: 300 }));
+  const call = (method: 'POST' | 'PATCH', url: string, payload: object) => w.h.app.inject({ method, url, headers: { cookie: w.cookie }, payload });
+  const rule = (version?: number) => ({ name: 'JD crew', ...(version ? { version } : {}), tables: {
+    [w.equipment.id]: { add: false, change: false, delete: false, export: false, fields: {}, records: null },
+    [w.workOrders.id]: { add: false, change: true, delete: false, export: false, fields: {},
+    records: { match: 'all', conditions: [{ fieldId: w.f.machine, op: 'is', value: { id: w.m.jd.id, label: null } }] } } } });
+  const made = await call('POST', `/api/apps/${w.appId}/roles`, rule());
+  expect(made.json().tables[w.workOrders.id].records.conditions[0].value).toEqual({ id: w.m.jd.id, label: 'JD 8245R' });
+  const holder = await w.h.pool.connect();
+  try {
+    await holder.query('begin');
+    // The equipment's records, which only the names after the save read.
+    await holder.query(`lock table ${qualified(w.ctx.accountId, w.equipment.id)} in access exclusive mode`);
+    const changed = await call('PATCH', `/api/roles/${made.json().id as string}`, rule(1));
+    expect([changed.statusCode, changed.json().version, changed.json().tables[w.workOrders.id].records.conditions[0].value]).toEqual([200, 2, { id: w.m.jd.id, label: null }]);
+    const another = await call('POST', `/api/apps/${w.appId}/roles`, { ...rule(), name: 'JD crew 2' });
+    expect([another.statusCode, another.json().version, another.json().tables[w.workOrders.id].records.conditions[0].value]).toEqual([201, 1, { id: w.m.jd.id, label: null }]);
+  } finally {
+    await holder.query('rollback');
+    holder.release();
+  }
+  expect((await w.h.pool.query('select name, version from core.roles order by name')).rows).toEqual([{ name: 'JD crew', version: 2 }, { name: 'JD crew 2', version: 1 }]);
 });
 
 test("over HTTP a taken name is 409, problems stand at their places, the limit has no place, and deleting a role already gone is 404", async () => {

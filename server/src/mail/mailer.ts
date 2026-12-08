@@ -17,9 +17,14 @@ export class MemoryMailer implements Mailer {
   }
 }
 
+/** How many of the mails it has sent the console mailer keeps in memory, for the development route that reads them. */
+const KEPT = 50;
+
+/** Writes each mail to the server's output, whole. It keeps only the last `KEPT` in memory: it is the mailer of a running server. */
 export class ConsoleMailer extends MemoryMailer {
   override async send(msg: MailMessage): Promise<void> {
     await super.send(msg);
+    if (this.sent.length > KEPT) this.sent.splice(0, this.sent.length - KEPT);
     const from = msg.fromName === undefined ? '' : ` from=${msg.fromName}`;
     console.log(`[mail] to=${msg.to}${from} subject=${msg.subject}\n${msg.text}`);
   }

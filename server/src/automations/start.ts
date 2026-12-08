@@ -13,6 +13,14 @@ import { Worker, type RunLog } from './worker.js';
 
 export interface Automations { outbox: Outbox; worker: Worker; start(): void; stop(): Promise<void> }
 
+/** The log's sweep as the process runs it: a failure is logged, then thrown on, and the next sweep starts on time. */
+export function sweepLogged(pool: Pool, log: RunLog, now: () => Date): Promise<number> {
+  return sweepRuns(pool, now()).catch((err: unknown) => {
+    log.warn({ pgCode: pgCode(err) ?? '', pgMessage: reasonOf(err) }, 'automation sweep failed');
+    throw err;
+  });
+}
+
 const TICK_EVERY_MS = 60_000;
 const SWEEP_EVERY_MS = 3_600_000;
 
@@ -32,11 +40,8 @@ export function makeAutomations(deps: { pool: Pool; mailer: Mailer; log: RunLog;
   const store = new RecordStore(pool, authorize, { watch: outbox, now, log });
   const worker = new Worker({ pool, store, mailer, log, now });
   outbox.onQueued = () => worker.nudge();
-  // A tick logs its own failure; the sweep's is logged here. Either way the next one starts on time.
-  const sweep = () => sweepRuns(pool, now()).catch((err: unknown) => {
-    log.warn({ pgCode: pgCode(err) ?? '', pgMessage: reasonOf(err) }, 'automation sweep failed');
-    throw err;
-  });
+  // A tick logs its own failure, and the sweep's is logged by `sweepLogged`. Either way the next one starts on time.
+  const sweep = () => sweepLogged(pool, log, now);
   let timers: Array<{ stop(): Promise<void> }> | null = null;
   return {
     outbox,

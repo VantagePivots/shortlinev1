@@ -15,6 +15,8 @@ import { registerReportRoutes } from './reports/routes.js';
 import { registerRoleRoutes } from './roles/routes.js';
 import { registerAutomationRoutes } from './automations/routes.js';
 import { Outbox } from './automations/outbox.js';
+import type { Worker } from './automations/worker.js';
+import { MSG_UNREADABLE } from './lib/common.js';
 import { MemoryMailer, type Mailer } from './mail/mailer.js';
 import type { FileStore } from './files/store.js';
 
@@ -33,7 +35,7 @@ export interface AppDeps {
   /** Where a record write queues its automations' runs (one for the pool unless given). */
   outbox?: Outbox;
   /** The process's worker: never started here; only the dev route `settle` drains it. */
-  worker?: import('./automations/worker.js').Worker;
+  worker?: Worker;
 }
 
 declare module 'fastify' {
@@ -47,7 +49,6 @@ export interface BuildOptions {
   logger?: boolean;
 }
 
-export const MSG_UNREADABLE = 'That request could not be read';
 const MSG_TOO_LARGE = 'That request is too large';
 
 /** A client-side error raised by Fastify itself (bad JSON, empty body, too large, wrong content type). */

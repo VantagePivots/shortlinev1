@@ -104,6 +104,20 @@ test('the records are found under the caller\'s own decision: its record rule, a
   await expect(m.store.readExact(ctx, m.orders, String(Number(open.id) + 1))).rejects.toMatchObject({ code: 'not_found' });
 });
 
+test('a condition on a field of files the caller can see is judged from the record\'s files', async () => {
+  const m = await buildFarm(makeHarness);
+  const photos = (await addField(m.h.pool, m.ctx, m.orders.id, { name: 'Photos', type: 'attachment' })).id;
+  await m.reload();
+  const photo = await storedFile(m.h, { accountId: m.ctx.accountId, tableId: m.orders.id, fieldId: photos, uploadedBy: m.ctx.userId });
+  const shown = await m.store.create(m.ctx, m.orders, { [m.f.title]: 'With a photo', [photos]: [photo] });
+  const bare = await m.store.create(m.ctx, m.orders, { [m.f.title]: 'Without' });
+  const crew = await person(m, 'crew@example.com', { name: 'Crew', tables: { [m.orders.id]: { fields: { [m.f.due]: 'hidden' } } } });
+  for (const ctx of [m.ctx, await resolveAppContext(m.h.pool, crew.me, m.appId)]) {
+    const on = (op: 'empty' | 'notEmpty') => m.store.matching(ctx, m.orders, { filter: { match: 'all', conditions: [{ fieldId: photos, op, value: null }] } as never }, 10);
+    expect([await on('notEmpty'), await on('empty')]).toEqual([[shown.id], [bare.id]]);
+  }
+});
+
 test('an action\'s write is made once however often its run is delivered: no second record, and no weight added twice', async () => {
   const m = await buildFarm(makeHarness);
   const a = await m.automate(m.loads, 'Add net', addNet(m));

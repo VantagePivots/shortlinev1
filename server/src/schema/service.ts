@@ -250,7 +250,7 @@ export async function deleteTable(pool: Pool, ctx: AccessContext, tableId: strin
     if ((await linkTargetsOf(client, id)).some((t) => !targets.includes(t))) throw appChanging();
     const dependents = await dependentsOfTable(client, id);
     if (dependents.length > 0) throw new AppError('conflict', `Other fields depend on this table: ${dependents.join(', ')}`);
-    await automationsBlockingTable(client, id);
+    await automationsBlockingTable(client, ctx.appId, id);
     for (const target of targets) {
       if (locked.has(target)) await client.query(`lock table ${qualified(ctx.accountId, target)} in share row exclusive mode`);
     }

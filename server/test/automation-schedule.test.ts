@@ -1,6 +1,10 @@
+import { authorize } from '../src/access/authorize.js';
 import { makeAutomations } from '../src/automations/start.js';
 import { tick, tickWindow } from '../src/automations/tick.js';
 import { listRuns } from '../src/automations/log.js';
+import { Worker } from '../src/automations/worker.js';
+import { AppError } from '../src/errors.js';
+import { RecordStore } from '../src/records/store.js';
 import { qualified } from '../src/tenant/names.js';
 import { NOW, buildFarm, overdue, type Farm } from './farm.js';
 import { trackHarnesses } from './harness.js';
@@ -123,4 +127,34 @@ test('a server process ticks when it starts and its worker runs what the tick qu
   const ticked = await m.h.app.inject({ method: 'POST', url: '/api/dev/automations/tick', headers: { cookie: m.cookie }, payload: body });
   expect([ticked.statusCode, ticked.json()]).toEqual([200, { queued: 1 }]);
   expect((await m.h.app.inject({ method: 'POST', url: '/api/dev/automations/tick', payload: { ...body, from: 'yesterday' } })).statusCode).toBe(422);
+});
+
+test('a run that finds its records and fails is a failed run of its automation, counted as one', async () => {
+  const m = await buildFarm(makeHarness);
+  const a = await m.automate(m.orders, 'Overdue', overdue(m));
+  await order(m, 'Hydraulic leak', 'Open', '2026-12-09');
+  await tickWindow(m.h.pool, quiet, at('2026-12-10T13:59:00Z'), NOW);
+  const store = new RecordStore(m.h.pool, authorize, { watch: m.h.outbox, now: () => NOW });
+  store.matching = () => Promise.reject(new AppError('invalid', 'This automation needs changing before it can run.', { 'filter.0': "Records can't be filtered by this field" }));
+  await new Worker({ pool: m.h.pool, mailer: m.h.mailer, store, now: () => NOW, log: quiet }).drain();
+  expect(await rows(m)).toEqual([{ name: 'Overdue', record: null, due_key: '2026-12-10', event: 'schedule', status: 'failed',
+    note: "This automation needs changing before it can run. Condition 1: Records can't be filtered by this field.", caused: false }]);
+  expect((await m.h.pool.query('select failed_in_a_row from core.automations where id = $1', [a.id])).rows[0].failed_in_a_row).toBe(1);
+});
+
+test('the dev route ticks only a window it can read: an app\'s id, and two instants of days the calendar has, the first not after the second', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'Overdue', overdue(m));
+  const ask = (payload: object) => m.h.app.inject({ method: 'POST', url: '/api/dev/automations/tick', headers: { cookie: m.cookie }, payload });
+  const body = { appId: m.appId, from: '2026-12-11T13:59:00Z', to: '2026-12-11T14:00:00Z' };
+  const unreadable = { error: { code: 'invalid', message: 'That request could not be read' } };
+  for (const wrong of [{ appId: 'x' }, { appId: undefined }, { from: '2026-02-30T13:59:00Z' }, { to: '2026-12-11T24:00:00Z' }, { from: '2026-12-11T14:01:00Z' }]) {
+    const res = await ask({ ...body, ...wrong });
+    expect([wrong, res.statusCode, res.json()]).toEqual([wrong, 422, unreadable]);
+  }
+  expect(await rows(m)).toEqual([]);
+  expect((await ask({ ...body, from: body.to })).json()).toEqual({ queued: 0 });          // an empty window is a window
+  expect((await ask(body)).json()).toEqual({ queued: 1 });
+  const plain = await makeHarness({ devMode: false });
+  expect((await plain.app.inject({ method: 'POST', url: '/api/dev/automations/tick', payload: body })).statusCode).toBe(404);
 });

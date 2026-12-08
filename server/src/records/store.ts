@@ -531,6 +531,13 @@ export class RecordStore {
   }
 
   async get(ctx: AccessContext, table: TableDef, id: string): Promise<RecordDto> {
+    const { plan, row } = await this.readOne(ctx, table, id);
+    const [record] = await this.guarded(() => this.fillFiles(this.pool, ctx, table, plan, [rowToDto(plan, row)]));
+    return record!;
+  }
+
+  /** The record by its id, as the caller's `view` decision and record filter let it be read, with the plan it was read over; `not_found` when none. Its files are not read. */
+  private async readOne(ctx: AccessContext, table: TableDef, id: string): Promise<{ plan: ReadPlan; row: Row }> {
     const decision = await this.decide(ctx, table, 'view');
     const rid = recordId(id);
     const p = new Params();
@@ -540,8 +547,7 @@ export class RecordStore {
     const { rows } = await this.guarded(() => this.pool.query<Row>(
       `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r${plan.from} where ${where.join(' and ')}`, this.bound(p)));
     if (!rows[0]) throw notFound();
-    const [record] = await this.guarded(() => this.fillFiles(this.pool, ctx, table, plan, [rowToDto(plan, rows[0]!)]));
-    return record!;
+    return { plan, row: rows[0] };
   }
 
   /**
@@ -677,9 +683,10 @@ export class RecordStore {
         const snap = q.add(null);
         const after = withFiles(q);
         const idAt = q.values.length;
+        // The record's JSON is made once (`offset 0` keeps it from being folded into the comparison of each key).
         differ = {
-          sql: `select array(select b.key from jsonb_each(${snap}::jsonb) as b where b.value is distinct from (${after} -> b.key)) as changed
-            from ${target} as r where r.id = ${q.add(null)}::bigint`,
+          sql: `select array(select b.key from jsonb_each(${snap}::jsonb) as b where b.value is distinct from (a.j -> b.key)) as changed
+            from ${target} as r cross join lateral (select ${after} as j offset 0) as a where r.id = ${q.add(null)}::bigint`,
           values: this.bound(q), snapAt, idAt,
         };
       }
@@ -1748,16 +1755,7 @@ export class RecordStore {
    * `not_found` when the record is gone or outside the record filter.
    */
   async readExact(ctx: AccessContext, table: TableDef, id: string): Promise<ExportRecord & { label: string }> {
-    const decision = await this.decide(ctx, table, 'view');
-    const rid = recordId(id);
-    const p = new Params();
-    const plan = await this.plan(ctx, table, decision, p);
-    const where = [`r.id = ${p.add(rid)}::bigint`];
-    if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
-    const { rows } = await this.guarded(() => this.pool.query<Row>(
-      `select ${plan.select} from ${qualified(ctx.accountId, table.id)} as r${plan.from} where ${where.join(' and ')}`, this.bound(p)));
-    const row = rows[0];
-    if (!row) throw notFound();
+    const { plan, row } = await this.readOne(ctx, table, id);
     const exact = rowToExport(plan, row);
     for (const f of plan.fields) {
       const value = exact.values[f.id];
@@ -1818,6 +1816,8 @@ export class RecordStore {
       const from = `select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from}`
         + `${decision.recordFilter ? ` where ${p.fragment(decision.recordFilter)}` : ''} offset 0`;
       const env = { accountId: ctx.accountId, table, tables, today: todayIn(timeZone, this.now()), recordId: level.recordId, me: meOf(ctx) };
+      // The filter is used as the caller gives it: every caller passes one `checkAutomation` has read and cleaned, and
+      // `filterProblems` above has judged it against the table as it is now.
       const conditions = [
         filterSql(body.filter, refs, p, env),
         on ? filterSql({ match: 'all', conditions: [{ fieldId: on.fieldId, op: 'is', value: { date: on.date } }] }, refs, p, env) : null,

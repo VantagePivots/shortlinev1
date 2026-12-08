@@ -1,14 +1,14 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import type { AutomationView, Me, RunEntry, RunPage } from '@shortline/shared';
+import { isDay } from '@shortline/shared/dates';
 import { accountTimeZone } from '../accounts/timeZone.js';
-import { MSG_UNREADABLE } from '../app.js';
 import { authorize } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext } from '../access/context.js';
 import type { Config } from '../config.js';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
-import { isUuid, notFound } from '../lib/common.js';
+import { MSG_UNREADABLE, isUuid, notFound } from '../lib/common.js';
 import { RecordStore } from '../records/store.js';
 import { appIdOfRun, listRuns, readRun, runAgain } from './log.js';
 import type { Outbox } from './outbox.js';
@@ -23,13 +23,16 @@ const SETTLE_MS = 10_000;
 const SETTLE_EVERY_MS = 50;
 const STILL_GOING = 'Runs are still going. Try again.';
 
-/** An instant as ISO 8601 writes it, with its offset: `2026-12-11T13:59:00Z`. */
-const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+/** An instant as ISO 8601 writes it, with its offset: `2026-12-11T13:59:00Z`; a day the calendar has, and a time a clock shows. */
+const INSTANT = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 const instantOf = (v: unknown): Date | null => {
-  if (typeof v !== 'string' || !INSTANT.test(v)) return null;
-  const at = new Date(v);
+  const parts = typeof v === 'string' ? INSTANT.exec(v) : null;
+  if (!parts || !isDay(parts[1])) return null;
+  const at = new Date(v as string);
   return Number.isNaN(at.getTime()) ? null : at;
 };
+/** The field message of a body with no app's id where one is needed. */
+const APP_ID = 'Choose an app';
 
 // A body that is not an object is treated as an empty one; the service answers what is missing.
 const bodyOf = (body: unknown): Record<string, unknown> =>
@@ -115,8 +118,8 @@ export function registerAutomationRoutes(
   if (deps.config.devMode && worker) {
     const going = worker;
     app.post('/api/dev/automations/settle', async (req): Promise<{ ran: number }> => {
-      const appId = (req.body as { appId?: unknown } | null)?.appId;
-      if (!isUuid(appId)) throw notFound();
+      const appId = bodyOf(req.body).appId;
+      if (!isUuid(appId)) throw new AppError('invalid', MSG_UNREADABLE, { appId: APP_ID });
       const until = Date.now() + SETTLE_MS;
       let ran = 0;
       for (;;) {
@@ -138,7 +141,8 @@ export function registerAutomationRoutes(
       const body = bodyOf(req.body);
       const from = instantOf(body.from);
       const to = instantOf(body.to);
-      if (!isUuid(body.appId) || !from || !to) throw new AppError('invalid', MSG_UNREADABLE);
+      // A window that ends before it starts is a mistake of the caller's, not an empty one.
+      if (!isUuid(body.appId) || !from || !to || from > to) throw new AppError('invalid', MSG_UNREADABLE);
       const queued = await tickWindow(pool, app.log, from, to, body.appId);
       going.nudge();
       return { queued };

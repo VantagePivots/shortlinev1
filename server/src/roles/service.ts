@@ -93,6 +93,19 @@ function checkedBody(name: ReturnType<typeof sentName>, raw: unknown, tables: re
 }
 
 /**
+ * A role just saved, as answered: named (`named`), or, when the names cannot be read in time (`busy`), as it was saved,
+ * with no names. The save is done by then, so its answer must not say it was not.
+ */
+async function namedOnceSaved(pool: Pool, ctx: AccessContext, role: RoleDef, tables: readonly TableDef[], log: StoreLog): Promise<RoleDef> {
+  try {
+    return await named(pool, ctx, role, tables, log);
+  } catch (err) {
+    if (err instanceof AppError && err.code === 'busy') return role;
+    throw err;
+  }
+}
+
+/**
  * The role as answered: every rule's records and people named as a report's are (`namedFilter`), read through the
  * record store under the designer's own context, so a name is null only for a record that is gone or a person no longer
  * of the app. What is stored keeps no name.
@@ -191,7 +204,7 @@ export async function createRole(pool: Pool, ctx: AccessContext, raw: unknown, l
       }
       return { role: { id, appId: ctx.appId, version: 1, name: now.name, ...now.body }, tables };
     });
-    return named(pool, ctx, made.role, made.tables, log);
+    return namedOnceSaved(pool, ctx, made.role, made.tables, log);
   });
 }
 
@@ -228,7 +241,7 @@ export async function updateRole(pool: Pool, ctx: AccessContext, roleId: string,
       }
       return { role: { id: stored.id, appId: ctx.appId, version: version + 1, name: now.name, ...now.body }, tables };
     });
-    return named(pool, ctx, saved.role, saved.tables, log);
+    return namedOnceSaved(pool, ctx, saved.role, saved.tables, log);
   });
 }
 
