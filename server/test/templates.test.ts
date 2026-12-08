@@ -101,6 +101,16 @@ test('Equipment and work orders: service due, overdue and cost by machine are wo
   const jd = (await m.store.list(m.ctx, m.tables.get('Equipment')!, { limit: 1 })).items[0]!;
   const saved = await createThroughForm(m.h.pool, m.store, m.ctx, m.forms.get('New work order')!, { [m.id(orders, 'Title')]: 'Oil change', [m.id(orders, 'Equipment')]: jd.id });
   expect([saved.values[m.id(orders, 'Status')], saved.values[m.id(orders, 'Serial number')]]).toEqual(['Open', '1RW8245RCJD012345']);
+  // The form gives a work order to someone, so a shop that only uses the form fills My open work orders.
+  const form = (await readForm(m.h.pool, m.store, m.ctx, m.forms.get('New work order')!)).form;
+  expect(form.fields.map((e) => orders.fields.find((x) => x.id === e.fieldId)!.name)).toEqual(
+    ['Equipment', 'Title', 'Assigned to', 'Due', 'Cost', 'Notes', 'Status', 'Serial number']);
+  await createThroughForm(m.h.pool, m.store, m.ctx, m.forms.get('New work order')!,
+    { [m.id(orders, 'Title')]: 'Grease the loader pins', [m.id(orders, 'Equipment')]: jd.id, [m.id(orders, 'Assigned to')]: m.owner.userId });
+  expect((await m.listOf('My open work orders')).records.map((r) => r.values[m.id(orders, 'Title')])).toEqual(['Hydraulic leak at the rear remote', 'Grease the loader pins']);
+  // Overdue is due before today: an open work order due today is not overdue yet.
+  await m.store.create(m.ctx, orders, { [m.id(orders, 'Title')]: 'Check the hitch', [m.id(orders, 'Status')]: 'Open', [m.id(orders, 'Due')]: '2026-12-08' });
+  expect((await m.listOf('Overdue work orders')).total).toBe(2);
 });
 
 /** A summary's groups, each with its groups under it: label, count, values. */
@@ -235,6 +245,21 @@ test('a template that fails at its last step leaves nothing behind: no app, no t
             + (select count(*) from pg_tables where schemaname = $1) as n`, [schemaName(owner.accountId)]);
     expect(left.rows[0]!.n).toBe('0');
   }
+});
+
+test('a database error in the home list while a template is applied is logged through the store\'s log, and leaves nothing', async () => {
+  const h = await makeHarness();
+  const owner = await h.signUpVerified();
+  const lines: unknown[][] = [];
+  const store = new RecordStore(h.pool, authorize, { now: () => NOW, log: { warn: (...args) => { lines.push(args); } } });
+  // The home list's statement finds a field gone, as when a design change pulls it away: the home page answers busy.
+  await h.pool.query(`create function core.home_fails() returns trigger language plpgsql as $$
+    begin raise exception 'column "c1" does not exist' using errcode = '42703'; end $$`);
+  await h.pool.query('create trigger home_fails before insert on core.app_home_reports for each statement execute function core.home_fails()');
+  await expect(applyTemplate(h.pool, store, owner, templateOf('equipment')!, 'Shop', { now: () => NOW }))
+    .rejects.toMatchObject({ code: 'busy', message: 'Someone else is changing this app. Try again.' });
+  expect(lines).toEqual([[{ pgCode: '42703', pgMessage: 'column "c1" does not exist' }, 'home page answered busy']]);
+  expect((await h.pool.query('select 1 from core.apps')).rowCount).toBe(0);
 });
 
 test('two requests for one name at once make one app, and the other is told the name is taken; a template over an existing name makes nothing', async () => {

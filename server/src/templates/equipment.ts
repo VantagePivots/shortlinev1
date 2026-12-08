@@ -45,7 +45,7 @@ export const equipment: TemplateDef = {
   ],
   forms: [
     { table: 'orders', name: 'New work order', fields: [
-      { field: 'Equipment', keep: true }, { field: 'Title' }, { field: 'Due' }, { field: 'Cost' }, { field: 'Notes' },
+      { field: 'Equipment', keep: true }, { field: 'Title' }, { field: 'Assigned to' }, { field: 'Due' }, { field: 'Cost' }, { field: 'Notes' },
       { field: 'Status', hidden: true, default: 'Open' }, { field: 'Serial number' },
     ] },
   ],
@@ -54,7 +54,7 @@ export const equipment: TemplateDef = {
       conditions: [{ field: 'Status', op: 'isNot', value: 'Done' }],
       columns: ['Title', 'Status', 'Due', 'Cost'], sort: [{ field: 'Due', dir: 'asc' }], groupBy: { field: 'Equipment' }, totals: [{ field: 'Cost', fn: 'sum' }] },
     { table: 'orders', name: 'Overdue work orders', home: true, kind: 'list',
-      conditions: [{ field: 'Status', op: 'isNot', value: 'Done' }, { field: 'Due', op: 'onOrBefore', value: { period: 'today' } }],
+      conditions: [{ field: 'Status', op: 'isNot', value: 'Done' }, { field: 'Due', op: 'before', value: { period: 'today' } }],
       columns: ['Title', 'Due', 'Cost'], sort: [{ field: 'Due', dir: 'asc' }], groupBy: { field: 'Equipment' }, totals: [{ field: 'Cost', fn: 'sum' }] },
     { table: 'orders', name: 'Cost by machine this year', home: true, kind: 'summary',
       conditions: [{ field: 'Due', op: 'is', value: { period: 'thisYear' } }],

@@ -223,7 +223,7 @@ export async function applyTemplate(
         const report = await createReport(client, store, ctx, made.tableId(r.table), reportInput(made, r));
         if (r.home) home.push(report.id);
       }
-      await saveHome(client, ctx, { reportIds: home, version: 1 });
+      await saveHome(client, ctx, { reportIds: home, version: 1 }, store.log);
       // The examples, table by table: a table's examples link only to examples of tables before it.
       const tables = new Map<string, TableDef>();
       let examples = 0;
