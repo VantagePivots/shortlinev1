@@ -42,7 +42,7 @@ import { dependentsOfField, dependentsOfTable } from './dependents.js';
 import { checkFieldConfig, formulaTextOf, tablesToLock } from './fieldConfig.js';
 import { brokenDependents } from './formulaDesign.js';
 import { PG_TYPE, hasColumn, isCalculatedType, isFieldType, isPlainType, linkColumnSql, userColumnSql } from './fieldTypes.js';
-import { getTable, getTables, withFormulaText } from './load.js';
+import { getTable, getTables, withFormulaText, type Queryable } from './load.js';
 
 export { getTable };
 
@@ -252,12 +252,13 @@ export async function deleteTable(pool: Pool, ctx: AccessContext, tableId: strin
   });
 }
 
-export async function listTables(pool: Pool, appId: string): Promise<TableDef[]> {
+/** Every table of the app, whole, by lower(name), then id; on the pool or on a transaction's client. */
+export async function listTables(q: Queryable, appId: string): Promise<TableDef[]> {
   if (!isUuid(appId)) return [];
-  const tables = await pool.query<{ id: string; name: string; label_field_id: string | null }>(
+  const tables = await q.query<{ id: string; name: string; label_field_id: string | null }>(
     'select id, name, label_field_id from core.tables where app_id = $1 order by lower(name), id', [appId],
   );
-  const fields = await pool.query<FieldRow>(
+  const fields = await q.query<FieldRow>(
     `select ${fieldColumns('f')}
      from core.fields f join core.tables t on t.id = f.table_id
      where t.app_id = $1 order by f.position, f.id`, [appId],

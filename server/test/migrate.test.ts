@@ -12,7 +12,8 @@ test('migrations create the core tables and are safe to rerun', async () => {
   const h = await makeHarness();                       // already ran them once
   const { rows } = await h.pool.query(`select table_name from information_schema.tables where table_schema = 'core'`);
   expect(rows.map((r) => r.table_name as string).sort()).toEqual([
-    'accounts', 'app_admins', 'app_home_reports', 'app_members', 'apps', 'email_tokens', 'fields', 'file_removals', 'files', 'form_fields',
+    'accounts', 'app_admins', 'app_home_reports', 'app_members', 'apps', 'automation_clock', 'automation_effects', 'automation_mail',
+    'automation_runs', 'automations', 'email_tokens', 'fields', 'file_removals', 'files', 'form_fields',
     'forms', 'login_failures', 'reports', 'roles', 'sessions', 'tables', 'users']);
   expect(await runMigrations(h.pool)).toEqual([]);
 });
@@ -196,7 +197,7 @@ test('012 keeps everyone of a stage 4 database where they were: the owner and Ap
   await h.pool.query(`insert into core.email_tokens (id, user_id, purpose, token_hash, expires_at)
     values ($1, $2, 'invite', $3, now() + interval '7 days')`, [randomUUID(), invited, hashToken('planted invitation')]);
 
-  expect(await runMigrations(h.pool)).toEqual(['012_roles.sql', '013_people_of_account.sql']);
+  expect(await runMigrations(h.pool)).toEqual(['012_roles.sql', '013_people_of_account.sql', '014_automations.sql']);
 
   // No one has a name yet, so each is shown by their email; no one holds a role.
   expect((await h.pool.query('select count(*)::int as n from core.users where name is not null')).rows[0].n).toBe(0);

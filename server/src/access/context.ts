@@ -188,3 +188,12 @@ export async function resolveTableContext(
     return { ctx, table };
   });
 }
+
+/**
+ * The context an automation reads and writes under: the app's own, past every role's rules, as its owner's is (no
+ * `member`). `userId` is the automation's id, which a record it adds or changes carries as who did it; it is no
+ * person, so `is me` under it names no one (`checkAutomation` refuses those conditions).
+ */
+export function automationContext(accountId: string, appId: string, automationId: string): AccessContext {
+  return { userId: automationId, accountId, appId, role: 'owner' };
+}

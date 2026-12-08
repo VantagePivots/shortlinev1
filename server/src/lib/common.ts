@@ -8,7 +8,7 @@ export const MSG_NAME = 'Keep the name under 80 characters';
 /** Half of a surrogate pair: the database cannot hold it, and the driver would write it as another character. */
 const HALF_PAIR = new RegExp(LONE_SURROGATE.source);   // without the `g` flag, so `test` keeps no position between calls
 
-export type NameKind = 'App' | 'Table' | 'Field' | 'Form' | 'Report' | 'Business' | 'Role' | 'Your';
+export type NameKind = 'App' | 'Table' | 'Field' | 'Form' | 'Report' | 'Business' | 'Role' | 'Automation' | 'Your';
 
 /** Characters that turn the text around it (direction overrides and isolates) or break its line: never in a name. */
 const TURNING = /[\u202A-\u202E\u2066-\u2069\u2028\u2029]/u;
