@@ -1079,12 +1079,14 @@ export class RecordStore {
   }
 
   /**
-   * What a once-only write whose transaction failed answers. Its note met the note of another delivery of the same
-   * action, which committed first: everything this delivery wrote was rolled back, and the answer is that delivery's
-   * record. Any other error is thrown as it is.
+   * What a once-only write whose transaction failed answers. When another delivery of the same action committed first,
+   * everything this delivery wrote was rolled back, and the answer is that delivery's record: whether this one then met
+   * that delivery's note, or was refused for what it found once that delivery's write was made (a sum it brought near
+   * what a number field holds). So the note is asked again on any refusal before it is answered. Any other error is
+   * thrown as it is.
    */
   private async lostRace(watch: WriteWatcher, cause: WriteCause, err: unknown): Promise<OnceWrite> {
-    if (isUniqueViolation(err) && (err as { constraint?: unknown }).constraint === 'automation_effects_pkey') {
+    if ((isUniqueViolation(err) && (err as { constraint?: unknown }).constraint === 'automation_effects_pkey') || err instanceof AppError) {
       const done = await this.guarded(() => watch.applied(cause));
       if (done) return { id: done.recordId, label: '', already: true };
     }
@@ -1131,7 +1133,8 @@ export class RecordStore {
     const view = await this.decide(ctx, table, 'view');
     const rid = recordId(id);
     const fields = this.visibleFields(table, decision);
-    const adds = Object.entries(change.add);
+    // An amount is trimmed as a person's number is; what is not text is refused below as it is.
+    const adds = Object.entries(change.add).map(([fieldId, amount]) => [fieldId, typeof amount === 'string' ? amount.trim() : amount] as const);
     const addProblems: Record<string, string> = {};
     for (const [fieldId, amount] of adds) {
       const field = fields.find((f) => f.id === fieldId);

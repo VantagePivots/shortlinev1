@@ -1,12 +1,18 @@
 import type { AutomationInput, RunOutcome } from '@shortline/shared';
 import { authorize } from '../src/access/authorize.js';
-import { Worker } from '../src/automations/worker.js';
+import { automationContext } from '../src/access/context.js';
+import { runClaimed } from '../src/automations/run.js';
+import { Worker, claimNext, type WorkerDeps } from '../src/automations/worker.js';
+import { AppError } from '../src/errors.js';
 import { RecordStore } from '../src/records/store.js';
 import { addField } from '../src/schema/service.js';
+import { qualified } from '../src/tenant/names.js';
 import { NOW, addNet, buildFarm, closeDone, type Farm } from './farm.js';
 import { trackHarnesses } from './harness.js';
 
 const makeHarness = trackHarnesses();
+const RUN_TOO_DEEP = 'Not run: automations had already set each other off three deep, and a chain stops there.';
+const TOO_SLOW = 'That took too long. Try again. If this table has long formulas, shortening or removing one will help.';
 /** Every run, oldest first: its automation, status, note and what each action did. */
 const log = async (m: Farm) => (await m.h.pool.query<{ name: string; status: string; note: string | null; outcomes: RunOutcome[]; depth: number }>(
   `select a.name, r.status, r.note, r.outcomes, r.depth from core.automation_runs r join core.automations a on a.id = r.automation_id order by r.id`,
@@ -233,4 +239,248 @@ test('an automation deleted while its run is under way: the action\'s write is u
   expect(await w.drain()).toBe(1);
   expect([await log(m), errors]).toEqual([[], []]);
   expect(await exact(m, m.units, m.r.north.id, m.f.inventory)).toBe('1000');
+});
+
+test('twenty failed runs in a row turn an automation off, saying why; a run that is done starts the count again', async () => {
+  const m = await buildFarm(makeHarness);
+  const a = await m.automate(m.loads, 'Add net', addNet(m));
+  for (let n = 0; n < 19; n++) await load(m, '100', null);
+  await m.h.worker.drain();
+  expect(await state(m, a.id)).toEqual({ enabled: true, off_reason: null, failed_in_a_row: 19 });
+  await load(m, '100');
+  await m.h.worker.drain();
+  expect((await state(m, a.id)).failed_in_a_row).toBe(0);
+  for (let n = 0; n < 20; n++) await load(m, '100', null);
+  await m.h.worker.drain();
+  expect(await state(m, a.id)).toEqual({ enabled: false, off_reason: 'failures', failed_in_a_row: 20 });
+  // Off, it is set off by nothing; a run queued before it went off says so and is not a failure.
+  await load(m, '100');
+  expect(await m.h.worker.drain()).toBe(0);
+  await m.h.pool.query('update core.automations set enabled = true where id = $1', [a.id]);
+  await load(m, '100');
+  await m.h.pool.query('update core.automations set enabled = false where id = $1', [a.id]);
+  await m.h.worker.drain();
+  expect((await log(m)).at(-1)).toEqual(['Add net', 'stopped', 'Not run: the automation was turned off before this could run.', []]);
+  expect((await state(m, a.id)).failed_in_a_row).toBe(20);
+});
+
+test('a run left running by a server that stopped is taken again after ten minutes, and what it had done is not done twice', async () => {
+  const m = await buildFarm(makeHarness);
+  const a = await m.automate(m.loads, 'Add net', addNet(m));
+  const made = await load(m, '80000.1');
+  // The first delivery: claimed, its one action's write committed, and then the server stopped before the result was written.
+  const run = (await claimNext(m.h.pool))!;
+  const stored = (await m.h.pool.query('select definition from core.automations where id = $1', [a.id])).rows[0].definition;
+  await m.store.changeFor(automationContext(m.ctx.accountId, m.appId, a.id), m.units, m.r.north.id, { set: {}, add: { [m.f.inventory]: '50000.1' } },
+    { runId: run.id, actionId: stored.actions[0].id, automationId: a.id, depth: 1, forRecord: { tableId: m.loads.id, recordId: made.id } });
+  expect([run.tries, await m.h.worker.drain()]).toEqual([1, 0]);                       // claimed a moment ago: it is left alone
+  await m.h.pool.query(`update core.automation_runs set claimed_at = now() - interval '9 minutes'`);
+  expect(await m.h.worker.drain()).toBe(0);
+  await m.h.pool.query(`update core.automation_runs set claimed_at = now() - interval '11 minutes'`);
+  expect(await m.h.worker.drain()).toBe(1);
+  expect(await log(m)).toEqual([['Add net', 'done', null, ['done: Already done on an earlier try.']]]);
+  expect(await exact(m, m.units, m.r.north.id, m.f.inventory)).toBe('51000.1');
+});
+
+test('two workers at once, 40 runs: each run is run once', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.loads, 'Add net', addNet(m));
+  for (let n = 0; n < 40; n++) await load(m, '30001');
+  const second = new Worker({ pool: m.h.pool, mailer: m.h.mailer, now: () => NOW, log: { warn: () => undefined, error: () => undefined },
+    store: new RecordStore(m.h.pool, authorize, { watch: m.h.outbox, now: () => NOW }) });
+  const ran = await Promise.all([m.h.worker.drain(), second.drain()]);
+  expect(ran[0]! + ran[1]!).toBe(40);
+  expect(await exact(m, m.units, m.r.north.id, m.f.inventory)).toBe('1040');
+  expect((await log(m)).every((r) => r[1] === 'done')).toBe(true);
+});
+
+test('two automations that set each other off stop three deep, and the fourth is in the log as stopped', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'Order to history', { trigger: { kind: 'added' },
+    actions: [{ id: '', kind: 'add', tableId: m.history.id, values: [{ fieldId: m.f.hMachine, source: { from: 'fixed', value: { id: m.r.jd.id, label: null } } }] }] });
+  await m.automate(m.history, 'History to order', { trigger: { kind: 'added' },
+    actions: [{ id: '', kind: 'add', tableId: m.orders.id, values: [{ fieldId: m.f.title, source: { from: 'fixed', value: 'Again' } }] }] });
+  await m.store.create(m.ctx, m.orders, { [m.f.title]: 'First' });
+  expect(await m.h.worker.drain()).toBe(3);
+  expect((await m.h.pool.query('select a.name, r.status, r.depth, r.note from core.automation_runs r join core.automations a on a.id = r.automation_id order by r.id')).rows).toEqual([
+    { name: 'Order to history', status: 'done', depth: 1, note: null }, { name: 'History to order', status: 'done', depth: 2, note: null },
+    { name: 'Order to history', status: 'done', depth: 3, note: null },
+    { name: 'History to order', status: 'stopped', depth: 4, note: 'Not run: automations had already set each other off three deep, and a chain stops there.' }]);
+  expect([(await m.store.list(m.ctx, m.orders, {})).items.length, (await m.store.list(m.ctx, m.history, {})).items.length]).toEqual([2, 2]);
+});
+
+test('a run that meets a busy database waits and is tried again, three times in all; a fault of the code fails it in plain words and is logged', async () => {
+  const m = await buildFarm(makeHarness, { statementTimeoutMs: 300 });
+  const a = await m.automate(m.loads, 'Add net', addNet(m));
+  await load(m, '100');
+  const holder = await m.h.pool.connect();
+  try {
+    await holder.query('begin');
+    await holder.query(`lock table ${qualified(m.ctx.accountId, m.units.id)} in access exclusive mode`);
+    for (const tries of [1, 2]) {
+      expect(await m.h.worker.drain()).toBe(1);
+      const row = (await m.h.pool.query(`select status, tries, run_after > now() as waits, outcomes from core.automation_runs`)).rows[0];
+      expect(row).toEqual({ status: 'queued', tries, waits: true, outcomes: [] });
+      expect(await m.h.worker.drain()).toBe(0);                                        // not due yet
+      await m.h.pool.query('update core.automation_runs set run_after = now()');
+    }
+    await m.h.worker.drain();
+  } finally {
+    await holder.query('rollback');
+    holder.release();
+  }
+  expect(await log(m)).toEqual([['Add net', 'failed', TOO_SLOW, []]]);
+  expect((await state(m, a.id)).failed_in_a_row).toBe(1);
+
+  const errors: unknown[][] = [];
+  const store = new RecordStore(m.h.pool, authorize, { watch: m.h.outbox, now: () => NOW });
+  store.changeFor = () => Promise.reject(new TypeError('boom'));
+  const faulty = new Worker({ pool: m.h.pool, mailer: m.h.mailer, now: () => NOW, store, log: { warn: () => undefined, error: (...args) => { errors.push(args); } } });
+  await load(m, '100');
+  await faulty.drain();
+  expect((await log(m))[1]).toEqual(['Add net', 'failed', 'Something went wrong running this. Run it again.', []]);
+  expect(errors).toEqual([[{ runId: expect.any(String), err: expect.any(TypeError) }, 'automation run failed unexpectedly']]);
+});
+
+test('busy met inside an action: the run waits 30 seconds a try with what was done kept, is not counted as failed, and after three tries fails that action in the store\'s words', async () => {
+  const m = await buildFarm(makeHarness, { statementTimeoutMs: 300 });
+  const a = await m.automate(m.orders, 'Close finished', closeDone(m));
+  const order = await m.store.create(m.ctx, m.orders, { [m.f.title]: 'Leak', [m.f.machine]: m.r.jd.id, [m.f.status]: 'Done', [m.f.hours]: '6' });
+  const closed = 'done: Changed Leak in Work Orders: Closed on set to 2026-12-10.';
+  const holder = await m.h.pool.connect();
+  try {
+    await holder.query('begin');
+    await holder.query(`lock table ${qualified(m.ctx.accountId, m.history.id)} in access exclusive mode`);
+    for (const tries of [1, 2]) {
+      expect(await m.h.worker.drain()).toBe(1);
+      const row = (await m.h.pool.query(`select status, tries, round(extract(epoch from run_after - now())) as wait, claimed_at, outcomes from core.automation_runs`)).rows[0];
+      expect([row.status, row.tries, Number(row.wait), row.claimed_at, row.outcomes.map((o: RunOutcome) => `${o.status}: ${o.text}`)])
+        .toEqual(['queued', tries, 30 * tries, null, [closed]]);
+      expect((await state(m, a.id)).failed_in_a_row).toBe(0);
+      await m.h.pool.query('update core.automation_runs set run_after = now()');
+    }
+    expect(await m.h.worker.drain()).toBe(1);
+  } finally {
+    await holder.query('rollback');
+    holder.release();
+  }
+  expect(await log(m)).toEqual([['Close finished', 'failed', null, [closed, `failed: ${TOO_SLOW}`]]]);
+  expect((await state(m, a.id)).failed_in_a_row).toBe(1);
+  // The order was closed once, on the first try.
+  expect((await m.store.get(m.ctx, m.orders, order.id)).version).toBe(2);
+  expect((await m.store.list(m.ctx, m.history, {})).items).toHaveLength(0);
+});
+
+test('the three loops the check lets through each stop: an automation that changes its own record once, one that adds to its own table three deep, two tables that change each other three deep', async () => {
+  const runs = async (m: Farm) => (await m.h.pool.query('select a.name, r.status, r.depth, r.note from core.automation_runs r join core.automations a on a.id = r.automation_id order by r.id'))
+    .rows.map((r) => [r.name, r.status, r.depth, r.note]);
+  // Its own record: its own write does not set it off again.
+  const own = await buildFarm(makeHarness);
+  await own.automate(own.loads, 'Add tare', { trigger: { kind: 'changed', fieldIds: [own.f.gross] },
+    actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: own.f.gross, source: { from: 'increase', fieldId: own.f.tare } }] }] });
+  const made = await load(own, '80000');
+  await own.store.update(own.ctx, own.loads, made.id, made.version, { [own.f.gross]: '90000' });
+  expect(await own.h.worker.drain()).toBe(1);
+  expect(await runs(own)).toEqual([['Add tare', 'done', 1, null]]);
+  expect(await exact(own, own.loads, made.id, own.f.gross)).toBe('120000');
+
+  // Its own table: each record it adds sets it off one deeper, and the fourth is stopped.
+  const table = await buildFarm(makeHarness);
+  await table.automate(table.history, 'History again', { trigger: { kind: 'added' },
+    actions: [{ id: '', kind: 'add', tableId: table.history.id, values: [{ fieldId: table.f.hMachine, source: { from: 'fixed', value: { id: table.r.jd.id, label: null } } }] }] });
+  await table.store.create(table.ctx, table.history, { [table.f.hMachine]: table.r.jd.id });
+  expect(await table.h.worker.drain()).toBe(3);
+  expect(await runs(table)).toEqual([
+    ['History again', 'done', 1, null], ['History again', 'done', 2, null], ['History again', 'done', 3, null],
+    ['History again', 'stopped', 4, RUN_TOO_DEEP]]);
+  expect((await table.store.list(table.ctx, table.history, {})).items).toHaveLength(4);
+
+  // Two tables: a load changes its farm unit, which changes its last load, which changes the farm unit again, and there it stops.
+  const two = await buildFarm(makeHarness);
+  const truck = await load(two, '80000');
+  const lastLoad = (await addField(two.h.pool, two.ctx, two.units.id, { name: 'Last load', type: 'link', config: { targetTableId: two.loads.id } })).id;
+  await two.reload();
+  await two.store.update(two.ctx, two.units, two.r.north.id, two.r.north.version, { [lastLoad]: truck.id });
+  await two.automate(two.loads, 'X', { trigger: { kind: 'changed', fieldIds: [] },
+    actions: [{ id: '', kind: 'update', linkFieldId: two.f.unit, values: [{ fieldId: two.f.inventory, source: { from: 'increase', fieldId: two.f.gross } }] }] });
+  await two.automate(two.units, 'Y', { trigger: { kind: 'changed', fieldIds: [] },
+    actions: [{ id: '', kind: 'update', linkFieldId: lastLoad, values: [{ fieldId: two.f.gross, source: { from: 'increase', fieldId: two.f.inventory } }] }] });
+  await two.store.update(two.ctx, two.loads, truck.id, truck.version, { [two.f.gross]: '90000' });
+  expect(await two.h.worker.drain()).toBe(3);
+  expect(await runs(two)).toEqual([['X', 'done', 1, null], ['Y', 'done', 2, null], ['X', 'done', 3, null], ['Y', 'stopped', 4, RUN_TOO_DEEP]]);
+  // 1000 + 90000; 90000 + 91000; 91000 + 181000.
+  expect([await exact(two, two.units, two.r.north.id, two.f.inventory), await exact(two, two.loads, truck.id, two.f.gross)]).toEqual(['272000', '181000']);
+});
+
+const quiet = { warn: () => undefined, error: () => undefined };
+const depsOf = (m: Farm): WorkerDeps => ({ pool: m.h.pool, mailer: m.h.mailer, now: () => NOW, store: m.store, log: quiet });
+
+test('a delivery whose run was taken again meanwhile writes nothing: neither its result nor the count of failed runs', async () => {
+  const m = await buildFarm(makeHarness);
+  const a = await m.automate(m.loads, 'Add net', addNet(m));
+  await load(m, '100', null);                                                          // no farm unit: the run fails
+  const slow = (await claimNext(m.h.pool))!;
+  await m.h.pool.query(`update core.automation_runs set claimed_at = now() - interval '11 minutes'`);
+  const again = (await claimNext(m.h.pool))!;
+  expect([again.id, slow.tries, again.tries]).toEqual([slow.id, 1, 2]);
+  await runClaimed(depsOf(m), slow);
+  expect((await m.h.pool.query('select status, tries, note, outcomes from core.automation_runs')).rows).toEqual([{ status: 'running', tries: 2, note: null, outcomes: [] }]);
+  expect((await state(m, a.id)).failed_in_a_row).toBe(0);
+  await runClaimed(depsOf(m), again);
+  expect(await log(m)).toEqual([['Add net', 'failed', null, ['failed: Farm unit is empty on this record, so there was no record to change.']]]);
+  expect((await state(m, a.id)).failed_in_a_row).toBe(1);
+  // A delivery that was overtaken and met busy does not put the run back to wait either.
+  await m.h.pool.query(`update core.automation_runs set status = 'running', claimed_at = now() - interval '11 minutes', note = null, finished_at = null`);
+  const third = (await claimNext(m.h.pool))!;
+  const store = new RecordStore(m.h.pool, authorize, { watch: m.h.outbox, now: () => NOW });
+  store.readExact = () => Promise.reject(new AppError('busy', TOO_SLOW));
+  await runClaimed({ ...depsOf(m), store }, slow);
+  expect((await m.h.pool.query('select status, tries from core.automation_runs')).rows).toEqual([{ status: 'running', tries: third.tries }]);
+});
+
+test('a run taken again drops what failed and keeps what its actions did: one outcome an action, in the automation\'s order, also when it is stopped before its actions', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'Close finished', closeDone(m));
+  const order = await m.store.create(m.ctx, m.orders, { [m.f.title]: 'No machine', [m.f.status]: 'Done' });
+  await m.h.worker.drain();
+  const closed = 'done: Changed No machine in Work Orders: Closed on set to 2026-12-10.';
+  expect(await log(m)).toEqual([['Close finished', 'failed', null, [closed, 'failed: Not added to Service History. Machine: This field is required.']]]);
+  const stored = async () => (await m.h.pool.query<{ outcomes: RunOutcome[] }>('select outcomes from core.automation_runs')).rows[0]!.outcomes.map((o) => o.status);
+  // Queued again with its failed outcome still stored, as a run put back by hand would be: taking it drops that outcome.
+  await m.h.pool.query(`update core.automation_runs set status = 'queued', finished_at = null`);
+  await m.h.pool.query(`update core.automations set enabled = false`);
+  const run = (await claimNext(m.h.pool))!;
+  expect([run.outcomes.map((o) => o.status), await stored()]).toEqual([['done'], ['done']]);
+  await runClaimed(depsOf(m), run);
+  expect(await log(m)).toEqual([['Close finished', 'stopped', 'Not run: the automation was turned off before this could run.', [closed]]]);
+  // Mended and on: the add is made, and the close is not made again.
+  const now = await m.store.get(m.ctx, m.orders, order.id);
+  await m.store.update(m.ctx, m.orders, order.id, now.version, { [m.f.machine]: m.r.jd.id, [m.f.hours]: '6' });
+  await m.h.pool.query(`update core.automations set enabled = true`);
+  await m.h.pool.query(`update core.automation_runs set status = 'queued', finished_at = null, note = null`);
+  expect(await m.h.worker.drain()).toBe(1);
+  expect(await log(m)).toEqual([['Close finished', 'done', null, [closed, 'done: Added 570 to Service History.']]]);
+  expect((await m.store.get(m.ctx, m.orders, order.id)).version).toBe(now.version + 1);
+});
+
+test('a run queued just as a pass finds nothing left to take is run by that pass, not left for the next poll', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.loads, 'Add net', addNet(m));
+  const w = new Worker(depsOf(m));
+  const runNext = w.runNext.bind(w);
+  let queueOne = true;
+  vi.spyOn(w, 'runNext').mockImplementation(async () => {
+    const took = await runNext();
+    // The run is queued, and the worker nudged, after the pass's claim found nothing and before the pass ends.
+    if (!took && queueOne) {
+      queueOne = false;
+      await load(m, '30001');
+      w.nudge();
+    }
+    return took;
+  });
+  w.start(3_600_000);
+  expect(await w.drain()).toBe(1);
+  await w.stop();
+  expect(await statuses(m)).toEqual(['done']);
 });

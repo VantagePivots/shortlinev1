@@ -13,6 +13,7 @@ import { accountTimeZone } from '../accounts/timeZone.js';
 import { AppError } from '../errors.js';
 import { cellOf, type ExportValue } from '../export/rows.js';
 import { isForeignKeyViolation } from '../lib/common.js';
+import { storeError, type StoreLog } from '../records/store.js';
 import type { WriteCause } from '../records/watch.js';
 import { listTables } from '../schema/service.js';
 import type { ClaimedRun, WorkerDeps } from './worker.js';
@@ -33,6 +34,9 @@ interface Running {
 /** An action's outcome before it is keyed by its action. */
 interface Did { status: 'done' | 'failed'; text: string }
 
+/** How far a run got: the action in hand, and the outcomes written once its actions are reached (until then, its stored ones stand). */
+interface Progress { actionId: string | null; outcomes: RunOutcome[] | null }
+
 const isLinkRef = (v: unknown): v is LinkRef => typeof v === 'object' && v !== null && !Array.isArray(v) && typeof (v as LinkRef).id === 'string';
 const yesNo = (v: boolean): string => (v ? 'Yes' : 'No');
 /** Decimal text with its sign turned: `-0` is never written. */
@@ -43,28 +47,60 @@ const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text
 const runWentWithItsAutomation = (err: unknown): boolean => isForeignKeyViolation(err)
   && String((err as { constraint?: unknown }).constraint ?? '').startsWith('automation_effects');
 
-/** Runs one claimed run to its result, which it writes. It never throws: what goes wrong is the run's result. */
+/**
+ * What a run met answers when it is `busy`: a statement cut off by the time limit, or a clash with a design change, met
+ * in the store (its `busy` answer) or in a statement of the run's own (turned into one as the store turns it). Null for
+ * anything else.
+ */
+function busyWords(err: unknown, log: StoreLog): string | null {
+  const answer = err instanceof AppError ? err : storeError(err, log, 'automation run');
+  return answer instanceof AppError && answer.code === 'busy' ? answer.message : null;
+}
+
+/**
+ * Runs one claimed run to its result, which it writes. It never throws: what goes wrong is the run's result. A run that
+ * meets `busy` is not failed yet: it is put back to wait `busyWaitSeconds` a try, and fails in the store's words once it
+ * has been tried `busyTries` times.
+ */
 export async function runClaimed(deps: WorkerDeps, run: ClaimedRun): Promise<void> {
-  const outcomes: RunOutcome[] = [];
+  const progress: Progress = { actionId: null, outcomes: null };
   let ended: Ended | null;
   try {
-    ended = await carryOut(deps, run, outcomes);
+    ended = await carryOut(deps, run, progress);
   } catch (err) {
-    deps.log.error({ runId: run.id, err }, 'automation run failed unexpectedly');
-    ended = { status: 'failed', note: RUN_MESSAGES.unexpected };
+    const busy = busyWords(err, deps.log);
+    if (busy === null) {
+      deps.log.error({ runId: run.id, err }, 'automation run failed unexpectedly');
+      ended = { status: 'failed', note: RUN_MESSAGES.unexpected };
+    } else if (run.tries < AUTOMATION_LIMITS.busyTries) {
+      try {
+        await putBack(deps, run, progress.outcomes ?? run.outcomes);
+      } catch (putErr) {
+        deps.log.error({ runId: run.id, err: putErr }, 'automation run could not be put back to wait');
+      }
+      return;
+    } else if (progress.actionId !== null && progress.outcomes !== null) {
+      progress.outcomes.push({ actionId: progress.actionId, status: 'failed', text: busy });
+      ended = { status: 'failed', note: null };
+    } else {
+      ended = { status: 'failed', note: busy };
+    }
   }
   // The automation is gone, and its runs with it: there is nothing to write to.
   if (ended === null) return;
   try {
-    await writeResult(deps, run, ended, outcomes);
+    await writeResult(deps, run, ended, progress.outcomes ?? run.outcomes);
   } catch (err) {
     // Left running, the run is taken again once its claim is old, and what it did is not done twice.
     deps.log.error({ runId: run.id, err }, 'automation run result could not be written');
   }
 }
 
-/** Steps 1 to 4: the run's actions, each outcome added to `outcomes` as it is reached. Null when the automation is gone. */
-async function carryOut(deps: WorkerDeps, run: ClaimedRun, outcomes: RunOutcome[]): Promise<Ended | null> {
+/**
+ * Steps 1 to 4: the run's actions, each outcome added to `progress.outcomes` as it is reached, and the action in hand
+ * kept in `progress.actionId`. Null when the automation is gone.
+ */
+async function carryOut(deps: WorkerDeps, run: ClaimedRun, progress: Progress): Promise<Ended | null> {
   const { pool, store } = deps;
   const { rows: [auto] } = await pool.query<{ app_id: string; table_id: string; enabled: boolean; definition: unknown; account_id: string }>(
     `select a.app_id, a.table_id, a.name, a.enabled, a.definition, p.account_id, p.name as app_name, c.name as account_name
@@ -92,7 +128,7 @@ async function carryOut(deps: WorkerDeps, run: ClaimedRun, outcomes: RunOutcome[
   try {
     values = (await store.readExact(ctx, table, run.recordId)).values;
   } catch (err) {
-    if (!(err instanceof AppError)) throw err;
+    if (!(err instanceof AppError) || err.code === 'busy') throw err;
     if (err.code === 'not_found') return { status: 'stopped', note: RUN_MESSAGES.recordGone };
     return { status: 'failed', note: err.message };
   }
@@ -103,6 +139,8 @@ async function carryOut(deps: WorkerDeps, run: ClaimedRun, outcomes: RunOutcome[
     today: () => (day ??= accountTimeZone(pool, auto.account_id).then((zone) => todayIn(zone, now()))),
   };
 
+  const outcomes: RunOutcome[] = [];
+  progress.outcomes = outcomes;
   for (const [n, action] of checked.automation.actions.entries()) {
     const actionId = action.id === '' ? String(n) : action.id;
     const earlier = run.outcomes.find((o) => o.actionId === actionId && o.status === 'done');
@@ -114,12 +152,14 @@ async function carryOut(deps: WorkerDeps, run: ClaimedRun, outcomes: RunOutcome[
       runId: run.id, actionId, automationId: run.automationId, depth: run.depth, forRecord: { tableId: table.id, recordId: run.recordId },
     };
     let did: Did;
+    progress.actionId = actionId;
     try {
       did = await act(running, action, cause);
     } catch (err) {
       if (runWentWithItsAutomation(err)) return null;
       throw err;
     }
+    progress.actionId = null;
     outcomes.push({ actionId, ...did });
     if (did.status === 'failed') return { status: 'failed', note: null };
   }
@@ -234,9 +274,9 @@ async function fixedText(r: Running, v: string | boolean | LinkRef | null, field
   return record?.label ?? v.id;
 }
 
-/** What the store refused, as the action's failure says it; anything that is not a refusal is thrown on. */
+/** What the store refused, as the action's failure says it; anything that is not a refusal, and `busy`, is thrown on. */
 function refused(err: unknown, target: TableDef, kind: 'add' | 'update'): string {
-  if (!(err instanceof AppError)) throw err;
+  if (!(err instanceof AppError) || err.code === 'busy') throw err;
   const fields = Object.entries(err.fields ?? {});
   if (err.code === 'invalid' && fields.length > 0) {
     const problems = fields.map(([id, message]) => [target.fields.find((f) => f.id === id)?.name ?? id, message] as const);
@@ -247,16 +287,30 @@ function refused(err: unknown, target: TableDef, kind: 'add' | 'update'): string
 }
 
 /**
- * Step 5: the run's result, written only while it is still this worker's running run. Then, as a statement of its own,
- * a run done starts its automation's count of failed runs again, and a run failed adds one to it, turning the automation
- * off at `AUTOMATION_LIMITS.failuresToOff`. A stopped run counts as neither.
+ * A run that met `busy`, back to wait: due again `busyWaitSeconds` times its tries from now, with what its actions did so
+ * far. Like its result, it is written only while the run is still this delivery's (running, and taken no more times).
  */
-async function writeResult(deps: WorkerDeps, run: ClaimedRun, ended: Ended, outcomes: RunOutcome[]): Promise<void> {
+async function putBack(deps: WorkerDeps, run: ClaimedRun, outcomes: readonly RunOutcome[]): Promise<void> {
+  await deps.pool.query(
+    `update core.automation_runs
+        set status = 'queued', run_after = now() + make_interval(secs => $2::int * tries), outcomes = $3::jsonb, claimed_at = null
+      where id = $1 and status = 'running' and tries = $4`,
+    [run.id, AUTOMATION_LIMITS.busyWaitSeconds, JSON.stringify(outcomes), run.tries],
+  );
+}
+
+/**
+ * Step 5: the run's result, written only while it is still this delivery's: running, and not taken again since (a
+ * delivery that was overtaken writes nothing). Then, as a statement of its own, a run done starts its automation's count
+ * of failed runs again, and a run failed adds one to it, turning the automation off at `AUTOMATION_LIMITS.failuresToOff`.
+ * A stopped run counts as neither.
+ */
+async function writeResult(deps: WorkerDeps, run: ClaimedRun, ended: Ended, outcomes: readonly RunOutcome[]): Promise<void> {
   const { pool } = deps;
   const written = await pool.query(
     `update core.automation_runs set status = $2, note = $3, outcomes = $4::jsonb, finished_at = now(), claimed_at = null
-      where id = $1 and status = 'running'`,
-    [run.id, ended.status, ended.note, JSON.stringify(outcomes)],
+      where id = $1 and status = 'running' and tries = $5`,
+    [run.id, ended.status, ended.note, JSON.stringify(outcomes), run.tries],
   );
   if (!written.rowCount) return;
   if (ended.status === 'done') {

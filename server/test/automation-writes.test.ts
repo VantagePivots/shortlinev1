@@ -4,7 +4,7 @@ import { automationContext, resolveAppContext } from '../src/access/context.js';
 import { RecordStore } from '../src/records/store.js';
 import type { WriteCause } from '../src/records/watch.js';
 import { addField } from '../src/schema/service.js';
-import { qualified } from '../src/tenant/names.js';
+import { columnName, qualified, quoteIdent } from '../src/tenant/names.js';
 import { addNet, buildFarm, person, type Farm } from './farm.js';
 import { storedFile } from './files.js';
 import { trackHarnesses } from './harness.js';
@@ -208,4 +208,47 @@ test('a write for a run is made only under its automation\'s own context, by a s
   const unwatched = new RecordStore(m.h.pool, authorize);
   await expect(unwatched.changeFor(automationContext(m.ctx.accountId, m.appId, a.id), m.units, m.r.north.id, change, cause)).rejects.toMatchObject(mistake);
   expect([await inventory(m), (await m.h.pool.query('select 1 from core.automation_effects')).rowCount]).toEqual(['1000', 0]);
+});
+
+test('two deliveries racing when the first brings a sum near what a number field holds, 20 times: the second answers that the write was made, not that the number is too large', async () => {
+  const m = await buildFarm(makeHarness);
+  const a = await m.automate(m.loads, 'Add net', addNet(m));
+  const auto = automationContext(m.ctx.accountId, m.appId, a.id);
+  const units = qualified(m.ctx.accountId, m.units.id);
+  const waiting = async () => (await m.h.pool.query<{ n: number }>(
+    `select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rows[0]!.n;
+  for (let round = 1; round <= 20; round++) {
+    await m.h.pool.query(`update ${units} set ${quoteIdent(columnName(m.f.inventory))} = 999999999999000 where id = $1`, [m.r.north.id]);
+    const cause = await running(m, a.id);
+    const holder = await m.h.pool.connect();
+    let twice: Promise<PromiseSettledResult<{ already: boolean }>[]>;
+    try {
+      await holder.query('begin');
+      await holder.query(`select 1 from ${units} where id = $1 for no key update`, [m.r.north.id]);
+      twice = Promise.allSettled([1, 2].map(() => m.store.changeFor(auto, m.units, m.r.north.id, { set: {}, add: { [m.f.inventory]: '500' } }, cause)));
+      // Both deliveries have asked whether the action was made, found it was not, and wait on the record.
+      let polls = 0;
+      while ((await waiting()) < 2 && polls < 20_000) polls += 1;
+      expect(await waiting()).toBe(2);
+    } finally {
+      await holder.query('commit');
+      holder.release();
+    }
+    const answers = (await twice).map((r) => (r.status === 'fulfilled' ? r.value.already : (r.reason as Error).message));
+    expect(answers.sort()).toEqual([false, true]);
+    expect(await inventory(m)).toBe('999999999999500');
+  }
+});
+
+test('an amount an automation adds is trimmed as a person\'s number is', async () => {
+  const m = await buildFarm(makeHarness);
+  const a = await m.automate(m.loads, 'Add net', addNet(m));
+  const auto = automationContext(m.ctx.accountId, m.appId, a.id);
+  const add = async (amount: string) => m.store.changeFor(auto, m.units, m.r.north.id, { set: {}, add: { [m.f.inventory]: amount } }, await running(m, a.id));
+  await add(' 5 ');
+  await add('\t-0.5\n');
+  expect(await inventory(m)).toBe('1004.5');
+  // A person's blank number is no value; an amount must be one.
+  for (const junk of ['   ', ' 1 2 ']) await refused(add(junk), { [m.f.inventory]: 'Enter a number' });
+  expect(await inventory(m)).toBe('1004.5');
 });

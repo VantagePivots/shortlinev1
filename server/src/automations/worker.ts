@@ -24,13 +24,19 @@ export interface ClaimedRun {
 
 const POLL_MS = 5_000;
 
-/** Takes the oldest run that is waiting and due, or was left running more than `AUTOMATION_LIMITS.claimMinutes` ago; null when there is none. */
+/**
+ * Takes the oldest run that is waiting and due, or was left running more than `AUTOMATION_LIMITS.claimMinutes` ago; null
+ * when there is none. What an earlier try's actions did stays with the run; what failed is dropped as it is taken, since
+ * each action reached writes its outcome anew.
+ */
 export async function claimNext(pool: Pool): Promise<ClaimedRun | null> {
   const { rows } = await pool.query<{
     id: string; automation_id: string; record_id: string | null; event: TriggerKind; due_key: string | null; depth: number;
     tries: number; attempt: number; judged: boolean; outcomes: RunOutcome[];
   }>(
-    `update core.automation_runs set status = 'running', claimed_at = now(), tries = tries + 1
+    `update core.automation_runs set status = 'running', claimed_at = now(), tries = tries + 1,
+            outcomes = coalesce((select jsonb_agg(o order by n) from jsonb_array_elements(outcomes) with ordinality as e(o, n)
+                                  where o->>'status' = 'done'), '[]'::jsonb)
       where id = (select id from core.automation_runs
                    where (status = 'queued' and run_after <= now())
                       or (status = 'running' and claimed_at < now() - make_interval(mins => $1))
@@ -57,6 +63,8 @@ export class Worker {
   private timer: ReturnType<typeof setInterval> | null = null;
   /** Set while `stop` waits: the pass ends once the run in hand has its result. */
   private halting = false;
+  /** A nudge came while a pass was going: the pass looks once more before it ends, so a run queued as it ends is not left for the poll. */
+  private nudged = false;
 
   constructor(private readonly deps: WorkerDeps) {}
 
@@ -70,6 +78,11 @@ export class Worker {
     if (this.pass) return this.pass;
     const pass = this.loop().finally(() => {
       this.pass = null;
+      // A nudge between the pass's last look and its end starts the next pass.
+      if (this.nudged) {
+        this.nudged = false;
+        this.nudge();
+      }
     });
     this.pass = pass;
     return pass;
@@ -85,7 +98,9 @@ export class Worker {
 
   /** A run was queued in this process: a pass starts now, unless one is going or the worker is not started. */
   nudge(): void {
-    if (this.started && !this.pass) void this.drain();
+    if (!this.started) return;
+    if (this.pass) this.nudged = true;
+    else void this.drain();
   }
 
   /**
@@ -116,6 +131,8 @@ export class Worker {
   private async loop(): Promise<number> {
     let ran = 0;
     while (!this.halting) {
+      // A nudge from here on may be for a run this look does not see.
+      this.nudged = false;
       let took: boolean;
       try {
         took = await this.runNext();
@@ -123,8 +140,8 @@ export class Worker {
         this.deps.log.warn({ pgCode: pgCode(err) ?? '', pgMessage: reasonOf(err) }, 'automation worker could not take a run');
         break;
       }
-      if (!took) break;
-      ran += 1;
+      if (took) ran += 1;
+      else if (!this.nudged) break;
     }
     return ran;
   }
