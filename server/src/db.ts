@@ -49,16 +49,55 @@ function withStartupOptions(databaseUrl: string, options: string): pg.PoolConfig
   return { ...(parsed as pg.PoolConfig), options: own ? `${own} ${options}` : options };
 }
 
-export async function withTransaction<T>(pool: Pool, fn: (c: PoolClient) => Promise<T>): Promise<T> {
-  const client = await pool.connect();
+/**
+ * The pool, or a client inside a transaction `withTransaction` or `transactionOn` opened: what a call that may be part
+ * of a larger change is given.
+ */
+export type Db = Pool | PoolClient;
+
+/** The clients `transactionOn` holds a transaction open on, for `withTransaction` or for a caller's own connection. */
+const open = new WeakSet<PoolClient>();
+const isPool = (db: Db): db is Pool => db instanceof pg.Pool;
+
+/** Whether `db` is a client inside a transaction `withTransaction` or `transactionOn` opened. */
+export const inTransaction = (db: Db): boolean => !isPool(db) && open.has(db);
+
+/**
+ * Runs `fn` in a transaction on a connection the caller holds and that is in no transaction: begun here, committed when
+ * `fn` resolves, rolled back when it throws. The connection stays the caller's, with whatever its session holds (an
+ * advisory lock). `withTransaction` given that client while `fn` runs joins the transaction.
+ */
+export async function transactionOn<T>(client: PoolClient, fn: (c: PoolClient) => Promise<T>): Promise<T> {
+  if (open.has(client)) throw new Error('a transaction is already open on this client');
+  await client.query('begin');
+  open.add(client);
   try {
-    await client.query('begin');
     const result = await fn(client);
+    open.delete(client);
     await client.query('commit');
     return result;
   } catch (err) {
+    open.delete(client);
     await client.query('rollback').catch(() => undefined);
     throw err;
+  }
+}
+
+/**
+ * Runs `fn` in a transaction. Given the pool, it opens one on a connection of its own, commits when `fn` resolves and
+ * rolls back when it throws. Given a client that is inside a transaction this function or `transactionOn` opened, it
+ * joins it: `fn` runs on that client, nothing is begun or committed, and what `fn` throws is thrown on, for the
+ * transaction's owner to roll back. A client that is not inside such a transaction is refused: its statements would
+ * each commit on their own.
+ */
+export async function withTransaction<T>(db: Db, fn: (c: PoolClient) => Promise<T>): Promise<T> {
+  if (!isPool(db)) {
+    if (!open.has(db)) throw new Error('a client outside a transaction was given where a transaction is joined');
+    return fn(db);
+  }
+  const client = await db.connect();
+  try {
+    return await transactionOn(client, fn);
   } finally {
     client.release();
   }

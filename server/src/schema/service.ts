@@ -61,18 +61,21 @@ const formsWouldStop = (names: string[]) => invalid({ required: `These forms wou
 const calculatedRequired = () => invalid({ required: "A calculated field can't be required" });
 
 /**
- * A transaction for a design change. An insert that finds its app or table deleted by a call that got there first
- * fails its foreign key; that is the same as the app or table not being there. A deadlock Postgres broke by rolling
- * this call back is a clash with another change, answered as one, and so is a statement cancelled for running past the
- * statement timeout: in a design change that is a wait for another change's locks.
+ * What a design change's database error is answered as. An insert that finds its app or table deleted by a call that
+ * got there first fails its foreign key; that is the same as the app or table not being there. A deadlock Postgres
+ * broke by rolling this call back is a clash with another change, answered as one, and so is a statement cancelled for
+ * running past the statement timeout: in a design change that is a wait for another change's locks. Anything else is
+ * answered as it is.
  */
+export const designError = (err: unknown): unknown =>
+  (isForeignKeyViolation(err) ? notFound() : isDeadlock(err) || isQueryCanceled(err) ? appChanging() : err);
+
+/** A transaction for a design change, its database errors answered by `designError`. */
 export async function designTransaction<T>(pool: Pool, fn: (client: PoolClient) => Promise<T>): Promise<T> {
   try {
     return await withTransaction(pool, fn);
   } catch (err) {
-    if (isForeignKeyViolation(err)) throw notFound();
-    if (isDeadlock(err) || isQueryCanceled(err)) throw appChanging();
-    throw err;
+    throw designError(err);
   }
 }
 
