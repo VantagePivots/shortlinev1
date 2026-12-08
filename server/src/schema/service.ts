@@ -37,6 +37,10 @@
 // an app, a table or a field. The run's transaction then takes its target table's core.tables row for share (a new
 // table's run takes none: it makes the table), so a design change of that table waits for the run, and the run
 // compares the table's fields with those it was built from before it adds a line.
+// A role's save and a formula's change take every core.tables row of the app, so they wait behind a running import into
+// any table of that app; past the statement limit such a call is answered as busy (`appChanging`). In turn a run whose
+// table row such a waiting call already holds (it took the rows of smaller id first) waits behind that call, and past
+// the same limit is answered as busy and adds nothing. One waits for the other; neither deadlocks.
 // A check's, a new reading's or a discard's write of an import row whose statement began
 // just before a run's claim committed can find the row held by the run's work; it waits for it at most a short lock
 // timeout, then reads the row again. An import's insert takes only what its foreign keys take: its account's and its

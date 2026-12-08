@@ -63,6 +63,28 @@ const DELIVERED: string[][] = [['00123', '10/3/2025', 'Potatoes', '25.06', 'yes'
 /** `n` deliveries, every one ready, of two crops. */
 const manyDeliveries = (n: number) => Array.from({ length: n }, (_, i) => [`D-${i}`, '2025-10-03', i % 2 ? 'Potatoes' : 'Sweet corn', String(20 + (i % 7)), '']);
 
+/** Let go once the `at`th statement the test's connections send that `which` picks has been sent. */
+function whenSent(which: RegExp, at = 1): Promise<void> {
+  const sent = gate();
+  const query = pg.Client.prototype.query;
+  let seen = 0;
+  vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+    const text = typeof args[0] === 'string' ? args[0] : String((args[0] as { text?: unknown })?.text);
+    const result = (query as (...a: unknown[]) => unknown).apply(this, args);
+    if (which.test(text) && ++seen === at) sent.release();
+    return result;
+  } as typeof query);
+  return sent.held;
+}
+
+/**
+ * Once a statement has been sent that must wait for a lock another transaction holds: asks until it is seen waiting,
+ * with no limit of its own (the statement cannot get its lock until the test lets the holder go).
+ */
+async function someoneWaits(h: Parameters<typeof lockWaits>[0]): Promise<void> {
+  while ((await lockWaits(h)) < 1);
+}
+
 /** Refuses the `at`th statement the test's connections send that `which` picks, as a deadlock Postgres broke would end it. */
 function failing(which: RegExp, at: number) {
   const query = pg.Client.prototype.query;
@@ -288,8 +310,10 @@ test('a choice taken off a field after the run read the table is seen by the run
   // Sent while the run adds: the change waits for the table's row, which the run holds until it has committed.
   const late = holding('add');
   await late.reached;
+  const lockSent = whenSent(/from core\.tables where id = .* for update/);
   const change = updateField(s.h.pool, s.ctx, grade, { options: ['No. 1', 'No. 2', 'No. 3'] });
-  await vi.waitFor(async () => expect(await lockWaits(s.h)).toBeGreaterThanOrEqual(1), { timeout: 5000 });
+  await lockSent;
+  await someoneWaits(s.h);
   late.release();
   expect(await late.running).toMatchObject({ state: 'imported', result: { added: 2 } });
   expect((await change).options).toEqual(['No. 1', 'No. 2', 'No. 3']);
@@ -668,11 +692,14 @@ test('a new table from a file sent twice at once is made once; two imports makin
   const [one, two] = [await deliveries(DELIVERED, 'Sales'), await deliveries(DELIVERED, 'Sales')];
   const [objects, fields] = [await schemaObjects(), await allFields()];
   // One account reads one file at a time in a server process: the two runs are two processes' (a read slot each).
-  // Each run is held once its table is made, until the other is seen waiting on it: the two overlap.
+  // Each run is held once its table is made, until the other has sent its own table's insert and is seen waiting on
+  // the first: the two overlap.
   const tableMade = gate();
+  const secondInsert = whenSent(/^\s*insert into core\.tables/, 2);
   class Waits extends RecordStore {
     override async bulkAdd(...a: Parameters<RecordStore['bulkAdd']>): Promise<BulkAdd> {
-      await vi.waitFor(async () => expect(await lockWaits(s.h)).toBeGreaterThanOrEqual(1), { timeout: 10_000 });
+      await secondInsert;
+      await someoneWaits(s.h);
       tableMade.release();
       return super.bulkAdd(...a);
     }
