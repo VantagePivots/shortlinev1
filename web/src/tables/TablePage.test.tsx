@@ -656,8 +656,9 @@ test('a table deleted while the page moved on to a table of another app drops th
   gate.release();
   // The deleted table's app, not the one the page had moved on to.
   await screen.findByRole('heading', { name: 'App app1' });
+  // The deleted table is dropped as the page that showed it goes, which may be a moment after the app's page is drawn.
+  await vi.waitFor(() => expect(client.getQueryData(tableKey('t1'))).toBeUndefined());
   expect([client.getQueryState(tablesKey('app1'))?.isInvalidated, client.getQueryState(tablesKey('app2'))?.isInvalidated]).toEqual([true, false]);
-  expect(client.getQueryData(tableKey('t1'))).toBeUndefined();
   expect(client.getQueryData(tableKey('t8'))).toEqual(other);
 });
 

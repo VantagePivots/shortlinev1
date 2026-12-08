@@ -1492,7 +1492,10 @@ async function haulingApp(page: Page) {
     f: { unitName, inventory, ticket, unit, gross, tare, net, title, machine, status, due, closedOn, hours, total, hMachine, hCost } };
 }
 
-/** Waits until every run of the app that is waiting has been run. The API of the browser tests runs its own worker; this only waits for it. */
+/**
+ * Runs every run of the app that is waiting, at once, with the API's worker, and waits until none is going or due (a
+ * development route). A run waited for through this would have been run by it even if the API never started its worker.
+ */
 const settle = (page: Page, app: string) => api<{ ran: number }>(page, 'POST', '/api/dev/automations/settle', { appId: app });
 const noConditions = { match: 'all', conditions: [] };
 /** The stage's first two automations, saved through the API as the designer saves them. */
@@ -2649,8 +2652,8 @@ test.describe(() => {
   test.use({ timezoneId: middayZone() });
   const localDay = (page: Page) => page.evaluate(() => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()));
 
-  test('automations at work: a saved load adds its net to its farm unit, a work order set to Done is closed and written into Service History, and a failed run is run again from the log', async ({ page, request }, info) => {
-    // It builds an app, saves records, waits for the worker three times and opens eight pages; on a loaded machine that has taken 27 s.
+  test('automations at work: a saved load adds its net to its farm unit by the server\'s own worker, a work order set to Done is closed and written into Service History and its hours then changed on the same line, and a failed run is run again from the log', async ({ page, request }, info) => {
+    // It builds an app, saves records, waits for runs four times and opens nine pages; on a loaded machine that has taken 27 s.
     test.setTimeout(90_000);
     await signUpAndOpenShop(page, request, info);
     const made = await haulingApp(page);
@@ -2667,20 +2670,49 @@ test.describe(() => {
     await page.getByLabel('Tare', { exact: true }).fill('30000');
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page).toHaveURL(/\/tables\/[^/]+$/);
-    await settle(page, made.app);
-    // North 40 held 1,000: it now holds the load's net as well.
+    // Nothing here runs it: the server's own worker, told of the save, does. North 40 held 1,000: it comes to hold the
+    // load's net as well, read afresh until it does.
     await page.goto(`/tables/${made.units}/records/${made.north}`);
-    await expect(page.getByLabel('Inventory', { exact: true })).toHaveValue('51000.1');
+    await expect(async () => {
+      await page.reload();
+      await expect(page.getByLabel('Inventory', { exact: true })).toHaveValue('51000.1', { timeout: 2_000 });
+    }).toPass({ timeout: 30_000 });
     // The record page's list of its loads is drawn, with the load just saved, before the picture is taken.
     await expect(page.getByRole('link', { name: 'T-1', exact: true })).toBeVisible();
     await expect(page.getByText('Loading records...')).toHaveCount(0);
     await shot(page, info, 'farm-unit-after-load');
 
-    // The foreman finishes a work order of 6 hours.
+    // The foreman finishes a work order of 6 hours, and then corrects its hours on a page drawn before the automation
+    // closed it: the save goes through, since the automation changed other fields.
     const order = await api<{ id: string; version: number }>(page, 'POST', `/api/tables/${made.orders}/records`,
       { values: { [made.f.title]: 'Hydraulic leak', [made.f.machine]: made.jd, [made.f.status]: 'Open', [made.f.hours]: '6' } });
-    await api(page, 'PATCH', `/api/tables/${made.orders}/records/${order.id}`, { version: order.version, values: { [made.f.status]: 'Done' } });
-    await settle(page, made.app);
+    const orderPath = `/api/tables/${made.orders}/records/${order.id}`;
+    if (isPhone(info)) {
+      // A phone's grid changes nothing, so the record's own page, opened before it was marked Done elsewhere.
+      await page.goto(`/tables/${made.orders}/records/${order.id}`);
+      await expect(page.getByLabel('Hours', { exact: true })).toHaveValue('6');
+      await api(page, 'PATCH', orderPath, { version: order.version, values: { [made.f.status]: 'Done' } });
+      await settle(page, made.app);
+      await page.getByLabel('Hours', { exact: true }).fill('7');
+      await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+      await expect(page).toHaveURL(new RegExp(`/tables/${made.orders}$`));
+    } else {
+      // In the grid: Done, then, once the automation has closed it, Hours on the same line.
+      await page.goto(`/tables/${made.orders}`);
+      const markedDone = page.waitForResponse((r) => r.url().endsWith(orderPath) && r.request().method() === 'PATCH');
+      await page.getByLabel('Status for record 1', { exact: true }).selectOption({ label: 'Done' });
+      expect((await markedDone).status()).toBe(200);
+      await settle(page, made.app);
+      const hoursCell = page.getByLabel('Hours for record 1', { exact: true });
+      await hoursCell.fill('7');
+      await hoursCell.press('Enter');
+      // The answer is the record as the automation left it, with the hours.
+      await expect(page.getByLabel('Closed on for record 1', { exact: true })).toHaveValue(today);
+      await expect(hoursCell).toHaveValue('7');
+      await expect(page.getByRole('alert')).toHaveCount(0);
+      await expect(page.getByText('Not saved', { exact: true })).toHaveCount(0);
+    }
+    await expect.poll(async () => (await api<{ values: Record<string, unknown> }>(page, 'GET', orderPath)).values[made.f.hours]).toBe(7);
     await page.goto(`/tables/${made.orders}/records/${order.id}`);
     await expect(page.getByLabel('Closed on', { exact: true })).toHaveValue(today);
     await shot(page, info, 'work-order-closed');
@@ -2767,13 +2799,15 @@ test.describe(() => {
   }, days);
 
   test('automations by the clock: overdue work orders are emailed at 06:00 in the account\'s time zone, once each, and an email the provider refused is sent when its run is run again', async ({ page, request }, info) => {
+    // It builds an app, designs an automation on its page, brings two mornings and opens five pages; on a loaded machine that has taken 26 s.
+    test.setTimeout(90_000);
     await signUpAndOpenShop(page, request, info);
     const made = await haulingApp(page);
     const today = await localDay(page);
     const to = `foreman+${info.project.name}-${Date.now()}@example.com`;
     const orderOf = (title: string, status: string, due: string) => api<Made>(page, 'POST', `/api/tables/${made.orders}/records`,
       { values: { [made.f.title]: title, [made.f.machine]: made.jd, [made.f.status]: status, [made.f.due]: due } });
-    await orderOf('Hydraulic leak', 'Open', addDays(today, -1));
+    const leak = await orderOf('Hydraulic leak', 'Open', addDays(today, -1));
     await orderOf('Tyres', 'Done', addDays(today, -10));
     await orderOf('Filter', 'Waiting', addDays(today, 1));
 
@@ -2842,19 +2876,30 @@ test.describe(() => {
     await expect(entries).toHaveCount(1);
     await expect(entries.first()).toContainText(`Failed: The email to ${to} could not be sent.`);
     await shot(page, info, 'run-log-failed');
-    // The provider takes mail again; the run is run again from the log, and the email arrives.
+    // The provider takes mail again, and the work order is renamed; the run is run again from the log, on the record as it
+    // is now, and the email arrives.
     await api(page, 'PUT', '/api/dev/mail-refused', { to, refused: false });
+    const leakNow = await api<{ version: number }>(page, 'GET', `/api/tables/${made.orders}/records/${leak.id}`);
+    await api(page, 'PATCH', `/api/tables/${made.orders}/records/${leak.id}`, { version: leakNow.version, values: { [made.f.title]: 'Hydraulic hose leak' } });
     await press(info, entries.first().getByRole('button', { name: 'Run again', exact: true }));
     await expect(page.locator('.run-log [role="status"]')).toHaveText('It will run again shortly.');
     await settle(page, made.app);
     await page.getByLabel('Result', { exact: true }).selectOption({ label: 'Every result' });
     await expect(entries).toHaveCount(4);
     await expect(entries.locator('.run-status')).toHaveText(['Done', 'Done', 'Done', 'Done']);
-    expect((await read()).subject).toBe('Overdue: Hydraulic leak');
+    await expect(entries.first()).toContainText(`Done: Sent to ${to}.`);
+    expect((await read()).subject).toBe('Overdue: Hydraulic hose leak');
 
-    // Reopened, the email reads as it was written.
+    // Reopened, the automation reads as it was designed.
     await page.goto(`/apps/${made.app}`);
     await press(info, section.getByRole('link', { name: 'Edit Overdue work orders', exact: true }));
+    await expect(trigger.getByLabel('Runs when', { exact: true }).locator('option:checked')).toHaveText('On a schedule');
+    await expect(trigger.getByLabel('Time of day', { exact: true })).toHaveValue('06:00');
+    for (const [n, fieldName, condition] of [[1, 'Due', 'is before'], [2, 'Status', 'is not']] as const) {
+      const line = page.getByRole('group', { name: `Condition ${n}`, exact: true });
+      await expect(line.getByLabel('Field', { exact: true }).locator('option:checked')).toHaveText(fieldName);
+      await expect(line.getByLabel('Condition', { exact: true }).locator('option:checked')).toHaveText(condition);
+    }
     await expect(page.getByRole('group', { name: 'Action 1', exact: true }).getByLabel('Subject', { exact: true })).toHaveValue('Overdue: {Title}');
     await expect(page.getByRole('group', { name: 'Action 1', exact: true }).getByLabel('Message', { exact: true })).toHaveValue('Machine: {Machine}\nDue: {Due}');
   });
