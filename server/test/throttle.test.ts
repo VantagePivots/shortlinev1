@@ -1,6 +1,6 @@
 // server/test/throttle.test.ts
 import { THROTTLE_MESSAGES } from '@shortline/shared/auth';
-import { THROTTLES, throttle } from '../src/auth/throttle.js';
+import { THROTTLES, networkOf, throttle } from '../src/auth/throttle.js';
 import { purgeOld } from '../src/auth/purge.js';
 import { trackHarnesses, type Harness } from './harness.js';
 
@@ -11,8 +11,8 @@ const refused = (words: string) => [429, { error: { code: 'rate_limited', messag
 const answer = (r: { statusCode: number; json(): unknown }) => [r.statusCode, r.json()];
 
 test('the limits are stated once, and their words say them', () => {
-  expect(Object.values(THROTTLES).map((t) => [t.what, t.limit, t.minutes])).toEqual([['signup-net', 10, 60], ['verify-mail', 3, 60], ['reset-mail', 3, 60], ['invite-account', 20, 60], ['invite-address', 3, 1440]]);
-  expect([THROTTLES.verifyMail.words === THROTTLE_MESSAGES.verifyMail, THROTTLES.resetMail.words === THROTTLE_MESSAGES.resetMail, THROTTLES.signUpNet.words === THROTTLE_MESSAGES.signUp, THROTTLES.inviteAccount.words.includes('20 invitations'), THROTTLES.inviteAddress.words.includes('three times')]).toEqual([true, true, true, true, true]);
+  expect(Object.values(THROTTLES).map((t) => [t.what, t.limit, t.minutes])).toEqual([['signup-net', 10, 60], ['verify-mail', 3, 60], ['reset-mail', 3, 60], ['invite-account', 20, 60], ['invite-address', 3, 1440], ['invite-signup', 3, 1440]]);
+  expect([THROTTLES.verifyMail.words === THROTTLE_MESSAGES.verifyMail, THROTTLES.resetMail.words === THROTTLE_MESSAGES.resetMail, THROTTLES.signUpNet.words === THROTTLE_MESSAGES.signUp, THROTTLES.inviteAccount.words.includes('20 invitations'), THROTTLES.inviteAddress.words.includes('three times'), THROTTLES.inviteSignUp.words === THROTTLES.inviteAddress.words]).toEqual([true, true, true, true, true, true]);
 });
 
 test('a count is kept for its window and its key only', async () => {
@@ -103,24 +103,48 @@ test('a sign-up for an address over the verification throttle is refused, whethe
   expect((await h.pool.query("select count(*)::int as n from core.users where email = 'fresh@example.com'")).rows).toEqual([{ n: 1 }]);
 });
 
-test('a sign-up with the address of someone invited who never joined sends their invitation again, counted, and says nothing of it', async () => {
+test('a sign-up with the address of someone invited who never joined sends their invitation again, counted apart from the owner, and says nothing of it', async () => {
   const h = await makeHarness();
   const o = await h.signUpVerified('dana@example.com');
   await post(h, '/api/account/invites', { email: 'sam@example.com' }, { cookie: o.cookie });
   const sent = async () => (await h.pool.query("select count(*)::int as n from core.mail where kind = 'invite'")).rows[0].n;
+  const counted = async (what: string) => (await h.pool.query('select count(*)::int as n from core.throttle where what = $1 and key = $2', [what, 'sam@example.com'])).rows[0].n;
   expect(await sent()).toBe(1);
   expect((await signup(h, 'sam@example.com')).statusCode).toBe(201);
   expect(await sent()).toBe(2);
-  expect((await h.pool.query("select count(*)::int as n from core.throttle where what = 'invite-address' and key = 'sam@example.com'")).rows).toEqual([{ n: 2 }]);
-  expect((await h.pool.query("select count(*)::int as n from core.throttle where what = 'invite-account'")).rows).toEqual([{ n: 2 }]);
-  // The third is the address's last invitation of the day; the one after it is refused inside, and answers the same.
-  expect((await signup(h, 'sam@example.com')).statusCode).toBe(201);
-  expect(await sent()).toBe(3);
+  expect([await counted('invite-address'), await counted('invite-signup')]).toEqual([1, 1]);
+  // Three sign-ups are all a stranger gets in an hour, and the owner's own allowance is untouched by them.
+  for (let i = 0; i < 2; i += 1) expect((await signup(h, 'sam@example.com')).statusCode).toBe(201);
+  expect(await sent()).toBe(4);
+  expect(answer(await signup(h, 'sam@example.com'))).toEqual(refused(THROTTLE_MESSAGES.verifyMail));
+  // Past the sign-up allowance for the day: the same answer, no mail.
   await h.pool.query("delete from core.throttle where what = 'verify-mail'");
   expect(answer(await signup(h, 'sam@example.com'))).toEqual([201, { ok: true }]);
-  expect(await sent()).toBe(3);
+  expect(await sent()).toBe(4);
+  const sam = (await h.pool.query<{ id: string }>("select id from core.users where email = 'sam@example.com'")).rows[0]!.id;
+  expect((await post(h, `/api/account/invites/${sam}/resend`, {}, { cookie: o.cookie })).statusCode).toBe(204);
+  expect(await counted('invite-address')).toBe(2);
 });
 
+test('a burst of requests for one key lets through exactly the limit', async () => {
+  const h = await makeHarness();
+  for (let round = 0; round < 20; round += 1) {
+    const email = `burst${round}@example.com`;
+    const answers = await Promise.all(Array.from({ length: 10 }, () => post(h, '/api/auth/forgot', { email })));
+    expect(answers.filter((r) => r.statusCode === 202).length, email).toBe(3);
+    expect(answers.filter((r) => r.statusCode === 429).length, email).toBe(7);
+  }
+});
+
+test('a visitor on IPv6 is counted by the first 64 bits of the address, an IPv4-mapped one as its IPv4', async () => {
+  expect(['203.0.113.7', '::ffff:203.0.113.7', '2001:db8:1:2:3:4:5:6', '2001:DB8:1:2::9', '2001:db8::1', 'fe80::1%eth0', '::ffff:7f00:1'].map(networkOf)).toEqual([
+    '203.0.113.7', '203.0.113.7', '2001:0db8:0001:0002::/64', '2001:0db8:0001:0002::/64', '2001:0db8:0000:0000::/64', 'fe80:0000:0000:0000::/64', '127.0.0.1']);
+  const h = await makeHarness({ trustProxy: true });
+  const from = (ip: string) => ({ 'x-forwarded-for': ip });
+  for (let i = 0; i < 10; i += 1) expect((await signup(h, `v${i}@example.com`, from(`2001:db8:5:6:${i}::1`))).statusCode).toBe(201);
+  expect(answer(await signup(h, 'v10@example.com', from('2001:db8:5:6:ffff:1:2:3')))).toEqual(refused(THROTTLE_MESSAGES.signUp));
+  expect((await signup(h, 'w0@example.com', from('2001:db8:5:7::1'))).statusCode).toBe(201);
+});
 test('behind one proxy the visitor is the address the proxy appended, not one the client wrote before it; without a proxy the header is ignored', async () => {
   const behind = await makeHarness({ trustProxy: true });
   expect((await signup(behind, 'p0@example.com', { 'x-forwarded-for': '1.2.3.4, 203.0.113.9' })).statusCode).toBe(201);

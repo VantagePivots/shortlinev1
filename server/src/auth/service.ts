@@ -114,7 +114,7 @@ async function mailTheTaken(deps: AuthDeps, email: string): Promise<void> {
     const person = rows[0];
     if (!person) return;
     if (person.password_hash === null) {
-      await inviteAgain(c, deps.config.publicUrl, { userId: person.id, accountId: person.account_id, accountName: person.account_name });
+      await inviteAgain(c, deps.config.publicUrl, { userId: person.id, accountId: person.account_id, accountName: person.account_name }, 'signup');
       return;
     }
     await queueMail(c, {
@@ -127,13 +127,19 @@ async function mailTheTaken(deps: AuthDeps, email: string): Promise<void> {
 /**
  * Counts one invitation email to `email` and of the account, in the caller's transaction, so the count commits only with
  * the mail. The address's count is by the day, from the start of today in the account's time zone; it comes first, so a
- * mail refused for its address is not counted against the account. Refuses with `rate_limited`.
+ * mail refused for its address is not counted against the account. Refuses with `rate_limited`. An invitation sent again
+ * because someone signed up with the address (`by` 'signup') is counted under a key of its own and not against the
+ * account, so a stranger cannot spend the owner's allowance.
  */
-export async function throttleInvitation(c: PoolClient, accountId: string, email: string): Promise<void> {
+export async function throttleInvitation(c: PoolClient, accountId: string, email: string, by: 'owner' | 'signup' = 'owner'): Promise<void> {
   const { rows } = await c.query<{ start: Date }>(
     `select ((now() at time zone time_zone)::date)::timestamp at time zone time_zone as start from core.accounts where id = $1`,
     [accountId],
   );
+  if (by === 'signup') {
+    await throttle(c, THROTTLES.inviteSignUp, email, undefined, rows[0]?.start);
+    return;
+  }
   await throttle(c, THROTTLES.inviteAddress, email, undefined, rows[0]?.start);
   await throttle(c, THROTTLES.inviteAccount, accountId);
 }
@@ -144,7 +150,7 @@ export async function throttleInvitation(c: PoolClient, accountId: string, email
  * other. A person who joined meanwhile is sent nothing. Whether it was sent.
  */
 export async function inviteAgain(
-  c: PoolClient, publicUrl: string, who: { userId: string; accountId: string; accountName: string },
+  c: PoolClient, publicUrl: string, who: { userId: string; accountId: string; accountName: string }, by: 'owner' | 'signup' = 'owner',
 ): Promise<boolean> {
   await c.query(
     "update core.email_tokens set used_at = now() where user_id = $1 and purpose = 'invite' and used_at is null",
@@ -156,7 +162,7 @@ export async function inviteAgain(
   );
   const person = rows[0];
   if (!person) return false;
-  await throttleInvitation(c, who.accountId, person.email);
+  await throttleInvitation(c, who.accountId, person.email, by);
   const token = newToken();
   await c.query(
     `insert into core.email_tokens (id, user_id, purpose, token_hash, expires_at)
@@ -233,6 +239,7 @@ export async function resetPassword(deps: AuthDeps, token: string, password: str
       [userId, passwordHash],
     );
     const person = rows[0]!;
+    // The person's row is held (above) when their sessions go; a session's renewal never holds a session row while it takes the person's.
     await c.query('delete from core.sessions where user_id = $1', [userId]);
     await c.query('delete from core.login_failures where email = $1', [person.email]);
     await queuePasswordLetter(c, deps.config.publicUrl, { accountId: person.account_id, email: person.email });
@@ -377,12 +384,17 @@ export async function getSessionUser(pool: Pool, token: string | undefined): Pro
   );
   const r = rows[0];
   if (!r) return null;
+  let renewed = false;
   if (r.stale) {
-    await pool.query(
-      `with s as (update core.sessions set expires_at = now() + make_interval(days => $2) where token_hash = $1 returning user_id)
-       update core.users u set last_seen_at = now() from s where u.id = s.user_id`,
+    // Two statements, each committed on its own, so no row lock is held while the next is taken: a reset or a change of
+    // password takes the person's row and then deletes their sessions, the other way round from a renewal that held both.
+    const moved = await pool.query<{ user_id: string }>(
+      `update core.sessions set expires_at = now() + make_interval(days => $2)
+       where token_hash = $1 and expires_at > now() returning user_id`,
       [hash, SESSION_DAYS],
     );
+    renewed = moved.rows.length > 0;
+    if (renewed) await pool.query('update core.users set last_seen_at = now() where id = $1', [moved.rows[0]!.user_id]);
   }
-  return { userId: r.user_id, email: r.email, accountId: r.account_id, accountName: r.account_name, isOwner: r.is_owner, renewed: r.stale };
+  return { userId: r.user_id, email: r.email, accountId: r.account_id, accountName: r.account_name, isOwner: r.is_owner, renewed };
 }

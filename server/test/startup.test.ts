@@ -71,6 +71,8 @@ test('a database address that cannot be read is a problem, and one that can is j
   expect(lines('postgres://shortline:100%zz@db.internal:5432/shortline')).toEqual(['DATABASE_URL cannot be read as an address']);
   expect(lines('not a url')).toEqual(['DATABASE_URL cannot be read as an address']);
   expect(lines('postgres://shortline:shortline@db.internal:5432/shortline')).toEqual(['DATABASE_URL still has the development password']);
+  expect(lines('postgres://shortline@db.internal:5432/shortline?password=shortline')).toEqual(['DATABASE_URL still has the development password']);
+  expect(lines('postgres://shortline@db.internal:5432/shortline?password=a-real-one')).toEqual([]);
   expect(lines('postgres://shortline@db.internal:5432/shortline')).toEqual([]);
 });
 

@@ -11,7 +11,7 @@ import {
   changePassword, forgotPassword, getSessionUser, logIn, logOut, resendVerification, resetPassword, signUp, verifyEmail,
   SESSION_DAYS, type AuthDeps,
 } from './service.js';
-import { THROTTLES, throttle } from './throttle.js';
+import { THROTTLES, networkOf, throttle } from './throttle.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -129,7 +129,7 @@ function cookieOptions(config: AuthDeps['config']) {
 }
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
-const isLoopback = (ip: string): boolean => LOOPBACK.has(ip);
+const isLoopback = (ip: string): boolean => LOOPBACK.has(ip) || networkOf(ip) === '127.0.0.1';
 
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
   app.post('/api/auth/signup', async (req, reply) => {
@@ -137,7 +137,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
     if (!deps.signUpOpen) throw new AppError('forbidden', AUTH_MESSAGES.signUpClosed);
     const body = parse(signUpBody, req.body);
     // A visitor on this machine's own address (no proxy in front, as in development) is not counted.
-    if (!isLoopback(req.ip)) await throttle(deps.pool, THROTTLES.signUpNet, req.ip);
+    if (!isLoopback(req.ip)) await throttle(deps.pool, THROTTLES.signUpNet, networkOf(req.ip));
     await throttle(deps.pool, THROTTLES.verifyMail, body.email);
     await signUp(deps, body);
     deps.mail.nudge();

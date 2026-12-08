@@ -24,10 +24,11 @@ function isExampleAddress(address: string): boolean {
   return domain === 'example.com' || domain === 'example.org' || domain === 'example.net' || domain.endsWith('.example');
 }
 
-/** The password of a database URL, or null when it has none; undefined when the address cannot be read. */
-function passwordOf(databaseUrl: string): string | null | undefined {
+/** The passwords a database URL gives (in its user part, or as `?password=`), or undefined when the address cannot be read. */
+function passwordsOf(databaseUrl: string): string[] | undefined {
   try {
-    return decodeURIComponent(new URL(databaseUrl).password) || null;
+    const url = new URL(databaseUrl);
+    return [decodeURIComponent(url.password), ...url.searchParams.getAll('password')].filter((p) => p !== '');
   } catch {
     return undefined;
   }
@@ -41,9 +42,9 @@ export function productionProblems(config: Config, _env: NodeJS.ProcessEnv): str
   if (config.devMode) return [];
   const found: string[] = [];
   if (!config.publicUrl.startsWith('https://')) found.push('PUBLIC_URL must start with https://');
-  const password = passwordOf(config.databaseUrl);
-  if (password === undefined) found.push('DATABASE_URL cannot be read as an address');
-  else if (password === DEVELOPMENT_PASSWORD) found.push('DATABASE_URL still has the development password');
+  const passwords = passwordsOf(config.databaseUrl);
+  if (passwords === undefined) found.push('DATABASE_URL cannot be read as an address');
+  else if (passwords.includes(DEVELOPMENT_PASSWORD)) found.push('DATABASE_URL still has the development password');
   if (config.smtpUrl === null) found.push('SMTP_URL is required: without it mail only goes to the log');
   if (config.mailFrom !== null && isExampleAddress(config.mailFrom)) found.push('MAIL_FROM is an example address');
   if (config.payments === 'standin') found.push('PAYMENTS=standin is for development: set PAYMENTS=stripe and its variables');
