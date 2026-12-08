@@ -74,6 +74,26 @@ test('saving an automation on again starts its count of failed runs afresh; turn
   expect([on.enabled, on.offReason, (await row(m, a.id)).failed_in_a_row]).toEqual([true, null, 0]);
 });
 
+test('"a record comes to meet the conditions" is refused, under the condition, for one that comes true without a save: a rollup, and Due before today', async () => {
+  const m = await buildFarm(makeHarness);
+  const gross = (await addField(m.h.pool, m.ctx, m.units.id, { name: 'Total gross', type: 'rollup',
+    config: { childTableId: m.loads.id, linkFieldId: m.f.unit, fn: 'sum', targetFieldId: m.f.gross } })).id;
+  await m.reload();
+  const UNSAVED = 'This can become true without the record being saved, so it would be missed. Use a schedule or a date for it.';
+  const reaching = (fieldId: string, op: string, value: unknown) => ({ name: 'Reaches', enabled: true, trigger: { kind: 'reaches' },
+    filter: { match: 'all', conditions: [{ fieldId, op, value }] },
+    actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: m.f.unitName, source: { from: 'fixed', value: 'Full' } }] }] });
+  const post = (tableId: string, payload: object) => m.h.app.inject({ method: 'POST', url: `/api/tables/${tableId}/automations`, headers: { cookie: m.cookie }, payload });
+  const tons = await post(m.units.id, reaching(gross, 'gte', '100000'));
+  expect([tons.statusCode, tons.json()]).toEqual([422, { error: { code: 'invalid', message: 'Some fields need attention', fields: { 'filter.0': UNSAVED } } }]);
+  const late = await post(m.orders.id, { ...closeDone(m), name: 'Late', enabled: true,
+    filter: { match: 'all', conditions: [{ fieldId: m.f.status, op: 'isNot', value: 'Done' }, { fieldId: m.f.due, op: 'before', value: { period: 'today' } }] } });
+  expect([late.statusCode, late.json().error.fields]).toEqual([422, { 'filter.1': UNSAVED }]);
+  expect((await m.h.pool.query('select count(*)::int as n from core.automations')).rows[0].n).toBe(0);
+  // The same conditions on a schedule are judged when it comes round, and are taken.
+  expect((await post(m.orders.id, { ...overdue(m), name: 'Overdue', enabled: true })).statusCode).toBe(201);
+});
+
 test('a body that does not fit is refused by place and writes nothing; names are unique in an app ignoring case; an app holds 50', async () => {
   const m = await buildFarm(makeHarness);
   const net = await m.automate(m.loads, 'Add net', addNet(m));

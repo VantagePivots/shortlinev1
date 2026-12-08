@@ -45,6 +45,7 @@ test('the limits and words of automations are stated once', () => {
     order: "Give every one of this app's automations, each once", tooSlow: 'Finding the records took too long. Narrow the conditions.',
     toPerson: 'Choose a field that holds a person', noMe: 'An automation is not a person, so it has no "me". Choose a person, or is empty.',
     templateField: "A field of files can't be put in an email",
+    comesTrueUnsaved: 'This can become true without the record being saved, so it would be missed. Use a schedule or a date for it.',
   });
   expect(RUN_MESSAGES).toEqual({
     tooDeep: 'Not run: automations had already set each other off three deep, and a chain stops there.',

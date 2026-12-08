@@ -3,11 +3,12 @@ import { LONE_SURROGATE } from './files.js';
 import { FIELD_GONE_NAME, FILTER_MESSAGES, cleanFilter, fieldValueKind, filterProblems, isRecordId } from './filter.js';
 import type { CheckMode } from './filter.js';
 import type { FormulaScope } from './formula/check.js';
+import { formulaRefs, readFormulaConfig } from './formula/check.js';
 import { isPlainFieldType } from './formula/fields.js';
 import { NUMBER_TEXT, echoText } from './formula/limits.js';
 import { EMPTY_GROUP } from './reports.js';
 import type {
-  AutomationAction, AutomationBody, AutomationTrigger, FieldDef, FieldSetting, Filter, LinkRef, MailTo, RunStatus, ScheduleRepeat, TableDef,
+  AutomationAction, AutomationBody, AutomationTrigger, FieldDef, FieldSetting, Filter, FormulaNode, LinkRef, MailTo, RunStatus, ScheduleRepeat, TableDef,
   TriggerKind, ValueSource,
 } from './types.js';
 
@@ -82,6 +83,7 @@ export const AUTOMATION_MESSAGES = {
   toPerson: 'Choose a field that holds a person',
   noMe: 'An automation is not a person, so it has no "me". Choose a person, or is empty.',
   templateField: "A field of files can't be put in an email",
+  comesTrueUnsaved: 'This can become true without the record being saved, so it would be missed. Use a schedule or a date for it.',
 } as const;
 
 const NUMBER_WORDS = ['none', 'one', 'two', 'three', 'four', 'five'];
@@ -526,9 +528,58 @@ function readRepeat(raw: unknown, problems: Problems): ScheduleRepeat | null {
   return null;
 }
 
+/** Whether a formula's tree calls `today()`. */
+function readsToday(ast: FormulaNode): boolean {
+  const stack: FormulaNode[] = [ast];
+  while (stack.length > 0) {
+    const n = stack.pop()!;
+    if (n.k === 'fn') {
+      if (n.fn === 'today') return true;
+      stack.push(...n.args);
+    } else if (n.k === 'op') stack.push(n.a, n.b);
+    else if (n.k === 'neg' || n.k === 'not') stack.push(n.x);
+  }
+  return false;
+}
+
+/**
+ * Whether a field's value can change without its record being saved: a lookup or a rollup (another record changes it),
+ * or a formula that reads one, or reads today, directly or through other formulas of the table. Each field is looked at
+ * once, so a loop ends.
+ */
+function changesUnsaved(field: FieldDef, fields: readonly FieldDef[]): boolean {
+  const byId = new Map(fields.map((f) => [f.id, f]));
+  const seen = new Set<string>();
+  const stack = [field.id];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const f = byId.get(id);
+    if (f?.type === 'lookup' || f?.type === 'rollup') return true;
+    const stored = f?.type === 'formula' ? readFormulaConfig(f.config) : null;
+    if (!stored) continue;
+    if (readsToday(stored.ast)) return true;
+    stack.push(...formulaRefs(stored.ast));
+  }
+  return false;
+}
+
+/**
+ * Whether a condition can come to hold without its record being saved: one on a field whose value can
+ * (`changesUnsaved`), or one that compares with today (a period). `reaches` sees a record only as a save changes it, so
+ * it would never see such a condition come to hold.
+ */
+function comesTrueUnsaved(condition: unknown, fields: readonly FieldDef[]): boolean {
+  const field = fieldOf(fields, own(condition, 'fieldId'));
+  const value = own(condition, 'value');
+  return (field !== undefined && changesUnsaved(field, fields)) || own(value, 'period') !== undefined;
+}
+
 /**
  * The conditions: none when absent; otherwise `filterProblems`, then `is me` and `is not me`, which an automation cannot
- * judge (it is no person). A run with no record takes no condition; `reaches` needs one.
+ * judge (it is no person). A run with no record takes no condition; `reaches` needs one, and takes none that can come
+ * true without a save (`comesTrueUnsaved`).
  */
 function readFilter(raw: unknown, reaches: boolean, ctx: Context, problems: Problems): Filter | null {
   if (raw === undefined) {
@@ -550,7 +601,8 @@ function readFilter(raw: unknown, reaches: boolean, ctx: Context, problems: Prob
     const place = `filter.${n}`;
     const op = own(item(conditions, n), 'op');
     const problem = !Object.hasOwn(conditions, n) ? FILTER_MESSAGES.field
-      : Object.hasOwn(found, place) ? found[place]! : op === 'isMe' || op === 'isNotMe' ? M.noMe : null;
+      : Object.hasOwn(found, place) ? found[place]! : op === 'isMe' || op === 'isNotMe' ? M.noMe
+        : reaches && comesTrueUnsaved(item(conditions, n), ctx.table.fields) ? M.comesTrueUnsaved : null;
     if (problem) {
       problems[place] = problem;
       sound = false;

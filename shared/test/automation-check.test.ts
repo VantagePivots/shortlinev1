@@ -6,7 +6,7 @@ import {
 } from '../src/automations.js';
 import type { StoredAutomation } from '../src/automations.js';
 import { FIELD_GONE_NAME, FILTER_MESSAGES } from '../src/filter.js';
-import type { FieldDef, TableDef } from '../src/types.js';
+import type { FieldDef, FormulaNode, TableDef } from '../src/types.js';
 import { equipment, field, formula, orders, ref, tables, withFields } from './scope.js';
 
 const table = (id: string, name: string, fields: FieldDef[]): TableDef => ({ id, appId: 'app', name, labelFieldId: null, fields });
@@ -204,6 +204,44 @@ test('a person field: its person can be emailed, and "is me" is no condition of 
     ['a person into a choice', { ...toWho, actions: [{ ...toWho.actions[1], values: [{ fieldId: 'status', source: { from: 'field', fieldId: 'who' } }] }] }, crew, { 'actions.0.values.0': M.sourceKind }],
   ];
   for (const [what, body, on, problems] of cases) expect(checkAutomation(body, on, withCrew, 'save'), what).toEqual({ ok: false, problems });
+});
+
+test('"a record comes to meet the conditions" refuses a condition that can come true without the record being saved; the other triggers take it', () => {
+  const day = (n: number): FormulaNode => ({ k: 'num', v: String(n) });
+  const later = withFields(wo,
+    formula('wo', 'duelater', 'Due later', { k: 'op', op: '+', a: ref('due'), b: day(7) }, 'date', '[Due] + 7', 20),
+    formula('wo', 'duelatest', 'Due latest', { k: 'op', op: '+', a: ref('duelater'), b: day(7) }, 'date', '[Due later] + 7', 21),
+    formula('wo', 'age', 'Age', { k: 'op', op: '-', a: { k: 'fn', fn: 'today', args: [] }, b: ref('opened') }, 'number', 'today() - [Opened]', 22),
+    formula('wo', 'aged', 'Aged', { k: 'op', op: '*', a: ref('age'), b: day(2) }, 'number', '[Age] * 2', 23));
+  const withLater = new Map([...all, [later.id, later]]);
+  const reaching = (condition: object) => ({ ...closeDone, filter: { match: 'all', conditions: [{ fieldId: 'status', op: 'is', value: 'Done' }, condition] } });
+  const unseen: [string, object, TableDef][] = [
+    ['a lookup', { fieldId: 'serial', op: 'is', value: 'X1' }, later],
+    ['a formula that reads a lookup', { fieldId: 'duelater', op: 'is', value: { date: '2026-12-10' } }, later],
+    ['a formula that reads one through another formula', { fieldId: 'duelatest', op: 'is', value: { date: '2026-12-10' } }, later],
+    ['a formula that reads today', { fieldId: 'age', op: 'gt', value: '30' }, later],
+    ['a formula that reads today through another formula', { fieldId: 'aged', op: 'gt', value: '30' }, later],
+    ['a comparison with today', { fieldId: 'opened', op: 'before', value: { period: 'today' } }, later],
+    ['a comparison with a period from today', { fieldId: 'opened', op: 'onOrAfter', value: { period: 'lastDays', days: 3 } }, later],
+  ];
+  for (const [what, condition, on] of unseen) {
+    for (const mode of ['save', 'run'] as const) {
+      expect(checkAutomation(reaching(condition), on, withLater, mode), `${what} (${mode})`).toEqual({ ok: false, problems: { 'filter.1': M.comesTrueUnsaved } });
+    }
+    // Saved or on a schedule, the record is judged as it is when the trigger comes: any condition will do.
+    for (const trigger of [{ kind: 'changed', fieldIds: [] }, { kind: 'added' }, { kind: 'schedule', repeat: { every: 'day' }, at: '06:00', each: true }]) {
+      expect(checkAutomation({ ...reaching(condition), trigger }, on, withLater, 'save').ok, `${what} (${trigger.kind})`).toBe(true);
+    }
+  }
+  // A rollup, on the table that rolls up.
+  const fixUp = { trigger: { kind: 'reaches' }, filter: { match: 'all', conditions: [{ fieldId: 'count', op: 'gte', value: '10' }] },
+    actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: 'name', source: { from: 'fixed', value: 'Busy' } }] }] };
+  expect(checkAutomation(fixUp, equipment, all, 'save')).toEqual({ ok: false, problems: { 'filter.0': M.comesTrueUnsaved } });
+  // What only a save of the record changes still does: plain fields, a fixed day, and a formula over plain fields alone.
+  for (const condition of [{ fieldId: 'opened', op: 'before', value: { date: '2026-12-10' } }, { fieldId: 'total', op: 'gt', value: '100' }, { fieldId: 'machine', op: 'notEmpty' }]) {
+    expect(checkAutomation(reaching(condition), later, withLater, 'save').ok, JSON.stringify(condition)).toBe(true);
+  }
+  expect(M.comesTrueUnsaved).toBe('This can become true without the record being saved, so it would be missed. Use a schedule or a date for it.');
 });
 
 test('text the database cannot hold is refused where it was typed', () => {
