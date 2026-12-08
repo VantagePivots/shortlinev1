@@ -16,12 +16,6 @@ export const notAddedText = (lines: number): string => (lines === 1
 /** Under `notAddedText`: until when the problem file can be had, the day and time as the server gives them. */
 export const problemsKeptUntilText = (until: string): string => `The lines with problems can be downloaded until ${until}.`;
 
-/**
- * A finished import's view, with until when its problem file is kept: text ready to show, in the account's time zone,
- * or null when there is none. Optional until every server that answers carries it.
- */
-type DoneView = ImportView & { problemsKeptUntil?: string | null };
-
 /** The result of an import (`/imports/:importId/done`): how many records were added, and where to go next. */
 export function ImportDone() {
   const { importId = '' } = useParams();
@@ -55,7 +49,7 @@ function DoneShell({ view, result, focusHeading }: {
   const heading = useRef<HTMLHeadingElement>(null);
   useFocusOnce(heading, focusHeading);
   const problemLines = view.check?.problemLines ?? 0;
-  const keptUntil = (view as DoneView).problemsKeptUntil;
+  const keptUntil = view.problemsKeptUntil;
   return (
     <section className="page import-done">
       <h1 ref={heading} tabIndex={-1}>Import finished</h1>
@@ -64,7 +58,7 @@ function DoneShell({ view, result, focusHeading }: {
       {problemLines > 0 ? (
         <>
           <p>{notAddedText(problemLines)}</p>
-          {typeof keptUntil === 'string' ? <p>{problemsKeptUntilText(keptUntil)}</p> : null}
+          {keptUntil !== null ? <p>{problemsKeptUntilText(keptUntil)}</p> : null}
           <ProblemsDownload importId={view.id} />
         </>
       ) : null}

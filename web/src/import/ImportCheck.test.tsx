@@ -518,8 +518,8 @@ test('the result says how many lines were not added, in the singular too, and of
 
 test('the result says until when the lines with problems can be downloaded, in the server\'s words, and nothing of it when the server gives no time', async () => {
   expect(problemsKeptUntilText('2026-12-09 14:05')).toBe('The lines with problems can be downloaded until 2026-12-09 14:05.');
-  for (const [until, shown] of [['2026-12-09 14:05', true], [null, false], [undefined, false]] as const) {
-    const view = { ...doneImport, ...(until === undefined ? {} : { problemsKeptUntil: until }) };
+  for (const [until, shown] of [['2026-12-09 14:05', true], [null, false]] as const) {
+    const view: ImportView = { ...doneImport, problemsKeptUntil: until };
     mockApi({ ...base, 'GET /api/imports/imp1': { body: view } });
     const page = renderApp(<App />, '/imports/imp1/done');
     await screen.findByText(notAddedText(12));
@@ -529,7 +529,9 @@ test('the result says until when the lines with problems can be downloaded, in t
 });
 
 test('an import no longer kept says so on the check and result pages; a failed read offers Try again', async () => {
-  for (const from of ['/imports/imp1/check', '/imports/imp1/done']) {
+  // The server's sentence, with its caution: a finished import's records are already in the table.
+  expect(IMPORT_MESSAGES.gone).toBe('This import is no longer kept. If it was finished, its records are already in the table; upload the file again only if it was not.');
+  for (const from of ['/imports/imp1', '/imports/imp1/check', '/imports/imp1/done']) {
     mockApi({ ...base, 'GET /api/imports/imp1': error(404, 'not_found', 'Not found') });
     const view = renderApp(<App />, from);
     expect(await screen.findByText(IMPORT_MESSAGES.gone)).toBeInTheDocument();

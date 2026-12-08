@@ -20,7 +20,7 @@ export const loadsImport: ImportView = {
       ['T-1003', '10/4/2025', 'North 40', 'Truck 1', '81020', '30010', '51010', '']],
     lines: 4000 },
   match: [...LOAD_FIELDS.map((fieldId, column) => ({ column, fieldId, by: null })), { column: 6, fieldId: null, by: null }, { column: 7, fieldId: null, by: null }],
-  newTable: null, check: null, result: null,
+  newTable: null, check: null, result: null, problemsKeptUntil: null,
 };
 
 /** `Deliveries 2025.csv` made a new table: 3 lines separated by commas, five columns with their guessed kinds. */
@@ -34,7 +34,7 @@ export const newImport: ImportView = {
   newTable: { name: 'Deliveries 2025', fields: [
     { column: 0, skip: false, name: 'Ticket', kind: 'text' }, { column: 1, skip: false, name: 'Hauled', kind: 'date' }, { column: 2, skip: false, name: 'Crop', kind: 'choice' },
     { column: 3, skip: false, name: 'Tons', kind: 'number' }, { column: 4, skip: false, name: 'Paid', kind: 'checkbox' }] },
-  check: null, result: null,
+  check: null, result: null, problemsKeptUntil: null,
 };
 
 /** `loads 2025.xlsx` checked: 3,988 lines ready and 12 with problems, of which the first three are listed. */
@@ -42,7 +42,7 @@ export const checkedImport: ImportView = { ...loadsImport, state: 'checked', che
   { line: 17, column: 'Date', text: '13/45/2025', message: M.notDate },
   { line: 301, column: 'Farm Unit', text: 'North 4O', message: linkProblem(0, 'Farm Units') },
   { line: 302, column: 'Gross', text: null, message: 'This field is required' }] } };
-/** The same, imported: 3,988 records added to Loads. */
-export const doneImport: ImportView = { ...checkedImport, state: 'imported', result: { added: 3988, tableId: 't12', tableName: 'Loads' } };
+/** The same, imported: 3,988 records added to Loads; its 12 lines with problems can be downloaded until the time the server gives. */
+export const doneImport: ImportView = { ...checkedImport, state: 'imported', result: { added: 3988, tableId: 't12', tableName: 'Loads' }, problemsKeptUntil: '2026-12-09 14:05' };
 /** The same, while its run is out: the server says it is importing. */
 export const importingImport: ImportView = { ...checkedImport, state: 'importing' };
