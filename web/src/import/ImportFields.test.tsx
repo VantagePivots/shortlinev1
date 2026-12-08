@@ -599,3 +599,14 @@ test('Choose another file asks the back link\'s question once the person has cha
   expect(within(column('Tons')).getByLabelText('Field name')).toHaveValue('Tons hauled');
   expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'DELETE')).toEqual([]);
 });
+
+test('while the file is being let go, the bar says so beside the held buttons', async () => {
+  const gate = mockApiGated({ ...base, 'DELETE /api/imports/imp2': { status: 204 } }, ['DELETE /api/imports/imp2']);
+  renderApp(<App />, '/imports/imp2');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  await user.click(screen.getByRole('button', { name: 'Choose another file' }));
+  expect(document.querySelector('.design-actions [role="status"]')).toHaveTextContent('Letting go of this file...');
+  gate('DELETE /api/imports/imp2').release();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+});

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import type { TemplateSummary } from '@shortline/shared/templates';
 import { App } from '../App';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
-import { APP_NOT_MADE, APP_NOT_THERE_YET, APP_UNSURE } from './NewAppPage';
+import { APP_NOT_MADE, APP_NOT_THERE_YET, APP_UNSURE, CREATE_WAITS } from './NewAppPage';
 
 const templates: TemplateSummary[] = [
   { id: 'equipment', name: 'Equipment and work orders', about: 'Keep a list of your machines and the work done on each.', appName: 'Shop',
@@ -266,6 +266,9 @@ test('when Create\'s answer is lost and the apps list cannot be read either, Cre
   expect(first).toHaveTextContent(APP_UNSURE);
   expect(APP_UNSURE).toBe("The answer to Create didn't arrive, so it isn't known yet whether the app was made. Press Try again to find out.");
   expect(create).toHaveAttribute('aria-disabled', 'true');
+  // Beside the held button, the line under it says what it waits for.
+  expect(document.querySelector('.new-app-status')).toHaveTextContent(CREATE_WAITS);
+  expect(CREATE_WAITS).toBe('Create waits until it is known whether the app was made.');
   await user.click(create);
   expect(posts()).toHaveLength(1);
   const retry = screen.getByRole('button', { name: 'Try again' });
@@ -280,6 +283,7 @@ test('when Create\'s answer is lost and the apps list cannot be read either, Cre
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(APP_NOT_THERE_YET));
   expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   expect(create).not.toHaveAttribute('aria-disabled');
+  expect(document.querySelector('.new-app-status')!.textContent).toBe('');
   await vi.waitFor(() => expect(create).toHaveFocus());
   expect(posts()).toHaveLength(1);
 });

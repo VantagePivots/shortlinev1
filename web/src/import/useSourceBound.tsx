@@ -13,7 +13,7 @@ import type { Unread } from './reading';
 import { sourceControl, sourceKey, type SourcePage } from './sourceControl';
 import { clearDraft, readDraft, writeDraft } from './draft';
 import { runUnsureState, settleRunUnsure, subscribeRunUnsure } from './kept';
-import { mayCheck, type Asked } from './sourceState';
+import { inDoubt, mayCheck, type Asked } from './sourceState';
 
 /** Said when the file was read again and some of the person's own choices were kept. */
 export const KEPT = 'The file was read again. Your choices are kept for columns with the same name; check the others.';
@@ -188,6 +188,8 @@ export function useSourceBound<S extends SourceBound>(view: ImportView, ways: So
   return {
     state, put, notice, say,
     sending: source.out?.what ?? null,
+    /** The page does not know which source the server holds: Check waits for a read of the import. */
+    inDoubt: inDoubt(source),
     /** The import's run is out. */
     importing: source.run === 'out',
     /** The source is not known, something is out, or a run is out or not known: the page's controls keep focus but take no change. */

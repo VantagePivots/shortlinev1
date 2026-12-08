@@ -9,7 +9,7 @@ import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { TextField } from '../ui';
 import { IMPORTING } from './api';
-import { CHECKING, columnValues, examplesText, FirstLines, keptByName } from './ImportMatch';
+import { CHECK_WAITS, CHECKING, columnValues, DISCARDING, examplesText, FirstLines, keptByName } from './ImportMatch';
 import { ImportSource } from './ImportSource';
 import type { Unread } from './reading';
 import { isColumn, isRecord } from './draft';
@@ -164,7 +164,8 @@ export function ImportFields({ view, unread }: { view: ImportView; unread: Unrea
   const { entries } = made;
   const taken = sameNames(entries);
   const allSkipped = entries.every((e) => e.skip);
-  const status = bound.importing ? IMPORTING : bound.sending === 'check' ? CHECKING : allSkipped ? IMPORT_MESSAGES.newNothing : '';
+  const status = bound.importing ? IMPORTING : bound.sending === 'check' ? CHECKING : bound.sending === 'discard' ? DISCARDING
+    : bound.inDoubt ? CHECK_WAITS : allSkipped ? IMPORT_MESSAGES.newNothing : '';
 
   function rename(name: string) {
     if (locked) return;

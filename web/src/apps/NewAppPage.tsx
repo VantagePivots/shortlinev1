@@ -16,6 +16,8 @@ import { createApp, fetchTemplates, MADE_APP, templatesKey } from './templatesAp
 
 export const START_EMPTY_ABOUT = 'No tables yet. You add your own.';
 export const MAKING_APP = 'Making your app...';
+/** Under Create while it is held because a lost answer is not settled: the apps list must say whether the app was made. */
+export const CREATE_WAITS = 'Create waits until it is known whether the app was made.';
 export const OWNER_ONLY = 'Only the account owner can create apps';
 export const LOADING_TEMPLATES = 'Loading templates...';
 /** Said when the answer to Create was lost and the apps list, which would say whether the app was made, cannot be read. */
@@ -278,7 +280,7 @@ function NewAppForm() {
         <div className="actions">
           <button ref={createButton} type="submit" className="primary" {...holdProps(held)}>Create</button>
         </div>
-        <p role="status" className="hint new-app-status">{sending ? MAKING_APP : ''}</p>
+        <p role="status" className="hint new-app-status">{sending ? MAKING_APP : unsure !== null ? CREATE_WAITS : ''}</p>
       </form>
       {leave.prompt}
     </section>

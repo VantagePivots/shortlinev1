@@ -15,6 +15,10 @@ import { useSourceBound } from './useSourceBound';
 export { KEPT } from './useSourceBound';
 
 export const CHECKING = 'Checking every line...';
+/** In the bar while `Choose another file` lets the import go. */
+export const DISCARDING = 'Letting go of this file...';
+/** In the bar while the page does not know which source the server holds: Check is held until the import is read. */
+export const CHECK_WAITS = 'Check waits until the import has been read again.';
 const EXAMPLES_SHOWN = 3;
 
 /** A column's first values that are not empty, as examples: `For example: T-1001, T-1002, T-1003`. */
@@ -193,8 +197,8 @@ export function ImportMatch({ view, unread }: { view: ImportView; unread: Unread
   const byId = new Map(fields.map((f) => [f.id, f]));
   const allSkipped = match.every((m) => m.fieldId === null);
   const unmatched = fields.filter((f) => f.required && !match.some((m) => m.fieldId === f.id)).map((f) => f.name);
-  const status = bound.importing ? IMPORTING : bound.sending === 'check' ? CHECKING
-    : allSkipped ? IMPORT_MESSAGES.nothingMatched
+  const status = bound.importing ? IMPORTING : bound.sending === 'check' ? CHECKING : bound.sending === 'discard' ? DISCARDING
+    : bound.inDoubt ? CHECK_WAITS : allSkipped ? IMPORT_MESSAGES.nothingMatched
       : unmatched.length > 0 ? requiredUnmatchedText(unmatched) : '';
 
   function choose(column: number, fieldId: string | null) {

@@ -9,7 +9,7 @@ import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
 import { SESSION_ENDED_TITLE } from '../auth/session';
 import { IMPORT_UNREAD, importKey, SOURCE_UNSURE } from './api';
 import { loadsImport, newImport } from './fixtures';
-import { CHECKING, examplesText, KEPT, LEAVE_MATCH } from './ImportMatch';
+import { CHECK_WAITS, CHECKING, DISCARDING, examplesText, KEPT, LEAVE_MATCH } from './ImportMatch';
 import { REMATCHED } from './ImportSource';
 import { sourceControl } from './sourceControl';
 
@@ -1245,4 +1245,26 @@ test('Choose another file asks the back link\'s question once the person has cho
   await user.click(within(await screen.findByRole('alertdialog', { name: LEAVE_MATCH })).getByRole('button', { name: 'Leave' }));
   expect(await screen.findByRole('heading', { name: 'Import records into Loads' })).toBeInTheDocument();
   expect(sent('DELETE', '/api/imports/imp1')).toEqual([null]);
+});
+
+test('the bar says what a held Check and Choose another file wait for: the file being let go, and an import that must be read again first', async () => {
+  expect([DISCARDING, CHECK_WAITS]).toEqual(['Letting go of this file...', 'Check waits until the import has been read again.']);
+  const routes: Parameters<typeof mockApi>[0] = { ...base, 'PUT /api/imports/imp1/source': failing500, 'DELETE /api/imports/imp1': failing500 };
+  const gate = mockApiGated(routes, ['DELETE /api/imports/imp1']);
+  renderApp(<App />, '/imports/imp1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  const barStatus = document.querySelector('.design-actions [role="status"]')!;
+  await user.click(screen.getByRole('button', { name: 'Choose another file' }));
+  expect(screen.getByRole('button', { name: 'Check' })).toHaveAttribute('aria-disabled', 'true');
+  expect(barStatus).toHaveTextContent(DISCARDING);
+  gate('DELETE /api/imports/imp1').release();
+  await within(document.querySelector<HTMLElement>('.design-actions')!).findByRole('alert');
+  expect(barStatus.textContent).toBe('');
+  // A read of the file again whose answer is lost, and the import cannot be read since.
+  routes['GET /api/imports/imp1'] = failing500;
+  await user.selectOptions(within(filePart()).getByLabelText('Sheet'), 'Notes');
+  await within(filePart()).findByText(SOURCE_UNSURE);
+  expect(screen.getByRole('button', { name: 'Check' })).toHaveAttribute('aria-disabled', 'true');
+  expect(barStatus).toHaveTextContent(CHECK_WAITS);
 });
