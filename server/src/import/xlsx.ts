@@ -368,7 +368,8 @@ function columnOf(ref: string): number | null {
 /**
  * The lines of a sheet's XML as it comes, one at each `</row>`: its number as the spreadsheet shows it and its cells
  * by column, with nothing at the end of a line left off. A line of nothing is not given. A cell with a value in a
- * column past `IMPORT_LIMITS.maxColumns` is `tooManyColumns` at once; a column or line no spreadsheet has, a cell
+ * column past `IMPORT_LIMITS.maxColumns` is `tooManyColumns` at once, and one of white space only is passed over and
+ * not counted (a shared text there is judged once, not each time a cell names it); a column or line no spreadsheet has, a cell
  * longer than `maxCellChars` and a shared text that is not there are `unreadable`. The text of the cells is added up as
  * each is read (as `cellText` gives it, a shared text each time a cell names it); past `maxSheetText` the sheet is
  * `IMPORT_MESSAGES.sheetText` at once, before the line that passed it is given.
@@ -384,12 +385,34 @@ export async function* sheetLines(xml: AsyncIterable<Uint8Array>, book: Workbook
   let inline: string | null = null;
   let text = 0;   // the characters of the cells read so far
   const rich = new RichText(book.maxCellChars);
+  /** Whether a shared text is white space only, by its number: worked out once, however many cells name it. */
+  const blankShared = new Map<number, boolean>();
+
+  /**
+   * Whether a cell past the most columns names a shared text of white space only, judged without reading that text
+   * again: so such cells, however many and however long their text, cost no more than their own bytes.
+   */
+  const namesBlankShared = (): boolean => {
+    if (cell?.type !== 's' || inline !== null || v === null) return false;
+    const at = v.trim();
+    if (!/^\d+$/.test(at)) return false;
+    const n = Number(at);
+    let blank = blankShared.get(n);
+    if (blank === undefined) {
+      const text = book.strings?.[n];
+      if (text === undefined) return false;
+      blank = text.trim() === '';
+      blankShared.set(n, blank);
+    }
+    return blank;
+  };
 
   const finishCell = (): void => {
     if (cell === null || cells === null) return;
-    const read = cellValue(cell.type, cell.style, v, inline, book);
+    const past = col >= IMPORT_LIMITS.maxColumns;
+    const read = past && namesBlankShared() ? null : cellValue(cell.type, cell.style, v, inline, book);
     // Past the most columns a text of white space only is nothing, as in a CSV file; any other value refuses the file.
-    const value = col >= IMPORT_LIMITS.maxColumns && read?.t === 'text' && read.v.trim() === '' ? null : read;
+    const value = past && read?.t === 'text' && read.v.trim() === '' ? null : read;
     if (value !== null && col >= IMPORT_LIMITS.maxColumns) throw refuse(IMPORT_MESSAGES.tooManyColumns);
     if (cell.outside) throw unreadable();
     if (value !== null) {

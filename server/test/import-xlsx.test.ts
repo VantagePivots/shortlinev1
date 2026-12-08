@@ -680,6 +680,45 @@ test('a text of white space only past the 200th column is passed over as in a CS
   await expect(texts(letter)).rejects.toMatchObject(refusal(M.tooManyColumns));
 });
 
+test('a cell past the last column read costs nothing that grows with its text: a long shared text of spaces named by 15,800 cells there is looked at once, and counted never', async () => {
+  /** The characters every `trim` and every pattern looks at while `work` runs, and what `work` gave. */
+  const looked = async <T>(work: () => Promise<T>) => {
+    let chars = 0;
+    const { trim } = String.prototype;
+    const { test: matches, exec } = RegExp.prototype;
+    vi.spyOn(String.prototype, 'trim').mockImplementation(function (this: string) {
+      chars += this.length;
+      return trim.call(this);
+    });
+    vi.spyOn(RegExp.prototype, 'test').mockImplementation(function (this: RegExp, s: string) {
+      chars += String(s).length;
+      return matches.call(this, s);
+    });
+    vi.spyOn(RegExp.prototype, 'exec').mockImplementation(function (this: RegExp, s: string) {
+      chars += String(s).length;
+      return exec.call(this, s);
+    });
+    try {
+      return { result: await work(), chars };
+    } finally {
+      vi.restoreAllMocks();
+    }
+  };
+  // Column 201 is GS; the cells after it run on to column 16,000, each naming the one shared text.
+  const sheet = `<row r="1"><c r="A1" t="inlineStr"><is><t>Ticket</t></is></c><c r="GS1" t="s"><v>0</v></c>${'<c t="s"><v>0</v></c>'.repeat(15_799)}</row>`;
+  const of = (text: string) => workbook({ strings: [`<si><t xml:space="preserve">${text}</t></si>`], sheets: { S: sheet } });
+  const [longest, one] = [await of(' '.repeat(IMPORT_LIMITS.maxCellChars)), await of(' ')];
+  // Counted never: a sheet text limit of ten characters still reads the line.
+  const tiny: WorkbookLimits = { ...IMPORT_LIMITS, sheetText: 10 };
+  const long = await looked(() => texts(longest, 0, tiny));
+  const short = await looked(() => texts(one, 0, tiny));
+  expect(long.result).toEqual([[1, 'Ticket']]);
+  expect(short.result).toEqual([[1, 'Ticket']]);
+  // The long text costs more than the short one by a few readings of it in all (reading the shared text, judging it
+  // once), not by one or more for each of the 15,800 cells.
+  expect(long.chars - short.chars).toBeLessThan(10 * IMPORT_LIMITS.maxCellChars);
+});
+
 test('the text a sheet\'s cells add up to is bounded while it is read: a shared text counts each time a cell names it, and past the limit the file is refused at once', async () => {
   /** The lines given before the read ended, and how it ended. */
   const until = async (bytes: Buffer, limits?: WorkbookLimits) => {
