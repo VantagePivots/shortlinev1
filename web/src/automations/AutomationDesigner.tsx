@@ -11,7 +11,7 @@ import { useLeaveGuard } from '../forms/useLeaveGuard';
 import { AppScope } from '../people/api';
 import { FilterBuilder } from '../reports/FilterBuilder';
 import { FIX_PARTS } from '../reports/ReportDesigner';
-import { holdProps } from '../tables/hold';
+import { holdProps, holdTick } from '../tables/hold';
 import { bringIntoView } from '../tables/SaveAlert';
 import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
@@ -20,7 +20,7 @@ import { LoadingLine, Page, TextField } from '../ui';
 import { actionControl, ActionsPart, goneRecords, keyed, openedAction, unfilledValues, unkeyed, type Keyed } from './ActionsPart';
 import { automationKey, createAutomation, fetchAutomation, fetchAutomations, refreshAutomations, updateAutomation } from './api';
 import { SAVED_AUTOMATION, SAVED_FIRST_TIME } from './AutomationsSection';
-import { draftForTable, draftOf, holdTick, TriggerPart, triggerOf, type TriggerDraft } from './TriggerPart';
+import { draftForTable, draftOf, TriggerPart, triggerOf, type TriggerDraft } from './TriggerPart';
 
 export const LEAVE_AUTOMATION = 'Leave this page? The changes to this automation will be lost.';
 /** Why Save is off, beside it. */
@@ -231,8 +231,8 @@ function EditAutomationPage({ automationId }: { automationId: string }) {
   if (!design) return <NoDesign takeFocus={retried.retried} />;
   const waitTables = waiting(tables, 'app', retried, 'tables');
   if (waitTables || !tables.data) return waitTables;
-  const { automation, table } = view.data;
-  return <Designer appId={appId} table={table} tables={tablesMap(tables.data, table)} list={tables.data} automation={automation} focusHeading={retried.retried}
+  const { automation, table, timeZone } = view.data;
+  return <Designer appId={appId} table={table} tables={tablesMap(tables.data, table)} list={tables.data} automation={automation} focusHeading={retried.retried} timeZone={timeZone}
     save={(input, version) => updateAutomation(automationId, { ...input.body, version })}
     readAgain={() => queryClient.fetchQuery({ queryKey: automationKey(automationId), queryFn: () => fetchAutomation(automationId), staleTime: 0 })} />;
 }
@@ -297,6 +297,8 @@ interface DesignerProps {
   automation: AutomationDef | null;
   /** Drawn after `Try again` on a failed first read: the heading takes focus once. */
   focusHeading: boolean;
+  /** The account's time zone, when the page's read gave it (a saved automation's does). */
+  timeZone?: string;
   save(input: Sending, version: number): Promise<AutomationDef>;
   /** The automation and its table as now saved, for saving over another person's changes. */
   readAgain?(): Promise<AutomationView>;
@@ -304,7 +306,7 @@ interface DesignerProps {
   readSaved?(name: string): Promise<AutomationDef[]>;
 }
 
-function Designer({ appId, table: startTable, tables, list, automation, focusHeading, save, readAgain, readSaved }: DesignerProps) {
+function Designer({ appId, table: startTable, tables, list, automation, focusHeading, timeZone, save, readAgain, readSaved }: DesignerProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [design, setDesign] = useState(() => startingDesign(startTable, tables, automation));
@@ -428,7 +430,12 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
    * was opened at, or as a new automation of its table. While it is out every control is held and keeps focus.
    */
   async function submit(overVersion?: number) {
-    if (!canSave || out.current) return;
+    if (out.current) return;
+    // Declined, it leaves nothing held (`Save over their changes` holds the page while it reads).
+    if (!canSave) {
+      setSaving(false);
+      return;
+    }
     out.current = true;
     setSaving(true);
     const sent = input;
@@ -482,7 +489,7 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
    * and the next Save goes over the version just read.
    */
   async function saveOver() {
-    if (out.current || !readAgain || !named || gone) return;
+    if (out.current || !readAgain || !canSave) return;
     out.current = true;
     setSaving(true);
     let now: AutomationView;
@@ -545,7 +552,7 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
               </div>
             ) : null}
           </div>
-          <TriggerPart table={table} tables={tables} draft={design.trigger} problems={shownProblems} held={held}
+          <TriggerPart table={table} tables={tables} draft={design.trigger} problems={shownProblems} held={held} timeZone={timeZone}
             onChange={(trigger) => change((d) => ({ ...d, trigger, dateChosen: d.dateChosen || trigger.date.fieldId !== d.trigger.date.fieldId }))} />
           <FilterBuilder table={table} tables={tables} filter={design.filter} problems={shownProblems} held={held}
             legend="Conditions" emptyHint={NO_CONDITIONS} without={NOT_FOR_AUTOMATIONS}
@@ -559,7 +566,7 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
               <div key={failures} ref={alertBox} role="alert" tabIndex={-1} className="form-alert grid-alert save-alert">
                 <span>{alert}</span>
                 {failure?.tryAgain ? <button type="button" {...hold} onClick={() => { if (!saving) void submit(); }}>Try again</button> : null}
-                {failure?.overwrite ? <button type="button" {...hold} onClick={() => { if (!saving) void saveOver(); }}>Save over their changes</button> : null}
+                {failure?.overwrite ? <button type="button" disabled={!canSave} {...hold} onClick={() => { if (!saving) void saveOver(); }}>Save over their changes</button> : null}
                 {failure?.gone ? <Link className="button" to={appPage(appId)}>Back to the app</Link> : null}
               </div>
             ) : null}

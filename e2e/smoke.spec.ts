@@ -2565,7 +2565,8 @@ test('automations: Add net to inventory is designed on the app page, saved, reop
       const named = await list.evaluate((el) => `${(el as HTMLSelectElement).labels[0]?.textContent ?? '?'} in ${el.closest('fieldset')?.querySelector('legend')?.textContent ?? 'the page'}`);
       expect((await list.boundingBox())!.width, `the list ${named} is squeezed`).toBeGreaterThanOrEqual(240);
     }
-    // At the end of the page the save bar is below the last action, not over it.
+    // Scrolled to the end of the page, the sticky save bar sits after the last action, not over it. This holds by the bar's
+    // place at the end of the form; it says nothing of the scroll padding that keeps a control in focus above the bar.
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     const lastRemove = (await adding.getByRole('button', { name: 'Remove action 3', exact: true }).boundingBox())!;
     const bar = (await page.locator('.automation-design .design-actions').boundingBox())!;

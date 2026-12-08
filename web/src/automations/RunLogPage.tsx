@@ -13,7 +13,7 @@ import { Page } from '../ui';
 import { automationsKey, fetchAutomations, fetchRuns, runAgain, runsKey, type ResultFilter, type RunFilters } from './api';
 
 /** The top of the run log. */
-export const RUNS_AS = 'Automations act for the app, not for a person: role limits do not apply to what they change.';
+export const RUNS_AS = "An automation acts as the app, not as a person, so it can read and change records that a person's role could not.";
 export const NO_RUNS = 'No runs yet.';
 export const NO_RUNS_MATCH = 'No runs match.';
 /** The status line after `Run again` was taken. */

@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { useRef } from 'react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient } from '@tanstack/react-query';
@@ -63,6 +63,8 @@ test('a list that could not be read says so with Try again, which holds its butt
   await user.click(again);
   expect(again).toHaveAttribute('aria-disabled', 'true');
   expect(again).toHaveFocus();
+  // Held as every held control is: a key but Tab does nothing.
+  expect(fireEvent.keyDown(again, { key: 'Enter' })).toBe(false);
   expect(screen.getByText('Loading automations...')).toBeInTheDocument();
   await act(async () => { gate.release(); });
   await screen.findByRole('group', { name: 'Add net to inventory, place 1 of 3' });

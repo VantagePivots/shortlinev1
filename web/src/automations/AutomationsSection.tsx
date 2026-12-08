@@ -6,6 +6,7 @@ import { RUN_MESSAGES } from '@shortline/shared/automations';
 import { ApiFailure } from '../api/client';
 import { ConfirmDialog } from '../tables/Dialogs';
 import { failureMessage, notSaved } from '../tables/saveFailure';
+import { holdProps } from '../tables/hold';
 import { MoveButtons } from '../ui';
 import {
   automationsKey, deleteAutomation, editAutomationPage, fetchAutomations, forgetAutomation, newAutomationPage, orderAutomations, refreshAutomations,
@@ -234,7 +235,7 @@ export function AutomationsSection({ appId, arrived, landing }: { appId: string;
       {failure ? (
         <>
           <p key={failure.at} role="alert" className="hint">{automations ? `${AUTOMATIONS_STALE} ${failure.error.message}` : failure.error.message}</p>
-          <button ref={retryButton} type="button" aria-disabled={rerunning || undefined} onClick={tryAgain}>Try again</button>
+          <button ref={retryButton} type="button" {...holdProps(rerunning)} onClick={() => { if (!rerunning) tryAgain(); }}>Try again</button>
         </>
       ) : null}
       {moveFailure ? <p key={moveFailure.n} role="alert" className="form-alert">{moveFailure.message}</p> : null}

@@ -1,4 +1,4 @@
-import { act, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { AutomationView, TableDef } from '@shortline/shared';
 import { AUTOMATION_MESSAGES, RUN_MESSAGES, automationNameTaken } from '@shortline/shared/automations';
@@ -10,7 +10,7 @@ import { AUTOMATION_DELETED, LEAVE_AUTOMATION, NO_CONDITIONS, NO_TABLES, SAVING_
 import { SAVED_FIRST_TIME } from './AutomationsSection';
 import { PLACEHOLDER_HINT } from './EmailActionEditor';
 import { addNet, closeDone, dueSoon, farmTables, orders, overdue, summaries, view } from './fixtures';
-import { ANY_CHANGE, SHORT_MONTH, ZONE_HINT } from './TriggerPart';
+import { ANY_CHANGE, SHORT_MONTH, ZONE_HINT, zoneHint } from './TriggerPart';
 
 const base = {
   'GET /api/me': { body: owner }, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop' }] }, 'GET /api/apps/app1/tables': { body: farmTables },
@@ -108,6 +108,10 @@ test('while a save is out every control is held and keeps focus, and a second pr
   await user.click(save);
   await user.click(screen.getByLabelText('On'));
   expect(sent('PATCH')).toHaveLength(1);
+  expect(screen.getByLabelText('On')).toBeChecked();
+  // A held tick box lets Space through to its change handler, which takes nothing, as every held tick box does.
+  expect(fireEvent.keyDown(screen.getByLabelText('On'), { key: ' ' })).toBe(true);
+  expect(fireEvent.keyDown(screen.getByLabelText('On'), { key: 'Enter' })).toBe(false);
   expect(screen.getByLabelText('On')).toBeChecked();
   await act(async () => { gate.release(); });
   await vi.waitFor(() => expect(announced()).toContain('Action 2, field 1: That record no longer exists.'));
@@ -522,7 +526,7 @@ test('the trigger is put in words only once its options fit: never a field no lo
   expect(within(trigger).getByLabelText('Days')).not.toHaveAccessibleDescription();
 });
 
-test('choosing another table keeps what was chosen of the trigger and marks what no longer fits', async () => {
+test('choosing another table keeps the date field chosen and marks it, and drops the old table\'s watched fields', async () => {
   mockApi(base);
   renderApp(<App />, '/apps/app1/automations/new');
   const user = userEvent.setup();
@@ -543,12 +547,11 @@ test('choosing another table keeps what was chosen of the trigger and marks what
   expect(dateField).toHaveAccessibleDescription(AUTOMATION_MESSAGES.dateField);
   expect(trigger).not.toHaveTextContent('On A field no longer in this table');
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  // The watched fields were the old table's: none is kept.
   await user.selectOptions(runsWhen, 'A record is changed');
   const watched = group('Only when one of these changes');
-  expect(within(watched).getByLabelText('A field no longer in this table')).toBeChecked();
-  expect(within(watched).getByText(AUTOMATION_MESSAGES.changedFields)).toBeInTheDocument();
-  await user.click(within(watched).getByLabelText('A field no longer in this table'));
   expect(within(watched).queryByLabelText('A field no longer in this table')).toBeNull();
+  expect(within(watched).queryByText(AUTOMATION_MESSAGES.changedFields)).toBeNull();
   expect(within(trigger).getByText('When a record is changed')).toBeInTheDocument();
   await user.selectOptions(runsWhen, 'A date in a record arrives');
   await user.selectOptions(within(trigger).getByLabelText('Date field'), 'Date');
@@ -650,7 +653,9 @@ test("while a save is out the trigger's options are held; a refusal about one of
   expect(days).toHaveAttribute('inputmode', 'numeric');
   const time = within(trigger).getByLabelText('Time of day');
   expect(time).toHaveAttribute('type', 'time');
-  expect(time).toHaveAccessibleDescription(ZONE_HINT);
+  // The account's zone, as the automation's read gives it.
+  expect(zoneHint('America/Los_Angeles')).toBe("Times are in the account's time zone, America/Los Angeles.");
+  expect(time).toHaveAccessibleDescription(zoneHint('America/Los_Angeles'));
   await user.clear(days);
   await user.type(days, '3');
   await user.click(screen.getByRole('button', { name: 'Save' }));
@@ -663,7 +668,7 @@ test("while a save is out the trigger's options are held; a refusal about one of
   expect(days).toHaveValue('3');
   await act(async () => { gate.release(); });
   await vi.waitFor(() => expect(within(trigger).getByLabelText('Time of day')).toHaveFocus());
-  expect(within(trigger).getByLabelText('Time of day')).toHaveAccessibleDescription(`${ZONE_HINT} ${AUTOMATION_MESSAGES.at}`);
+  expect(within(trigger).getByLabelText('Time of day')).toHaveAccessibleDescription(`${zoneHint('America/Los_Angeles')} ${AUTOMATION_MESSAGES.at}`);
   expect(within(trigger).getAllByText(AUTOMATION_MESSAGES.at)).toHaveLength(1);
   expect(trigger).not.toHaveTextContent('3 days before Due');
   expect(announced()).toContain(`Trigger: ${AUTOMATION_MESSAGES.at}.`);
@@ -801,4 +806,50 @@ test('an automation opened again shows what is stored now, not what was read the
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(1));
   expect(sent('PATCH')[0]).toMatchObject({ name: 'Close done!', enabled: false, version: 9 });
+});
+
+test('Save over their changes is unavailable while the design does not fit, so a press never leaves the page held', async () => {
+  const conflict = { status: 409, body: { error: { code: 'conflict', message: AUTOMATION_MESSAGES.changed } } };
+  mockApi({ ...base, 'PATCH /api/automations/au2': conflict });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  await user.click(await screen.findByLabelText('On'));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  // A typed value not yet typed: the page's own mark, which the check of the design as now saved would not make.
+  await user.click(within(group('Action 1')).getByRole('button', { name: 'Add field' }));
+  await user.selectOptions(within(within(group('Action 1')).getByRole('group', { name: 'Field 2' })).getByLabelText('Field'), 'Title');
+  const over = within(alert).getByRole('button', { name: 'Save over their changes' });
+  expect(over).toBeDisabled();
+  await user.click(over);
+  expect(announced()).not.toContain(SAVING_AUTOMATION);
+  expect(screen.getByLabelText('Automation name')).not.toHaveAttribute('readonly');
+  expect(sent('PATCH')).toHaveLength(1);
+  // Filled in, it is offered again and goes through.
+  await user.type(within(within(group('Action 1')).getByRole('group', { name: 'Field 2' })).getByLabelText('Value'), 'Closed');
+  expect(over).toBeEnabled();
+});
+
+test('a new automation whose table is changed keeps none of the old table\'s watched fields', async () => {
+  mockApi(base);
+  renderApp(<App />, '/apps/app1/automations/new');
+  const user = userEvent.setup();
+  await user.selectOptions(await screen.findByLabelText('Table'), 'Work Orders');
+  const trigger = group('Trigger');
+  await user.selectOptions(within(trigger).getByLabelText('Runs when'), 'A record is changed');
+  const watched = () => within(trigger).getByRole('group', { name: 'Only when one of these changes' });
+  await user.click(within(watched()).getByLabelText('Title'));
+  await user.click(within(watched()).getByLabelText('Status'));
+  await user.selectOptions(screen.getByLabelText('Table'), 'Loads');
+  expect(within(watched()).getAllByRole('checkbox').filter((box) => (box as HTMLInputElement).checked)).toHaveLength(0);
+  expect(trigger).not.toHaveTextContent('A field no longer in this table');
+  expect(within(trigger).getByText(ANY_CHANGE)).toBeInTheDocument();
+});
+
+test('the new-automation page, which has no read that names the account\'s zone, says only that times are in it', async () => {
+  mockApi(base);
+  renderApp(<App />, '/apps/app1/automations/new');
+  const user = userEvent.setup();
+  await user.selectOptions(within(await screen.findByRole('group', { name: 'Trigger' })).getByLabelText('Runs when'), 'On a schedule');
+  expect(within(group('Trigger')).getByLabelText('Time of day')).toHaveAccessibleDescription(ZONE_HINT);
 });

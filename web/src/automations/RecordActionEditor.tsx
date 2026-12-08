@@ -31,6 +31,8 @@ export const FIELDS_WAIT = {
 export const NO_MORE_FIELDS = 'No other field of this table can be set.';
 /** In `Table`, for the table an action names that is no longer one of the app's. */
 export const TABLE_GONE_NAME = 'A table no longer in this app';
+/** Under `Table` when the table an action names is no longer one of the app's: said once, for every field line under it. */
+export const TABLE_GONE_HINT = "This table is no longer in the app, so its fields can't be shown. Choose another table or remove this action.";
 
 /**
  * A way of setting a field, as `Set to` lists it: where its value comes from, or `empty`, a typed value of nothing, which
@@ -164,7 +166,7 @@ export function RecordEditor({ n, action, table, tables, problems, held, hasReco
     const problem = problems[`${place}.tableId`];
     const required = target ? byPosition(target.fields).filter((f) => f.required && f.type !== 'checkbox').map((f) => f.name) : [];
     const listed = action.tableId === '' || tables.has(action.tableId);
-    const describedBy = [problem ? `${id}-problem` : null, required.length > 0 ? `${id}-required` : null].filter(Boolean).join(' ');
+    const describedBy = [problem ? `${id}-problem` : null, listed ? null : `${id}-gone`, required.length > 0 ? `${id}-required` : null].filter(Boolean).join(' ');
     choice = (
       <div className="field">
         <label htmlFor={`${id}-table`}>Table</label>
@@ -176,6 +178,7 @@ export function RecordEditor({ n, action, table, tables, problems, held, hasReco
           {[...tables.values()].map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
         </select>
         {problem ? <p id={`${id}-problem`} className="field-error">{problem}</p> : null}
+        {listed ? null : <p id={`${id}-gone`} className="hint">{TABLE_GONE_HINT}</p>}
         {required.length > 0 ? <p id={`${id}-required`} className="hint">{REQUIRED_HINT(required)}</p> : null}
       </div>
     );
@@ -304,6 +307,9 @@ function SettingLine({ m, setting, target, table, tables, adding, hasRecord, tak
   const choices = settable.filter((f) => f.id === setting.fieldId || !taken.has(f.id));
   const ways = waysFor(field, adding, hasRecord);
   const way = wayOf(source);
+  // A field chosen that is not known (gone from its table, or its table gone): how it is set is shown as stored and held,
+  // since no way can be judged against it; another field, or Remove, changes the line.
+  const unknown = setting.fieldId !== '' && !field;
   const fitting = (to: FieldDef) => byPosition(table.fields).filter((f) => fieldValueKind(f, scope) !== null && sourceFits(f, to, scope));
   const numbers = byPosition(table.fields).filter((f) => fieldValueKind(f, scope) === 'number');
 
@@ -338,7 +344,7 @@ function SettingLine({ m, setting, target, table, tables, adding, hasRecord, tak
   }
 
   function chooseWay(to: Way) {
-    if (held || to === way) return;
+    if (held || unknown || to === way) return;
     remember();
     // From an increase to a decrease (or back) the field it is by stays.
     const step = (to === 'increase' || to === 'decrease') && (source.from === 'increase' || source.from === 'decrease')
@@ -383,15 +389,16 @@ function SettingLine({ m, setting, target, table, tables, adding, hasRecord, tak
           <label htmlFor={`${id}-field`}>Field</label>
           <select id={`${id}-field`} data-control="field" value={setting.fieldId} {...hold} {...describe('field')}
             onChange={(e) => chooseField(e.target.value)}>
-            {field ? null : setting.fieldId === '' ? <option value="" />
-              : <option value={setting.fieldId}>{target?.fields.find((f) => f.id === setting.fieldId)?.name ?? FIELD_GONE_NAME}</option>}
+            {/* With its table gone a field cannot be named: that is said once, under the action's Table. */}
+            {field ? null : setting.fieldId === '' || !target ? <option value={setting.fieldId} />
+              : <option value={setting.fieldId}>{target.fields.find((f) => f.id === setting.fieldId)?.name ?? FIELD_GONE_NAME}</option>}
             {choices.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
           </select>
           {at === 'field' ? message : null}
         </div>
         <div className="field">
           <label htmlFor={`${id}-from`}>Set to</label>
-          <select id={`${id}-from`} data-control="from" value={way} {...hold} {...describe('from')}
+          <select id={`${id}-from`} data-control="from" value={way} {...holdProps(held || unknown)} {...describe('from')}
             onChange={(e) => { const to = e.target.value; if (isWay(to) && ways.includes(to)) chooseWay(to); }}>
             {WAYS.filter((w) => ways.includes(w) || w === way).map((w) => <option key={w} value={w}>{WAY_NAMES[w]}</option>)}
           </select>

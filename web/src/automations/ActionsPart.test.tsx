@@ -7,7 +7,7 @@ import { machine } from '../tables/fixtures';
 import { FIX_PARTS } from '../reports/ReportDesigner';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { SAVING_AUTOMATION } from './AutomationDesigner';
-import { FIELDS_WAIT, NO_MORE_FIELDS, REQUIRED_HINT, TABLE_GONE_NAME } from './ActionsPart';
+import { FIELDS_WAIT, NO_MORE_FIELDS, REQUIRED_HINT, TABLE_GONE_HINT, TABLE_GONE_NAME } from './ActionsPart';
 import { addNet, closeDone, farmTables, summaries, view } from './fixtures';
 
 const base = {
@@ -396,8 +396,10 @@ test('a field that cannot be set is marked under Field, and a table no longer in
   const field = within(one.getByRole('group', { name: 'Field 1' })).getByLabelText('Field');
   expect(field).toHaveDisplayValue('Photos');
   expect(field).toHaveAccessibleDescription(AUTOMATION_MESSAGES.valueField);
+  // A field that cannot be given a value: how it is set is held, and another field changes the line.
+  expect(within(one.getByRole('group', { name: 'Field 1' })).getByLabelText('Set to')).toHaveAttribute('aria-disabled', 'true');
   expect(inAction(2).getByLabelText('Table')).toHaveDisplayValue(TABLE_GONE_NAME);
-  expect(inAction(2).getByLabelText('Table')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.addTable);
+  expect(inAction(2).getByLabelText('Table')).toHaveAccessibleDescription(`${AUTOMATION_MESSAGES.addTable} ${TABLE_GONE_HINT}`);
 });
 
 const goneTableLines = [{ fieldId: 'f_hmachine', source: { from: 'field' as const, fieldId: 'f_machine' } },
@@ -405,22 +407,30 @@ const goneTableLines = [{ fieldId: 'f_hmachine', source: { from: 'field' as cons
 const lineTexts = (line: HTMLElement) => [...line.querySelectorAll('select, input')].map((el) =>
   (el instanceof HTMLSelectElement ? el.selectedOptions[0]?.textContent : (el as HTMLInputElement).value));
 
-test('a table no longer in the app is said once, at Table; its fields to set are shown as they were stored', async () => {
+test('a table no longer in the app is said once, at Table; its fields to set are shown as they were stored, and held', async () => {
   const stale = { ...closeDone, actions: [closeDone.actions[0]!, { ...closeDone.actions[1]!, tableId: 't99', values: goneTableLines }] };
   mockApi({ ...base, 'GET /api/automations/au2': { body: view(stale) } });
   renderApp(<App />, '/automations/au2/edit');
   const two = await screen.findByRole('group', { name: 'Action 2' });
   const table = within(two).getByLabelText('Table');
   expect(table).toHaveDisplayValue(TABLE_GONE_NAME);
-  expect(table).toHaveAccessibleDescription(AUTOMATION_MESSAGES.addTable);
   expect(within(two).getAllByText(AUTOMATION_MESSAGES.addTable)).toHaveLength(1);
+  // Said once, under Table, for every line: their fields cannot be named.
+  expect(TABLE_GONE_HINT).toBe("This table is no longer in the app, so its fields can't be shown. Choose another table or remove this action.");
+  expect(within(two).getAllByText(TABLE_GONE_HINT)).toHaveLength(1);
+  expect(table).toHaveAccessibleDescription(`${AUTOMATION_MESSAGES.addTable} ${TABLE_GONE_HINT}`);
+  expect(two).not.toHaveTextContent(FIELD_GONE_NAME);
   const first = within(two).getByRole('group', { name: 'Field 1' });
   const second = within(two).getByRole('group', { name: 'Field 2' });
-  // Each line's field is not known, so it is named once with the gone-field words; its stored id is never shown; what it
-  // is set to is shown as stored, the typed value in a box that takes no change.
-  expect(lineTexts(first)).toEqual([FIELD_GONE_NAME, 'A field of this record', 'Equipment']);
-  expect(lineTexts(second)).toEqual([FIELD_GONE_NAME, 'A typed value', '120.50']);
+  // Each line's field is not known, so it is not named; its stored id is never shown; what it is set to is shown as
+  // stored and held, the typed value in a box that takes no change.
+  expect(lineTexts(first)).toEqual(['', 'A field of this record', 'Equipment']);
+  expect(lineTexts(second)).toEqual(['', 'A typed value', '120.50']);
   expect(within(second).getByLabelText('Value')).toHaveAttribute('readonly');
+  for (const line of [first, second]) expect(within(line).getByLabelText('Set to')).toHaveAttribute('aria-disabled', 'true');
+  const user = userEvent.setup();
+  await user.selectOptions(within(second).getByLabelText('Set to'), 'A field of this record');
+  expect(lineTexts(second)).toEqual(['', 'A typed value', '120.50']);
   expect(two).not.toHaveTextContent(/f_h/);
   // No line is marked as if a field had gone from a table that is still there.
   for (const line of [first, second]) {
@@ -446,8 +456,8 @@ test('a table found gone by the server: focus at Table, which then says it is go
   await vi.waitFor(() => expect(two.getByLabelText('Table')).toHaveFocus());
   await vi.waitFor(() => expect(two.getByLabelText('Table')).toHaveDisplayValue(TABLE_GONE_NAME));
   expect(two.getByLabelText('Table')).toHaveFocus();
-  expect(two.getByLabelText('Table')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.addTable);
-  expect(lineTexts(two.getByRole('group', { name: 'Field 2' }))).toEqual([FIELD_GONE_NAME, 'A typed value', '120.50']);
+  expect(two.getByLabelText('Table')).toHaveAccessibleDescription(`${AUTOMATION_MESSAGES.addTable} ${TABLE_GONE_HINT}`);
+  expect(lineTexts(two.getByRole('group', { name: 'Field 2' }))).toEqual(['', 'A typed value', '120.50']);
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   const { id: _i, appId: _a, tableId: _t, version: _v, offReason: _o, ...sent } = stored;
   expect(patched()).toEqual([{ ...sent, version: 4 }]);

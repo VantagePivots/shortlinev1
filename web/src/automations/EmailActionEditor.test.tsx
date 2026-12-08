@@ -1,4 +1,4 @@
-import { act, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { AutomationDef, TableDef } from '@shortline/shared';
 import { AUTOMATION_MESSAGES, noSuchField } from '@shortline/shared/automations';
@@ -437,4 +437,41 @@ test('a template typed with odd spaces and braces is sent as typed', async () =>
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await vi.waitFor(() => expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'PATCH')).toBe(true));
   expect(body('PATCH').actions[0]).toEqual({ ...overdue.actions[0], subject, body: message });
+});
+
+test('while a save is out Insert, with a field chosen, puts nothing in by a click, Enter or Space, and says nothing', async () => {
+  const gate = mockApiHolding({ ...base, 'PATCH /api/automations/au3': { body: { ...overdue, version: 2 } } }, 'PATCH /api/automations/au3');
+  renderApp(<App />, '/automations/au3/edit');
+  const user = userEvent.setup();
+  const one = within(await screen.findByRole('group', { name: 'Action 1' }));
+  await user.click(one.getByLabelText('Subject'));
+  await user.selectOptions(one.getByLabelText('Field to insert'), 'Status');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(one.getByLabelText('Subject')).toHaveAttribute('readonly'));
+  const insert = one.getByRole('button', { name: 'Insert into Subject' });
+  expect(insert).toHaveAttribute('aria-disabled', 'true');
+  await user.click(insert);
+  act(() => insert.focus());
+  await user.keyboard('{Enter}');
+  await user.keyboard(' ');
+  expect(fireEvent.keyDown(insert, { key: 'Enter' })).toBe(false);
+  expect(one.getByLabelText('Subject')).toHaveValue('Overdue: {Title}');
+  expect(one.getByLabelText('Message')).toHaveValue('Machine: {Equipment}\nDue: {Due}');
+  expect(within(one.getByLabelText('Field to insert').closest('.template-insert') as HTMLElement).getByRole('status')).toHaveTextContent(/^$/);
+  await act(async () => { gate.release(); });
+  expect(await screen.findByRole('heading', { level: 2, name: 'Automations' })).toBeInTheDocument();
+});
+
+test('a field inserted into text that printing again would change adds only the field: the rest stays as typed', async () => {
+  const odd: AutomationDef = { ...overdue, actions: [{ ...(overdue.actions[0] as Extract<AutomationDef['actions'][number], { kind: 'email' }>), subject: '  Due\t{ Due } 🙂 {{ } ' }] };
+  mockApi({ ...base, 'GET /api/automations/au3': { body: view(odd) } });
+  renderApp(<App />, '/automations/au3/edit');
+  const user = userEvent.setup();
+  const one = within(await screen.findByRole('group', { name: 'Action 1' }));
+  const subject = one.getByLabelText('Subject') as HTMLInputElement;
+  await user.click(subject);
+  subject.setSelectionRange(2, 2);
+  await user.selectOptions(one.getByLabelText('Field to insert'), 'Due');
+  await user.click(one.getByRole('button', { name: 'Insert into Subject' }));
+  expect(subject).toHaveValue('  {Due}Due\t{ Due } 🙂 {{ } ');
 });

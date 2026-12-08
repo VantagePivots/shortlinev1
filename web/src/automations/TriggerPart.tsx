@@ -2,12 +2,14 @@ import { useId, type ReactNode } from 'react';
 import type { AutomationTrigger, FieldDef, TableDef, TriggerKind } from '@shortline/shared';
 import { TRIGGER_KINDS, TRIGGER_NAMES, WEEKDAY_NAMES, triggerText, watchableFields } from '@shortline/shared/automations';
 import { FIELD_GONE_NAME, fieldValueKind } from '@shortline/shared/filter';
-import { holdProps } from '../tables/hold';
+import { holdProps, holdTick } from '../tables/hold';
 
 /** Under `Only when one of these changes`. */
 export const ANY_CHANGE = 'None ticked: any change sets it off.';
-/** Under `Time of day`. */
+/** Under `Time of day`, where no read has named the account's time zone (a new automation). */
 export const ZONE_HINT = "Times are in the account's time zone.";
+/** Under `Time of day`, naming the account's time zone as the automation's read gives it (`America/Los_Angeles`). */
+export const zoneHint = (zone: string): string => `Times are in the account's time zone, ${zone.replaceAll('_', ' ')}.`;
 /** Under `Day of the month` while it holds 29, 30 or 31. */
 export const SHORT_MONTH = "In a shorter month it runs on the month's last day.";
 
@@ -32,13 +34,14 @@ function dateFields(table: TableDef, tables: ReadonlyMap<string, TableDef>): Fie
 const firstDateField = (table: TableDef, tables: ReadonlyMap<string, TableDef>): string => dateFields(table, tables)[0]?.id ?? '';
 
 /**
- * The trigger as it stands for another table, for a new automation whose table is changed. What the person chose is kept,
- * so what no longer fits is marked rather than changed. A date field only ever given by default (`dateChosen` false) is
- * no choice of theirs: it becomes the new table's first date field, or none. Every other option is the same for any
- * table, and the watched fields start empty.
+ * The trigger as it stands for another table, for a new automation whose table is changed. The fields ticked to watch
+ * are the old table's, so none is kept. A date field the person chose is kept, so it is marked rather than changed; one
+ * only ever given by default (`dateChosen` false) is no choice of theirs: it becomes the new table's first date field, or
+ * none. Every other option is the same for any table.
  */
 export function draftForTable(draft: TriggerDraft, dateChosen: boolean, table: TableDef, tables: ReadonlyMap<string, TableDef>): TriggerDraft {
-  return dateChosen ? draft : { ...draft, date: { ...draft.date, fieldId: firstDateField(table, tables) } };
+  const watched = { ...draft, fieldIds: [] };
+  return dateChosen ? watched : { ...watched, date: { ...draft.date, fieldId: firstDateField(table, tables) } };
 }
 
 /**
@@ -88,16 +91,6 @@ export function triggerOf(draft: TriggerDraft): AutomationTrigger {
 
 const isKind = (v: string): v is TriggerKind => (TRIGGER_KINDS as readonly string[]).includes(v);
 
-/**
- * The rule every held tick box follows: as `holdProps`, but its click is let through. Its change handler takes nothing
- * while held, so the box is drawn back as it was; a click cancelled as well can be undone twice, leaving the box showing a
- * change that was not made.
- */
-export function holdTick(held: boolean) {
-  const { onClick: _click, ...rest } = holdProps(held) as ReturnType<typeof holdProps> & { onClick?: unknown };
-  return rest;
-}
-
 /** The ids of the messages that describe a control, or nothing. */
 const describedBy = (...ids: (string | false | undefined)[]): string | undefined => ids.filter(Boolean).join(' ') || undefined;
 
@@ -108,6 +101,8 @@ export interface TriggerPartProps {
   /** Every problem of the automation by place; this part shows `trigger` and `trigger.<option>`. */
   problems: Record<string, string>;
   held: boolean;
+  /** The account's time zone, when a read has given it. */
+  timeZone?: string;
   onChange(draft: TriggerDraft): void;
 }
 
@@ -132,8 +127,9 @@ function Option({ id, label, message, hint, children }: OptionProps) {
  * control it is about. Changing the kind keeps every kind's options, so changing it back restores them. The words are
  * the shared `triggerText`, shown only while no option has a problem.
  */
-export function TriggerPart({ table, tables, draft, problems, held, onChange }: TriggerPartProps): ReactNode {
+export function TriggerPart({ table, tables, draft, problems, held, timeZone, onChange }: TriggerPartProps): ReactNode {
   const id = useId();
+  const zone = timeZone ? zoneHint(timeZone) : ZONE_HINT;
   const kindProblem = problems.trigger;
   const kindProblemId = `${id}-problem`;
   const optionProblems = Object.entries(problems).filter(([key]) => key.startsWith('trigger.'));
@@ -209,7 +205,7 @@ export function TriggerPart({ table, tables, draft, problems, held, onChange }: 
             )}
           </Option>
         )}
-        <Option id={`${id}-date-at`} label="Time of day" hint={ZONE_HINT} message={problemAt('at')}>
+        <Option id={`${id}-date-at`} label="Time of day" hint={zone} message={problemAt('at')}>
           {(describe) => (
             <input id={`${id}-date-at`} type="time" value={at} data-option="at" readOnly={held} {...describe}
               onChange={(e) => setDate({ at: e.target.value })} />
@@ -259,7 +255,7 @@ export function TriggerPart({ table, tables, draft, problems, held, onChange }: 
             )}
           </Option>
         ) : null}
-        <Option id={`${id}-schedule-at`} label="Time of day" hint={ZONE_HINT} message={problemAt('at')}>
+        <Option id={`${id}-schedule-at`} label="Time of day" hint={zone} message={problemAt('at')}>
           {(describe) => (
             <input id={`${id}-schedule-at`} type="time" value={at} data-option="at" readOnly={held} {...describe}
               onChange={(e) => setSchedule({ at: e.target.value })} />

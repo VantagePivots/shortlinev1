@@ -39,6 +39,7 @@ test('the run log lists each run with its automation, time, result, record and w
   renderApp(<App />, '/apps/app1/automations/runs');
   expect(await screen.findByRole('heading', { level: 1, name: 'Run log' })).toBeInTheDocument();
   expect(screen.getByText(RUNS_AS)).toBeInTheDocument();
+  expect(RUNS_AS).toBe('An automation acts as the app, not as a person, so it can read and change records that a person\'s role could not.');
   expect(screen.getByRole('link', { name: 'Back to the app' })).toHaveAttribute('href', '/apps/app1');
   const first = await screen.findByRole('article', { name: 'Add net to inventory, 2026-12-10 06:00' });
   expect(screen.getAllByRole('article').map((a) => a.getAttribute('aria-label'))).toEqual([
@@ -509,6 +510,7 @@ test('Run again does not clear what a filter read that failed said: only a new r
   await user.click(within(first).getByRole('button', { name: 'Run again' }));
   await vi.waitFor(() => expect(screen.getAllByRole('alert').map((a) => a.textContent)).toEqual([
     `${RUNS_STALE} Someone else is changing this app. Try again.`, 'Not run again. Turn the automation on to run this again.']));
+  await vi.waitFor(() => expect(within(first).getByRole('button', { name: 'Run again' })).not.toHaveAttribute('aria-disabled'));
   await user.click(screen.getByRole('button', { name: 'Check again' }));
   await vi.waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
 });
