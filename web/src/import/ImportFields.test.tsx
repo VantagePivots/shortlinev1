@@ -536,7 +536,7 @@ test('while the first kept field has no name the line names the next kept field 
 
 test('coming back from the check page, the table sent with Check is the person\'s own: another separator keeps its name and fields, and leaving with nothing changed asks nothing', async () => {
   const sentTable = { name: 'Hauls', fields: newImport.newTable!.fields.map((f) => (f.column === 2 ? { ...f, kind: 'text' as const } : f.column === 4 ? { ...f, skip: true } : f)) };
-  const checked: ImportView = { ...newImport, state: 'checked', newTable: sentTable, check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0 } };
+  const checked: ImportView = { ...newImport, state: 'checked', newTable: sentTable, check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0, automationCount: 0, automations: [] } };
   const semicolons: ImportView = { ...newImport, sourceVersion: 2, source: { ...newImport.source, separator: ';' } };
   mockApi({ ...base, 'GET /api/imports/imp2': { body: checked }, 'PUT /api/imports/imp2/source': { body: semicolons } });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -558,7 +558,7 @@ test('coming back from the check page, the table sent with Check is the person\'
 });
 
 test('the table in the making comes back after a reload, kept by the tab with nothing of the file, and goes once Check takes it', async () => {
-  const checked: ImportView = { ...newImport, state: 'checked', check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0 } };
+  const checked: ImportView = { ...newImport, state: 'checked', check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0, automationCount: 0, automations: [] } };
   const routes: Parameters<typeof mockApi>[0] = { ...base, 'POST /api/imports/imp2/check': { body: checked } };
   mockApi(routes);
   const first = renderApp(<App />, '/imports/imp2', new QueryClient({ defaultOptions: { queries: { retry: false } } }));
@@ -608,7 +608,7 @@ test('what the tab keeps of a new table is only what the person changed, never a
   expect(fileKept()).toEqual([]);
   first.unmount();
   // Checked: everything on the page is the person's own, and still only what differs from what the server holds is kept.
-  const checked: ImportView = { ...newImport, state: 'checked', check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0 } };
+  const checked: ImportView = { ...newImport, state: 'checked', check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0, automationCount: 0, automations: [] } };
   mockApi({ ...base, 'GET /api/imports/imp2': { body: checked } });
   sessionStorage.clear();
   renderApp(<App />, '/imports/imp2', new QueryClient({ defaultOptions: { queries: { retry: false } } }));
@@ -631,7 +631,7 @@ test('Choose another file asks the back link\'s question once the person has cha
 });
 
 test('Choose another file asks after a check too, though nothing differs from what the server holds: Stay sends nothing', async () => {
-  const checked: ImportView = { ...newImport, state: 'checked', check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0 } };
+  const checked: ImportView = { ...newImport, state: 'checked', check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0, automationCount: 0, automations: [] } };
   mockApi({ ...base, 'GET /api/imports/imp2': { body: checked }, 'DELETE /api/imports/imp2': { status: 204 } });
   renderApp(<App />, '/imports/imp2');
   const user = userEvent.setup();

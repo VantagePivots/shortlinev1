@@ -1114,7 +1114,7 @@ test('an import its uploader\'s role may no longer add from is said in the serve
 test('coming back from the check page, the match sent with Check is the person\'s own: another sheet keeps every choice it can, and leaving with nothing changed asks nothing', async () => {
   // The person sent Net to Notes and skipped Ticket; the check page showed the wrong sheet, and she came back.
   const sentMatch = loadsImport.match!.map((m) => (m.column === 6 ? { ...m, fieldId: 'f_notes' } : m.column === 0 ? { ...m, fieldId: null } : m));
-  const checked: ImportView = { ...loadsImport, state: 'checked', match: sentMatch, check: { ready: 3988, problemLines: 12, first: [], monthFirst: false, rounded: 0 } };
+  const checked: ImportView = { ...loadsImport, state: 'checked', match: sentMatch, check: { ready: 3988, problemLines: 12, first: [], monthFirst: false, rounded: 0, automationCount: 0, automations: [] } };
   const notesSheet: ImportView = { ...loadsImport, sourceVersion: 2, source: { ...loadsImport.source, sheet: 1 } };
   mockApi({ ...base, 'GET /api/imports/imp1': { body: checked }, 'PUT /api/imports/imp1/source': { body: notesSheet } });
   const client = testClient();
@@ -1146,7 +1146,7 @@ describe('the match in the making, kept by the tab', () => {
   const fileIn = (text: string) => [...loadsImport.source.columns, 'T-1001', 'North 40', 'loads 2025'].filter((part) => text.includes(part));
 
   test('after a check too, what is kept holds no column\'s name, no cell and not the file\'s name', async () => {
-    const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: false, rounded: 0 } };
+    const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: false, rounded: 0, automationCount: 0, automations: [] } };
     mockApi({ ...base, 'GET /api/imports/imp1': { body: checked } });
     renderApp(<App />, '/imports/imp1', testClient());
     const user = userEvent.setup();
@@ -1212,7 +1212,7 @@ describe('the match in the making, kept by the tab', () => {
   });
 
   test('comes back after a reload, with the leave question, and goes once Check takes it', async () => {
-    const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: false, rounded: 0 } };
+    const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: false, rounded: 0, automationCount: 0, automations: [] } };
     const routes: Parameters<typeof mockApi>[0] = { ...base, 'POST /api/imports/imp1/check': { body: checked } };
     mockApi(routes);
     const first = renderApp(<App />, '/imports/imp1', testClient());
@@ -1317,7 +1317,7 @@ test('Choose another file asks the back link\'s question once the person has cho
 });
 
 test('Choose another file asks after a check too, though nothing differs from what the server holds: it would delete the match she sent; Stay sends nothing', async () => {
-  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: false, rounded: 0 } };
+  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: false, rounded: 0, automationCount: 0, automations: [] } };
   mockApi({ ...base, 'GET /api/imports/imp1': { body: checked }, 'DELETE /api/imports/imp1': { status: 204 } });
   renderApp(<App />, '/imports/imp1');
   const user = userEvent.setup();
