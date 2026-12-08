@@ -2649,6 +2649,8 @@ test.describe(() => {
   const localDay = (page: Page) => page.evaluate(() => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()));
 
   test('automations at work: a saved load adds its net to its farm unit, a work order set to Done is closed and written into Service History, and a failed run is run again from the log', async ({ page, request }, info) => {
+    // It builds an app, saves records, waits for the worker three times and opens eight pages; on a loaded machine that has taken 27 s.
+    test.setTimeout(90_000);
     await signUpAndOpenShop(page, request, info);
     const made = await haulingApp(page);
     await farmAutomations(page, made);
@@ -2668,6 +2670,8 @@ test.describe(() => {
     // North 40 held 1,000: it now holds the load's net as well.
     await page.goto(`/tables/${made.units}/records/${made.north}`);
     await expect(page.getByLabel('Inventory', { exact: true })).toHaveValue('51000.1');
+    // The record page's list of its loads is drawn, with the load just saved, before the picture is taken.
+    await expect(page.getByRole('link', { name: 'T-1', exact: true })).toBeVisible();
     await expect(page.getByText('Loading records...')).toHaveCount(0);
     await shot(page, info, 'farm-unit-after-load');
 
@@ -2712,22 +2716,39 @@ test.describe(() => {
     await expect(entries).toHaveCount(1);
     await expect(page).toHaveURL(/result=failed/);
     await expect(entries.getByRole('link', { name: 'Open T-2', exact: true })).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
 
     // The load is given its farm unit, and the run is run again from the log: South 80 gets the weight, once.
     await api(page, 'PATCH', `/api/tables/${made.loads}/records/${stray.id}`, { version: stray.version, values: { [made.f.unit]: made.south } });
-    await press(info, entries.getByRole('button', { name: 'Run again', exact: true }));
+    // The request is held back until the button has been seen held, so a second press while it is out is known to do nothing.
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => { answer = resolve; });
+    await page.route('**/api/automation-runs/*/again', async (route) => { await answered; await route.continue(); });
+    const runAgain = entries.getByRole('button', { name: 'Run again', exact: true });
+    await press(info, runAgain);
+    await expect(runAgain).toHaveAttribute('aria-disabled', 'true');
+    answer();
     await expect(page.locator('.run-log [role="status"]')).toHaveText('It will run again shortly.');
     await expect(entries.first()).toBeFocused();
+    // The run is drawn from the answer: waiting to run, or already taken by the worker; either way it offers no Run again.
+    await expect(entries.first().locator('.run-status')).toHaveText(/^(Waiting to run|Running)$/);
+    await expect(runAgain).toHaveCount(0);
+    await page.unroute('**/api/automation-runs/*/again');
+    await expectNoSidewaysScroll(page, info);
     await settle(page, made.app);
     await page.getByLabel('Result', { exact: true }).selectOption({ label: 'Every result' });
-    await press(info, page.getByRole('button', { name: 'Check again', exact: true }));
+    // Choosing a result reads the list, and Check again is held while it does: it is pressed once the read is done.
+    const checkAgain = page.getByRole('button', { name: 'Check again', exact: true });
+    await expect(checkAgain).not.toHaveAttribute('aria-disabled', 'true');
+    await press(info, checkAgain);
     await expect(entries.locator('.run-status')).toHaveText(['Done', 'Done', 'Done']);
     await expect(entries.nth(0)).toContainText('Done: Changed South 80 in Farm Units: Inventory increased by 30000.');
     await shot(page, info, 'run-log-after-run-again');
     await page.goto(`/tables/${made.units}/records/${made.south}`);
     await expect(page.getByLabel('Inventory', { exact: true })).toHaveValue('30000');
-    // Run twice more by the log's own button it could not be: a run that is done has none.
+    // Read afresh, the log shows the three runs done, and none of them offers Run again.
     await page.goto(`/apps/${made.app}/automations/runs`);
+    await expect(entries.locator('.run-status')).toHaveText(['Done', 'Done', 'Done']);
     await expect(page.getByRole('button', { name: 'Run again' })).toHaveCount(0);
   });
 });
