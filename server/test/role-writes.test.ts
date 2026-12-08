@@ -346,10 +346,12 @@ test('a save refused as out of sight attaches no file: the claim on a pending fi
   const file = await storedFile(k.w.h, { accountId: k.w.ctx.accountId, tableId: t.id, fieldId: photos, uploadedBy: k.people.miguel.userId });
   const claim = async () => (await k.w.h.pool.query('select record_id::text as r from core.files where id = $1', [file])).rows[0]!.r;
   const before = await whole(k.o.leak.id);
-  for (const call of [
+  // Both are held at once, so neither can reject before it is awaited.
+  const settled = await Promise.allSettled([
     store.update(miguel, t, k.o.leak.id, before.version, { [photos]: [file], [k.assigned]: k.people.dana.userId }),
     store.create(miguel, t, { [f.title]: 'x', [photos]: [file], [k.assigned]: k.people.dana.userId }),
-  ]) await expect(call).rejects.toMatchObject({ code: 'invalid', message: OUT });
+  ]);
+  for (const call of settled) expect(call).toMatchObject({ status: 'rejected', reason: { code: 'invalid', message: OUT } });
   expect([await claim(), (await whole(k.o.leak.id)).version]).toEqual([null, before.version]);
   await store.update(miguel, t, k.o.leak.id, before.version, { [photos]: [file] });
   expect(await claim()).toBe(k.o.leak.id);
