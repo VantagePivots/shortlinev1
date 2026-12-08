@@ -6,7 +6,7 @@ import { setMemberRole } from '../src/accounts/people.js';
 import { authorize } from '../src/access/authorize.js';
 import { addAdmin } from '../src/apps/service.js';
 import type { FilesLog } from '../src/files/meta.js';
-import { importLock, ReadSlots, runImport } from '../src/import/service.js';
+import { checkImport, importLock, ReadSlots, runImport } from '../src/import/service.js';
 import { BULK_BATCH, type BulkAdd, RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
 import { deleteField, listTables, updateField } from '../src/schema/service.js';
@@ -128,8 +128,8 @@ test('Import sent twice at once adds once: the second is answered the finished i
   expect(done.length).toBeGreaterThanOrEqual(1);
   for (const r of both) {
     if (r.statusCode === 200) expect(r.json()).toEqual(done[0]!.json());
-    // Being added, or (sent while the first still reads the file, before its claim) the account's one reading of a file at a time.
-    else expect([[409, { code: 'conflict', message: M.importing }], [503, { code: 'busy', message: M.busy }]]).toContainEqual([r.statusCode, r.json().error]);
+    // Being added, whether the first has claimed the import or still reads the file before its claim.
+    else expect([r.statusCode, r.json().error]).toEqual([409, { code: 'conflict', message: M.importing }]);
   }
   expect(await loads()).toHaveLength(2);
   const later = await run(checked, 2);
@@ -333,6 +333,63 @@ test('while a run is adding, the import reads as being added at once, and a seco
   expect(await running).toMatchObject({ state: 'imported', result: { added: 2 } });
   expect((await call('GET', `/api/imports/${view.id}`)).json()).toMatchObject({ state: 'imported', result: { added: 2 } });
   expect(await loads()).toHaveLength(2);
+});
+
+test('Import pressed again while the first run reads the file, or while it adds, is told the import is being added; any other reading of the account is still told files are being read; the records are added once', async () => {
+  const { s, upload, check, loads, file, me, state } = await setup();
+  const view = await upload(file);
+  const other = await upload(file);
+  const checked = (await check(view)).json() as ImportView;
+  const otherChecked = (await check(other)).json() as ImportView;
+  const reading = gate();
+  const adding = gate();
+  const held = { reading: gate(), adding: gate() };
+  class Held extends RecordStore {
+    override async matchText(...a: Parameters<RecordStore['matchText']>) {
+      reading.release();
+      await held.reading.held;
+      return super.matchText(...a);
+    }
+    override async bulkAdd(...a: Parameters<RecordStore['bulkAdd']>): Promise<BulkAdd> {
+      const bulk = await super.bulkAdd(...a);
+      return { ...bulk, add: async (client, inputs) => {
+        adding.release();
+        await held.adding.held;
+        return bulk.add(client, inputs);
+      } };
+    }
+  }
+  // One server process: the presses share its read slots.
+  const deps = { pool: s.h.pool, files: s.h.files, log: quiet, store: new Held(s.h.pool, authorize), reads: new ReadSlots() };
+  const body = { ready: 2, sourceVersion: checked.sourceVersion };
+  const first = runImport(deps, me, view.id, body).catch((err: unknown) => err);
+  const beingAdded = { code: 'conflict', message: M.importing };
+  const busy = { code: 'busy', message: M.busy };
+  try {
+    // Reading the file, before its claim: the import is still checked.
+    await reading.held;
+    expect(await state(view.id)).toBe('checked');
+    await expect(runImport(deps, me, view.id, body)).rejects.toMatchObject(beingAdded);
+    // Another import of the account, and a check of this one, wait for the account's one reading.
+    await expect(runImport(deps, me, other.id, { ready: 2, sourceVersion: otherChecked.sourceVersion })).rejects.toMatchObject(busy);
+    await expect(checkImport(deps, me, view.id, { match: checked.match, sourceVersion: checked.sourceVersion })).rejects.toMatchObject(busy);
+    held.reading.release();
+    // Adding, after its claim.
+    await adding.held;
+    expect(await state(view.id)).toBe('importing');
+    await expect(runImport(deps, me, view.id, body)).rejects.toMatchObject(beingAdded);
+    await expect(runImport(deps, me, other.id, { ready: 2, sourceVersion: otherChecked.sourceVersion })).rejects.toMatchObject(busy);
+    expect(await loads()).toEqual([]);
+  } finally {
+    held.reading.release();
+    held.adding.release();
+  }
+  const done = await first;
+  expect(done).toMatchObject({ state: 'imported', result: { added: 2 } });
+  // Done: sent again, it answers what the first did; the slot is free for the account's other import.
+  expect(await runImport(deps, me, view.id, body)).toEqual(done);
+  expect(await loads()).toHaveLength(2);
+  expect(await state(other.id)).toBe('checked');
 });
 
 test('a check or a new reading of the file that lands while the run reads the file, before its claim, wins: the run claims nothing and adds nothing', async () => {
@@ -598,8 +655,8 @@ test('a new table from a file sent twice at once is made once; two imports makin
   expect(done.length).toBeGreaterThanOrEqual(1);
   for (const r of both) {
     if (r.statusCode === 200) expect(r.json()).toEqual(done[0]!.json());
-    // Being added, or (sent while the first still reads the file, before its claim) the account's one reading of a file at a time.
-    else expect([[409, { code: 'conflict', message: M.importing }], [503, { code: 'busy', message: M.busy }]]).toContainEqual([r.statusCode, r.json().error]);
+    // Being added, whether the first has claimed the import or still reads the file before its claim.
+    else expect([r.statusCode, r.json().error]).toEqual([409, { code: 'conflict', message: M.importing }]);
   }
   const [made] = await tablesNamed('Deliveries');
   expect(await tablesNamed('Deliveries')).toHaveLength(1);

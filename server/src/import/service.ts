@@ -55,21 +55,28 @@ export interface ImportDeps { pool: Pool; files: FileStore; store: RecordStore; 
 /**
  * The files this server process is reading: at most `IMPORT_LIMITS.readsAtOnce`, and at most
  * `IMPORT_LIMITS.readsPerAccount` for one account, so one account's people cannot keep everyone else's out; one more
- * is `busy`, `IMPORT_MESSAGES.busy`. `clock` (milliseconds) times each reading of a file (`ReadTime`); a test gives
- * one it moves.
+ * is `busy`, `IMPORT_MESSAGES.busy`. A slot taken for an import's run remembers that import (`runs`), so a second run of
+ * it can be told the import is being added rather than that files are being read. `clock` (milliseconds) times each
+ * reading of a file (`ReadTime`); a test gives one it moves.
  */
 export class ReadSlots {
   private held = 0;
   private readonly byAccount = new Map<string, number>();
+  /** The imports whose run holds a slot, each with how many of its runs do. */
+  private readonly running = new Map<string, number>();
 
   constructor(private readonly clock: () => number = () => performance.now()) {}
 
-  /** Takes a slot for one of the account's reads; the function returned gives it back, once however often it is called. */
-  take(accountId: string): () => void {
+  /**
+   * Takes a slot for one of the account's reads, for the run of the import `run` when given; the function returned gives
+   * it back, once however often it is called.
+   */
+  take(accountId: string, run?: string): () => void {
     const theirs = this.byAccount.get(accountId) ?? 0;
     if (this.held >= IMPORT_LIMITS.readsAtOnce || theirs >= IMPORT_LIMITS.readsPerAccount) throw new AppError('busy', IMPORT_MESSAGES.busy);
     this.held += 1;
     this.byAccount.set(accountId, theirs + 1);
+    if (run !== undefined) this.running.set(run, (this.running.get(run) ?? 0) + 1);
     let given = false;
     return () => {
       if (given) return;
@@ -78,7 +85,16 @@ export class ReadSlots {
       const left = (this.byAccount.get(accountId) ?? 1) - 1;
       if (left > 0) this.byAccount.set(accountId, left);
       else this.byAccount.delete(accountId);
+      if (run === undefined) return;
+      const runs = (this.running.get(run) ?? 1) - 1;
+      if (runs > 0) this.running.set(run, runs);
+      else this.running.delete(run);
     };
+  }
+
+  /** Whether a run of this import holds a slot: it is reading the import's file or adding its lines. */
+  runs(importId: string): boolean {
+    return this.running.has(importId);
   }
 
   /** The time of one reading of a file, from nothing. */
@@ -1058,7 +1074,8 @@ async function holdDesign(client: PoolClient, table: TableDef): Promise<void> {
  * answered as it stands, and one not checked, checked for another reading of the file (`sourceVersion`) or with another
  * number of ready lines (`ready`) is refused, and one whose check found no ready line; for a table, the right to add
  * (`bulkAdd`) and the saved match against the fields the person may write now; for a new table, the right to design the
- * app (`requireDesign`) and a choice list stored for each of its choice columns; a read slot for the whole run; when a
+ * app (`requireDesign`) and a choice list stored for each of its choice columns; a read slot for the whole run, taken in the
+ * import's name (another run of it, sent while this one holds the slot, is told the import is being added); when a
  * column is a link, or a role's record rule may leave a line out of the person's sight, the file read once before
  * anything is taken, to learn every text the links hold and which lines would be out of sight. Then on one connection
  * held to the end: the import's advisory lock (`importLock`), taken or the run is another's that is alive; the claim, a
@@ -1116,12 +1133,14 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
     const judged = (line: SheetLine, made: Into) => judgeLine(line, made.columns, made.bulk.problems, made.fields, finder, numbers);
     let release: () => void;
     try {
-      release = deps.reads.take(ctx.accountId);
+      release = deps.reads.take(ctx.accountId, row.id);
     } catch (err) {
-      // The account is reading a file already: perhaps this import's own run, sent before this one.
+      // The account is reading a file already: perhaps this import's own run, sent before this one, which is being added
+      // (claimed or not yet) or has just finished. Any other reading is waited for.
       if (!(err instanceof AppError && err.code === 'busy')) throw err;
       const now = await ownRow(deps.pool, me, row.id);
       if (now?.state === 'importing' || now?.state === 'imported') return settled(now);
+      if (deps.reads.runs(row.id)) throw beingAdded();
       throw err;
     }
     /** The lines whose records the person could not see once added: problem lines, as the check counted them. */

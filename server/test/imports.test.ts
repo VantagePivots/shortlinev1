@@ -128,6 +128,15 @@ test('the right to add is asked of the store before a byte is read, and the serv
   b();
   c();
   slots.take('account-3')();
+  // A slot taken for an import's run says whose run it is, until it is given back; a slot taken for anything else, nobody's.
+  const reading = slots.take('account-1');
+  const running = slots.take('account-2', 'import-1');
+  expect([slots.runs('import-1'), slots.runs('import-2')]).toEqual([true, false]);
+  expect(() => slots.take('account-2', 'import-1')).toThrow(M.busy);
+  running();
+  running();
+  expect(slots.runs('import-1')).toBe(false);
+  reading();
 });
 
 test('the source can be read another way: the first line as a record, or another sheet; each time the file is read again and the match proposed afresh', async () => {
