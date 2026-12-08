@@ -6,24 +6,34 @@
 // named nowhere. The file's bytes are removed only by the sweep, by the claim its upload made: the claim falls due when
 // the import stops being kept, or at once when its row is deleted (discarded, or pushed out by a sixth upload), the row
 // always first, so no bytes go while a row that names them can be read. An import a live run is adding is changed,
-// discarded, pushed out and swept by nothing, and none of those wait for the run.
+// discarded, pushed out and swept by nothing, and none of those wait for the run. A check leaves a file of the lines
+// that are not ready (its problem file), stored under an id of its own that is claimed before a byte of it is stored:
+// the claim falls due a day after the check, as any upload's does (`FILE_LIMITS.pendingHours`, no shorter than
+// `IMPORT_LIMITS.keptHours`), and at once when the next check or a new reading of the file replaces it, or the
+// import's row is deleted. A file the row does not name is never sent.
+import { randomUUID } from 'node:crypto';
+import { PassThrough } from 'node:stream';
 import type { FieldDef, LinkConfig, TableDef } from '@shortline/shared';
-import { fileExtension, type FileKind } from '@shortline/shared/files';
+import { cleanFileName, FILE_UNREADABLE, fileExtension, type FileKind } from '@shortline/shared/files';
 import {
   BY_RECORD_NAME, type ColumnMatch, CSV_SEPARATORS, type CsvSeparator, type ImportCheck, type ImportField, type ImportFormat, type ImportResult, type ImportState,
-  type ImportView, type NewFieldKind, type NewTable, IMPORT_LIMITS, IMPORT_MESSAGES, importableFields, type ImportableType,
+  type ImportProblem, type ImportView, type NewFieldKind, type NewTable, IMPORT_LIMITS, IMPORT_MESSAGES, importableFields, type ImportableType,
+  moreProblemsText, PROBLEM_COLUMNS, problemText,
 } from '@shortline/shared/import';
 import { isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext, type Caller } from '../access/context.js';
 import { seenTable } from '../access/seen.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
-import { type FilesLog, queueRemoval } from '../files/meta.js';
+import { writeCsv } from '../export/csv.js';
+import { type ExportCell, numberCell } from '../export/rows.js';
+import { abandonUpload, claimUpload, failureDetails, type FilesLog, queueRemoval } from '../files/meta.js';
 import type { Received } from '../files/receive.js';
 import { sniffKind } from '../files/sniff.js';
-import type { FileStore } from '../files/store.js';
+import { FileMissing, type FileStore, FileTooLarge, type ReadFile } from '../files/store.js';
 import { plainly, type PlainWords } from '../forms/service.js';
 import { isUuid, notFound } from '../lib/common.js';
+import { labelField } from '../records/readPlan.js';
 import type { BulkAdd, RecordStore } from '../records/store.js';
 import { validateRecordInput } from '../records/validate.js';
 import { getTable, getTables } from '../schema/load.js';
@@ -131,6 +141,16 @@ export async function readSource(open: OpenSheet, sheet: number, firstLineNames:
   };
 }
 
+/**
+ * Whether the person can find a table's records by their name: they see the field the records are named by, or the
+ * table has none and its records are named alike for everyone. A name made of a field hidden from them is a name they
+ * cannot read, so a text that is the name would match nothing.
+ */
+function namedFor(table: TableDef, seen: TableDef): boolean {
+  const named = labelField(table);
+  return named === null || seen.fields.some((f) => f.id === named.id);
+}
+
 /** What a person is told of a table a file goes into: the fields a column can go into, and why each other field cannot. */
 interface TableTarget { kind: 'table'; tableId: string; tableName: string; fields: ImportField[]; cannot: { name: string; why: string }[] }
 
@@ -142,9 +162,10 @@ async function appTable(deps: ImportDeps, ctx: AccessContext, tableId: string): 
 
 /**
  * The fields of the table a column can go into, as the person's `add` decision lets them write them (`bulkAdd`), and
- * why each other field they may see cannot. A link's records are found by their name, then by the text and choice
- * fields of its table the person sees, by position; a link whose table is gone takes no column. A link to a table the
- * person may not view is hidden by their role, so is named nowhere.
+ * why each other field they may see cannot. A link's records are found by their name (unless the person cannot read
+ * it, `namedFor`), then by the text and choice fields of its table the person sees, by position; a link with none of
+ * these, or whose table is gone, takes no column. A link to a table the person may not view is hidden by their role, so
+ * is named nowhere.
  */
 async function tableTarget(deps: ImportDeps, ctx: AccessContext, table: TableDef): Promise<TableTarget> {
   return targetOf(deps, ctx, table, await deps.store.bulkAdd(ctx, table));
@@ -175,20 +196,28 @@ async function targetOf(deps: ImportDeps, ctx: AccessContext, table: TableDef, b
       if (err instanceof AppError && err.code === 'not_found') continue;
       throw err;
     }
-    const by = seen.fields.filter((x) => x.type === 'text' || x.type === 'choice').sort((a, b) => a.position - b.position);
-    fields.push({ ...field, link: { tableName: seen.name, by: [{ fieldId: null, name: BY_RECORD_NAME }, ...by.map((x) => ({ fieldId: x.id, name: x.name }))] } });
+    const by = [
+      ...(namedFor(linked, seen) ? [{ fieldId: null, name: BY_RECORD_NAME }] : []),
+      ...seen.fields.filter((x) => x.type === 'text' || x.type === 'choice').sort((a, b) => a.position - b.position).map((x) => ({ fieldId: x.id, name: x.name })),
+    ];
+    if (by.length === 0) cannot.push({ name: f.name, why: IMPORT_MESSAGES.readOnly });
+    else fields.push({ ...field, link: { tableName: seen.name, by } });
   }
   const position = new Map(table.fields.map((f: FieldDef) => [f.name, f.position]));
   cannot.sort((a, b) => (position.get(a.name) ?? 0) - (position.get(b.name) ?? 0));
   return { kind: 'table', tableId: table.id, tableName: table.name, fields, cannot };
 }
 
-/** A match as it reads against the fields as they are now: a field that is no longer one of them is skipped, and a `by` its link no longer offers is the record's name. */
+/**
+ * A match as it reads against the fields as they are now: a field that is no longer one of them is skipped, and a `by`
+ * its link no longer offers is the record's name, or, when that is not offered either, the column is not matched.
+ */
 function matchNow(match: readonly ColumnMatch[], fields: readonly ImportField[]): ColumnMatch[] {
   return match.map((m) => {
     const field = fields.find((f) => f.id === m.fieldId);
-    if (!field) return { column: m.column, fieldId: null, by: null };
-    const by = m.by !== null && field.link?.by.some((b) => b.fieldId === m.by) ? m.by : null;
+    const offers = (by: string | null) => field?.link?.by.some((b) => b.fieldId === by) ?? false;
+    const by = m.by !== null && offers(m.by) ? m.by : null;
+    if (!field || (field.link && !offers(by))) return { column: m.column, fieldId: null, by: null };
     return { column: m.column, fieldId: field.id, by };
   });
 }
@@ -197,9 +226,9 @@ function matchNow(match: readonly ColumnMatch[], fields: readonly ImportField[])
 interface ImportRow {
   id: string; app_id: string; table_id: string | null; file_name: string; format: ImportFormat; size: number;
   state: ImportState; source_version: number; source: StoredSource; setup: Setup; checked: (ImportCheck & Record<string, unknown>) | null;
-  result: ImportResult | null;
+  result: ImportResult | null; problems_file_id: string | null;
 }
-const ROW = 'id, app_id, table_id, file_name, format, size_bytes::int as size, state, source_version, source, setup, checked, result';
+const ROW = 'id, app_id, table_id, file_name, format, size_bytes::int as size, state, source_version, source, setup, checked, result, problems_file_id';
 
 /** The import as every route answers it, from its row and the target as it is now (null for a new table). */
 function viewOf(row: ImportRow, target: TableTarget | null): ImportView {
@@ -412,11 +441,11 @@ export async function setSource(deps: ImportDeps, me: Caller, importId: string, 
       : { newTable: proposeNewTable(row.file_name, source.columns, source.kinds) };
     // A row a run has claimed is passed over, not waited for.
     const { rows } = await deps.pool.query<ImportRow & { replaced: string | null }>(
-      `with old as (select problems_file_id from core.imports where id = $1 and state in ('uploaded', 'checked') for update)
+      `with old as (select problems_file_id as replaced from core.imports where id = $1 and state in ('uploaded', 'checked') for update)
        update core.imports set source = $2::jsonb, setup = $3::jsonb, state = 'uploaded', checked = null, problems_file_id = null,
          source_version = source_version + 1
        from old where id = $1 and state in ('uploaded', 'checked') and source_version = $4
-       returning ${ROW}, old.problems_file_id as replaced`,
+       returning ${ROW}, old.replaced`,
       [row.id, JSON.stringify(source), JSON.stringify(setup), row.source_version],
     );
     const updated = rows[0];
@@ -516,13 +545,36 @@ type Checked = ImportCheck & { choices?: Record<string, string[]> };
 /** Lets the event loop run between batches, so a long file does not hold the server. */
 const breathe = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/** Judges every line of the import's sheet, a batch at a time: counted ready, or kept among the first problems. */
-async function judgeFile(deps: ImportDeps, ctx: AccessContext, row: ImportRow, judging: Judging): Promise<Checked> {
+/** The cell a file's cell is written as in the problem file (`writeCsv` guards text): a negative number written as text in a CSV file stays a number. */
+function problemCell(cell: ImportCell): ExportCell {
+  if (cell === null) return { t: 'empty' };
+  if (cell.t === 'number') return numberCell(cell.v);
+  if (cell.t === 'date') return { t: 'date', v: cell.v };
+  const text = cellText(cell);
+  if (text === '') return { t: 'empty' };
+  if (NEGATIVE.test(text)) return numberCell(text);
+  return { t: 'text', v: text };
+}
+/** A plain negative number as text: `-120`, `-0.5`. */
+const NEGATIVE = /^-\d+(\.\d+)?$/;
+
+/** A line of the problem file: its number in the file, what to fix (its first `problemsPerLine` problems, then how many more), then its cells as the file had them. */
+function problemRow(line: number, said: readonly ImportProblem[], cells: readonly ImportCell[], width: number): ExportCell[] {
+  const shown = said.slice(0, IMPORT_LIMITS.problemsPerLine).map(problemText);
+  if (said.length > shown.length) shown.push(moreProblemsText(said.length - shown.length));
+  return [{ t: 'number', v: String(line) }, { t: 'text', v: shown.join('; ') }, ...Array.from({ length: width }, (_, i) => problemCell(cells[i] ?? null))];
+}
+
+/**
+ * Judges every line of the import's sheet, a batch at a time, into `out`: counted ready, or kept among the first
+ * problems; each line with a problem is given as a line of the problem file as it is judged. The caller holds a read slot.
+ */
+async function* judgeFile(deps: ImportDeps, ctx: AccessContext, row: ImportRow, judging: Judging, out: Checked): AsyncGenerator<ExportCell[]> {
   const { columns, fields, problems, unseen } = judging;
   const finder = new LinkFinder(deps.store, ctx);
   const numbers = { commaGroups: row.source.separator !== ';' };
-  const out: Checked = { ready: 0, problemLines: 0, first: [], monthFirst: false, rounded: 0 };
-  const judgeBatch = async (lines: SheetLine[]) => {
+  const width = row.source.columns.length;
+  async function* judgeBatch(lines: SheetLine[]): AsyncGenerator<ExportCell[]> {
     await finder.learn(lines, columns);
     const judged = lines.map((line) => judgeLine(line, columns, problems, fields, finder, numbers));
     const ready = judged.filter((j) => j.input !== null);
@@ -541,32 +593,50 @@ async function judgeFile(deps: ImportDeps, ctx: AccessContext, row: ImportRow, j
       }
       out.problemLines += 1;
       for (const p of said) if (out.first.length < IMPORT_LIMITS.problemsShown) out.first.push(p);
+      yield problemRow(j.line, said, j.cells, width);
     }
     await breathe();
-  };
-  const release = deps.reads.take();
-  try {
-    const open = await openSheet(deps.files, fileKey(ctx.accountId, row.id), row.format, row.source.separator ?? undefined);
-    let names = row.source.firstLineNames;
-    let batch: SheetLine[] = [];
-    for await (const line of open.lines(row.source.sheet)) {
-      if (isBlankLine(line.cells)) continue;
-      if (names) {
-        names = false;
-        continue;
-      }
-      batch.push(line);
-      if (batch.length === IMPORT_LIMITS.batch) {
-        await judgeBatch(batch);
-        batch = [];
-      }
-    }
-    if (batch.length > 0) await judgeBatch(batch);
-  } finally {
-    release();
   }
+  const open = await openSheet(deps.files, fileKey(ctx.accountId, row.id), row.format, row.source.separator ?? undefined);
+  let names = row.source.firstLineNames;
+  let batch: SheetLine[] = [];
+  for await (const line of open.lines(row.source.sheet)) {
+    if (isBlankLine(line.cells)) continue;
+    if (names) {
+      names = false;
+      continue;
+    }
+    batch.push(line);
+    if (batch.length === IMPORT_LIMITS.batch) {
+      yield* judgeBatch(batch);
+      batch = [];
+    }
+  }
+  if (batch.length > 0) yield* judgeBatch(batch);
   if (judging.choices.size > 0) out.choices = choiceLists(judging.choices);
-  return out;
+}
+
+/** The most a problem file may hold: four times the largest file that can be imported. */
+const PROBLEM_FILE_BYTES = 4 * IMPORT_LIMITS.maxFileBytes;
+
+/**
+ * Writes the problem file's lines, as `rows` gives them, to the file store under `key`, with the export's CSV writer
+ * through a `PassThrough`. A file that would pass `PROBLEM_FILE_BYTES` is `unreadable`; when the lines fail, the store
+ * is stopped and their failure is thrown.
+ */
+async function writeProblemFile(files: FileStore, key: string, header: string[], rows: AsyncIterable<ExportCell[]>): Promise<void> {
+  const pass = new PassThrough();
+  const written = writeCsv(header, rows, pass).catch((err: unknown) => {
+    pass.destroy(err instanceof Error ? err : new Error(String(err)));
+    throw err;
+  });
+  const [wrote, stored] = await Promise.allSettled([written, files.put(key, pass, PROBLEM_FILE_BYTES)]);
+  // The store's own failure, rather than the writer's, when the store stopped first.
+  if (stored.status === 'rejected' && (wrote.status === 'fulfilled' || wrote.reason !== stored.reason)) {
+    if (stored.reason instanceof FileTooLarge) throw refuse(IMPORT_MESSAGES.unreadable);
+    throw stored.reason;
+  }
+  if (wrote.status === 'rejected') throw wrote.reason;
 }
 
 /**
@@ -577,7 +647,10 @@ async function judgeFile(deps: ImportDeps, ctx: AccessContext, row: ImportRow, j
  * messages against the fields the person may write; a new table's name already taken; the read slots (`busy`); then
  * the file. The answer is written by a compare-and-set on the version and the state in the statement that reads the
  * import, so a check made for a reading of the file that has since changed, or of an import a run has since claimed,
- * is refused and writes nothing.
+ * is refused and writes nothing. The lines with a problem are written, as they are judged, to a new problem file (a
+ * file larger than `PROBLEM_FILE_BYTES` refuses the check, `unreadable`); the row then names it, and the one it named
+ * before is let go. A check that finds no problem line, or that throws or is refused once the file was begun, removes
+ * the file it began.
  */
 export async function checkImport(deps: ImportDeps, me: Caller, importId: string, raw: unknown): Promise<ImportView> {
   return plainly(deps.log, 'write', async () => {
@@ -606,15 +679,31 @@ export async function checkImport(deps: ImportDeps, me: Caller, importId: string
       setup = { newTable };
       judging = judgingNewTable(newTable, names);
     }
-    const checked = await judgeFile(deps, ctx, row, judging);
-    const { rows } = await deps.pool.query<ImportRow & { replaced: string | null }>(
-      `with old as (select problems_file_id from core.imports where id = $1 and state in ('uploaded', 'checked') for update)
-       update core.imports set setup = $2::jsonb, state = 'checked', checked = $3::jsonb, problems_file_id = null
-       from old where id = $1 and state in ('uploaded', 'checked') and source_version = $4
-       returning ${ROW}, old.problems_file_id as replaced`,
-      [row.id, JSON.stringify(setup), JSON.stringify(checked), row.source_version],
-    );
-    const updated = rows[0];
+    // The problem file is claimed before a byte of it is stored, so whatever happens to this check, the sweep finds it.
+    const release = deps.reads.take();
+    const fileId = randomUUID();
+    let updated: (ImportRow & { replaced: string | null }) | undefined;
+    let kept: string | null = null;
+    try {
+      await claimUpload(deps.pool, ctx.accountId, fileId, deps.log);
+      try {
+        const checked: Checked = { ready: 0, problemLines: 0, first: [], monthFirst: false, rounded: 0 };
+        await writeProblemFile(deps.files, fileKey(ctx.accountId, fileId), [PROBLEM_COLUMNS.line, PROBLEM_COLUMNS.problem, ...names],
+          judgeFile(deps, ctx, row, judging, checked));
+        kept = checked.problemLines > 0 ? fileId : null;
+        ({ rows: [updated] } = await deps.pool.query<ImportRow & { replaced: string | null }>(
+          `with old as (select problems_file_id as replaced from core.imports where id = $1 and state in ('uploaded', 'checked') for update)
+           update core.imports set setup = $2::jsonb, state = 'checked', checked = $3::jsonb, problems_file_id = $5
+           from old where id = $1 and state in ('uploaded', 'checked') and source_version = $4
+           returning ${ROW}, old.replaced`,
+          [row.id, JSON.stringify(setup), JSON.stringify(checked), row.source_version, kept],
+        ));
+      } finally {
+        if (!updated || kept === null) await abandonUpload(deps.pool, deps.files, ctx.accountId, fileId, deps.log);
+      }
+    } finally {
+      release();
+    }
     if (!updated) {
       const now = await ownRow(deps.pool, me, row.id);
       if (!now) throw notFound();
@@ -623,5 +712,29 @@ export async function checkImport(deps: ImportDeps, me: Caller, importId: string
     }
     if (updated.replaced !== null) await queueRemoval(deps.pool, ctx.accountId, updated.replaced, deps.log);
     return viewOf(updated, target);
+  }, WORDS);
+}
+
+/**
+ * The problem file of the caller's import's last check, and the name it is sent under: `<file name> problems.csv`.
+ * Asked as the import itself is read (its uploader, in their place in the app, not while seeing it as a role); no right
+ * to export, since it holds only the uploader's own lines. An import with none is `not_found`; one whose file's bytes
+ * are gone is `not_found` in words that say so.
+ */
+export async function problemFile(deps: ImportDeps, me: Caller, importId: string): Promise<{ read: ReadFile; name: string }> {
+  return plainly(deps.log, 'read', async () => {
+    const row = await ownImport(deps, me, importId);
+    const { ctx } = await placeOf(deps, me, row, 'read');
+    if (row.problems_file_id === null) throw notFound();
+    let read: ReadFile;
+    try {
+      read = await deps.files.get(fileKey(ctx.accountId, row.problems_file_id));
+    } catch (err) {
+      if (err instanceof FileMissing) throw new AppError('not_found', IMPORT_MESSAGES.gone);
+      deps.log.error(failureDetails(row.problems_file_id, err), 'file not read');
+      throw new AppError('busy', FILE_UNREADABLE);
+    }
+    const dot = row.file_name.lastIndexOf('.');
+    return { read, name: cleanFileName(`${dot > 0 ? row.file_name.slice(0, dot) : row.file_name} problems.csv`) };
   }, WORDS);
 }

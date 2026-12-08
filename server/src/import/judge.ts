@@ -59,11 +59,11 @@ export function checkedMatch(raw: unknown, columns: readonly string[], fields: r
     }
     if (taken.has(field.id)) problems[key] = IMPORT_MESSAGES.matchOnce;
     taken.add(field.id);
-    let by: string | null = null;
-    if (field.link && entry.by !== null && entry.by !== undefined) {
-      if (typeof entry.by === 'string' && field.link.by.some((b) => b.fieldId === entry.by)) by = entry.by;
-      else problems[key] ??= IMPORT_MESSAGES.matchBy;
-    }
+    // For a link, `by` is one of the ways it offers; null, its record's name, only while that is one of them.
+    const sent = entry.by ?? null;
+    const by = field.link && typeof sent === 'string' ? sent : null;
+    const offered = field.link?.by.some((b) => b.fieldId === by) ?? true;
+    if (field.link && ((sent !== null && typeof sent !== 'string') || !offered)) problems[key] ??= IMPORT_MESSAGES.matchBy;
     out.push({ column, fieldId: field.id, by });
   }
   if (taken.size === 0) problems.match = IMPORT_MESSAGES.nothingMatched;

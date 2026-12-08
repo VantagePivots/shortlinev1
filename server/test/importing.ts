@@ -4,6 +4,8 @@ import type { TableRule } from '@shortline/shared';
 import { type ColumnMatch, type ImportView } from '@shortline/shared/import';
 import { setMemberRole } from '../src/accounts/people.js';
 import type { AccessContext } from '../src/access/authorize.js';
+import { cellText } from '../src/import/cells.js';
+import { decodeText, readCsv } from '../src/import/csv.js';
 import { createRole } from '../src/roles/service.js';
 import { addField } from '../src/schema/service.js';
 import { qualified } from '../src/tenant/names.js';
@@ -51,5 +53,13 @@ export async function importing(make: () => Promise<Harness>) {
   const check = (view: ImportView, match: ColumnMatch[] | null = view.match, cookie = s.cookie) =>
     call('POST', `/api/imports/${view.id}/check`, { match, sourceVersion: view.sourceVersion }, cookie);
   const count = async () => (await s.h.pool.query<{ n: number }>(`select count(*)::int as n from ${qualified(s.ctx.accountId, s.loads.id)}`)).rows[0]!.n;
-  return { s, paid, grade, call, upload, check, count, file: csvOf(NAMES, LINES) };
+  /** The problem file of an import's last check: its answer, and its lines as cells, each as wide as its names (the reader leaves off empty cells at a line's end). */
+  const problemLines = async (view: ImportView, cookie = s.cookie) => {
+    const res = await call('GET', `/api/imports/${view.id}/problems`, undefined, cookie);
+    expect(res.statusCode).toBe(200);
+    const read = [...readCsv(decodeText(res.rawPayload))].map((l) => l.cells.map(cellText));
+    const width = read[0]?.length ?? 0;
+    return { res, lines: read.map((cells) => [...cells, ...Array<string>(Math.max(0, width - cells.length)).fill('')]) };
+  };
+  return { s, paid, grade, call, upload, check, count, problemLines, file: csvOf(NAMES, LINES) };
 }

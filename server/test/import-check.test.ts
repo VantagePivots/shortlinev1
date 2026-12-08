@@ -1,13 +1,17 @@
 import type { Me } from '@shortline/shared';
-import { IMPORT_MESSAGES as M, type ColumnMatch, type ImportView } from '@shortline/shared/import';
+import { FILE_LIMITS } from '@shortline/shared/files';
+import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ColumnMatch, type ImportView } from '@shortline/shared/import';
 import { authorize } from '../src/access/authorize.js';
 import type { FilesLog } from '../src/files/meta.js';
+import type { FileStore } from '../src/files/store.js';
 import { ReadSlots, checkImport } from '../src/import/service.js';
 import { RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
-import { expectFilesAgree, gate, queuedIds } from './files.js';
+import { addField } from '../src/schema/service.js';
+import { fileKey } from '../src/tenant/names.js';
+import { blobNames, expectFilesAgree, gate, queuedIds } from './files.js';
 import { trackHarnesses } from './harness.js';
-import { NAMES, holder, importing, rule } from './importing.js';
+import { LINES, NAMES, holder, importing, rule } from './importing.js';
 import { csvOf } from './sheets.js';
 
 const makeHarness = trackHarnesses();
@@ -40,6 +44,42 @@ test('every line is judged as the store would judge its record: the ready lines 
   // Checked again, the same answer, and still nothing added.
   expect((await check(checked)).json()).toMatchObject({ check: checked.check });
   expect(await count()).toBe(0);
+  await expectFilesAgree(s.h);
+});
+
+test('the problem file has every line with a problem, as the file had it, under a column that says what to fix; it is written by the export\'s writer, guard and all', async () => {
+  const { s, upload, check, problemLines, call, file } = await setup();
+  const view = await upload(file);
+  await check(view);
+  const { res, lines } = await problemLines(view);
+  expect(lines).toEqual([
+    ['Line in file', 'What to fix', ...NAMES],
+    ['3', 'Date "13/45/2025" is not a date', 'T-2', '13/45/2025', 'North 40', 'Truck 1', '80000', '30000', '', '', ''],
+    ['4', 'Farm Unit "North 4O" matches no record in Farm Units', 'T-3', '2025-10-04', 'North 4O', 'Truck 1', '80000', '30000', '', '', ''],
+    ['5', 'Gross "heavy" is not a number; Paid "maybe" is not yes or no; Grade "No. 9" is not one of the choices; Farm Unit: This field is required',
+      'T-4', '2025-10-04', '', 'Truck 1', 'heavy', '30000', 'maybe', 'No. 9', ''],
+    ['8', 'Date "10/3/25" is not a date: write the year with four digits; Truck "Truck 9" matches no record in Trucks', 'T-6', '10/3/25', 'South 80', 'Truck 9', '1', '1', '', '', ''],
+    ['9', 'Farm Unit "North 4O" matches no record in Farm Units', 'T-7', '2025-10-05', 'North 4O', 'Truck 1', '-120', '30000', '', '', "'=SUM(1)"],
+  ]);
+  // A weight below zero carries no apostrophe; text a spreadsheet would run does.
+  expect(res.payload).toContain(',-120,30000,,,\'=SUM(1)\r\n');
+  expect(res.payload.charCodeAt(0)).toBe(0xfeff);
+  expect(res.headers).toMatchObject({
+    'content-type': 'text/csv; charset=utf-8', 'content-length': String(res.rawPayload.length), 'x-file-size': String(res.rawPayload.length),
+    'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+  expect(String(res.headers['content-disposition'])).toMatch(/^attachment; filename="loads 2025 problems\.csv"/);
+
+  // A check that finds nothing wrong keeps no problem file, and the one before it is on its way out.
+  const before = (await s.h.pool.query<{ id: string }>('select problems_file_id as id from core.imports')).rows[0]!.id;
+  const fine = await upload(csvOf(NAMES, [LINES[0]!]), 'fine.csv');
+  expect((await check(fine)).json().check).toMatchObject({ ready: 1, problemLines: 0, first: [] });
+  expect((await call('GET', `/api/imports/${fine.id}/problems`)).statusCode).toBe(404);
+  const again = await check(view, view.match!.map((m) => (m.column === 1 ? { ...m, fieldId: null } : m)));
+  // Without the date, line 3 has nothing wrong with it.
+  expect(again.json().check).toMatchObject({ ready: 3, problemLines: 4 });
+  const due = await s.h.pool.query<{ file_id: string }>('select file_id from core.file_removals where not_before <= now()');
+  expect(due.rows.map((r) => r.file_id)).toEqual([before]);
+  expect((await queuedIds(s.h)).length).toBe(4);   // two imports' files, the first check's problem file (due), the second check's
   await expectFilesAgree(s.h);
 });
 
@@ -263,4 +303,99 @@ test('a line whose record the importer\'s role would not let them see is a probl
     first: [{ line: 2, column: 'Farm Unit', text: 'South 80', message: 'matches no record in Farm Units' }] });
   const owners = await upload(csvOf(NAMES, south), 'south.csv');
   expect((await check(owners)).json().check).toMatchObject({ ready: 2, problemLines: 0 });
+});
+
+test('the problem file is its uploader\'s alone, keeps every problem line, says at most five problems of a line, needs no right to export, and answers as gone once its bytes are', async () => {
+  const { s, call, upload, check, problemLines } = await setup();
+  const bad = await upload(csvOf(NAMES, Array.from({ length: 150 }, (_, i) => [`T-${i}`, 'never', 'North 40', 'Truck 1', '1', '1', '', '', ''])), 'bad.csv');
+  const res = await check(bad);
+  expect([res.json().check.ready, res.json().check.problemLines, res.json().check.first.length, res.json().check.first[99].line]).toEqual([0, 150, 100, 101]);
+  expect((await problemLines(bad)).lines).toHaveLength(151);
+
+  // Anyone else, and the uploader seeing the app as a role, are answered as for a file that does not exist.
+  const nothing = await call('GET', '/api/imports/00000000-0000-4000-8000-000000000000/problems');
+  expect([nothing.statusCode, nothing.json().error]).toEqual([404, { code: 'not_found', message: 'Not found' }]);
+  const others = { [s.units.id]: rule(), [s.trucks.id]: rule() };
+  const adder = await holder(s.h, { cookie: s.cookie, ctx: s.ctx }, 'adder@example.com', { ...others, [s.loads.id]: rule({ add: true }) });
+  const stranger = await s.h.signUpVerified();
+  const seeing = await s.h.app.inject({ method: 'GET', url: `/api/imports/${bad.id}/problems`,
+    headers: { cookie: s.cookie, 'x-shortline-see-as': `${s.ctx.appId}/${adder.roleId}` } });
+  for (const answer of [await call('GET', `/api/imports/${bad.id}/problems`, undefined, stranger.cookie),
+    await call('GET', `/api/imports/${bad.id}/problems`, undefined, adder.cookie), seeing]) {
+    expect([answer.statusCode, answer.payload, answer.headers['content-type']]).toEqual([nothing.statusCode, nothing.payload, nothing.headers['content-type']]);
+  }
+  // A role that may add and not export gets back the lines it must fix.
+  const theirs = await upload(csvOf(NAMES, LINES), 'theirs.csv', undefined, adder.cookie);
+  await check(theirs, theirs.match, adder.cookie);
+  expect((await problemLines(theirs, adder.cookie)).lines).toHaveLength(6);
+
+  // A line with more problems than are said: the first five, then how many more.
+  const worst = await upload(csvOf(NAMES, [['T-1', 'never', 'Nowhere', 'No truck', 'heavy', 'light', 'maybe', 'No. 9', '']]), 'worst.csv');
+  await check(worst);
+  expect((await problemLines(worst)).lines[1]!.slice(0, 2)).toEqual(['2', 'Date "never" is not a date; Farm Unit "Nowhere" matches no record in Farm Units; '
+    + 'Truck "No truck" matches no record in Trucks; Gross "heavy" is not a number; Tare "light" is not a number; and 2 more']);
+  expect((await check(worst)).json().check.first).toHaveLength(7);
+
+  // A finished import still answers its file; one whose bytes are gone says so.
+  await s.h.pool.query(`update core.imports set state = 'imported', result = '{"added":0}' where id = $1`, [bad.id]);
+  expect((await problemLines(bad)).lines).toHaveLength(151);
+  const { rows: [kept] } = await s.h.pool.query<{ id: string }>('select problems_file_id as id from core.imports where id = $1', [bad.id]);
+  await s.h.files.delete(fileKey(s.ctx.accountId, kept!.id));
+  const gone = await call('GET', `/api/imports/${bad.id}/problems`);
+  expect([gone.statusCode, gone.json().error]).toEqual([404, { code: 'not_found', message: M.gone }]);
+});
+
+test('a problem file is stored with a cap: one that would pass it refuses the check and keeps nothing', async () => {
+  const { s, upload, call, file } = await setup();
+  const view = await upload(file);
+  const me: Me = { userId: s.ctx.userId, email: 'x@example.com', accountId: s.ctx.accountId, accountName: 'Test Farm', isOwner: true };
+  const caps: number[] = [];
+  const capped: FileStore = {
+    put: async (key, bytes, maxBytes) => {
+      caps.push(maxBytes);
+      return s.h.files.put(key, bytes, 10);
+    },
+    get: (key) => s.h.files.get(key), delete: (key) => s.h.files.delete(key), exists: (key) => s.h.files.exists(key),
+  };
+  const body = { match: view.match, sourceVersion: view.sourceVersion };
+  const deps = { pool: s.h.pool, log: quiet, store: s.store, reads: new ReadSlots() };
+  await expect(checkImport({ ...deps, files: capped }, me, view.id, body)).rejects.toMatchObject({ code: 'invalid', message: M.unreadable });
+  expect(caps).toEqual([4 * 20_971_520]);
+  // A problem file's claim is any upload's: it falls due no sooner than the import stops being kept.
+  expect(FILE_LIMITS.pendingHours).toBeGreaterThanOrEqual(IMPORT_LIMITS.keptHours);
+  expect(await queuedIds(s.h)).toEqual([view.id]);
+  expect((await call('GET', `/api/imports/${view.id}`)).json()).toMatchObject({ state: 'uploaded', check: null });
+  expect(await blobNames(s.h)).toEqual([fileKey(s.ctx.accountId, view.id)]);
+  await expectFilesAgree(s.h);
+});
+
+test('a link whose table\'s record name is hidden from the importer is not offered by its name: by the fields they can see, or, with none, not at all', async () => {
+  const { s, upload, check, call, file } = await setup();
+  const code = (await addField(s.h.pool, s.ctx, s.units.id, { name: 'Code', type: 'text' })).id;
+  const units = rule({ fields: { [s.f.unitName]: 'hidden' } });
+  const hider = await holder(s.h, { cookie: s.cookie, ctx: s.ctx }, 'hider@example.com', { [s.units.id]: units, [s.trucks.id]: rule(), [s.loads.id]: rule({ add: true }) });
+  const theirs = await upload(file, 'loads.csv', undefined, hider.cookie);
+  const target = theirs.target as Extract<ImportView['target'], { kind: 'table' }>;
+  expect(target.fields.find((f) => f.id === s.f.unit)!.link).toEqual({ tableName: 'Farm Units', by: [{ fieldId: code, name: 'Code' }] });
+  // The match proposed, by the record's name, is not one they can make.
+  expect(theirs.match![2]).toEqual({ column: 2, fieldId: null, by: null });
+  const byName = theirs.match!.map((m) => (m.column === 2 ? { ...m, fieldId: s.f.unit, by: null } : m));
+  const refused = await check(theirs, byName, hider.cookie);
+  expect([refused.statusCode, refused.json().error.fields]).toEqual([422, { 'match.2': M.matchBy }]);
+  const byCode = theirs.match!.map((m) => (m.column === 2 ? { ...m, fieldId: s.f.unit, by: code } : m));
+  expect((await check(theirs, byCode, hider.cookie)).json().match[2]).toEqual({ column: 2, fieldId: s.f.unit, by: code });
+  // A stored match by the record's name reads as not chosen.
+  await s.h.pool.query(`update core.imports set setup = jsonb_set(setup, '{match,2,by}', 'null') where id = $1`, [theirs.id]);
+  expect((await call('GET', `/api/imports/${theirs.id}`, undefined, hider.cookie)).json().match[2]).toEqual({ column: 2, fieldId: null, by: null });
+  // The owner finds Farm Units by name as before.
+  const mine = await upload(file);
+  expect((mine.target as typeof target).fields.find((f) => f.id === s.f.unit)!.link!.by[0]).toEqual({ fieldId: null, name: 'Its name' });
+  // With Code hidden too, there is nothing to find a farm unit by: the field cannot be imported into.
+  await updateRole(s.h.pool, s.ctx, hider.roleId, { name: 'hider@example.com', version: 1,
+    tables: { [s.units.id]: rule({ fields: { [s.f.unitName]: 'hidden', [code]: 'hidden' } }), [s.trucks.id]: rule(), [s.loads.id]: rule({ add: true }) } });
+  const now = (await call('GET', `/api/imports/${theirs.id}`, undefined, hider.cookie)).json() as ImportView;
+  const after = now.target as typeof target;
+  expect(after.fields.some((f) => f.id === s.f.unit)).toBe(false);
+  expect(after.cannot).toContainEqual({ name: 'Farm unit', why: M.readOnly });
+  expect(now.match![2]).toEqual({ column: 2, fieldId: null, by: null });
 });
