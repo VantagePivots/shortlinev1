@@ -3,6 +3,9 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api, ApiFailure } from '../api/client';
 import { Page } from '../ui';
 
+/** The verify page's line once the email is verified. */
+export const VERIFIED_NEXT = 'Your email is verified. Sign in to make your first app.';
+
 type State = { status: 'working' } | { status: 'done' } | { status: 'failed'; message: string };
 
 function failureMessage(err: unknown): string {
@@ -15,6 +18,11 @@ export function VerifyPage() {
   const token = params.get('token') ?? '';
   const [state, setState] = useState<State>({ status: 'working' });
   const started = useRef(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    heading.current?.focus();
+  }, []); // once, on arrival
 
   useEffect(() => {
     if (started.current) return;
@@ -26,14 +34,10 @@ export function VerifyPage() {
   }, [token]);
 
   return (
-    <Page title="Verify your email">
-      {state.status === 'working' ? <p role="status">Checking your link...</p> : null}
-      {state.status === 'done' ? (
-        <>
-          <p role="status">Your email is verified. You can sign in now.</p>
-          <Link className="button primary" to="/signin">Sign in</Link>
-        </>
-      ) : null}
+    <Page title="Verify your email" headingRef={heading}>
+      {/* One status line from the start, so the outcome arrives in a line already there. */}
+      {state.status === 'failed' ? null : <p role="status">{state.status === 'done' ? VERIFIED_NEXT : 'Checking your link...'}</p>}
+      {state.status === 'done' ? <Link className="button primary" to="/signin">Sign in</Link> : null}
       {state.status === 'failed' ? (
         <p role="alert" className="form-alert">
           {state.message} If you already verified your email, <Link to="/signin">sign in</Link>.
