@@ -8,6 +8,15 @@ export type ImportCell = { t: 'text'; v: string } | { t: 'number'; v: string } |
 /** One line of a sheet: its number as a spreadsheet shows it (from 1), and its cells by column. */
 export interface SheetLine { line: number; cells: ImportCell[] }
 
+/**
+ * Where a reader waits on something other than its own work: a turn it gives other requests, a piece of a file being
+ * inflated, the stored file being fetched. `away` runs `wait` with the reading's clock stopped, so only the reader's
+ * own work is timed; a pace that times a reading may refuse the file there, before waiting, once its time is used.
+ */
+export interface ReadPace { away<T>(wait: () => Promise<T>): Promise<T> }
+/** Waits with nothing timed: a reading no one times. */
+export const UNTIMED: ReadPace = { away: (wait) => wait() };
+
 /** A file that cannot be imported, in the words that say what to do: `invalid`, 422. */
 export const refuse = (message: string): AppError => new AppError('invalid', message);
 

@@ -6,7 +6,7 @@
 // the spreadsheet kept with it is read.
 import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
 import { AppError } from '../errors.js';
-import { cellText, type ImportCell, isBlankLine, refuse, type SheetLine } from './cells.js';
+import { cellText, type ImportCell, isBlankLine, type ReadPace, refuse, type SheetLine } from './cells.js';
 import type { OpenSheet } from './sheet.js';
 import { plainDecimal, readDate, roundDecimal } from './values.js';
 import { type XmlEvent, XmlScanner } from './xml.js';
@@ -479,9 +479,9 @@ function partName(target: string): string | null {
   return segments.join('/');
 }
 
-async function open(bytes: Buffer, limits: WorkbookLimits, fault: ReaderFault | undefined): Promise<OpenSheet> {
+async function open(bytes: Buffer, limits: WorkbookLimits, fault: ReaderFault | undefined, pace: ReadPace | undefined): Promise<OpenSheet> {
   const zip = ZipFile.open(bytes);
-  const small = (name: string) => zip.read(name, limits.maxPartBytes, unreadable);
+  const small = (name: string) => zip.read(name, limits.maxPartBytes, unreadable, pace);
 
   // The workbook: its sheets in order, and the day it counts from.
   const listed: { name: string; id: string; hidden: boolean }[] = [];
@@ -532,7 +532,7 @@ async function open(bytes: Buffer, limits: WorkbookLimits, fault: ReaderFault | 
   const stylesRel = byType('/styles');
   const book: WorkbookParts = {
     strings: stringsRel === undefined ? null
-      : await sharedStrings(zip.read(partOf(stringsRel), limits.maxStringsBytes, () => refuse(IMPORT_MESSAGES.tooMuchText)), limits.maxCellChars),
+      : await sharedStrings(zip.read(partOf(stringsRel), limits.maxStringsBytes, () => refuse(IMPORT_MESSAGES.tooMuchText), pace), limits.maxCellChars),
     formats: stylesRel === undefined ? [] : await cellFormats(small(partOf(stylesRel)), limits.maxCellChars),
     date1904,
     maxCellChars: limits.maxCellChars,
@@ -546,7 +546,7 @@ async function open(bytes: Buffer, limits: WorkbookLimits, fault: ReaderFault | 
       const chosen = Number.isInteger(sheet) ? ordered[sheet] : undefined;
       if (chosen === undefined) throw refuse(IMPORT_MESSAGES.sheet);
       try {
-        yield* sheetLines(zip.read(chosen.part, limits.maxSheetBytes, () => refuse(IMPORT_MESSAGES.tooManyLines)), book);
+        yield* sheetLines(zip.read(chosen.part, limits.maxSheetBytes, () => refuse(IMPORT_MESSAGES.tooManyLines), pace), book);
       } catch (err) {
         throw worded(err, fault);
       }
@@ -557,11 +557,11 @@ async function open(bytes: Buffer, limits: WorkbookLimits, fault: ReaderFault | 
 /**
  * A workbook's sheet names, and the lines of one of them read as the sheet inflates. `limits` is `IMPORT_LIMITS` unless
  * a test gives smaller ones. `fault` is told any error of the reader's own, while the workbook is opened or a sheet
- * read, before it is answered as a file that cannot be read.
+ * read, before it is answered as a file that cannot be read. `pace` is how the reader waits for each inflated piece.
  */
-export async function openWorkbook(bytes: Buffer, limits: WorkbookLimits = IMPORT_LIMITS, fault?: ReaderFault): Promise<OpenSheet> {
+export async function openWorkbook(bytes: Buffer, limits: WorkbookLimits = IMPORT_LIMITS, fault?: ReaderFault, pace?: ReadPace): Promise<OpenSheet> {
   try {
-    return await open(bytes, limits, fault);
+    return await open(bytes, limits, fault, pace);
   } catch (err) {
     throw worded(err, fault);
   }

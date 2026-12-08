@@ -6,7 +6,8 @@
 import { Readable } from 'node:stream';
 import { crc32, createInflateRaw } from 'node:zlib';
 import { IMPORT_MESSAGES } from '@shortline/shared/import';
-import { refuse } from './cells.js';
+import { AppError } from '../errors.js';
+import { type ReadPace, refuse, UNTIMED } from './cells.js';
 
 const END = 0x06054b50;
 const END_LENGTH = 22;
@@ -110,9 +111,11 @@ export class ZipFile {
   /**
    * The entry's content, inflated a piece at a time as it is asked for. More than `maxBytes` of content throws `over()`,
    * whatever size the directory claims; an entry that is encrypted or packed some other way, bytes that do not inflate,
-   * and content whose checksum is not the directory's are `IMPORT_MESSAGES.unreadable`.
+   * and content whose checksum is not the directory's are `IMPORT_MESSAGES.unreadable`. The waits for each piece (a
+   * turn given to other requests, the inflater's work) are taken through `pace`, so a reading timed by its own work
+   * does not count them.
    */
-  async *read(name: string, maxBytes: number, over: () => Error): AsyncGenerator<Buffer> {
+  async *read(name: string, maxBytes: number, over: () => Error, pace: ReadPace = UNTIMED): AsyncGenerator<Buffer> {
     const { entry, data } = this.dataOf(name);
     let size = 0;
     let crc = 0;
@@ -131,19 +134,22 @@ export class ZipFile {
         count(piece);
         yield piece;
         // A stored entry is all in memory already: give the event loop a turn between pieces, as inflating does.
-        await new Promise(setImmediate);
+        await pace.away(() => new Promise<void>((resolve) => setImmediate(resolve)));
       }
     } else {
       const feed = Readable.from(pieces(data));
       const inflate = createInflateRaw();
       feed.pipe(inflate);
+      const inflated = (inflate as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
       try {
-        for await (const piece of inflate as AsyncIterable<Buffer>) {
-          count(piece);
-          yield piece;
+        for (;;) {
+          const next = await pace.away(() => inflated.next());
+          if (next.done === true) break;
+          count(next.value);
+          yield next.value;
         }
       } catch (err) {
-        if (err === tooMuch) throw err;
+        if (err === tooMuch || err instanceof AppError) throw err;   // past the limit, or a refusal of the pace's own
         throw unreadable();   // bytes that do not inflate
       } finally {
         feed.destroy();

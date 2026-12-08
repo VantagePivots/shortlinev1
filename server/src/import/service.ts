@@ -45,7 +45,7 @@ import { validateRecordInput } from '../records/validate.js';
 import { getTable, getTables } from '../schema/load.js';
 import { addField, createTable, designError, requireDesign } from '../schema/service.js';
 import { fileKey } from '../tenant/names.js';
-import { cellText, type ImportCell, isBlankLine, plainText, refuse, type SheetLine } from './cells.js';
+import { cellText, type ImportCell, isBlankLine, plainText, type ReadPace, refuse, type SheetLine } from './cells.js';
 import { firstLineIsNames, KindGuess, namedColumns, proposeMatch, proposeNewTable } from './guess.js';
 import { checkedMatch, checkedNewTable, type JudgedColumn, judgeLine, LinkFinder, shortText } from './judge.js';
 import { openSheet, type OpenSheet } from './sheet.js';
@@ -88,26 +88,49 @@ export class ReadSlots {
 }
 
 /**
- * The time one reading of a file has used: the time spent opening it and getting each of its lines from the reader,
- * and not the time its caller spends between lines (judging them, asking the record store, adding records). Past
- * `IMPORT_LIMITS.readMs` the reading is stopped and the file refused, `IMPORT_MESSAGES.tooSlow`. While a reader gives
- * way to other requests their time is counted too, so on a busy server a reading reaches its limit sooner, never later.
+ * The time one reading of a file has used: the reader's own work while it opens the file and gives each line, and not
+ * the time its caller spends between lines (judging them, asking the record store, adding records), nor the time the
+ * reader waits away from its work (`pace`): the turns it gives other requests, the stored file being fetched, a piece
+ * of a workbook being inflated. Each wait first counts the work before it, so a reader that passes many lines without
+ * giving one (blank lines) is counted, and stopped, at each turn it gives. Past `IMPORT_LIMITS.readMs` the reading is
+ * stopped and the file refused, `IMPORT_MESSAGES.tooSlow`.
  */
 class ReadTime {
   private used = 0;
+  /** When the work now being counted began; null while nothing is counted. */
+  private since: number | null = null;
 
   constructor(private readonly clock: () => number) {}
 
-  private spent(since: number): void {
-    this.used += this.clock() - since;
+  private start(): void {
+    this.since = this.clock();
+  }
+
+  /** Counts the work since `start`, and refuses the file once the reading's time is used. */
+  private stop(): void {
+    if (this.since !== null) this.used += this.clock() - this.since;
+    this.since = null;
     if (this.used > IMPORT_LIMITS.readMs) throw tooSlow();
   }
 
+  /** How the reader waits away from its work: the work before the wait counted (and refused when past the limit), the wait not. */
+  readonly pace: ReadPace = {
+    away: async <T>(wait: () => Promise<T>): Promise<T> => {
+      const counting = this.since !== null;
+      this.stop();
+      try {
+        return await wait();
+      } finally {
+        if (counting) this.start();
+      }
+    },
+  };
+
   /** `work`'s result, its time counted. */
   async timed<T>(work: () => Promise<T>): Promise<T> {
-    const since = this.clock();
+    this.start();
     const result = await work();
-    this.spent(since);
+    this.stop();
     return result;
   }
 
@@ -115,13 +138,14 @@ class ReadTime {
   async *lines<T>(lines: AsyncGenerator<T>): AsyncGenerator<T> {
     try {
       for (;;) {
-        const since = this.clock();
+        this.start();
         const next = await lines.next();
-        this.spent(since);
+        this.stop();
         if (next.done) return;
         yield next.value;
       }
     } finally {
+      this.since = null;
       await lines.return(undefined);
     }
   }
@@ -131,14 +155,14 @@ const tooSlow = () => refuse(IMPORT_MESSAGES.tooSlow);
 const isTooSlow = (err: unknown): boolean => err instanceof AppError && err.message === IMPORT_MESSAGES.tooSlow;
 
 /**
- * Opens an import's stored file for one reading of it, that reading's time counted (`ReadTime`). The one place an
- * import's file is opened and its lines read, and so the place where the readers' asynchronous CSV reading, which
- * gives way between slices of lines, is to be called once it is joined: `openSheet` reads a CSV file's lines without
- * giving way today.
+ * Opens an import's stored file for one reading of it, that reading's time counted (`ReadTime`): the one place an
+ * import's file is opened and its lines read. A fault of the reader's own (not a refusal) leaves a line in the log,
+ * naming the file, before the file is answered as one that cannot be read.
  */
 async function openImport(deps: ImportDeps, accountId: string, fileId: string, format: ImportFormat, separator?: CsvSeparator): Promise<OpenSheet> {
   const time = deps.reads.time();
-  const open = await time.timed(() => openSheet(deps.files, fileKey(accountId, fileId), format, separator));
+  const fault = (err: unknown) => deps.log.error(failureDetails(fileId, err), 'import file not read: a fault of the reader');
+  const open = await time.timed(() => openSheet(deps.files, fileKey(accountId, fileId), format, separator, fault, time.pace));
   return { ...open, lines: (sheet) => time.lines(open.lines(sheet)) };
 }
 

@@ -6,7 +6,7 @@
 // the file's, and `plainText` unguards when a value is read.
 import { cellTooLong, type CsvSeparator, IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
 import { AppError } from '../errors.js';
-import { type ImportCell, isBlankLine, refuse, type SheetLine } from './cells.js';
+import { type ImportCell, isBlankLine, type ReadPace, refuse, type SheetLine, UNTIMED } from './cells.js';
 
 /** Bytes in UTF-16 as text; bytes that are not well-formed UTF-16 (an odd length, half of a pair) are a file that cannot be read. */
 function utf16(bytes: Uint8Array, encoding: 'utf-16le' | 'utf-16be'): string {
@@ -315,8 +315,12 @@ export interface OpenCsv {
    * (the export's own file read back).
    */
   lines(): Generator<SheetLine>;
-  /** The same lines, giving other requests a turn after each slice of lines read (`CSV_SLICE_LINES`, `CSV_SLICE_CHARS`): how an import reads a file. */
-  linesGivingWay(): AsyncGenerator<SheetLine>;
+  /**
+   * The same lines, giving other requests a turn after each slice of lines read (`CSV_SLICE_LINES`, `CSV_SLICE_CHARS`):
+   * how an import reads a file. Each turn is taken through `pace`, so a reading timed by its own work counts each slice
+   * read, blank lines included, and not the turn given away.
+   */
+  linesGivingWay(pace?: ReadPace): AsyncGenerator<SheetLine>;
 }
 
 /** A CSV text opened once: its separator found, or the one given, and its lines to read as often as wanted. */
@@ -327,9 +331,9 @@ export function openCsv(text: string, separator?: CsvSeparator): OpenCsv {
     *lines(): Generator<SheetLine> {
       for (const read of scan(text, sep, start)) if (read !== GIVE_WAY) yield read;
     },
-    async *linesGivingWay(): AsyncGenerator<SheetLine> {
+    async *linesGivingWay(pace: ReadPace = UNTIMED): AsyncGenerator<SheetLine> {
       for (const read of scan(text, sep, start)) {
-        if (read === GIVE_WAY) await giveWay();
+        if (read === GIVE_WAY) await pace.away(giveWay);
         else yield read;
       }
     },

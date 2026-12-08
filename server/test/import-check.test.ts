@@ -5,6 +5,7 @@ import { authorize } from '../src/access/authorize.js';
 import type { FilesLog } from '../src/files/meta.js';
 import type { FileStore } from '../src/files/store.js';
 import { PROBLEM_NUMBER_CHARS, ReadSlots, checkImport, problemCell, runImport } from '../src/import/service.js';
+import { XmlScanner } from '../src/import/xml.js';
 import { RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
 import { addField, createTable } from '../src/schema/service.js';
@@ -12,7 +13,7 @@ import { columnName, fileKey, qualified } from '../src/tenant/names.js';
 import { blobNames, expectFilesAgree, gate, queuedIds } from './files.js';
 import { trackHarnesses } from './harness.js';
 import { LINES, NAMES, holder, importing, rule } from './importing.js';
-import { csvOf, exported } from './sheets.js';
+import { csvOf, exported, workbook } from './sheets.js';
 
 const makeHarness = trackHarnesses();
 const quiet: FilesLog = { warn: () => undefined, error: () => undefined };
@@ -403,6 +404,61 @@ test('a reading of the file that has used its time is stopped and the file refus
   expect((await s.h.pool.query(`select count(*)::int as n from core.tables where app_id = $1 and name = 'Deliveries'`, [s.ctx.appId])).rows).toEqual([{ n: 0 }]);
   step = 0;
   expect((await runImport(deps, me, fresh.id, { ready: 2, sourceVersion: ready.sourceVersion })).result).toMatchObject({ added: 2 });
+});
+
+test('a reading is timed by its own work: the turns it gives other requests are not counted, and the turns the CSV reader gives inside itself are counted and stopped there', async () => {
+  const { s, upload } = await setup();
+  const me: Me = { userId: s.ctx.userId, email: 'x@example.com', accountId: s.ctx.accountId, accountName: 'Test Farm', isOwner: true };
+  // The clock is the test's: it moves by `step` each time it is read, and by what other requests use while they run.
+  let now = 0;
+  let step = 0;
+  const deps = { pool: s.h.pool, files: s.h.files, log: quiet, store: new RecordStore(s.h.pool, authorize), reads: new ReadSlots(() => (now += step)) };
+  // 5,000 lines: the reader gives other requests a turn after each 1,000, and in each turn they use a quarter of the
+  // limit. That time is theirs, so the reading is within its own.
+  const many = await upload(csvOf(NAMES, Array.from({ length: 5000 }, (_, i) => [`T-${i}`, ...LINES[0]!.slice(1)])), 'many.csv');
+  let others = true;
+  const otherRequests = () => {
+    if (!others) return;
+    now += IMPORT_LIMITS.readMs / 4;
+    setImmediate(otherRequests);
+  };
+  setImmediate(otherRequests);
+  try {
+    expect((await checkImport(deps, me, many.id, { match: many.match, sourceVersion: many.sourceVersion })).check).toMatchObject({ ready: 5000, problemLines: 0 });
+  } finally {
+    others = false;
+  }
+  // A line of records and then 10,000 lines of white space: the reader passes them without giving a line, and gives way
+  // ten times inside itself. Each slice it reads is counted when it gives way, so the reading is stopped there.
+  const blank = Buffer.concat([csvOf(NAMES, [LINES[0]!]), Buffer.from(' \r\n'.repeat(10_000))]);
+  const spaced = await upload(blank, 'spaced.csv');
+  const body = { match: spaced.match, sourceVersion: spaced.sourceVersion };
+  step = IMPORT_LIMITS.readMs / 6;
+  await expect(checkImport(deps, me, spaced.id, body)).rejects.toMatchObject({ code: 'invalid', message: M.tooSlow });
+  step = 0;
+  expect((await checkImport(deps, me, spaced.id, body)).check).toMatchObject({ ready: 1, problemLines: 0 });
+});
+
+test('a fault of the reader\'s own leaves a line in the log, naming the import\'s file, before the file is answered as one that cannot be read', async () => {
+  const { s, upload } = await setup();
+  const me: Me = { userId: s.ctx.userId, email: 'x@example.com', accountId: s.ctx.accountId, accountName: 'Test Farm', isOwner: true };
+  const errors: unknown[][] = [];
+  const log: FilesLog = { warn: () => undefined, error: (...args: unknown[]) => { errors.push(args); } };
+  const deps = { pool: s.h.pool, files: s.h.files, log, store: new RecordStore(s.h.pool, authorize), reads: new ReadSlots() };
+  const cell = (ref: string, text: string) => `<c r="${ref}" t="inlineStr"><is><t>${text}</t></is></c>`;
+  const book = await workbook({ sheets: { Loads: `<row r="1">${cell('A1', 'Ticket')}</row><row r="2">${cell('A2', 'T-1')}</row>` } });
+  const view = await upload(book, 'loads 2025.xlsx');
+  const fault = new RangeError('a fault of the reader');
+  const push = vi.spyOn(XmlScanner.prototype, 'push').mockImplementation(() => { throw fault; });
+  try {
+    await expect(checkImport(deps, me, view.id, { match: view.match, sourceVersion: view.sourceVersion })).rejects.toMatchObject({ code: 'invalid', message: M.unreadable });
+  } finally {
+    push.mockRestore();
+  }
+  expect(errors).toEqual([[{ fileId: view.id, reason: 'a fault of the reader' }, 'import file not read: a fault of the reader']]);
+  // Read again with nothing at fault, the file is checked (its one line lacks the fields Loads requires) and nothing more is logged.
+  expect((await checkImport(deps, me, view.id, { match: view.match, sourceVersion: view.sourceVersion })).check).toMatchObject({ ready: 0, problemLines: 1 });
+  expect(errors).toHaveLength(1);
 });
 
 test('who may check is who may import: anyone else\'s import is not found, a role without add or a designer seeing the app as a role is refused, two files at most are read at once, and an import being added or finished is not checked', async () => {
