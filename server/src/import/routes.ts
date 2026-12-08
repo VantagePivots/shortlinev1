@@ -1,7 +1,7 @@
 // The import's routes. A file is uploaded for a table or for a new table of an app by the upload receiver every upload
 // goes through (files/receive.ts), counted with the person's other uploads: who may import is asked before any byte of
 // the body is read, and a file that cannot be kept as an import leaves nothing behind. An import is then read back by
-// its uploader alone, read again another way, or discarded.
+// its uploader alone, read again another way, checked line by line against its table, or discarded.
 import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { authorize } from '../access/authorize.js';
@@ -10,7 +10,7 @@ import type { FilesLog } from '../files/meta.js';
 import type { ReceiveOptions, UploadReceiver } from '../files/receive.js';
 import type { FileStore } from '../files/store.js';
 import { RecordStore } from '../records/store.js';
-import { createImport, discardImport, type ImportDeps, importKind, mayImport, ReadSlots, readImport, setSource } from './service.js';
+import { checkImport, createImport, discardImport, type ImportDeps, importKind, mayImport, ReadSlots, readImport, setSource } from './service.js';
 
 /** An import's file: a CSV file or a workbook up to the import's own limit, answered in the import's own words, with no thumbnail. */
 const IMPORT_FILE: ReceiveOptions = {
@@ -53,6 +53,8 @@ export function registerImportRoutes(app: FastifyInstance, deps: { pool: Pool; f
     (req) => readImport(service, req.me, req.params.importId));
   app.put<{ Params: { importId: string } }>('/api/imports/:importId/source', { preHandler: app.requireUser },
     (req) => setSource(service, req.me, req.params.importId, req.body));
+  app.post<{ Params: { importId: string } }>('/api/imports/:importId/check', { preHandler: app.requireUser },
+    (req) => checkImport(service, req.me, req.params.importId, req.body));
   app.delete<{ Params: { importId: string } }>('/api/imports/:importId', { preHandler: app.requireUser }, async (req, reply) => {
     await discardImport(service, req.me, req.params.importId);
     return reply.status(204).send();

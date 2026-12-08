@@ -24,12 +24,14 @@ import { sniffKind } from '../files/sniff.js';
 import type { FileStore } from '../files/store.js';
 import { plainly, type PlainWords } from '../forms/service.js';
 import { isUuid, notFound } from '../lib/common.js';
-import type { RecordStore } from '../records/store.js';
-import { getTable } from '../schema/load.js';
+import type { BulkAdd, RecordStore } from '../records/store.js';
+import { validateRecordInput } from '../records/validate.js';
+import { getTable, getTables } from '../schema/load.js';
 import { requireDesign } from '../schema/service.js';
 import { fileKey } from '../tenant/names.js';
-import { cellText, type ImportCell, isBlankLine, plainText, refuse } from './cells.js';
+import { cellText, type ImportCell, isBlankLine, plainText, refuse, type SheetLine } from './cells.js';
 import { firstLineIsNames, KindGuess, namedColumns, proposeMatch, proposeNewTable } from './guess.js';
+import { checkedMatch, checkedNewTable, type JudgedColumn, judgeLine, LinkFinder, shortText } from './judge.js';
 import { openSheet, type OpenSheet } from './sheet.js';
 
 export interface ImportDeps { pool: Pool; files: FileStore; store: RecordStore; log: FilesLog; reads: ReadSlots }
@@ -56,13 +58,13 @@ export const importLock = (importId: string): string => `import:${importId}`;
 
 const WORDS: PlainWords = { source: 'import', refused: () => refuse(IMPORT_MESSAGES.unreadable) };
 
-/** The first bytes of an older Office file, which is also what a workbook protected by a password is. */
+/** The first bytes of an older Office file: an older Excel workbook (.xls), and also a workbook protected by a password. */
 const OLE = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 
 /**
- * The kind an import's file is taken as: a CSV file or a workbook, by its bytes and name (`sniffKind`). A workbook
- * protected by a password is no zip but an older Office file under an `.xlsx` name: `protected`. Anything else is
- * `kind`. Whether a zip is a workbook at all is known only once it is opened.
+ * The kind an import's file is taken as: a CSV file or a workbook, by its bytes and name (`sniffKind`). An older Office
+ * file under an `.xlsx` name is `protected`: an older Excel workbook renamed and a workbook protected by a password both
+ * begin so, and the words name both. Anything else is `kind`. Whether a zip is a workbook at all is known only once it is opened.
  */
 export function importKind(head: Uint8Array, name: string): FileKind {
   const kind = sniffKind(head, name);
@@ -77,17 +79,6 @@ export interface SourceRead { firstLineNames: boolean; columns: string[]; sample
 /** What core.imports.source holds. */
 interface StoredSource extends SourceRead { sheets: string[]; sheet: number; separator: CsvSeparator | null }
 type Setup = { match: ColumnMatch[] } | { newTable: NewTable };
-
-/** The longest a cell of the first lines is shown, before `…`. */
-const SAMPLE_CHARS = 200;
-
-/** A cell's text for the first lines: at most `SAMPLE_CHARS` UTF-16 units, never half of a pair, then `…` when it was longer. */
-function sampleText(cell: ImportCell): string {
-  const text = cellText(cell);
-  if (text.length <= SAMPLE_CHARS) return text;
-  const end = /[\uD800-\uDBFF]/.test(text[SAMPLE_CHARS - 1] ?? '') ? SAMPLE_CHARS - 1 : SAMPLE_CHARS;
-  return `${text.slice(0, end)}…`;
-}
 
 /** How many columns a line fills: up to its last cell that holds more than white space. */
 const filled = (cells: readonly ImportCell[]): number => {
@@ -134,7 +125,7 @@ export async function readSource(open: OpenSheet, sheet: number, firstLineNames:
   return {
     firstLineNames: names === true,
     columns: namedColumns(first, width),
-    sample: kept.map((cells) => across.map((i) => sampleText(cells[i] ?? null))),
+    sample: kept.map((cells) => across.map((i) => shortText(cellText(cells[i] ?? null)))),
     lines,
     kinds: across.map((i) => guesses[i]?.kind() ?? 'text'),
   };
@@ -156,7 +147,11 @@ async function appTable(deps: ImportDeps, ctx: AccessContext, tableId: string): 
  * person may not view is hidden by their role, so is named nowhere.
  */
 async function tableTarget(deps: ImportDeps, ctx: AccessContext, table: TableDef): Promise<TableTarget> {
-  const bulk = await deps.store.bulkAdd(ctx, table);
+  return targetOf(deps, ctx, table, await deps.store.bulkAdd(ctx, table));
+}
+
+/** `tableTarget` from the `add` decision already asked. */
+async function targetOf(deps: ImportDeps, ctx: AccessContext, table: TableDef, bulk: BulkAdd): Promise<TableTarget> {
   const split = importableFields(bulk.fields, new Set(), bulk.readOnlyFieldIds);
   const cannot = [...split.cannot];
   const fields: ImportField[] = [];
@@ -327,13 +322,15 @@ export async function mayImport(deps: ImportDeps, me: Caller, place: { tableId: 
 }
 
 /**
- * Keeps a received file as an import of its uploader: with a read slot, the file is opened and its first sheet read
- * once, whole (`readSource`); then, for a table, the match proposed against the fields the person may write, or for a
- * new table its fields proposed; then the row. Anything that fails is thrown before the row is written, and the caller
- * removes the file.
+ * Keeps a received file as an import of its uploader. Who may import, and into what, is asked again first, `at` being
+ * what was asked before the body (which may take a long while) was read: a role changed meanwhile is the role as it is
+ * now. Then, with a read slot, the file is opened and its first sheet read once, whole (`readSource`); then, for a
+ * table, the match proposed against the fields the person may write, or for a new table its fields proposed; then the
+ * row. Anything that fails is thrown before the row is written, and the caller removes the file.
  */
-export async function createImport(deps: ImportDeps, me: Caller, at: { ctx: AccessContext; table: TableDef | null }, file: Received): Promise<ImportView> {
+export async function createImport(deps: ImportDeps, me: Caller, before: { ctx: AccessContext; table: TableDef | null }, file: Received): Promise<ImportView> {
   return plainly(deps.log, 'write', async () => {
+    const at = await mayImport(deps, me, before.table ? { tableId: before.table.id } : { appId: before.ctx.appId });
     const format: ImportFormat = file.kind.id === 'xlsx' ? 'xlsx' : 'csv';
     const release = deps.reads.take();
     let source: StoredSource;
@@ -451,5 +448,180 @@ export async function discardImport(deps: ImportDeps, me: Caller, importId: stri
       throw notFound();
     }
     await letFilesGo(deps, gone);
+  }, WORDS);
+}
+
+/** The linked tables of these link fields, read once: a role holder's from the tables their context was read with. Those gone or of another app are left out. */
+async function linkedTables(deps: ImportDeps, ctx: AccessContext, fields: readonly FieldDef[]): Promise<Map<string, TableDef>> {
+  const ids = [...new Set(fields.flatMap((f) => (f.type === 'link' ? [(f.config as LinkConfig | null)?.targetTableId ?? ''] : [])))];
+  const found = ctx.member
+    ? new Map(ctx.member.appTables.filter((t) => ids.includes(t.id)).map((t) => [t.id, t]))
+    : await getTables(deps.pool, ids);
+  for (const [id, t] of found) if (t.appId !== ctx.appId) found.delete(id);
+  return found;
+}
+
+/** What a check judges a line against: the columns that go into fields, the fields, and the store's check of a record. */
+interface Judging { columns: JudgedColumn[]; fields: FieldDef[]; problems: BulkAdd['problems']; unseen: BulkAdd['unseen'] | null; choices: Map<number, KindGuess> }
+
+/** For a table: the columns as the match sends them into the fields the person may write, and the store's own checks. */
+async function judgingTable(deps: ImportDeps, ctx: AccessContext, bulk: BulkAdd, match: readonly ColumnMatch[], names: readonly string[]): Promise<Judging> {
+  const fields = [...bulk.fields].sort((a, b) => a.position - b.position);
+  const linked = await linkedTables(deps, ctx, fields.filter((f) => match.some((m) => m.fieldId === f.id)));
+  const columns: JudgedColumn[] = [];
+  for (const m of match) {
+    const field = fields.find((f) => f.id === m.fieldId);
+    if (!field) continue;
+    const target = field.type === 'link' ? linked.get((field.config as LinkConfig | null)?.targetTableId ?? '') ?? null : null;
+    columns.push({ index: m.column, name: names[m.column] ?? '', field, target, by: target ? m.by : null });
+  }
+  return { columns, fields, problems: bulk.problems, unseen: bulk.unseen, choices: new Map() };
+}
+
+/**
+ * For a new table: a table of fields made only for the check, each kept column a field of its kind with an id of its
+ * own, checked by the validator the store runs; a problem names the file's column. A choice column is read as text, its
+ * different values collected.
+ */
+function judgingNewTable(table: NewTable, names: readonly string[]): Judging {
+  const fields: FieldDef[] = table.fields.filter((f) => !f.skip).map((f) => ({
+    id: `column-${f.column}`, tableId: '', name: f.name, type: f.kind === 'choice' ? 'text' : f.kind, required: false, position: f.column, options: null, config: null,
+  }));
+  const columns = fields.map((field) => ({ index: field.position, name: names[field.position] ?? field.name, field, target: null, by: null }));
+  const choices = new Map(table.fields.filter((f) => !f.skip && f.kind === 'choice').map((f) => [f.column, new KindGuess()]));
+  const problems = (input: Record<string, unknown>) => {
+    const checked = validateRecordInput(fields, input, 'create', new Set());
+    return checked.ok ? null : checked.fields;
+  };
+  return { columns, fields, problems, unseen: null, choices };
+}
+
+/** A new table's choice columns, each the list of its values: refused at its column when it has too many, or one too long to be a choice. */
+function choiceLists(choices: ReadonlyMap<number, KindGuess>): Record<string, string[]> {
+  const lists: Record<string, string[]> = {};
+  const problems: Record<string, string> = {};
+  for (const [column, guess] of choices) {
+    const values = guess.choices();
+    if (values === null) problems[`fields.${column}`] = IMPORT_MESSAGES.tooManyChoices;
+    else if (values.some((v) => v.length > IMPORT_LIMITS.maxChoiceChars)) problems[`fields.${column}`] = IMPORT_MESSAGES.choiceTooLong;
+    else lists[column] = values;
+  }
+  if (Object.keys(problems).length > 0) throw new AppError('invalid', 'Some fields need attention', problems);
+  return lists;
+}
+
+/** What a check found, as core.imports.checked holds it: the `ImportCheck`, and a new table's choice lists by column. */
+type Checked = ImportCheck & { choices?: Record<string, string[]> };
+
+/** Lets the event loop run between batches, so a long file does not hold the server. */
+const breathe = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** Judges every line of the import's sheet, a batch at a time: counted ready, or kept among the first problems. */
+async function judgeFile(deps: ImportDeps, ctx: AccessContext, row: ImportRow, judging: Judging): Promise<Checked> {
+  const { columns, fields, problems, unseen } = judging;
+  const finder = new LinkFinder(deps.store, ctx);
+  const numbers = { commaGroups: row.source.separator !== ';' };
+  const out: Checked = { ready: 0, problemLines: 0, first: [], monthFirst: false, rounded: 0 };
+  const judgeBatch = async (lines: SheetLine[]) => {
+    await finder.learn(lines, columns);
+    const judged = lines.map((line) => judgeLine(line, columns, problems, fields, finder, numbers));
+    const ready = judged.filter((j) => j.input !== null);
+    const away = unseen && ready.length > 0 ? new Set((await unseen(ready.map((j) => j.input!))).map((n) => ready[n]!.line)) : new Set<number>();
+    for (const j of judged) {
+      out.monthFirst ||= j.monthFirst;
+      out.rounded += j.rounded;
+      for (const [column, guess] of judging.choices) {
+        const cell = j.cells[column] ?? null;
+        if (cell !== null) guess.add(cell);
+      }
+      const said = away.has(j.line) ? [{ line: j.line, column: null, text: null, message: IMPORT_MESSAGES.outOfSight }] : j.problems;
+      if (said.length === 0) {
+        out.ready += 1;
+        continue;
+      }
+      out.problemLines += 1;
+      for (const p of said) if (out.first.length < IMPORT_LIMITS.problemsShown) out.first.push(p);
+    }
+    await breathe();
+  };
+  const release = deps.reads.take();
+  try {
+    const open = await openSheet(deps.files, fileKey(ctx.accountId, row.id), row.format, row.source.separator ?? undefined);
+    let names = row.source.firstLineNames;
+    let batch: SheetLine[] = [];
+    for await (const line of open.lines(row.source.sheet)) {
+      if (isBlankLine(line.cells)) continue;
+      if (names) {
+        names = false;
+        continue;
+      }
+      batch.push(line);
+      if (batch.length === IMPORT_LIMITS.batch) {
+        await judgeBatch(batch);
+        batch = [];
+      }
+    }
+    if (batch.length > 0) await judgeBatch(batch);
+  } finally {
+    release();
+  }
+  if (judging.choices.size > 0) out.choices = choiceLists(judging.choices);
+  return out;
+}
+
+/**
+ * Checks every line of the import's file against its table, or against the new table it would make, and adds nothing.
+ * Refused, in this order: an import that is not the caller's (`not_found`); the app's context; seeing the app as a role;
+ * one that is imported or being imported; a body made for another reading of the file (`sourceVersion`); the right to
+ * add (for a new table, the field messages of the body come first, then the right to design); the body's field
+ * messages against the fields the person may write; a new table's name already taken; the read slots (`busy`); then
+ * the file. The answer is written by a compare-and-set on the version and the state in the statement that reads the
+ * import, so a check made for a reading of the file that has since changed, or of an import a run has since claimed,
+ * is refused and writes nothing.
+ */
+export async function checkImport(deps: ImportDeps, me: Caller, importId: string, raw: unknown): Promise<ImportView> {
+  return plainly(deps.log, 'write', async () => {
+    const row = await ownImport(deps, me, importId);
+    const { ctx, table } = await placeOf(deps, me, row, 'write');
+    refuseUnlessOpen(row.state);
+    const body = isObject(raw) ? raw : {};
+    if (body.sourceVersion !== row.source_version) throw sourceChanged();
+    const names = row.source.columns;
+    let setup: Setup;
+    let judging: Judging;
+    let target: TableTarget | null = null;
+    if (table) {
+      const bulk = await deps.store.bulkAdd(ctx, table);
+      target = await targetOf(deps, ctx, table, bulk);
+      if (!('match' in body)) throw new AppError('invalid', 'Some fields need attention', { match: IMPORT_MESSAGES.match });
+      const match = checkedMatch(body.match, names, target.fields);
+      setup = { match };
+      judging = await judgingTable(deps, ctx, bulk, match, names);
+    } else {
+      if (!('newTable' in body)) throw new AppError('invalid', 'Some fields need attention', { fields: IMPORT_MESSAGES.match });
+      const newTable = checkedNewTable(body.newTable, names);
+      await requireDesign(ctx, null);
+      const taken = await deps.pool.query('select 1 from core.tables where app_id = $1 and lower(name) = lower($2)', [ctx.appId, newTable.name]);
+      if ((taken.rowCount ?? 0) > 0) throw new AppError('invalid', 'Some fields need attention', { name: `A table named "${newTable.name}" already exists` });
+      setup = { newTable };
+      judging = judgingNewTable(newTable, names);
+    }
+    const checked = await judgeFile(deps, ctx, row, judging);
+    const { rows } = await deps.pool.query<ImportRow & { replaced: string | null }>(
+      `with old as (select problems_file_id from core.imports where id = $1 and state in ('uploaded', 'checked') for update)
+       update core.imports set setup = $2::jsonb, state = 'checked', checked = $3::jsonb, problems_file_id = null
+       from old where id = $1 and state in ('uploaded', 'checked') and source_version = $4
+       returning ${ROW}, old.problems_file_id as replaced`,
+      [row.id, JSON.stringify(setup), JSON.stringify(checked), row.source_version],
+    );
+    const updated = rows[0];
+    if (!updated) {
+      const now = await ownRow(deps.pool, me, row.id);
+      if (!now) throw notFound();
+      refuseUnlessOpen(now.state);
+      throw sourceChanged();
+    }
+    if (updated.replaced !== null) await queueRemoval(deps.pool, ctx.accountId, updated.replaced, deps.log);
+    return viewOf(updated, target);
   }, WORDS);
 }

@@ -72,7 +72,7 @@ test('every message a person sees is worded here', () => {
     empty: 'That file is empty. Choose a file that holds your records.',
     noFile: 'Choose a file to import',
     unreadable: "That file can't be read as a spreadsheet. Save it again as .xlsx or CSV and try again.",
-    protected: 'That workbook is protected by a password. Save a copy without the password and try again.',
+    protected: 'That file is an older Excel workbook (.xls) or is protected by a password. Save it as .xlsx without a password and choose it again.',
     tooMuchText: 'That workbook holds more text than can be read. Save the sheet as CSV and import that.',
     tooManyLines: 'That sheet has more than 50,000 lines. Split it into smaller files.',
     tooManyColumns: "That sheet has more than 200 columns. Remove the columns you don't need and try again.",

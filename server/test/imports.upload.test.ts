@@ -1,6 +1,8 @@
+import type { TableRule } from '@shortline/shared';
 import { FILE_LIMITS } from '@shortline/shared/files';
 import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ImportView } from '@shortline/shared/import';
 import type { ExportCell } from '../src/export/rows.js';
+import { readRole, updateRole } from '../src/roles/service.js';
 import { addField } from '../src/schema/service.js';
 import { fileKey } from '../src/tenant/names.js';
 import { blobNames, bytesOf, expectFilesAgree, gate, jpeg, queuedIds, streamedUpload, type UploadFile } from './files.js';
@@ -134,7 +136,7 @@ test('a file that cannot be read is refused and nothing of it is kept, whatever 
   const long = Buffer.from(`Ticket\n${'T\n'.repeat(IMPORT_LIMITS.maxLines + 1)}`);
   const cases: [string, UploadFile, number, string][] = [
     ['an older Excel file', { name: 'loads.xls', bytes: ole }, 422, M.kind],
-    ['a workbook with a password', { name: 'loads.xlsx', bytes: ole }, 422, M.protected],
+    ['an older Excel workbook under an .xlsx name, or one with a password', { name: 'loads.xlsx', bytes: ole }, 422, M.protected],
     ['a photo named as a CSV file', { name: 'loads.csv', bytes: jpeg() }, 422, M.kind],
     ['a CSV file named as a workbook', { name: 'loads.xlsx', bytes: loads }, 422, M.kind],
     ['a tab-separated file by its name', { name: 'loads.tsv', bytes: loads }, 422, M.kind],
@@ -176,6 +178,43 @@ test('a body cut off after the file leaves nothing; parts after the file are not
   expect([extras.statusCode, (extras.json() as ImportView).source.fileName]).toEqual([201, 'loads.csv']);
   expect(await rows()).toEqual([extras.json().id]);
   expect(await blobNames(s.h)).toEqual([fileKey(s.ctx.accountId, extras.json().id)]);
+  await expectFilesAgree(s.h);
+  // The answer is the one the file alone gets: nothing of the second file is read.
+  const alone = await raw(tableUrl, multipart([filePart('loads.csv', loads)]));
+  expect({ ...extras.json(), id: null }).toEqual({ ...alone.json(), id: null });
+});
+
+test('who may import is asked again once the body is read: a role changed while the file was on its way is the role as it is now', async () => {
+  const { s, tableUrl, rows } = await setup();
+  const others = { [s.units.id]: rule(), [s.trucks.id]: rule() };
+  const adder = await holder(s.h, { cookie: s.cookie, ctx: s.ctx }, 'adder@example.com', { ...others, [s.loads.id]: rule({ add: true }) });
+  /** An upload by the adder whose body is held once its first bytes are taken, while the role is changed to `loads`. */
+  const changedOnTheWay = async (loads: TableRule) => {
+    const held = gate();
+    const text = 'Ticket,Notes\nT-1,x\n';
+    const up = streamedUpload({ name: 'loads.csv', head: Buffer.from(text + '\n'.repeat(65_536 - text.length)), total: 65_536 + 1000, hold: held.held });
+    const claims = (await queuedIds(s.h)).length;
+    const sent = s.h.app.inject({ method: 'POST', url: tableUrl, headers: { cookie: adder.cookie, ...up.headers }, payload: up.payload });
+    try {
+      // The upload's claim is made once its first bytes are read, after who may import was asked.
+      await vi.waitFor(async () => expect(await queuedIds(s.h)).toHaveLength(claims + 1), { timeout: 5000 });
+      const { version } = await readRole(s.h.pool, s.ctx, adder.roleId);
+      await updateRole(s.h.pool, s.ctx, adder.roleId, { name: 'adder@example.com', version, tables: { ...others, [s.loads.id]: loads } });
+    } finally {
+      held.release();
+    }
+    return { res: await sent, whole: up.pulled() === 65_536 + 1000 };
+  };
+  const hidden = await changedOnTheWay(rule({ add: true, fields: { [s.f.notes]: 'hidden' } }));
+  expect([hidden.res.statusCode, hidden.whole]).toEqual([201, true]);
+  const view = hidden.res.json() as ImportView;
+  expect(view.match).toEqual([{ column: 0, fieldId: s.f.ticket, by: null }, { column: 1, fieldId: null, by: null }]);
+  const fields = (view.target as Extract<ImportView['target'], { kind: 'table' }>).fields.map((f) => f.name);
+  expect([fields.includes('Notes'), fields.includes('Ticket'), JSON.stringify(view).includes(s.f.notes)]).toEqual([false, true, false]);
+  const lost = await changedOnTheWay(rule());
+  expect([lost.res.statusCode, lost.res.json().error.message, lost.whole]).toEqual([403, "Your role can't add records to this table.", true]);
+  expect(await rows()).toEqual([view.id]);
+  expect(await blobNames(s.h)).toEqual([fileKey(s.ctx.accountId, view.id)]);
   await expectFilesAgree(s.h);
 });
 
