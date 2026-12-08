@@ -69,7 +69,9 @@ function clientStatus(err: unknown): number | null {
 }
 
 export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstance {
-  const app = Fastify({ logger: opts.logger ?? false, trustProxy: deps.config.trustProxy });
+  // One hop: the proxy's own entry (the last of X-Forwarded-For) is the visitor; what a client wrote before it is not believed.
+  const trustProxy = deps.config.trustProxy ? (_address: string, hop: number) => hop < 1 : false;
+  const app = Fastify({ logger: opts.logger ?? false, trustProxy });
 
   app.register(cookie);
   app.decorateRequest('me');

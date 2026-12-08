@@ -1,6 +1,7 @@
 import { loadConfig, ENV_VARS } from '../src/config.js';
 import { loadLegal, productionProblems, signUpClosedBecause } from '../src/startup.js';
 import { readLegal } from '@shortline/shared/site';
+import { buildApp } from '../src/app.js';
 import { trackHarnesses } from './harness.js';
 
 const makeHarness = trackHarnesses();
@@ -41,15 +42,36 @@ test('sign-up is closed while the legal text is to come or the support address i
 test('a closed sign-up says so before it reads anything, tells the page, and serves everyone who has an account', async () => {
   const open = await makeHarness();
   expect((await open.app.inject({ method: 'GET', url: '/api/site' })).json()).toEqual({ signUpOpen: true });
-  const o = await open.signUpVerified();
-  const h = await makeHarness({ signUpOpen: false });
+  const o = await open.signUpVerified('owner@example.com');
+  // The closed app, over the open harness's database: it serves the person made through the open one.
+  const config = loadConfig({ DATABASE_URL: GOOD.DATABASE_URL, SHORTLINE_DEV: '1', PAYMENTS: 'standin' });
+  const closed = buildApp({ pool: open.pool, mailer: open.mailer, config, files: open.files, mail: open.mail, billing: open.billing, signUpOpen: false });
+  const h = { app: closed, pool: open.pool };
+  try {
   expect((await h.app.inject({ method: 'GET', url: '/api/site' })).json()).toEqual({ signUpOpen: false });
   for (const payload of [{ email: 'ben@example.com', password: 'correct horse 1', accountName: 'Farm' }, {}]) {
     const res = await h.app.inject({ method: 'POST', url: '/api/auth/signup', payload });
     expect([res.statusCode, res.json()]).toEqual([403, { error: { code: 'forbidden', message: 'Sign-up is not open yet.' } }]);
   }
-  expect((await h.pool.query('select count(*)::int as n from core.accounts')).rows).toEqual([{ n: 0 }]);
-  expect((await open.app.inject({ method: 'GET', url: '/api/me', headers: { cookie: o.cookie } })).statusCode).toBe(200);
+  // Only the account made through the open app: the closed one made none.
+  expect((await h.pool.query('select count(*)::int as n from core.accounts')).rows).toEqual([{ n: 1 }]);
+  const login = await h.app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'owner@example.com', password: 'correct horse 1' } });
+  expect(login.statusCode).toBe(200);
+  const cookie = String(login.headers['set-cookie']).split(';')[0]!;
+  const me = await h.app.inject({ method: 'GET', url: '/api/me', headers: { cookie } });
+  expect([me.statusCode, me.json().accountId]).toEqual([200, o.accountId]);
+  expect((await h.app.inject({ method: 'GET', url: '/api/apps', headers: { cookie } })).statusCode).toBe(200);
+  } finally {
+    await closed.close();
+  }
+});
+
+test('a database address that cannot be read is a problem, and one that can is judged by its password', () => {
+  const lines = (url: string) => problems({ ...GOOD, DATABASE_URL: url });
+  expect(lines('postgres://shortline:100%zz@db.internal:5432/shortline')).toEqual(['DATABASE_URL cannot be read as an address']);
+  expect(lines('not a url')).toEqual(['DATABASE_URL cannot be read as an address']);
+  expect(lines('postgres://shortline:shortline@db.internal:5432/shortline')).toEqual(['DATABASE_URL still has the development password']);
+  expect(lines('postgres://shortline@db.internal:5432/shortline')).toEqual([]);
 });
 
 test('every variable the server reads is listed once, with what it is for', () => {

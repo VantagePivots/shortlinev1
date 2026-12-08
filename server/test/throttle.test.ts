@@ -120,3 +120,12 @@ test('a sign-up with the address of someone invited who never joined sends their
   expect(answer(await signup(h, 'sam@example.com'))).toEqual([201, { ok: true }]);
   expect(await sent()).toBe(3);
 });
+
+test('behind one proxy the visitor is the address the proxy appended, not one the client wrote before it; without a proxy the header is ignored', async () => {
+  const behind = await makeHarness({ trustProxy: true });
+  expect((await signup(behind, 'p0@example.com', { 'x-forwarded-for': '1.2.3.4, 203.0.113.9' })).statusCode).toBe(201);
+  expect((await behind.pool.query("select key from core.throttle where what = 'signup-net'")).rows).toEqual([{ key: '203.0.113.9' }]);
+  const open = await makeHarness();
+  for (let i = 0; i < 12; i += 1) expect((await signup(open, `q${i}@example.com`, { 'x-forwarded-for': `198.51.100.${i}` })).statusCode).toBe(201);
+  expect((await open.pool.query("select count(*)::int as n from core.throttle where what = 'signup-net'")).rows).toEqual([{ n: 0 }]);
+});
