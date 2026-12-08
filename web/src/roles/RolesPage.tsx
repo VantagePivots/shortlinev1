@@ -11,7 +11,7 @@ import { ConfirmDialog } from '../tables/Dialogs';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
-import { useDesignGate } from '../designGate';
+import { lostDesign, useAppsAgainOn, useDesignGate } from '../designGate';
 import { deleteRole, fetchMembers, fetchRoles, refreshRoles, roleKey, rolesKey } from './api';
 import { seeAs } from './seeAs';
 
@@ -47,10 +47,18 @@ function Roles({ appId }: { appId: string }) {
   const navigate = useNavigate();
   const location = useLocation();
   const heading = useRef<HTMLHeadingElement>(null);
-  const gate = useDesignGate(appId, { title: 'Roles' });
+  // Arriving with focus to go to the heading (a save, `Stop`, seeing that ended by itself): until the apps list says
+  // whether the page is there, so that the not-found page drawn in its place takes focus instead.
+  const [focusGate, setFocusGate] = useState(() => arrivedFromSave(location.state));
+  const [lostSeen, setLostSeen] = useState(false);
+  const gate = useDesignGate(appId, { title: 'Roles', focus: focusGate || lostSeen });
   const { design, app } = gate;
   // A design route: asked for only once the apps say the reader may design this app.
   const roles = useQuery({ queryKey: rolesKey(appId), queryFn: () => fetchRoles(appId), enabled: design });
+  // Refused: the reader may have lost their place in the app. The gate answers once the apps are read again, and asking
+  // for the list again could not work, so it is not offered.
+  const lost = lostDesign(roles.error);
+  useAppsAgainOn(lost ? roles.errorUpdatedAt : 0);
   const [deleting, setDeleting] = useState<RoleSummary | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const { me } = useAuth();
@@ -64,6 +72,7 @@ function Roles({ appId }: { appId: string }) {
   const focusOnList = useRef(false);
   const retryButton = useRef<HTMLButtonElement>(null);
   const fetching = roles.isFetching;
+  if (lost && !lostSeen) setLostSeen(true);
   const drawn = design && (roles.data !== undefined || roles.isError);
 
   // The marker of a save (or of `Stop` in the banner) is used once, so coming Back to this page, or loading it again, is an
@@ -71,6 +80,7 @@ function Roles({ appId }: { appId: string }) {
   useEffect(() => {
     if (!arrivedFromSave(location.state)) return;
     setFocusHeading(true);
+    setFocusGate(true);
     navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });
   }, [location.state, location.pathname, location.search, navigate]);
 
@@ -82,6 +92,7 @@ function Roles({ appId }: { appId: string }) {
   }
 
   useEffect(() => {
+    if (focusGate && gate.apps.data) setFocusGate(false);
     if (!focusHeading || !heading.current) return;
     heading.current.focus();
     setFocusHeading(false);
@@ -172,7 +183,7 @@ function Roles({ appId }: { appId: string }) {
       {failure ? (
         <div className="roles-unread">
           <p key={failure.at} role="alert" className="form-alert">{list ? `${ROLES_STALE} ${failureMessage(failure.error)}` : failureMessage(failure.error)}</p>
-          <button ref={retryButton} type="button" {...holdProps(rerunning)} onClick={tryAgain}>Try again</button>
+          {lost && !rerunning ? null : <button ref={retryButton} type="button" {...holdProps(rerunning)} onClick={tryAgain}>Try again</button>}
         </div>
       ) : null}
       {list ? (

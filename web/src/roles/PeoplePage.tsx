@@ -10,7 +10,7 @@ import { peopleKey } from '../people/api';
 import { holdProps } from '../tables/hold';
 import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
-import { useDesignGate } from '../designGate';
+import { lostDesign, useAppsAgainOn, useDesignGate } from '../designGate';
 import { fetchMembers, fetchRoles, membersKey, rolesKey, setMemberRole } from './api';
 import { rolesPath } from './RolesPage';
 
@@ -78,7 +78,8 @@ function People({ appId }: { appId: string }) {
   const { me } = useAuth();
   const queryClient = useQueryClient();
   const heading = useRef<HTMLHeadingElement>(null);
-  const gate = useDesignGate(appId, { title: 'People' });
+  const [lostSeen, setLostSeen] = useState(false);
+  const gate = useDesignGate(appId, { title: 'People', focus: lostSeen });
   const { design, app } = gate;
   // Design routes: asked for only once the apps say the reader may design this app.
   const members = useQuery({ queryKey: membersKey(appId), queryFn: () => fetchMembers(appId), enabled: design });
@@ -100,6 +101,11 @@ function People({ appId }: { appId: string }) {
   const [membersAskedFor, setMembersAskedFor] = useState<readonly string[]>([]);
   const fetching = members.isFetching || roles.isFetching;
   const unread = members.isError ? members : roles.isError ? roles : null;
+  // Refused: the reader may have lost their place in the app. The gate answers once the apps are read again, and asking
+  // for the page again could not work, so it is not offered.
+  const lost = unread !== null && lostDesign(unread.error);
+  useAppsAgainOn(lost ? unread.errorUpdatedAt : 0);
+  if (lost && !lostSeen) setLostSeen(true);
   const list = members.data;
   const roleList = roles.data;
   const ready = list !== undefined && roleList !== undefined;
@@ -189,7 +195,7 @@ function People({ appId }: { appId: string }) {
       {failure ? (
         <div className="people-unread">
           <p key={failure.at} role="alert" className="form-alert">{failureText}</p>
-          <button ref={retryButton} type="button" className="tap" {...holdProps(rerunning)} onClick={tryAgain}>Try again</button>
+          {lost && !rerunning ? null : <button ref={retryButton} type="button" className="tap" {...holdProps(rerunning)} onClick={tryAgain}>Try again</button>}
         </div>
       ) : null}
       {ready && roleList.length === 0 ? (

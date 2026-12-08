@@ -1,6 +1,7 @@
 import { ApiFailure } from '../api/client';
 import { act, renderHook } from '@testing-library/react';
 import { NOT_ON_FORM } from '@shortline/shared/forms';
+import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import {
   FORM_CHANGED, RECORD_FIELDS_CHANGED, failureMessage, formChangedUnder, listNames, mayGoThroughAgain, maySendAgain, RECORD_CHANGED, saveFailure, saveOffer, useSaveFailure,
   type SaveFailure, type SaveOffer,
@@ -28,6 +29,14 @@ test.each([
   ['not an ApiFailure', new Error('boom'), { kind: 'retry', message: 'Something went wrong. Try again.' }],
 ] as const)('%s', (_name, err, expected) => {
   expect(saveFailure(err, ['f_year'], null)).toEqual(expected);
+});
+
+test('a save refused because the app is being seen as a role is never stuck: it offers no Reload however often it is pressed', () => {
+  const seeing = new ApiFailure('forbidden', ROLE_MESSAGES.seeingAs, undefined, 403);
+  const first = saveFailure(seeing, [], null);
+  const second = saveFailure(seeing, [], first);
+  expect([first, second]).toEqual([{ kind: 'refused', message: ROLE_MESSAGES.seeingAs, stuck: false }, { kind: 'refused', message: ROLE_MESSAGES.seeingAs, stuck: false }]);
+  expect(saveOffer(second)).toEqual({ alert: ROLE_MESSAGES.seeingAs, fields: {}, tryAgain: false, reload: false, lock: false });
 });
 
 test('refused twice in a row the same way is stuck; a different refusal or anything between is not', () => {

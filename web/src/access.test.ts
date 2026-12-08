@@ -1,5 +1,5 @@
 import type { TableDef } from '@shortline/shared';
-import { designsApp, FULL_RIGHTS, mayDesign, mayWrite, rightsOf } from './access';
+import { designsApp, FULL_RIGHTS, mayWrite, rightsOf } from './access';
 import { seeAs } from './roles/seeAs';
 
 test('a table read without rights means every right; an app without a role means a designer', () => {
@@ -8,8 +8,8 @@ test('a table read without rights means every right; an app without a role means
   expect(rightsOf(table)).toEqual(FULL_RIGHTS);
   const crew = { design: false, add: false, change: true, delete: false, export: true, readOnly: ['f_year'] };
   expect(rightsOf({ ...table, access: crew })).toEqual(crew);
-  expect([mayDesign(undefined), mayDesign({ id: 'a', name: 'Shop' }), mayDesign({ id: 'a', name: 'Shop', role: 'owner' }), mayDesign({ id: 'a', name: 'Shop', role: 'admin' }),
-    mayDesign({ id: 'a', name: 'Shop', role: 'member' })]).toEqual([true, true, true, true, false]);
+  const app = (role?: 'owner' | 'admin' | 'member') => [{ id: 'a', name: 'Shop', ...(role ? { role } : {}) }];
+  expect([designsApp(app(), 'a'), designsApp(app('owner'), 'a'), designsApp(app('admin'), 'a'), designsApp(app('member'), 'a')]).toEqual([true, true, true, false]);
 });
 
 test('an app is designed only once the apps list has come and says so', () => {
@@ -23,7 +23,7 @@ test('nobody designs the app the tab is seeing as a role; other apps are designe
   const apps = [{ id: 'a', name: 'Shop', role: 'owner' as const }, { id: 'b', name: 'Barn', role: 'admin' as const }];
   try {
     seeAs.start({ appId: 'a', appName: 'Shop', roleId: 'r1', roleName: 'Shop crew', userId: null, userName: null, people: [], by: 'u1' });
-    expect([mayDesign(apps[0]), designsApp(apps, 'a'), designsApp(apps, 'b')]).toEqual([false, false, true]);
+    expect([designsApp(apps, 'a'), designsApp(apps, 'b')]).toEqual([false, true]);
   } finally {
     seeAs.stop();
   }

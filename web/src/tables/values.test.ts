@@ -1,5 +1,5 @@
 import {
-  displayText, filesOf, isCalculated, isFilesValue, isLinkValue, isSimpleValue, offersRequired, recordNameField, sameValue, toWire, valueKind,
+  displayText, filesOf, isCalculated, isFilesValue, isLinkValue, isSimpleValue, nameFieldOf, offersRequired, recordNameField, sameValue, toWire, valueKind,
 } from './values';
 import type { FieldDef, TableDef } from '@shortline/shared';
 import { field, formula, machines, orders } from './fixtures';
@@ -12,6 +12,12 @@ test('records can be named by a simple formula, not by one that uses a lookup', 
   expect(recordNameField({ ...machines, labelFieldId: 'f_due' })?.id).toBe('f_due');
   expect(['f_hours', 'f_total', 'f_job', 'f_mname', 'f_machine'].map((id) => isSimpleValue(byId(id), orders))).toEqual([true, true, false, false, false]);
   expect(['f_due', 'f_overdue'].map((id) => isSimpleValue(byId(id), machines))).toEqual([true, true]);
+});
+
+test('the field records are named by is the one the server names, or by the shared rule when the table was read without it', () => {
+  expect(nameFieldOf({ ...orders, labelFieldId: 'f_job', nameFieldId: null })).toBeNull();
+  expect(nameFieldOf({ ...orders, labelFieldId: 'f_job', nameFieldId: 'f_total' })).toBe('f_total');
+  expect(nameFieldOf({ ...orders, labelFieldId: 'f_job' })).toBe('f_hours');
 });
 
 describe('record name rule', () => {

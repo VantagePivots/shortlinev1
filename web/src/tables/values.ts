@@ -32,6 +32,14 @@ export function recordNameField(table: TableDef): FieldDef | null {
   return sharedRecordNameField(table.fields, table.labelFieldId);
 }
 
+/**
+ * The id of the field the server names this reader's records by (`nameFieldId`, null when none names them), or, from a
+ * table read without it, the field the shared rule gives.
+ */
+export function nameFieldOf(table: TableDef & { nameFieldId?: string | null }): string | null {
+  return table.nameFieldId !== undefined ? table.nameFieldId : recordNameField(table)?.id ?? null;
+}
+
 /** The text to show for each record in a list, by record id: its name, with its record number when another record in the list has the same name. */
 export function namesWithNumbers(records: { id: string; label: string }[]): Map<string, string> {
   const counts = new Map<string, number>();

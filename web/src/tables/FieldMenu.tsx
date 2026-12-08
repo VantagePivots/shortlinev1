@@ -137,9 +137,12 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
       ]);
       close();
     },
-    onError: (err) => {
+    onError: (err, body) => {
       const { fields, general: rest } = formErrors(err, ['name', 'options']);
-      const taken = !fields.name && err instanceof ApiFailure && err.code === 'conflict' ? err.message : fields.name;
+      // A conflict on a rename is a name another field has; any other refused change (a choice a role's rule uses, a
+      // field others depend on) is said as the dialog's alert.
+      const renaming = body.name !== undefined;
+      const taken = renaming && !fields.name && err instanceof ApiFailure && err.code === 'conflict' ? err.message : fields.name;
       setNameError(taken);
       setChoicesError(fields.options);
       setGeneral(taken ? null : rest);

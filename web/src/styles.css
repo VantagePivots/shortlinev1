@@ -700,4 +700,9 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .see-as-controls button { flex: none; min-height: var(--tap); }
 .role-see-failure { flex: 1 1 100%; margin: 0; }
 .role-list [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
-@media print { .see-as { display: none !important; } }
+/* The role editor, and a page's Try again while its read is out (the gate's, the role's, the roles' and the app's). */
+.role-editor [aria-disabled='true'], .roles-unread [aria-disabled='true'], .apps-unread [aria-disabled='true'],
+.page > button[aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
+/* Where the band was, once seeing as a role has ended by itself: why, until the next page. */
+.see-as-ended { margin: 0; padding: 8px 16px; background: #fff4d6; color: var(--ink); border-bottom: 3px solid #8a5a00; font-weight: 600; overflow-wrap: anywhere; }
+@media print { .see-as, .see-as-ended { display: none !important; } }

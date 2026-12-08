@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { NOT_ON_FORM, UNKNOWN_FIELD } from '@shortline/shared/forms';
+import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { isSessionEnded, SESSION_ENDED_SAVE } from '../auth/session';
 
@@ -33,6 +34,14 @@ const leftTheForm = (message: string) => message === NOT_ON_FORM || message === 
 export function mayGoThroughAgain(err: unknown): boolean {
   if (!(err instanceof ApiFailure)) return true;
   return isSessionEnded(err) || err.code === 'busy' || err.code === 'rate_limited' || err.status === 0 || err.status >= 500;
+}
+
+/**
+ * True for the server's refusal of every write while a designer sees the app as a role. It is not a role changed under
+ * the page: what the role may do is what the page shows, so nothing is offered but the words.
+ */
+export function refusedWhileSeeing(err: unknown): boolean {
+  return err instanceof ApiFailure && err.code === 'forbidden' && err.message === ROLE_MESSAGES.seeingAs;
 }
 
 /** What a failure says: a session that ended, to sign in and try again; any other, the server's message. */
@@ -77,6 +86,8 @@ export function saveFailure(err: unknown, inputs: readonly string[], previous: S
   }
   if (err.code === 'invalid' && Object.keys(fields).length > 0) return { kind: 'fields', fields, others };
   const message = others.length > 0 ? others.join(' ') : err.message;
+  // Refused because the app is being seen as a role: nothing changed under the page, so there is nothing to reload.
+  if (refusedWhileSeeing(err)) return { kind: 'refused', message, stuck: false };
   return { kind: 'refused', message, stuck: previous?.kind === 'refused' && previous.message === message };
 }
 

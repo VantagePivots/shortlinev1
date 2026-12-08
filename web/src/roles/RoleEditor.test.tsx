@@ -4,7 +4,7 @@ import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { App } from '../App';
 import { mockApi, mockApiGated, mockApiHolding, renderApp } from '../test-utils';
 import { EQ, F, WO, machines, roleRoutes, shopCrew, workOrders } from './fixtures';
-import { DELETE_HINT, LEAVE_ROLE, NO_TABLES, ROLE_GONE, fieldsChangedText, fieldsReadText, fieldsSummaryText, fillsText, ruleFieldGoneText } from './RoleEditor';
+import { DELETE_HINT, LEAVE_ROLE, NO_TABLES, ROLE_GONE, fieldsChangedText, fieldsReadText, fieldsSummaryText, fillsText, namedByNumberText, ruleFieldGoneText } from './RoleEditor';
 
 const sent = (method: string) => fetchMock.mock.calls.filter((c) => c[1]?.method === method).map((c) => JSON.parse(String(c[1]?.body)));
 // A role query's name given as text is matched whole, so `part('Equipment')` is the table's part, never a group whose name holds it.
@@ -515,4 +515,74 @@ test('after a Reload that works focus goes to the heading, and what was read is 
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Shop crew' })).toHaveFocus());
   expect(screen.getAllByRole('status').at(-1)).toHaveTextContent(fieldsReadText(['Work Orders']));
   expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test('Save over their changes pressed with a problem on the page shows the problem and leaves the page usable', async () => {
+  mockApi({ ...roleRoutes, 'PATCH /api/roles/role1': { status: 409, body: { error: { code: 'conflict', message: ROLE_MESSAGES.changed } } } });
+  const user = userEvent.setup();
+  renderApp(<App />, '/roles/role1/edit');
+  await screen.findByRole('heading', { level: 1, name: 'Shop crew' });
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const over = await screen.findByRole('button', { name: 'Save over their changes' });
+  // The person goes on choosing: people with the role may add records, and Title (required) becomes read-only.
+  await user.click(within(part('Work Orders')).getByLabelText('Add records'));
+  await user.selectOptions(how('Work Orders', 'Title'), 'readOnly');
+  expect(await within(part('Work Orders')).findByText(ROLE_MESSAGES.requiredField)).toBeInTheDocument();
+  const patches = sent('PATCH').length;
+  await user.click(over);
+  // Nothing is sent over theirs while the page's own check finds a problem, and the page takes changes again.
+  await waitFor(() => expect(how('Work Orders', 'Title')).toHaveFocus());
+  expect(sent('PATCH')).toHaveLength(patches);
+  expect(screen.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-disabled');
+  expect(screen.queryByText('Saving the role...')).toBeNull();
+  await user.selectOptions(how('Work Orders', 'Title'), 'shown');
+  expect(how('Work Orders', 'Title')).toHaveValue('shown');
+});
+
+test('a saved rule naming a person and a record opens with both chosen, by the names the server reads back', async () => {
+  const role = { ...shopCrew, tables: { ...shopCrew.tables, [WO]: { ...shopCrew.tables[WO]!, records: { match: 'all' as const, conditions: [
+    { fieldId: F.assigned, op: 'is' as const, value: { id: 'u-dana', label: 'Dana Reyes' } },
+    { fieldId: F.machine, op: 'is' as const, value: { id: '1', label: 'JD 8245R' } },
+  ] } } } };
+  mockApi({ ...roleRoutes, 'GET /api/roles/role1': { body: role } });
+  renderApp(<App />, '/roles/role1/edit');
+  await screen.findByRole('heading', { level: 1, name: 'Shop crew' });
+  const rule = within(part('Work Orders')).getByRole('group', { name: 'Which records' });
+  await within(rule).findByRole('option', { name: 'Dana Reyes' });
+  expect(within(rule).getByLabelText('Person')).toHaveValue('u-dana');
+  expect(within(rule).getByText('JD 8245R')).toBeInTheDocument();
+  expect(within(rule).queryByText('That person is no longer in this app')).toBeNull();
+  expect(within(rule).queryByText('That record no longer exists')).toBeNull();
+});
+
+test('hiding the field a table\'s records are named by is said when no name field was chosen, by the field the server names', async () => {
+  const eq = { ...machines, labelFieldId: null, nameFieldId: F.name };
+  const role = { ...shopCrew, tables: { ...shopCrew.tables, [EQ]: { ...shopCrew.tables[EQ]!, fields: { [F.name]: 'hidden' as const } } } };
+  mockApi({ ...roleRoutes, 'GET /api/roles/role1': { body: role }, 'GET /api/apps/app1/tables': { body: [eq, workOrders] } });
+  renderApp(<App />, '/roles/role1/edit');
+  await screen.findByRole('heading', { level: 1, name: 'Shop crew' });
+  expect(within(part('Equipment')).getByText(namedByNumberText('Name'))).toBeInTheDocument();
+});
+
+test('a table no field of which names its records says nothing about names', async () => {
+  const eq = { ...machines, labelFieldId: null, nameFieldId: null };
+  const role = { ...shopCrew, tables: { ...shopCrew.tables, [EQ]: { ...shopCrew.tables[EQ]!, fields: { [F.name]: 'hidden' as const } } } };
+  mockApi({ ...roleRoutes, 'GET /api/roles/role1': { body: role }, 'GET /api/apps/app1/tables': { body: [eq, workOrders] } });
+  renderApp(<App />, '/roles/role1/edit');
+  await screen.findByRole('heading', { level: 1, name: 'Shop crew' });
+  expect(within(part('Equipment')).queryByText(/which names this table's records/)).toBeNull();
+});
+
+test('a save refused because the reader may no longer design the app keeps every choice and offers no Try again; the apps are read again', async () => {
+  mockApi({ ...roleRoutes, 'PATCH /api/roles/role1': { status: 403, body: { error: { code: 'forbidden', message: "You don't have access to this app" } } } });
+  renderApp(<App />, '/roles/role1/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Shop crew' });
+  await user.click(within(part('Work Orders')).getByLabelText('Add records'));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent("Not saved. You don't have access to this app");
+  expect(within(alert).queryByRole('button')).toBeNull();
+  expect(within(part('Work Orders')).getByLabelText('Add records')).toBeChecked();
+  await vi.waitFor(() => expect(fetchMock.mock.calls.filter((c) => String(c[0]) === '/api/apps')).toHaveLength(2));
 });

@@ -4,6 +4,7 @@ import { isCalculatedFieldType } from '@shortline/shared/formula';
 import { fillsOf, ruleFields } from '@shortline/shared/roles';
 import { FilterBuilder } from '../reports/FilterBuilder';
 import { holdProps, holdTick } from '../tables/hold';
+import { nameFieldOf } from '../tables/values';
 
 /** Beside `Delete records` when it is ticked and the role hides a field of the table. */
 export const DELETE_HINT = 'Deleting a record deletes all of it, with any fields and files this role hides.';
@@ -70,7 +71,8 @@ export function TablePart({ table, tables, choice, hidden, problems, reports, he
   const fields = [...table.fields].sort(byPosition);
   const ruleIds = new Set(ruleFields(table).map((f) => f.id));
   const alsoHidden = fields.filter((f) => hidden.has(f.id) && choice.fields[f.id] !== 'hidden');
-  const label = table.labelFieldId !== null ? fields.find((f) => f.id === table.labelFieldId) : undefined;
+  const nameId = nameFieldOf(table);
+  const label = nameId !== null ? fields.find((f) => f.id === nameId) : undefined;
   const lost = reports.filter((r) => r.uses.some((f) => hidden.has(f)) || (r.kind === 'list' && r.columns.length > 0 && r.columns.every((f) => hidden.has(f))));
   // A field the role hides is not one its people see filled: the rule can't use it, and says so at Save.
   const fills = fillsOf(choice.records, table).flatMap((fieldId) => fields.filter((f) => f.id === fieldId && !hidden.has(f.id)).map((f) => f.name));

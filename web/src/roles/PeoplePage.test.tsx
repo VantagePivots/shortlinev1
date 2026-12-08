@@ -292,3 +292,15 @@ test('a role that neither the roles read again nor the people read again bring i
   expect([screen.queryByRole('alert'), gets('/api/apps/app1/roles'), gets('/api/apps/app1/members')]).toEqual([null, 3, 3]);
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'People' })).toHaveFocus());
 });
+
+test('a designer who lost their place while the page was open: the apps are read again, and the page is not there for them, its heading focused', async () => {
+  const noAccess = { status: 403, body: { error: { code: 'forbidden', message: "You don't have access to this app" } } };
+  const gate = mockApiHolding({ ...routes, 'GET /api/apps/app1/members': noAccess }, 'GET /api/apps/app1/members');
+  renderApp(<App />, '/apps/app1/people');
+  await vi.waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]) === '/api/apps/app1/members')).toBe(true));
+  mockApi({ ...routes, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'member' }] }, 'GET /api/apps/app1/members': noAccess });
+  gate.release();
+  expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Not found' })).toHaveFocus());
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+});

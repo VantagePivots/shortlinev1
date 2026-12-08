@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
-import { mockApi, renderApp } from '../test-utils';
+import { mockApi, mockApiHolding, renderApp } from '../test-utils';
 import { roleRoutes } from './fixtures';
 
 test('the roles of an app with how many people hold each, App admin first, and the ways on from here', async () => {
@@ -75,4 +75,26 @@ test('a list that could not be read again stays under the failure with Try again
   await waitFor(() => expect(screen.queryByRole('link', { name: 'Edit Shop crew' })).toBeNull());
   expect(screen.queryByRole('alert')).toBeNull();
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Roles' })).toHaveFocus());
+});
+
+const noAccess = { status: 403, body: { error: { code: 'forbidden', message: "You don't have access to this app" } } };
+
+test('a designer who lost their place while the page was open: the apps are read again, and the page is not there for them, its heading focused', async () => {
+  const gate = mockApiHolding({ ...roleRoutes, 'GET /api/apps/app1/roles': noAccess }, 'GET /api/apps/app1/roles');
+  renderApp(<App />, '/apps/app1/roles');
+  await vi.waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]) === '/api/apps/app1/roles')).toBe(true));
+  // Meanwhile given a role in Shop: the apps list says so when read again.
+  mockApi({ ...roleRoutes, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'member' }] }, 'GET /api/apps/app1/roles': noAccess });
+  gate.release();
+  expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Not found' })).toHaveFocus());
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+});
+
+test('a roles read refused while the apps still say the reader designs the app says why, with no Try again that cannot work', async () => {
+  mockApi({ ...roleRoutes, 'GET /api/apps/app1/roles': noAccess });
+  renderApp(<App />, '/apps/app1/roles');
+  expect(await screen.findByRole('alert')).toHaveTextContent("You don't have access to this app");
+  await vi.waitFor(() => expect(fetchMock.mock.calls.filter((c) => String(c[0]) === '/api/apps')).toHaveLength(2));
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
 });

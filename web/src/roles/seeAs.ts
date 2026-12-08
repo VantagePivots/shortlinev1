@@ -9,11 +9,14 @@ import { SEE_AS_HEADER } from '@shortline/shared/roles';
  */
 export interface SeeingAs { appId: string; appName: string; roleId: string; roleName: string; userId: string | null; userName: string | null; people: Person[]; by: string }
 
+/** What was being seen when seeing last ended by itself: the app (its id and name) and the role. */
+export interface EndedSeeing { appId: string; appName: string; roleName: string }
+
 /**
- * What the tab is seeing; how many times seeing has ended by itself (and in which app, the last time); and how many
+ * What the tab is seeing; how many times seeing has ended by itself (and what was seen, the last time); and how many
  * times it was started or its person changed on this page, each of which the banner says once.
  */
-export interface SeeAsState { seeing: SeeingAs | null; endings: number; endedApp: string | null; announcements: number }
+export interface SeeAsState { seeing: SeeingAs | null; endings: number; endedApp: string | null; ended: EndedSeeing | null; announcements: number }
 
 const KEY = 'shortline.seeAs';
 
@@ -57,17 +60,17 @@ function parse(raw: string | null): SeeingAs | null {
 
 const listeners = new Set<() => void>();
 let endings = 0;
-let endedApp: string | null = null;
+let ended: EndedSeeing | null = null;
 let announcements = 0;
 let lastRaw: string | null | undefined;
-let state: SeeAsState = { seeing: null, endings: 0, endedApp: null, announcements: 0 };
+let state: SeeAsState = { seeing: null, endings: 0, endedApp: null, ended: null, announcements: 0 };
 
 /** The state as kept now; the same object for as long as nothing changes, as `useSyncExternalStore` needs. */
 function read(): SeeAsState {
   const raw = readRaw();
   if (raw !== lastRaw || state.endings !== endings || state.announcements !== announcements) {
     lastRaw = raw;
-    state = { seeing: parse(raw), endings, endedApp, announcements };
+    state = { seeing: parse(raw), endings, endedApp: ended?.appId ?? null, ended, announcements };
   }
   return state;
 }
@@ -109,7 +112,7 @@ export const seeAs = {
     const now = read().seeing;
     if (!now || sent === null || headerValue(now) !== sent) return;
     endings += 1;
-    endedApp = now.appId;
+    ended = { appId: now.appId, appName: now.appName, roleName: now.roleName };
     save(null);
   },
   /** Who is signed in on the tab now: seeing as a role is kept only for the designer who started it. */

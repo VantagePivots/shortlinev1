@@ -6,6 +6,7 @@ import type { FieldDef, ReportSummary, TableDef } from '@shortline/shared';
 import { FieldMenu } from './FieldMenu';
 import { fileCountsKey } from '../files/api';
 import { reportsKey } from '../reports/api';
+import { rolesUseChoice } from '@shortline/shared/roles';
 import { SESSION_ENDED_TITLE } from '../auth/session';
 import { equipment, field, jobs, linkTable, machines, orders } from './fixtures';
 import { mockApi, owner, renderApp, typeText } from '../test-utils';
@@ -45,6 +46,48 @@ test('a server message about the choices shows under the box', async () => {
   expect(await screen.findByText("Choices can't repeat")).toBeInTheDocument();
   expect(box).toHaveAccessibleDescription("Choices can't repeat");
   expect(box).toHaveValue('Red\nGold\nred');
+});
+
+test('a choice a role\'s record rule uses is refused in the Edit choices dialog as its alert, and the list typed stays', async () => {
+  const words = rolesUseChoice(['Shop crew']);
+  mockApi({ 'GET /api/me': { body: owner }, 'PATCH /api/fields/f_kind': { status: 409, body: { error: { code: 'conflict', message: words } } } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={kind} table={t1} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Kind' }));
+  await user.click(screen.getByRole('button', { name: 'Edit choices' }));
+  const dialog = screen.getByRole('dialog', { name: 'Edit choices for Kind' });
+  const box = within(dialog).getByLabelText('Choices (one per line)');
+  await user.clear(box);
+  await user.type(box, 'Red');
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(words);
+  expect(box).toHaveValue('Red');
+  expect(box).not.toHaveAccessibleDescription(words);
+});
+
+test('a name another field has is said under Field name when renaming, not as an alert', async () => {
+  const taken = 'A field named "Name" already exists';
+  mockApi({ 'GET /api/me': { body: owner }, 'PATCH /api/fields/f_kind': { status: 409, body: { error: { code: 'conflict', message: taken } } } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={kind} table={t1} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Kind' }));
+  await user.click(screen.getByRole('button', { name: 'Rename' }));
+  const box = screen.getByLabelText('Field name');
+  await user.clear(box);
+  await user.type(box, 'Name');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(box).toHaveAccessibleDescription(taken));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+test('a refused Required is said in the menu as its alert', async () => {
+  const words = 'Other fields depend on this field: Total';
+  mockApi({ 'GET /api/me': { body: owner }, 'PATCH /api/fields/f_kind': { status: 409, body: { error: { code: 'conflict', message: words } } } });
+  const user = userEvent.setup();
+  renderApp(<FieldMenu field={kind} table={t1} />);
+  await user.click(await screen.findByRole('button', { name: 'Field options for Kind' }));
+  await user.click(screen.getByRole('button', { name: 'Required' }));
+  expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent(words);
 });
 
 test('fields that are not choice lists have no Edit choices', async () => {

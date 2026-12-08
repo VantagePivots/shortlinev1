@@ -16,9 +16,9 @@ export function rightsOf(table: TableDef): TableRights {
  * Whether the reader may change the design of an app: everyone but a member holding a role in it, and nobody while the
  * tab is seeing that app as a role.
  */
-export function mayDesign(app: AppDef | undefined): boolean {
-  if (app !== undefined && seeAs.current()?.appId === app.id) return false;
-  return app?.role !== 'member';
+function mayDesign(app: AppDef): boolean {
+  if (seeAs.current()?.appId === app.id) return false;
+  return app.role !== 'member';
 }
 
 /**

@@ -25,11 +25,13 @@ export function NotFound({ what, backTo, backLabel, takeFocus = false }: {
   takeFocus?: boolean;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
+  // As first drawn: a heading that took focus stays one that can hold it.
+  const [focusing] = useState(takeFocus);
   useEffect(() => {
-    if (takeFocus) heading.current?.focus();
+    if (focusing) heading.current?.focus();
   }, []); // once, as the page is drawn
   return (
-    <Page title="Not found" headingRef={takeFocus ? heading : undefined}>
+    <Page title="Not found" headingRef={focusing ? heading : undefined}>
       <p>{`This ${what} doesn't exist or you don't have access to it.`}</p>
       <Link className="button" to={backTo}>{backLabel}</Link>
     </Page>

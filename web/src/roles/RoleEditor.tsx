@@ -15,6 +15,7 @@ import { bringIntoView } from '../tables/SaveAlert';
 import { failureMessage, listNames, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
 import { useDesignGate } from '../designGate';
+import { APPS_KEY } from '../apps/AppListPage';
 import { fetchAppTables, tablesKey } from '../tables/useRecords';
 import { LoadingLine, Page, TextField } from '../ui';
 import { createRole, fetchRole, refreshRoles, roleKey, updateRole } from './api';
@@ -235,6 +236,8 @@ function failureOf(err: unknown, hasPlace: (place: string) => boolean, tables: r
   const none = NO_FAILURE;
   if (!(err instanceof ApiFailure) || mayGoThroughAgain(err)) return { failure: { ...none, alert: notSaved(failureMessage(err)), tryAgain: true }, places: {} };
   if (err.code === 'not_found' && changing) return { failure: ROLE_GONE_FAILURE, places: {} };
+  // The reader may no longer design the app: saying it again could not work, so only the words are offered.
+  if (err.code === 'forbidden') return { failure: { ...none, alert: notSaved(err.message) }, places: {} };
   if (err.code === 'conflict') {
     if (err.message === ROLE_MESSAGES.changed) return { failure: { ...none, alert: err.message, overwrite: true }, places: {} };
     return { failure: none, places: { name: err.message } };
@@ -409,6 +412,7 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
       unfoldFor(Object.keys(found));
       setPlaced({});
       setFailure(null);
+      setSaving(false);
       setToProblems((n) => n + 1);
       return;
     }
@@ -422,6 +426,8 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
       navigate(rolesPath(appId), { state: SAVED_ROLE });
     } catch (err) {
       const answer = failureOf(err, hasPlace, tables, role !== null);
+      // Whether the page is still theirs is the apps list's to say: it is read again.
+      if (codeOf(err) === 'forbidden') void queryClient.invalidateQueries({ queryKey: APPS_KEY });
       unfoldFor(Object.keys(answer.places));
       setPlaced(answer.places);
       failed(answer.failure);
@@ -434,6 +440,11 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
   /** Reads the role's version as now saved and sends the same choices over it; the page's choices stay as they are. */
   async function saveOver() {
     if (out.current || !role) return;
+    // A role the page's own check refuses is not sent over theirs: its problems are shown as Save shows them.
+    if (Object.keys(problemsOf(body, tables)).length > 0) {
+      void submit();
+      return;
+    }
     out.current = true;
     setSaving(true);
     let now: RoleDef;
@@ -445,6 +456,7 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
       if (mayGoThroughAgain(err)) failed({ ...NO_FAILURE, alert: notSaved(failureMessage(err)), overwrite: true });
       else if (err instanceof ApiFailure && err.code === 'not_found') failed(ROLE_GONE_FAILURE);
       else failed({ ...NO_FAILURE, alert: notSaved(failureMessage(err)) });
+      if (codeOf(err) === 'forbidden') void queryClient.invalidateQueries({ queryKey: APPS_KEY });
       out.current = false;
       setToProblems((n) => n + 1);
       return;

@@ -99,13 +99,17 @@ export function useRecords(tableId: string, sort: Sort) {
     error: query.error,
     hasMore: query.hasNextPage,
     loadMore: () => void query.fetchNextPage(),
-    /** Forgets what was loaded and fetches the first page again. */
-    reload: () => queryClient.resetQueries({ queryKey: recordsKey(tableId) }),
+    /** Forgets what was loaded and fetches the first page again; the table, and so the reader's rights, is read again too. */
+    reload: () => {
+      void queryClient.invalidateQueries({ queryKey: tableKey(tableId) });
+      return queryClient.resetQueries({ queryKey: recordsKey(tableId) });
+    },
     /**
-     * Fetches every loaded page again, keeping what is shown until the answers are in; throws when that fails.
-     * Resolves to the ids of the records the fresh pages hold.
+     * Fetches every loaded page again, keeping what is shown until the answers are in; throws when that fails. The table,
+     * and so the reader's rights, is read again with them. Resolves to the ids of the records the fresh pages hold.
      */
     refresh: async (): Promise<Set<string>> => {
+      void queryClient.invalidateQueries({ queryKey: tableKey(tableId) });
       const result = await query.refetch({ throwOnError: true });
       return new Set(result.data?.pages.flatMap((p) => p.items.map((r) => r.id)) ?? []);
     },

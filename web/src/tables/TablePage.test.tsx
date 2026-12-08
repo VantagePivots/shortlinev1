@@ -661,3 +661,19 @@ test('a table deleted while the page moved on to a table of another app drops th
   expect(client.getQueryData(tableKey('t1'))).toBeUndefined();
   expect(client.getQueryData(tableKey('t8'))).toEqual(other);
 });
+
+test('the grid\'s Reload after a refusal seen twice reads the person\'s rights again: a field they may no longer change is drawn as its value', async () => {
+  const crew = { design: false, add: false, change: true, delete: false, export: true, readOnly: [] };
+  const refused = { status: 403, body: { error: { code: 'forbidden', message: "Your role can't change records in this table." } } };
+  mockApi({ ...base, 'GET /api/tables/t1': { body: { ...table, access: crew } }, 'GET /api/tables/t1/forms': { body: [] }, 'PATCH /api/tables/t1/records/r1': refused });
+  const user = userEvent.setup();
+  renderApp(<App />, '/tables/t1');
+  const year = await screen.findByLabelText('Year for record 1');
+  await user.clear(year);
+  await user.type(year, '1999{Enter}');
+  await user.click(await screen.findByRole('button', { name: 'Try saving again' }));
+  const alert = await screen.findByText(/Reload shows the saved value of Year/);
+  mockApi({ ...base, 'GET /api/tables/t1': { body: { ...table, access: { ...crew, change: false } } }, 'GET /api/tables/t1/forms': { body: [] } });
+  await user.click(within(alert.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Reload' }));
+  await vi.waitFor(() => expect(screen.queryByRole('textbox', { name: 'Year for record 1' })).not.toBeInTheDocument());
+});

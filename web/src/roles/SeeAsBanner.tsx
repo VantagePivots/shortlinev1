@@ -1,6 +1,10 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import type { AppDef } from '@shortline/shared';
+import { designsApp } from '../access';
+import { api } from '../api/client';
+import { APPS_KEY } from '../apps/AppListPage';
 import { useAuth } from '../auth/AuthProvider';
 import { rolesPath, SAVED_ROLE } from './RolesPage';
 import { seeAs, useSeeAsState, type SeeingAs } from './seeAs';
@@ -17,6 +21,8 @@ export const SEEN_AS_TEXT = (seen: Pick<SeeingAs, 'appName' | 'roleName' | 'user
 export const SEEN_AS_SHORT = (roleName: string) => `Seeing as ${roleName}`;
 /** Said once when the server answers that the role or person being seen as is gone. */
 export const SEE_AS_ENDED = 'The role or person you were seeing this app as is no longer there, so you are back to designing.';
+/** Said in its place when, once seeing has ended, the apps list says the designer no longer designs the app. */
+export const seeAsNoDesignText = (app: string, role: string) => `You are no longer seeing ${app} as ${role}: you no longer design this app.`;
 const NAME = 'Seeing as a role';
 
 /** The navigation state of `Stop`: the Roles page focuses its heading, and seeing stops once the move has happened. */
@@ -29,11 +35,12 @@ const stopOf = (state: unknown) => {
 /**
  * Drawn between the header and every page while the tab is seeing an app as a role: what is seen, who `is me` stands for,
  * and `Stop`. Its status line is there, empty, from the first draw; starting and choosing a person are said in it once
- * (not again as pages change), and when seeing ends by itself the end is, standing until the page after the app's Roles
+ * (not again as pages change). When seeing ends by itself the status line is shown where the banner was, saying why
+ * once the apps list says whether the designer still designs the app, and stands until the page after the app's Roles
  * page.
  */
 export function SeeAsBanner() {
-  const { seeing, endings, endedApp, announcements } = useSeeAsState();
+  const { seeing, endings, endedApp, ended, announcements } = useSeeAsState();
   const { me } = useAuth();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -44,6 +51,11 @@ export function SeeAsBanner() {
   // The endings already said and done with: one that happened before this banner was drawn is not said.
   const [said, setSaid] = useState(endings);
   const saying = said !== endings && endedApp !== null;
+  // Whether the designer still designs the app decides the words: read with the page's own read of the apps list.
+  const apps = useQuery({ queryKey: APPS_KEY, queryFn: () => api<AppDef[]>('GET', '/api/apps'), enabled: saying });
+  const endedWords = !saying || !ended ? ''
+    : apps.data ? (designsApp(apps.data, ended.appId) ? SEE_AS_ENDED : seeAsNoDesignText(ended.appName, ended.roleName))
+      : apps.isError ? SEE_AS_ENDED : '';
   const handled = useRef(endings);
   // Where the words were said: they go at the next move from there.
   const arrived = useRef<string | null>(null);
@@ -110,7 +122,8 @@ export function SeeAsBanner() {
 
   return (
     <>
-      <p role="status" aria-label={NAME} className="sr-only">{saying ? SEE_AS_ENDED : seen ? announced : ''}</p>
+      {/* Shown, as the band was, while it says why seeing ended; heard only, beside the band, while seeing. */}
+      <p role="status" aria-label={NAME} className={saying && endedWords !== '' ? 'see-as-ended' : 'sr-only'}>{saying ? endedWords : seen ? announced : ''}</p>
       {seen ? (
         <section className="see-as" aria-label={NAME}>
           <p className="see-as-text">
