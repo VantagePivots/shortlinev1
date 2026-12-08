@@ -23,12 +23,6 @@ afterEach(async () => {
 });
 const tempDir = async () => { const d = await mkdtemp(join(tmpdir(), 'shortline-backup-')); temp.push(d); return d; };
 const ADMIN = process.env.TEST_DATABASE_URL ?? 'postgres://shortline:shortline@localhost:5432/shortline';
-/** The URL of the harness's own database. */
-async function dbUrl(h: Harness): Promise<string> {
-  const url = new URL(ADMIN);
-  url.pathname = '/' + (await h.pool.query('select current_database() as n')).rows[0].n;
-  return url.toString();
-}
 /** An empty, migrated database beside the harness's own, dropped after the test. */
 async function scratch(h: Harness): Promise<{ url: string; pool: pg.Pool }> {
   const name = `shortline_test_restore_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -106,7 +100,7 @@ test('which tables hold an account’s rows is read from the database itself: pa
   const { tables: found, later } = await accountTables(h.pool);
   const tables = found.map((t) => t.table);
   expect(tables[0]).toBe('accounts');
-  for (const [child, parent] of [['users', 'accounts'], ['apps', 'accounts'], ['tables', 'apps'], ['fields', 'tables'], ['reports', 'tables'], ['app_members', 'roles'], ['billing', 'accounts']] as [string, string][]) {
+  for (const [child, parent] of [['users', 'accounts'], ['apps', 'accounts'], ['tables', 'apps'], ['fields', 'tables'], ['reports', 'tables'], ['app_members', 'roles'], ['billing', 'accounts'], ['billing_notices', 'accounts']] as [string, string][]) {
     expect([child, tables.indexOf(child) > tables.indexOf(parent), tables.includes(child)]).toEqual([child, true, true]);
   }
   // The one ring: a table's record-name field is put in once every field is in.
@@ -129,7 +123,7 @@ test('a core table a later migration adds is backed up without being named, and 
   await h.pool.query("insert into core.zz_notes (app_id, body) values ($1, 'first'), ($1, 'second')", [a.appId]);
   expect((await accountTables(h.pool)).tables.find((t) => t.table === 'zz_notes')).toEqual({ table: 'zz_notes', where: '"app_id" in (select "id" from core."apps" where "account_id" = $1)' });
   const out = await tempDir();
-  const { dir } = await backupAccount({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, accountId: a.o.accountId, outDir: out });
+  const { dir } = await backupAccount({ pool: h.pool, databaseUrl: h.databaseUrl, filesDir: h.filesDir, accountId: a.o.accountId, outDir: out });
   const target = await scratch(h);
   try {
     await target.pool.query(notes);
@@ -143,7 +137,7 @@ test('a core table a later migration adds is backed up without being named, and 
   // A table that holds an account's id with no foreign key cannot be told apart from one that does not: the backup stops and names it.
   await h.pool.query('create table core.zz_stray (account_id uuid not null, body text)');
   await expect(accountTables(h.pool)).rejects.toThrow(/core\.zz_stray/);
-  await expect(backupAccount({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, accountId: a.o.accountId, outDir: out })).rejects.toThrow(/core\.zz_stray/);
+  await expect(backupAccount({ pool: h.pool, databaseUrl: h.databaseUrl, filesDir: h.filesDir, accountId: a.o.accountId, outDir: out })).rejects.toThrow(/core\.zz_stray/);
   await h.pool.query('drop table core.zz_stray');
   // A table of the account's that refers to one a backup leaves out could never be restored: it stops the backup too.
   await h.pool.query('create table core.zz_signins (id uuid primary key, account_id uuid not null references core.accounts, session_id uuid references core.sessions)');
@@ -160,7 +154,7 @@ test('a core table a later migration adds is backed up without being named, and 
   await h.pool.query('create table core.zz_json (id uuid primary key, app_id uuid not null references core.apps, body json not null)');
   await h.pool.query(`insert into core.zz_json values ('00000000-0000-4000-8000-000000000003', $1, '{"a":\n1}')`, [a.appId]);
   const kept = await tempDir();
-  await expect(backupAccount({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, accountId: a.o.accountId, outDir: kept }))
+  await expect(backupAccount({ pool: h.pool, databaseUrl: h.databaseUrl, filesDir: h.filesDir, accountId: a.o.accountId, outDir: kept }))
     .rejects.toThrow(/^The backup can't read back what it wrote \(line \d+ of core\.jsonl can't be read\), so it is not kept\.$/);
   expect(await readdir(join(kept, a.o.accountId))).toEqual([]);
   await h.pool.query('drop table core.zz_json');
@@ -188,7 +182,7 @@ test('one account is restored into a scratch database, the same as it was, and t
   expect(RECORD_COLUMN_TYPES.filter((t) => !types.has(t))).toEqual([]);
   expect(before.a.records[`t_${a.equipment.replaceAll('-', '')}`]!.some((r) => Object.values(JSON.parse(r)).includes(odd))).toBe(true);
   expect(before.a.core.tables!.some((t) => JSON.parse(t).label_field_id === a.name)).toBe(true);
-  const made = await backupAll({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, outDir: out });
+  const made = await backupAll({ pool: h.pool, databaseUrl: h.databaseUrl, filesDir: h.filesDir, outDir: out });
   expect(made).toEqual({ made: 2, failed: [] });
   const [stamp] = await readdir(join(out, a.o.accountId));
   const dir = join(out, a.o.accountId, stamp!);
@@ -233,7 +227,7 @@ test('an account deleted from its database is restored into it: its files are no
   const before = { a: await everything(h.pool, a.o.accountId), b: await everything(h.pool, b.o.accountId) };
   const aFiles = (await filesIn(h.filesDir)).filter((f) => f.startsWith(schemaName(a.o.accountId)));
   const bytes = new Map(await Promise.all(aFiles.map(async (f) => [f, sha256(await readFile(join(h.filesDir, f)))] as const)));
-  const { dir } = await backupAccount({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, accountId: a.o.accountId, outDir: await tempDir() });
+  const { dir } = await backupAccount({ pool: h.pool, databaseUrl: h.databaseUrl, filesDir: h.filesDir, accountId: a.o.accountId, outDir: await tempDir() });
   // Deleted: its rows, its schema, and (by hand, as a refused restore says) its files' folder; its files are queued for removal.
   await h.pool.query('delete from core.accounts where id = $1', [a.o.accountId]);
   await h.pool.query(`drop schema ${schemaName(a.o.accountId)} cascade`);
@@ -242,7 +236,7 @@ test('an account deleted from its database is restored into it: its files are no
   // One queued removal of that file id is another account's (as an edited backup could make it): it stays queued.
   const [theirs] = (await h.pool.query<{ id: string }>('select file_id as id from core.file_removals where account_id = $1 order by file_id limit 1', [a.o.accountId])).rows;
   await h.pool.query('update core.file_removals set account_id = $1 where file_id = $2', [b.o.accountId, theirs!.id]);
-  await restoreAccount({ from: dir, databaseUrl: await dbUrl(h), filesDir: h.filesDir });
+  await restoreAccount({ from: dir, databaseUrl: h.databaseUrl, filesDir: h.filesDir });
   expect((await h.pool.query('select account_id, count(*)::int as n from core.file_removals group by 1')).rows).toEqual([{ account_id: b.o.accountId, n: 1 }]);
   const quiet = { warn: () => undefined, error: () => undefined };
   // That one removes the other account's key, which holds nothing; the restored account's bytes stay.
@@ -284,7 +278,7 @@ test('a backup taken while people are saving is of one moment: a write landing h
     },
   });
   const out = await tempDir();
-  const { dir } = await backupAccount({ pool: watched, databaseUrl: await dbUrl(h), filesDir: h.filesDir, accountId: a.o.accountId, outDir: out });
+  const { dir } = await backupAccount({ pool: watched, databaseUrl: h.databaseUrl, filesDir: h.filesDir, accountId: a.o.accountId, outDir: out });
   expect(landed).toBe(true);
   expect((await everything(h.pool, a.o.accountId)).records).not.toEqual(before.records);
   const target = await scratch(h);
@@ -305,7 +299,7 @@ test('a restore is refused at another version, and leaves nothing when it fails 
   const h = await makeHarness();
   const a = await farm(h, 'a@example.com', ['JD 8245R']);
   const out = await tempDir();
-  const { dir } = await backupAccount({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, accountId: a.o.accountId, outDir: out });
+  const { dir } = await backupAccount({ pool: h.pool, databaseUrl: h.databaseUrl, filesDir: h.filesDir, accountId: a.o.accountId, outDir: out });
   const target = await scratch(h);
   const filesTo = await tempDir();
   try {
@@ -345,7 +339,7 @@ test('a backup cut short or edited is refused, and so is one whose people alread
   const target = await scratch(h);
   try {
     const empty = await wholeDatabase(target.pool);
-    const fresh = async () => (await backupAccount({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, accountId: a.o.accountId, outDir: await tempDir() })).dir;
+    const fresh = async () => (await backupAccount({ pool: h.pool, databaseUrl: h.databaseUrl, filesDir: h.filesDir, accountId: a.o.accountId, outDir: await tempDir() })).dir;
     const refused = async (dir: string, words: string | RegExp) => {
       const err = await restoreAccount({ from: dir, databaseUrl: target.url, filesDir: out }).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(RestoreRefused);
@@ -397,7 +391,7 @@ test('a backup whose manifest names a stored file wrongly is refused, and one th
   const target = await scratch(h);
   try {
     const empty = await wholeDatabase(target.pool);
-    const fresh = async () => (await backupAccount({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, accountId: a.o.accountId, outDir: await tempDir() })).dir;
+    const fresh = async () => (await backupAccount({ pool: h.pool, databaseUrl: h.databaseUrl, filesDir: h.filesDir, accountId: a.o.accountId, outDir: await tempDir() })).dir;
     const keysOf = async (dir: string) => Object.keys(JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')).sha256 as object);
     const [id] = (await keysOf(await fresh())).filter((k) => /^files\/[0-9a-f-]{36}$/.test(k)).map((k) => k.slice(6));
     const bad: [string, string][] = [
@@ -441,7 +435,7 @@ test('old backups are removed after their days, but never an account’s newest'
     await writeFile(join(out, account, stamp, 'manifest.json'), '{}');
   }
   const now = () => new Date('2026-12-07T03:00:00Z');
-  expect(await backupAll({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, outDir: out, now })).toEqual({ made: 1, failed: [] });
+  expect(await backupAll({ pool: h.pool, databaseUrl: h.databaseUrl, filesDir: h.filesDir, outDir: out, now })).toEqual({ made: 1, failed: [] });
   expect((await readdir(join(out, a.o.accountId))).sort()).toEqual(['20261125T030000000Z', '20261207T030000000Z']);
   // An account that is no longer in the database keeps its last backup.
   expect(await readdir(join(out, gone))).toEqual(['20261002T030000000Z']);
@@ -459,7 +453,7 @@ test('the database password reaches the tools only in their environment, and nev
   const real = execFileSync('sh', ['-c', 'command -v pg_dump'], { encoding: 'utf8' }).trim();
   await writeFile(join(bin, 'pg_dump'), `#!/bin/sh\necho "args: $*" >> "${log}"\necho "env: $PGPASSWORD" >> "${log}"\nexec "${real}" "$@"\n`);
   await chmod(join(bin, 'pg_dump'), 0o755);
-  const url = new URL(await dbUrl(h));
+  const url = new URL(h.databaseUrl);
   url.password = 'not-on-a-command-line';
   const was = process.env.PG_BIN;
   process.env.PG_BIN = bin;
@@ -501,7 +495,7 @@ async function inject(dir: string, extra: string | Buffer) {
 test('a schema.dump edited to reach outside its account, or to run a command, is refused before anything runs; a genuine one restores', async () => {
   const h = await makeHarness();
   const a = await farm(h, 'a@example.com', ['JD 8245R']);
-  const fresh = async () => (await backupAccount({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, accountId: a.o.accountId, outDir: await tempDir() })).dir;
+  const fresh = async () => (await backupAccount({ pool: h.pool, databaseUrl: h.databaseUrl, filesDir: h.filesDir, accountId: a.o.accountId, outDir: await tempDir() })).dir;
   const target = await scratch(h);
   const filesTo = await tempDir();
   const flag = join(await tempDir(), 'ran');
@@ -561,7 +555,7 @@ test('client tools too old to keep a backup from running psql commands are refus
   expect([tooOldToRestore('psql', 16, 10), tooOldToRestore('pg_restore', 17, 6), tooOldToRestore('psql', 18, 0), tooOldToRestore('pg_dump', 16, 1)]).toEqual([null, null, null, null]);
   const h = await makeHarness();
   const a = await farm(h, 'a@example.com', ['JD 8245R']);
-  const { dir } = await backupAccount({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, accountId: a.o.accountId, outDir: await tempDir() });
+  const { dir } = await backupAccount({ pool: h.pool, databaseUrl: h.databaseUrl, filesDir: h.filesDir, accountId: a.o.accountId, outDir: await tempDir() });
   const bin = await tempDir();
   const real = execFileSync('sh', ['-c', 'command -v pg_restore'], { encoding: 'utf8' }).trim();
   await writeFile(join(bin, 'pg_restore'), `#!/bin/sh\ncase "$1" in --version) echo "pg_restore (PostgreSQL) 16.9";; *) exec "${real}" "$@";; esac\n`);
@@ -584,7 +578,7 @@ test('the two commands: one line a table, a last line of what was made, and exit
   const a = await farm(h, 'a@example.com', ['JD 8245R']);
   const here = await tempDir();
   const tsx = join(process.cwd(), '..', 'node_modules', '.bin', 'tsx');
-  const env = { ...process.env, DATABASE_URL: await dbUrl(h), FILES_DIR: h.filesDir, PUBLIC_URL: 'http://localhost:5173', SHORTLINE_DEV: '', PAYMENTS: 'standin', INIT_CWD: here };
+  const env = { ...process.env, DATABASE_URL: h.databaseUrl, FILES_DIR: h.filesDir, PUBLIC_URL: 'http://localhost:5173', SHORTLINE_DEV: '', PAYMENTS: 'standin', INIT_CWD: here };
   const run = (script: string, args: string[]) => new Promise<{ code: number; out: string[]; err: string }>((done) => {
     execFile(tsx, [`src/ops/${script}.ts`, ...args], { env, encoding: 'utf8' }, (error, stdout, stderr) =>
       done({ code: error ? Number(error.code ?? 1) : 0, out: stdout.trim().split('\n'), err: stderr }));
