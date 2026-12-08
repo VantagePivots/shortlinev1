@@ -3794,3 +3794,139 @@ test('a stranger finds the site, signs up with no card, verifies, picks Load she
   await press(info, page.getByRole('link', { name: 'Account', exact: true }));
   await expect(page.getByRole('region', { name: 'Plan', exact: true })).toContainText('30 days left in your trial');
 });
+
+test('a forgotten password: a link by email that works once, a new password, and the old one refused', async ({ page, request, browser }, info) => {
+  test.slow();
+  const email = await signUp(page, request, info, 'Calaway Farms');
+  const lastMail = async (to: string) => (await (await request.get(`/api/dev/last-email?to=${encodeURIComponent(to)}`)).json()) as { subject: string; text: string };
+  // A second device, signed in with the old password.
+  const device = await browser.newContext({ ...info.project.use });
+  const other = await device.newPage();
+  await other.goto('/signin');
+  await other.getByLabel('Email').fill(email);
+  await other.getByLabel('Password').fill(PASSWORD);
+  await other.getByRole('button', { name: 'Sign in' }).click();
+  await expect(other.getByRole('heading', { name: 'Your apps' })).toBeVisible();
+
+  await press(info, page.getByRole('button', { name: 'Sign out' }));
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Forgot your password?' })).toBeVisible();
+  expect((await page.getByRole('link', { name: 'Forgot your password?' }).boundingBox())!.height).toBeGreaterThanOrEqual(48);
+  await press(info, page.getByRole('link', { name: 'Forgot your password?' }));
+  await expect(page.getByRole('heading', { name: 'Forgot your password' })).toBeVisible();
+  await page.getByLabel('Email').fill(email);
+  await expectNoSidewaysScroll(page, info);
+  await press(info, page.getByRole('button', { name: 'Email me a link' }));
+  await expect(page.getByRole('status')).toContainText('If that address has a Shortline account, a link to choose a new password is on its way. It works for one hour.');
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'forgot-sent');
+  await expect.poll(async () => (await lastMail(email)).subject).toBe('Choose a new Shortline password');
+  const link = (await lastMail(email)).text.match(/https?:\S+/)![0];
+  await page.goto(link);
+  await page.getByLabel('New password').fill('a new long password');
+  await expectNoSidewaysScroll(page, info);
+  await press(info, page.getByRole('button', { name: 'Choose password' }));
+  await expect(page.getByRole('status')).toContainText('Your password is changed. Sign in with the new one.');
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'reset-done');
+  // The link is spent, the old password is refused, the new one works, and the other device was signed out.
+  await page.goto(link);
+  await page.getByLabel('New password').fill('yet another password');
+  await press(info, page.getByRole('button', { name: 'Choose password' }));
+  await expect(page.getByRole('alert')).toContainText('This link no longer works. Ask for a new one.');
+  await expect(page.getByRole('link', { name: 'Ask for a new link' })).toHaveAttribute('href', '/forgot');
+  await page.goto('/signin');
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await press(info, page.getByRole('button', { name: 'Sign in' }));
+  await expect(page.getByRole('alert')).toContainText('Email or password is incorrect');
+  await page.getByLabel('Password').fill('a new long password');
+  await press(info, page.getByRole('button', { name: 'Sign in' }));
+  await expect(page.getByRole('heading', { name: 'Your apps' })).toBeVisible();
+  await other.reload();
+  await expect(other.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+  await expect.poll(async () => (await lastMail(email)).subject).toBe('Your Shortline password was changed');
+  await device.close();
+});
+
+test('an address not yet verified can have its email sent again from the sign-in page, and is told so', async ({ page, request }, info) => {
+  test.slow();
+  const email = `new+${info.project.name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`;
+  await page.goto('/signup');
+  await page.getByLabel('Business name').fill('Calaway Farms');
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Sign up' }).click();
+  await expect(page.getByRole('status')).toContainText('Check your email');
+  // The link is not followed: signing in is refused, and the email can be sent again from the page.
+  await page.goto('/signin');
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await press(info, page.getByRole('button', { name: 'Sign in' }));
+  await expect(page.getByRole('alert')).toContainText('Check your email to verify your address first');
+  const again = page.getByRole('button', { name: 'Send the email again' });
+  await expectNoSidewaysScroll(page, info);
+  await press(info, again);
+  await expect(page.getByText('If that address is waiting to be verified, the email is on its way again.')).toBeVisible();
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'verify-again');
+  const mail = (await (await request.get(`/api/dev/last-email?to=${encodeURIComponent(email)}`)).json()) as { text: string };
+  await page.goto(mail.text.match(/https?:\S+/)![0]);
+  await expect(page.getByRole('status')).toContainText('Your email is verified');
+});
+
+test('an invitation that never arrived is sent again and its new link works; one made by mistake is taken back', async ({ page, request, browser }, info) => {
+  test.slow();
+  await signUp(page, request, info, 'Calaway Farms');
+  const stamp = `${info.project.name}-${Date.now()}`;
+  const [sam, wrong] = [`sam+${stamp}@example.com`, `wrong+${stamp}@example.com`];
+  // An address so long that it must wrap on a phone.
+  const long = `a-long-address-for-a-person-here-${stamp}@example.com`;
+  expect(long.length).toBeGreaterThanOrEqual(60);
+  const people = page.getByRole('region', { name: 'People' });
+  const mailTo = async (to: string) => (await (await request.get(`/api/dev/last-email?to=${encodeURIComponent(to)}`)).json()) as { text: string };
+  const linkOf = async (to: string) => (await mailTo(to)).text.match(/https?:\S+/)![0];
+  for (const address of [sam, wrong, long]) {
+    await page.getByLabel('Invite by email').fill(address);
+    await press(info, page.getByRole('button', { name: 'Invite', exact: true }));
+    await expect(people.getByRole('status', { name: 'Invitation', exact: true })).toHaveText(`Invitation sent to ${address}.`);
+  }
+  await expectNoSidewaysScroll(page, info);
+  await expectTall(people.getByRole('button', { name: /^(Send again|Take back): the invitation to /i }));
+  const first = await linkOf(sam);
+  await press(info, people.getByRole('button', { name: `Send again: the invitation to ${sam}` }));
+  await expect(people.getByRole('status', { name: 'Invitations' })).toHaveText(`The invitation was sent to ${sam} again.`);
+  const second = await linkOf(sam);
+  expect(second).not.toBe(first);
+  await press(info, people.getByRole('button', { name: `Take back: the invitation to ${wrong}` }));
+  const question = page.getByRole('alertdialog', { name: `Take back the invitation of ${wrong}?` });
+  await expect(question).toBeVisible();
+  await expectNoSidewaysScroll(page, info);
+  await press(info, question.getByRole('button', { name: 'Take back' }));
+  await expect(people.getByRole('status', { name: 'Invitations' })).toHaveText(`The invitation of ${wrong} was taken back.`);
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  await expect(page.locator('.members li').filter({ hasText: wrong })).toHaveCount(0);
+  await expect(page.locator('.members li').filter({ hasText: sam })).toHaveCount(1);
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'people-invitations');
+  // The invited person: the first link is dead, the second lets them in.
+  const guestContext = await browser.newContext({ ...info.project.use });
+  const guest = await guestContext.newPage();
+  await guest.goto(first);
+  await guest.getByLabel('Password').fill('member password 1');
+  await guest.getByRole('button', { name: 'Join' }).click();
+  await expect(guest.getByRole('alert')).toContainText('That invitation link is no longer valid');
+  await guest.goto(second);
+  await guest.getByLabel('Password').fill('member password 1');
+  await guest.getByRole('button', { name: 'Join' }).click();
+  await expect(guest).toHaveURL(/\/apps$/);
+  await guestContext.close();
+  // The one taken back can no longer be joined with its link.
+  const gone = await browser.newContext({ ...info.project.use });
+  const stranger = await gone.newPage();
+  await stranger.goto(await linkOf(wrong));
+  await stranger.getByLabel('Password').fill('member password 1');
+  await stranger.getByRole('button', { name: 'Join' }).click();
+  await expect(stranger.getByRole('alert')).toContainText('That invitation link is no longer valid');
+  await gone.close();
+});
