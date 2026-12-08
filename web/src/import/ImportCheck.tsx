@@ -28,7 +28,9 @@ export const RUN_UNFINISHED = 'The import did not finish. No record was added.';
 export const POLL_MS = 3000;
 /**
  * How many times a run told that the import is being added reads it while it still shows checked: another run of it is
- * reading the file before it starts adding, which takes at most one reading's time.
+ * reading the file before it starts adding. A reading is timed by its own work, so on a loaded server it can take longer
+ * than these reads; they are bounded only so the page cannot say `Importing...` for ever. A run that outlasts them leaves
+ * the server's own words with Try again, and Try again imports once.
  */
 const FOLLOW_READS = Math.ceil(IMPORT_LIMITS.readMs / POLL_MS) + 1;
 const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
