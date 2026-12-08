@@ -11,12 +11,17 @@ interface Member { userId: string; email: string; isOwner: boolean; pending: boo
 
 const MEMBERS_KEY = ['members'] as const;
 
-function InviteForm() {
+/**
+ * The invitation form. `onSending` is told when an invitation is sent from it, and a change of `quiet` takes its own
+ * status line away: the panel keeps one thing said at a time.
+ */
+function InviteForm({ onSending, quiet }: { onSending(): void; quiet: number }) {
   const queryClient = useQueryClient();
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [errors, setErrors] = useState<ReturnType<typeof formErrors>>({ fields: {}, general: null });
   const [sentTo, setSentTo] = useState<string | null>(null);
+  useEffect(() => setSentTo(null), [quiet]);
 
   const invite = useMutation({
     // The name goes with the invitation only when one was typed; the person can still give it when they join.
@@ -36,6 +41,7 @@ function InviteForm() {
     if (invite.isPending) return;
     setErrors({ fields: {}, general: null });
     setSentTo(null);
+    onSending();
     invite.mutate({ email, name });
   }
 
@@ -60,6 +66,8 @@ export function MembersPanel({ apps }: { apps: AppDef[] }) {
   const members = useQuery({ queryKey: MEMBERS_KEY, queryFn: () => api<Member[]>('GET', '/api/account/members') });
   const heading = useRef<HTMLHeadingElement>(null);
   const [said, setSaid] = useState<string | null>(null);
+  // Bumped when an invitation is sent again, so the form's own line goes: one thing is said at a time.
+  const [quiet, setQuiet] = useState(0);
   const [refusal, setRefusal] = useState<{ n: number; message: string } | null>(null);
   // The person whose invitation is being sent again; every `Send again` is held while one is out.
   const [sending, setSending] = useState<string | null>(null);
@@ -72,6 +80,7 @@ export function MembersPanel({ apps }: { apps: AppDef[] }) {
     pressed.current = button;
     setSending(m.userId);
     setSaid(null);
+    setQuiet((n) => n + 1);
     try {
       await api('POST', `/api/account/invites/${encodeURIComponent(m.userId)}/resend`);
       setRefusal(null);
@@ -109,7 +118,7 @@ export function MembersPanel({ apps }: { apps: AppDef[] }) {
             </p>
             {m.pending && !m.isOwner ? (
               <div className="actions member-actions">
-                <button type="button" aria-label={`Send the invitation to ${m.email} again`}
+                <button type="button" aria-label={`Send again: the invitation to ${m.email}`}
                   onClick={(e) => void sendAgain(m, e.currentTarget)} {...holdProps(sending !== null)}>Send again</button>
               </div>
             ) : null}
@@ -124,7 +133,7 @@ export function MembersPanel({ apps }: { apps: AppDef[] }) {
           {apps.map((app) => <Link key={app.id} className="button" to={`/apps/${encodeURIComponent(app.id)}/people`}>{`People of ${app.name}`}</Link>)}
         </div>
       ) : null}
-      <InviteForm />
+      <InviteForm quiet={quiet} onSending={() => setSaid(null)} />
     </section>
   );
 }

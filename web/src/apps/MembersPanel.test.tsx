@@ -61,10 +61,10 @@ test('a person who has not joined can be sent the invitation again; a person who
   renderApp(<AppListPage />);
   const user = userEvent.setup();
   await screen.findByRole('heading', { name: 'People' });
-  const again = await panel().findByRole('button', { name: 'Send the invitation to sam@example.com again' });
+  const again = await panel().findByRole('button', { name: 'Send again: the invitation to sam@example.com' });
   expect(again).toHaveTextContent('Send again');
   // Only the person still invited has the button.
-  expect(panel().getAllByRole('button', { name: /^Send the invitation to/ })).toEqual([again]);
+  expect(panel().getAllByRole('button', { name: /^Send again: the invitation to / })).toEqual([again]);
   const status = panel().getByRole('status');
   expect(status).toBeEmptyDOMElement();
   await user.click(again);
@@ -92,7 +92,7 @@ test('a person who has not joined can be sent the invitation again; a person who
   await user.click(again);
   expect(await panel().findByRole('alert')).toHaveTextContent('That person has already joined');
   await vi.waitFor(() => expect(reads()).toBe(before + 1));
-  await vi.waitFor(() => expect(panel().queryByRole('button', { name: /^Send the invitation to/ })).toBeNull());
+  await vi.waitFor(() => expect(panel().queryByRole('button', { name: /^Send again: the invitation to / })).toBeNull());
   expect(status).toBeEmptyDOMElement();
   await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'People' })).toHaveFocus());
 });
@@ -107,7 +107,7 @@ test('each refusal of a sending again is a new alert, and the button stays where
   renderApp(<AppListPage />);
   const user = userEvent.setup();
   await screen.findByRole('heading', { name: 'People' });
-  const again = await panel().findByRole('button', { name: 'Send the invitation to sam@example.com again' });
+  const again = await panel().findByRole('button', { name: 'Send again: the invitation to sam@example.com' });
   await user.click(again);
   const first = await panel().findByRole('alert');
   expect(first).toHaveTextContent('That address was sent an invitation three times today. Try again tomorrow.');
@@ -117,6 +117,30 @@ test('each refusal of a sending again is a new alert, and the button stays where
   await vi.waitFor(() => expect(panel().getByRole('alert')).not.toBe(first));
   expect(panel().getByRole('alert')).toHaveTextContent(THROTTLE_MESSAGES.inviteAddress);
   expect(again).toHaveFocus();
+});
+
+test('the panel says one thing at a time: an invitation from the form takes away the line about one sent again, and the other way round', async () => {
+  mockApi({
+    'GET /api/me': { body: owner },
+    'GET /api/apps': { body: [] },
+    'GET /api/account/members': { body: people },
+    'POST /api/account/invites/u2/resend': { status: 204 },
+    'POST /api/account/invites': { status: 201, body: { ok: true } },
+  });
+  renderApp(<AppListPage />);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'People' });
+  const again = await panel().findByRole('button', { name: 'Send again: the invitation to sam@example.com' });
+  // The name a screen reader or a voice command uses begins with the words the button shows.
+  expect(again.getAttribute('aria-label')!.startsWith(again.textContent!)).toBe(true);
+  const said = () => panel().getAllByRole('status').map((s) => s.textContent).filter(Boolean);
+  await user.click(again);
+  await vi.waitFor(() => expect(said()).toEqual(['The invitation was sent to sam@example.com again.']));
+  await user.type(panel().getByLabelText('Invite by email'), 'miguel@example.com');
+  await user.click(panel().getByRole('button', { name: 'Invite' }));
+  await vi.waitFor(() => expect(said()).toEqual(['Invitation sent to miguel@example.com.']));
+  await user.click(again);
+  await vi.waitFor(() => expect(said()).toEqual(['The invitation was sent to sam@example.com again.']));
 });
 
 test('a long address in the status line, or on an auth page, wraps rather than widening the page on a phone', () => {
