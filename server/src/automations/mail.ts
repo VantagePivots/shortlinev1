@@ -7,6 +7,8 @@ import {
 } from '@shortline/shared/automations';
 import { FIELD_GONE_NAME } from '@shortline/shared/filter';
 import { echoText } from '@shortline/shared/formula';
+import { peopleOfApp } from '../accounts/people.js';
+import type { ExportValue } from '../export/rows.js';
 import type { MailMessage } from '../mail/mailer.js';
 import type { WorkerDeps } from './worker.js';
 
@@ -15,6 +17,8 @@ export interface MailJob {
   runId: string; action: Extract<StoredAction, { kind: 'email' }>; table: TableDef;
   automationName: string; appId: string; appName: string; accountId: string; accountName: string;
   shown: Readonly<Record<string, string>>; today: string;
+  /** The record's values as read, for the person a `person` recipient names. */
+  values: Readonly<Record<string, ExportValue>>;
   /** How often the worker has taken the run, this time included: a delivery overtaken by a later one sends nothing more. */
   tries: number;
 }
@@ -45,6 +49,13 @@ function cut(text: string, max: number): string {
   return text.length <= max ? text : Array.from(text).slice(0, max).join('');
 }
 
+/** The email of a person of the app (the owner, an App admin or a holder of a role), or null for anyone else. */
+async function emailInApp(pool: WorkerDeps['pool'], accountId: string, appId: string, userId: string): Promise<string | null> {
+  if (!(await peopleOfApp(pool, accountId, appId, [userId])).has(userId.toLowerCase())) return null;
+  const { rows } = await pool.query<{ email: string }>('select email::text as email from core.users where id = $1 and account_id = $2', [userId, accountId]);
+  return rows[0]?.email ?? null;
+}
+
 /**
  * Sends the action's email to each address not yet sent to for this run. Answers the outcome; it throws only what the
  * worker tries again (`busy`), and `RunTakenAgain` when another delivery has the run, whose result is then not this one's.
@@ -67,7 +78,13 @@ export async function sendEmail(deps: WorkerDeps, job: MailJob): Promise<RunOutc
       if (!isEmailAddress(text)) return outcome('failed', runWords.badAddress(name, echoText(text)));
       address = text;
     } else {
-      throw new Error('An email to the person a field holds was taken, and none is sent yet');
+      // The person the field holds, while they are one of the app's people: their email, as the account has it.
+      const name = job.table.fields.find((f) => f.id === to.fieldId)?.name ?? FIELD_GONE_NAME;
+      const held = job.values[to.fieldId];
+      if (held === null || held === undefined || typeof held !== 'object' || Array.isArray(held)) return outcome('failed', runWords.noPerson(name));
+      const email = await emailInApp(pool, job.accountId, job.appId, held.id);
+      if (email === null) return outcome('failed', runWords.personGone(name));
+      address = email;
     }
     const key = address.toLowerCase();
     if (seen.has(key)) continue;

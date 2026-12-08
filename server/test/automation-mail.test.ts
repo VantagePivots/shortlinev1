@@ -4,8 +4,8 @@ import { listRuns, runAgain } from '../src/automations/log.js';
 import { Worker } from '../src/automations/worker.js';
 import type { Mailer } from '../src/mail/mailer.js';
 import { RecordStore } from '../src/records/store.js';
-import { updateField } from '../src/schema/service.js';
-import { NOW, buildFarm, type Farm } from './farm.js';
+import { addField, updateField } from '../src/schema/service.js';
+import { NOW, buildFarm, person, type Farm } from './farm.js';
 import { trackHarnesses } from './harness.js';
 
 const makeHarness = trackHarnesses();
@@ -193,4 +193,30 @@ test('a mail is noted as sent only once it is sent: a worker stopped between the
   expect((await m.h.pool.query(`select part from core.automation_effects order by part`)).rows).toEqual([{ part: 1 }, { part: 2 }]);
   expect(await last(m)).toEqual(['done', ['done: Sent to a@example.com, b@example.com.']]);
   expect(await sentToday(m)).toEqual([{ day: '2026-12-10', sent: 3 }]);
+});
+
+test('an email goes to the person a field holds; an empty field, and a person no longer in the app, fail the action in plain words', async () => {
+  const m = await buildFarm(makeHarness);
+  const who = (await addField(m.h.pool, m.ctx, m.orders.id, { name: 'Assigned to', type: 'user' })).id;
+  await m.reload();
+  const dana = await person(m, 'dana@example.com', { name: 'Crew', tables: {} });
+  const sam = await person(m, 'sam@example.com');
+  await m.automate(m.orders, 'New work order', mail([{ kind: 'person', fieldId: who }, ...typed('Dana@Example.com')], 'For {Assigned to}: {Title}', 'Hello {Assigned to}'));
+  const before = m.h.mailer.sent.length;
+  await order(m, { [who]: dana.userId });
+  await m.h.worker.drain();
+  expect(m.h.mailer.sent.slice(before).map((s) => [s.to, s.subject])).toEqual([['dana@example.com', 'For dana@example.com: Hydraulic leak']]);   // the same address typed too is one recipient
+  expect(await last(m)).toEqual(['done', ['done: Sent to dana@example.com.']]);
+
+  await order(m);
+  await m.h.worker.drain();
+  expect(await last(m)).toEqual(['failed', ['failed: Assigned to is empty on this record, so there was no one to send to.']]);
+
+  await m.h.pool.query('insert into core.app_members (app_id, user_id, role_id) select $1, $2, role_id from core.app_members where user_id = $3', [m.appId, sam.userId, dana.userId]);
+  await order(m, { [who]: sam.userId });
+  await m.h.pool.query('delete from core.app_members where app_id = $1 and user_id = $2', [m.appId, sam.userId]);
+  const sent = m.h.mailer.sent.length;
+  await m.h.worker.drain();
+  expect(await last(m)).toEqual(['failed', ['failed: Assigned to names someone who is no longer in this app.']]);
+  expect(m.h.mailer.sent.length).toBe(sent);
 });

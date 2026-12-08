@@ -81,7 +81,7 @@ test('what a run did, in words', () => {
   expect(runWords.mailRefused('foreman@example.com')).toBe('The email to foreman@example.com could not be sent.');
   expect(runWords.noAddress('Foreman email')).toBe('Foreman email is empty on this record, so there was no address to send to.');
   expect(runWords.badAddress('Foreman email', 'ask Dave')).toBe('Foreman email holds "ask Dave", which is not an email address.');
-  expect([runWords.noPerson('Assigned to'), runWords.personGone('Assigned to')]).toEqual(['Assigned to is empty on this record, so there was no one to send to.', 'Assigned to names someone who is no longer in this account.']);
+  expect([runWords.noPerson('Assigned to'), runWords.personGone('Assigned to')]).toEqual(['Assigned to is empty on this record, so there was no one to send to.', 'Assigned to names someone who is no longer in this app.']);
   expect([0, 1, 3, 1000].map(runWords.matched)).toEqual(['No records matched.', '1 record matched. It has a run of its own.',
     '3 records matched. Each has a run of its own.', '1,000 records matched. Each has a run of its own.']);
 });

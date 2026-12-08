@@ -133,7 +133,7 @@ export const runWords = {
   noAddress: (field: string): string => `${field} is empty on this record, so there was no address to send to.`,
   badAddress: (field: string, value: string): string => `${field} holds "${value}", which is not an email address.`,
   noPerson: (field: string): string => `${field} is empty on this record, so there was no one to send to.`,
-  personGone: (field: string): string => `${field} names someone who is no longer in this account.`,
+  personGone: (field: string): string => `${field} names someone who is no longer in this app.`,
   matched: (n: number): string => {
     if (n === 0) return 'No records matched.';
     if (n === 1) return '1 record matched. It has a run of its own.';

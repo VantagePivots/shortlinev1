@@ -184,7 +184,7 @@ async function act(r: Running, action: StoredAction, cause: WriteCause): Promise
     const sent = await sendEmail(r.deps, {
       runId: r.run.id, action: { ...action, id: cause.actionId }, table: r.table, tries: r.run.tries,
       automationName: r.names.automation, appId: r.auto.appId, appName: r.names.app, accountId: r.accountId, accountName: r.names.account,
-      shown: r.shown(), today: await r.today(),
+      shown: r.shown(), today: await r.today(), values: r.values,
     });
     return { status: sent.status, text: sent.text };
   }
