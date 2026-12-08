@@ -3,7 +3,11 @@ import pg from 'pg';
 import { READS_AT_ONCE, READS_BUSY, READS_WAITING, READ_WAIT_MS, ReadGate } from '../src/records/readGate.js';
 import { HealthCheck } from '../src/health.js';
 import { createPool } from '../src/db.js';
+import { authorize } from '../src/access/authorize.js';
+import { RecordStore } from '../src/records/store.js';
+import { qualified } from '../src/tenant/names.js';
 import { trackHarnesses, type Harness } from './harness.js';
+import { buildWorkshop, list, summary } from './reporting.js';
 
 const makeHarness = trackHarnesses();
 /** A read that ends when the test says. */
@@ -150,12 +154,66 @@ test('a gate refuses limits that could not work', () => {
   expect(() => new ReadGate({ waiting: 0 })).not.toThrow();
 });
 
-/** The harness's own database, as a URL a connection of its own can use. */
-async function databaseUrl(h: Harness): Promise<string> {
-  const url = new URL(process.env.TEST_DATABASE_URL ?? 'postgres://shortline:shortline@localhost:5432/shortline');
-  url.pathname = '/' + (await h.pool.query('select current_database() as n')).rows[0].n;
-  return url.toString();
-}
+test('an account whose reads are stuck is refused a fifth, while another account reads, a save goes through and the health check answers', async () => {
+  const h = await makeHarness({ reads: new ReadGate({ waitMs: 100 }) });
+  const [a, b] = [await h.signUpVerified('a@example.com'), await h.signUpVerified('b@example.com')];
+  const table = async (cookie: string) => {
+    const call = (method: 'POST' | 'GET', url: string, payload?: object) => h.app.inject({ method, url, headers: { cookie }, ...(payload ? { payload } : {}) });
+    const appId = (await call('POST', '/api/apps', { name: 'Shop' })).json().id as string;
+    const id = (await call('POST', `/api/apps/${appId}/tables`, { name: 'Machines' })).json().id as string;
+    return { id, list: () => call('GET', `/api/tables/${id}/records`), add: () => call('POST', `/api/tables/${id}/records`, { values: {} }) };
+  };
+  const [mine, theirs] = [await table(a.cookie), await table(b.cookie)];
+  // Account A's table is held, so its reads start and do not end.
+  const holder = await h.pool.connect();
+  try {
+    await holder.query('begin');
+    await holder.query(`lock table ${qualified(a.accountId, mine.id)} in access exclusive mode`);
+    const stuck = Array.from({ length: READS_AT_ONCE }, () => mine.list());
+    await vi.waitFor(() => expect(h.reads.load(a.accountId).running).toBe(READS_AT_ONCE));
+    const fifth = await mine.list();
+    expect([fifth.statusCode, fifth.json()]).toEqual([503, { error: { code: 'busy', message: READS_BUSY } }]);
+    expect((await theirs.list()).statusCode).toBe(200);
+    expect((await theirs.add()).statusCode).toBe(201);
+    expect((await h.app.inject({ method: 'GET', url: '/api/health' })).json()).toEqual({ ok: true });
+    await holder.query('rollback');
+    expect((await Promise.all(stuck)).map((r) => r.statusCode)).toEqual([200, 200, 200, 200]);
+  } finally {
+    holder.release();
+  }
+});
+
+test('every read of records, in stages 6 and 7 and in reports, goes through the gate once, and a save does not', async () => {
+  const w = await buildWorkshop(makeHarness);
+  const asked: string[] = [];
+  class Spy extends ReadGate {
+    override run<T>(accountId: string, read: () => Promise<T>): Promise<T> { asked.push(accountId); return super.run(accountId, read); }
+  }
+  const store = new RecordStore(w.h.pool, authorize, { reads: new Spy() });
+  const { ctx, workOrders: table } = w;
+  const none = { match: 'all' as const, conditions: [] };
+  const id = (await w.order({ title: 'Leak', machine: w.m.jd.id })).id;
+  const calls: [string, () => Promise<unknown>][] = [
+    ['list', () => store.list(ctx, table, {})],
+    ['get', () => store.get(ctx, table, id)],
+    ['getMany', () => store.getMany(ctx, table, [id])],
+    ['reportPage', () => store.reportPage(ctx, table, list({ columns: [w.f.title] }), 1)],
+    ['reportRecords', () => store.reportRecords(ctx, table, list({ columns: [w.f.title] }), async (records) => records.total)],
+    ['summarise', () => store.summarise(ctx, table, summary({ groups: [{ fieldId: w.f.machine, bucket: null, dir: 'asc' }] }))],
+    ['matching', () => store.matching(ctx, table, { filter: none }, 10)],
+    ['readExact', () => store.readExact(ctx, table, id)],
+    ['matchText', () => store.matchText(ctx, table, null, ['Leak'])],
+  ];
+  for (const [name, call] of calls) {
+    asked.length = 0;
+    await call();
+    expect([name, asked]).toEqual([name, [ctx.accountId]]);
+  }
+  asked.length = 0;
+  const made = await store.create(ctx, table, { [w.f.title]: 'Belt' });
+  await store.update(ctx, table, made.id, made.version, { [w.f.title]: 'Belt 2' });
+  expect(asked).toEqual([]);
+});
 
 /** The health check's connections to the harness's database, as the server lists them. */
 async function healthBackends(h: Harness): Promise<number[]> {
@@ -172,7 +230,7 @@ async function healthBackends(h: Harness): Promise<number[]> {
  */
 /** A relay to the harness's database, and the URL that goes through it. */
 async function relayTo(h: Harness) {
-  const db = new URL(await databaseUrl(h));
+  const db = new URL(h.databaseUrl);
   const between = await relay({ host: db.hostname, port: Number(db.port || 5432) });
   db.hostname = '127.0.0.1';
   db.port = String(between.port);
@@ -229,7 +287,7 @@ async function relay(target: { host: string; port: number } | 'silent') {
 
 test('the health check has a connection of its own: it answers while every connection of a pool is taken, and says so when the database is gone', async () => {
   const h = await makeHarness();
-  const url = await databaseUrl(h);
+  const url = h.databaseUrl;
   const pool = createPool(url);
   const health = new HealthCheck(url);
   try {
@@ -255,7 +313,7 @@ test('the health check has a connection of its own: it answers while every conne
 
 test('the health check keeps one connection: checks reuse it, two at once share one, and once closed it holds none', async () => {
   const h = await makeHarness();
-  const health = new HealthCheck(await databaseUrl(h));
+  const health = new HealthCheck(h.databaseUrl);
   try {
     // Two asks before any connection exists make one connection between them.
     expect(await Promise.all([health.ok(), health.ok()])).toEqual([true, true]);

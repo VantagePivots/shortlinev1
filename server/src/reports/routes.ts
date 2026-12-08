@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs';
+import type { ReadGate } from '../records/readGate.js';
 import { tmpdir } from 'node:os';
 import type { FastifyInstance } from 'fastify';
 import type { ExportFormat, ReportView } from '@shortline/shared';
@@ -50,10 +51,10 @@ function formatOf(query: unknown): ExportFormat {
 /** The header that carries an exported file's size, which a browser can read where it may not read `content-length`. */
 export const FILE_SIZE_HEADER = 'x-file-size';
 
-export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; exportDir?: string }): void {
+export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; exportDir?: string; reads: ReadGate }): void {
   const { pool } = deps;
   const exportDir = deps.exportDir ?? tmpdir();
-  const store = new RecordStore(pool, authorize, { log: app.log });
+  const store = new RecordStore(pool, authorize, { log: app.log, reads: deps.reads });
   const guard = { preHandler: app.requireUser };
   // Files being made by this server, at most `REPORT_LIMITS.exportsAtOnce`. A file being sent holds no place.
   let exporting = 0;

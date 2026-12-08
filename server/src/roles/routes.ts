@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { resolveAppContext, type Caller } from '../access/context.js';
 import type { Pool } from '../db.js';
+import type { ReadGate } from '../records/readGate.js';
 import { notFound } from '../lib/common.js';
 import { appIdOfRole, createRole, deleteRole, listRoles, readRole, updateRole } from './service.js';
 
@@ -8,8 +9,8 @@ import { appIdOfRole, createRole, deleteRole, listRoles, readRole, updateRole } 
 const bodyOf = (body: unknown): Record<string, unknown> =>
   body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
 
-export function registerRoleRoutes(app: FastifyInstance, deps: { pool: Pool }): void {
-  const { pool } = deps;
+export function registerRoleRoutes(app: FastifyInstance, deps: { pool: Pool; reads: ReadGate }): void {
+  const { pool, reads } = deps;
   const guard = { preHandler: app.requireUser };
 
   /** The caller's context for the app a role belongs to; not_found for any id that names no role. */
@@ -26,18 +27,18 @@ export function registerRoleRoutes(app: FastifyInstance, deps: { pool: Pool }): 
 
   app.post<{ Params: { appId: string } }>('/api/apps/:appId/roles', guard, async (req, reply) => {
     const ctx = await resolveAppContext(pool, req.me, req.params.appId);
-    const role = await createRole(pool, ctx, bodyOf(req.body), app.log);
+    const role = await createRole(pool, ctx, bodyOf(req.body), app.log, reads);
     return reply.status(201).send(role);
   });
 
   app.get<{ Params: { roleId: string } }>('/api/roles/:roleId', guard, async (req) => {
     const ctx = await roleContext(req.me, req.params.roleId);
-    return readRole(pool, ctx, req.params.roleId, app.log);
+    return readRole(pool, ctx, req.params.roleId, app.log, reads);
   });
 
   app.patch<{ Params: { roleId: string } }>('/api/roles/:roleId', guard, async (req) => {
     const ctx = await roleContext(req.me, req.params.roleId);
-    return updateRole(pool, ctx, req.params.roleId, bodyOf(req.body), app.log);
+    return updateRole(pool, ctx, req.params.roleId, bodyOf(req.body), app.log, reads);
   });
 
   app.delete<{ Params: { roleId: string } }>('/api/roles/:roleId', guard, async (req, reply) => {

@@ -3,6 +3,7 @@
 // the body is read, and a file that cannot be kept as an import leaves nothing behind. An import is then read back by
 // its uploader alone, read again another way, checked line by line against its table, run (its ready lines added, once),
 // or discarded; the file of the lines its last check found not ready is sent to its uploader as a report's export is sent.
+import type { ReadGate } from '../records/readGate.js';
 import { fileKind } from '@shortline/shared/files';
 import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -27,10 +28,10 @@ const IMPORT_FILE: ReceiveOptions = {
   thumb: false,
 };
 
-export function registerImportRoutes(app: FastifyInstance, deps: { pool: Pool; files: FileStore; receiver: UploadReceiver; outbox: WriteWatcher }): void {
+export function registerImportRoutes(app: FastifyInstance, deps: { pool: Pool; files: FileStore; receiver: UploadReceiver; outbox: WriteWatcher; reads: ReadGate }): void {
   const { pool, files, receiver } = deps;
   const log: FilesLog = app.log;
-  const service: ImportDeps = { pool, files, store: new RecordStore(pool, authorize, { log, watch: deps.outbox }), log, reads: new ReadSlots() };
+  const service: ImportDeps = { pool, files, store: new RecordStore(pool, authorize, { log, watch: deps.outbox, reads: deps.reads }), log, reads: new ReadSlots() };
 
   /** Asks who may import here, then reads the file in and keeps it as an import; a file that cannot be kept is removed. */
   async function upload(req: FastifyRequest, reply: FastifyReply, place: { tableId: string } | { appId: string }) {

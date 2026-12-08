@@ -29,6 +29,7 @@ import { Params } from './params.js';
 import { trimNumber, type ExportRecord } from '../export/rows.js';
 import { ValueLevel, foldText, groupSql, totalSql, type GroupSql } from './reportSql.js';
 import { buildReadPlan, relatedTableIds, rowToDto, rowToExport, type ReadPlan, type Related, type RelatedTable, type SortCast } from './readPlan.js';
+import type { ReadGate } from './readGate.js';
 import type { Fired, Watched, WriteCause, WriteWatcher } from './watch.js';
 import { FIELD_REQUIRED, checkFileIds, checkValue, isMissingInput, validateRecordInput, type Validated } from './validate.js';
 
@@ -97,9 +98,10 @@ export interface StoreLog { warn(details: { pgCode: string; pgMessage: string },
 /**
  * `now` is the store's clock, read for today in the account's time zone; the real clock when not given. `watch` is told
  * of the records the store adds and changes, so their automations' runs are queued in the write's own transaction; a
- * store without one queues nothing and sends no statement for automations.
+ * store without one queues nothing and sends no statement for automations. `reads` bounds how many reads of one account
+ * run at once (`ReadGate`); a store without one reads without a limit. Writes, and the reads that follow them, are not gated.
  */
-export interface StoreOptions { limits?: StoreLimits; log?: StoreLog; now?: () => Date; watch?: WriteWatcher }
+export interface StoreOptions { limits?: StoreLimits; log?: StoreLog; now?: () => Date; watch?: WriteWatcher; reads?: ReadGate }
 
 /**
  * The automations a save may set off, judged for the app: `sound` holds those whose conditions fit the table as it is
@@ -344,6 +346,7 @@ export class RecordStore {
   private readonly limits: StoreLimits;
   private readonly now: () => Date;
   private readonly watch: WriteWatcher | undefined;
+  private readonly reads: ReadGate | undefined;
   /** Where mapped database errors are reported; services that read beside the store report theirs here too. */
   readonly log: StoreLog;
 
@@ -352,6 +355,12 @@ export class RecordStore {
     this.log = opts.log ?? NO_LOG;
     this.now = opts.now ?? (() => new Date());
     this.watch = opts.watch;
+    this.reads = opts.reads;
+  }
+
+  /** Runs a read in the account's place in the gate (the whole read, so a place is held for as long as its statements are). Only a public read takes a place: none calls another. */
+  private reading<T>(ctx: AccessContext, run: () => Promise<T>): Promise<T> {
+    return this.reads ? this.reads.run(ctx.accountId, run) : run();
   }
 
   /** Runs a query, answering its error as `storeError` says. */
@@ -522,6 +531,10 @@ export class RecordStore {
   }
 
   async list(ctx: AccessContext, table: TableDef, opts: ListOptions): Promise<Page<RecordDto>> {
+    return this.reading(ctx, () => this.readList(ctx, table, opts));
+  }
+
+  private async readList(ctx: AccessContext, table: TableDef, opts: ListOptions): Promise<Page<RecordDto>> {
     const decision = await this.decide(ctx, table, 'view');
 
     const limit = opts.limit === undefined ? DEFAULT_LIMIT : opts.limit;
@@ -606,9 +619,11 @@ export class RecordStore {
   }
 
   async get(ctx: AccessContext, table: TableDef, id: string): Promise<RecordDto> {
-    const { plan, row } = await this.readOne(ctx, table, id);
-    const [record] = await this.guarded(() => this.fillFiles(this.pool, ctx, table, plan, [rowToDto(plan, row)]));
-    return record!;
+    return this.reading(ctx, async () => {
+      const { plan, row } = await this.readOne(ctx, table, id);
+      const [record] = await this.guarded(() => this.fillFiles(this.pool, ctx, table, plan, [rowToDto(plan, row)]));
+      return record!;
+    });
   }
 
   /** The record by its id, as the caller's `view` decision and record filter let it be read, with the plan it was read over; `not_found` when none. Its files are not read. */
@@ -632,6 +647,10 @@ export class RecordStore {
    * not read, and an attachment field reads [].
    */
   async getMany(ctx: AccessContext, table: TableDef, ids: readonly string[], opts: { files?: boolean } = {}): Promise<RecordDto[]> {
+    return this.reading(ctx, () => this.readMany(ctx, table, ids, opts));
+  }
+
+  private async readMany(ctx: AccessContext, table: TableDef, ids: readonly string[], opts: { files?: boolean }): Promise<RecordDto[]> {
     const decision = await this.decide(ctx, table, 'view');
     const wanted = [...new Set(ids.filter(isRecordId))];
     if (wanted.length === 0) return [];
@@ -1363,6 +1382,10 @@ export class RecordStore {
    * nothing, so `by` is not looked at.
    */
   async matchText(ctx: AccessContext, table: TableDef, by: string | null, texts: readonly string[]): Promise<{ matches: number; id: string | null }[]> {
+    return this.reading(ctx, () => this.readMatches(ctx, table, by, texts));
+  }
+
+  private async readMatches(ctx: AccessContext, table: TableDef, by: string | null, texts: readonly string[]): Promise<{ matches: number; id: string | null }[]> {
     const decision = await this.decide(ctx, table, 'view');
     if (texts.length === 0) return [];
     const p = new Params();
@@ -1828,7 +1851,7 @@ export class RecordStore {
     if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 1 || size > REPORT_LIMITS.pageSize) {
       throw new AppError('invalid', REPORT_MESSAGES.size);
     }
-    return this.reportGuarded(async () => {
+    return this.reading(ctx, () => this.reportGuarded(async () => {
       const start = await this.reportStart(ctx, table, body);
       const { report, chooseParams: p } = start;
       if (report.kind !== 'list') throw new AppError('invalid', REPORT_MESSAGES.needsFixing, { kind: REPORT_MESSAGES.kind });
@@ -1915,7 +1938,7 @@ export class RecordStore {
           fieldId: t.fieldId, fn: t.fn, value: first ? (first[`_t${n}`] as string | null) : t.fn === 'sum' ? '0' : null,
         })),
       };
-    });
+    }));
   }
 
   /**
@@ -1941,7 +1964,7 @@ export class RecordStore {
     opts: { signal?: AbortSignal } = {},
   ): Promise<T> {
     const { signal } = opts;
-    return this.reportGuarded(async () => {
+    return this.reading(ctx, () => this.reportGuarded(async () => {
       const start = await this.reportStart(ctx, table, body);
       const { report, chooseParams: p } = start;
       if (report.kind !== 'list') throw new AppError('invalid', REPORT_MESSAGES.needsFixing, { kind: REPORT_MESSAGES.kind });
@@ -2003,7 +2026,7 @@ export class RecordStore {
       } finally {
         client.release(broken);
       }
-    });
+    }));
   }
 
   /**
@@ -2026,7 +2049,7 @@ export class RecordStore {
    * the name of its key's line, a line that is not itself returned. The grand total comes first.
    */
   async summarise(ctx: AccessContext, table: TableDef, body: { filter: Filter } & SummaryParts): Promise<SummaryResult> {
-    return this.reportGuarded(async () => {
+    return this.reading(ctx, () => this.reportGuarded(async () => {
       const start = await this.reportStart(ctx, table, body);
       const { report, choose, chooseParams: p, decision } = start;
       if (report.kind !== 'summary') throw new AppError('invalid', REPORT_MESSAGES.needsFixing, { kind: REPORT_MESSAGES.kind });
@@ -2121,7 +2144,7 @@ export class RecordStore {
         total: whole ? line(whole) : { count: 0, values: report.values.map((v) => (v.fn === 'sum' ? '0' : null)) },
         truncated: groupRows.length > most,
       };
-    });
+    }));
   }
 
   /**
@@ -2170,14 +2193,16 @@ export class RecordStore {
    * `not_found` when the record is gone or outside the record filter.
    */
   async readExact(ctx: AccessContext, table: TableDef, id: string): Promise<ExportRecord & { label: string }> {
-    const { plan, row } = await this.readOne(ctx, table, id);
-    const exact = rowToExport(plan, row);
-    for (const f of plan.fields) {
-      const value = exact.values[f.id];
-      if (plan.readAs.get(f.id) === 'number' && typeof value === 'string') exact.values[f.id] = trimNumber(value);
-    }
-    const [record] = await this.guarded(() => this.fillFiles(this.pool, ctx, table, plan, [exact]));
-    return { id: record!.id, label: row._label as string, values: record!.values as ExportRecord['values'] };
+    return this.reading(ctx, async () => {
+      const { plan, row } = await this.readOne(ctx, table, id);
+      const exact = rowToExport(plan, row);
+      for (const f of plan.fields) {
+        const value = exact.values[f.id];
+        if (plan.readAs.get(f.id) === 'number' && typeof value === 'string') exact.values[f.id] = trimNumber(value);
+      }
+      const [record] = await this.guarded(() => this.fillFiles(this.pool, ctx, table, plan, [exact]));
+      return { id: record!.id, label: row._label as string, values: record!.values as ExportRecord['values'] };
+    });
   }
 
   /**
@@ -2191,6 +2216,12 @@ export class RecordStore {
    * number, or an `on.date` that is not a day, is a mistake of the caller: a plain `Error`.
    */
   async matching(
+    ctx: AccessContext, table: TableDef, body: { filter: Filter; on?: { fieldId: string; date: string } }, limit: number,
+  ): Promise<string[]> {
+    return this.reading(ctx, () => this.readMatching(ctx, table, body, limit));
+  }
+
+  private async readMatching(
     ctx: AccessContext, table: TableDef, body: { filter: Filter; on?: { fieldId: string; date: string } }, limit: number,
   ): Promise<string[]> {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('The records an automation runs for were asked for with a limit that is not a positive whole number');

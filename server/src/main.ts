@@ -13,6 +13,8 @@ import { SWEEP_EVERY_MS, startSweeper, sweepOnce } from './files/sweeper.js';
 import { purgeOld } from './auth/purge.js';
 import { stopOnSignals } from './shutdown.js';
 import { makeAutomations } from './automations/start.js';
+import { HealthCheck } from './health.js';
+import { ReadGate } from './records/readGate.js';
 import { loadLegal, productionProblems, signUpClosedBecause } from './startup.js';
 
 const config = loadConfig(process.env);
@@ -66,7 +68,10 @@ const log = {
 const automations = makeAutomations({ pool, mailer, log });
 // The payment provider, the mail worker and the pass that applies the provider's deliveries, started together.
 const billing = makeBilling({ pool, config, mailer, log });
-const server = buildApp({ pool, mailer, config, files, outbox: automations.outbox, worker: automations.worker, mail: billing.mail, billing, signUpOpen: closedBecause.length === 0 }, { logger: true });
+// The health check keeps a connection of its own, so it answers while the pool's are all taken.
+const health = new HealthCheck(config.databaseUrl);
+const reads = new ReadGate();
+const server = buildApp({ pool, mailer, config, files, outbox: automations.outbox, worker: automations.worker, mail: billing.mail, billing, health, reads, signUpOpen: closedBecause.length === 0 }, { logger: true });
 app = server;
 // Folders an export left in the temporary directory when a server stopped while making it: those more than an hour
 // old are removed (a live export, this server's or another's, is seconds old). One that cannot be is logged, and the server
@@ -88,5 +93,5 @@ billing.start();
 stopOnSignals(process, {
   sweeper, server, pool, exit: (code) => process.exit(code),
   log: { info: (message) => server.log.info(message), error: (message) => server.log.error(message) },
-  others: [{ what: 'the automations', stop: () => automations.stop() }, { what: 'billing and mail', stop: () => billing.stop() }, { what: 'the purge of old rows', stop: () => purge.stop() }],
+  others: [{ what: 'the automations', stop: () => automations.stop() }, { what: 'billing and mail', stop: () => billing.stop() }, { what: 'the purge of old rows', stop: () => purge.stop() }, { what: 'the health check', stop: () => health.close() }],
 });

@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import type { ReadGate } from '../records/readGate.js';
 import type { FastifyInstance } from 'fastify';
 import type { AutomationView, Me, RunEntry, RunPage } from '@shortline/shared';
 import { isDay } from '@shortline/shared/dates';
@@ -45,10 +46,10 @@ const bodyOf = (body: unknown): Record<string, unknown> =>
  * drained or nudged by the dev routes.
  */
 export function registerAutomationRoutes(
-  app: FastifyInstance, deps: { pool: Pool; outbox: Outbox; worker?: Worker; config: Pick<Config, 'devMode'> },
+  app: FastifyInstance, deps: { pool: Pool; outbox: Outbox; worker?: Worker; config: Pick<Config, 'devMode'>; reads: ReadGate },
 ): void {
   const { pool, outbox, worker } = deps;
-  const store = new RecordStore(pool, authorize, { log: app.log });
+  const store = new RecordStore(pool, authorize, { log: app.log, reads: deps.reads });
   const guard = { preHandler: app.requireUser };
 
   /** The caller's context for the app an automation belongs to; not_found for any id that names no automation. */

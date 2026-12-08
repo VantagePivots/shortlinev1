@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import type { ReadGate } from './readGate.js';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { authorize, isSeeingAs, seeingAsRefusal } from '../access/authorize.js';
@@ -41,9 +42,9 @@ function listOptions(query: Record<string, unknown>): ListOptions {
   return opts;
 }
 
-export function registerRecordRoutes(app: FastifyInstance, deps: { pool: Pool; outbox: WriteWatcher }): void {
+export function registerRecordRoutes(app: FastifyInstance, deps: { pool: Pool; outbox: WriteWatcher; reads: ReadGate }): void {
   const { pool } = deps;
-  const store = new RecordStore(pool, authorize, { log: app.log, watch: deps.outbox });
+  const store = new RecordStore(pool, authorize, { log: app.log, watch: deps.outbox, reads: deps.reads });
   const guard = { preHandler: app.requireUser };
 
   app.get<{ Params: { tableId: string } }>('/api/tables/:tableId', guard, async (req) => {

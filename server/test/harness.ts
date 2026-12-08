@@ -17,6 +17,8 @@ import { Outbox } from '../src/automations/outbox.js';
 import { Worker } from '../src/automations/worker.js';
 import { authorize } from '../src/access/authorize.js';
 import { RecordStore } from '../src/records/store.js';
+import { ReadGate } from '../src/records/readGate.js';
+import { HealthCheck } from '../src/health.js';
 
 const DEFAULT_TEST_DATABASE_URL = 'postgres://shortline:shortline@localhost:5432/shortline';
 
@@ -44,6 +46,12 @@ export interface Harness {
    * stored, so a test decides when events are applied by calling `billing.drainEvents()`.
    */
   billing: Billing;
+  /** The harness's own database, as a URL a connection of its own can use. */
+  databaseUrl: string;
+  /** The limit on one account's reads at once that the app was built with. */
+  reads: ReadGate;
+  /** The health check the app was built with; closing it makes `/api/health` answer 503. */
+  health: HealthCheck;
   /** The stand-in payment provider the app was built with (`billing.provider`). */
   provider: StandinProvider;
   /** Sends what is waiting, then answers the newest mail sent to the address; throws `no mail for <email>` when there is none. */
@@ -114,6 +122,8 @@ export interface HarnessOptions {
   trustProxy?: boolean;
   /** False to build the app with sign-up closed; open unless given. */
   signUpOpen?: boolean;
+  /** The limit on one account's reads at once (the server's own unless given): a test gives one with a short wait. */
+  reads?: ReadGate;
 }
 
 export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
@@ -143,6 +153,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
   let pool: Pool | undefined;
   let endPool: (() => Promise<void>) | undefined;
   let app: FastifyInstance | undefined;
+  let health: HealthCheck | undefined;
   try {
     const url = new URL(adminUrl);
     url.pathname = `/${dbName}`;
@@ -179,14 +190,17 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
       if (!found) throw new Error(`no mail for ${email}`);
       return found;
     };
+    const reads = opts.reads ?? new ReadGate();
+    health = new HealthCheck(url.toString());
     app = buildApp({
-      pool, mailer, config, files, exportDir, outbox, worker, mail, billing, signUpOpen: opts.signUpOpen !== false,
+      pool, mailer, config, files, exportDir, outbox, worker, mail, billing, health, reads, signUpOpen: opts.signUpOpen !== false,
       ...(opts.uploadIdleMs === undefined ? {} : { uploadIdleMs: opts.uploadIdleMs }),
       ...(opts.uploadDeadlineMs === undefined ? {} : { uploadDeadlineMs: opts.uploadDeadlineMs }),
     });
     const openPool = pool;
     const openEndPool = endPool;
     const openApp = app;
+    const openHealth = health;
     let closing: Promise<void> | undefined;
     return {
       pool: openPool,
@@ -199,6 +213,9 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
       worker,
       mail,
       billing,
+      databaseUrl: url.toString(),
+      reads,
+      health: openHealth,
       provider,
       sentTo,
       async signUpVerified(email = `owner-${randomBytes(4).toString('hex')}@example.com`, accountName = 'Test Farm') {
@@ -237,6 +254,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
             await worker.stop();
             await billing.stop();
             await openApp.close();
+            await openHealth.close();
             await openEndPool();
             await dropDatabase(adminUrl, dbName);
           } finally {
@@ -248,6 +266,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
     };
   } catch (err) {
     await app?.close().catch(() => undefined);
+    await health?.close().catch(() => undefined);
     await endPool?.().catch(() => undefined);
     try {
       await dropDatabase(adminUrl, dbName);

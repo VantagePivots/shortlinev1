@@ -3,6 +3,7 @@
 // failed or cut-off upload leaves no row and no blob, so sending it again is always safe. And the one way they go out: a
 // file and its thumbnail, streamed to those who may see its record, with headers that keep whatever was uploaded from
 // running in the app's pages.
+import type { ReadGate } from '../records/readGate.js';
 import type { ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import type { AttachmentValue } from '@shortline/shared';
@@ -102,6 +103,8 @@ export interface FileRouteDeps {
   pool: Pool;
   files: FileStore;
   config: Config;
+  /** The limit on one account's reads at once. */
+  reads: ReadGate;
   /** UPLOAD_IDLE_MS unless given (tests give a short one). */
   uploadIdleMs?: number;
   /** UPLOAD_DEADLINE_MS unless given (tests give a short one). */
@@ -125,7 +128,7 @@ const ATTACHMENT: ReceiveOptions = {
 export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): void {
   const { pool, files, config } = deps;
   const log: FilesLog = app.log;
-  const store = new RecordStore(pool, authorize, { log });
+  const store = new RecordStore(pool, authorize, { log, reads: deps.reads });
   const receiver = deps.receiver ?? uploadReceiver({ pool, files, log, idleMs: deps.uploadIdleMs, deadlineMs: deps.uploadDeadlineMs });
 
   /** Keeps the thumbnail only when it is a JPEG; anything wrong with it, or with storing it, means no thumbnail and nothing more. */

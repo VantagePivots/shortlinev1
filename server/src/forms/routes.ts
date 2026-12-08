@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import type { ReadGate } from '../records/readGate.js';
 import type { FormView } from '@shortline/shared';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { authorize, isSeeingAs, seeingAsRefusal } from '../access/authorize.js';
@@ -15,9 +16,9 @@ import { createForm, deleteForm, listAppForms, listForms, readForm, tableIdOfFor
 const bodyOf = (body: unknown): Record<string, unknown> =>
   body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
 
-export function registerFormRoutes(app: FastifyInstance, deps: { pool: Pool; outbox: WriteWatcher }): void {
+export function registerFormRoutes(app: FastifyInstance, deps: { pool: Pool; outbox: WriteWatcher; reads: ReadGate }): void {
   const { pool } = deps;
-  const store = new RecordStore(pool, authorize, { log: app.log, watch: deps.outbox });
+  const store = new RecordStore(pool, authorize, { log: app.log, watch: deps.outbox, reads: deps.reads });
   const guard = { preHandler: app.requireUser };
 
   /** The caller's context for the table a form belongs to; not_found for any id that names no form. */

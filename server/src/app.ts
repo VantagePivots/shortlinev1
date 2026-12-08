@@ -24,6 +24,8 @@ import type { Worker } from './automations/worker.js';
 import { MSG_UNREADABLE } from './lib/common.js';
 import { MemoryMailer, type Mailer } from './mail/mailer.js';
 import type { FileStore } from './files/store.js';
+import type { HealthCheck } from './health.js';
+import type { ReadGate } from './records/readGate.js';
 
 export interface AppDeps {
   pool: Pool;
@@ -45,6 +47,10 @@ export interface AppDeps {
   mail: { nudge(): void; drain(): Promise<number> };
   /** The process's billing: its payment provider and the pass that applies what the provider tells. Never started here. */
   billing: Billing;
+  /** Asks the database, on a connection kept for nothing else, whether it answers. */
+  health: HealthCheck;
+  /** Limits how many record reads one account runs at once. */
+  reads: ReadGate;
   /** False while sign-up is closed (see `signUpClosedBecause`): the server still serves everyone who has an account. */
   signUpOpen: boolean;
 }
@@ -101,7 +107,7 @@ export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstanc
   });
 
   app.get('/api/health', async () => {
-    await deps.pool.query('select 1');
+    if (!(await deps.health.ok())) throw new AppError('busy', "The database can't be reached right now.");
     return { ok: true };
   });
 

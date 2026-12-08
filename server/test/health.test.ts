@@ -13,6 +13,23 @@ test('health check reaches the database', async () => {
   expect(res.statusCode).toBe(200);
   expect(res.json()).toEqual({ ok: true });
 });
+test('the health check has a connection of its own: it answers while every connection of the pool is taken', async () => {
+  const h = await makeHarness();
+  const taken = await Promise.all(Array.from({ length: 10 }, () => h.pool.connect()));
+  try {
+    expect((await h.app.inject({ method: 'GET', url: '/api/health' })).json()).toEqual({ ok: true });
+  } finally {
+    for (const c of taken) c.release();
+  }
+});
+
+test('a database that does not answer is a 503 in words', async () => {
+  const h = await makeHarness();
+  await h.health.close();
+  const res = await h.app.inject({ method: 'GET', url: '/api/health' });
+  expect([res.statusCode, res.json()]).toEqual([503, { error: { code: 'busy', message: "The database can't be reached right now." } }]);
+});
+
 test('unknown AppError codes map to their status', async () => {
   const h = await makeHarness();
   h.app.get('/boom', async () => { throw new AppError('conflict', 'Taken'); });

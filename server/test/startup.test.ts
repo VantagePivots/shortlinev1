@@ -45,7 +45,7 @@ test('a closed sign-up says so before it reads anything, tells the page, and ser
   const o = await open.signUpVerified('owner@example.com');
   // The closed app, over the open harness's database: it serves the person made through the open one.
   const config = loadConfig({ DATABASE_URL: GOOD.DATABASE_URL, SHORTLINE_DEV: '1', PAYMENTS: 'standin' });
-  const closed = buildApp({ pool: open.pool, mailer: open.mailer, config, files: open.files, mail: open.mail, billing: open.billing, signUpOpen: false });
+  const closed = buildApp({ pool: open.pool, mailer: open.mailer, config, files: open.files, mail: open.mail, billing: open.billing, health: open.health, reads: open.reads, signUpOpen: false });
   const h = { app: closed, pool: open.pool };
   try {
   expect((await h.app.inject({ method: 'GET', url: '/api/site' })).json()).toEqual({ signUpOpen: false });

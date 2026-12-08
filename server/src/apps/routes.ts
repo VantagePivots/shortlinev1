@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import type { ReadGate } from '../records/readGate.js';
 import { TEMPLATE_MESSAGES } from '@shortline/shared/templates';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
@@ -21,9 +22,9 @@ import {
 const nameOf = (body: unknown): unknown => (body as { name?: unknown } | null | undefined)?.name;
 const templateIn = (body: unknown): unknown => (body as { template?: unknown } | null | undefined)?.template;
 
-export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool; outbox: WriteWatcher }): void {
+export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool; outbox: WriteWatcher; reads: ReadGate }): void {
   const { pool } = deps;
-  const store = new RecordStore(pool, authorize, { log: app.log, watch: deps.outbox });
+  const store = new RecordStore(pool, authorize, { log: app.log, watch: deps.outbox, reads: deps.reads });
   const guard = { preHandler: app.requireUser };
 
   app.get('/api/templates', guard, async () => TEMPLATES.map(summaryOf));
