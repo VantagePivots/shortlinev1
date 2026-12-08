@@ -14,7 +14,7 @@
 // it there, after its table rows, would break the order). A save of an app's home list takes the app's row, then the
 // chosen reports' rows in id order, then its home rows; a report, table or app delete reaches home rows last, through
 // the foreign key. Then core.example_records rows, last of all: a table or app delete reaches them through the foreign
-// key, applying a template inserts them as its last step (it takes design rows only of the app it is making, which no
+// key, applying a template inserts them before its automations, its last step (it takes design rows only of the app it is making, which no
 // other transaction sees until it commits; a design call given a client inside a transaction joins it and inherits the
 // caller's lock order, its locks added to those the caller holds), and removing examples deletes them holding no other
 // design row.
@@ -31,8 +31,8 @@
 // report or role. A record write takes its record's row, then (for key share) the rows of the automations it sets off,
 // then the effect row of the run that made it; it takes no table, field, form, report or role row after those. A bulk
 // add (an import's batch, a template's examples) is a record write: each batch's records, then the rows of the
-// automations they set off. Applying a template makes its automations after its home list and before its examples,
-// so their rows come before its example rows. Taking
+// automations they set off. Applying a template makes its automations last, after its example rows: every row it
+// takes is of the app it is making, which no other transaction sees. Taking
 // them in any other order lets two design calls deadlock. Each call re-checks, after taking its locks, that the table
 // or field still belongs to the caller's app; one that finds its app or table gone answers not_found.
 // An import's own row (core.imports) is taken before any of these, by the import's run, which holds a session

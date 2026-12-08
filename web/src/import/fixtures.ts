@@ -38,7 +38,7 @@ export const newImport: ImportView = {
 };
 
 /** `loads 2025.xlsx` checked: 3,988 lines ready and 12 with problems, of which the first three are listed. */
-export const checkedImport: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, monthFirst: true, rounded: 3, automations: [], first: [
+export const checkedImport: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, monthFirst: true, rounded: 3, automationCount: 0, automations: [], first: [
   { line: 17, column: 'Date', text: '13/45/2025', message: M.notDate },
   { line: 301, column: 'Farm Unit', text: 'North 4O', message: linkProblem(0, 'Farm Units') },
   { line: 302, column: 'Gross', text: null, message: 'This field is required' }] } };

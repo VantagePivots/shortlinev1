@@ -363,7 +363,7 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
       <p role="status">{checkedText(check)}</p>
       {check.monthFirst ? <p className="hint">{IMPORT_MESSAGES.monthFirst}</p> : null}
       {check.rounded > 0 ? <p className="hint">{roundedText(check.rounded)}</p> : null}
-      {check.automations.length > 0 ? <p className="hint">{automationsText(check.automations)}</p> : null}
+      {check.automationCount > 0 ? <p className="hint">{automationsText(check.automationCount, check.automations)}</p> : null}
       {problems ? (
         <>
           {check.first.length > 0 ? (

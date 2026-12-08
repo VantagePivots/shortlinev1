@@ -746,6 +746,9 @@ test('a new table from a file is made only by whoever designs the app, and never
 test('a new table is made and its records added on the run\'s one connection: nothing is read or written on another while its transaction is open', async () => {
   const { s, run, deliveries } = await setup();
   const checked = await deliveries(manyDeliveries(600));
+  // Its records are added to a table made in the run's own transaction, the one way that reads no automation.
+  const watched = vi.spyOn(RecordStore.prototype, 'bulkAdd');
+  const madeHere = vi.spyOn(RecordStore.prototype, 'bulkAddToTableMadeHere');
   const log: string[] = [];
   const query = s.h.pool.query.bind(s.h.pool) as (...a: unknown[]) => unknown;
   vi.spyOn(s.h.pool, 'query').mockImplementation(((...a: unknown[]) => {
@@ -760,7 +763,8 @@ test('a new table is made and its records added on the run\'s one connection: no
     const said = (sql: string) => (/pg_try_advisory_lock/.test(sql) ? 'lock' : /pg_advisory_unlock/.test(sql) ? 'unlock' : sql.trim().split(/\s+/).slice(0, 2).join(' ').toLowerCase());
     const field = ['select id', 'select count(*)::int', 'insert into', 'alter table'];
     expect(watch.sent.map(said)).toEqual(['lock', 'update core.imports', 'begin', 'select 1', 'insert into', 'create table', ...field, ...field, ...field, ...field,
-      'select id,', 'select id,', 'insert into', 'insert into', 'update core.imports', 'commit', 'unlock']);
+      'select id,', 'select id,', 'select t.xmin', 'insert into', 'insert into', 'update core.imports', 'commit', 'unlock']);
+    expect([watched.mock.calls.length, madeHere.mock.calls.length]).toEqual([0, 1]);
     expect(watch.released).toEqual([undefined]);
     const open = log.slice(log.indexOf('run begin'), log.indexOf('run commit') + 1);
     expect(open.length).toBeGreaterThan(20);
@@ -790,27 +794,43 @@ test('a new table\'s choice field is made with the list its check stored: a list
   expect((await run(checked, 2)).json().result).toMatchObject({ added: 2 });
 });
 
-test('the check says which automations each record added will run, as they are now, and the import queues a run of each for every record it adds', async () => {
+test('the check counts the automations an import can set off, as they are now, naming them only to a designer; only Import reads them for its records, and it queues a run for each record that sets one off', async () => {
   const { s, upload, check, run, call, file } = await setup();
   const store = new RecordStore(s.h.pool, authorize, { watch: s.h.outbox });
-  const automate = (name: string, trigger: Record<string, unknown>, enabled = true) => createAutomation(s.h.pool, store, s.ctx, s.loads.id, {
-    name, enabled, trigger, filter: { match: 'all', conditions: [] },
+  const automate = (name: string, trigger: Record<string, unknown>, enabled = true, conditions: unknown[] = []) => createAutomation(s.h.pool, store, s.ctx, s.loads.id, {
+    name, enabled, trigger, filter: { match: 'all', conditions },
     actions: [{ id: '', kind: 'email', to: [{ kind: 'address', address: 'office@example.com' }], subject: 'Load {Ticket}', body: 'Added.' }] });
   const office = await automate('Tell the office', { kind: 'added' });
   const yard = await automate('Tell the yard', { kind: 'added' });
+  // One that runs when a record comes to meet its conditions can be set off by a record added too; none of these does.
+  await automate('Heavy loads', { kind: 'reaches' }, true, [{ fieldId: s.f.gross, op: 'gt', value: '100000' }]);
   await automate('Tell nobody', { kind: 'added' }, false);
   await automate('Tell of a change', { kind: 'changed', fieldIds: [] });
+  const read = vi.spyOn(s.h.outbox, 'forTable');
+  const madeHere = vi.spyOn(RecordStore.prototype, 'bulkAddToTableMadeHere');
   const view = await upload(file);
   expect(view.check).toBeNull();
   const checked = (await check(view)).json() as ImportView;
-  expect(checked.check).toMatchObject({ ready: 2, automations: ['Tell the office', 'Tell the yard'] });
-  // Turned off before Import, it is no longer named once the import is read again.
+  expect(checked.check).toMatchObject({ ready: 2, automationCount: 3, automations: ['Tell the office', 'Tell the yard', 'Heavy loads'] });
+  // Turned off before Import, it is no longer counted once the import is read again.
   const { name, trigger, filter, actions } = yard;
   await updateAutomation(s.h.pool, store, s.ctx, yard.id, { name, enabled: false, trigger, filter, actions, version: yard.version });
-  expect((await call('GET', `/api/imports/${checked.id}`)).json().check.automations).toEqual(['Tell the office']);
+  expect((await call('GET', `/api/imports/${checked.id}`)).json().check).toMatchObject({ automationCount: 2, automations: ['Tell the office', 'Heavy loads'] });
+
+  // Someone who may add loads but not design the app is told how many, and no name is anywhere in what they are sent.
+  const person = await holder(s.h, { cookie: s.cookie, ctx: s.ctx }, 'office@example.com', { [s.units.id]: rule(), [s.trucks.id]: rule(), [s.loads.id]: rule({ add: true }) });
+  const theirs = await upload(file, 'loads 2025.csv', `/api/tables/${s.loads.id}/imports`, person.cookie);
+  const told = await check(theirs, theirs.match, person.cookie);
+  expect(told.json().check).toMatchObject({ automationCount: 2, automations: [] });
+  const again = await call('GET', `/api/imports/${theirs.id}`, undefined, person.cookie);
+  for (const said of [told.payload, again.payload]) for (const n of ['Tell the office', 'Heavy loads']) expect(said).not.toContain(n);
+  // Uploads, checks and reads judge records and add none: no automation of the table was read for its records.
+  expect(read).not.toHaveBeenCalled();
 
   const done = (await run(checked, 2)).json() as ImportView;
   expect(done.result).toMatchObject({ added: 2 });
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(madeHere).not.toHaveBeenCalled();
   const added = (await s.store.list(s.ctx, s.loads, { limit: 10 })).items.map((r) => r.id);
   const runs = await s.h.pool.query<{ automation_id: string; record_id: string }>('select automation_id, record_id::text as record_id from core.automation_runs order by id');
   expect(runs.rows).toEqual(added.map((id) => ({ automation_id: office.id, record_id: id })));

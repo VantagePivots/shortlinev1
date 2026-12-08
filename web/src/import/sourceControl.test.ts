@@ -8,7 +8,7 @@ import { heldOf, sourceControl, sourceKey, type SourcePage } from './sourceContr
 
 /** The same import with the file read since as its other sheet. */
 const otherSheet: ImportView = { ...loadsImport, sourceVersion: 2, source: { ...loadsImport.source, sheet: 1 } };
-const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0, automations: [] } };
+const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: true, rounded: 0, automationCount: 0, automations: [] } };
 const KEY = importKey('imp1');
 const BODY = { match: loadsImport.match! };
 const gets = () => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/imports/imp1') && (c[1]?.method ?? 'GET') === 'GET').length;

@@ -113,6 +113,9 @@ interface Judging {
   reads: SaveReads | null;
 }
 
+/** What a bulk add does for its automations: `after` each batch is written, on its client; `committed` after the commit. */
+interface AddedWatch { after(c: PoolClient, recordIds: readonly string[]): Promise<void>; committed(): void }
+
 /** The tables a table's links and rollups read from (gone ones left out by the reader), and the account's time zone. */
 interface SaveReads { tables: ReadonlyMap<string, TableDef>; timeZone: string }
 
@@ -289,7 +292,8 @@ const ARRAY_TYPE: Record<PlainFieldType | 'link' | 'user', string> = {
   text: 'text[]', number: 'numeric[]', date: 'date[]', checkbox: 'boolean[]', choice: 'text[]', link: 'bigint[]', user: 'uuid[]',
 };
 
-export interface BulkAdd {
+/** What a bulk add checks a record against, with nothing written and no automation read (`RecordStore.bulkCheck`). */
+export interface BulkCheck {
   /** The fields a new record may be given here: those the `add` decision does not hide. */
   fields: FieldDef[];
   readOnlyFieldIds: ReadonlySet<string>;
@@ -303,6 +307,9 @@ export interface BulkAdd {
    * a transaction calls it before the transaction opens, never inside it (`add` makes the same judgement on its client).
    */
   unseen(inputs: readonly Record<string, unknown>[]): Promise<number[]>;
+}
+
+export interface BulkAdd extends BulkCheck {
   /**
    * Adds the records on `client`, which must be inside a transaction: all of them or, when one is refused (`invalid`,
    * its place among `inputs` under `fields.record`), none. Their ids, in the order given. At most `BULK_BATCH` a call,
@@ -796,7 +803,7 @@ export class RecordStore {
    * record's in the app's order. `committed` tells the watcher, once the caller's transaction committed, when anything
    * was queued.
    */
-  private async watchAdded(ctx: AccessContext, table: TableDef): Promise<{ after(c: PoolClient, recordIds: readonly string[]): Promise<void>; committed(): void } | null> {
+  private async watchAdded(ctx: AccessContext, table: TableDef): Promise<AddedWatch | null> {
     const watch = this.watch;
     if (!watch) return null;
     const found = await this.guarded(() => watch.forTable(table.id));
@@ -1114,13 +1121,38 @@ export class RecordStore {
    * makes before it reads anything), `unseen`, and `add`, which writes a batch with one statement on the caller's
    * transaction. Nothing is read back. A person field the role's rule fills is the maker's, as in `create`, and a person
    * field sent null or '' is left empty, as `create` leaves it; a file or a person is never taken (`BULK_NO_FILES`,
-   * `BULK_NO_PEOPLE`), and a field the writer may not change is refused as read-only whatever its kind. The table's
-   * automations a new record can set off are read here (`watchAdded`), on the store's pool, so a caller asks before its
-   * transaction opens. Records added in the transaction that made their table (a template's examples, a new table's
-   * first records) are added with `watch: false`: nothing is read outside that transaction, which the pool could not
-   * see into anyway, and they set off no automation.
+   * `BULK_NO_PEOPLE`), and a field the writer may not change is refused as read-only whatever its kind. Once the
+   * decisions allow it, the table's automations a new record can set off are read (`watchAdded`), on the store's pool,
+   * so a caller asks for this before its transaction opens.
    */
-  async bulkAdd(ctx: AccessContext, table: TableDef, opts: { watch?: boolean } = {}): Promise<BulkAdd> {
+  async bulkAdd(ctx: AccessContext, table: TableDef): Promise<BulkAdd> {
+    return this.bulk(ctx, table, () => this.watchAdded(ctx, table));
+  }
+
+  /** `bulkAdd`'s decisions and checks without its `add`, for a caller that only judges records: no automation is read. */
+  async bulkCheck(ctx: AccessContext, table: TableDef): Promise<BulkCheck> {
+    const { fields, readOnlyFieldIds, problems, unseen } = await this.bulk(ctx, table, async () => null);
+    return { fields, readOnlyFieldIds, problems, unseen };
+  }
+
+  /**
+   * `bulkAdd` for records added in the transaction that made their table (a template's examples, a new table's first
+   * records from a file): there is nothing yet for an automation to be on, so none is read and none is set off. `client`
+   * must be that transaction's; a pool is refused. Before anything else, one statement on it checks that the table's
+   * row was written by this transaction and that the table has no automation, and anything else is refused as a mistake
+   * of the caller's: every other bulk add goes through `bulkAdd`, with everything a write means.
+   */
+  async bulkAddToTableMadeHere(client: PoolClient, ctx: AccessContext, table: TableDef): Promise<BulkAdd> {
+    if (!inTransaction(client)) throw new Error('records are added to a table made here only inside the transaction that made it');
+    const { rows } = await client.query<{ here: boolean; automated: boolean }>(
+      `select t.xmin = pg_current_xact_id()::xid as here, exists (select 1 from core.automations a where a.table_id = t.id) as automated
+         from core.tables t where t.id = $1`, [table.id]);
+    if (rows[0]?.here !== true || rows[0].automated) throw new Error('records are added this way only to a table made in this transaction, before it has any automation');
+    return this.bulk(ctx, table, async () => null);
+  }
+
+  /** What `bulkAdd`, `bulkCheck` and `bulkAddToTableMadeHere` share; `watched` is asked once the decisions allow the add. */
+  private async bulk(ctx: AccessContext, table: TableDef, watched: () => Promise<AddedWatch | null>): Promise<BulkAdd> {
     const decision = await this.decide(ctx, table, 'add');
     const view = await this.decide(ctx, table, 'view');
     const fields = this.visibleFields(table, decision);
@@ -1165,7 +1197,7 @@ export class RecordStore {
       if (checked.ok) for (const id of later) checked.values[id] = fill!.userId;
       return checked;
     };
-    const watching = opts.watch === false ? null : await this.watchAdded(ctx, table);
+    const watching = await watched();
     const target = qualified(ctx.accountId, table.id);
     const names = columns.map((f) => quoteIdent(columnName(f.id)));
     /** One array for each column, so the values bound do not grow with the number of records. */

@@ -68,7 +68,10 @@ export interface ImportCheck {
   first: ImportProblem[];               // at most IMPORT_LIMITS.problemsShown
   monthFirst: boolean;                  // a date such as 03/04/2025 was read, month first
   rounded: number;                      // numbers that had more than 6 decimal places
-  automations: string[];                // the table's automations that are on and run when a record is added, as they are now: each runs for every record added
+  /** How many of the table's automations are on and can be set off by a record added (when added, or on coming to meet their conditions), as they are now. */
+  automationCount: number;
+  /** Their names, in the app's order, for a person who may design the app; [] for anyone else. */
+  automations: string[];
 }
 export interface ImportResult { added: number; tableId: string; tableName: string }
 
@@ -202,9 +205,9 @@ export const firstProblemsText = (shown: number, lines: number): string =>
   `Showing the first ${n(shown)} problems. The file of problem lines has all ${n(lines)} lines.`;
 export const roundedText = (count: number): string =>
   `${plural(count, 'number', 'numbers')} had more than 6 decimal places and ${count === 1 ? 'was' : 'were'} rounded to 6.`;
-/** On the check page when the table has automations that run when a record is added: each is run for every record the import adds. */
-export const automationsText = (names: readonly string[]): string =>
-  `Importing these lines will run ${plural(names.length, 'automation', 'automations')} for each record added: ${names.join(', ')}.`;
+/** On the check page when records added to the table can set off its automations: named to a person who designs the app, counted to anyone else. */
+export const automationsText = (count: number, names: readonly string[]): string =>
+  `Importing these lines can set off ${plural(count, 'automation', 'automations')}${names.length > 0 ? `: ${names.join(', ')}` : ''}.`;
 export const importButtonText = (ready: number): string => `Import the ${plural(ready, 'ready record', 'ready records')}`;
 export const addedText = (r: ImportResult): string => `${plural(r.added, 'record was', 'records were')} added to ${r.tableName}.`;
 /** Under the fields of a table that take no column. */

@@ -6,7 +6,7 @@ import { createAutomation } from '../src/automations/service.js';
 import { withTransaction } from '../src/db.js';
 import { BULK_BATCH, BULK_BYTES, BULK_MATCH_FIELD, BULK_NO_FILES, BULK_NO_PEOPLE, RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
-import { addField, updateField } from '../src/schema/service.js';
+import { addField, createTable, getTable, updateField } from '../src/schema/service.js';
 import { columnName, qualified, quoteIdent, schemaName } from '../src/tenant/names.js';
 import { buildCrew } from './crew.js';
 import { queuedIds, refused, storedFile } from './files.js';
@@ -551,4 +551,24 @@ test('a batch queues what create queues for each of its records: an automation w
   // One record added by create beside them queues the same as one of the batch that is like it.
   const one = await store.create(s.ctx, s.loads, load(1150));
   expect((await queuedRuns(s)).filter((r) => r.record_id === one.id).map((r) => [r.automation_id, r.event])).toEqual([[heavy.id, 'added'], [eleven.id, 'reaches']]);
+});
+
+test('records are added past the automations only to a table made in the same transaction and with no automation yet: never on the pool, never to another table', async () => {
+  const { s, count } = await setup();
+  const store = new RecordStore(s.h.pool, authorize, { watch: s.h.outbox });
+  await expect(store.bulkAddToTableMadeHere(s.h.pool as never, s.ctx, s.loads)).rejects.toThrow('only inside the transaction that made it');
+  // A table made before the transaction is refused, whatever it has.
+  await expect(withTransaction(s.h.pool, (c) => store.bulkAddToTableMadeHere(c, s.ctx, s.loads)))
+    .rejects.toThrow('only to a table made in this transaction, before it has any automation');
+  // Made in it, the table takes its records, and they set nothing off; once the table has an automation it is refused.
+  await withTransaction(s.h.pool, async (c) => {
+    const made = await createTable(c, s.ctx, 'Deliveries');
+    const ticket = (await addField(c, s.ctx, made.id, { name: 'Ticket', type: 'text' })).id;
+    const table = (await getTable(c, made.id))!;
+    expect(await (await store.bulkAddToTableMadeHere(c, s.ctx, table)).add(c, [{ [ticket]: 'D-1' }])).toHaveLength(1);
+    await createAutomation(c, store, s.ctx, made.id, { name: 'Tell the office', enabled: true, trigger: { kind: 'added' }, filter: { match: 'all', conditions: [] },
+      actions: [{ id: '', kind: 'email', to: [{ kind: 'address', address: 'office@example.com' }], subject: 'Delivery', body: 'Added.' }] });
+    await expect(store.bulkAddToTableMadeHere(c, s.ctx, table)).rejects.toThrow('before it has any automation');
+  });
+  expect([await count(), (await queuedRuns(s)).length]).toEqual([0, 0]);
 });

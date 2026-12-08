@@ -17,7 +17,7 @@ import {
 } from '@shortline/shared/automations';
 import { FILTER_MESSAGES, filterLinks, filterPeople } from '@shortline/shared/filter';
 import { PERSON_MESSAGES } from '@shortline/shared/roles';
-import type { AccessContext } from '../access/authorize.js';
+import { authorize, type AccessContext } from '../access/authorize.js';
 import { seenTable } from '../access/seen.js';
 import { namesInApp } from '../accounts/people.js';
 import type { Db, Pool, PoolClient } from '../db.js';
@@ -322,13 +322,19 @@ export async function appIdOfAutomation(pool: Pool, automationId: string, log: S
 }
 
 /**
- * The names of the table's automations that are on and run when a record is added, in the app's order: each runs for
- * every record added to the table, as an import adds them. One statement.
+ * The automations of the table that are on and that a record added to it can set off (`added`, and `reaches` for one
+ * that comes to meet its conditions), as an import tells of them: how many, and their names in the app's order only to
+ * a person who may design the app (the right every automation route asks), else none. One statement, and the right.
  */
-export async function addedAutomationNames(q: Queryable, tableId: string): Promise<string[]> {
-  const { rows } = await q.query<{ name: string }>(
-    `select name from core.automations where table_id = $1 and enabled and trigger_kind = 'added' order by position, id`, [tableId]);
-  return rows.map((r) => r.name);
+export async function automationsSetOffByAdding(
+  q: Queryable, ctx: AccessContext, tableId: string, log: StoreLog = NO_LOG,
+): Promise<{ count: number; names: string[] }> {
+  return plainlyAutomations(log, 'read', async () => {
+    const { rows } = await q.query<{ name: string }>(
+      `select name from core.automations where table_id = $1 and enabled and trigger_kind in ('added', 'reaches') order by position, id`, [tableId]);
+    const designs = rows.length > 0 && (await authorize(ctx, 'design', null)).allowed;
+    return { count: rows.length, names: designs ? rows.map((r) => r.name) : [] };
+  });
 }
 
 /** The app's automations, in their order, each with its table's name. */

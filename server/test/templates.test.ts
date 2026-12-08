@@ -367,7 +367,13 @@ test('no template names a record: no form gives a link a default, and no report 
 });
 
 test('Load sheets makes its automation on, as one saved by hand: the examples did not set it off, and a load of 50,000 lb net added afterwards leaves its farm unit\'s inventory at 50,000', async () => {
+  // The examples go into tables made in the template's own transaction, the one way that reads no automation, each table once.
+  const watched = vi.spyOn(RecordStore.prototype, 'bulkAdd');
+  const madeHere = vi.spyOn(RecordStore.prototype, 'bulkAddToTableMadeHere');
   const m = await make('load-sheets');
+  expect([watched.mock.calls.length, madeHere.mock.calls.length]).toEqual([0, 4]);
+  watched.mockRestore();
+  madeHere.mockRestore();
   const units = m.tables.get('Farm Units')!;
   const loads = m.tables.get('Loads')!;
   const listed = await listAutomations(m.h.pool, m.ctx);
@@ -376,7 +382,7 @@ test('Load sheets makes its automation on, as one saved by hand: the examples di
   expect((await readAutomation(m.h.pool, m.store, m.ctx, listed[0]!.id)).automation).toMatchObject({
     trigger: { kind: 'added' }, filter: { match: 'all', conditions: [] },
     actions: [{ kind: 'update', linkFieldId: m.id(loads, 'Farm unit'), values: [{ fieldId: m.id(units, 'Inventory (lb)'), source: { from: 'increase', fieldId: m.id(loads, 'Net (lb)') } }] }] });
-  // Made before the examples, it was not there to be set off by them: the examples came with the app, not into the farm units' inventory.
+  // Made after the examples, it was not there to be set off by them: the examples came with the app, not into the farm units' inventory.
   expect(await runsOf(m.h)).toEqual([]);
   expect(await m.rows('Farm Units', ['Name', 'Acres', 'Inventory (lb)'])).toEqual([['North 40', 40, null], ['South 80', 80, null]]);
 

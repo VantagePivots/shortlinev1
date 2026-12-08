@@ -14,7 +14,7 @@ import { createAutomation } from '../automations/service.js';
 import type { Pool, PoolClient } from '../db.js';
 import { createForm, plainly } from '../forms/service.js';
 import { appChanging } from '../lib/common.js';
-import type { BulkAdd, RecordStore } from '../records/store.js';
+import type { RecordStore } from '../records/store.js';
 import { createReport } from '../reports/service.js';
 import { getTable } from '../schema/load.js';
 import { addField, createTable, designTransaction, updateTable } from '../schema/service.js';
@@ -223,7 +223,6 @@ export async function applyTemplate(
   const now = opts.now ?? (() => new Date());
   return plainly(store.log, 'write', async () => {
     const today = todayIn(await accountTimeZone(pool, who.accountId), now());
-    const bulks: BulkAdd[] = [];
     const applied = await designTransaction(pool, async (client) => {
       const app = await createApp(client, who.accountId, name);
       // The app was made by the account's owner in this very transaction, and no other connection can see it yet.
@@ -248,10 +247,8 @@ export async function applyTemplate(
         if (r.home) home.push(report.id);
       }
       await saveHome(client, ctx, { reportIds: home, version: 1 }, store.log);
-      // The automations, through the service their designer's save calls, before the examples. The examples are added
-      // watching nothing, so they set none off: a new app's inventory starts from nothing, not from its examples.
-      for (const a of template.automations ?? []) await createAutomation(client, store, ctx, made.tableId(a.table), automationInput(made, a));
-      // The examples, table by table: a table's examples link only to examples of tables before it.
+      // The examples, table by table: a table's examples link only to examples of tables before it. Their tables were
+      // made here and have no automation yet, so they set none off.
       const tables = new Map<string, TableDef>();
       let examples = 0;
       for (const t of template.tables) {
@@ -259,8 +256,7 @@ export async function applyTemplate(
         tables.set(t.key, table);
         made.exampleIds.set(t.key, new Map());
         if (t.examples.length === 0) continue;
-        const bulk = await store.bulkAdd(ctx, table, { watch: false });
-        bulks.push(bulk);
+        const bulk = await store.bulkAddToTableMadeHere(client, ctx, table);
         const ids = await bulk.add(client, t.examples.map((e) => exampleInput(made, t, e.values, today)));
         t.examples.forEach((e, n) => {
           if (e.key !== undefined) made.exampleIds.get(t.key)!.set(e.key, ids[n]!);
@@ -270,11 +266,13 @@ export async function applyTemplate(
         );
         examples += ids.length;
       }
+      // The automations last, through the service their designer's save calls: a new app's inventory starts from
+      // nothing, not from its examples.
+      for (const a of template.automations ?? []) await createAutomation(client, store, ctx, made.tableId(a.table), automationInput(made, a));
       const result: Applied = { app, tables, examples };
       if (opts.after) await opts.after(client, ctx, result);
       return result;
     });
-    for (const bulk of bulks) bulk.committed();
     return applied;
   }, { source: 'templates', refused: appChanging });
 }

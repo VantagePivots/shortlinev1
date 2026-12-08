@@ -28,7 +28,7 @@ import {
 import { isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext, type Caller } from '../access/context.js';
 import { seenTable } from '../access/seen.js';
-import { addedAutomationNames } from '../automations/service.js';
+import { automationsSetOffByAdding } from '../automations/service.js';
 import { rollbackFailure, transactionOn, withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { csvCell } from '../export/csv.js';
@@ -41,7 +41,7 @@ import { FileMissing, type FileStore, FileTooLarge, type ReadFile } from '../fil
 import { plainly, type PlainWords } from '../forms/service.js';
 import { appChanging, isUuid, notFound, pgCode } from '../lib/common.js';
 import { labelField } from '../records/readPlan.js';
-import { BULK_BATCH, type BulkAdd, type RecordStore } from '../records/store.js';
+import { BULK_BATCH, type BulkAdd, type BulkCheck, type RecordStore } from '../records/store.js';
 import { validateRecordInput } from '../records/validate.js';
 import { getTable, getTables } from '../schema/load.js';
 import { addField, createTable, designError, requireDesign } from '../schema/service.js';
@@ -303,18 +303,18 @@ async function appTable(deps: ImportDeps, ctx: AccessContext, tableId: string): 
 }
 
 /**
- * The fields of the table a column can go into, as the person's `add` decision lets them write them (`bulkAdd`), and
+ * The fields of the table a column can go into, as the person's `add` decision lets them write them (`bulkCheck`), and
  * why each other field they may see cannot. A link's records are found by their name (unless the person cannot read
  * it, `namedFor`), then by the text and choice fields of its table the person sees, by position; a link with none of
  * these, or whose table is gone, takes no column. A link to a table the person may not view is hidden by their role, so
  * is named nowhere.
  */
 async function tableTarget(deps: ImportDeps, ctx: AccessContext, table: TableDef): Promise<TableTarget> {
-  return targetOf(deps, ctx, table, await deps.store.bulkAdd(ctx, table));
+  return targetOf(deps, ctx, table, await deps.store.bulkCheck(ctx, table));
 }
 
 /** `tableTarget` from the `add` decision already asked. */
-async function targetOf(deps: ImportDeps, ctx: AccessContext, table: TableDef, bulk: BulkAdd): Promise<TableTarget> {
+async function targetOf(deps: ImportDeps, ctx: AccessContext, table: TableDef, bulk: BulkCheck): Promise<TableTarget> {
   const split = importableFields(bulk.fields, new Set(), bulk.readOnlyFieldIds);
   const cannot = [...split.cannot];
   const fields: ImportField[] = [];
@@ -364,8 +364,8 @@ function matchNow(match: readonly ColumnMatch[], fields: readonly ImportField[])
   });
 }
 
-/** A check as stored: the automations it names are the table's as the import is answered, never stored. */
-type StoredCheck = Omit<ImportCheck, 'automations'>;
+/** A check as stored: the automations it tells of are the table's as the import is answered, never stored. */
+type StoredCheck = Omit<ImportCheck, 'automations' | 'automationCount'>;
 
 /** What core.imports holds of an import, as `ownImport` reads it. */
 interface ImportRow {
@@ -399,11 +399,11 @@ function problemsKeptUntil(row: ImportRow): string | null {
 }
 
 /** The import as every route answers it, from its row and the target as it is now (null for a new table). */
-function viewOf(row: ImportRow, target: TableTarget | null, automations: readonly string[]): ImportView {
+function viewOf(row: ImportRow, target: TableTarget | null, automations: Automations): ImportView {
   const { sheets, sheet, firstLineNames, columns, sample, lines, separator } = row.source;
   const check = row.checked === null ? null : {
     ready: row.checked.ready, problemLines: row.checked.problemLines, first: row.checked.first, monthFirst: row.checked.monthFirst, rounded: row.checked.rounded,
-    automations: [...automations],
+    automationCount: automations.count, automations: [...automations.names],
   };
   return {
     id: row.id, appId: row.app_id, state: row.state, sourceVersion: row.source_version,
@@ -415,12 +415,16 @@ function viewOf(row: ImportRow, target: TableTarget | null, automations: readonl
   };
 }
 
+/** The automations records added to the table can set off: how many, and their names for a designer (`automationsSetOffByAdding`). */
+type Automations = { count: number; names: readonly string[] };
+const NO_AUTOMATIONS: Automations = { count: 0, names: [] };
+
 /**
- * `viewOf`, with the automations each record added to the table will run as they are now (`addedAutomationNames`) once
- * the import is checked: none for a new table, which has none, and no statement before a check.
+ * `viewOf`, with the automations records added to the table can set off as they are now, once the import is checked:
+ * none for a new table, which has none, and no statement before a check.
  */
-async function answer(deps: ImportDeps, row: ImportRow, target: TableTarget | null): Promise<ImportView> {
-  return viewOf(row, target, row.checked !== null && target ? await addedAutomationNames(deps.pool, target.tableId) : []);
+async function answer(deps: ImportDeps, ctx: AccessContext, row: ImportRow, target: TableTarget | null): Promise<ImportView> {
+  return viewOf(row, target, row.checked !== null && target ? await automationsSetOffByAdding(deps.pool, ctx, target.tableId, deps.log) : NO_AUTOMATIONS);
 }
 
 const ownRow = async (q: Pool | PoolClient, me: Caller, importId: string): Promise<ImportRow | undefined> => (await q.query<ImportRow>(
@@ -540,7 +544,7 @@ function sourceAsked(body: Record<string, unknown>, source: StoredSource, format
 
 /**
  * Who may import here, asked before any byte of a file is read: into a table, whoever the record store lets add to it
- * (`bulkAdd`, with its own refusal); a new table, whoever designs the app (`requireDesign`). Nobody while seeing the app
+ * (`bulkCheck`, with its own refusal); a new table, whoever designs the app (`requireDesign`). Nobody while seeing the app
  * as a role.
  */
 export async function mayImport(deps: ImportDeps, me: Caller, place: { tableId: string } | { appId: string }): Promise<{ ctx: AccessContext; table: TableDef | null }> {
@@ -548,7 +552,7 @@ export async function mayImport(deps: ImportDeps, me: Caller, place: { tableId: 
     if ('tableId' in place) {
       const { ctx, table } = await resolveTableContext(deps.pool, me, place.tableId, deps.log);
       if (isSeeingAs(ctx)) throw seeingAsRefusal();
-      await deps.store.bulkAdd(ctx, table);
+      await deps.store.bulkCheck(ctx, table);
       return { ctx, table };
     }
     const ctx = await resolveAppContext(deps.pool, me, place.appId, { log: deps.log });
@@ -606,7 +610,7 @@ export async function createImport(deps: ImportDeps, me: Caller, before: { ctx: 
       return { row: rows[0]!, pushed: out.rows };
     });
     for (const gone of pushed) await letFilesGo(deps, gone);
-    return answer(deps, row, target);
+    return answer(deps, at.ctx, row, target);
   }, WORDS);
 }
 
@@ -615,7 +619,7 @@ export async function readImport(deps: ImportDeps, me: Caller, importId: string)
   return plainly(deps.log, 'read', async () => {
     const row = await ownImport(deps, me, importId);
     const { ctx, table } = await placeOf(deps, me, row, 'read');
-    return answer(deps, row, table ? await tableTarget(deps, ctx, table) : null);
+    return answer(deps, ctx, row, table ? await tableTarget(deps, ctx, table) : null);
   }, WORDS);
 }
 
@@ -666,7 +670,7 @@ export async function setSource(deps: ImportDeps, me: Caller, importId: string, 
       throw sourceChanged();
     }
     if (updated.replaced !== null) await removeNow(deps, ctx.accountId, updated.replaced);
-    return answer(deps, updated, target);
+    return answer(deps, ctx, updated, target);
   }, WORDS);
 }
 
@@ -702,10 +706,10 @@ async function linkedTables(deps: ImportDeps, ctx: AccessContext, fields: readon
 }
 
 /** What a check judges a line against: the columns that go into fields, the fields, and the store's check of a record. */
-interface Judging { columns: JudgedColumn[]; fields: FieldDef[]; problems: BulkAdd['problems']; unseen: BulkAdd['unseen'] | null; choices: Map<number, KindGuess> }
+interface Judging { columns: JudgedColumn[]; fields: FieldDef[]; problems: BulkCheck['problems']; unseen: BulkCheck['unseen'] | null; choices: Map<number, KindGuess> }
 
 /** For a table: the columns as the match sends them into the fields the person may write, and the store's own checks. */
-async function judgingTable(deps: ImportDeps, ctx: AccessContext, bulk: BulkAdd, match: readonly ColumnMatch[], names: readonly string[]): Promise<Judging> {
+async function judgingTable(deps: ImportDeps, ctx: AccessContext, bulk: BulkCheck, match: readonly ColumnMatch[], names: readonly string[]): Promise<Judging> {
   const fields = [...bulk.fields].sort((a, b) => a.position - b.position);
   const linked = await linkedTables(deps, ctx, fields.filter((f) => match.some((m) => m.fieldId === f.id)));
   const columns: JudgedColumn[] = [];
@@ -929,7 +933,7 @@ export async function checkImport(deps: ImportDeps, me: Caller, importId: string
     let judging: Judging;
     let target: TableTarget | null = null;
     if (table) {
-      const bulk = await deps.store.bulkAdd(ctx, table);
+      const bulk = await deps.store.bulkCheck(ctx, table);
       target = await targetOf(deps, ctx, table, bulk);
       if (!('match' in body)) throw new AppError('invalid', 'Some fields need attention', { match: IMPORT_MESSAGES.match });
       const match = checkedMatch(body.match, names, target.fields);
@@ -992,7 +996,7 @@ export async function checkImport(deps: ImportDeps, me: Caller, importId: string
     if (waited) return afterWaiting(deps, me, row.id);
     if (!updated) return refuseAsNow(deps, me, row);
     if (updated.replaced !== null) await removeNow(deps, ctx.accountId, updated.replaced);
-    return answer(deps, updated, target);
+    return answer(deps, ctx, updated, target);
   }, WORDS);
 }
 
@@ -1110,7 +1114,7 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
     const ready = wholeNumber(body.ready);
     /** The answer by the import as it now stands, once the run can go no further: a finished import's view, or why not. */
     const settled = async (now: ImportRow): Promise<ImportView> => {
-      if (now.state === 'imported') return answer(deps, now, table ? await tableTarget(deps, ctx, table) : null);
+      if (now.state === 'imported') return answer(deps, ctx, now, table ? await tableTarget(deps, ctx, table) : null);
       throw runRefusal(now, sourceVersion, ready) ?? (now.state === 'importing' ? beingAdded() : changed());
     };
     if (row.state !== 'checked' && row.state !== 'importing') return settled(row);
@@ -1118,7 +1122,7 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
     if (refused) throw refused;
     let into: Into | null = null;
     let target: TableTarget | null = null;
-    let automations: string[] = [];
+    let automations = NO_AUTOMATIONS;
     let newTable: { table: NewTable; choices: Record<string, string[]> } | null = null;
     if (table && 'match' in row.setup) {
       const bulk = await deps.store.bulkAdd(ctx, table);
@@ -1132,8 +1136,8 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
         throw err instanceof AppError && err.code === 'invalid' ? changed() : err;
       }
       into = { table, bulk, columns: judging.columns, fields: judging.fields };
-      // The automations its records will set off, named in the answer as the bulk add found them, before the run's connection is taken.
-      automations = await addedAutomationNames(deps.pool, table.id);
+      // Read before the run's connection is taken, beside the bulk add's own read of what its records set off.
+      automations = await automationsSetOffByAdding(deps.pool, ctx, table.id, deps.log);
     } else if (!table && 'newTable' in row.setup) {
       await requireDesign(ctx, null);
       // Every choice column of the table has the list its check collected, never an empty one.
@@ -1299,8 +1303,8 @@ async function makeTable(
   }
   const table = await getTable(client, made.id);
   if (!table) throw notFound();
-  // A table made in this transaction has no automation to set off.
-  const bulk = await deps.store.bulkAdd(ctx, table, { watch: false });
+  // A table made in this transaction has no automation yet to set off.
+  const bulk = await deps.store.bulkAddToTableMadeHere(client, ctx, table);
   const fields = [...bulk.fields].sort((a, b) => a.position - b.position);
   const columns = fields.filter((f) => columnOf.has(f.id)).map((field) => {
     const index = columnOf.get(field.id)!;
