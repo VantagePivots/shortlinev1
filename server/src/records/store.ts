@@ -14,6 +14,7 @@ import { EMPTY_GROUP, REPORT_LIMITS, REPORT_MESSAGES, checkReport, groupLabel, r
 import { PERSON_MESSAGES, ROLE_MESSAGES, linkedFromText } from '@shortline/shared/roles';
 import { peopleOfApp } from '../accounts/people.js';
 import { counterOf, release, reserve } from '../billing/counts.js';
+import { requireOpen } from '../billing/gate.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { inTransaction, withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
@@ -453,6 +454,7 @@ export class RecordStore {
    * fields. A caller outside the store that uses the decision must apply those itself, or pass the save on to the store.
    */
   async decide(ctx: AccessContext, table: TableDef, action: Action): Promise<Decision> {
+    requireOpen(ctx, action);
     // Seeing the app as a role, a change is refused for that, whatever the role allows; a read or an export is decided
     // as the role's would be.
     if (isSeeingAs(ctx) && (action === 'add' || action === 'change' || action === 'delete')) throw seeingAsRefusal();

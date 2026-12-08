@@ -16,9 +16,10 @@ const duplicate = (name: string) => new AppError('conflict', `An app named "${na
  * carries the account's time zone, which a page that reads nothing else naming it shows.
  */
 export async function listApps(pool: Pool, me: Me): Promise<AppDef[]> {
-  const { rows } = await pool.query<AppDef>(
-    `select a.id, a.name, p.role, c.time_zone as "timeZone" from core.apps a
+  const { rows } = await pool.query<AppDef & { frozen: boolean | null }>(
+    `select a.id, a.name, p.role, c.time_zone as "timeZone", (b.state = 'paused') as frozen from core.apps a
      join core.accounts c on c.id = a.account_id
+     left join core.billing b on b.account_id = a.account_id
      cross join lateral (select case
        when $2::boolean then 'owner'
        when exists (select 1 from core.app_admins d where d.app_id = a.id and d.user_id = $3) then 'admin'
@@ -27,7 +28,8 @@ export async function listApps(pool: Pool, me: Me): Promise<AppDef[]> {
      order by lower(a.name), a.id`,
     [me.accountId, me.isOwner, me.userId],
   );
-  return rows;
+  // `frozen` is sent only while the account is paused.
+  return rows.map(({ frozen, ...app }) => (frozen ? { ...app, frozen } : app));
 }
 
 export async function createApp(pool: Db, accountId: string, name: string): Promise<AppDef> {

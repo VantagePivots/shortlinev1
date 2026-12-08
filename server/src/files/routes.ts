@@ -14,6 +14,7 @@ import {
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { authorize, isSeeingAs, seeingAsRefusal, type Decision } from '../access/authorize.js';
 import { resolveTableContext } from '../access/context.js';
+import { requireOpen } from '../billing/gate.js';
 import type { Config } from '../config.js';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
@@ -167,6 +168,7 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
     scope.post<{ Params: { tableId: string; fieldId: string } }>(
       '/api/tables/:tableId/fields/:fieldId/files', { preHandler: scope.requireUser }, async (req, reply) => {
         const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
+        requireOpen(ctx, 'add');
         // Seeing the app as a role, nothing is uploaded, whatever the role allows.
         if (isSeeingAs(ctx)) throw seeingAsRefusal();
         // A file is uploaded for a new record or for a change: either right lets the person upload to a field that

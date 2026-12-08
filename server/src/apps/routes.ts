@@ -4,6 +4,7 @@ import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { authorize, isSeeingAs, seeingAsRefusal } from '../access/authorize.js';
 import { resolveAppContext, type Caller } from '../access/context.js';
+import { requireOpenAccount } from '../billing/gate.js';
 import { appMembers, appPeople, setMemberRole } from '../accounts/people.js';
 import { isUuid, notFound, validateName } from '../lib/common.js';
 import { RecordStore, storeError } from '../records/store.js';
@@ -37,6 +38,7 @@ export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool; outb
 
   app.post('/api/apps', guard, async (req, reply) => {
     if (!req.me.isOwner) throw new AppError('forbidden', 'Only the account owner can create apps');
+    await requireOpenAccount(pool, req.me);
     const name = validateName(nameOf(req.body), 'App');
     const sent = templateIn(req.body);
     if (sent === undefined || sent === null) return reply.status(201).send(await createApp(pool, req.me.accountId, name));
@@ -61,6 +63,7 @@ export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool; outb
 
   app.delete<{ Params: { appId: string } }>('/api/apps/:appId', guard, async (req, reply) => {
     const ctx = await resolveAppContext(pool, req.me, req.params.appId);
+    await requireDesign(ctx, null);
     if (isSeeingAs(ctx)) throw seeingAsRefusal();
     if (ctx.role !== 'owner') throw new AppError('forbidden', 'Only the account owner can delete apps');
     await deleteApp(pool, ctx.appId);

@@ -85,6 +85,7 @@ import { PERSON_CANT } from '@shortline/shared/roles';
 import { checkFormula, formulaErrorText, recordNameField } from '@shortline/shared/formula';
 import { authorize, isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
 import { release } from '../billing/counts.js';
+import { requireOpen } from '../billing/gate.js';
 import { automationsBlockingField, automationsBlockingTable } from '../automations/uses.js';
 import { withTransaction, type Db, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
@@ -137,6 +138,7 @@ export async function designTransaction<T>(pool: Db, fn: (client: PoolClient) =>
  * route that changes nothing) is refused then as it is to the role's own people.
  */
 export async function requireDesign(ctx: AccessContext, tableId: string | null, use: 'read' | 'write' = 'write'): Promise<void> {
+  if (use === 'write') requireOpen(ctx, 'design');
   const decision = await authorize(ctx, 'design', tableId);
   if (decision.allowed) return;
   if (use === 'write' && isSeeingAs(ctx)) throw seeingAsRefusal();

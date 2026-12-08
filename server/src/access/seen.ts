@@ -24,7 +24,8 @@ async function seenOrNull(ctx: AccessContext, table: TableDef): Promise<TableDef
   // A designer's fields are as stored; anyone else's are numbered from 0 in their order, so a gap tells nothing.
   const fields = design.allowed ? shown : shown.map((f, i) => (f.position === i ? f : { ...f, position: i }));
   const access: TableRights = {
-    design: design.allowed, add: add.allowed, change: change.allowed, delete: remove.allowed, export: exporting.allowed,
+    design: design.allowed && !ctx.paused, add: add.allowed && !ctx.paused, change: change.allowed && !ctx.paused,
+    delete: remove.allowed && !ctx.paused, export: exporting.allowed,
     readOnly: fields.filter((f) => change.readOnlyFieldIds.has(f.id)).map((f) => f.id),
     ruled: view.recordFilter !== null,
   };

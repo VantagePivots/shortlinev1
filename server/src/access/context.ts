@@ -1,8 +1,11 @@
 import type { Me, RoleBody, TableDef } from '@shortline/shared';
+import type { PausedWhy } from '@shortline/shared/billing';
 import { todayIn } from '@shortline/shared/forms';
 import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { AppError } from '../errors.js';
+import { personNameSql } from '../accounts/people.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
+import type { Paused } from '../billing/gate.js';
 import type { Pool } from '../db.js';
 import { appChanging, isUuid, notFound } from '../lib/common.js';
 import { storeError, type StoreLog } from '../records/store.js';
@@ -22,8 +25,11 @@ export interface TableAccess {
 }
 /** `appTables`: the app's tables as they were read to work out `tables`, whole, so nothing that answers the request reads them again. */
 export interface MemberAccess { roleId: string; roleName: string; me: string; seeingAs: boolean; tables: ReadonlyMap<string, TableAccess>; appTables: readonly TableDef[] }
-/** `member` is there exactly when `role` is 'member'. An owner's and an admin's context has the four keys it has always had. */
-export interface AccessContext { userId: string; accountId: string; appId: string; role: Role; member?: MemberAccess }
+/**
+ * `member` is there exactly when `role` is 'member'; `paused` exactly while the account is paused. An owner's and an
+ * admin's context of an account that is not paused has the four keys it has always had.
+ */
+export interface AccessContext { userId: string; accountId: string; appId: string; role: Role; member?: MemberAccess; paused?: Paused }
 export interface SeeAs { appId: string; roleId: string; userId: string | null }
 /** The signed-in person as a request names them: what they ask to see an app as, and the request's log. */
 export interface Caller extends Me { seeAs?: SeeAs; log?: StoreLog }
@@ -52,7 +58,7 @@ const hasPeriod = (role: RoleBody): boolean => Object.values(role.tables).some((
 }) === true);
 
 /** What `placeIn` reads: the app, its account, and the caller's place in it (App admin, the role they hold, or neither). */
-interface Place { app_id: string; account_id: string; admin: boolean; role_id: string | null }
+interface Place { app_id: string; account_id: string; admin: boolean; role_id: string | null; paused_owner: string | null; paused_why: PausedWhy | null }
 
 /**
  * The app, named by its id or as the app of a table, with its account and the caller's place in it, in one statement;
@@ -62,15 +68,21 @@ interface Place { app_id: string; account_id: string; admin: boolean; role_id: s
 async function placeIn(pool: Pool, me: Caller, where: { appId: string } | { tableId: string }): Promise<Place | undefined> {
   const app = 'appId' in where ? 'a.id = $1' : 'a.id = (select t.app_id from core.tables t where t.id = $1)';
   const id = 'appId' in where ? where.appId : where.tableId;
+  // Whether the account is paused, and whose name a refusal gives, ride on the same statement.
+  const paused = `case when b.state = 'paused' then coalesce((select ${personNameSql('o')} from core.users o where o.account_id = a.account_id and o.is_owner), '') end as paused_owner,
+            b.paused_why`;
   if (me.isOwner) {
-    const { rows } = await pool.query<Place>(`select a.id as app_id, a.account_id, false as admin, null as role_id from core.apps a where ${app}`, [id]);
+    const { rows } = await pool.query<Place>(
+      `select a.id as app_id, a.account_id, false as admin, null as role_id, ${paused}
+       from core.apps a left join core.billing b on b.account_id = a.account_id where ${app}`, [id]);
     return rows[0];
   }
   const { rows } = await pool.query<Place>(
     `select a.id as app_id, a.account_id,
             exists (select 1 from core.app_admins d where d.app_id = a.id and d.user_id = $2) as admin,
-            (select m.role_id from core.app_members m where m.app_id = a.id and m.user_id = $2) as role_id
-     from core.apps a
+            (select m.role_id from core.app_members m where m.app_id = a.id and m.user_id = $2) as role_id,
+            ${paused}
+     from core.apps a left join core.billing b on b.account_id = a.account_id
      where ${app}`, [id, me.userId]);
   return rows[0];
 }
@@ -115,8 +127,14 @@ export async function resolveAppContext(
   return lookups(opts.log ?? me.log ?? NO_LOG, async () => contextIn(pool, me, await placeIn(pool, me, { appId }), opts));
 }
 
-/** The caller's context in the app `place` read, with the app's id as stored, as `resolveAppContext` describes. */
+/** The caller's context in the app `place` read, with the app's id as stored, as `resolveAppContext` describes; of a paused account, with `paused`. */
 async function contextIn(pool: Pool, me: Caller, place: Place | undefined, opts: { now?: () => Date }): Promise<AccessContext> {
+  const ctx = await contextOf(pool, me, place, opts);
+  const owner = place?.paused_owner;
+  return typeof owner === 'string' && place?.paused_why ? { ...ctx, paused: { ownerName: owner, why: place.paused_why } } : ctx;
+}
+
+async function contextOf(pool: Pool, me: Caller, place: Place | undefined, opts: { now?: () => Date }): Promise<AccessContext> {
   // Another account's app is indistinguishable from a missing one.
   if (!place || place.account_id !== me.accountId) throw notFound();
   const appId = place.app_id;

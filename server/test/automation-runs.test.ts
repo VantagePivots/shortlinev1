@@ -46,6 +46,17 @@ test('a load added: its farm unit\'s inventory is increased by its net, exactly,
   expect(await m.h.worker.drain()).toBe(0);
 });
 
+test('a run of a paused account is stopped and says why: no record is written and no email sent', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.loads, 'Add net to inventory', addNet(m));
+  await load(m, '80000.1');
+  await m.h.pool.query("update core.billing set state = 'paused', paused_why = 'unpaid' where account_id = $1", [m.ctx.accountId]);
+  expect(await m.h.worker.drain()).toBe(1);
+  const { rows } = await m.h.pool.query('select status, note, outcomes from core.automation_runs');
+  expect(rows).toEqual([{ status: 'stopped', note: 'This account is paused, so the automation did not run.', outcomes: [] }]);
+  expect(await exact(m, m.units, m.r.north.id, m.f.inventory)).toBe('1000');
+});
+
 test('a work order that comes to be Done is closed today, in the account\'s time zone, and written into Service History with its machine and total', async () => {
   const m = await buildFarm(makeHarness);
   await m.automate(m.orders, 'Close finished work orders', closeDone(m));

@@ -12,6 +12,7 @@ import { todayIn } from '@shortline/shared/forms';
 import type { AccessContext } from '../access/authorize.js';
 import { automationContext } from '../access/context.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
+import { RUN_PAUSED } from '@shortline/shared/billing';
 import { CapReached } from '../billing/counts.js';
 import { AppError } from '../errors.js';
 import { cellOf, type ExportValue } from '../export/rows.js';
@@ -126,13 +127,15 @@ export async function runClaimed(deps: WorkerDeps, run: ClaimedRun): Promise<voi
 async function carryOut(deps: WorkerDeps, run: ClaimedRun, progress: Progress): Promise<Ended | null> {
   const { pool, store } = deps;
   const { rows: [auto] } = await pool.query<{
-    app_id: string; table_id: string; name: string; enabled: boolean; definition: unknown; account_id: string; app_name: string; account_name: string;
+    app_id: string; table_id: string; name: string; enabled: boolean; definition: unknown; account_id: string; app_name: string; account_name: string; account_state: string | null;
   }>(
-    `select a.app_id, a.table_id, a.name, a.enabled, a.definition, p.account_id, p.name as app_name, c.name as account_name
+    `select a.app_id, a.table_id, a.name, a.enabled, a.definition, p.account_id, p.name as app_name, c.name as account_name,
+            (select state from core.billing where account_id = p.account_id) as account_state
        from core.automations a join core.apps p on p.id = a.app_id join core.accounts c on c.id = p.account_id where a.id = $1`,
     [run.automationId],
   );
   if (!auto) return null;
+  if (auto.account_state === 'paused') return { status: 'stopped', note: RUN_PAUSED };
   if (!auto.enabled) return { status: 'stopped', note: RUN_MESSAGES.off };
 
   const tables = new Map((await listTables(pool, auto.app_id)).map((t) => [t.id, t]));
