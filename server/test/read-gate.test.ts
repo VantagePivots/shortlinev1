@@ -1,0 +1,308 @@
+import { createServer, connect, type Server, type Socket } from 'node:net';
+import pg from 'pg';
+import { READS_AT_ONCE, READS_BUSY, READS_WAITING, READ_WAIT_MS, ReadGate } from '../src/records/readGate.js';
+import { HealthCheck } from '../src/health.js';
+import { createPool } from '../src/db.js';
+import { trackHarnesses, type Harness } from './harness.js';
+
+const makeHarness = trackHarnesses();
+/** A read that ends when the test says. */
+function held() { let end!: () => void; const done = new Promise<void>((r) => { end = r; }); return { read: () => done, end }; }
+
+test('one account runs four reads at once; a fifth waits its turn, in order, and another account does not wait', async () => {
+  const gate = new ReadGate({ waitMs: 60_000 });
+  const first = Array.from({ length: READS_AT_ONCE }, held);
+  const running = first.map((h) => gate.run('a', h.read));
+  const order: string[] = [];
+  const fifth = gate.run('a', async () => { order.push('fifth'); });
+  const sixth = gate.run('a', async () => { order.push('sixth'); });
+  expect(gate.load('a')).toEqual({ running: 4, waiting: 2 });
+  await gate.run('b', async () => { order.push('other account'); });
+  first[2]!.end();
+  await fifth;
+  first[0]!.end();
+  await sixth;
+  expect(order).toEqual(['other account', 'fifth', 'sixth']);
+  for (const h of first) h.end();
+  await Promise.all(running);
+  expect(gate.load('a')).toEqual({ running: 0, waiting: 0 });
+  // A read that throws gives its place back.
+  await expect(gate.run('a', async () => { throw new Error('boom'); })).rejects.toThrow('boom');
+  expect(gate.load('a')).toEqual({ running: 0, waiting: 0 });
+});
+
+// Waits the gate's own time limit, set to a twentieth of a second.
+test('a read that waited too long, or found the line full, is refused in words and takes no place', async () => {
+  const gate = new ReadGate({ atOnce: 1, waiting: 1, waitMs: 50 });
+  const h = held();
+  const running = gate.run('a', h.read);
+  const waits = gate.run('a', async () => 'late');
+  await expect(gate.run('a', async () => 'no room')).rejects.toMatchObject({ code: 'busy', message: READS_BUSY });
+  await expect(waits).rejects.toMatchObject({ code: 'busy', message: READS_BUSY });
+  expect(gate.load('a')).toEqual({ running: 1, waiting: 0 });
+  h.end();
+  await running;
+  expect(await gate.run('a', async () => 'fine')).toBe('fine');
+});
+
+test('the limits are the ones the server runs with, and the refusal is a 503 in words a person can act on', async () => {
+  expect([READS_AT_ONCE, READS_WAITING, READ_WAIT_MS]).toEqual([4, 20, 5_000]);
+  expect(READS_BUSY).toBe('Too many reads are running for this account right now. Try again in a moment.');
+  const gate = new ReadGate({ atOnce: 1, waiting: 0 });
+  const h = held();
+  const running = gate.run('a', h.read);
+  const refused = await gate.run('a', async () => 'x').catch((err: unknown) => err);
+  expect(refused).toMatchObject({ code: 'busy', status: 503, message: READS_BUSY });
+  h.end();
+  await running;
+});
+
+test('a read that fails before it starts, throws, or rejects gives its place to the next in line, and a value comes back as it was', async () => {
+  const gate = new ReadGate({ atOnce: 1, waitMs: 60_000 });
+  const h = held();
+  const running = gate.run('a', h.read);
+  const notAPromise = gate.run('a', (() => { throw new Error('at once'); }) as () => Promise<never>);
+  const rejects = gate.run('a', () => Promise.reject(new Error('later')));
+  const value = { rows: [1, 2] };
+  const last = gate.run('a', async () => value);
+  expect(gate.load('a')).toEqual({ running: 1, waiting: 3 });
+  h.end();
+  await expect(notAPromise).rejects.toThrow('at once');
+  await expect(rejects).rejects.toThrow('later');
+  expect(await last).toBe(value);
+  await running;
+  expect(gate.load('a')).toEqual({ running: 0, waiting: 0 });
+});
+
+// Waits the gate's own time limit, set to a twentieth of a second.
+test('a read that never ends keeps its place: the account\'s others are refused after the wait, another account is not held up', async () => {
+  const gate = new ReadGate({ atOnce: 2, waitMs: 50 });
+  const never = () => new Promise<never>(() => undefined);
+  void gate.run('a', never);
+  void gate.run('a', never);
+  const started = Date.now();
+  await expect(gate.run('a', async () => 'waited')).rejects.toMatchObject({ code: 'busy', message: READS_BUSY });
+  expect(Date.now() - started).toBeGreaterThanOrEqual(45);
+  expect(gate.load('a')).toEqual({ running: 2, waiting: 0 });
+  expect(await gate.run('b', async () => 'b reads')).toBe('b reads');
+  expect(gate.load('b')).toEqual({ running: 0, waiting: 0 });
+});
+
+test('an account with a hundred reads asked keeps four running and twenty waiting, refuses the rest at once, and another account goes straight in', async () => {
+  const gate = new ReadGate({ waitMs: 60_000 });
+  const holds = Array.from({ length: READS_AT_ONCE }, held);
+  const running = holds.map((h) => gate.run('a', h.read));
+  const ran: number[] = [];
+  const asked = Array.from({ length: 100 }, (_, i) => gate.run('a', async () => { ran.push(i); }).then(() => 'ran', (err: unknown) => err));
+  expect(gate.load('a')).toEqual({ running: READS_AT_ONCE, waiting: READS_WAITING });
+  expect(await gate.run('b', async () => 'b first')).toBe('b first');
+  for (const h of holds) h.end();
+  const answers = await Promise.all(asked);
+  await Promise.all(running);
+  expect(answers.slice(0, READS_WAITING)).toEqual(Array(READS_WAITING).fill('ran'));
+  for (const refused of answers.slice(READS_WAITING)) expect(refused).toMatchObject({ code: 'busy', message: READS_BUSY });
+  expect(ran).toEqual(Array.from({ length: READS_WAITING }, (_, i) => i));
+  expect(gate.load('a')).toEqual({ running: 0, waiting: 0 });
+});
+
+// Waits the gate's own time limit, set to a twentieth of a second.
+test('a caller that stops waiting costs a place in line only until its wait ends, and its read never starts', async () => {
+  const gate = new ReadGate({ atOnce: 1, waiting: 1, waitMs: 50 });
+  const h = held();
+  const running = gate.run('a', h.read);
+  let started = false;
+  // Nobody awaits this one, as when the person has left the page; its refusal is caught so nothing is left unhandled.
+  const abandoned = gate.run('a', async () => { started = true; });
+  abandoned.catch(() => undefined);
+  await expect(gate.run('a', async () => 'no room')).rejects.toMatchObject({ code: 'busy' });
+  await vi.waitFor(() => expect(gate.load('a')).toEqual({ running: 1, waiting: 0 }));
+  expect(await gate.run('a', async () => 'room again').catch(() => 'still full')).toBe('still full');
+  h.end();
+  await running;
+  expect(started).toBe(false);
+  expect(await gate.run('a', async () => 'fine')).toBe('fine');
+});
+
+test('the gate keeps nothing for an account that has no reads running or waiting', async () => {
+  const gate = new ReadGate({ atOnce: 1, waiting: 1, waitMs: 20 });
+  const kept = () => (gate as unknown as { accounts: Map<string, unknown> }).accounts.size;
+  for (let i = 0; i < 200; i++) await gate.run(`account-${i}`, async () => i);
+  await Promise.all(Array.from({ length: 50 }, (_, i) => gate.run(`thrown-${i}`, async () => { throw new Error('x'); }).catch(() => undefined)));
+  const h = held();
+  const running = gate.run('timed-out', h.read);
+  await gate.run('timed-out', async () => 'late').catch(() => undefined);
+  await gate.run('timed-out', async () => 'full').catch(() => undefined);
+  expect(kept()).toBe(1);
+  h.end();
+  await running;
+  expect(kept()).toBe(0);
+  expect(gate.load('never seen')).toEqual({ running: 0, waiting: 0 });
+  expect(kept()).toBe(0);
+});
+
+test('a gate refuses limits that could not work', () => {
+  for (const bad of [{ atOnce: 0 }, { atOnce: 1.5 }, { waiting: -1 }, { waitMs: 0 }, { waitMs: Number.NaN }]) {
+    expect(() => new ReadGate(bad)).toThrow(/must be/);
+  }
+  expect(() => new ReadGate({ waiting: 0 })).not.toThrow();
+});
+
+/** The harness's own database, as a URL a connection of its own can use. */
+async function databaseUrl(h: Harness): Promise<string> {
+  const url = new URL(process.env.TEST_DATABASE_URL ?? 'postgres://shortline:shortline@localhost:5432/shortline');
+  url.pathname = '/' + (await h.pool.query('select current_database() as n')).rows[0].n;
+  return url.toString();
+}
+
+/** The health check's connections to the harness's database, as the server lists them. */
+async function healthBackends(h: Harness): Promise<number[]> {
+  const { rows } = await h.pool.query(
+    `select pid from pg_stat_activity where datname = current_database() and application_name = 'shortline health check' order by pid`);
+  return rows.map((r: { pid: number }) => r.pid);
+}
+
+/**
+ * A connection-level stand-in between the health check and Postgres: it passes bytes both ways until `stall()`, after
+ * which it holds them, as a network that has stopped answering does. `silent` accepts connections and never answers.
+ */
+async function relay(target: { host: string; port: number } | 'silent') {
+  const sockets = new Set<Socket>();
+  let stalled = false;
+  const server: Server = createServer((client) => {
+    sockets.add(client);
+    client.on('close', () => sockets.delete(client));
+    client.on('error', () => undefined);
+    if (target === 'silent') return;
+    const upstream = connect(target.port, target.host);
+    sockets.add(upstream);
+    upstream.on('close', () => { sockets.delete(upstream); client.destroy(); });
+    upstream.on('error', () => undefined);
+    client.on('close', () => upstream.destroy());
+    client.on('data', (b) => { if (!stalled) upstream.write(b); });
+    upstream.on('data', (b) => { if (!stalled) client.write(b); });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const port = (server.address() as { port: number }).port;
+  return {
+    port,
+    stall() { stalled = true; },
+    /** Bytes flow again, for connections made from now on; what was held is gone, as on a network that dropped it. */
+    resume() { stalled = false; for (const s of sockets) s.destroy(); },
+    async close() {
+      for (const s of sockets) s.destroy();
+      await new Promise<void>((r) => server.close(() => r()));
+    },
+  };
+}
+
+test('the health check has a connection of its own: it answers while every connection of a pool is taken, and says so when the database is gone', async () => {
+  const h = await makeHarness();
+  const url = await databaseUrl(h);
+  const pool = createPool(url);
+  const health = new HealthCheck(url);
+  try {
+    const taken = await Promise.all(Array.from({ length: 10 }, () => pool.connect()));
+    let waiting: Promise<unknown> | undefined;
+    try {
+      // The pool has nothing left: a statement asked of it waits.
+      waiting = pool.query('select 1');
+      expect(pool.waitingCount).toBe(1);
+      expect(await health.ok()).toBe(true);
+    } finally {
+      for (const c of taken) c.release();
+    }
+    await waiting;
+  } finally {
+    await health.close();
+    await pool.end();
+  }
+  const gone = new HealthCheck('postgres://nobody:nothing@127.0.0.1:1/none', 200);
+  expect(await gone.ok()).toBe(false);
+  await gone.close();
+});
+
+test('the health check keeps one connection: checks reuse it, two at once share one, and once closed it holds none', async () => {
+  const h = await makeHarness();
+  const health = new HealthCheck(await databaseUrl(h));
+  try {
+    // Two asks before any connection exists make one connection between them.
+    expect(await Promise.all([health.ok(), health.ok()])).toEqual([true, true]);
+    const once = await healthBackends(h);
+    expect(once.length).toBe(1);
+    // Two asks while one is out share its answer: one select between them.
+    const selects = vi.spyOn(pg.Client.prototype, 'query');
+    try {
+      expect(await Promise.all([health.ok(), health.ok()])).toEqual([true, true]);
+      expect(selects).toHaveBeenCalledTimes(1);
+    } finally {
+      selects.mockRestore();
+    }
+    expect(await healthBackends(h)).toEqual(once);
+  } finally {
+    await health.close();
+  }
+  await vi.waitFor(async () => expect(await healthBackends(h)).toEqual([]));
+  expect(await health.ok()).toBe(false);
+  expect(await healthBackends(h)).toEqual([]);
+});
+
+test('a connection the database ended is dropped and made again at the next ask, which still answers yes', async () => {
+  const h = await makeHarness();
+  const health = new HealthCheck(await databaseUrl(h));
+  try {
+    expect(await health.ok()).toBe(true);
+    const [before] = await healthBackends(h);
+    // Asked again at once, before the client has heard its connection end: the check makes a new one and answers yes.
+    await h.pool.query('select pg_terminate_backend($1)', [before]);
+    expect(await health.ok()).toBe(true);
+    const [after] = await healthBackends(h);
+    expect(after).toBeDefined();
+    expect(after).not.toBe(before);
+    // Asked again once the end has been heard.
+    await h.pool.query('select pg_terminate_backend($1)', [after]);
+    await vi.waitFor(async () => expect(await healthBackends(h)).not.toContain(after));
+    expect(await health.ok()).toBe(true);
+    expect((await healthBackends(h)).length).toBe(1);
+  } finally {
+    await health.close();
+  }
+});
+
+// Waits the health check's own time limit, set to a fifth of a second.
+test('a check that hangs answers no within its own time limit, both callers of one hung check are answered, and the next ask connects again', async () => {
+  const silent = await relay('silent');
+  const hung = new HealthCheck(`postgres://shortline:shortline@127.0.0.1:${silent.port}/shortline`, 200);
+  try {
+    const started = Date.now();
+    expect(await Promise.all([hung.ok(), hung.ok()])).toEqual([false, false]);
+    expect(Date.now() - started).toBeLessThan(1_500);
+  } finally {
+    await hung.close();
+    await silent.close();
+  }
+
+  const h = await makeHarness();
+  const db = new URL(await databaseUrl(h));
+  const between = await relay({ host: db.hostname, port: Number(db.port || 5432) });
+  db.hostname = '127.0.0.1';
+  db.port = String(between.port);
+  const health = new HealthCheck(db.toString(), 200);
+  try {
+    expect(await health.ok()).toBe(true);
+    // The network stops answering after the connection is made: the select is sent and nothing comes back.
+    between.stall();
+    const started = Date.now();
+    expect(await health.ok()).toBe(false);
+    expect(Date.now() - started).toBeLessThan(1_500);
+    await vi.waitFor(async () => expect(await healthBackends(h)).toEqual([]));
+    // The stalled connection was dropped; the next ask tries a new one, which also hangs, and also answers no in time.
+    expect(await health.ok()).toBe(false);
+    // The network answers again: the same check connects anew.
+    between.resume();
+    expect(await health.ok()).toBe(true);
+    await vi.waitFor(async () => expect((await healthBackends(h)).length).toBe(1));
+  } finally {
+    await health.close();
+    await between.close();
+  }
+});
