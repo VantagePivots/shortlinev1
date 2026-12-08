@@ -62,10 +62,18 @@ const isPool = (db: Db): db is Pool => db instanceof pg.Pool;
 /** Whether `db` is a client inside a transaction `withTransaction` or `transactionOn` opened. */
 export const inTransaction = (db: Db): boolean => !isPool(db) && open.has(db);
 
+/** The clients whose last rollback failed, with its error: a connection that may still be in a transaction. */
+const unsound = new WeakMap<PoolClient, Error>();
+
 /**
  * Runs `fn` in a transaction on a connection the caller holds and that is in no transaction: begun here, committed when
  * `fn` resolves, rolled back when it throws. The connection stays the caller's, with whatever its session holds (an
  * advisory lock). `withTransaction` given that client while `fn` runs joins the transaction.
+ *
+ * A statement that failed inside aborts the transaction even when `fn` caught its error and resolved: Postgres then
+ * answers the commit by rolling back, and this throws, so nothing is reported kept that was not. A rollback that itself
+ * fails leaves the connection in doubt; what `fn` threw is still what is thrown, and `withTransaction` gives such a
+ * connection back to the pool to be closed, not reused.
  */
 export async function transactionOn<T>(client: PoolClient, fn: (c: PoolClient) => Promise<T>): Promise<T> {
   if (open.has(client)) throw new Error('a transaction is already open on this client');
@@ -74,11 +82,14 @@ export async function transactionOn<T>(client: PoolClient, fn: (c: PoolClient) =
   try {
     const result = await fn(client);
     open.delete(client);
-    await client.query('commit');
+    const ended = await client.query('commit');
+    if (ended.command !== 'COMMIT') throw new Error('The transaction was rolled back: a statement in it had failed');
     return result;
   } catch (err) {
     open.delete(client);
-    await client.query('rollback').catch(() => undefined);
+    await client.query('rollback').catch((failed: unknown) => {
+      unsound.set(client, failed instanceof Error ? failed : new Error('the rollback failed'));
+    });
     throw err;
   }
 }
@@ -99,7 +110,10 @@ export async function withTransaction<T>(db: Db, fn: (c: PoolClient) => Promise<
   try {
     return await transactionOn(client, fn);
   } finally {
-    client.release();
+    const failed = unsound.get(client);
+    unsound.delete(client);
+    // Released with an error, the pool closes the connection instead of giving it out again.
+    client.release(failed);
   }
 }
 
