@@ -219,4 +219,16 @@ test('an email goes to the person a field holds; an empty field, and a person no
   await m.h.worker.drain();
   expect(await last(m)).toEqual(['failed', ['failed: Assigned to names someone who is no longer in this app.']]);
   expect(m.h.mailer.sent.length).toBe(sent);
+
+  // A stored address the rule refuses is refused, as a typed one is; a person whose account is gone reads as empty.
+  await m.h.pool.query(`update core.users set email = 'a,b@c.com' where id = $1`, [dana.userId]);
+  await order(m, { [who]: dana.userId });
+  const refused = m.h.mailer.sent.length;
+  await m.h.worker.drain();
+  expect(await last(m)).toEqual(['failed', ['failed: Assigned to holds "a,b@c.com", which is not an email address.']]);
+  expect(m.h.mailer.sent.length).toBe(refused);
+  await order(m, { [who]: dana.userId });
+  await m.h.pool.query('delete from core.users where id = $1', [dana.userId]);
+  await m.h.worker.drain();
+  expect(await last(m)).toEqual(['failed', ['failed: Assigned to is empty on this record, so there was no one to send to.']]);
 });

@@ -7,7 +7,7 @@ import {
 } from '@shortline/shared/automations';
 import { FIELD_GONE_NAME } from '@shortline/shared/filter';
 import { echoText } from '@shortline/shared/formula';
-import { peopleOfApp } from '../accounts/people.js';
+import { emailInApp } from '../accounts/people.js';
 import type { ExportValue } from '../export/rows.js';
 import type { MailMessage } from '../mail/mailer.js';
 import type { WorkerDeps } from './worker.js';
@@ -49,13 +49,6 @@ function cut(text: string, max: number): string {
   return text.length <= max ? text : Array.from(text).slice(0, max).join('');
 }
 
-/** The email of a person of the app (the owner, an App admin or a holder of a role), or null for anyone else. */
-async function emailInApp(pool: WorkerDeps['pool'], accountId: string, appId: string, userId: string): Promise<string | null> {
-  if (!(await peopleOfApp(pool, accountId, appId, [userId])).has(userId.toLowerCase())) return null;
-  const { rows } = await pool.query<{ email: string }>('select email::text as email from core.users where id = $1 and account_id = $2', [userId, accountId]);
-  return rows[0]?.email ?? null;
-}
-
 /**
  * Sends the action's email to each address not yet sent to for this run. Answers the outcome; it throws only what the
  * worker tries again (`busy`), and `RunTakenAgain` when another delivery has the run, whose result is then not this one's.
@@ -84,6 +77,7 @@ export async function sendEmail(deps: WorkerDeps, job: MailJob): Promise<RunOutc
       if (held === null || held === undefined || typeof held !== 'object' || Array.isArray(held)) return outcome('failed', runWords.noPerson(name));
       const email = await emailInApp(pool, job.accountId, job.appId, held.id);
       if (email === null) return outcome('failed', runWords.personGone(name));
+      if (!isEmailAddress(email)) return outcome('failed', runWords.badAddress(name, echoText(email)));
       address = email;
     }
     const key = address.toLowerCase();

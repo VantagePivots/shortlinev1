@@ -57,6 +57,19 @@ export async function peopleOfApp(q: Queryable, accountId: string, appId: string
   return new Set((await namesInApp(q, accountId, appId, ids)).keys());
 }
 
+/** The email of this user if they are one of the app's people (as `appPeople` lists them, by the same rule), in one statement; null for anyone else. */
+export async function emailInApp(q: Queryable, accountId: string, appId: string, userId: string): Promise<string | null> {
+  if (!isUuid(accountId) || !isUuid(appId) || !isUuid(userId)) return null;
+  const { rows } = await q.query<{ email: string }>(
+    `select u.email::text as email
+     from core.apps a
+     join core.users u on u.account_id = a.account_id
+     where a.id = $2 and a.account_id = $1 and u.id = $3 and ${HAS_PLACE}`,
+    [accountId, appId, userId.toLowerCase()],
+  );
+  return rows[0]?.email ?? null;
+}
+
 /**
  * The person's place in the app (`AppMember.role`) as SQL over the `core.users` alias `u`, the app id bound at `$app`:
  * 'owner', 'admin', the id of the role they hold, or null.
