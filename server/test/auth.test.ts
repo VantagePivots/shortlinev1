@@ -91,7 +91,9 @@ test('sign-up email is trimmed, at most 254 characters and free of NUL', async (
   const h = await makeHarness();
   // 254 characters that mail can be sent to: a local part of at most 64, then the domain's labels.
   const at254 = `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(254 - 64 - 1 - 64 - 64 - '.example.com'.length)}.example.com`;
-  for (const email of [`${'a'.repeat(255 - '@example.com'.length)}@example.com`, 'ben\u0000@example.com', 'nope']) {
+  // One character over, and only its length is wrong: the local part is within 64 and every label is one mail can go to.
+  const at255 = `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(255 - 64 - 1 - 64 - 64 - '.example.com'.length)}.example.com`;
+  for (const email of [at255, 'ben\u0000@example.com', 'nope']) {
     const res = await signup(h, { email });
     expect(res.statusCode, email).toBe(422);
     expect(res.json().error.fields, email).toEqual({ email: 'Enter a valid email address' });

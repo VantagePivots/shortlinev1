@@ -155,7 +155,9 @@ test('an invitation is kept when its mail cannot be sent, and the mail is sent w
 test('an invitation email over 254 characters or containing NUL is refused, and accepting checks the password length', async () => {
   const h = await makeHarness();
   const owner = await h.signUpVerified('owner@example.com');
-  for (const email of [`${'a'.repeat(255 - '@example.com'.length)}@example.com`, 'sam\u0000@example.com']) {
+  // 255 characters, refused for its length alone: the local part is within 64 and every label is one mail can go to.
+  const at255 = `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(255 - 64 - 1 - 64 - 64 - '.example.com'.length)}.example.com`;
+  for (const email of [at255, 'sam\u0000@example.com']) {
     const res = await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: owner.cookie }, payload: { email } });
     expect(res.statusCode).toBe(422);
     expect(res.json().error.fields).toEqual({ email: 'Enter a valid email address' });

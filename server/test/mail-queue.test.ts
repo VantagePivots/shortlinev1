@@ -1,5 +1,5 @@
 import { MAIL_WAITS, MailWorker, queueMail } from '../src/mail/queue.js';
-import { SmtpRefused, type Mailer } from '../src/mail/mailer.js';
+import { SmtpRefused, type MailMessage, type Mailer } from '../src/mail/mailer.js';
 import { withTransaction } from '../src/db.js';
 import { trackHarnesses, type Harness } from './harness.js';
 
@@ -9,6 +9,12 @@ const rows = async (h: Harness) => (await h.pool.query<{ kind: string; status: s
   'select kind, status, attempts, body, last_error from core.mail order by id')).rows;
 const signup = (h: Harness, email: string) => h.app.inject({ method: 'POST', url: '/api/auth/signup', payload: { email, password: 'correct horse 1', accountName: 'Calaway Farms' } });
 const letter = { kind: 'notice' as const, accountId: null, to: 'dana@example.com', subject: 'Hello', text: 'A line.' };
+/** A log that keeps every line it is given, with its level. */
+const recording = () => {
+  const lines: unknown[][] = [];
+  return { lines, log: { warn: (...args: unknown[]) => { lines.push(['warn', ...args]); }, error: (...args: unknown[]) => { lines.push(['error', ...args]); } } };
+};
+const ids = async (h: Harness) => (await h.pool.query<{ id: string }>('select id::text as id from core.mail order by id')).rows.map((r) => r.id);
 
 test('mail is written with its cause and sent only by the worker; a cause that is undone leaves no mail', async () => {
   const h = await makeHarness();
@@ -58,10 +64,103 @@ test('a refused mail waits and is tried again after 1, 5 and 30 minutes, 2 and 6
 test('an address the provider refuses for good is given up at once', async () => {
   const h = await makeHarness();
   const gone: Mailer = { send: async () => { throw new SmtpRefused('550 5.1.1 no such user', true); } };
-  const worker = new MailWorker({ pool: h.pool, mailer: gone, log: quiet });
+  const { lines, log } = recording();
+  const worker = new MailWorker({ pool: h.pool, mailer: gone, log });
   await queueMail(h.pool, letter);
   expect(await worker.drain()).toBe(0);
   expect(await rows(h)).toMatchObject([{ status: 'failed', attempts: 1, last_error: '550 5.1.1 no such user' }]);
+  // The log names the mail by its id and kind, never by its address, subject or text.
+  expect(lines).toEqual([['error', { mailId: (await ids(h))[0], kind: 'notice', attempts: 1 }, 'mail given up']]);
+});
+
+test('a mailer that never answers holds no mail up: that one is tried again later, the next is sent, and the log names the mail only', async () => {
+  const h = await makeHarness();
+  const sent: MailMessage[] = [];
+  const stalls: Mailer = { send: (msg) => (msg.to === 'dana@example.com' ? new Promise<void>(() => undefined) : (sent.push(msg), Promise.resolve())) };
+  const { lines, log } = recording();
+  const worker = new MailWorker({ pool: h.pool, mailer: stalls, log, sendTimeoutMs: 20 });
+  await queueMail(h.pool, letter);
+  await queueMail(h.pool, { ...letter, to: 'sam@example.com', subject: 'Second' });
+  expect(await worker.drain()).toBe(1);
+  expect(sent.map((m) => m.subject)).toEqual(['Second']);
+  expect(await rows(h)).toMatchObject([
+    { status: 'queued', attempts: 1, body: 'A line.', last_error: 'The mailer did not answer in time' },
+    { status: 'sent', attempts: 1, body: '' },
+  ]);
+  expect(lines).toEqual([['warn', { mailId: (await ids(h))[0], kind: 'notice', attempts: 1 }, 'mail not sent, will try again']]);
+});
+
+test('a worker that is not started sends nothing when nudged; started, it sends at once, on a nudge and every 15 seconds; stopped, it lets the mail in hand be noted and takes no other', async () => {
+  const h = await makeHarness();
+  const sent: string[] = [];
+  let hold = false;
+  let entered: () => void = () => undefined;
+  let release: () => void = () => undefined;
+  const holding: Mailer = {
+    send: async (msg) => {
+      if (hold) {
+        const go = new Promise<void>((r) => { release = r; });
+        entered();
+        await go;
+      }
+      sent.push(msg.subject);
+    },
+  };
+  const begins = () => new Promise<void>((r) => { entered = r; });
+  const statuses = async () => (await rows(h)).map((r) => r.status);
+  const worker = new MailWorker({ pool: h.pool, mailer: holding, log: quiet });
+  const intervals = vi.spyOn(globalThis, 'setInterval');
+  const clears = vi.spyOn(globalThis, 'clearInterval');
+  try {
+    await queueMail(h.pool, { ...letter, subject: 'A' });
+    // Not started: a nudge starts no pass, so a stop has nothing to wait for.
+    worker.nudge();
+    await worker.stop();
+    expect([sent, await statuses()]).toEqual([[], ['queued']]);
+
+    // Started: a pass at once, for what is waiting; a mail queued and nudged while it sends is sent in the same pass.
+    hold = true;
+    let inSend = begins();
+    worker.start();
+    const timer = intervals.mock.results.at(-1)!.value as ReturnType<typeof setInterval>;
+    expect([intervals.mock.calls.at(-1)![1], timer.hasRef()]).toEqual([15_000, false]);
+    await inSend;
+    await queueMail(h.pool, { ...letter, subject: 'B' });
+    worker.nudge();
+    inSend = begins();
+    release();
+    await inSend;
+    // Stopping while B is in hand: the stop waits for it to be noted, and the timer is cleared.
+    let stopped = false;
+    const stopping = worker.stop().then(() => { stopped = true; });
+    await new Promise((r) => setImmediate(r));
+    expect(stopped).toBe(false);
+    release();
+    await stopping;
+    expect(clears.mock.calls.some((c) => c[0] === timer)).toBe(true);
+    expect([sent, await statuses()]).toEqual([['A', 'B'], ['sent', 'sent']]);
+
+    // Stopped: a nudge starts nothing.
+    hold = false;
+    await queueMail(h.pool, { ...letter, subject: 'C' });
+    worker.nudge();
+    await worker.stop();
+    expect([sent, await statuses()]).toEqual([['A', 'B'], ['sent', 'sent', 'queued']]);
+
+    // Started again, its first pass sends C; the poll's own call is a nudge.
+    worker.start(3_600_000);
+    expect(await worker.drain()).toBe(1);
+    await queueMail(h.pool, { ...letter, subject: 'D' });
+    (intervals.mock.calls.at(-1)![0] as () => void)();
+    expect(await worker.drain()).toBe(1);
+    await worker.stop();
+    expect([sent, await statuses()]).toEqual([['A', 'B', 'C', 'D'], ['sent', 'sent', 'sent', 'sent']]);
+  } finally {
+    release();
+    await worker.stop();
+    intervals.mockRestore();
+    clears.mockRestore();
+  }
 });
 
 test('a mail left half sent by a server that stopped is sent again ten minutes later, once; two workers never send one mail', async () => {
