@@ -2,8 +2,9 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AppDef } from '@shortline/shared';
-import { inviteSentAgain } from '@shortline/shared/auth';
+import { inviteSentAgain, inviteTakenBack } from '@shortline/shared/auth';
 import { api, ApiFailure, formErrors, UNEXPECTED } from '../api/client';
+import { ConfirmDialog } from '../tables/Dialogs';
 import { holdProps } from '../tables/hold';
 import { FormAlert, TextField } from '../ui';
 
@@ -50,7 +51,8 @@ function InviteForm({ onSending, quiet }: { onSending(): void; quiet: number }) 
       <TextField label="Invite by email" type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} error={errors.fields.email} />
       <TextField label="Name" autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} error={errors.fields.name} />
       <FormAlert message={errors.general} />
-      {sentTo ? <p role="status">Invitation sent to {sentTo}.</p> : null}
+      {/* There from the start, so its words are read out when they come. */}
+      <p role="status" aria-label="Invitation" className="members-status">{sentTo ? `Invitation sent to ${sentTo}.` : ''}</p>
       <button type="submit" {...holdProps(invite.isPending)}>Invite</button>
     </form>
   );
@@ -58,8 +60,9 @@ function InviteForm({ onSending, quiet }: { onSending(): void; quiet: number }) 
 
 /**
  * The account's people, for its owner: who is in it and who is still invited, the way to each app's people, and
- * invitations. Beside a person who has not joined, `Send again` sends the invitation again; a refusal is said in a new
- * alert each time, and the people are read again.
+ * invitations. Beside a person who has not joined, `Send again` sends the invitation again and `Take back` (after a
+ * question) takes it back with everything it gave; the two are never out at once. A refusal is said in a new alert each
+ * time, and the people are read again.
  */
 export function MembersPanel({ apps }: { apps: AppDef[] }) {
   const queryClient = useQueryClient();
@@ -69,8 +72,10 @@ export function MembersPanel({ apps }: { apps: AppDef[] }) {
   // Bumped when an invitation is sent again, so the form's own line goes: one thing is said at a time.
   const [quiet, setQuiet] = useState(0);
   const [refusal, setRefusal] = useState<{ n: number; message: string } | null>(null);
-  // The person whose invitation is being sent again; every `Send again` is held while one is out.
-  const [sending, setSending] = useState<string | null>(null);
+  // True while an invitation is being sent again or taken back: every button of the panel's people is held.
+  const [sending, setSending] = useState(false);
+  // The person whose invitation the question is about, and whether its answer is out.
+  const [asking, setAsking] = useState<Member | null>(null);
   const out = useRef(false);
   const pressed = useRef<HTMLElement | null>(null);
 
@@ -78,12 +83,12 @@ export function MembersPanel({ apps }: { apps: AppDef[] }) {
     if (out.current) return;
     out.current = true;
     pressed.current = button;
-    setSending(m.userId);
+    setSending(true);
     setSaid(null);
+    setRefusal(null);
     setQuiet((n) => n + 1);
     try {
       await api('POST', `/api/account/invites/${encodeURIComponent(m.userId)}/resend`);
-      setRefusal(null);
       setSaid(inviteSentAgain(m.email));
     } catch (err) {
       setRefusal((r) => ({ n: (r?.n ?? 0) + 1, message: err instanceof ApiFailure ? err.message : UNEXPECTED }));
@@ -91,7 +96,28 @@ export function MembersPanel({ apps }: { apps: AppDef[] }) {
       void queryClient.invalidateQueries({ queryKey: MEMBERS_KEY });
     } finally {
       out.current = false;
-      setSending(null);
+      setSending(false);
+    }
+  }
+
+  async function takeBack(m: Member) {
+    if (out.current) return;
+    out.current = true;
+    setSending(true);
+    setSaid(null);
+    setRefusal(null);
+    setQuiet((n) => n + 1);
+    try {
+      await api('DELETE', `/api/account/invites/${encodeURIComponent(m.userId)}`);
+      setSaid(inviteTakenBack(m.email));
+    } catch (err) {
+      setRefusal((r) => ({ n: (r?.n ?? 0) + 1, message: err instanceof ApiFailure ? err.message : UNEXPECTED }));
+    } finally {
+      // Taken back or refused, the person may be gone, or have joined: the people are read again.
+      void queryClient.invalidateQueries({ queryKey: MEMBERS_KEY });
+      setAsking(null);
+      out.current = false;
+      setSending(false);
     }
   }
 
@@ -119,7 +145,9 @@ export function MembersPanel({ apps }: { apps: AppDef[] }) {
             {m.pending && !m.isOwner ? (
               <div className="actions member-actions">
                 <button type="button" aria-label={`Send again: the invitation to ${m.email}`}
-                  onClick={(e) => void sendAgain(m, e.currentTarget)} {...holdProps(sending !== null)}>Send again</button>
+                  onClick={(e) => void sendAgain(m, e.currentTarget)} {...holdProps(sending)}>Send again</button>
+                <button type="button" className="danger" aria-label={`Take back: the invitation to ${m.email}`}
+                  onClick={(e) => { if (out.current) return; pressed.current = e.currentTarget; setAsking(m); }} {...holdProps(sending)}>Take back</button>
               </div>
             ) : null}
           </li>
@@ -127,13 +155,17 @@ export function MembersPanel({ apps }: { apps: AppDef[] }) {
       </ul>
       {refusal ? <p key={refusal.n} role="alert" className="form-alert">{refusal.message}</p> : null}
       {/* There from the start, so its words are read out when they come. */}
-      <p role="status" className="members-status">{said}</p>
+      <p role="status" aria-label="Invitations" className="members-status">{said}</p>
       {apps.length > 0 ? (
         <div className="actions member-apps">
           {apps.map((app) => <Link key={app.id} className="button" to={`/apps/${encodeURIComponent(app.id)}/people`}>{`People of ${app.name}`}</Link>)}
         </div>
       ) : null}
-      <InviteForm quiet={quiet} onSending={() => setSaid(null)} />
+      <InviteForm quiet={quiet} onSending={() => { setSaid(null); setRefusal(null); }} />
+      {asking ? (
+        <ConfirmDialog question={`Take back the invitation of ${asking.email}?`} confirmLabel="Take back" busy={sending}
+          onConfirm={() => void takeBack(asking)} onCancel={() => setAsking(null)} />
+      ) : null}
     </section>
   );
 }

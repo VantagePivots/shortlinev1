@@ -147,6 +147,25 @@ test('Import sends the number shown, is held and says so while it is out, and la
   expect(screen.getByRole('link', { name: 'Import another file' })).toHaveAttribute('href', '/tables/t12/import');
 });
 
+test('an Import the server takes thirty-one seconds to answer is shown as done, not as a lost connection', async () => {
+  plainFakeTimers();
+  try {
+    const routes = { ...base, 'POST /api/imports/imp1/run': { body: doneImport } };
+    const gate = mockApiGated(routes, ['POST /api/imports/imp1/run']);
+    renderApp(<App />, '/imports/imp1/check');
+    const button = await screen.findByRole('button', { name: 'Import the 3,988 ready records' });
+    await act(async () => { button.click(); });
+    await act(() => vi.advanceTimersByTimeAsync(31_000));
+    expect(screen.queryByText("Can't reach Shortline. Check your connection and try again.")).toBeNull();
+    routes['GET /api/imports/imp1'] = { body: doneImport };
+    gate('POST /api/imports/imp1/run').release();
+    expect(await afterTurns(() => screen.getByRole('heading', { name: 'Import finished' }))).toBeInTheDocument();
+    expect(screen.queryByText("Can't reach Shortline. Check your connection and try again.")).toBeNull();
+  } finally {
+    realTimers();
+  }
+});
+
 test('a run the server finds no line ready for says so in its words and offers the way back to matching, never a retry that cannot work', async () => {
   const gate = mockApiGated({ ...base, 'POST /api/imports/imp1/run': error(409, 'conflict', IMPORT_MESSAGES.noneReady) }, ['POST /api/imports/imp1/run']);
   renderApp(<App />, '/imports/imp1/check');

@@ -30,10 +30,14 @@ export const importKey = (importId: string) => ['import', importId] as const;
 export const importUploadPath = (place: ImportPlace): string =>
   ('tableId' in place ? `/api/tables/${seg(place.tableId)}/imports` : `/api/apps/${seg(place.appId)}/imports`);
 export const fetchImport = (importId: string) => api<ImportView>('GET', importPath(importId));
+/** What an import's requests that read the whole file wait for an answer: five minutes, where others wait thirty seconds. */
+const READS_A_FILE = { timeoutMs: 300_000 };
 export const setImportSource = (importId: string, input: ImportSourceInput) =>
-  api<ImportView>('PUT', `${importPath(importId)}/source`, input);
-export const checkImport = (importId: string, input: ImportCheckInput) => api<ImportView>('POST', `${importPath(importId)}/check`, input);
-export const runImport = (importId: string, input: ImportRunInput) => api<ImportView>('POST', `${importPath(importId)}/run`, input);
+  api<ImportView>('PUT', `${importPath(importId)}/source`, input, READS_A_FILE);
+export const checkImport = (importId: string, input: ImportCheckInput) =>
+  api<ImportView>('POST', `${importPath(importId)}/check`, input, READS_A_FILE);
+export const runImport = (importId: string, input: ImportRunInput) =>
+  api<ImportView>('POST', `${importPath(importId)}/run`, input, READS_A_FILE);
 /**
  * Reads the import afresh into the cache, with a request of its own, and gives it; null when it could not be read, or
  * when `held` (`sameCache`) says the cache is no longer the one the caller's request went out from: then nothing is read.
