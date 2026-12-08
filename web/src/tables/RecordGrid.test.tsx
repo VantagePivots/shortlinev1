@@ -241,7 +241,7 @@ test('two cells of one record edited before the first answer wait their turn and
 
   release(json(200, { ...record(1, { f_name: 'A', [YEAR_ID]: 2001 }), version: 2 }));
   await vi.waitFor(() => expect(patches()).toHaveLength(2));
-  expect(JSON.parse(String(patches()[1]?.[1]?.body))).toEqual({ version: 2, values: { [YEAR_ID]: 1999 } });
+  expect(JSON.parse(String(patches()[1]?.[1]?.body))).toEqual({ version: 2, values: { [YEAR_ID]: '1999' } });
   await new Promise((r) => setTimeout(r, 50));
   expect(patches()).toHaveLength(2);
 });
@@ -556,7 +556,7 @@ test('5 then 7 with the second save failing: the cell keeps 7 marked Not saved, 
   const bodies = patchesAnswered(async (index, body) => {
     if (index === 0) await new Promise<void>((resolve) => { gate.release = resolve; });
     if (index === 1) return failed500();
-    return JSON.stringify({ ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: body.values[YEAR_ID] as number }), version: index + 2 });
+    return JSON.stringify({ ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: Number(body.values[YEAR_ID]) }), version: index + 2 });
   });
   renderApp(<RecordGrid table={table} />);
   const { user, input } = await editYear('5');
@@ -571,7 +571,7 @@ test('5 then 7 with the second save failing: the cell keeps 7 marked Not saved, 
 
   await user.tab();
   await vi.waitFor(() => expect(bodies).toHaveLength(3));
-  expect(bodies[2]?.values).toEqual({ [YEAR_ID]: 7 });
+  expect(bodies[2]?.values).toEqual({ [YEAR_ID]: '7' });
   await vi.waitFor(() => expect(screen.queryByText('Not saved')).not.toBeInTheDocument());
   expect(input).toHaveValue('7');
   await new Promise((r) => setTimeout(r, 20));
@@ -834,7 +834,7 @@ const BUSY = 'Someone else is changing this app. Try again.';
 test('a busy answer leaves the cell editable and marked Not saved, with Try saving again and no Reload', async () => {
   const bodies = patchesAnswered((index, body) => (index === 0
     ? json(503, { error: { code: 'busy', message: BUSY } })
-    : JSON.stringify({ ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: body.values[YEAR_ID] as number }), version: 2 })));
+    : JSON.stringify({ ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: Number(body.values[YEAR_ID]) }), version: 2 })));
   renderApp(<RecordGrid table={table} />);
   const { user, input } = await editYear('2020');
   expect(await screen.findByRole('alert')).toHaveTextContent(BUSY);
@@ -843,7 +843,7 @@ test('a busy answer leaves the cell editable and marked Not saved, with Try savi
   expect(screen.queryByRole('button', { name: 'Reload' })).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Try saving again' }));
   await vi.waitFor(() => expect(bodies).toHaveLength(2));
-  expect(bodies[1]?.values).toEqual({ [YEAR_ID]: 2020 });
+  expect(bodies[1]?.values).toEqual({ [YEAR_ID]: '2020' });
   await vi.waitFor(() => expect(screen.queryByText('Not saved')).not.toBeInTheDocument());
 });
 
@@ -892,7 +892,7 @@ test('busy, then a lost connection, then a success: the last typed value is save
   const bodies = patchesAnswered((index, body) => {
     if (index === 0) return json(503, { error: { code: 'busy', message: BUSY } });
     if (index === 1) return Promise.reject(new Error('offline'));
-    return JSON.stringify({ ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: body.values[YEAR_ID] as number }), version: 2 });
+    return JSON.stringify({ ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: Number(body.values[YEAR_ID]) }), version: 2 });
   });
   renderApp(<RecordGrid table={table} />);
   const { user, input } = await editYear('2020');
@@ -904,7 +904,7 @@ test('busy, then a lost connection, then a success: the last typed value is save
   expect(input).toHaveAccessibleDescription('Not saved');
   await user.click(screen.getByRole('button', { name: 'Try saving again' }));
   await vi.waitFor(() => expect(bodies).toHaveLength(3));
-  expect(bodies.map((b) => b.values)).toEqual([{ [YEAR_ID]: 2020 }, { [YEAR_ID]: 2021 }, { [YEAR_ID]: 2021 }]);
+  expect(bodies.map((b) => b.values)).toEqual([{ [YEAR_ID]: '2020' }, { [YEAR_ID]: '2021' }, { [YEAR_ID]: '2021' }]);
   await vi.waitFor(() => expect(screen.queryByText('Not saved')).not.toBeInTheDocument());
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(input).toHaveValue('2021');
@@ -1067,7 +1067,7 @@ function raceSaveAndRefetch(listAfterReload: () => RecordDto[] = () => [record(1
       bodies.push({ url: url.pathname, body });
       if (url.pathname.endsWith('/r1')) return { status: 409, body: JSON.stringify({ error: { code: 'conflict', message: CONFLICT } }) };
       if (bodies.filter((b) => b.url.endsWith('/r2')).length === 1) await new Promise<void>((resolve) => { held.save = resolve; });
-      return JSON.stringify({ ...record(2, { [NAME_ID]: 'Tractor 2', [YEAR_ID]: body.values[YEAR_ID] as number }), version: body.version + 1 });
+      return JSON.stringify({ ...record(2, { [NAME_ID]: 'Tractor 2', [YEAR_ID]: Number(body.values[YEAR_ID]) }), version: body.version + 1 });
     }
     // The refused record read again: as it was read, so the refusal stands.
     if (url.pathname.endsWith('/records/r1')) return JSON.stringify(record(1));
@@ -1107,7 +1107,7 @@ test.each([['the save', 'save', 'list'], ['the refetch', 'list', 'save']] as con
     await user.clear(year2);
     await user.type(year2, '2223{Enter}');
     await vi.waitFor(() => expect(bodies.filter((b) => b.url.endsWith('/r2'))).toHaveLength(2));
-    expect(bodies.filter((b) => b.url.endsWith('/r2'))[1]?.body).toEqual({ version: 2, values: { [YEAR_ID]: 2223 } });
+    expect(bodies.filter((b) => b.url.endsWith('/r2'))[1]?.body).toEqual({ version: 2, values: { [YEAR_ID]: '2223' } });
   },
 );
 
@@ -1174,7 +1174,7 @@ test('Try saving again is disabled and says Saving... while a newer save of the 
   const bodies = patchesAnswered(async (index, body) => {
     if (index === 0) return failed500();
     if (index === 1) await new Promise<void>((resolve) => { gate.release = resolve; });
-    return JSON.stringify({ ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: body.values[YEAR_ID] as number }), version: 2 });
+    return JSON.stringify({ ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: Number(body.values[YEAR_ID]) }), version: 2 });
   });
   renderApp(<RecordGrid table={table} />);
   const { user, input } = await editYear('5');
@@ -1256,7 +1256,7 @@ const stuckYear1 = `${FORBIDDEN_APP} Reload shows the saved value of Year in Tra
 async function reloadWithSaveOut(late: 'refused' | 'saved', after: ('fail' | 'ok' | 'held')[] = []) {
   const gate = { release: () => {}, next: () => {} };
   const bodies = patchesAnswered(async (index, body) => {
-    const saved = () => JSON.stringify({ ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: body.values[YEAR_ID] as number }), version: index });
+    const saved = () => JSON.stringify({ ...record(1, { [NAME_ID]: 'Tractor 1', [YEAR_ID]: Number(body.values[YEAR_ID]) }), version: index });
     if (index < 2) return json(403, { error: { code: 'forbidden', message: FORBIDDEN_APP } });
     if (index === 2) {
       await new Promise<void>((resolve) => { gate.release = resolve; });
@@ -1274,7 +1274,7 @@ async function reloadWithSaveOut(late: 'refused' | 'saved', after: ('fail' | 'ok
   await user.type(input, '2020');
   await user.click(within(screen.getByText(stuckYear1).closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Reload' }));
   await vi.waitFor(() => expect(bodies).toHaveLength(3));
-  expect(bodies[2]?.values).toEqual({ [YEAR_ID]: 2020 });
+  expect(bodies[2]?.values).toEqual({ [YEAR_ID]: '2020' });
   await vi.waitFor(() => expect(screen.queryByText(stuckYear1)).not.toBeInTheDocument());
   await vi.waitFor(() => expect(screen.getByLabelText('Year for record 1')).toHaveValue('2001'));
   return { user, gate, bodies };
@@ -1763,7 +1763,8 @@ describe('a save after an automation changed the record', () => {
       if (req.method === 'PATCH' && url.pathname === '/api/tables/t1/records/r1') {
         const body = JSON.parse(await req.text()) as { version: number; values: Record<string, unknown> };
         if (body.version !== stored.version) return json(409, { error: { code: 'conflict', message: AUTOMATION_CHANGED } }) as never;
-        const answer = { ...stored, version: stored.version + 1, values: { ...stored.values, ...body.values } as RecordDto['values'] };
+        const typed = Object.fromEntries(Object.entries(body.values).map(([id, v]) => [id, id === 'f_hours' && v !== null ? Number(v) : v]));
+        const answer = { ...stored, version: stored.version + 1, values: { ...stored.values, ...typed } as RecordDto['values'] };
         stored = body.values.f_status === 'Done'
           ? { ...answer, version: answer.version + 1, values: { ...answer.values, f_closed: '2026-12-08', f_notes: 'Closed by the office' } }
           : answer;
@@ -1786,8 +1787,8 @@ describe('a save after an automation changed the record', () => {
     await vi.waitFor(() => expect(patches()).toHaveLength(3));
     expect(sentBodies()).toEqual([
       { version: 1, values: { f_status: 'Done' } },
-      { version: 2, values: { f_hours: 3.5 } },
-      { version: 3, values: { f_hours: 3.5 } },
+      { version: 2, values: { f_hours: '3.5' } },
+      { version: 3, values: { f_hours: '3.5' } },
     ]);
     await vi.waitFor(() => expect(screen.getByLabelText('Closed on for record 1')).toHaveValue('2026-12-08'));
     expect(hours).toHaveValue('3.5');
@@ -1797,7 +1798,7 @@ describe('a save after an automation changed the record', () => {
     await user.clear(hours);
     await user.type(hours, '4{Enter}');
     await vi.waitFor(() => expect(patches()).toHaveLength(4));
-    expect(sentBodies()[3]).toEqual({ version: 4, values: { f_hours: 4 } });
+    expect(sentBodies()[3]).toEqual({ version: 4, values: { f_hours: '4' } });
   });
 
   test('when the automation changed the very field typed in, the server\'s words and Reload stand, with what was typed still in the box', async () => {

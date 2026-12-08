@@ -33,7 +33,7 @@ test('a record opened through a form shows its inputs and calculated lines, and 
   await user.click(screen.getByRole('button', { name: 'Save' }));
   expect(await screen.findByText('Saved')).toBeInTheDocument();
   expect(screen.getByLabelText('Net weight')).toHaveTextContent('51000');
-  expect(patches()).toEqual([['/api/forms/fm1/records/l1', { version: 1, values: { f_gross: 81000 } }]]);
+  expect(patches()).toEqual([['/api/forms/fm1/records/l1', { version: 1, values: { f_gross: '81000' } }]]);
 });
 
 test('the same number typed again is no change, a cleared input sends null, and Save after a save sends nothing new', async () => {
@@ -203,7 +203,7 @@ test('a save refused the same way twice offers Reload, which fetches the form an
   expect(screen.getByLabelText('Tare')).toHaveValue('31000');
   await user.click(screen.getByRole('button', { name: 'Save' }));
   expect(await screen.findByText('Saved')).toBeInTheDocument();
-  expect(patches().at(-1)).toEqual(['/api/forms/fm1/records/l1', { version: 3, values: { f_gross: 81000 } }]);
+  expect(patches().at(-1)).toEqual(['/api/forms/fm1/records/l1', { version: 3, values: { f_gross: '81000' } }]);
 });
 
 test('a version conflict\'s alert, with Reload, sits right above Save and has focus', async () => {
@@ -354,7 +354,7 @@ test('once saved, the files saved are the starting point: leaving does not ask, 
   await user.type(gross, '81000');
   await user.click(save);
   await vi.waitFor(() => expect(patches()).toHaveLength(2));
-  expect(patches().map(([, body]) => body)).toEqual([{ version: 1, values: { f_scale: ['file3'] } }, { version: 2, values: { f_gross: 81000 } }]);
+  expect(patches().map(([, body]) => body)).toEqual([{ version: 1, values: { f_scale: ['file3'] } }, { version: 2, values: { f_gross: '81000' } }]);
 });
 
 test('removing every file sends an empty list', async () => {
@@ -431,7 +431,7 @@ test('Try again on a failed save, pressed while a file uploads, sends nothing; o
   await screen.findByRole('link', { name: 'Open ticket.jpg' });
   await user.click(screen.getByRole('button', { name: 'Try again' }));
   await vi.waitFor(() => expect(patches()).toHaveLength(2));
-  expect(patches()[1]).toEqual(['/api/forms/fm3/records/l1', { version: 1, values: { f_gross: 81000, f_scale: ['file1'] } }]);
+  expect(patches()[1]).toEqual(['/api/forms/fm3/records/l1', { version: 1, values: { f_gross: '81000', f_scale: ['file1'] } }]);
 });
 
 describe('a person who holds a role', () => {
@@ -450,7 +450,7 @@ describe('a person who holds a role', () => {
     await user.type(gross, '81000');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('Saved')).toBeInTheDocument();
-    expect(patches()).toEqual([['/api/forms/fm1/records/l1', { version: 1, values: { f_gross: 81000 } }]]);
+    expect(patches()).toEqual([['/api/forms/fm1/records/l1', { version: 1, values: { f_gross: '81000' } }]]);
     first.unmount();
 
     mockApi({ ...base, 'GET /api/forms/fm1': { body: asCrew(CREW) } });
@@ -476,7 +476,7 @@ describe('a person who holds a role', () => {
     await user.type(gross, '81000');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('Saved')).toBeInTheDocument();
-    expect(patches()).toEqual([['/api/forms/fm1/records/l1', { version: 1, values: { f_gross: 81000 } }]]);
+    expect(patches()).toEqual([['/api/forms/fm1/records/l1', { version: 1, values: { f_gross: '81000' } }]]);
   });
 
   test('a read-only attachment line still opens each of its files, and nothing can be added or removed', async () => {

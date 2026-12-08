@@ -78,7 +78,7 @@ test('the grid: a cell whose save met an ended session keeps its value, and Try 
   // The cell also hands its value over as the dialog takes focus; every save sent is the same one.
   const patches = bodies('PATCH /api/tables/t1/records/r1');
   expect(patches.length).toBeGreaterThanOrEqual(2);
-  for (const body of patches) expect(body).toEqual({ version: 1, values: { [YEAR_ID]: 2020 } });
+  for (const body of patches) expect(body).toEqual({ version: 1, values: { [YEAR_ID]: '2020' } });
 });
 
 const tableRoutes = {
@@ -165,7 +165,7 @@ test('a record changed through a custom form keeps what was typed through an end
   expect(screen.getByRole('alert')).toHaveTextContent(NOT_SAVED);
   await user.click(screen.getByRole('button', { name: 'Try again' }));
   expect(await screen.findByText('Saved')).toBeInTheDocument();
-  expect(bodies('PATCH /api/forms/fm1/records/l1')).toEqual([{ version: 1, values: { f_gross: 81000 } }, { version: 1, values: { f_gross: 81000 } }]);
+  expect(bodies('PATCH /api/forms/fm1/records/l1')).toEqual([{ version: 1, values: { f_gross: '81000' } }, { version: 1, values: { f_gross: '81000' } }]);
 });
 
 test('the designer keeps its changes through an ended session, and Try again saves them', async () => {

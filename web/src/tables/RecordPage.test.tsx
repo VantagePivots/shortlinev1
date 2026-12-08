@@ -62,7 +62,7 @@ test('a new record shows every field in one column, saves, and goes back to the 
   expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await screen.findByRole('heading', { name: /Tractors/ });
-  expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { [NAME_ID]: 'Baler', [YEAR_ID]: 2012 } });
+  expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { [NAME_ID]: 'Baler', [YEAR_ID]: '2012' } });
 });
 
 test('a field error from the server shows under that field and keeps what was typed', async () => {
@@ -481,7 +481,7 @@ test('the new-record page is the default form: every field it can take, Save and
   expect(await screen.findByText('Saved Baler')).toBeInTheDocument();
   expect(screen.getByLabelText('Name')).toHaveValue('');
   await vi.waitFor(() => expect(screen.getByLabelText('Name')).toHaveFocus());
-  expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { [NAME_ID]: 'Baler', [YEAR_ID]: 2012 } });
+  expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { [NAME_ID]: 'Baler', [YEAR_ID]: '2012' } });
 });
 
 test('the new-record page links back to the table', async () => {
@@ -1096,8 +1096,8 @@ describe('a save after an automation changed the record', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await screen.findByRole('heading', { name: /Work Orders/ });
     expect(calls('PATCH').map((c) => JSON.parse(String(c[1]?.body)) as unknown)).toEqual([
-      { version: 2, values: { f_hours: 3.5 } },
-      { version: 3, values: { f_hours: 3.5 } },
+      { version: 2, values: { f_hours: '3.5' } },
+      { version: 3, values: { f_hours: '3.5' } },
     ]);
     expect(reads()).toHaveLength(2);
   });

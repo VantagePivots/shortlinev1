@@ -29,8 +29,8 @@ interface Props {
    */
   readOnly?: boolean;
   /**
-   * A number is committed as the decimal text a number field stores instead of as a number, so no digit is lost to
-   * rounding (a form's default, kept as text).
+   * @deprecated Every number box commits the decimal text a number field stores (`numberText`), so no digit is lost to
+   * rounding; this changes nothing more.
    */
   exactNumber?: boolean;
   /**
@@ -54,34 +54,40 @@ interface Props {
 
 const toDraft = (value: CellValue): string => (value === null || typeof value === 'boolean' || isLinkValue(value) ? '' : String(value));
 
+/** A plain decimal as a person may type it: a sign, digits, a point, digits; `+5`, `.5` and `5.` among them. */
+const PLAIN_DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?$/;
+
 /**
- * A number typed as the decimal text a number field stores: as typed when it is one already, or the number it means
- * written that way (`1e3`, `30000.`); otherwise as typed, so the server can say what is wrong.
+ * A number typed as the decimal text a number field stores, worked out from the text alone (it never passes through a
+ * JavaScript number, so every digit typed is kept): as typed when it is one already, or a plain decimal tidied (`+5` is
+ * `5`, `.5` is `0.5`, `5.` is `5`). Anything else (`1e3`, `0x10`, more digits than a number field holds) goes as typed,
+ * so the server can say what is wrong.
  */
 function numberText(text: string): string {
   if (NUMBER_TEXT.test(text)) return text;
-  const n = Number(text);
-  return Number.isFinite(n) && NUMBER_TEXT.test(String(n)) ? String(n) : text;
+  const plain = PLAIN_DECIMAL.exec(text);
+  if (!plain) return text;
+  const [, sign = '', whole = '', fraction = ''] = plain;
+  if (whole === '' && fraction === '') return text;
+  const tidy = `${sign === '-' ? '-' : ''}${whole === '' ? '0' : whole}${fraction === '' ? '' : `.${fraction}`}`;
+  return NUMBER_TEXT.test(tidy) ? tidy : text;
 }
 
-/**
- * Empty becomes null. A number that parses is sent as a number, or with `exact` as its decimal text, which keeps every
- * digit a number field holds; anything else goes as typed so the server can say what is wrong.
- */
-function parse(field: FieldDef, draft: string, exact = false): CellValue {
+/** Empty becomes null; a number is its decimal text (`numberText`); anything else goes as typed. */
+function parse(field: FieldDef, draft: string): CellValue {
   if (field.type === 'number') {
     const text = draft.trim();
-    if (text === '') return null;
-    if (exact) return numberText(text);
-    const n = Number(text);
-    return Number.isFinite(n) ? n : text;
+    return text === '' ? null : numberText(text);
   }
   return draft === '' ? null : draft;
 }
 
+/** Whether what a box holds means the value it was given: a number the server sent is compared by its text. */
+const means = (parsed: CellValue, value: CellValue): boolean => parsed === value || (typeof value === 'number' && parsed === String(value));
+
 const sameLink = (a: LinkValue | null, b: CellValue) => (a === null ? b === null : isLinkValue(b) && b.id === a.id);
 
-export function CellEditor({ field, value, error, onCommit, label, id, live = false, required = false, readOnly = false, exactNumber = false, failure, locked = false, onRetry, onDiscard, quiet = false }: Props) {
+export function CellEditor({ field, value, error, onCommit, label, id, live = false, required = false, readOnly = false, failure, locked = false, onRetry, onDiscard, quiet = false }: Props) {
   const generated = useId();
   const inputId = id ?? generated;
   const errorId = `${generated}-error`;
@@ -95,7 +101,7 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
   // already means that value or the box holds typing not yet committed.
   useEffect(() => {
     if (dirty.current) return;
-    setDraft((current) => (parse(field, current, exactNumber) === value ? current : toDraft(value)));
+    setDraft((current) => (means(parse(field, current), value) ? current : toDraft(value)));
     sent.current = null;
   }, [field, value]);
 
@@ -104,8 +110,8 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
   useLayoutEffect(() => {
     if (!locked || !dirty.current) return;
     dirty.current = false;
-    const next = parse(field, draft, exactNumber);
-    if (next !== value) onCommit(next);
+    const next = parse(field, draft);
+    if (!means(next, value)) onCommit(next);
   }, [locked]); // runs only as the cell locks
 
   // A failed save forgets what was sent, so tapping away from the cell and back tries again.
@@ -184,8 +190,8 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
   function commit(fromEnter: boolean) {
     if (readOnly) return;
     dirty.current = false;
-    const next = parse(field, draft, exactNumber);
-    if (next === value) {
+    const next = parse(field, draft);
+    if (means(next, value)) {
       // Nothing new typed: leaving a cell whose save failed (or pressing Enter in it) sends its unsaved value again.
       if (failure?.retry) onRetry?.();
       return;
@@ -225,7 +231,7 @@ export function CellEditor({ field, value, error, onCommit, label, id, live = fa
           setDraft(e.target.value);
           dirty.current = !live;
           sent.current = null;
-          if (live) onCommit(parse(field, e.target.value, exactNumber));
+          if (live) onCommit(parse(field, e.target.value));
         }}
         onBlur={live ? undefined : () => commit(false)}
         onKeyDown={onKeyDown}

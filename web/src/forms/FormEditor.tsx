@@ -483,7 +483,7 @@ function DefaultInput({ field, line, held, onChange }: { field: FieldDef; line: 
     <div className="field">
       <label htmlFor={id}>Default</label>
       {/* A number default stays the decimal text it is stored as, so no digit is rounded away. */}
-      <CellEditor live exactNumber id={id} field={field} value={field.type === 'date' && line.today ? null : line.value} error={undefined}
+      <CellEditor live id={id} field={field} value={field.type === 'date' && line.today ? null : line.value} error={undefined}
         readOnly={held} locked={field.type === 'date' && line.today} onCommit={(value) => take({ value })} />
       {field.type === 'date' ? (
         <label className="check">

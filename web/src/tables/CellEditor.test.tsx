@@ -10,13 +10,13 @@ const dateField: FieldDef = { ...base, id: 'f_due', name: 'Due', type: 'date' };
 const checkField: FieldDef = { ...base, id: 'f_done', name: 'Done', type: 'checkbox' };
 const choiceField: FieldDef = { ...base, id: 'f_kind', name: 'Kind', type: 'choice', options: ['Red', 'Green'] };
 
-test('number cells use the decimal keypad and commit a number', async () => {
+test('number cells use the decimal keypad and commit the number as its decimal text', async () => {
   const onCommit = vi.fn();
   render(<CellEditor field={numberField} value={null} error={undefined} onCommit={onCommit} />);
   const input = screen.getByRole('textbox');
   expect(input).toHaveAttribute('inputmode', 'decimal');
   await userEvent.type(input, '2019{Enter}');
-  expect(onCommit).toHaveBeenCalledWith(2019);
+  expect(onCommit).toHaveBeenCalledWith('2019');
 });
 
 test('number cells commit null for an empty box and the raw text when it is not a number', async () => {
@@ -159,19 +159,36 @@ test('date, checkbox and choice cells use their own controls', async () => {
   expect(onCommit).toHaveBeenLastCalledWith(null);
 });
 
-test('with exactNumber a number box commits the decimal text a number field stores, every digit kept', () => {
+test('a number box commits the decimal text a number field stores, by text alone: every digit kept, never rounded', () => {
   const onCommit = vi.fn();
-  render(<CellEditor live exactNumber field={numberField} value={null} error={undefined} onCommit={onCommit} />);
+  render(<CellEditor live field={numberField} value={null} error={undefined} onCommit={onCommit} />);
   const input = screen.getByRole('textbox');
   const typed = (text: string) => {
     fireEvent.change(input, { target: { value: text } });
     return onCommit.mock.lastCall?.[0];
   };
-  expect([typed('12345678901.123456'), typed(' 30000 '), typed('-1.5'), typed('1e3'), typed('30000.'), typed('abc'), typed('')])
-    .toEqual(['12345678901.123456', '30000', '-1.5', '1000', '30000', 'abc', null]);
-  // Without it, the same text is committed as the nearest number.
+  // Plain decimals, tidied by their text only.
+  expect([typed('12345678901.123456'), typed(' 30000 '), typed('-1.5'), typed('30000.'), typed('+5'), typed('.5'), typed('-.25'), typed('')])
+    .toEqual(['12345678901.123456', '30000', '-1.5', '30000', '5', '0.5', '-0.25', null]);
+  // Anything else goes as typed, for the server to refuse: never the number a browser would make of it.
+  expect([typed('1e3'), typed('0x10'), typed('Infinity'), typed('1,000'), typed('123456789012.1234567891'), typed('1234567890123456'), typed('abc'), typed('.'), typed('-')])
+    .toEqual(['1e3', '0x10', 'Infinity', '1,000', '123456789012.1234567891', '1234567890123456', 'abc', '.', '-']);
+  // The same in a grid cell, which commits as it is left.
   onCommit.mockClear();
-  render(<CellEditor live field={{ ...numberField, id: 'f_other', name: 'Other' }} value={null} error={undefined} onCommit={onCommit} />);
-  fireEvent.change(screen.getByRole('textbox', { name: 'Other' }), { target: { value: '12345678901.123456' } });
-  expect(onCommit).toHaveBeenLastCalledWith(12345678901.123455);
+  render(<CellEditor field={{ ...numberField, id: 'f_other', name: 'Other' }} value={null} error={undefined} onCommit={onCommit} />);
+  const cell = screen.getByRole('textbox', { name: 'Other' });
+  fireEvent.change(cell, { target: { value: '12345678901.123456' } });
+  fireEvent.blur(cell);
+  expect(onCommit).toHaveBeenLastCalledWith('12345678901.123456');
+});
+
+test('a number cell left as it was sends nothing, though the server sent its value as a number', () => {
+  const onCommit = vi.fn();
+  render(<CellEditor field={numberField} value={2020.5} error={undefined} onCommit={onCommit} />);
+  const cell = screen.getByRole('textbox');
+  expect(cell).toHaveValue('2020.5');
+  fireEvent.focus(cell);
+  fireEvent.blur(cell);
+  fireEvent.keyDown(cell, { key: 'Enter' });
+  expect(onCommit).not.toHaveBeenCalled();
 });

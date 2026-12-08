@@ -83,3 +83,10 @@ test('a list of files is a value of its own: shown as a count, sent as ids, comp
   expect([filesOf([a]), filesOf(null), filesOf(undefined), filesOf('x')]).toEqual([[a], [], [], []]);
   expect([isCalculated(photos), isSimpleValue(photos, orders), offersRequired('attachment')]).toEqual([false, false, true]);
 });
+
+test('a number the server sent and the decimal text a box commits are the same value when the text is the same', () => {
+  expect(sameValue(2020, '2020')).toBe(true);
+  expect(sameValue('-1.5', -1.5)).toBe(true);
+  expect(sameValue(2020, '2021')).toBe(false);
+  expect(sameValue(2020, null)).toBe(false);
+});

@@ -77,7 +77,13 @@ export function toWire(value: CellValue): WireValue {
   return isLinkValue(value) ? value.id : value;
 }
 
+/**
+ * Whether two values are the same: files by their ids, a link or a person by its id, and a number the server sent against
+ * the decimal text a box commits by that text (never through a JavaScript number).
+ */
 export function sameValue(a: CellValue, b: CellValue): boolean {
+  if (typeof a === 'number' && typeof b === 'string') return String(a) === b;
+  if (typeof a === 'string' && typeof b === 'number') return a === String(b);
   if (isFilesValue(a) || isFilesValue(b)) {
     if ((a !== null && !isFilesValue(a)) || (b !== null && !isFilesValue(b))) return false;
     const ids = filesOf(b).map((f) => f.id);

@@ -109,7 +109,7 @@ test('Save sends the inputs that have a value, then shows the saved record throu
   expect(await screen.findByText('Saved')).toBeInTheDocument();
   expect(screen.getByLabelText('Net weight')).toHaveTextContent('50000');
   expect(screen.getByLabelText('Ticket')).toHaveValue('T-101');
-  expect(bodies('POST')).toEqual([{ values: { f_unit: '1', f_truck: '5', f_ticket: 'T-101', f_gross: 80000, f_tare: 30000 } }]);
+  expect(bodies('POST')).toEqual([{ values: { f_unit: '1', f_truck: '5', f_ticket: 'T-101', f_gross: '80000', f_tare: '30000' } }]);
 });
 
 test('a refused save keeps what was typed, shows each message under its input, and brings the first into view', async () => {
@@ -402,7 +402,7 @@ test('Save and add another saves, says so, and opens the next entry with the kep
   await user.type(screen.getByLabelText('Gross'), '61000.5');
   await user.click(screen.getByRole('button', { name: 'Save and add another' }));
   await vi.waitFor(() => expect(bodies('POST')).toHaveLength(2));
-  expect(bodies('POST')[1]).toEqual({ values: { f_unit: '1', f_truck: '5', f_ticket: 'T-102', f_gross: 61000.5 } });
+  expect(bodies('POST')[1]).toEqual({ values: { f_unit: '1', f_truck: '5', f_ticket: 'T-102', f_gross: '61000.5' } });
   expect(window.localStorage.length + window.sessionStorage.length).toBe(0);
 });
 
@@ -592,7 +592,7 @@ test('a save refused because the form changed offers Reload the form, which keep
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await screen.findByText('Saved');
-  expect(bodies('POST')[1]).toEqual({ values: { f_unit: '1', f_truck: '5', f_gross: 80000, f_tare: 30000 } });
+  expect(bodies('POST')[1]).toEqual({ values: { f_unit: '1', f_truck: '5', f_gross: '80000', f_tare: '30000' } });
   // Ticket was typed, but it left the form, so it is not sent.
   expect(bodies('POST')[1].values).not.toHaveProperty('f_ticket');
 });
@@ -812,7 +812,7 @@ test('Save waits for the uploads, and a failed upload does not block it; the fil
   expect(screen.getByText(`Not uploaded. ${UPLOADS_BUSY}`)).toBeInTheDocument();
   await user.click(save);
   expect(await screen.findByText('Saved')).toBeInTheDocument();
-  expect(bodies('POST')).toEqual([{ values: { f_unit: '1', f_truck: '5', f_ticket: 'T-101', f_gross: 80000, f_tare: 30000, f_scale: ['file1'] } }]);
+  expect(bodies('POST')).toEqual([{ values: { f_unit: '1', f_truck: '5', f_ticket: 'T-101', f_gross: '80000', f_tare: '30000', f_scale: ['file1'] } }]);
 });
 
 test('Enter in a text box while a file uploads sends nothing, and the status line, there and empty from the start, says why', async () => {
@@ -1066,7 +1066,7 @@ test('a person field on a form is a list of the app\'s people, and its pick is s
   expect(driver).toHaveFocus();
   await user.click(screen.getByRole('button', { name: 'Save' }));
   expect(await screen.findByText('Saved')).toBeInTheDocument();
-  expect(bodies('POST')).toEqual([{ values: { f_unit: '1', f_truck: '5', f_ticket: 'T-101', f_gross: 80000, f_tare: 30000, f_driver: 'u-miguel' } }]);
+  expect(bodies('POST')).toEqual([{ values: { f_unit: '1', f_truck: '5', f_ticket: 'T-101', f_gross: '80000', f_tare: '30000', f_driver: 'u-miguel' } }]);
   expect(screen.getByLabelText('Driver')).toHaveValue('u-miguel');
 });
 
