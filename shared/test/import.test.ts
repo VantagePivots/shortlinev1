@@ -1,15 +1,16 @@
 import { expect, test } from 'vitest';
 import { FILE_LIMITS } from '../src/files.js';
 import {
-  BY_RECORD_NAME, IMPORT_LIMITS, NEW_FIELD_KINDS, NEW_FIELD_KIND_NAMES, IMPORT_MESSAGES, PROBLEM_COLUMNS, addedText, cannotText, checkedText, columnName, echoCell, firstProblemsText, importButtonText,
-  importableFields, isImportableType, linesText, linkProblem, matchKey, problemText, requiredUnmatchedText, roundedText,
+  BY_RECORD_NAME, CSV_SEPARATORS, IMPORT_LIMITS, SEPARATOR_TEXT, NEW_FIELD_KINDS, NEW_FIELD_KIND_NAMES, IMPORT_MESSAGES, PROBLEM_COLUMNS, addedText, cannotText, checkedText, columnName, echoCell, firstProblemsText, importButtonText,
+  importableFields, isImportableType, linesText, linkProblem, matchKey, problemText, moreProblemsText, requiredUnmatchedText, roundedText,
 } from '../src/import.js';
 import type { FieldDef, FieldType } from '../src/types.js';
 
 test('the limits are stated once, and an import is kept exactly as long as an uploaded file waits', () => {
   expect(IMPORT_LIMITS).toEqual({
     maxFileBytes: 20_971_520, maxLines: 50_000, maxColumns: 200, sampleLines: 20, problemsShown: 100, keptPerPerson: 5, keptHours: 24, batch: 500,
-    readsAtOnce: 2, maxSheetBytes: 268_435_456, maxStringsBytes: 33_554_432, maxPartBytes: 4_194_304, maxCellChars: 32_767, maxSheets: 100, maxChoices: 100, choiceValues: 12 });
+    readsAtOnce: 2, maxSheetBytes: 268_435_456, maxStringsBytes: 33_554_432, maxPartBytes: 4_194_304, maxCellChars: 32_767, maxSheets: 100, maxChoices: 100, maxChoiceChars: 80,
+    problemsPerLine: 5, choiceValues: 12 });
   expect(IMPORT_LIMITS.keptHours).toBe(FILE_LIMITS.pendingHours);
   expect(IMPORT_LIMITS.maxFileBytes).toBeLessThan(FILE_LIMITS.maxFileBytes);
 });
@@ -104,6 +105,11 @@ test('every message a person sees is worded here', () => {
     notYesNo: 'is not yes or no',
     notChoice: 'is not one of the choices',
     importedTable: 'Imported table',
+    sourceChanged: 'The file was read again since this page was opened. Look over the matches and press Check again.',
+    importing: 'This import is being added right now. Wait for it to finish.',
+    separator: 'Choose commas, semicolons or tabs',
+    choiceTooLong: "A value in this column is longer than 80 characters, so it can't be a choice list. Make it text.",
+    outOfSight: "Your role would not let you see this record once it was added, so it can't be imported",
   });
   expect(PROBLEM_COLUMNS).toEqual({ line: 'Line in file', problem: 'What to fix' });
   expect(BY_RECORD_NAME).toBe('Its name');
@@ -116,6 +122,7 @@ test('the sentences that name a limit carry the limit', () => {
   expect(IMPORT_MESSAGES.tooManyLines).toContain(IMPORT_LIMITS.maxLines.toLocaleString('en-US'));
   expect(IMPORT_MESSAGES.tooManyColumns).toContain(`more than ${IMPORT_LIMITS.maxColumns} columns`);
   expect(IMPORT_MESSAGES.tooManyChoices).toContain(`more than ${IMPORT_LIMITS.maxChoices} different values`);
+  expect(IMPORT_MESSAGES.choiceTooLong).toContain(`longer than ${IMPORT_LIMITS.maxChoiceChars} characters`);
 });
 
 test('wording functions at their edges', () => {
@@ -137,4 +144,20 @@ test('a name of signs only has an empty key; a long cell is cut by what a reader
   expect(echoCell(`${'e\u0301'.repeat(41)}`)).toBe(`${'e\u0301'.repeat(40)}…`);
   expect(echoCell('North\r\n4\nO\u2028x')).toBe('North 4 O x');
   expect(problemText({ line: 1, column: 'Notes', text: 'a\nb', message: 'is not a number' })).toBe('Notes "a b" is not a number');
+});
+
+test('a CSV file is read with commas, semicolons or tabs, and each is said in words', () => {
+  expect(CSV_SEPARATORS).toEqual([',', ';', '\t']);
+  expect(SEPARATOR_TEXT).toEqual({
+    ',': 'Values in this file are separated by commas.',
+    ';': 'Values in this file are separated by semicolons.',
+    '\t': 'Values in this file are separated by tabs.',
+  });
+  expect(Object.keys(SEPARATOR_TEXT).sort()).toEqual([...CSV_SEPARATORS].sort());
+});
+
+test('the problems of a line past the ones said are counted, grouped in threes', () => {
+  expect(moreProblemsText(1)).toBe('and 1 more');
+  expect(moreProblemsText(3)).toBe('and 3 more');
+  expect(moreProblemsText(1200)).toBe('and 1,200 more');
 });

@@ -17,10 +17,15 @@ export const IMPORT_LIMITS = {
   maxCellChars: 32_767,           // one cell, a spreadsheet's own limit
   maxSheets: 100,
   maxChoices: 100,                // a choice list's options, as the designer allows
+  maxChoiceChars: 80,             // one choice of a choice list, as the designer allows
+  problemsPerLine: 5,             // problems said for one line in the problem file; the rest are counted
   choiceValues: 12,               // a column with at most this many different values, each used twice or more on average, is offered as a choice list
 } as const;
 
 export type ImportFormat = 'csv' | 'xlsx';
+/** What a CSV file's values are separated by. */
+export type CsvSeparator = ',' | ';' | '\t';
+export const CSV_SEPARATORS: readonly CsvSeparator[] = [',', ';', '\t'];
 /** `importing`: a run has started and not ended; the server answers a second run, a check and a change to the match with 409 while it stands. */
 export type ImportState = 'uploaded' | 'checked' | 'importing' | 'imported';
 /** The kinds of field a column can be read into; every other kind (and any kind added later) is skipped and said so. */
@@ -45,6 +50,7 @@ export interface ImportSource {
   columns: string[];
   sample: string[][];                   // the first lines of records, a text for each column
   lines: number;                        // lines of records in the sheet
+  separator: CsvSeparator | null;       // what a CSV file was read with; null for a workbook
 }
 /** Where a column's values go: a field, or nowhere (`fieldId` null). For a link field, `by` is the field of the linked table the text names; null is the record's name. */
 export interface ColumnMatch { column: number; fieldId: string | null; by: string | null }
@@ -69,13 +75,14 @@ export type ImportTarget =
 /** An import as every one of its routes answers it. `match` is for a table (proposed after an upload or a change of source, then as last checked); `newTable` for a new one. */
 export interface ImportView {
   id: string; appId: string; state: ImportState;
+  sourceVersion: number;                // raised each time the file is read again with another sheet, first-line choice or separator
   target: ImportTarget; source: ImportSource;
   match: ColumnMatch[] | null; newTable: NewTable | null;
   check: ImportCheck | null; result: ImportResult | null;
 }
 
-/** `PUT /api/imports/:id/source` */
-export interface ImportSourceInput { sheet: number; firstLineNames: boolean }
+/** `PUT /api/imports/:id/source`; `separator` only for a CSV file, and the one found when left out. */
+export interface ImportSourceInput { sheet: number; firstLineNames: boolean; separator?: CsvSeparator }
 /** `POST /api/imports/:id/check`: `match` for a table, `newTable` for a new one. */
 export type ImportCheckInput = { match: ColumnMatch[] } | { newTable: NewTable };
 /** `POST /api/imports/:id/run`: the number of ready lines the person was shown. */
@@ -136,7 +143,19 @@ export const IMPORT_MESSAGES = {
   notYesNo: 'is not yes or no',
   notChoice: 'is not one of the choices',
   importedTable: 'Imported table',     // a new table's name when the file's name leaves nothing usable
+  sourceChanged: 'The file was read again since this page was opened. Look over the matches and press Check again.',
+  importing: 'This import is being added right now. Wait for it to finish.',
+  separator: 'Choose commas, semicolons or tabs',
+  choiceTooLong: `A value in this column is longer than ${IMPORT_LIMITS.maxChoiceChars} characters, so it can't be a choice list. Make it text.`,
+  outOfSight: "Your role would not let you see this record once it was added, so it can't be imported",
 } as const;
+
+/** How a CSV file was read, in words. */
+export const SEPARATOR_TEXT: Record<CsvSeparator, string> = {
+  ',': 'Values in this file are separated by commas.',
+  ';': 'Values in this file are separated by semicolons.',
+  '\t': 'Values in this file are separated by tabs.',
+};
 
 /** `matches no record in Farm Units`; `matches 3 records in Farm Units`. */
 export const linkProblem = (matches: number, tableName: string): string =>
@@ -148,6 +167,8 @@ export function problemText(p: ImportProblem): string {
   return p.text === null ? `${p.column}: ${p.message}` : `${p.column} "${echoCell(p.text)}" ${p.message}`;
 }
 
+/** After a line's first `IMPORT_LIMITS.problemsPerLine` problems in the problem file: `and 3 more`. */
+export const moreProblemsText = (count: number): string => `and ${n(count)} more`;
 export const linesText = (lines: number): string => plural(lines, 'line', 'lines');
 /** `3,988 lines are ready and 12 have problems.` */
 export function checkedText(c: Pick<ImportCheck, 'ready' | 'problemLines'>): string {
