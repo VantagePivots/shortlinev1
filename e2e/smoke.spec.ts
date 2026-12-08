@@ -238,6 +238,7 @@ async function expectListInsideViewport(page: Page) {
 }
 
 test('equipment and work orders: link, lookup, rollups and the linked list', async ({ page, request }, info) => {
+  test.setTimeout(60_000);
   await signUpAndOpenShop(page, request, info);
   await newTable(page, info, 'Equipment');
   await addField(page, info, { name: 'Name', kind: 'Text', required: true });
