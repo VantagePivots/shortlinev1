@@ -11,7 +11,7 @@ import { listAppForms, readForm } from '../src/forms/service.js';
 import { RecordStore } from '../src/records/store.js';
 import { listAppReports, runReport } from '../src/reports/service.js';
 import { listTables } from '../src/schema/service.js';
-import { applyTemplate, summaryOf } from '../src/templates/apply.js';
+import { applyTemplate, exampleDay, summaryOf } from '../src/templates/apply.js';
 import { removeExamples } from '../src/templates/examples.js';
 import { TEMPLATES, templateOf } from '../src/templates/index.js';
 import type { TemplateDef } from '../src/templates/model.js';
@@ -26,9 +26,10 @@ const quiet = { warn: () => undefined, error: () => undefined };
 const runsOf = async (h: Harness) => (await h.pool.query<{ automation_id: string; record_id: string | null; status: string }>(
   'select automation_id, record_id::text as record_id, status from core.automation_runs order by id')).rows;
 
-async function make(templateId: string, h?: Harness, now: Date = NOW) {
+async function make(templateId: string, h?: Harness, now: Date = NOW, timeZone?: string) {
   const harness = h ?? await makeHarness();
   const owner = await harness.signUpVerified();
+  if (timeZone) await harness.pool.query('update core.accounts set time_zone = $2 where id = $1', [owner.accountId, timeZone]);
   // A store that watches writes, as the app's routes have: the examples a template adds are written through it.
   const store = new RecordStore(harness.pool, authorize, { now: () => now, watch: harness.outbox });
   const template = templateOf(templateId)!;
@@ -245,6 +246,42 @@ test('on the first and last day of a year and of a month, every template opens o
   }
   // Twenty-four apps are made, each with its examples and automations: past the default 20 s on a busy machine.
 }, 90_000);
+
+test('a template\'s examples are dated by the account\'s day, not by UTC\'s: in Los Angeles on the evening of the last day of a month, the loads are that day\'s and the month\'s report holds them', async () => {
+  // 2026-12-01 03:00 UTC is 2026-11-30 19:00 in Los Angeles.
+  const m = await make('load-sheets', undefined, new Date('2026-12-01T03:00:00Z'), 'America/Los_Angeles');
+  expect(await m.rows('Loads', ['Ticket', 'Date'])).toEqual([
+    ['T-1001', '2026-11-30'], ['T-1002', '2026-11-30'], ['T-1003', '2026-11-30'], ['T-0988', '2026-10-20']]);
+  const month = await m.listOf('Loads this month');
+  expect(month.total).toBe(3);
+  expect(month.records.map((r) => r.values[m.id(m.tables.get('Loads')!, 'Ticket')])).toEqual(['T-1001', 'T-1002', 'T-1003']);
+});
+
+test('an example\'s day at its edges: a yearly day on that very day is today, the day before it is last year\'s, 29 February as today, and a day that is not in every month or year is the template\'s mistake', () => {
+  const fail = (why: string): never => {
+    throw new Error(why);
+  };
+  const cases: [Parameters<typeof exampleDay>[0], string, string][] = [
+    [{ yearly: '10-02' }, '2026-10-02', '2026-10-02'],
+    [{ yearly: '10-02' }, '2026-10-01', '2025-10-02'],
+    [{ yearly: '10-02' }, '2026-10-03', '2026-10-02'],
+    [{ yearly: '12-31' }, '2027-01-01', '2026-12-31'],
+    [{ yearly: '01-01' }, '2027-01-01', '2027-01-01'],
+    [{ yearly: '02-28' }, '2028-02-29', '2028-02-28'],
+    [{ yearly: '03-01' }, '2028-02-29', '2027-03-01'],
+    [{ days: 0 }, '2028-02-29', '2028-02-29'],
+    [{ days: 1 }, '2028-02-29', '2028-03-01'],
+    [{ days: -365 }, '2028-02-29', '2027-03-01'],
+    [{ months: 0, day: 28 }, '2028-02-29', '2028-02-28'],
+    [{ months: -1, day: 20 }, '2028-02-29', '2028-01-20'],
+    [{ months: -1, day: 1 }, '2027-01-31', '2026-12-01'],
+    [{ months: 1, day: 28 }, '2026-12-31', '2027-01-28'],
+  ];
+  expect(cases.map(([day, today]) => exampleDay(day, today, fail))).toEqual(cases.map(([, , want]) => want));
+  for (const mistake of [{ yearly: '02-29' }, { yearly: '02-30' }, { yearly: '13-01' }, { yearly: '2-3' }, { months: 0, day: 29 }, { months: 0, day: 0 }, { months: 0, day: 1.5 }, { months: 0.5, day: 1 }]) {
+    expect(() => exampleDay(mistake, '2028-02-29', fail)).toThrow();
+  }
+});
 
 test('a template that fails at its last step leaves nothing behind: no app, no table in the account\'s area, no row of any kind', async () => {
   const h = await makeHarness();

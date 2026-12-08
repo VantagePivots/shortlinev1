@@ -176,6 +176,32 @@ test('a workbook that is not one, or is built to exhaust the reader, is refused 
   expect(await lines(good)).toEqual([{ line: 1, cells: [{ t: 'number', v: '1' }] }]);
 });
 
+test('each unpacked limit holds at its edge: a part of exactly its limit is read, one byte more is refused; as many sheets as the limit allows are read', async () => {
+  const over = () => new Error('over');
+  const zip = ZipFile.open(await zipOf({ 'a.txt': 'alpha' }));
+  expect(await zip.text('a.txt', 5, over)).toBe('alpha');
+  await expect(zip.text('a.txt', 4, over)).rejects.toThrow('over');
+  const bytes = await workbook({
+    strings: ['<si><t>Ticket</t></si>', '<si><t>T-1</t></si>'],
+    styles: '<cellXfs count="1"><xf numFmtId="0"/></cellXfs>',
+    sheets: { S: '<row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2"><v>5</v></c></row>' },
+  });
+  const inflated = async (name: string) => Buffer.byteLength(await ZipFile.open(bytes).text(name, 1 << 30, over));
+  const sheet = await inflated('xl/worksheets/sheet1.xml');
+  const strings = await inflated('xl/sharedStrings.xml');
+  const small = Math.max(...await Promise.all(['xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/styles.xml'].map(inflated)));
+  const edge: WorkbookLimits = { ...IMPORT_LIMITS, maxSheetBytes: sheet, maxStringsBytes: strings, maxPartBytes: small, maxSheets: 1 };
+  expect(await texts(bytes, 0, edge)).toEqual([[1, 'Ticket'], [2, 'T-1', '5']]);
+  await expect(texts(bytes, 0, { ...edge, maxSheetBytes: sheet - 1 })).rejects.toMatchObject(refusal(M.tooManyLines));
+  await expect(texts(bytes, 0, { ...edge, maxStringsBytes: strings - 1 })).rejects.toMatchObject(refusal(M.tooMuchText));
+  await expect(texts(bytes, 0, { ...edge, maxPartBytes: small - 1 })).rejects.toMatchObject(refusal(M.unreadable));
+  // As many sheets as the limit: read; one more: refused.
+  const three = await workbook({ sheets: { A: '<row r="1"><c r="A1"><v>1</v></c></row>', B: '', C: '' } });
+  expect((await openWorkbook(three, { ...edge, maxPartBytes: 4096, maxSheetBytes: 4096, maxSheets: 3 })).sheets).toEqual(['A', 'B', 'C']);
+  await expect(openWorkbook(three, { ...edge, maxPartBytes: 4096, maxSheetBytes: 4096, maxSheets: 2 })).rejects.toMatchObject(refusal(M.unreadable));
+  expect(IMPORT_LIMITS.maxSheets).toBe(100);
+});
+
 test('a zip is read by its directory: stored and deflated entries, names in UTF-8, and nothing past what was asked for', async () => {
   const zip = ZipFile.open(await zipOf({ 'a.txt': 'alpha', 'dir/β.txt': Buffer.from('beta') }));
   expect([zip.has('a.txt'), zip.has('dir/β.txt'), zip.has('nope')]).toEqual([true, true, false]);

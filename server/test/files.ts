@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { Readable } from 'node:stream';
+import pg from 'pg';
+import { vi } from 'vitest';
 import { fileKey, thumbKey } from '../src/tenant/names.js';
 import type { Harness } from './harness.js';
 
@@ -85,10 +87,12 @@ const BOUNDARY = 'shortline-test-boundary';
 
 /**
  * A multipart upload made as it is read: one file part of `total` bytes that starts with `head`, 64 KB at a time. With
- * `hold`, nothing after the first piece is given until it resolves. `pulled()` is how many of the file's bytes were taken.
+ * `hold`, nothing after the first piece is given until it resolves. `pulled()` is how many of the file's bytes were taken;
+ * `started` is let go once the first of them is.
  */
 export function streamedUpload(o: { name: string; head: Uint8Array; total: number; hold?: Promise<void> }) {
   let pulled = 0;
+  const started = gate();
   async function* pieces() {
     yield Buffer.from(`--${BOUNDARY}\r\nContent-Disposition: form-data; name="file"; filename="${o.name}"\r\nContent-Type: application/octet-stream\r\n\r\n`);
     for (let left = o.total, first = true; left > 0; first = false) {
@@ -96,6 +100,7 @@ export function streamedUpload(o: { name: string; head: Uint8Array; total: numbe
       if (first) Buffer.from(o.head).copy(piece);
       left -= piece.length;
       pulled += piece.length;
+      started.release();
       yield piece;
       if (first && o.hold) await o.hold;
     }
@@ -105,6 +110,7 @@ export function streamedUpload(o: { name: string; head: Uint8Array; total: numbe
     payload: Readable.from(pieces(), { objectMode: false }),
     headers: { 'content-type': `multipart/form-data; boundary=${BOUNDARY}`, 'transfer-encoding': 'chunked' } as Record<string, string>,
     pulled: () => pulled,
+    started: started.held,
   };
 }
 
@@ -118,6 +124,53 @@ export function gate() {
 /** How many statements on this database are waiting for a lock another transaction holds. */
 export const lockWaits = async (h: Harness): Promise<number> => (await h.pool.query<{ n: number }>(
   `select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rows[0]!.n;
+
+/** A statement's text, however `query` was called. */
+const textOf = (arg: unknown): string => (typeof arg === 'string' ? arg : String((arg as { text?: unknown })?.text));
+
+/**
+ * Let go once the `at`th statement that `which` picks has been sent on any connection. With `first`, that statement
+ * is held until `first` has run (on another connection), then sent. The spy is put back by `vi.restoreAllMocks()`.
+ */
+export function whenSent(which: RegExp, at = 1, first?: () => Promise<unknown>): Promise<void> {
+  const sent = gate();
+  const query = pg.Client.prototype.query;
+  let seen = 0;
+  vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+    const send = () => (query as (...a: unknown[]) => unknown).apply(this, args);
+    if (!which.test(textOf(args[0])) || ++seen !== at) return send();
+    if (!first) {
+      const result = send();
+      sent.release();
+      return result;
+    }
+    return first().then(() => {
+      sent.release();
+      return send();
+    });
+  } as typeof query);
+  return sent.held;
+}
+
+/** Let go once a statement that `which` picks, sent through the pool's own `query`, has been answered. */
+export function whenAnswered(pool: pg.Pool, which: RegExp): Promise<void> {
+  const answered = gate();
+  const query = pool.query.bind(pool) as (...a: unknown[]) => unknown;
+  vi.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+    const result = query(...args);
+    if (which.test(textOf(args[0])) && result instanceof Promise) void result.then(answered.release, () => undefined);
+    return result;
+  }) as never);
+  return answered.held;
+}
+
+/**
+ * Once a statement has been sent that must wait for a lock another transaction holds: asks until it is seen waiting,
+ * with no limit of its own (the statement cannot get its lock until the test lets the holder go).
+ */
+export async function someoneWaits(h: Harness): Promise<void> {
+  while ((await lockWaits(h)) < 1);
+}
 
 /** A record save refused with these field messages. */
 export const refused = (p: Promise<unknown>, fields: Record<string, string>) =>

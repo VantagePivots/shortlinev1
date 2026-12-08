@@ -12,7 +12,7 @@ import { BULK_BATCH, type BulkAdd, RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
 import { deleteField, listTables, updateField } from '../src/schema/service.js';
 import { qualified } from '../src/tenant/names.js';
-import { expectFilesAgree, gate, lockWaits } from './files.js';
+import { expectFilesAgree, gate, someoneWaits, whenSent } from './files.js';
 import { trackHarnesses } from './harness.js';
 import { NAMES, holder, importing, rule } from './importing.js';
 import { watchConnections } from './reporting.js';
@@ -63,28 +63,6 @@ const DELIVERED: string[][] = [['00123', '10/3/2025', 'Potatoes', '25.06', 'yes'
 
 /** `n` deliveries, every one ready, of two crops. */
 const manyDeliveries = (n: number) => Array.from({ length: n }, (_, i) => [`D-${i}`, '2025-10-03', i % 2 ? 'Potatoes' : 'Sweet corn', String(20 + (i % 7)), '']);
-
-/** Let go once the `at`th statement the test's connections send that `which` picks has been sent. */
-function whenSent(which: RegExp, at = 1): Promise<void> {
-  const sent = gate();
-  const query = pg.Client.prototype.query;
-  let seen = 0;
-  vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: unknown[]) {
-    const text = typeof args[0] === 'string' ? args[0] : String((args[0] as { text?: unknown })?.text);
-    const result = (query as (...a: unknown[]) => unknown).apply(this, args);
-    if (which.test(text) && ++seen === at) sent.release();
-    return result;
-  } as typeof query);
-  return sent.held;
-}
-
-/**
- * Once a statement has been sent that must wait for a lock another transaction holds: asks until it is seen waiting,
- * with no limit of its own (the statement cannot get its lock until the test lets the holder go).
- */
-async function someoneWaits(h: Parameters<typeof lockWaits>[0]): Promise<void> {
-  while ((await lockWaits(h)) < 1);
-}
 
 /** Refuses the `at`th statement the test's connections send that `which` picks, as a deadlock Postgres broke would end it. */
 function failing(which: RegExp, at: number) {
@@ -142,22 +120,38 @@ test('a finished import says until when its lines with problems can be downloade
   expect((await run(all, 1)).json()).toMatchObject({ state: 'imported', problemsKeptUntil: null });
 });
 
-test('Import sent twice at once adds once: the second is answered the finished import or told the import is being added, and sent again later answers what the first did', async () => {
-  const { upload, check, run, loads, call, file } = await setup();
+test('Import sent twice at once adds once: while the first reads the file the second is told the import is being added, and sent again later answers what the first did', async () => {
+  const { s, upload, check, run, loads, call, file, me } = await setup();
   const view = await upload(file);
   const checked = (await check(view)).json() as ImportView;
-  const both = await Promise.all([run(checked, 2), run(checked, 2)]);
-  const done = both.filter((r) => r.statusCode === 200);
-  expect(done.length).toBeGreaterThanOrEqual(1);
-  for (const r of both) {
-    if (r.statusCode === 200) expect(r.json()).toEqual(done[0]!.json());
-    // Being added, whether the first has claimed the import or still reads the file before its claim.
-    else expect([r.statusCode, r.json().error]).toEqual([409, { code: 'conflict', message: M.importing }]);
+  // The two overlap: whichever takes the account's read first is held while it reads the file.
+  const reached = gate();
+  const held = gate();
+  class Held extends RecordStore {
+    override async matchText(...a: Parameters<RecordStore['matchText']>) {
+      reached.release();
+      await held.held;
+      return super.matchText(...a);
+    }
   }
+  const deps = { pool: s.h.pool, files: s.h.files, log: quiet, store: new Held(s.h.pool, authorize), reads: new ReadSlots() };
+  const body = { ready: 2, sourceVersion: checked.sourceVersion };
+  const both = [runImport(deps, me, view.id, body).catch((err: unknown) => err), runImport(deps, me, view.id, body).catch((err: unknown) => err)];
+  let second: unknown;
+  try {
+    await reached.held;
+    second = await Promise.race(both);
+  } finally {
+    held.release();
+  }
+  expect(second).toMatchObject({ code: 'conflict', message: M.importing });
+  const answers = await Promise.all(both);
+  const done = answers.find((a) => a !== second) as ImportView;
+  expect(done).toMatchObject({ state: 'imported', result: { added: 2 } });
   expect(await loads()).toHaveLength(2);
   const later = await run(checked, 2);
-  expect([later.statusCode, later.json()]).toEqual([200, done[0]!.json()]);
-  expect((await call('GET', `/api/imports/${view.id}`)).json()).toEqual(done[0]!.json());
+  expect([later.statusCode, later.json()]).toEqual([200, (await call('GET', `/api/imports/${view.id}`)).json()]);
+  expect(later.json()).toMatchObject({ id: done.id, state: 'imported', result: done.result });
   expect(await loads()).toHaveLength(2);
 });
 

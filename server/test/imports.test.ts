@@ -13,7 +13,7 @@ import { RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
 import { deleteTable } from '../src/schema/service.js';
 import { fileKey } from '../src/tenant/names.js';
-import { blobNames, expectFilesAgree, gate, lockWaits, queuedIds } from './files.js';
+import { blobNames, expectFilesAgree, gate, queuedIds, someoneWaits, whenSent } from './files.js';
 import { trackHarnesses } from './harness.js';
 import { buildHauling } from './hauling.js';
 import { holder, rule } from './importing.js';
@@ -383,13 +383,14 @@ test('a new reading or a discard that came just as a run claimed the import wait
       () => call('PUT', `/api/imports/${view.id}/source`, { sheet: 0, firstLineNames: false, sourceVersion: view.sourceVersion }),
     ]) {
       await s.h.pool.query(`update core.imports set state = 'checked' where id = $1`, [view.id]);
+      // The claim, not yet committed, holds the row: the change reads the import as checked, and its write waits for the
+      // row until it gives up. The claim commits as the change reads the import again (its second reading of the row).
       await holding.query('begin');
-      await holding.query('select 1 from core.imports where id = $1 for key share', [view.id]);
-      const answer = send();
-      await vi.waitFor(async () => expect(await lockWaits(s.h)).toBe(1), { timeout: 5000 });
-      await s.h.pool.query(`update core.imports set state = 'importing' where id = $1`, [view.id]);
-      const res = await answer;
-      await holding.query('rollback');
+      await holding.query(`update core.imports set state = 'importing' where id = $1`, [view.id]);
+      const readAgain = whenSent(/from core\.imports\s+where id = \$1 and user_id = \$2 and account_id = \$3/, 2, () => holding.query('commit'));
+      const res = await send();
+      await readAgain;
+      vi.restoreAllMocks();
       expect([res.statusCode, res.json()]).toEqual([409, { error: { code: 'conflict', message: M.importing } }]);
     }
     // Still held, and still checked: the change is told to try again.
@@ -410,8 +411,10 @@ test('a new reading or a discard that came just as a run claimed the import wait
 test('one person\'s uploads at once are kept one after another: however many overlap, five are kept', async () => {
   const { s, upload, loads, kept } = await setup();
   for (let n = 1; n <= IMPORT_LIMITS.keptPerPerson; n++) await upload(loads, `n${n}.csv`);
-  // The first upload to push out an import holds its commit until another statement is waiting for a lock.
+  // The first upload to push out an import holds its commit until the second has asked for the person's lock and is
+  // seen waiting for it.
   const pushing = gate();
+  const secondAsks = gate();
   const connect = s.h.pool.connect.bind(s.h.pool) as () => Promise<PoolClient>;
   let holder: PoolClient | null = null;
   const spies: MockInstance[] = [];
@@ -425,8 +428,13 @@ test('one person\'s uploads at once are kept one after another: however many ove
         holder = client;
         pushing.release();
       }
-      if (holder === client && sql === 'commit') await vi.waitFor(async () => expect(await lockWaits(s.h)).toBe(1), { timeout: 5000 });
-      return query(...a);
+      if (holder === client && sql === 'commit') {
+        await secondAsks.held;
+        await someoneWaits(s.h);
+      }
+      const result = query(...a);
+      if (holder !== null && holder !== client && /pg_advisory_xact_lock/.test(sql)) secondAsks.release();
+      return result;
     }) as never));
     return client;
   }) as never));

@@ -5,7 +5,7 @@ import type { ExportCell } from '../src/export/rows.js';
 import { readRole, updateRole } from '../src/roles/service.js';
 import { addField } from '../src/schema/service.js';
 import { fileKey } from '../src/tenant/names.js';
-import { blobNames, bytesOf, expectFilesAgree, gate, jpeg, queuedIds, streamedUpload, type UploadFile } from './files.js';
+import { blobNames, bytesOf, expectFilesAgree, gate, jpeg, queuedIds, streamedUpload, type UploadFile, whenAnswered } from './files.js';
 import { trackHarnesses, type HarnessOptions } from './harness.js';
 import { buildHauling } from './hauling.js';
 import { holder, rule } from './importing.js';
@@ -186,6 +186,25 @@ test('a file that cannot be read is refused and nothing of it is kept, whatever 
   expect((await send(tableUrl, { name: 'loads.csv', bytes: loads })).statusCode).toBe(201);
 });
 
+test('a file of exactly 20 MB and exactly 50,000 lines, at both limits at once, is kept and read whole', async () => {
+  const { tableUrl, send } = await setup();
+  expect([IMPORT_LIMITS.maxFileBytes, IMPORT_LIMITS.maxLines]).toEqual([20 * 1_048_576, 50_000]);
+  const head = 'Ticket,Notes\n';
+  const each = Math.floor((IMPORT_LIMITS.maxFileBytes - head.length) / IMPORT_LIMITS.maxLines);
+  const line = (i: number, length: number) => {
+    const start = `T-${i},`;
+    return `${start}${'x'.repeat(length - start.length - 1)}\n`;
+  };
+  const lines = Array.from({ length: IMPORT_LIMITS.maxLines }, (_, i) => line(i + 1, each));
+  // The last line takes what is left, so the file is exactly the limit.
+  lines[lines.length - 1] = line(IMPORT_LIMITS.maxLines, IMPORT_LIMITS.maxFileBytes - head.length - each * (IMPORT_LIMITS.maxLines - 1));
+  const bytes = Buffer.from(head + lines.join(''));
+  expect(bytes.length).toBe(IMPORT_LIMITS.maxFileBytes);
+  const res = await send(tableUrl, { name: 'edge.csv', bytes });
+  expect(res.statusCode).toBe(201);
+  expect((res.json() as ImportView).source).toMatchObject({ columns: ['Ticket', 'Notes'], lines: IMPORT_LIMITS.maxLines });
+});
+
 test('a body cut off after the file leaves nothing; parts after the file are not read or kept', async () => {
   const { s, tableUrl, appUrl, raw, rows, nothingLeft, loads } = await setup();
   for (const url of [tableUrl, appUrl]) {
@@ -213,11 +232,12 @@ test('who may import is asked again once the body is read: a role changed while 
     const held = gate();
     const text = 'Ticket,Notes\nT-1,x\n';
     const up = streamedUpload({ name: 'loads.csv', head: Buffer.from(text + '\n'.repeat(65_536 - text.length)), total: 65_536 + 1000, hold: held.held });
-    const claims = (await queuedIds(s.h)).length;
+    const claimed = whenAnswered(s.h.pool, /^\s*insert into core\.file_removals/);
     const sent = s.h.app.inject({ method: 'POST', url: tableUrl, headers: { cookie: adder.cookie, ...up.headers }, payload: up.payload });
     try {
       // The upload's claim is made once its first bytes are read, after who may import was asked.
-      await vi.waitFor(async () => expect(await queuedIds(s.h)).toHaveLength(claims + 1), { timeout: 5000 });
+      await claimed;
+      vi.restoreAllMocks();
       const { version } = await readRole(s.h.pool, s.ctx, adder.roleId);
       await updateRole(s.h.pool, s.ctx, adder.roleId, { name: 'adder@example.com', version, tables: { ...others, [s.loads.id]: loads } });
     } finally {
@@ -314,7 +334,7 @@ test('three uploads at once a person is one count over attached files and import
   const attachUrl = `/api/tables/${s.loads.id}/fields/${ticket}/files`;
   const out = [slow(attachUrl, 'a.jpg', jpeg(16)), slow(attachUrl, 'b.jpg', jpeg(16)), slow(tableUrl, 'c.csv', Buffer.from('Ticket,Net\nT-1,5\n'))];
   try {
-    await vi.waitFor(() => expect(out.every((o) => o.up.pulled() > 0)).toBe(true), { timeout: 5000 });
+    await Promise.all(out.map((o) => o.up.started));
     const fourth = await send(tableUrl, { name: 'loads.csv', bytes: loads });
     expect([fourth.statusCode, fourth.json()]).toEqual([503, refusal('Too many uploads at once. Try again in a moment.', 'busy')]);
   } finally {

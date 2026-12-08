@@ -253,6 +253,10 @@ test('a new table from a file is checked with the kinds chosen: each column read
   const many = await upload(csvOf(['Code'], Array.from({ length: 202 }, (_, i) => [`C${i % 101}`])), 'codes.csv', `/api/apps/${s.ctx.appId}/imports`);
   const tooMany = await send(many, codes);
   expect([tooMany.statusCode, tooMany.json().error.fields]).toEqual([422, { 'fields.0': M.tooManyChoices }]);
+  // A hundred, the most a choice list may have, is a choice list of a hundred.
+  const hundred = await upload(csvOf(['Code'], Array.from({ length: 200 }, (_, i) => [`C${i % 100}`])), 'codes.csv', `/api/apps/${s.ctx.appId}/imports`);
+  expect((await send(hundred, codes)).json().check).toMatchObject({ ready: 200, problemLines: 0 });
+  expect((await s.h.pool.query('select checked from core.imports where id = $1', [hundred.id])).rows[0].checked.choices[0]).toHaveLength(IMPORT_LIMITS.maxChoices);
   const long = await upload(csvOf(['Code'], [['A'], ['x'.repeat(81)], ['A']]), 'codes.csv', `/api/apps/${s.ctx.appId}/imports`);
   const tooLong = await send(long, codes);
   expect([tooLong.statusCode, tooLong.json().error.fields]).toEqual([422, { 'fields.0': M.choiceTooLong }]);
