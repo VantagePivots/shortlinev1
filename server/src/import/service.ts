@@ -28,8 +28,9 @@ import { resolveAppContext, resolveTableContext, type Caller } from '../access/c
 import { seenTable } from '../access/seen.js';
 import { rollbackFailure, transactionOn, withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
-import { writeCsv } from '../export/csv.js';
+import { csvCell } from '../export/csv.js';
 import { type ExportCell, numberCell } from '../export/rows.js';
+import { Sink } from '../export/sink.js';
 import { abandonUpload, claimUpload, failureDetails, type FilesLog, queueRemoval } from '../files/meta.js';
 import type { Received } from '../files/receive.js';
 import { sniffKind } from '../files/sniff.js';
@@ -589,7 +590,7 @@ type Checked = ImportCheck & { choices?: Record<string, string[]> };
 /** Lets the event loop run between batches, so a long file does not hold the server. */
 const breathe = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/** The cell a file's cell is written as in the problem file (`writeCsv` guards text): a negative number written as text in a CSV file stays a number. */
+/** The cell a file's cell is written as in the problem file (`csvCell` guards text): a negative number written as text in a CSV file stays a number. */
 function problemCell(cell: ImportCell): ExportCell {
   if (cell === null) return { t: 'empty' };
   if (cell.t === 'number') return numberCell(cell.v);
@@ -671,14 +672,42 @@ async function* judgeFile(deps: ImportDeps, ctx: AccessContext, row: ImportRow, 
 /** The most a problem file may hold: four times the largest file that can be imported. */
 const PROBLEM_FILE_BYTES = 4 * IMPORT_LIMITS.maxFileBytes;
 
+/** A line of the problem file: each cell as the export writes it (`csvCell`, guard and all), quoted too when it holds the separator, then CRLF. */
+function separatedLine(cells: readonly ExportCell[], separator: CsvSeparator): string {
+  return `${cells.map((cell) => {
+    const text = csvCell(cell);
+    return separator !== ',' && text.includes(separator) && !text.startsWith('"') ? `"${text.replace(/"/g, '""')}"` : text;
+  }).join(separator)}\r\n`;
+}
+
 /**
- * Writes the problem file's lines, as `rows` gives them, to the file store under `key`, with the export's CSV writer
- * through a `PassThrough`. A file that would pass `PROBLEM_FILE_BYTES` is `unreadable`; when the lines fail, the store
- * is stopped and their failure is thrown.
+ * The problem file's text, as the export writes a CSV file (UTF-8 with a byte-order mark, CRLF after every line) but
+ * with the import's own separator between cells, so that the file read again is read by the rule its lines were judged
+ * by: a semicolon file's `1,250` is no number there, and must be none when its problem file comes back.
  */
-async function writeProblemFile(files: FileStore, key: string, header: string[], rows: AsyncIterable<ExportCell[]>): Promise<void> {
+async function writeProblemLines(header: string[], rows: AsyncIterable<ExportCell[]>, separator: CsvSeparator, out: PassThrough): Promise<void> {
+  const sink = new Sink(out);
+  await sink.write(`\uFEFF${separatedLine(header.map((v): ExportCell => ({ t: 'text', v })), separator)}`);
+  let chunk = '';
+  for await (const row of rows) {
+    chunk += separatedLine(row, separator);
+    if (chunk.length >= 65_536) {
+      await sink.write(chunk);
+      chunk = '';
+    }
+  }
+  if (chunk !== '') await sink.write(chunk);
+  await sink.end();
+}
+
+/**
+ * Writes the problem file's lines, as `rows` gives them, to the file store under `key`, separated by `separator`
+ * (`writeProblemLines`) through a `PassThrough`. A file that would pass `PROBLEM_FILE_BYTES` is `unreadable`; when the
+ * lines fail, the store is stopped and their failure is thrown.
+ */
+async function writeProblemFile(files: FileStore, key: string, header: string[], rows: AsyncIterable<ExportCell[]>, separator: CsvSeparator): Promise<void> {
   const pass = new PassThrough();
-  const written = writeCsv(header, rows, pass).catch((err: unknown) => {
+  const written = writeProblemLines(header, rows, separator, pass).catch((err: unknown) => {
     pass.destroy(err instanceof Error ? err : new Error(String(err)));
     throw err;
   });
@@ -760,7 +789,7 @@ export async function checkImport(deps: ImportDeps, me: Caller, importId: string
       try {
         const checked: Checked = { ready: 0, problemLines: 0, first: [], monthFirst: false, rounded: 0 };
         await writeProblemFile(deps.files, fileKey(ctx.accountId, fileId), [PROBLEM_COLUMNS.line, PROBLEM_COLUMNS.problem, ...names],
-          judgeFile(deps, ctx, row, judging, checked));
+          judgeFile(deps, ctx, row, judging, checked), row.source.separator ?? ',');
         kept = checked.problemLines > 0 ? fileId : null;
         const rows = await briefly<ImportRow & { replaced: string | null }>(deps.pool,
           `with old as (select problems_file_id as replaced from core.imports where id = $1 and state in ('uploaded', 'checked') for update)

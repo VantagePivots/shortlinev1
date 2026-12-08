@@ -12,7 +12,7 @@ import { columnName, fileKey, qualified } from '../src/tenant/names.js';
 import { blobNames, expectFilesAgree, gate, queuedIds } from './files.js';
 import { trackHarnesses } from './harness.js';
 import { LINES, NAMES, holder, importing, rule } from './importing.js';
-import { csvOf } from './sheets.js';
+import { csvOf, exported } from './sheets.js';
 
 const makeHarness = trackHarnesses();
 const quiet: FilesLog = { warn: () => undefined, error: () => undefined };
@@ -220,6 +220,26 @@ test('a problem carries at most 200 characters of its cell, at most 100 problems
   expect(view.source.separator).toBe(';');
   const match = view.match!.map((m) => (m.column === 3 ? { ...m, fieldId: s.f.gross } : m));
   expect((await check(view, match)).json().check).toMatchObject({ ready: 1, problemLines: 1, first: [{ line: 2, column: 'Gross', text: '1,250', message: M.notNumber }] });
+});
+
+test('the problem file of a semicolon file is written with semicolons, so uploaded unchanged it reads a comma in a number as the first file did; a workbook\'s stays comma-separated', async () => {
+  const { s, upload, check, problemLines } = await setup();
+  const semi = Buffer.from('Ticket;Farm Unit;Truck;Gross;Notes\r\nT-1;North 40;Truck 1;1,250;a; b\r\nT-2;North 40;Truck 1;1250;ok\r\n'.replace('a; b', '"a; b"'));
+  const grossOf = (view: ImportView) => view.match!.map((m) => (view.source.columns[m.column] === 'Gross' ? { ...m, fieldId: s.f.gross } : m));
+  const view = await upload(semi, 'semi.csv');
+  const said = [{ line: 2, column: 'Gross', text: '1,250', message: M.notNumber }];
+  expect((await check(view, grossOf(view))).json().check).toMatchObject({ ready: 1, problemLines: 1, first: said });
+  const { res, lines } = await problemLines(view);
+  // Cells are written as the export writes them (one with a comma or a quote is quoted), and quoted too when they hold a semicolon.
+  expect(res.payload).toContain('\r\n2;"Gross ""1,250"" is not a number";T-1;North 40;Truck 1;"1,250";"a; b"\r\n');
+  expect(lines[1]).toEqual(['2', 'Gross "1,250" is not a number', 'T-1', 'North 40', 'Truck 1', '1,250', 'a; b']);
+  const back = await upload(res.rawPayload, 'semi problems.csv');
+  expect(back.source.separator).toBe(';');
+  expect((await check(back, grossOf(back))).json().check).toMatchObject({ ready: 0, problemLines: 1, first: said });
+
+  const book = await upload(await exported(['Ticket', 'Farm Unit', 'Truck', 'Gross'], [[{ t: 'text', v: 'T-1' }, { t: 'text', v: 'North 40' }, { t: 'text', v: 'Truck 1' }, { t: 'text', v: 'a;b' }]]), 'loads.xlsx');
+  expect((await check(book, grossOf(book))).json().check).toMatchObject({ problemLines: 1 });
+  expect((await problemLines(book)).res.payload).toContain('\r\n2,"Gross ""a;b"" is not a number",T-1,North 40,Truck 1,a;b\r\n');
 });
 
 test('a check is made for one reading of the file: one sent without it, or for a reading since replaced, is refused and changes nothing, even when the file is read again while the check is under way', async () => {
