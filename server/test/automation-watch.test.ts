@@ -1,4 +1,5 @@
 import type { AutomationInput } from '@shortline/shared';
+import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { authorize } from '../src/access/authorize.js';
 import { deleteAutomation } from '../src/automations/service.js';
 import type { Pool, PoolClient } from '../src/db.js';
@@ -157,7 +158,7 @@ test('conditions are judged for the app, not for the person: a field a role hide
   expect(await runs(m)).toEqual([['Done touched', order.id, 'changed', 'queued', 1]]);
   // Their next save would rename the record out of their own sight: it is refused whole, and a refused save queues nothing.
   await expect(limited.update(m.ctx, m.orders, order.id, touched.version, { [m.f.title]: 'Fixed' })).rejects.toMatchObject({
-    code: 'invalid', message: 'Not saved: with these values this would no longer be a record you can see.' });
+    code: 'invalid', message: ROLE_MESSAGES.outOfSight });
   expect(await runs(m)).toHaveLength(1);
 });
 
@@ -177,7 +178,7 @@ test('a role holder\'s save sets automations off as anyone\'s does and is answer
   expect(Object.hasOwn(after.json().values, m.f.status)).toBe(false);
   expect(await runs(m)).toEqual([['Done touched', order.id, 'changed', 'queued', 1]]);
   const outOfSight = await patch(3, { [m.f.title]: 'Fixed' });
-  expect([outOfSight.statusCode, outOfSight.json().error.message]).toEqual([422, 'Not saved: with these values this would no longer be a record you can see.']);
+  expect([outOfSight.statusCode, outOfSight.json().error.message]).toEqual([422, ROLE_MESSAGES.outOfSight]);
   expect((await patch(3, { [m.f.status]: 'Open' })).statusCode).toBe(422);          // a field their role hides
   expect((await patch(1, { [m.f.hours]: '9' })).statusCode).toBe(409);              // a stale version
   const seeing = await patch(3, { [m.f.hours]: '9' }, { cookie: m.cookie, 'x-shortline-see-as': `${m.appId}/${crew.roleId}` });
@@ -374,7 +375,7 @@ test('the watcher is told of runs only once their save is kept: a save refused a
   // after the runs were queued.
   const role = byTable({ [m.orders.id]: { recordFilter: { sql: `${quoteIdent(columnName(m.f.title))} = ?`, params: ['Leak'] } } });
   const limited = new RecordStore(m.h.pool, (ctx, action, tableId) => (ctx.userId === m.ctx.userId ? role : authorize)(ctx, action, tableId), { now: () => NOW, watch: m.h.outbox });
-  const outOfSight = { code: 'invalid', message: 'Not saved: with these values this would no longer be a record you can see.' };
+  const outOfSight = { code: 'invalid', message: ROLE_MESSAGES.outOfSight };
   await expect(limited.create(m.ctx, m.orders, { [m.f.title]: 'Other' })).rejects.toMatchObject(outOfSight);
   const leak = await new RecordStore(m.h.pool, authorize, { now: () => NOW }).create(m.ctx, m.orders, { [m.f.title]: 'Leak' });
   await expect(limited.update(m.ctx, m.orders, leak.id, leak.version, { [m.f.title]: 'Fixed' })).rejects.toMatchObject(outOfSight);
