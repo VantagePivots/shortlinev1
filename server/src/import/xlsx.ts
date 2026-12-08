@@ -8,7 +8,7 @@ import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
 import { AppError } from '../errors.js';
 import { cellText, type ImportCell, isBlankLine, refuse, type SheetLine } from './cells.js';
 import type { OpenSheet } from './sheet.js';
-import { plainDecimal, readDate } from './values.js';
+import { plainDecimal, readDate, roundDecimal } from './values.js';
 import { type XmlEvent, XmlScanner } from './xml.js';
 import { ZipFile } from './zipRead.js';
 
@@ -25,10 +25,16 @@ export const SHEET_TEXT_MESSAGE = 'This sheet holds more text than can be import
 export type WorkbookLimits = Record<'maxSheetBytes' | 'maxStringsBytes' | 'maxPartBytes' | 'maxCellChars' | 'maxSheets', number> & { sheetText?: number };
 
 /**
- * What a sheet's cells are read with: the shared text (null when the workbook has none), which cell formats are a
- * day's, where its days are counted from, the longest a cell may be, and the most text the sheet's cells may add up to.
+ * How a cell format shows a number, where that changes what is read: as a day; as a percent; as a code padded with zeros
+ * to `width` digits. Null for any other format, whose cells read the stored number.
  */
-export interface WorkbookParts { strings: string[] | null; dateStyles: boolean[]; date1904: boolean; maxCellChars: number; maxSheetText: number }
+export type NumberShown = { t: 'day' } | { t: 'percent' } | { t: 'zeros'; width: number } | null;
+
+/**
+ * What a sheet's cells are read with: the shared text (null when the workbook has none), how each cell format shows a
+ * number, where its days are counted from, the longest a cell may be, and the most text the sheet's cells may add up to.
+ */
+export interface WorkbookParts { strings: string[] | null; formats: NumberShown[]; date1904: boolean; maxCellChars: number; maxSheetText: number }
 
 const unreadable = () => refuse(IMPORT_MESSAGES.unreadable);
 /** Anything that went wrong while a file was read, in words: a refusal as it is, anything else as a file that cannot be read. */
@@ -190,22 +196,63 @@ export function isDayFormat(code: string): boolean {
   return !length && !/general/i.test(left) && /[ydmhs]/i.test(left);
 }
 
-/** For each cell format of `cellXfs`, in order, whether it shows a day. Only `numFmt`s of `styleSheet/numFmts` are read, each worked out once as it is met. */
-async function dateStyles(xml: AsyncIterable<Uint8Array>, maxText: number): Promise<boolean[]> {
-  const formats = new Map<number, boolean>();
+/** Built-in number formats that show a percent: `0%` and `0.00%`. */
+const BUILT_IN_PERCENTS = new Set([9, 10]);
+const DAY: NumberShown = { t: 'day' };
+const PERCENT: NumberShown = { t: 'percent' };
+
+/**
+ * How a custom number format shows a number: a day's (`isDayFormat`); a percent, when it holds a `%` outside quoted
+ * text, backslash escapes, `_x` and `*x` pairs and brackets; zeros only (`00000`, two or more), a code padded with
+ * zeros; null for any other.
+ */
+export function shownAs(code: string): NumberShown {
+  if (isDayFormat(code)) return DAY;
+  if (code.length > MOST_FORMAT) return null;
+  if (code.replace(/"[^"]*"?|\\.|[_*].|\[[^\]]*\]?/g, '').includes('%')) return PERCENT;
+  if (/^0{2,}$/.test(code)) return { t: 'zeros', width: code.length };
+  return null;
+}
+
+/** How each cell format of `cellXfs`, in order, shows a number. Only `numFmt`s of `styleSheet/numFmts` are read, each worked out once as it is met. */
+async function cellFormats(xml: AsyncIterable<Uint8Array>, maxText: number): Promise<NumberShown[]> {
+  const formats = new Map<number, NumberShown>();
   const ids: number[] = [];
   const path = new Path();
   for await (const events of xmlEvents(xml, maxText)) {
     for (const e of events) {
       if (path.step(e) && e.t === 'open' && path.names.length === 2) {
         const id = Number(e.attrs.numFmtId ?? '0');
-        if (path.parent === 'numFmts' && e.name === 'numFmt') formats.set(id, isDayFormat(e.attrs.formatCode ?? ''));
+        if (path.parent === 'numFmts' && e.name === 'numFmt') formats.set(id, shownAs(e.attrs.formatCode ?? ''));
         if (path.parent === 'cellXfs' && e.name === 'xf') ids.push(id);
       }
       path.enter(e);
     }
   }
-  return ids.map((id) => formats.get(id) ?? BUILT_IN_DAYS.has(id));
+  const builtIn = (id: number): NumberShown => (BUILT_IN_DAYS.has(id) ? DAY : BUILT_IN_PERCENTS.has(id) ? PERCENT : null);
+  return ids.map((id) => (formats.has(id) ? formats.get(id) ?? null : builtIn(id)));
+}
+
+/** Decimal text (as `plainDecimal` gives it) a hundred times larger, by moving its point two places: `0.145` is `14.5`. */
+function hundredfold(text: string): string {
+  const negative = text.startsWith('-');
+  const [whole = '', fraction = ''] = (negative ? text.slice(1) : text).split('.');
+  const digits = fraction.padEnd(2, '0');
+  const int = (whole + digits.slice(0, 2)).replace(/^0+/, '') || '0';
+  let frac = digits.slice(2);
+  let last = frac.length;
+  while (last > 0 && frac[last - 1] === '0') last -= 1;
+  frac = frac.slice(0, last);
+  const result = frac === '' ? int : `${int}.${frac}`;
+  return negative && result !== '0' ? `-${result}` : result;
+}
+
+/** Decimal text as a zero-padded format shows it: rounded to a whole number, half away from zero, its digits padded with zeros to `width`, its sign kept. */
+function zeroPadded(text: string, width: number): string {
+  const whole = roundDecimal(text, 0) ?? text;
+  const negative = whole.startsWith('-');
+  const digits = (negative ? whole.slice(1) : whole).padStart(width, '0');
+  return negative ? `-${digits}` : digits;
 }
 
 const DAY_MS = 86_400_000;
@@ -264,10 +311,13 @@ function cellValue(type: string, style: string | undefined, v: string | null, in
       const n = NUMBER.test(v) ? Number(v) : NaN;
       const text = plainDecimal(n);
       if (text === null) return textCell(v);
-      if (style !== undefined && /^\d+$/.test(style) && book.dateStyles[Number(style)] === true) {
+      const shown = style !== undefined && /^\d+$/.test(style) ? book.formats[Number(style)] ?? null : null;
+      if (shown?.t === 'day') {
         const day = serialDay(n, book.date1904);
         if (day !== null) return { t: 'date', v: day };
       }
+      if (shown?.t === 'percent') return { t: 'number', v: hundredfold(text) };
+      if (shown?.t === 'zeros') return { t: 'text', v: zeroPadded(text, shown.width) };
       return { t: 'number', v: text };
     }
   }
@@ -453,7 +503,7 @@ async function open(bytes: Buffer, limits: WorkbookLimits): Promise<OpenSheet> {
   const book: WorkbookParts = {
     strings: stringsRel === undefined ? null
       : await sharedStrings(zip.read(partOf(stringsRel), limits.maxStringsBytes, () => refuse(IMPORT_MESSAGES.tooMuchText)), limits.maxCellChars),
-    dateStyles: stylesRel === undefined ? [] : await dateStyles(small(partOf(stylesRel)), limits.maxCellChars),
+    formats: stylesRel === undefined ? [] : await cellFormats(small(partOf(stylesRel)), limits.maxCellChars),
     date1904,
     maxCellChars: limits.maxCellChars,
     maxSheetText: limits.sheetText ?? SHEET_TEXT_CHARS,

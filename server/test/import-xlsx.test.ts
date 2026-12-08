@@ -340,7 +340,7 @@ test('a sheet and its shared text read the same however their bytes fall: tags, 
     { line: 3, cells: [null, { t: 'text', v: 'line\r\ntwo ✓' }, { t: 'text', v: 'a]]>b' }] },
   ];
   for (const size of [1, 2, 3, 7, 4096]) {
-    const book: WorkbookParts = { strings: await sharedStrings(inPieces(strings, size), 100), dateStyles: [false, true], date1904: false, maxCellChars: 100, maxSheetText: SHEET_TEXT_CHARS };
+    const book: WorkbookParts = { strings: await sharedStrings(inPieces(strings, size), 100), formats: [null, { t: 'day' }], date1904: false, maxCellChars: 100, maxSheetText: SHEET_TEXT_CHARS };
     expect([size, book.strings]).toEqual([size, ['zero', 'line\r\ntwo ✓', 'cr\nlf']]);
     expect([size, await all(sheetLines(inPieces(sheet, size), book))]).toEqual([size, expected]);
   }
@@ -575,7 +575,7 @@ test('text broken up by tags is held to a cell\'s length as it grows, so a long 
       yield p;
     }
   }
-  const book: WorkbookParts = { strings: [], dateStyles: [], date1904: false, maxCellChars: 100, maxSheetText: SHEET_TEXT_CHARS };
+  const book: WorkbookParts = { strings: [], formats: [], date1904: false, maxCellChars: 100, maxSheetText: SHEET_TEXT_CHARS };
   await expect(all(sheetLines(counted(sheet), book))).rejects.toMatchObject(refusal(M.unreadable));
   expect([taken < 2048, sheet.length]).toEqual([true, sheet.length]);
   taken = 0;
@@ -593,7 +593,7 @@ test('rich text is held to a cell\'s length as it will be read: runs heavy with 
   }
   // Inline, an escape split by the end of a piece, and text that only looks like the start of one.
   const sheet = Buffer.from(`<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><r><t>${'y'.repeat(94)}</t></r><r><t>_x0041__x00_x0042_</t></r></is></c></row></sheetData></worksheet>`);
-  const book: WorkbookParts = { strings: [], dateStyles: [], date1904: false, maxCellChars: 100, maxSheetText: SHEET_TEXT_CHARS };
+  const book: WorkbookParts = { strings: [], formats: [], date1904: false, maxCellChars: 100, maxSheetText: SHEET_TEXT_CHARS };
   for (const size of [1, 4, 6, 4096]) expect([size, (await all(sheetLines(inPieces(sheet, size), book))).map((l) => l.cells)]).toEqual([size, [[{ t: 'text', v: `${'y'.repeat(94)}A_x00B` }]]]);
   // At the longest length a cell may be: runs of escapes, each as long as a run may be as written, read in pieces of one byte.
   const run = '_x0041_'.repeat(Math.floor(IMPORT_LIMITS.maxCellChars / 7));
@@ -609,7 +609,7 @@ test('a single text heavy with escapes that fits a cell once read is read; one l
   await expect(strings(`<si><t>${'_x000D_'.repeat(101)}</t></si>`, 100)).rejects.toMatchObject(refusal(M.unreadable));
   expect((await strings(`<si><t>${'_x000D_'.repeat(5000)}</t></si>`, IMPORT_LIMITS.maxCellChars))[0]).toHaveLength(5000);
   // Inline in a sheet, the same.
-  const book: WorkbookParts = { strings: [], dateStyles: [], date1904: false, maxCellChars: 100, maxSheetText: SHEET_TEXT_CHARS };
+  const book: WorkbookParts = { strings: [], formats: [], date1904: false, maxCellChars: 100, maxSheetText: SHEET_TEXT_CHARS };
   const inline = (n: number) => Buffer.from(`<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${'_x0041_'.repeat(n)}</t></is></c></row></sheetData></worksheet>`);
   expect((await all(sheetLines(inPieces(inline(100), 7), book)))[0]!.cells).toEqual([{ t: 'text', v: 'A'.repeat(100) }]);
   await expect(all(sheetLines(inPieces(inline(101), 7), book))).rejects.toMatchObject(refusal(M.unreadable));
@@ -715,4 +715,29 @@ test('the text a sheet\'s cells add up to is bounded while it is read: a shared 
   const opened = await openWorkbook(await book(10), small);
   expect((await all(opened.lines(0))).length).toBe(10);
   expect((await all(opened.lines(0))).length).toBe(10);
+});
+
+test('a workbook\'s percents read as the percent shown and its zero-padded codes as the text shown; any other custom number format reads the stored number', async () => {
+  const styles = '<numFmts count="6"><numFmt numFmtId="164" formatCode="00000"/><numFmt numFmtId="165" formatCode="0.0%"/>'
+    + '<numFmt numFmtId="166" formatCode="0000000000"/><numFmt numFmtId="167" formatCode="#,##0.00"/>'
+    + '<numFmt numFmtId="168" formatCode="0.00%;[Red]\\-0.00%"/><numFmt numFmtId="169" formatCode="&quot;%&quot;0"/></numFmts>'
+    + '<cellXfs count="10"><xf numFmtId="0"/><xf numFmtId="9"/><xf numFmtId="10"/><xf numFmtId="165"/><xf numFmtId="168"/>'
+    + '<xf numFmtId="169"/><xf numFmtId="164"/><xf numFmtId="166"/><xf numFmtId="167"/><xf numFmtId="14"/></cellXfs>';
+  const read = async (cells: [number, string][]) => {
+    const row = cells.map(([s, v], i) => `<c r="${String.fromCharCode(65 + i)}1" s="${s}"><v>${v}</v></c>`).join('');
+    const [line] = await all((await openWorkbook(await workbook({ styles, sheets: { S: `<row r="1">${row}</row>` } }))).lines(0));
+    return line!.cells;
+  };
+  const number = (v: string) => ({ t: 'number', v });
+  const text = (v: string) => ({ t: 'text', v });
+  // Percents, built in (9, 10) and written (`0.0%`, a code of two sections): the number a hundred times over, by its digits.
+  expect(await read([[1, '0.145'], [2, '1'], [3, '0.145'], [4, '-5.0000000000000001E-4'], [1, '1.5E-7'], [3, '0.30000000000000004'], [1, '0'], [2, '-12.5']]))
+    .toEqual([number('14.5'), number('100'), number('14.5'), number('-0.05'), number('0.000015'), number('30.000000000000004'), number('0'), number('-1250')]);
+  // A percent sign in quotes is text the format shows, not a percent; a plain number in General reads as it is.
+  expect(await read([[5, '0.145'], [0, '0.145']])).toEqual([number('0.145'), number('0.145')]);
+  // Zeros only: the text shown, padded to the format's width, a number past it in full, rounded to a whole one as shown, its sign kept.
+  expect(await read([[6, '1234'], [7, '12345'], [6, '123456'], [6, '1234.5'], [6, '-1234'], [6, '0'], [6, '0.4']]))
+    .toEqual([text('01234'), text('0000012345'), text('123456'), text('01235'), text('-01234'), text('00000'), text('00000')]);
+  // Any other custom number format reads the stored number; a day's format still reads a day.
+  expect(await read([[8, '1234.5'], [9, '45933']])).toEqual([number('1234.5'), { t: 'date', v: '2025-10-03' }]);
 });
