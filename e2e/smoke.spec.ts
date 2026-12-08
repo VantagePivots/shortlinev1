@@ -2235,8 +2235,10 @@ test.describe(() => {
     // A role nobody holds, named by one 60-letter word: the banner still fits a phone, and it is deleted while being seen.
     const longName = 'W'.repeat(60);
     const long = await asOwner<{ id: string }>('POST', `/api/apps/${made.app}/roles`, { ...crewBody(), name: longName });
-    // A role nobody needs, deleted later through the Roles page.
-    await asOwner('POST', `/api/apps/${made.app}/roles`, { ...crewBody(), name: 'Spare' });
+    // A role nobody needs, whose rule names Miguel (a person of the app: he holds Shop crew); opened in the editor, then
+    // deleted through the Roles page.
+    const spare = await asOwner<{ id: string }>('POST', `/api/apps/${made.app}/roles`, { ...crewBody({ records: { match: 'all',
+      conditions: [{ fieldId: made.f.assigned, op: 'is', value: { id: made.miguelId, label: null } }] } }), name: 'Spare' });
 
     // The owner checks the role without signing in as anyone: from the Roles page, as the mechanic.
     await page.goto(`/apps/${made.app}/roles`);
@@ -2270,6 +2272,7 @@ test.describe(() => {
     await expect(page.getByLabel('Cost', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0);
     await seenTitle.fill('Hydraulic leak, typed while seeing');
+    await shot(page, info, 'role-see-as-record');
     for (let n = 0; n < 2; n += 1) {
       const answered = page.waitForResponse((res) => res.request().method() === 'PATCH' && res.url().endsWith(leakPath));
       await press(info, page.getByRole('button', { name: 'Save', exact: true }));
@@ -2318,6 +2321,15 @@ test.describe(() => {
     await expect(banner).toHaveCount(0);
     await expect(page.getByRole('alert')).toHaveCount(0);
     await expect(page.getByRole('listitem').filter({ hasText: 'Shop crew' })).toContainText('1 person');
+    // Its rule names Miguel: the editor shows him chosen, by the name the server reads back, and says nothing of him being gone.
+    await page.goto(`/roles/${spare.id}/edit`);
+    const spareRule = page.getByRole('group', { name: 'Work Orders', exact: true }).getByRole('group', { name: 'Which records', exact: true });
+    await expect(spareRule.getByLabel('Person', { exact: true }).locator('option:checked')).toHaveText('Miguel Ortiz');
+    await expect(spareRule.getByText('That person is no longer in this app')).toHaveCount(0);
+    await spareRule.getByLabel('Person', { exact: true }).scrollIntoViewIfNeeded();
+    await shot(page, info, 'role-editor-person-rule');
+    await press(info, page.getByRole('link', { name: 'Back to roles', exact: true }));
+    await expect(page.getByRole('heading', { level: 1, name: 'Roles' })).toBeVisible();
     // A role nobody needs is deleted through the page: its question, then the list and the server without it.
     await press(info, page.getByRole('button', { name: 'Delete Spare', exact: true }));
     const question = page.getByRole('alertdialog', { name: 'Delete "Spare"? This can\'t be undone.' });
@@ -2356,6 +2368,7 @@ test.describe(() => {
     await expect(ended).toHaveText('The role or person you were seeing this app as is no longer there, so you are back to designing.');
     await expect(ended).toBeVisible();
     expect((await ended.boundingBox())!.height).toBeGreaterThan(1);
+    await shot(page, info, 'role-see-as-ended');
     await expect(banner).toHaveCount(0);
     await expect(page.getByRole('alert')).toHaveCount(0);
     // The list drawn first, so the deleted role's absence is read from it.
