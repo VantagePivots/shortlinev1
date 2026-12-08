@@ -1,4 +1,4 @@
-import { CUT_SHORT, api, download, onForbidden, onUnauthenticated } from './client';
+import { API_TIMEOUT_MS, CUT_SHORT, api, download, onForbidden, onUnauthenticated } from './client';
 import { seeAs } from '../roles/seeAs';
 
 test('api throws ApiFailure with the server message', async () => {
@@ -131,4 +131,65 @@ test('a 403 is told to its listeners, and to none once they stop listening', asy
   stop();
   await expect(api('GET', '/api/tables/t1')).rejects.toMatchObject({ code: 'forbidden' });
   expect(heard).toBe(1);
+});
+
+test('a request that is never answered gives up after thirty seconds and answers as a lost connection does; one answered in time is left alone', async () => {
+  vi.useFakeTimers();
+  try {
+    fetchMock.mockResponse((req) => new Promise((_resolve, reject) => { req.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))); }));
+    let neverSettled = false;
+    const never = api('DELETE', '/api/tables/t1').catch((e: unknown) => e).finally(() => { neverSettled = true; });
+    await vi.advanceTimersByTimeAsync(API_TIMEOUT_MS - 1);
+    expect(neverSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await never).toMatchObject({ status: 0, message: "Can't reach Shortline. Check your connection and try again." });
+    // A longer limit, where one is asked for.
+    let longSettled = false;
+    const long = api('POST', '/api/imports/i1/run', {}, { timeoutMs: 300_000 }).catch((e: unknown) => e).finally(() => { longSettled = true; });
+    await vi.advanceTimersByTimeAsync(API_TIMEOUT_MS);
+    expect(longSettled).toBe(false);
+    fetchMock.mockResponse(JSON.stringify({ ok: true }));
+    expect(await api('GET', '/api/me')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(300_000 - API_TIMEOUT_MS - 1);
+    expect(longSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await long).toMatchObject({ status: 0 });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('the time limit covers the body of an answer too; an answer that comes after it was given up changes nothing', async () => {
+  vi.useFakeTimers();
+  const heard = vi.fn();
+  const stop = onUnauthenticated(heard);
+  const refused = vi.fn();
+  const stopRefused = onForbidden(refused);
+  try {
+    // Headers in time, a body that never ends.
+    fetchMock.mockResponseOnce(() => Promise.resolve(new Response(new ReadableStream<Uint8Array>({ start() {} }), { headers: { 'Content-Type': 'application/json' } })));
+    const slowBody = api('GET', '/api/apps').catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(API_TIMEOUT_MS);
+    expect(await slowBody).toMatchObject({ status: 0, message: "Can't reach Shortline. Check your connection and try again." });
+    // A server that answers 401 and 403 a minute late, whatever the signal says: no listener hears it.
+    for (const status of [401, 403]) {
+      let answer!: () => void;
+      fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => {
+        answer = () => resolve(new Response(JSON.stringify({ error: { code: status === 401 ? 'unauthenticated' : 'forbidden', message: 'late' } }), { status }));
+      }));
+      const late = api('GET', '/api/tables/t1').catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(API_TIMEOUT_MS);
+      expect(await late).toMatchObject({ status: 0 });
+      answer();
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    expect(heard).not.toHaveBeenCalled();
+    expect(refused).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    stop();
+    stopRefused();
+    vi.useRealTimers();
+  }
 });

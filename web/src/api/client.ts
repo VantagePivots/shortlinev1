@@ -78,30 +78,55 @@ export function answerFailure(status: number, body: string, path: string, sent: 
   return new ApiFailure('invalid', UNEXPECTED, undefined, status);
 }
 
+/** How long a request waits for its answer, its body included, before it is given up as a lost connection is. */
+export const API_TIMEOUT_MS = 30_000;
+
 /**
  * Calls the Shortline API with the session cookie (and the See-As header while seeing as a role). Throws ApiFailure on
- * any non-2xx answer or lost connection.
+ * any non-2xx answer or lost connection. A request whose answer, its body included, is not in within `opts.timeoutMs`
+ * (API_TIMEOUT_MS unless given) is given up: it is aborted and throws what a lost connection throws, and an answer that
+ * comes after that changes nothing.
  */
-export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function api<T>(method: string, path: string, body?: unknown, opts: { timeoutMs?: number } = {}): Promise<T> {
   const seeing = seeAsHeader();
   const sent = seeing[SEE_AS_HEADER] ?? null;
-  let res: Response;
-  try {
-    res = await fetch(path, {
-      method,
-      credentials: 'include',
-      headers: { ...seeing, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch {
-    throw answerFailure(0, '', path);
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const gaveUp = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(answerFailure(0, '', path));
+      stop.abort();
+    }, opts.timeoutMs ?? API_TIMEOUT_MS);
+  });
+  async function answered(): Promise<T> {
+    let res: Response;
+    try {
+      res = await fetch(path, {
+        method,
+        credentials: 'include',
+        headers: { ...seeing, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: stop.signal,
+      });
+    } catch {
+      throw answerFailure(0, '', path);
+    }
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      // Given up meanwhile: what came back is a lost connection, so no listener hears a late 401 or 403.
+      throw stop.signal.aborted ? answerFailure(0, '', path) : answerFailure(res.status, text, path, sent);
+    }
+    if (res.status === 204) return undefined as T;
+    try {
+      return (await res.json()) as T;
+    } catch {
+      throw new ApiFailure('invalid', UNEXPECTED, undefined, res.status);
+    }
   }
-  if (!res.ok) throw answerFailure(res.status, await res.text().catch(() => ''), path, sent);
-  if (res.status === 204) return undefined as T;
   try {
-    return (await res.json()) as T;
-  } catch {
-    throw new ApiFailure('invalid', UNEXPECTED, undefined, res.status);
+    return await Promise.race([answered(), gaveUp]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

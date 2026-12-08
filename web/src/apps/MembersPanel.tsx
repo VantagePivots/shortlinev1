@@ -1,8 +1,9 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AppDef } from '@shortline/shared';
-import { api, formErrors } from '../api/client';
+import { inviteSentAgain } from '@shortline/shared/auth';
+import { api, ApiFailure, formErrors, UNEXPECTED } from '../api/client';
 import { holdProps } from '../tables/hold';
 import { FormAlert, TextField } from '../ui';
 
@@ -49,13 +50,53 @@ function InviteForm() {
   );
 }
 
-/** The account's people, for its owner: who is in it and who is still invited, the way to each app's people, and invitations. */
+/**
+ * The account's people, for its owner: who is in it and who is still invited, the way to each app's people, and
+ * invitations. Beside a person who has not joined, `Send again` sends the invitation again; a refusal is said in a new
+ * alert each time, and the people are read again.
+ */
 export function MembersPanel({ apps }: { apps: AppDef[] }) {
+  const queryClient = useQueryClient();
   const members = useQuery({ queryKey: MEMBERS_KEY, queryFn: () => api<Member[]>('GET', '/api/account/members') });
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [said, setSaid] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<{ n: number; message: string } | null>(null);
+  // The person whose invitation is being sent again; every `Send again` is held while one is out.
+  const [sending, setSending] = useState<string | null>(null);
+  const out = useRef(false);
+  const pressed = useRef<HTMLElement | null>(null);
+
+  async function sendAgain(m: Member, button: HTMLElement) {
+    if (out.current) return;
+    out.current = true;
+    pressed.current = button;
+    setSending(m.userId);
+    setSaid(null);
+    try {
+      await api('POST', `/api/account/invites/${encodeURIComponent(m.userId)}/resend`);
+      setRefusal(null);
+      setSaid(inviteSentAgain(m.email));
+    } catch (err) {
+      setRefusal((r) => ({ n: (r?.n ?? 0) + 1, message: err instanceof ApiFailure ? err.message : UNEXPECTED }));
+      // The person may have joined, or gone, meanwhile.
+      void queryClient.invalidateQueries({ queryKey: MEMBERS_KEY });
+    } finally {
+      out.current = false;
+      setSending(null);
+    }
+  }
+
+  // A button pressed that the people read again took away leaves focus nowhere: it goes to the panel's heading.
+  useEffect(() => {
+    const button = pressed.current;
+    if (!button || button.isConnected) return;
+    pressed.current = null;
+    if (document.activeElement === null || document.activeElement === document.body) heading.current?.focus();
+  }, [members.data]);
 
   return (
     <section className="panel" aria-labelledby="people-heading">
-      <h2 id="people-heading">People</h2>
+      <h2 id="people-heading" ref={heading} tabIndex={-1}>People</h2>
       {members.isPending ? <p role="status">Loading people...</p> : null}
       {members.isError ? <p role="alert" className="form-alert">{members.error.message}</p> : null}
       <ul className="members">
@@ -66,9 +107,18 @@ export function MembersPanel({ apps }: { apps: AppDef[] }) {
               {m.isOwner ? <span className="badge">Owner</span> : null}
               {m.pending ? <span className="badge">Invited</span> : null}
             </p>
+            {m.pending && !m.isOwner ? (
+              <div className="actions member-actions">
+                <button type="button" aria-label={`Send the invitation to ${m.email} again`}
+                  onClick={(e) => void sendAgain(m, e.currentTarget)} {...holdProps(sending !== null)}>Send again</button>
+              </div>
+            ) : null}
           </li>
         ))}
       </ul>
+      {refusal ? <p key={refusal.n} role="alert" className="form-alert">{refusal.message}</p> : null}
+      {/* There from the start, so its words are read out when they come. */}
+      <p role="status" className="members-status">{said}</p>
       {apps.length > 0 ? (
         <div className="actions member-apps">
           {apps.map((app) => <Link key={app.id} className="button" to={`/apps/${encodeURIComponent(app.id)}/people`}>{`People of ${app.name}`}</Link>)}

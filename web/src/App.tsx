@@ -6,6 +6,8 @@ import { useAuth } from './auth/AuthProvider';
 import { SignInPage } from './auth/SignInPage';
 import { SignUpPage } from './auth/SignUpPage';
 import { VerifyPage } from './auth/VerifyPage';
+import { ForgotPage } from './auth/ForgotPage';
+import { ResetPage } from './auth/ResetPage';
 import { AppPage } from './apps/AppPage';
 import { AutomationDesigner } from './automations/AutomationDesigner';
 import { RunLogPage } from './automations/RunLogPage';
@@ -94,6 +96,8 @@ export function App() {
         <Route path="/verify" element={<VerifyPage />} />
         <Route path="/signin" element={<SignInPage />} />
         <Route path="/accept-invite" element={<AcceptInvitePage />} />
+        <Route path="/forgot" element={<ForgotPage />} />
+        <Route path="/reset" element={<ResetPage />} />
         <Route path="/account" element={<RequireSignIn><AccountPage /></RequireSignIn>} />
         <Route path="/" element={<RequireSignIn><AppListPage /></RequireSignIn>} />
         <Route path="/apps/:appId" element={<RequireSignIn><AppPage /></RequireSignIn>} />

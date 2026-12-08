@@ -1,17 +1,67 @@
+import { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { AUTH_MESSAGES } from '@shortline/shared/auth';
+import { api, ApiFailure, UNEXPECTED } from '../api/client';
+import { holdProps } from '../tables/hold';
 import { Page } from '../ui';
 import { useAuth } from './AuthProvider';
 import { SignInForm } from './SignInForm';
 
+/**
+ * Sends the verification email again to the address a sign-in was refused for as not verified yet. The answer is the
+ * same whoever the address is; a refusal (too many asks, a lost connection) is a new alert each time.
+ */
+function SendAgain({ email }: { email: string }) {
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ n: number; message: string } | null>(null);
+  const out = useRef(false);
+
+  async function send() {
+    if (out.current) return;
+    out.current = true;
+    setBusy(true);
+    setSaid(null);
+    try {
+      await api('POST', '/api/auth/resend-verification', { email });
+      setFailure(null);
+      setSaid(AUTH_MESSAGES.verifyAgain);
+    } catch (err) {
+      setFailure((f) => ({ n: (f?.n ?? 0) + 1, message: err instanceof ApiFailure ? err.message : UNEXPECTED }));
+    } finally {
+      out.current = false;
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="auth-page">
+      {failure ? <p key={failure.n} role="alert" className="form-alert">{failure.message}</p> : null}
+      <button type="button" onClick={() => void send()} {...holdProps(busy)}>Send the email again</button>
+      <p role="status">{said}</p>
+    </div>
+  );
+}
+
 export function SignInPage() {
   const { signIn } = useAuth();
   const navigate = useNavigate();
+  // The address a sign-in was refused for as not verified yet; the email goes again to that one, whatever is typed since.
+  const [unverified, setUnverified] = useState<string | null>(null);
   return (
     <Page title="Sign in">
       <SignInForm onSignIn={async (email, password) => {
-        await signIn(email, password);
+        if (unverified !== null) setUnverified(null);
+        try {
+          await signIn(email, password);
+        } catch (err) {
+          if (err instanceof ApiFailure && err.code === 'email_unverified') setUnverified(email);
+          throw err;
+        }
         navigate('/');
       }} />
+      {unverified !== null ? <SendAgain key={unverified} email={unverified} /> : null}
+      <p className="aside"><Link className="auth-link" to="/forgot">Forgot your password?</Link></p>
       <p className="aside">New here? <Link to="/signup">Sign up</Link></p>
     </Page>
   );
