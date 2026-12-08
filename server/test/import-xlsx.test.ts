@@ -9,7 +9,7 @@ import { FileMissing, type FileStore } from '../src/files/store.js';
 import { cellText, type SheetLine } from '../src/import/cells.js';
 import { openBytes, openSheet } from '../src/import/sheet.js';
 import { XmlScanner, type XmlEvent } from '../src/import/xml.js';
-import { isDayFormat, openWorkbook, sharedStrings, sheetLines, type WorkbookLimits, type WorkbookParts } from '../src/import/xlsx.js';
+import { isDayFormat, openWorkbook, SHEET_TEXT_CHARS, SHEET_TEXT_MESSAGE, sharedStrings, sheetLines, type WorkbookLimits, type WorkbookParts } from '../src/import/xlsx.js';
 import { ZipFile } from '../src/import/zipRead.js';
 import { csvOf, exported, MAIN, workbook, zipOf } from './sheets.js';
 
@@ -340,7 +340,7 @@ test('a sheet and its shared text read the same however their bytes fall: tags, 
     { line: 3, cells: [null, { t: 'text', v: 'line\r\ntwo ✓' }, { t: 'text', v: 'a]]>b' }] },
   ];
   for (const size of [1, 2, 3, 7, 4096]) {
-    const book: WorkbookParts = { strings: await sharedStrings(inPieces(strings, size), 100), dateStyles: [false, true], date1904: false, maxCellChars: 100 };
+    const book: WorkbookParts = { strings: await sharedStrings(inPieces(strings, size), 100), dateStyles: [false, true], date1904: false, maxCellChars: 100, maxSheetText: SHEET_TEXT_CHARS };
     expect([size, book.strings]).toEqual([size, ['zero', 'line\r\ntwo ✓', 'cr\nlf']]);
     expect([size, await all(sheetLines(inPieces(sheet, size), book))]).toEqual([size, expected]);
   }
@@ -575,7 +575,7 @@ test('text broken up by tags is held to a cell\'s length as it grows, so a long 
       yield p;
     }
   }
-  const book: WorkbookParts = { strings: [], dateStyles: [], date1904: false, maxCellChars: 100 };
+  const book: WorkbookParts = { strings: [], dateStyles: [], date1904: false, maxCellChars: 100, maxSheetText: SHEET_TEXT_CHARS };
   await expect(all(sheetLines(counted(sheet), book))).rejects.toMatchObject(refusal(M.unreadable));
   expect([taken < 2048, sheet.length]).toEqual([true, sheet.length]);
   taken = 0;
@@ -593,7 +593,7 @@ test('rich text is held to a cell\'s length as it will be read: runs heavy with 
   }
   // Inline, an escape split by the end of a piece, and text that only looks like the start of one.
   const sheet = Buffer.from(`<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><r><t>${'y'.repeat(94)}</t></r><r><t>_x0041__x00_x0042_</t></r></is></c></row></sheetData></worksheet>`);
-  const book: WorkbookParts = { strings: [], dateStyles: [], date1904: false, maxCellChars: 100 };
+  const book: WorkbookParts = { strings: [], dateStyles: [], date1904: false, maxCellChars: 100, maxSheetText: SHEET_TEXT_CHARS };
   for (const size of [1, 4, 6, 4096]) expect([size, (await all(sheetLines(inPieces(sheet, size), book))).map((l) => l.cells)]).toEqual([size, [[{ t: 'text', v: `${'y'.repeat(94)}A_x00B` }]]]);
   // At the longest length a cell may be: runs of escapes, each as long as a run may be as written, read in pieces of one byte.
   const run = '_x0041_'.repeat(Math.floor(IMPORT_LIMITS.maxCellChars / 7));
@@ -609,7 +609,7 @@ test('a single text heavy with escapes that fits a cell once read is read; one l
   await expect(strings(`<si><t>${'_x000D_'.repeat(101)}</t></si>`, 100)).rejects.toMatchObject(refusal(M.unreadable));
   expect((await strings(`<si><t>${'_x000D_'.repeat(5000)}</t></si>`, IMPORT_LIMITS.maxCellChars))[0]).toHaveLength(5000);
   // Inline in a sheet, the same.
-  const book: WorkbookParts = { strings: [], dateStyles: [], date1904: false, maxCellChars: 100 };
+  const book: WorkbookParts = { strings: [], dateStyles: [], date1904: false, maxCellChars: 100, maxSheetText: SHEET_TEXT_CHARS };
   const inline = (n: number) => Buffer.from(`<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${'_x0041_'.repeat(n)}</t></is></c></row></sheetData></worksheet>`);
   expect((await all(sheetLines(inPieces(inline(100), 7), book)))[0]!.cells).toEqual([{ t: 'text', v: 'A'.repeat(100) }]);
   await expect(all(sheetLines(inPieces(inline(101), 7), book))).rejects.toMatchObject(refusal(M.unreadable));
@@ -678,4 +678,41 @@ test('a text of white space only past the 200th column is passed over as in a CS
   expect((await texts(book)).map((l) => l.length - 1)).toEqual([30, 30]);
   const letter = await workbook({ sheets: { S: `<row r="1">${thirty}<c r="ZZ1" t="inlineStr"><is><t> a </t></is></c></row>` } });
   await expect(texts(letter)).rejects.toMatchObject(refusal(M.tooManyColumns));
+});
+
+test('the text a sheet\'s cells add up to is bounded while it is read: a shared text counts each time a cell names it, and past the limit the file is refused at once', async () => {
+  /** The lines given before the read ended, and how it ended. */
+  const until = async (bytes: Buffer, limits?: WorkbookLimits) => {
+    const given: number[] = [];
+    let ended: unknown = null;
+    try {
+      for await (const l of (await openWorkbook(bytes, limits)).lines(0)) given.push(l.line);
+    } catch (err) {
+      ended = err;
+    }
+    return { given: given.length, ended };
+  };
+  // Fifty lines of 200 cells, each naming one shared text of 10,000 characters: 100 million characters from a small
+  // file. Thirty-three lines are 66 million; the thirty-fourth passes 64 MB, and the read stops there.
+  const long = await workbook({
+    strings: [`<si><t>${'x'.repeat(10_000)}</t></si>`],
+    sheets: { S: Array.from({ length: 50 }, (_, l) => `<row r="${l + 1}">${'<c t="s"><v>0</v></c>'.repeat(200)}</row>`).join('') },
+  });
+  expect(long.length).toBeLessThan(20_000);
+  expect(await until(long)).toEqual({ given: 33, ended: expect.objectContaining(refusal(SHEET_TEXT_MESSAGE)) });
+  expect(SHEET_TEXT_CHARS).toBe(64 * 1_048_576);
+  expect(SHEET_TEXT_MESSAGE).toBe('This sheet holds more text than can be imported at once (64 MB). Split it into smaller files.');
+
+  // With a limit of 1,000 characters: ten lines of ten cells of ten characters, shared or written in the cell, are
+  // exactly the limit and read whole; an eleventh is refused, after the ten were given.
+  const small: WorkbookLimits = { ...IMPORT_LIMITS, sheetText: 1_000 };
+  const ten = '<c t="s"><v>0</v></c>'.repeat(5) + `<c t="inlineStr"><is><t>${'y'.repeat(10)}</t></is></c>`.repeat(5);
+  const rows = (n: number) => Array.from({ length: n }, (_, l) => `<row r="${l + 1}">${ten}</row>`).join('');
+  const book = (n: number) => workbook({ strings: [`<si><t>${'x'.repeat(10)}</t></si>`], sheets: { S: rows(n) } });
+  expect(await until(await book(10), small)).toEqual({ given: 10, ended: null });
+  expect(await until(await book(11), small)).toEqual({ given: 10, ended: expect.objectContaining(refusal(SHEET_TEXT_MESSAGE)) });
+  // Each reading counts afresh: the same sheet read again is read whole again.
+  const opened = await openWorkbook(await book(10), small);
+  expect((await all(opened.lines(0))).length).toBe(10);
+  expect((await all(opened.lines(0))).length).toBe(10);
 });

@@ -6,16 +6,29 @@
 // the spreadsheet kept with it is read.
 import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
 import { AppError } from '../errors.js';
-import { type ImportCell, isBlankLine, refuse, type SheetLine } from './cells.js';
+import { cellText, type ImportCell, isBlankLine, refuse, type SheetLine } from './cells.js';
 import type { OpenSheet } from './sheet.js';
 import { plainDecimal, readDate } from './values.js';
 import { type XmlEvent, XmlScanner } from './xml.js';
 import { ZipFile } from './zipRead.js';
 
-export type WorkbookLimits = Record<'maxSheetBytes' | 'maxStringsBytes' | 'maxPartBytes' | 'maxCellChars' | 'maxSheets', number>;
+/**
+ * The most text a sheet's cells may add up to as they are read, in characters (64 MB), a shared text counted each time
+ * a cell names it. A CSV file's text is its bytes, at most 20 MB; a workbook's cells can name one long shared text as
+ * often as they like, so without this a file of a few KB could be read as gigabytes.
+ */
+export const SHEET_TEXT_CHARS = 67_108_864;
+/** A sheet whose cells add up to more than `SHEET_TEXT_CHARS`. */
+export const SHEET_TEXT_MESSAGE = 'This sheet holds more text than can be imported at once (64 MB). Split it into smaller files.';
 
-/** What a sheet's cells are read with: the shared text (null when the workbook has none), which cell formats are a day's, and where its days are counted from. */
-export interface WorkbookParts { strings: string[] | null; dateStyles: boolean[]; date1904: boolean; maxCellChars: number }
+/** `sheetText` is `SHEET_TEXT_CHARS` when not given. */
+export type WorkbookLimits = Record<'maxSheetBytes' | 'maxStringsBytes' | 'maxPartBytes' | 'maxCellChars' | 'maxSheets', number> & { sheetText?: number };
+
+/**
+ * What a sheet's cells are read with: the shared text (null when the workbook has none), which cell formats are a
+ * day's, where its days are counted from, the longest a cell may be, and the most text the sheet's cells may add up to.
+ */
+export interface WorkbookParts { strings: string[] | null; dateStyles: boolean[]; date1904: boolean; maxCellChars: number; maxSheetText: number }
 
 const unreadable = () => refuse(IMPORT_MESSAGES.unreadable);
 /** Anything that went wrong while a file was read, in words: a refusal as it is, anything else as a file that cannot be read. */
@@ -276,7 +289,9 @@ function columnOf(ref: string): number | null {
  * The lines of a sheet's XML as it comes, one at each `</row>`: its number as the spreadsheet shows it and its cells
  * by column, with nothing at the end of a line left off. A line of nothing is not given. A cell with a value in a
  * column past `IMPORT_LIMITS.maxColumns` is `tooManyColumns` at once; a column or line no spreadsheet has, a cell
- * longer than `maxCellChars` and a shared text that is not there are `unreadable`.
+ * longer than `maxCellChars` and a shared text that is not there are `unreadable`. The text of the cells is added up as
+ * each is read (as `cellText` gives it, a shared text each time a cell names it); past `maxSheetText` the sheet is
+ * `SHEET_TEXT_MESSAGE` at once, before the line that passed it is given.
  */
 export async function* sheetLines(xml: AsyncIterable<Uint8Array>, book: WorkbookParts): AsyncGenerator<SheetLine> {
   let inData = false;
@@ -287,6 +302,7 @@ export async function* sheetLines(xml: AsyncIterable<Uint8Array>, book: Workbook
   let v: string | null = null;
   let inV = false;
   let inline: string | null = null;
+  let text = 0;   // the characters of the cells read so far
   const rich = new RichText(book.maxCellChars);
 
   const finishCell = (): void => {
@@ -297,6 +313,8 @@ export async function* sheetLines(xml: AsyncIterable<Uint8Array>, book: Workbook
     if (value !== null && col >= IMPORT_LIMITS.maxColumns) throw refuse(IMPORT_MESSAGES.tooManyColumns);
     if (cell.outside) throw unreadable();
     if (value !== null) {
+      text += cellText(value).length;
+      if (text > book.maxSheetText) throw refuse(SHEET_TEXT_MESSAGE);
       while (cells.length < col) cells.push(null);
       cells[col] = value;
     }
@@ -438,6 +456,7 @@ async function open(bytes: Buffer, limits: WorkbookLimits): Promise<OpenSheet> {
     dateStyles: stylesRel === undefined ? [] : await dateStyles(small(partOf(stylesRel)), limits.maxCellChars),
     date1904,
     maxCellChars: limits.maxCellChars,
+    maxSheetText: limits.sheetText ?? SHEET_TEXT_CHARS,
   };
 
   return {
