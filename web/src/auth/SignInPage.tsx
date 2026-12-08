@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Link, Navigate, useNavigate } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { AUTH_MESSAGES } from '@shortline/shared/auth';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { holdProps } from '../tables/hold';
@@ -44,11 +44,13 @@ function SendAgain({ email }: { email: string }) {
 }
 
 export function SignInPage() {
-  const { me, signIn } = useAuth();
-  const navigate = useNavigate();
+  const { me, loading, signIn } = useAuth();
   // The address a sign-in was refused for as not verified yet; the email goes again to that one, whatever is typed since.
   const [unverified, setUnverified] = useState<string | null>(null);
-  // Someone already signed in has nothing to do here: their apps are where they were going.
+  // Who is signed in is still being read: no form until it is known whether one is needed.
+  if (loading) return <p role="status" className="page">Loading...</p>;
+  // Someone signed in, already or just now, has nothing to do here: their apps are where they were going, in this
+  // page's place in the history, so Back leaves the list for the page before sign-in.
   if (me) return <Navigate to="/apps" replace />;
   return (
     <Page title="Sign in">
@@ -60,7 +62,6 @@ export function SignInPage() {
           if (err instanceof ApiFailure && err.code === 'email_unverified') setUnverified(email);
           throw err;
         }
-        navigate('/apps');
       }} />
       {unverified !== null ? <SendAgain key={unverified} email={unverified} /> : null}
       <p className="aside"><Link className="auth-link" to="/forgot">Forgot your password?</Link></p>
