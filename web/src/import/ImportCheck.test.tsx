@@ -1145,3 +1145,23 @@ test('a file that would not fit says how many of its lines would, offers no Impo
   expect(screen.queryByRole('button', { name: /^Import/ })).toBeNull();
   expect(screen.getByRole('button', { name: 'Check again' })).toBeVisible();
 });
+
+test('Check again in the room alert is held while it checks: it keeps focus, a second press sends nothing more, and the new answer replaces the alert', async () => {
+  const fits: ImportView = { ...checkedImport, check: { ...checkedImport.check!, ready: 1500, problemLines: 2488 } };
+  const gate = mockApiGated({ ...base, 'GET /api/imports/imp1': { body: { ...checkedImport, check: { ...checkedImport.check!, room: 1588 } } }, 'POST /api/imports/imp1/check': { body: fits } },
+    ['POST /api/imports/imp1/check']);
+  renderApp(<App />, '/imports/imp1/check');
+  const user = userEvent.setup();
+  const again = await screen.findByRole('button', { name: 'Check again' });
+  await user.click(again);
+  expect(barStatus()).toHaveTextContent('Checking every line...');
+  expect(again).toHaveAttribute('aria-disabled', 'true');
+  expect(again).not.toBeDisabled();
+  expect(again).toHaveFocus();
+  await user.click(again);
+  expect(posts('/check')).toHaveLength(1);
+  await act(async () => { gate('POST /api/imports/imp1/check').release(); });
+  expect(await screen.findByRole('button', { name: 'Import the 1,500 ready records' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
+  expect(posts('/check')).toHaveLength(1);
+});
