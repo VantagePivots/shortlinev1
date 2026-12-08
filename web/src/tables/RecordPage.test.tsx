@@ -1036,3 +1036,83 @@ test('a new record picks a person from the people of its table\'s app and sends 
   await screen.findByRole('heading', { name: /Tractors/ });
   expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { [NAME_ID]: 'Baler', f_assigned: 'u-miguel' } });
 });
+
+describe('a save after an automation changed the record', () => {
+  const AUTOMATION_CHANGED = 'An automation changed this record after you opened it.';
+  const workOrdersDone: TableDef = {
+    id: 't1', appId: 'app1', name: 'Work Orders', labelFieldId: null,
+    fields: [
+      field('f_title', 't1', 'Title', 'text', null, 0),
+      { ...field('f_status', 't1', 'Status', 'choice', null, 1), options: ['Open', 'Done'] },
+      field('f_hours', 't1', 'Hours', 'number', null, 2),
+      field('f_closed', 't1', 'Closed on', 'date', null, 3),
+      field('f_notes', 't1', 'Notes', 'text', null, 4),
+    ],
+  };
+
+  /**
+   * One work order just marked Done. Once the record page has read it, the automation the save set off closes it (Closed on
+   * and Notes) and raises its version; a save under an older version is refused with the automation's words.
+   */
+  function serveWorkOrder() {
+    let stored = {
+      id: 'r1', version: 2, label: 'Hydraulic leak', createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
+      values: { f_title: 'Hydraulic leak', f_status: 'Done', f_hours: null, f_closed: null, f_notes: null } as Record<string, unknown>,
+    };
+    let opened = false;
+    fetchMock.mockResponse(async (req) => {
+      const path = new URL(req.url, 'http://localhost').pathname;
+      const key = `${req.method} ${path}`;
+      if (key === 'GET /api/me') return JSON.stringify(owner);
+      if (key === 'GET /api/tables/t1') return JSON.stringify(workOrdersDone);
+      if (key === 'GET /api/apps/app1/tables') return JSON.stringify([workOrdersDone]);
+      if (key === 'GET /api/tables/t1/forms') return JSON.stringify([{ id: 'default', tableId: 't1', name: 'All fields' }]);
+      if (key === 'GET /api/tables/t1/records') return JSON.stringify({ items: [stored], nextCursor: null });
+      if (key === 'GET /api/tables/t1/records/r1') {
+        const now = JSON.stringify(stored);
+        if (!opened) {
+          opened = true;
+          stored = { ...stored, version: 3, values: { ...stored.values, f_closed: '2026-12-08', f_notes: 'Closed by the office' } };
+        }
+        return now;
+      }
+      if (key === 'PATCH /api/tables/t1/records/r1') {
+        const body = JSON.parse(await req.text()) as { version: number; values: Record<string, unknown> };
+        if (body.version !== stored.version) return { status: 409, body: JSON.stringify({ error: { code: 'conflict', message: AUTOMATION_CHANGED } }) };
+        stored = { ...stored, version: stored.version + 1, values: { ...stored.values, ...body.values } };
+        return JSON.stringify(stored);
+      }
+      return { status: 404, body: JSON.stringify({ error: { code: 'not_found', message: `unmocked ${key}` } }) };
+    });
+  }
+
+  const reads = () => fetchMock.mock.calls.filter((c) => c[1]?.method === 'GET' && String(c[0]).endsWith('/api/tables/t1/records/r1'));
+
+  test('hours typed on a work order an automation closed after it was opened: the save lands under the new version', async () => {
+    serveWorkOrder();
+    renderApp(<App />, '/tables/t1/records/r1');
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Hours'), '3.5');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('heading', { name: /Work Orders/ });
+    expect(calls('PATCH').map((c) => JSON.parse(String(c[1]?.body)) as unknown)).toEqual([
+      { version: 2, values: { f_hours: 3.5 } },
+      { version: 3, values: { f_hours: 3.5 } },
+    ]);
+    expect(reads()).toHaveLength(2);
+  });
+
+  test('when the automation changed the very field typed in, the server\'s words and Reload stand, and what was typed stays', async () => {
+    serveWorkOrder();
+    renderApp(<App />, '/tables/t1/records/r1');
+    const user = userEvent.setup();
+    const notes = await screen.findByLabelText('Notes');
+    await user.type(notes, 'Seal replaced');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(`${AUTOMATION_CHANGED} Reload shows the saved record; what you typed or added will be replaced.`);
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument();
+    expect(calls('PATCH')).toHaveLength(1);
+    expect(notes).toHaveValue('Seal replaced');
+  });
+});

@@ -20,9 +20,10 @@ import { NotFound } from './TablePage';
 import { LinkedRecords } from './LinkedRecords';
 import { LinkPicker } from './LinkPicker';
 import { NO_FIELDS_SEEN } from './RecordGrid';
+import { sendAgainIfUntouched } from './afterChange';
 import { SaveAlert } from './SaveAlert';
 import { useSaveFailure } from './saveFailure';
-import { fetchTable, recordKey, recordPath, tableKey, useRecordMutations } from './useRecords';
+import { fetchRecord, fetchTable, recordKey, recordPath, tableKey, useRecordMutations } from './useRecords';
 import { displayText, filesOf, isCalculated, isLinkValue, sameValue, toWire } from './values';
 
 const failureText = (err: unknown) => (err instanceof ApiFailure ? err.message : UNEXPECTED);
@@ -124,7 +125,13 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
     setReloadError(null);
     try {
       const changed = Object.fromEntries(fields.filter((f) => writable(f) && !sameValue(values[f.id] ?? null, saved.values[f.id] ?? null)).map((f) => [f.id, toWire(values[f.id] ?? null)]));
-      if (Object.keys(changed).length > 0) await mutations.update(saved.id, saved.version, changed);
+      if (Object.keys(changed).length > 0) {
+        const send = (version: number) => mutations.update(saved.id, version, changed);
+        // Refused because the record changed after it was read (an automation's change, say): sent once more under the new
+        // version when none of the fields changed here was changed there.
+        await send(saved.version).catch((refusal: unknown) =>
+          sendAgainIfUntouched(refusal, saved.version, saved.values, Object.keys(changed), () => fetchRecord(table.id, saved.id), send));
+      }
       failed.succeeded();
       leave.allowLeave();
       navigate(`/tables/${table.id}`);

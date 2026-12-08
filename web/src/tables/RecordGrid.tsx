@@ -8,8 +8,9 @@ import { PeopleNotice } from '../people/PersonPicker';
 import { usePhone } from '../usePhone';
 import { CellEditor } from './CellEditor';
 import { FieldMenu } from './FieldMenu';
-import { listNames, maySendAgain, saveFailure, type SaveFailure } from './saveFailure';
-import { useRecords, type Sort } from './useRecords';
+import { sendAgainIfUntouched } from './afterChange';
+import { listNames, maySendAgain, saveFailure, SOMEONE_ELSE_CHANGED, type SaveFailure } from './saveFailure';
+import { fetchRecord, useRecords, type Sort } from './useRecords';
 import { displayText, filesOf, isCalculated, recordNameField, toWire } from './values';
 
 type CellErrors = Record<string, Record<string, string>>; // record id -> field id -> message
@@ -87,6 +88,8 @@ export function RecordGrid({ table }: { table: TableDef }) {
   // Edits to one record go one after another, each with the version the one before returned.
   const queues = useRef(new Map<string, Promise<unknown>>());
   const versions = useRef(new Map<string, number>());
+  // The newest copy of each record a save from the grid returned: what the page had read before the next edit of it.
+  const lastSaved = useRef(new Map<string, RecordDto>());
   const [unsaved, setUnsaved] = useState<Record<string, Unsaved>>({});
   const commits = useRef(new Map<string, number>());
   const failedRef = useRef(failed);
@@ -163,10 +166,17 @@ export function RecordGrid({ table }: { table: TableDef }) {
         return;
       }
       const version = Math.max(versions.current.get(record.id) ?? 0, record.version);
+      const kept = lastSaved.current.get(record.id);
+      const read = kept && kept.version > record.version ? kept : record;
+      const send = (at: number) => list.update(record.id, at, { [field.id]: toWire(value) });
       try {
-        const saved = await list.update(record.id, version, { [field.id]: toWire(value) });
+        // Refused because the record changed since it was read (an automation's change after the last save, say): sent
+        // once more under the new version when this field still holds what the page had read.
+        const saved = await send(version).catch((refusal: unknown) =>
+          sendAgainIfUntouched(refusal, version, read.values, [field.id], () => fetchRecord(table.id, record.id), send));
         // The server saved it, so its version counts for the record's next save even when the cell was replaced since.
         versions.current.set(record.id, Math.max(versions.current.get(record.id) ?? 0, saved.version));
+        if (saved.version > (lastSaved.current.get(record.id)?.version ?? 0)) lastSaved.current.set(record.id, saved);
         if (!current()) return;
         countOut(key, -1);
         setGoneNotice(false);
@@ -273,7 +283,10 @@ export function RecordGrid({ table }: { table: TableDef }) {
     setUnsaved((all) => without(all, keys));
     setFailed((all) => without(all, keys));
     setErrors((all) => Object.fromEntries(Object.entries(all).map(([id, mine]) => [id, Object.fromEntries(Object.entries(mine).filter(([fieldId]) => !keys.has(cellKey(id, fieldId))))])));
-    for (const id of records) versions.current.delete(id);
+    for (const id of records) {
+      versions.current.delete(id);
+      lastSaved.current.delete(id);
+    }
     lockedRef.current = new Set([...lockedRef.current].filter((id) => !records.has(id)));
     setLocked(lockedRef.current);
     // The replaced cells start again: answers to saves sent before now change nothing in them, and none of theirs is out.
@@ -294,6 +307,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
     setErrors({});
     setUnsaved({});
     versions.current.clear();
+    lastSaved.current.clear();
     // Every cell starts again: answers to saves sent before now change nothing, and none is out.
     generationRef.current += 1;
     outRef.current = {};
@@ -311,8 +325,19 @@ export function RecordGrid({ table }: { table: TableDef }) {
   };
   const fieldName = (key: string) => fields.find((f) => cellKey(recordOf(key), f.id) === key)?.name ?? '';
   const lockedIds = list.records.map((r) => r.id).filter((id) => locked.has(id));
+  // Who changed each locked record, in the server's words when they say more than that someone else did (an automation).
+  const conflictWords = (recordId: string) => {
+    const words = Object.entries(failed).find(([key, f]) => recordOf(key) === recordId && f.kind === 'conflict')?.[1].message;
+    return words === undefined || words === SOMEONE_ELSE_CHANGED ? null : words;
+  };
+  const byOthers = lockedIds.filter((id) => conflictWords(id) === null);
+  const told = [...new Set(lockedIds.map(conflictWords).filter((w): w is string => w !== null))];
   const lockedAlert = lockedIds.length > 0
-    ? `${listNames(lockedIds.map(nameOf))} ${lockedIds.length > 1 ? 'were' : 'was'} changed by someone else. Reload shows the saved values; what you typed in ${lockedIds.length > 1 ? 'those records' : 'that record'} will be replaced.`
+    ? [
+      ...(byOthers.length > 0 ? [`${listNames(byOthers.map(nameOf))} ${byOthers.length > 1 ? 'were' : 'was'} changed by someone else.`] : []),
+      ...told.map((words) => `${listNames(lockedIds.filter((id) => conflictWords(id) === words).map(nameOf))}: ${words}`),
+      `Reload shows the saved values; what you typed in ${lockedIds.length > 1 ? 'those records' : 'that record'} will be replaced.`,
+    ].join(' ')
     : null;
   // Failures outside locked records: one refused the same way twice offers to replace just its cell, the rest are retried.
   const outside = Object.entries(failed).filter(([key]) => onScreen.has(recordOf(key)) && !locked.has(recordOf(key)));

@@ -8,7 +8,7 @@ import { RecordGrid } from './RecordGrid';
 import { recordKey } from './useRecords';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
 import { fileValue } from '../files/fakeSends';
-import { ASSIGNED_ID, job, jobs, linkTable, machine, machines, NAME_ID, order, people, record, table, withPerson, workOrder, YEAR_ID } from './fixtures';
+import { ASSIGNED_ID, field, job, jobs, linkTable, machine, machines, NAME_ID, order, people, record, table, withPerson, workOrder, YEAR_ID } from './fixtures';
 
 const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
 /** The grid's alert for records locked by a version conflict, naming them. */
@@ -19,7 +19,8 @@ function patches() {
 }
 
 function listCalls() {
-  return fetchMock.mock.calls.filter((c) => c[1]?.method === 'GET').map((c) => String(c[0])).filter((u) => u.includes('/records'));
+  // Reads of the list, not of one record (a refused save reads its record again).
+  return fetchMock.mock.calls.filter((c) => c[1]?.method === 'GET').map((c) => String(c[0])).filter((u) => u.includes('/records') && !/\/records\/[^/?]+$/.test(u));
 }
 
 const listOne = { 'GET /api/me': { body: owner }, 'GET /api/tables/t1/records': { body: { items: [record(1), record(2)], nextCursor: null } } };
@@ -1068,6 +1069,8 @@ function raceSaveAndRefetch(listAfterReload: () => RecordDto[] = () => [record(1
       if (bodies.filter((b) => b.url.endsWith('/r2')).length === 1) await new Promise<void>((resolve) => { held.save = resolve; });
       return JSON.stringify({ ...record(2, { [NAME_ID]: 'Tractor 2', [YEAR_ID]: body.values[YEAR_ID] as number }), version: body.version + 1 });
     }
+    // The refused record read again: as it was read, so the refusal stands.
+    if (url.pathname.endsWith('/records/r1')) return JSON.stringify(record(1));
     lists += 1;
     if (lists === 1) return JSON.stringify({ items: [record(1), record(2)], nextCursor: null });
     await new Promise<void>((resolve) => { held.list = resolve; });
@@ -1727,5 +1730,90 @@ describe('attachments on a phone', () => {
     expect(screen.getByRole('button', { name: 'Field options for Photos' })).toBeInTheDocument();
     await user.click(within(row).getByText('1 file'));
     expect(await screen.findByText('Showing j3')).toBeInTheDocument();
+  });
+});
+
+describe('a save after an automation changed the record', () => {
+  const AUTOMATION_CHANGED = 'An automation changed this record after you opened it.';
+  const workOrdersDone: TableDef = {
+    id: 't1', appId: 'app1', name: 'Work Orders', labelFieldId: null,
+    fields: [
+      field('f_title', 't1', 'Title', 'text', null, 0),
+      { ...field('f_status', 't1', 'Status', 'choice', null, 1), options: ['Open', 'Done'] },
+      field('f_hours', 't1', 'Hours', 'number', null, 2),
+      field('f_closed', 't1', 'Closed on', 'date', null, 3),
+      field('f_notes', 't1', 'Notes', 'text', null, 4),
+    ],
+  };
+
+  /**
+   * The server for one work order: a save that marks it Done is answered, and then an automation closes it (Closed on and
+   * Notes), raising its version once more. A save under an older version is refused with the automation's words.
+   */
+  function serveWorkOrder() {
+    let stored: RecordDto = {
+      id: 'r1', version: 1, label: 'Hydraulic leak', createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
+      values: { f_title: 'Hydraulic leak', f_status: 'Open', f_hours: null, f_closed: null, f_notes: null },
+    };
+    fetchMock.mockResponse(async (req) => {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/me') return JSON.stringify(owner);
+      if (req.method === 'GET' && url.pathname === '/api/tables/t1/records') return JSON.stringify({ items: [stored], nextCursor: null });
+      if (req.method === 'GET' && url.pathname === '/api/tables/t1/records/r1') return JSON.stringify(stored);
+      if (req.method === 'PATCH' && url.pathname === '/api/tables/t1/records/r1') {
+        const body = JSON.parse(await req.text()) as { version: number; values: Record<string, unknown> };
+        if (body.version !== stored.version) return json(409, { error: { code: 'conflict', message: AUTOMATION_CHANGED } }) as never;
+        const answer = { ...stored, version: stored.version + 1, values: { ...stored.values, ...body.values } as RecordDto['values'] };
+        stored = body.values.f_status === 'Done'
+          ? { ...answer, version: answer.version + 1, values: { ...answer.values, f_closed: '2026-12-08', f_notes: 'Closed by the office' } }
+          : answer;
+        return JSON.stringify(answer);
+      }
+      return json(404, { error: { code: 'not_found', message: 'Not found' } }) as never;
+    });
+  }
+
+  const sentBodies = () => patches().map((c) => JSON.parse(String(c[1]?.body)) as unknown);
+
+  test('a work order marked Done, then hours typed on its line: both saves land, and the line shows the date the automation filled', async () => {
+    serveWorkOrder();
+    renderApp(<RecordGrid table={workOrdersDone} />);
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByLabelText('Status for record 1'), 'Done');
+    await vi.waitFor(() => expect(patches()).toHaveLength(1));
+    const hours = screen.getByLabelText('Hours for record 1');
+    await user.type(hours, '3.5{Enter}');
+    await vi.waitFor(() => expect(patches()).toHaveLength(3));
+    expect(sentBodies()).toEqual([
+      { version: 1, values: { f_status: 'Done' } },
+      { version: 2, values: { f_hours: 3.5 } },
+      { version: 3, values: { f_hours: 3.5 } },
+    ]);
+    await vi.waitFor(() => expect(screen.getByLabelText('Closed on for record 1')).toHaveValue('2026-12-08'));
+    expect(hours).toHaveValue('3.5');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText('Not saved')).not.toBeInTheDocument();
+    // The next edit goes under the version the second send returned.
+    await user.clear(hours);
+    await user.type(hours, '4{Enter}');
+    await vi.waitFor(() => expect(patches()).toHaveLength(4));
+    expect(sentBodies()[3]).toEqual({ version: 4, values: { f_hours: 4 } });
+  });
+
+  test('when the automation changed the very field typed in, the server\'s words and Reload stand, with what was typed still in the box', async () => {
+    serveWorkOrder();
+    renderApp(<RecordGrid table={workOrdersDone} />);
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByLabelText('Status for record 1'), 'Done');
+    await vi.waitFor(() => expect(patches()).toHaveLength(1));
+    const notes = screen.getByLabelText('Notes for record 1');
+    await user.type(notes, 'Seal replaced{Enter}');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(`Hydraulic leak: ${AUTOMATION_CHANGED} Reload shows the saved values; what you typed in that record will be replaced.`);
+    expect(within(alert).getByRole('button', { name: 'Reload' })).toBeInTheDocument();
+    // Sent once only: the record was read again, and Notes no longer held what the page had read.
+    expect(patches()).toHaveLength(2);
+    expect(fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/tables/t1/records/r1') && (c[1]?.method ?? 'GET') === 'GET')).toHaveLength(1);
+    expect(notes).toHaveValue('Seal replaced');
   });
 });

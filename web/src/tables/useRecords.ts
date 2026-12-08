@@ -26,6 +26,11 @@ export async function fetchTable(tableId: string): Promise<TableDef> {
   return api<TableDef>('GET', tablePath(tableId));
 }
 
+/** One record as the server holds it now. */
+export async function fetchRecord(tableId: string, id: string): Promise<RecordDto> {
+  return api<RecordDto>('GET', recordPath(tableId, id));
+}
+
 export async function fetchAppTables(appId: string): Promise<TableDef[]> {
   return api<TableDef[]>('GET', `/api/apps/${seg(appId)}/tables`);
 }

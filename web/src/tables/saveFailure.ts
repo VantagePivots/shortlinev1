@@ -108,6 +108,17 @@ export function offersReload(failure: SaveFailure): boolean {
 /** What a form editing one record says after a version conflict: Reload replaces what was typed. */
 export const RECORD_CHANGED = 'This record was changed by someone else. Reload shows the saved record; what you typed or added will be replaced.';
 
+/**
+ * The server's words for a record whose version moved under the page when it cannot say who moved it. Any other words it
+ * sends for a conflict (an automation's change, say) are shown as they come, with the page's own choice after them.
+ */
+export const SOMEONE_ELSE_CHANGED = 'Someone else changed this record. Reload to see their changes.';
+
+/** What a form editing one record says after a version conflict whose words came from the server. */
+export function recordChanged(message: string): string {
+  return message === SOMEONE_ELSE_CHANGED ? RECORD_CHANGED : `${message} Reload shows the saved record; what you typed or added will be replaced.`;
+}
+
 /** What a page filled in through a form says when the form changed under it: the reload keeps what was typed. */
 export const FORM_CHANGED = 'This form has changed since you opened it. Reload it to carry on; what you typed is kept.';
 
@@ -151,7 +162,7 @@ export function saveOffer(failure: SaveFailure | null, page: SavePage = RECORD_P
     case 'unauthenticated':
       return { ...none, alert: notSaved(failure.message), tryAgain: true };
     case 'conflict':
-      return { ...none, alert: RECORD_CHANGED, reload: 'replace', lock: true };
+      return { ...none, alert: recordChanged(failure.message), reload: 'replace', lock: true };
     case 'refused':
       return { ...none, alert: failure.message, reload: offersReload(failure) ? 'keep' : false };
     case 'formChanged':
