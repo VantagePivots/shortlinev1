@@ -407,10 +407,15 @@ test('Remove the example records keeps an example farm unit whose inventory an a
   await m.store.create(m.ctx, loads, { [m.id(loads, 'Farm unit')]: north.id, [m.id(loads, 'Truck')]: mine.id, [m.id(loads, 'Gross (lb)')]: '80000', [m.id(loads, 'Tare (lb)')]: '30000' });
   await m.h.worker.drain();
   expect((await m.store.get(m.ctx, units, north.id)).version).toBe(2);
+  const ran = await runsOf(m.h);
+  expect(ran).toEqual([expect.objectContaining({ status: 'done' })]);
   // An example is unchanged exactly while it is at version 1, whoever changed it: the automation's change counts as a person's would.
   const removed = await removeExamples(m.h.pool, m.store, m.ctx);
   expect(removed).toEqual({ removed: 9, changed: 1, linked: 0 });
   expect(examplesRemovedText(removed)).toBe('Removed 9 example records. 1 was kept because it was changed.');
+  // Deleting the example loads sets nothing off, and takes nothing off the inventory: they never added to it.
+  expect(await runsOf(m.h)).toEqual(ran);
+  expect(await m.h.worker.drain()).toBe(0);
   expect(await m.rows('Farm Units', ['Name', 'Inventory (lb)'])).toEqual([['North 40', 50000]]);
   expect(await m.rows('Trucks', ['Name'])).toEqual([['Truck 9']]);
 });

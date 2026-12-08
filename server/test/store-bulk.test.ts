@@ -553,6 +553,41 @@ test('a batch queues what create queues for each of its records: an automation w
   expect((await queuedRuns(s)).filter((r) => r.record_id === one.id).map((r) => [r.automation_id, r.event])).toEqual([[heavy.id, 'added'], [eleven.id, 'reaches']]);
 });
 
+test('a batch of long values that is written in pieces of 8 MB queues the runs of every record of every piece, once, after the last piece, and none when it is rolled back', async () => {
+  const { s, load, count } = await setup();
+  const store = new RecordStore(s.h.pool, authorize, { watch: s.h.outbox });
+  const all = await tellOffice(s, store, 'Tell the office', { trigger: { kind: 'added' } });
+  const heavy = await tellOffice(s, store, 'Heavy loads', { trigger: { kind: 'added' },
+    filter: { match: 'all', conditions: [{ fieldId: s.f.net, op: 'gt', value: '50250.5' }] } });
+  // 500 records of 40 KB: three pieces, cut after the 209th and the 418th record.
+  const long = (n: number) => load(n, { [s.f.ticket]: `${n}`.padEnd(10_000, 'é'), [s.f.notes]: 'é'.repeat(10_000) });
+  const inputs = Array.from({ length: BULK_BATCH }, (_, i) => long(i + 1));
+
+  const undone = await store.bulkAdd(s.ctx, s.loads);
+  await expect(withTransaction(s.h.pool, async (client) => {
+    await undone.add(client, inputs);
+    expect((await client.query<{ n: number }>('select count(*)::int as n from core.automation_runs')).rows[0]!.n).toBe(BULK_BATCH + 250);
+    throw new Error('stop');
+  })).rejects.toThrow('stop');
+  expect([await count(), (await queuedRuns(s)).length]).toEqual([0, 0]);
+
+  const bulk = await store.bulkAdd(s.ctx, s.loads);
+  let ids: string[] = [];
+  const bound: number[] = [];
+  const sent = await withTransaction(s.h.pool, (client) => statements(client, async () => { ids = await bulk.add(client, inputs); }, bound));
+  // The three pieces, then one statement that judges every record of the batch and one that queues their runs.
+  expect(sent.map((sql) => sql.trim().split(/\s+/)[0])).toEqual(['insert', 'insert', 'insert', 'select', 'with']);
+  expect(bound.every((n) => n <= BULK_BYTES)).toBe(true);
+  bulk.committed();
+  const runs = await queuedRuns(s);
+  // Net is gross less 30,000: over 50,250.5 from the 251st load on, on either side of the cut after the 418th.
+  expect(runs.filter((r) => r.automation_id === all.id).map((r) => r.record_id)).toEqual(ids);
+  expect(runs.filter((r) => r.automation_id === heavy.id).map((r) => r.record_id)).toEqual(ids.slice(250));
+  expect(runs.filter((r) => r.record_id === ids[418]).map((r) => r.automation_id)).toEqual([all.id, heavy.id]);
+  expect(runs.every((r) => r.event === 'added' && r.judged && r.depth === 1 && r.status === 'queued')).toBe(true);
+  expect([ids.length, new Set(ids).size, await count()]).toEqual([BULK_BATCH, BULK_BATCH, BULK_BATCH]);
+});
+
 test('records are added past the automations only to a table made in the same transaction and with no automation yet: never on the pool, never to another table', async () => {
   const { s, count } = await setup();
   const store = new RecordStore(s.h.pool, authorize, { watch: s.h.outbox });
