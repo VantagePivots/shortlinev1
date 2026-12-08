@@ -11,6 +11,7 @@ import { APPS_KEY } from '../apps/AppListPage';
 import { useAuth } from '../auth/AuthProvider';
 import { isSessionEnded } from '../auth/session';
 import { postFile, UploadCancelled } from '../files/transport';
+import { useSeeingAs } from '../roles/seeAs';
 import { holdProps } from '../tables/hold';
 import { failureMessage, mayGoThroughAgain } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
@@ -77,7 +78,7 @@ function TableStart({ tableId, arrived }: { tableId: string; arrived: boolean })
     const back = { to: `/tables/${seg(def.id)}`, label: `Back to ${def.name}` };
     return (
       <StartPage back={back} title={`Import records into ${def.name}`} focusHeading={arrived || read.retried}>
-        {rightsOf(def).add ? <UploadForm place={{ tableId: def.id }} /> : <p>{ROLE_MESSAGES.cantAdd}</p>}
+        {rightsOf(def).add ? <UploadForm place={{ tableId: def.id }} appId={def.appId} /> : <p>{ROLE_MESSAGES.cantAdd}</p>}
       </StartPage>
     );
   }
@@ -100,7 +101,7 @@ function AppStart({ appId, arrived }: { appId: string; arrived: boolean }) {
     const back = { to: `/apps/${seg(appId)}`, label: app ? `Back to ${app.name}` : 'Back to the app' };
     return (
       <StartPage back={back} title="New table from a file" focusHeading={arrived || read.retried}>
-        <UploadForm place={{ appId }} />
+        <UploadForm place={{ appId }} appId={appId} />
       </StartPage>
     );
   }
@@ -151,8 +152,10 @@ interface Attempt { controller: AbortController; lock: ScreenLock | null; asking
  * the file stays chosen, unless it can no longer be read (saved again since): then it must be chosen again. What the page
  * can tell is wrong with a file is said under the input as a fresh alert each time Upload is pressed, with focus on it.
  */
-function UploadForm({ place }: { place: ImportPlace }) {
+function UploadForm({ place, appId }: { place: ImportPlace; appId: string }) {
   const navigate = useNavigate();
+  // While the tab sees the app as a role nothing can be changed in it: a file is not sent only to be refused.
+  const seeing = useSeeingAs()?.appId === appId;
   const queryClient = useQueryClient();
   const inputId = useId();
   const problemId = `${inputId}-problem`;
@@ -299,6 +302,13 @@ function UploadForm({ place }: { place: ImportPlace }) {
     say(fileProblem(next));
     setFailure(null);
     setNotSent(false);
+    if (seeing) sayFailure(ROLE_MESSAGES.seeingAs);
+  }
+
+  /** A failure no request was sent for, as a fresh alert with nothing to try again. */
+  function sayFailure(message: string) {
+    failures.current += 1;
+    setFailure({ message, retry: false, gone: false, n: failures.current });
   }
 
   /**
@@ -321,7 +331,8 @@ function UploadForm({ place }: { place: ImportPlace }) {
     if (attempt.current) return;
     const wrong = file ? fileProblem(file) : IMPORT_MESSAGES.noFile;
     if (file && wrong === null) {
-      send(file);
+      if (seeing) sayFailure(ROLE_MESSAGES.seeingAs);
+      else send(file);
       return;
     }
     // Said again, and focus goes to the file control, whose description it is.
@@ -333,7 +344,8 @@ function UploadForm({ place }: { place: ImportPlace }) {
   /** Sends the same file again from the alert, which goes with it: focus goes to Upload, held while the file is out. */
   function tryAgain() {
     uploadButton.current?.focus();
-    if (file) send(file);
+    if (seeing) sayFailure(ROLE_MESSAGES.seeingAs);
+    else if (file) send(file);
   }
 
   /** Stops the upload with nothing said; Cancel goes with it, so focus goes to Upload. */

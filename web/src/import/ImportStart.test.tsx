@@ -338,19 +338,25 @@ test('refusals of the upload are said in the server\'s words, and one saying the
   expect(within(gone).getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
 });
 
-test('an upload made while seeing the app as a role carries the See-As header, and the server\'s refusal is said in its words with no Try again', async () => {
+test('while the app is seen as a role, a file chosen is not sent: the seeing-as words are said at once and again at Upload; once seeing stops, it goes', async () => {
   mockApi(base);
   seeAs.start({ appId: 'app1', appName: 'Hauling', roleId: 'role1', roleName: 'Hauler', userId: null, userName: null, people: [], by: owner.userId });
   try {
     renderApp(<App />, '/tables/t12/import');
     const user = userEvent.setup();
     await user.upload(await screen.findByLabelText('File'), file('loads.csv'));
+    const first = await screen.findByRole('alert');
+    expect(first).toHaveTextContent(ROLE_MESSAGES.seeingAs);
+    expect(within(first).queryByRole('button', { name: 'Try again' })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Upload' }));
-    expect(FakeXhr.sent[0]!.headers).toEqual({ 'x-shortline-see-as': 'app1/role1' });
-    FakeXhr.sent[0]!.answer(403, { error: { code: 'forbidden', message: ROLE_MESSAGES.seeingAs } });
-    const said = await screen.findByRole('alert');
-    expect(said).toHaveTextContent(ROLE_MESSAGES.seeingAs);
-    expect(within(said).queryByRole('button', { name: 'Try again' })).toBeNull();
+    await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
+    expect(screen.getByRole('alert')).toHaveTextContent(ROLE_MESSAGES.seeingAs);
+    expect(FakeXhr.sent).toHaveLength(0);
+    expect(screen.getByText('loads.csv, 2 KB')).toBeInTheDocument();
+    act(() => seeAs.stop());
+    await user.click(screen.getByRole('button', { name: 'Upload' }));
+    expect(FakeXhr.sent).toHaveLength(1);
+    expect(FakeXhr.sent[0]!.headers).toEqual({});
   } finally {
     seeAs.stop();
   }

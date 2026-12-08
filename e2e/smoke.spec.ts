@@ -3236,8 +3236,8 @@ test.describe(() => {
     await page.getByRole('link', { name: 'Open Loads this month', exact: true }).click();
     await expect(page.getByText('3 records', { exact: true })).toBeVisible();
 
-    // Seen as a role that may add, the pages show what its people see, Import records among them; the upload carries the
-    // See-As header, so the server judges it as seen and refuses it in its own words, and nothing is kept.
+    // Seen as a role that may add, the pages show what its people see, Import records among them; but nothing can be
+    // changed while seeing, so a file chosen is not sent: the page says why at once, and again at Upload.
     const appId = /\/apps\/([^/?#]+)/.exec(app.url)![1]!;
     const tables = (await (await page.request.get(`/api/apps/${appId}/tables`)).json()) as { id: string; name: string }[];
     const open = { add: true, change: false, delete: false, export: false, fields: {}, records: null };
@@ -3247,10 +3247,14 @@ test.describe(() => {
     await expect(page.getByRole('region', { name: 'Seeing as a role' })).toBeVisible();
     await page.goto(`/tables/${tables.find((t) => t.name === 'Loads')!.id}`);
     await press(info, page.getByRole('link', { name: 'Import records' }));
+    const uploads: string[] = [];
+    page.on('request', (req) => { if (req.method() === 'POST' && /\/imports$/.test(new URL(req.url()).pathname)) uploads.push(req.url()); });
     await page.getByLabel('File', { exact: true }).setInputFiles(file);
+    await expect(page.getByRole('alert')).toHaveText('You are seeing this app as a role, so nothing can be changed.');
     await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
     await expect(page.getByRole('alert')).toHaveText('You are seeing this app as a role, so nothing can be changed.');
     await expect(page.getByRole('heading', { name: 'Import records into Loads' })).toBeVisible();
+    expect(uploads).toEqual([]);
     await expectNoSidewaysScroll(page, info);
   });
 });
