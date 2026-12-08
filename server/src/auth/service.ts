@@ -39,6 +39,9 @@ export function hashToken(token: string): string {
 
 let dummyHash: Promise<string> | undefined;
 
+/** The unique key on a person's address (001_core.sql): only a clash on it is a taken address. */
+const USERS_EMAIL_KEY = 'users_email_key';
+
 /**
  * Makes an account, its owner and their verification link, and queues the verification email. An address that already
  * has a person makes nothing and answers the same, so sign-up never says whether an address has an account: that
@@ -76,7 +79,7 @@ export async function signUp(
       });
     });
   } catch (err) {
-    if (!isUniqueViolation(err)) throw err;
+    if (!isUniqueViolation(err) || (err as { constraint?: unknown }).constraint !== USERS_EMAIL_KEY) throw err;
     await addressTaken(deps, input.email);
     return null;
   }

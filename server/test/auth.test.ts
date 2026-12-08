@@ -113,6 +113,21 @@ test('signing up with an address that has an account answers as for a new one, m
   expect((await h.sentTo('sam@example.com')).subject).toBe('Someone tried to sign up with your address');
 });
 
+test('a sign-up that clashes on anything but the address is not answered as made', async () => {
+  const h = await makeHarness();
+  await h.signUpVerified('dana@example.com', 'Calaway Farms');
+  // A unique key other than the address, so a second account under the same name clashes on it.
+  await h.pool.query('create unique index accounts_name_clash on core.accounts (name)');
+  const count = async () => (await h.pool.query('select (select count(*) from core.accounts)::int as accounts, (select count(*) from core.users)::int as users')).rows[0];
+  const before = await count();
+  const r = await h.app.inject({ method: 'POST', url: '/api/auth/signup',
+    payload: { email: 'new@example.com', password: 'correct horse 1', accountName: 'Calaway Farms' } });
+  expect(r.statusCode).toBe(500);
+  expect(await count()).toEqual(before);
+  await h.mail.drain();
+  expect(h.mailer.sent.filter((m) => m.to === 'new@example.com')).toEqual([]);
+});
+
 test('/api/me without a session is 401', async () => {
   const h = await makeHarness();
   const res = await h.app.inject({ method: 'GET', url: '/api/me' });
