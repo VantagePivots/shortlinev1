@@ -286,14 +286,16 @@ export interface BulkAdd {
   /**
    * The places among `inputs` of the records their writer could not see once added (the `view` decision's record rule),
    * judged over the values, the maker filled in, by one statement that reads no record. [] and no statement when the
-   * decision has no rule. Every input must be one `problems` takes.
+   * decision has no rule. Every input must be one `problems` takes. It reads on the store's pool, so a caller that holds
+   * a transaction calls it before the transaction opens, never inside it (`add` makes the same judgement on its client).
    */
   unseen(inputs: readonly Record<string, unknown>[]): Promise<number[]>;
   /**
    * Adds the records with one statement on `client`, which must be inside a transaction: all of them or, when one is
    * refused (`invalid`, its place among `inputs` under `fields.record`), none. Their ids, in the order given. At most
    * `BULK_BATCH` a call. A record that links to one its writer may not see, or that its writer could not see once
-   * added, is refused as `create` refuses it.
+   * added, is refused as `create` refuses it, with its place, before anything is written. A refusal by the database (a
+   * record linked to deleted meanwhile) gives the place of the first record that links to it.
    */
   add(client: PoolClient, inputs: readonly Record<string, unknown>[]): Promise<string[]>;
   /** For the owner of the transaction to call once it has committed. Nothing today: where stage 6 tells its worker that runs were queued. */
@@ -1048,37 +1050,52 @@ export class RecordStore {
    * What adding many records to a table goes through: the `add` decision and the `view` decision, asked once, and with
    * them the fields a new record may be given, a check of one record that writes nothing (`problems`, the check `create`
    * makes before it reads anything), `unseen`, and `add`, which writes a batch with one statement on the caller's
-   * transaction. Nothing is read back. A person field the role's rule fills is the maker's, as in `create`; a file or
-   * a person is never taken (`BULK_NO_FILES`, `BULK_NO_PEOPLE`).
+   * transaction. Nothing is read back. A person field the role's rule fills is the maker's, as in `create`, and a person
+   * field sent null or '' is left empty, as `create` leaves it; a file or a person is never taken (`BULK_NO_FILES`,
+   * `BULK_NO_PEOPLE`), and a field the writer may not change is refused as read-only whatever its kind.
    */
   async bulkAdd(ctx: AccessContext, table: TableDef): Promise<BulkAdd> {
     const decision = await this.decide(ctx, table, 'add');
     const view = await this.decide(ctx, table, 'view');
     const fields = this.visibleFields(table, decision);
     const fill = decision.fill;
-    const fillIds = new Set(fill?.fieldIds ?? []);
-    // Every column a new record's values can be under: the writer's own fields, and a person field the rule fills even when it is hidden from them.
-    const columns = table.fields.filter((f) => hasColumn(f.type) && (fields.includes(f) || fillIds.has(f.id)));
-    // The link fields whose target this writer may not view, or sees only part of: checked for each batch, as `linksInSight` checks a save.
-    const ruled = new Map<string, { tableId: string; seen: Decision }>();
+    // A rule names no field hidden from its role (`fittingRule`), so every field it fills is one of the writer's.
+    const fillIds = (fill?.fieldIds ?? []).filter((id) => fields.some((f) => f.id === id));
+    const columns = fields.filter((f) => hasColumn(f.type));
+    // The link fields whose target this writer may not view, or sees only part of, by target table: checked for each
+    // batch, as `linksInSight` checks a save.
+    const ruled = new Map<string, { seen: Decision; fieldIds: string[] }>();
     for (const f of fields) {
       if (f.type !== 'link' || f.config?.kind !== 'link') continue;
       const tableId = (f.config as LinkConfig).targetTableId;
+      const known = ruled.get(tableId);
+      if (known) {
+        known.fieldIds.push(f.id);
+        continue;
+      }
       const seen = await this.authorize(ctx, 'view', tableId);
-      if (!seen.allowed || seen.recordFilter) ruled.set(f.id, { tableId, seen });
+      if (!seen.allowed || seen.recordFilter) ruled.set(tableId, { seen, fieldIds: [f.id] });
     }
     const check = (input: Record<string, unknown>): Validated => {
-      const sent = Object.keys(input).filter((id) => input[id] !== undefined);
-      const kept = sent.map((id) => fields.find((f) => f.id === id)).find((f) => f?.type === 'attachment' || f?.type === 'user');
-      if (kept) return { ok: false, fields: { [kept.id]: kept.type === 'user' ? BULK_NO_PEOPLE : BULK_NO_FILES } };
+      // A file, or a person other than none, is refused under its field, told with every other problem of the record;
+      // the right comes before the kind, so one sent to a field the writer may not change is left to the read-only check.
+      const refused: Record<string, string> = {};
+      const sent: Record<string, unknown> = { ...input };
+      for (const f of fields) {
+        if (!Object.hasOwn(input, f.id) || input[f.id] === undefined || decision.readOnlyFieldIds.has(f.id)) continue;
+        if (f.type === 'attachment') refused[f.id] = BULK_NO_FILES;
+        else if (f.type === 'user' && !leftEmpty(input, f.id)) refused[f.id] = BULK_NO_PEOPLE;
+        if (Object.hasOwn(refused, f.id)) delete sent[f.id];
+      }
       // The maker goes in where the writer could have filled it in, so Required is met; where they could not, after (as `create`).
-      const filled: Record<string, unknown> = { ...input };
       const later: string[] = [];
       for (const id of fillIds) {
-        if (fields.some((f) => f.id === id) && !decision.readOnlyFieldIds.has(id)) filled[id] = fill!.userId;
-        else later.push(id);
+        if (!decision.readOnlyFieldIds.has(id)) {
+          if (leftEmpty(input, id)) sent[id] = fill!.userId;
+        } else if (!Object.hasOwn(input, id) || input[id] === undefined) later.push(id);
       }
-      const checked = validateRecordInput(fields, filled, 'create', decision.readOnlyFieldIds);
+      const checked = validateRecordInput(fields, sent, 'create', decision.readOnlyFieldIds);
+      if (Object.keys(refused).length > 0) return { ok: false, fields: { ...(checked.ok ? {} : checked.fields), ...refused } };
       if (checked.ok) for (const id of later) checked.values[id] = fill!.userId;
       return checked;
     };
@@ -1092,6 +1109,21 @@ export class RecordStore {
       if (!checked.ok) throw new AppError('invalid', 'Some fields need attention', { ...checked.fields, record: String(n) });
       return checked.values;
     });
+    /**
+     * The places among `rows` (checked values) of the records the `view` decision's rule would not pass once added, judged
+     * over the values by one statement on `q` that reads no record. The rule names only fields the writer is not hidden
+     * from that have a column, and the values bound are those the insert stores, so this is what a read-back would find.
+     */
+    const outOfSight = async (q: Queryable, rows: readonly Record<string, string | boolean | null>[]): Promise<number[]> => {
+      if (!view.recordFilter || rows.length === 0) return [];
+      const p = new Params();
+      // The rule stands as a conjunct of a `where` and nowhere else: the records it passes are read, and the others are the unseen ones.
+      const sql = `select r.n::int as n from unnest(${arrays(p, rows).join(', ')}) with ordinality as r(${[...names, 'n'].join(', ')})
+                    where ${p.fragment(view.recordFilter)}`;
+      const { rows: passed } = await q.query<{ n: number }>(sql, this.bound(p));
+      const kept = new Set(passed.map((r) => r.n));
+      return rows.flatMap((_, i) => (kept.has(i + 1) ? [] : [i]));
+    };
     return {
       fields, readOnlyFieldIds: decision.readOnlyFieldIds,
       problems: (input) => {
@@ -1100,13 +1132,8 @@ export class RecordStore {
       },
       unseen: async (inputs) => {
         if (!view.recordFilter || inputs.length === 0) return [];
-        const p = new Params();
-        // The rule stands as a conjunct of a `where` and nowhere else: the records it passes are read, and the others are the unseen ones.
-        const sql = `select r.n::int as n from unnest(${arrays(p, valuesOf(inputs)).join(', ')}) with ordinality as r(${[...names, 'n'].join(', ')})
-                      where ${p.fragment(view.recordFilter)}`;
-        const { rows } = await this.guarded(() => this.pool.query<{ n: number }>(sql, this.bound(p)));
-        const passed = new Set(rows.map((r) => r.n));
-        return inputs.flatMap((_, i) => (passed.has(i + 1) ? [] : [i]));
+        const rows = valuesOf(inputs);
+        return this.guarded(() => outOfSight(this.pool, rows));
       },
       add: async (client, inputs) => {
         if (!inTransaction(client)) throw new Error('records are added in bulk inside a transaction');
@@ -1115,8 +1142,8 @@ export class RecordStore {
         const rows = valuesOf(inputs);
         try {
           // A link to a record its writer may not see is told as a link to a record that is gone, with its record's place.
-          for (const [fieldId, { tableId, seen }] of ruled) {
-            const wanted = [...new Set(rows.map((values) => values[fieldId]).filter((v): v is string => typeof v === 'string'))];
+          for (const [tableId, { seen, fieldIds }] of ruled) {
+            const wanted = [...new Set(rows.flatMap((values) => fieldIds.map((id) => values[id])).filter((v): v is string => typeof v === 'string'))];
             if (wanted.length === 0) continue;
             let inSight = new Set<string>();
             if (seen.allowed && seen.recordFilter) {
@@ -1125,9 +1152,15 @@ export class RecordStore {
                 `select id::text as id from ${qualified(ctx.accountId, tableId)} where id = any(${q.add(wanted)}::bigint[]) and ${q.fragment(seen.recordFilter)}`, this.bound(q));
               inSight = new Set(found.rows.map((r) => r.id));
             }
-            const n = rows.findIndex((values) => typeof values[fieldId] === 'string' && !inSight.has(values[fieldId] as string));
-            if (n >= 0) throw new AppError('invalid', 'Some fields need attention', { [fieldId]: LINK_GONE, record: String(n) });
+            const out = (values: Record<string, string | boolean | null>) =>
+              fieldIds.find((id) => typeof values[id] === 'string' && !inSight.has(values[id] as string));
+            const n = rows.findIndex((values) => out(values) !== undefined);
+            if (n >= 0) throw new AppError('invalid', 'Some fields need attention', { [out(rows[n]!)!]: LINK_GONE, record: String(n) });
           }
+          // As `create` reads a record back under its writer's `view` decision, every record added must be one they can
+          // see: judged before anything is written, so a refused batch leaves nothing in the caller's transaction.
+          const unseen = await outOfSight(client, rows);
+          if (unseen.length > 0) throw new AppError('invalid', ROLE_MESSAGES.outOfSight, { record: String(unseen[0]) });
           const p = new Params();
           const user = p.add(ctx.userId);
           const aliases = columns.map((_, i) => `c${i}`);
@@ -1138,22 +1171,17 @@ export class RecordStore {
                  from unnest(${arrays(p, rows).join(', ')}) with ordinality as u(${[...aliases, 'n'].join(', ')}) order by u.n
                returning id::text as id`;
           const { rows: made } = await client.query<{ id: string }>(sql, this.bound(p));
-          // Identity values are given in the order the rows arrive, which the statement fixes; sorted, they are the inputs' order.
-          const ids = made.map((r) => r.id).sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
-          // As `create` reads a record back under its writer's `view` decision: every record added must be one they can see.
-          if (view.recordFilter) {
-            const q = new Params();
-            const seen = await client.query<{ n: number }>(
-              `select count(*)::int as n from ${target} as r where r.id = any(${q.add(ids)}::bigint[]) and ${q.fragment(view.recordFilter)}`, this.bound(q));
-            if (seen.rows[0]!.n !== ids.length) throw new AppError('invalid', ROLE_MESSAGES.outOfSight);
-          }
           // Stage 6 (automations): what `create` does to queue the runs a record added sets off is done here, for the batch, on `client`.
-          return ids;
+          // Identity values are given in the order the rows arrive, which the statement fixes; sorted, they are the inputs' order.
+          return made.map((r) => r.id).sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
         } catch (err) {
           if (err instanceof AppError) throw err;
           const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
           if (fieldId !== null && table.fields.some((f) => f.id === fieldId && f.type === 'link')) {
-            throw new AppError('invalid', 'Some fields need attention', { [fieldId]: LINK_GONE });
+            // The record linked to is named in the error's detail (`Key (…)=(<id>) is not present …`): its first record is the place.
+            const id = /\)=\((\d+)\)/.exec(String((err as { detail?: unknown }).detail ?? ''))?.[1];
+            const n = id === undefined ? -1 : rows.findIndex((values) => values[fieldId] === id);
+            throw new AppError('invalid', 'Some fields need attention', { [fieldId]: LINK_GONE, ...(n >= 0 ? { record: String(n) } : {}) });
           }
           throw storeError(err, this.log);
         }

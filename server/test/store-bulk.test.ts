@@ -1,11 +1,11 @@
 import type { PoolClient } from 'pg';
-import { PERSON_MESSAGES, ROLE_MESSAGES } from '@shortline/shared/roles';
+import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { authorize, type Authorize } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
 import { withTransaction } from '../src/db.js';
 import { BULK_BATCH, BULK_NO_FILES, BULK_NO_PEOPLE, RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
-import { addField } from '../src/schema/service.js';
+import { addField, updateField } from '../src/schema/service.js';
 import { qualified, schemaName } from '../src/tenant/names.js';
 import { buildCrew } from './crew.js';
 import { refused } from './files.js';
@@ -102,7 +102,7 @@ test('a batch with one refused record adds none of the batch and says which; the
   const gone = await store.create(s.ctx, s.trucks, { [s.f.truckName]: 'Truck 9' });
   await store.delete(s.ctx, s.trucks, gone.id);
   await expect(withTransaction(s.h.pool, async (client) => (await store.bulkAdd(s.ctx, s.loads)).add(client, [load(1), load(2, { [s.f.truck]: gone.id })])))
-    .rejects.toMatchObject({ code: 'invalid', fields: { [s.f.truck]: 'That record no longer exists' } });
+    .rejects.toMatchObject({ code: 'invalid', fields: { [s.f.truck]: 'That record no longer exists', record: '1' } });
   expect(await count()).toBe(0);
 });
 
@@ -148,7 +148,12 @@ async function crewSetup(tables: (k: Awaited<ReturnType<typeof buildCrew>>) => R
 test('a role holder\'s new records get their maker where the rule asks for one, shown or read-only, and hidden and read-only fields are the role\'s', async () => {
   for (const how of [undefined, 'readOnly'] as const) {
     const { k, store, miguel, t, f, whole } = await crewSetup((c) => ({ [c.w.workOrders.id]: { fields: { [c.w.f.cost]: 'hidden', [c.w.f.due]: 'readOnly', ...(how ? { [c.assigned]: how } : {}) } } }));
-    const bulk = await store.bulkAdd(miguel, t);
+    // Shown, Assigned To is required, so the maker must be in it before Required is asked; read-only, Required is not asked of it.
+    if (!how) {
+      await updateField(k.w.h.pool, k.w.ctx, k.assigned, { required: true });
+      await k.w.reload();
+    }
+    const bulk = await store.bulkAdd(miguel, k.w.workOrders);
     expect([how, bulk.problems({ [f.title]: 'x' })]).toEqual([how, null]);
     expect([how, bulk.fields.some((x) => x.id === f.cost), bulk.readOnlyFieldIds.has(f.due)]).toEqual([how, false, true]);
     expect(bulk.problems({ [f.title]: 'x', [f.due]: '2027-01-01' })).toEqual({ [f.due]: "You can't change this field" });
@@ -171,7 +176,6 @@ test('a person is never set in bulk, by anyone; for a writer with no record rule
   // Refused by `add` too, before anything is written.
   await expect(withTransaction(k.w.h.pool, (c) => owner.add(c, [{ [f.title]: 'x' }, { [f.title]: 'y', [k.assigned]: k.people.dana.userId }])))
     .rejects.toMatchObject({ code: 'invalid', fields: { [k.assigned]: BULK_NO_PEOPLE, record: '1' } });
-  expect(PERSON_MESSAGES.pick).not.toBe(BULK_NO_PEOPLE);
   const query = vi.spyOn(k.w.h.pool, 'query');
   try {
     expect(await owner.unseen([{ [f.title]: 'x' }, { [f.title]: 'y' }])).toEqual([]);
@@ -180,6 +184,33 @@ test('a person is never set in bulk, by anyone; for a writer with no record rule
   } finally {
     query.mockRestore();
   }
+});
+
+test('a person left empty is left empty, as create leaves it; a read-only person is refused as read-only; every problem of a record is told at once', async () => {
+  const { k, store, miguel, t, f, whole } = await crewSetup();
+  const his = { id: k.people.miguel.userId, label: 'Miguel Ortiz' };
+  // Null or '' under the field the rule fills is left empty, so the maker goes in; under the owner's it stays empty.
+  const theirs = await store.bulkAdd(miguel, t);
+  const owner = await store.bulkAdd(k.w.ctx, t);
+  for (const empty of [null, '']) {
+    expect([empty, theirs.problems({ [f.title]: 'x', [k.assigned]: empty }), owner.problems({ [f.title]: 'x', [k.assigned]: empty })]).toEqual([empty, null, null]);
+    const mine = await withTransaction(k.w.h.pool, (c) => theirs.add(c, [{ [f.title]: 'Belt', [k.assigned]: empty }]));
+    const nobody = await withTransaction(k.w.h.pool, (c) => owner.add(c, [{ [f.title]: 'Belt', [k.assigned]: empty }]));
+    expect((await whole([...mine, ...nobody])).map((r) => r.values[k.assigned])).toEqual([his, null]);
+  }
+  // The right comes before the kind: a read-only person field sent anything, empty or not, is read-only.
+  const crew = k.roles.crew;
+  const wo = t.id;
+  await updateRole(k.w.h.pool, k.w.ctx, crew.id, { ...crew, version: 2, tables: { ...crew.tables, [wo]: { ...crew.tables[wo]!, add: true, fields: { [k.assigned]: 'readOnly' } } } });
+  const fixed = await store.bulkAdd(await k.ctxOf(k.people.miguel), t);
+  for (const sent of [k.people.miguel.userId, k.people.dana.userId, null, '']) {
+    expect([sent, fixed.problems({ [f.title]: 'x', [k.assigned]: sent })]).toEqual([sent, { [k.assigned]: "You can't change this field" }]);
+  }
+  // A person sent is told with the record's other problems, as create tells them all.
+  const others = { [f.status]: 'Gone', [f.cost]: 'lots' };
+  const said = owner.problems(others);
+  expect(Object.keys(said ?? {}).sort()).toEqual([f.status, f.cost].sort());
+  expect(owner.problems({ ...others, [k.assigned]: k.people.dana.userId })).toEqual({ ...said, [k.assigned]: BULK_NO_PEOPLE });
 });
 
 test('a record its writer could not see once added is found by unseen without reading a record, and refused by add with none of its batch added', async () => {
@@ -203,7 +234,16 @@ test('a record its writer could not see once added is found by unseen without re
   expect(sent[0]!.includes(schemaName(k.w.ctx.accountId))).toBe(false);
   const before = await count();
   await expect(withTransaction(k.w.h.pool, (c) => bulk.add(c, [open, done])))
-    .rejects.toMatchObject({ code: 'invalid', message: ROLE_MESSAGES.outOfSight });
+    .rejects.toMatchObject({ code: 'invalid', message: ROLE_MESSAGES.outOfSight, fields: { record: '1' } });
+  expect(await count()).toBe(before);
+  // Refused before anything is written: a caller that catches the refusal and keeps its transaction keeps none of the batch.
+  const table = qualified(k.w.ctx.accountId, t.id);
+  const kept = await withTransaction(k.w.h.pool, async (c) => {
+    const answer = await bulk.add(c, [open, open, done, open]).then(() => null, (err: unknown) => err);
+    const there = (await c.query<{ n: number }>(`select count(*)::int as n from ${table}`)).rows[0]!.n;
+    return { answer, there };
+  });
+  expect(kept).toEqual({ answer: expect.objectContaining({ code: 'invalid', message: ROLE_MESSAGES.outOfSight, fields: { record: '2' } }), there: before });
   expect(await count()).toBe(before);
   expect((await withTransaction(k.w.h.pool, (c) => bulk.add(c, [open, open]))).length).toBe(2);
   expect(await count()).toBe(before + 2);
