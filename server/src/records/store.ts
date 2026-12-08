@@ -269,6 +269,11 @@ function cursorValueFits(cast: SortCast, v: string | boolean | null): boolean {
 
 /** The most records `BulkAdd.add` writes with one statement: the write counterpart of `REPORT_LIMITS.exportBatch`. */
 export const BULK_BATCH = 500;
+/**
+ * The most values, in UTF-8 bytes of their text, one statement of `BulkAdd` binds: a batch whose values are longer is
+ * written by as many statements as keep each within it, so no statement grows with how long a file's cells are.
+ */
+export const BULK_BYTES = 8 * 1024 * 1024;
 export const BULK_NO_FILES = "Files can't be added this way";
 export const BULK_NO_PEOPLE = "People can't be set this way";
 export const BULK_MATCH_FIELD = 'Choose a text field of the linked table, or its record name';
@@ -286,15 +291,16 @@ export interface BulkAdd {
   problems(input: Record<string, unknown>): Record<string, string> | null;
   /**
    * The places among `inputs` of the records their writer could not see once added (the `view` decision's record rule),
-   * judged over the values, the maker filled in, by one statement that reads no record. [] and no statement when the
+   * judged over the values, the maker filled in, by statements that read no record, one for each `BULK_BYTES` of their
+   * values (one for an ordinary batch). [] and no statement when the
    * decision has no rule. Every input must be one `problems` takes. It reads on the store's pool, so a caller that holds
    * a transaction calls it before the transaction opens, never inside it (`add` makes the same judgement on its client).
    */
   unseen(inputs: readonly Record<string, unknown>[]): Promise<number[]>;
   /**
-   * Adds the records with one statement on `client`, which must be inside a transaction: all of them or, when one is
-   * refused (`invalid`, its place among `inputs` under `fields.record`), none. Their ids, in the order given. At most
-   * `BULK_BATCH` a call. A record that links to one its writer may not see, or that its writer could not see once
+   * Adds the records on `client`, which must be inside a transaction: all of them or, when one is refused (`invalid`,
+   * its place among `inputs` under `fields.record`), none. Their ids, in the order given. At most `BULK_BATCH` a call,
+   * written by one statement for each `BULK_BYTES` of their values (one for an ordinary batch). A record that links to one its writer may not see, or that its writer could not see once
    * added, is refused as `create` refuses it, with its place, before anything is written. A refusal by the database (a
    * record linked to deleted meanwhile) gives the place of the first record that links to it.
    */
@@ -1110,6 +1116,32 @@ export class RecordStore {
       if (!checked.ok) throw new AppError('invalid', 'Some fields need attention', { ...checked.fields, record: String(n) });
       return checked.values;
     });
+    /** The rows in runs of at most `BULK_BYTES` of the values their columns bind, each with the place of its first row; a row is never split. */
+    const pieces = (rows: readonly Record<string, string | boolean | null>[]) => {
+      const cut: { at: number; rows: Record<string, string | boolean | null>[] }[] = [];
+      let bytes = 0;
+      rows.forEach((values, n) => {
+        const size = columns.reduce((sum, f) => {
+          const v = values[f.id];
+          return sum + (typeof v === 'string' ? Buffer.byteLength(v) : 1);
+        }, 0);
+        const last = cut.at(-1);
+        if (last && bytes + size <= BULK_BYTES) {
+          last.rows.push(values);
+          bytes += size;
+        } else {
+          cut.push({ at: n, rows: [values] });
+          bytes = size;
+        }
+      });
+      return cut;
+    };
+    /** `outOfSight` over every piece of the rows, with places among all of them. */
+    const outOfSightAll = async (q: Queryable, rows: readonly Record<string, string | boolean | null>[]): Promise<number[]> => {
+      const places: number[] = [];
+      for (const piece of pieces(rows)) places.push(...(await outOfSight(q, piece.rows)).map((i) => piece.at + i));
+      return places;
+    };
     /**
      * The places among `rows` (checked values) of the records the `view` decision's rule would not pass once added, judged
      * over the values by one statement on `q` that reads no record. The rule names only fields the writer is not hidden
@@ -1134,7 +1166,7 @@ export class RecordStore {
       unseen: async (inputs) => {
         if (!view.recordFilter || inputs.length === 0) return [];
         const rows = valuesOf(inputs);
-        return this.guarded(() => outOfSight(this.pool, rows));
+        return this.guarded(() => outOfSightAll(this.pool, rows));
       },
       add: async (client, inputs) => {
         if (!inTransaction(client)) throw new Error('records are added in bulk inside a transaction');
@@ -1160,21 +1192,25 @@ export class RecordStore {
           }
           // As `create` reads a record back under its writer's `view` decision, every record added must be one they can
           // see: judged before anything is written, so a refused batch leaves nothing in the caller's transaction.
-          const unseen = await outOfSight(client, rows);
+          const unseen = await outOfSightAll(client, rows);
           if (unseen.length > 0) throw new AppError('invalid', ROLE_MESSAGES.outOfSight, { record: String(unseen[0]) });
-          const p = new Params();
-          const user = p.add(ctx.userId);
           const aliases = columns.map((_, i) => `c${i}`);
-          const sql = columns.length === 0
-            ? `insert into ${target} (created_by, updated_by) select ${user}::uuid, ${user}::uuid from generate_series(1, ${p.add(rows.length)}::int) returning id::text as id`
-            : `insert into ${target} (created_by, updated_by, ${names.join(', ')})
-               select ${user}::uuid, ${user}::uuid, ${aliases.map((a) => `u.${a}`).join(', ')}
-                 from unnest(${arrays(p, rows).join(', ')}) with ordinality as u(${[...aliases, 'n'].join(', ')}) order by u.n
-               returning id::text as id`;
-          const { rows: made } = await client.query<{ id: string }>(sql, this.bound(p));
+          const ids: string[] = [];
+          for (const piece of pieces(rows)) {
+            const p = new Params();
+            const user = p.add(ctx.userId);
+            const sql = columns.length === 0
+              ? `insert into ${target} (created_by, updated_by) select ${user}::uuid, ${user}::uuid from generate_series(1, ${p.add(piece.rows.length)}::int) returning id::text as id`
+              : `insert into ${target} (created_by, updated_by, ${names.join(', ')})
+                 select ${user}::uuid, ${user}::uuid, ${aliases.map((a) => `u.${a}`).join(', ')}
+                   from unnest(${arrays(p, piece.rows).join(', ')}) with ordinality as u(${[...aliases, 'n'].join(', ')}) order by u.n
+                 returning id::text as id`;
+            const { rows: made } = await client.query<{ id: string }>(sql, this.bound(p));
+            // Identity values are given in the order the rows arrive, which the statement fixes; sorted, they are the piece's order.
+            ids.push(...made.map((r) => r.id).sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1)));
+          }
           // Stage 6 (automations): what `create` does to queue the runs a record added sets off is done here, for the batch, on `client`.
-          // Identity values are given in the order the rows arrive, which the statement fixes; sorted, they are the inputs' order.
-          return made.map((r) => r.id).sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
+          return ids;
         } catch (err) {
           if (err instanceof AppError) throw err;
           const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;

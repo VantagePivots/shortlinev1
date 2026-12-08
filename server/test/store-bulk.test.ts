@@ -3,7 +3,7 @@ import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { authorize, type Authorize } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
 import { withTransaction } from '../src/db.js';
-import { BULK_BATCH, BULK_MATCH_FIELD, BULK_NO_FILES, BULK_NO_PEOPLE, RecordStore } from '../src/records/store.js';
+import { BULK_BATCH, BULK_BYTES, BULK_MATCH_FIELD, BULK_NO_FILES, BULK_NO_PEOPLE, RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
 import { addField, updateField } from '../src/schema/service.js';
 import { columnName, qualified, quoteIdent, schemaName } from '../src/tenant/names.js';
@@ -14,6 +14,10 @@ import { buildHauling } from './hauling.js';
 import { NOW, buildWorkshop } from './reporting.js';
 
 const makeHarness = trackHarnesses();
+
+/** The UTF-8 bytes of every text among a statement's values, arrays included. */
+const textBytes = (v: unknown): number =>
+  typeof v === 'string' ? Buffer.byteLength(v) : Array.isArray(v) ? v.reduce((n: number, x) => n + textBytes(x), 0) : 0;
 
 /** Loads with a checkbox, a choice and a person field as well, so a bulk add writes every kind of column. */
 async function setup(wrap: (base: Authorize) => Authorize = (a) => a) {
@@ -30,12 +34,13 @@ async function setup(wrap: (base: Authorize) => Authorize = (a) => a) {
   const count = async () => (await s.h.pool.query<{ n: number }>(`select count(*)::int as n from ${qualified(s.ctx.accountId, s.loads.id)}`)).rows[0]!.n;
   return { s, store, paid, grade, photo, hauledBy, load, count };
 }
-/** The statements sent on a client while `run` runs. */
-async function statements(client: PoolClient, run: () => Promise<unknown>): Promise<string[]> {
+/** The statements sent on a client while `run` runs; `bound`, when given, gets the UTF-8 bytes of the text in the arrays each one binds (its values). */
+async function statements(client: PoolClient, run: () => Promise<unknown>, bound?: number[]): Promise<string[]> {
   const sent: string[] = [];
   const query = client.query.bind(client) as (...a: unknown[]) => Promise<unknown>;
   const spy = vi.spyOn(client, 'query').mockImplementation(((...a: unknown[]) => {
     sent.push(String(a[0]));
+    bound?.push(textBytes(((a[1] ?? []) as unknown[]).filter(Array.isArray)));
     return query(...a);
   }) as never);
   try {
@@ -69,6 +74,30 @@ test('1,200 records are added by three statements, in the order given, with ever
   expect(back.every((r) => r.values[hauledBy] === null)).toBe(true);
   const made = await s.h.pool.query(`select distinct created_by::text as a, updated_by::text as b from ${qualified(s.ctx.accountId, s.loads.id)}`);
   expect(made.rows).toEqual([{ a: s.ctx.userId, b: s.ctx.userId }]);
+});
+
+test('a batch of long values is added by as many statements as keep each one within 8 MB of values, in the order given', async () => {
+  const { s, store, load, count } = await setup();
+  // 500 records of two texts at their longest, in letters of two bytes: 40 KB a record, 20 MB in all.
+  const long = (n: number) => load(n, { [s.f.ticket]: `${n}`.padEnd(10_000, 'é'), [s.f.notes]: 'é'.repeat(10_000) });
+  const inputs = Array.from({ length: BULK_BATCH }, (_, i) => long(i + 1));
+  const bound: number[] = [];
+  const ids = await withTransaction(s.h.pool, async (client) => {
+    const bulk = await store.bulkAdd(s.ctx, s.loads);
+    let made: string[] = [];
+    const sent = await statements(client, async () => { made = await bulk.add(client, inputs); }, bound);
+    expect(sent.every((sql) => /^insert into /.test(sql.trim()))).toBe(true);
+    return made;
+  });
+  expect(bound).toHaveLength(3);
+  expect(BULK_BYTES).toBe(8 * 1024 * 1024);
+  expect(bound.every((n) => n <= BULK_BYTES)).toBe(true);
+  expect([ids.length, new Set(ids).size, await count()]).toEqual([500, 500, 500]);
+  expect([...ids].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1))).toEqual(ids);
+  // Each record holds what its input said, on either side of every cut.
+  const at = [0, 208, 209, 417, 418, 499];
+  const back = await store.getMany(s.ctx, s.loads, at.map((n) => ids[n]!));
+  expect(back.map((r) => [r.values[s.f.ticket], r.values[s.f.notes]])).toEqual(at.map((n) => [inputs[n]![s.f.ticket], inputs[n]![s.f.notes]]));
 });
 
 test('problems is create\'s own check, word for word; a record left out of nothing but a tick is taken', async () => {
@@ -247,6 +276,31 @@ test('a record its writer could not see once added is found by unseen without re
   expect(await count()).toBe(before);
   expect((await withTransaction(k.w.h.pool, (c) => bulk.add(c, [open, open]))).length).toBe(2);
   expect(await count()).toBe(before + 2);
+});
+
+test('a long batch\'s records its writer could not see are judged within 8 MB of values a statement, and told by their place in the whole batch', async () => {
+  const { k, store, miguel, t, f, count } = await crewSetup((c) => ({ [c.w.workOrders.id]: { records: { match: 'all', conditions: [
+    { fieldId: c.assigned, op: 'isMe', value: null }, { fieldId: c.w.f.status, op: 'isNot', value: 'Done' }] } } }));
+  const bulk = await store.bulkAdd(miguel, t);
+  // 20 KB a record, 10 MB in all; the one Miguel could not see once added is in the batch's second part.
+  const inputs = Array.from({ length: BULK_BATCH }, (_, i) => ({ [f.title]: 'é'.repeat(10_000), [f.status]: i === 450 ? 'Done' : 'Open' }));
+  const bound: number[] = [];
+  const query = k.w.h.pool.query.bind(k.w.h.pool) as (...a: unknown[]) => Promise<unknown>;
+  const spy = vi.spyOn(k.w.h.pool, 'query').mockImplementation(((...a: unknown[]) => {
+    bound.push(textBytes(((a[1] ?? []) as unknown[]).filter(Array.isArray)));
+    return query(...a);
+  }) as never);
+  try {
+    expect(await bulk.unseen(inputs)).toEqual([450]);
+  } finally {
+    spy.mockRestore();
+  }
+  expect([bound.length, bound.every((n) => n <= BULK_BYTES)]).toEqual([2, true]);
+  const before = await count();
+  const added: number[] = [];
+  await expect(withTransaction(k.w.h.pool, (c) => statements(c, () => bulk.add(c, inputs), added)))
+    .rejects.toMatchObject({ code: 'invalid', message: ROLE_MESSAGES.outOfSight, fields: { record: '450' } });
+  expect([added.length, added.every((n) => n <= BULK_BYTES), await count()]).toEqual([2, true, before]);
 });
 
 test('a link to a record its writer may not see is refused as a link to one that is gone, with its record\'s place', async () => {
