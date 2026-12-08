@@ -2921,16 +2921,39 @@ test.describe(() => {
   });
 });
 
-/** The app page of an app just made from a template: its four tiles, none of them empty, its tables and its example records' part, inside the screen. */
-async function expectTemplateHome(page: Page, info: TestInfo, tiles: string[], tables: string[]) {
+/**
+ * The app page of an app just made from a template: its four tiles, none of them empty or failed, each list tile with the
+ * count of records it should hold, its tables and its example records' part, inside the screen.
+ */
+async function expectTemplateHome(page: Page, info: TestInfo, tiles: string[], tables: string[], counts: Record<string, string>) {
   const shown = page.getByRole('article');
   await expect(shown).toHaveCount(4);
   await expect(shown.getByRole('heading', { level: 3 })).toHaveText(tiles);
   for (const table of tables) await expect(page.getByRole('link', { name: table, exact: true })).toBeVisible();
   await expect(page.getByText('This app came with example records, so its forms and reports have something to show.')).toBeVisible();
   await expect(shown.getByText('Loading report...')).toHaveCount(0);
+  await expect(shown.getByRole('alert')).toHaveCount(0);
   await expect(page.getByText('No records match this report.')).toHaveCount(0);
+  for (const [tile, count] of Object.entries(counts)) {
+    await expect(shown.filter({ has: page.getByRole('heading', { level: 3, name: tile, exact: true }) }).getByText(count, { exact: true })).toBeVisible();
+  }
   await expectNoSidewaysScroll(page, info);
+}
+
+/** Opens a report from its tile on the app page and waits for the report's own page, inside the screen. */
+async function openReport(page: Page, info: TestInfo, appUrl: string, name: string) {
+  await page.goto(appUrl);
+  await page.getByRole('link', { name: `Open ${name}`, exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/reports\//);
+  await expect(page.getByText('Loading report...')).toHaveCount(0);
+  await expectNoSidewaysScroll(page, info);
+}
+
+/** The month `n` months from this one, as a chart names it (`December 2026`), in UTC, which is the day of `middayZone`. */
+function monthName(n: number): string {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + n, 1)).toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 }
 
 /** Picks a record in a link field of the form on screen, as the form tests do. */
@@ -2959,7 +2982,8 @@ test.describe(() => {
     await signUp(page, request, info);
     const app = await newApp(page, info, null, 'Equipment and work orders');
     expect(app.name).toBe('Shop');
-    await expectTemplateHome(page, info, ['Open work orders by machine', 'Overdue work orders', 'Cost by machine this year', 'Open work orders by status'], ['Equipment', 'Work Orders']);
+    await expectTemplateHome(page, info, ['Open work orders by machine', 'Overdue work orders', 'Cost by machine this year', 'Open work orders by status'], ['Equipment', 'Work Orders'],
+      { 'Open work orders by machine': '4 records', 'Overdue work orders': '2 records' });
     await expect(page.getByRole('img', { name: 'Cost by machine this year, bar chart' })).toBeVisible();
     await expect(page.getByRole('img', { name: 'Open work orders by status, pie chart' })).toBeVisible();
     await shot(page, info, 'template-equipment-home');
@@ -2980,6 +3004,7 @@ test.describe(() => {
     await expect(page.getByLabel('Work orders', { exact: true })).toHaveText('2');
     await expect(page.getByLabel('Total cost', { exact: true })).toHaveText('1336.9');
     await expect(page.getByRole('region', { name: 'Work Orders' }).getByRole('link', { name: 'Hydraulic leak at the rear remote' })).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
 
     // The entry form, as a mechanic meets it: the machine, a title and a cost; the status is filled in for him.
     await page.goto(app.url);
@@ -2995,13 +3020,16 @@ test.describe(() => {
     await expect(page.getByText('Saved Grease the loader pins')).toBeVisible();
 
     // The shop's reports: two of the examples are overdue, and five work orders are open with the new one.
-    await page.goto(app.url);
-    await page.getByRole('link', { name: 'Open Overdue work orders' }).click();
-    await expect(page.getByRole('heading', { name: 'Overdue work orders' })).toBeVisible();
+    await openReport(page, info, app.url, 'Overdue work orders');
     await expect(page.getByText('2 records', { exact: true })).toBeVisible();
-    await page.goto(app.url);
-    await page.getByRole('link', { name: 'Open Open work orders by machine' }).click();
+    await expect(page.getByRole('link', { name: 'Open Seat cushion', exact: true })).toBeVisible();
+    await openReport(page, info, app.url, 'Open work orders by machine');
     await expect(page.getByText('5 records', { exact: true })).toBeVisible();
+    // The work order typed in was saved open, by the form's hidden default.
+    await page.getByRole('link', { name: 'Open Grease the loader pins', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
+    await expect(page.getByLabel('Status', { exact: true }).locator('option:checked')).toHaveText('Open');
+    await expectNoSidewaysScroll(page, info);
 
     // One step takes the examples away. The work order typed in is the person's, and the machine it is on is kept and said so.
     await page.goto(app.url);
@@ -3013,6 +3041,7 @@ test.describe(() => {
     await expect(page.locator('.grid tbody tr')).toHaveCount(1);
     if (isPhone(info)) await expect(page.getByRole('link', { name: 'Open record 1' })).toHaveText('Grease the loader pins');
     else await expect(page.getByLabel('Title for record 1', { exact: true })).toHaveValue('Grease the loader pins');
+    await expectNoSidewaysScroll(page, info);
   });
 
   test('a template: Farm units and yield shows yield per acre and what is on hand, and a harvest entry on its form changes both', async ({ page, request }, info) => {
@@ -3020,7 +3049,8 @@ test.describe(() => {
     await signUp(page, request, info);
     const app = await newApp(page, info, 'Home farm', 'Farm units and yield');
     expect(app.name).toBe('Home farm');
-    await expectTemplateHome(page, info, ['Yield by farm unit', 'Inventory by crop', 'Harvest this year by crop', 'Harvest by farm unit'], ['Crops', 'Farm Units', 'Harvest']);
+    await expectTemplateHome(page, info, ['Yield by farm unit', 'Inventory by crop', 'Harvest by crop, last 12 months', 'Harvest by farm unit'], ['Crops', 'Farm Units', 'Harvest'],
+      { 'Inventory by crop': '3 records', 'Harvest by farm unit': '5 records' });
     const yieldChart = page.getByRole('img', { name: 'Yield by farm unit, bar chart' });
     await expect(yieldChart.locator('.chart-name')).toHaveText(['Circle 12', 'North 40', 'South 80']);
     await expectInsideScreen(page, yieldChart);
@@ -3032,18 +3062,34 @@ test.describe(() => {
     await page.getByLabel('Tons', { exact: true }).fill('63.6');
     await expect(page.getByLabel('Date', { exact: true })).toHaveCount(0);
     await press(info, page.getByRole('button', { name: 'Save and add another' }));
-    await expect(page.getByText(/^Saved /)).toBeVisible();
+    // A harvest is named by its date, which the form's hidden default made today.
+    const today = dayFromToday(0);
+    await expect(page.getByText(`Saved ${today}`, { exact: true })).toBeVisible();
 
-    // 136.4 and 63.6 tons off 40 acres is 5 tons an acre, and with none sold the wheat on hand is 200 tons.
-    await page.goto(app.url);
-    await page.getByRole('link', { name: 'Open Yield by farm unit' }).click();
+    // 136.4 and 63.6 tons off 40 acres is 5 tons an acre, and with none sold the wheat on hand is 200 tons: harvested and on hand.
+    await openReport(page, info, app.url, 'Yield by farm unit');
     await expect(page.getByRole('row', { name: /North 40/ }).getByRole('cell', { name: '5', exact: true })).toBeVisible();
-    await page.goto(app.url);
-    await page.getByRole('link', { name: 'Open Inventory by crop' }).click();
-    await expect(page.getByRole('heading', { name: 'Inventory by crop' })).toBeVisible();
-    await expect(page.getByText('200', { exact: true }).first()).toBeVisible();
+    await openReport(page, info, app.url, 'Inventory by crop');
+    if (isPhone(info)) {
+      // A phone shows each record of a list as a card of its fields.
+      const wheat = page.getByRole('link', { name: 'Open Wheat', exact: true });
+      for (const [field, value] of [['Tons harvested', '200'], ['Tons on hand', '200']]) await expect(wheat.locator(`dt:text-is("${field}") + dd`)).toHaveText(value!);
+    } else {
+      // Name, Tons harvested, Tons sold and Tons on hand, after the cell that opens the record.
+      await expect(page.getByRole('row', { name: /Wheat/ }).getByRole('cell')).toHaveText(['Open', 'Wheat', '200', '', '200']);
+    }
+    await openReport(page, info, app.url, 'Harvest by farm unit');
+    if (isPhone(info)) {
+      const typed = page.getByRole('link', { name: `Open ${today}`, exact: true });
+      for (const [field, value] of [['Crop', 'Wheat'], ['Tons', '63.6']]) await expect(typed.locator(`dt:text-is("${field}") + dd`)).toHaveText(value!);
+    } else {
+      // Date, Crop, Tons and Notes, after the cell that opens the record.
+      await expect(page.getByRole('row', { name: new RegExp(today) }).getByRole('cell')).toHaveText(['Open', today, 'Wheat', '63.6', '']);
+    }
     await page.goto(app.url);
     await removeExamples(page, info, 'Removed 9 example records. 2 were kept because other records link to them.');
+    // Of the harvests only the one typed in is left; the unit and crop it names were kept.
+    await expect(page.getByRole('article').filter({ has: page.getByRole('heading', { level: 3, name: 'Harvest by farm unit', exact: true }) }).getByText('1 record', { exact: true })).toBeVisible();
   });
 
   test('a template: Load sheets has a phone-first entry form with a ticket photo, and loads this month by farm unit', async ({ page, request }, info) => {
@@ -3051,14 +3097,17 @@ test.describe(() => {
     await signUp(page, request, info);
     const app = await newApp(page, info, null, 'Load sheets');
     expect(app.name).toBe('Loads');
-    await expectTemplateHome(page, info, ['Loads this month by farm unit', 'Loads by month', 'Loads by crop', 'Loads this month'], ['Crops', 'Farm Units', 'Loads', 'Trucks']);
+    await expectTemplateHome(page, info, ['Loads this month by farm unit', 'Loads by month', 'Loads by crop', 'Loads this month'], ['Crops', 'Farm Units', 'Loads', 'Trucks'],
+      { 'Loads this month': '3 records' });
     await expect(page.getByRole('img', { name: 'Loads this month by farm unit, bar chart' }).locator('.chart-name')).toHaveText(['North 40', 'South 80']);
+    // The examples are this month's and last month's, so the line runs between two months that follow each other.
+    await expect(page.getByRole('img', { name: 'Loads by month, line chart' }).locator('.chart-name')).toHaveText([monthName(-1), monthName(0)]);
     await shot(page, info, 'template-loads-home');
 
     await press(info, page.getByRole('link', { name: 'Fill in Load entry' }));
     await expect(page.getByRole('heading', { name: 'Load entry' })).toBeVisible();
-    expect(await page.locator('.form-fill [data-field-id] .field-label').allTextContents()).toEqual(['Farm unit', 'Crop', 'Truck', 'Ticket', 'Gross', 'Tare', 'Ticket photo']);
-    const gross = page.getByLabel('Gross', { exact: true });
+    expect(await page.locator('.form-fill [data-field-id] .field-label').allTextContents()).toEqual(['Farm unit', 'Crop', 'Truck', 'Ticket', 'Gross (lb)', 'Tare (lb)', 'Ticket photo']);
+    const gross = page.getByLabel('Gross (lb)', { exact: true });
     await expect(gross).toHaveAttribute('inputmode', 'decimal');
     expect(await gross.evaluate((el) => el.getBoundingClientRect().height >= 48)).toBe(true);
     await pick(page, info, 'Farm unit', 'South 80');
@@ -3066,7 +3115,7 @@ test.describe(() => {
     await pick(page, info, 'Truck', 'Truck 2');
     await page.getByLabel('Ticket', { exact: true }).fill('T-1004');
     await gross.fill('60000');
-    await page.getByLabel('Tare', { exact: true }).fill('29880');
+    await page.getByLabel('Tare (lb)', { exact: true }).fill('29880');
     await page.getByLabel('Add files to Ticket photo').setInputFiles({ name: 'ticket.png', mimeType: 'image/png', buffer: png(600, 400) });
     await expect(page.getByRole('link', { name: /ticket\.png/ })).toBeVisible();
     await expectNoSidewaysScroll(page, info);
@@ -3075,11 +3124,21 @@ test.describe(() => {
     await expect(page.getByText('Saved T-1004')).toBeVisible();
 
     // The new load is in this month's summary under its farm unit: 31,380 and 30,120 lb.
-    await page.goto(app.url);
-    await page.getByRole('link', { name: 'Open Loads this month by farm unit' }).click();
+    await openReport(page, info, app.url, 'Loads this month by farm unit');
     await expect(page.getByRole('row', { name: /South 80/ }).getByRole('cell', { name: '61500', exact: true })).toBeVisible();
+    // The ticket photo was saved with the load.
+    await openReport(page, info, app.url, 'Loads this month');
+    await page.getByRole('link', { name: /^Open T-1004\b/ }).click();
+    await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
+    await expect(page.getByRole('link', { name: /ticket\.png/ })).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
     await page.goto(app.url);
     await removeExamples(page, info, 'Removed 7 example records. 3 were kept because other records link to them.');
+    // Only the load typed in is left on the page.
+    const month = page.getByRole('article').filter({ has: page.getByRole('heading', { level: 3, name: 'Loads this month', exact: true }) });
+    await expect(month.getByText('1 record', { exact: true })).toBeVisible();
+    await expect(month.getByRole('link', { name: /T-1004/ })).toBeVisible();
+    await expect(page.getByRole('link', { name: /T-100[123]/ })).toHaveCount(0);
     await expectNoSidewaysScroll(page, info);
     await shot(page, info, 'template-loads-examples-removed');
   });
