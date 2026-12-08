@@ -2165,9 +2165,9 @@ test.describe(() => {
     // Both start with no place in the app: the App admin they held while their work orders were made is gone.
     for (const name of ['Miguel Ortiz', 'Rosa Lind']) await expect(page.getByLabel(`Role of ${name}`, { exact: true }).locator('option:checked')).toHaveText('No role');
     await page.getByLabel('Role of Miguel Ortiz', { exact: true }).selectOption({ label: 'Shop crew' });
-    await expect(page.getByRole('status')).toHaveText('Miguel Ortiz now has the role Shop crew.');
+    await expect(page.getByRole('main').getByRole('status')).toHaveText('Miguel Ortiz now has the role Shop crew.');
     await page.getByLabel('Role of Rosa Lind', { exact: true }).selectOption({ label: 'Office' });
-    await expect(page.getByRole('status')).toHaveText('Rosa Lind now has the role Office.');
+    await expect(page.getByRole('main').getByRole('status')).toHaveText('Rosa Lind now has the role Office.');
     await expectNoSidewaysScroll(page, info);
     await shot(page, info, 'role-people');
 

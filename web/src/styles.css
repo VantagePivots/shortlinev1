@@ -47,12 +47,10 @@ main { max-width: 640px; margin: 0 auto; padding: 16px; }
 .account-page fieldset { margin: 0 0 12px; padding: 0; border: 0; min-width: 0; }
 .account-page legend { padding: 0; margin-bottom: 4px; font-weight: 600; }
 .account-page ul { margin: 0 0 12px; padding-left: 20px; }
-.account-page [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .limit-words { overflow-wrap: anywhere; }
 .auth-page { overflow-wrap: anywhere; }
 .auth-page [role='status']:empty, .members-status:empty { margin: 0; }
 .auth-page > .button, .auth-page > button { width: 100%; margin-bottom: 16px; }
-.auth-page [aria-disabled='true'], .members [aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 .auth-link { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--accent); font-weight: 600; }
 .member-actions { flex-wrap: wrap; margin-top: 4px; }
 .members-status { overflow-wrap: anywhere; }
