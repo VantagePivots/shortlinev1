@@ -1,10 +1,11 @@
-import { useRef, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { useIsMutating, useQuery, useQueryClient } from '@tanstack/react-query';
 import { IMPORT_MESSAGES, linesText, type ImportView } from '@shortline/shared/import';
 import { ApiFailure } from '../api/client';
 import { Page } from '../ui';
 import { ARRIVED, ReadFailure, useArrived, useFocusOnce, useReadAgain } from '../reading';
+import { clearDraft } from './draft';
 import { fetchImport, importCheckPage, importDonePage, importKey, runKey } from './api';
 import { ImportFields } from './ImportFields';
 import { ImportMatch } from './ImportMatch';
@@ -55,6 +56,9 @@ function ImportRead({ importId }: { importId: string }) {
 
   // The import as it now is: a page that read the file again is drawn with that answer at once.
   const view = useDataNow<ImportView>(importKey(importId));
+  // An import imported, or no longer kept, has no match in the making: what the tab kept of it goes.
+  const over = view?.state === 'imported' || (query.error instanceof ApiFailure && query.error.code === 'not_found');
+  useEffect(() => { if (over) clearDraft(importId); }, [over, importId]);
   if (view?.state === 'imported') return <Navigate to={importDonePage(importId)} replace state={sawRun.current ? ARRIVED : undefined} />;
   // A run is out: the check page says so and follows it.
   if (view?.state === 'importing') return <Navigate to={importCheckPage(importId)} replace />;

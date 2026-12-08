@@ -8,6 +8,7 @@ import { failureMessage } from '../tables/saveFailure';
 import { IMPORTING } from './api';
 import { ImportSource } from './ImportSource';
 import type { Unread } from './reading';
+import { isColumn, isRecord } from './draft';
 import { sourceKey } from './sourceControl';
 import { useSourceBound } from './useSourceBound';
 
@@ -101,6 +102,35 @@ export function rematch(previous: Matched, view: ImportView): { matched: Matched
   return { matched: { ...fresh, entries }, kept: kept.size > 0 };
 }
 
+/** What the person chose of a match, as the tab keeps it: the columns she chose for, each with its field and way. */
+export const matchChoices = (matched: Matched): unknown =>
+  ({ entries: matched.entries.filter((e) => e.own).map(({ column, fieldId, by }) => ({ column, fieldId, by })) });
+
+/**
+ * The view's match with the choices the tab kept for its source put back, each the person's own; a field one of them
+ * takes is taken from a column it was proposed for, as choosing it would. Null when any of them does not fit the view as
+ * the server now gives it (a column it no longer has, a field it no longer offers, a way of finding a link it does not
+ * offer, a field chosen twice): then none is put back.
+ */
+export function restoredMatch(view: ImportView, kept: unknown): Matched | null {
+  if (!isRecord(kept) || !Array.isArray(kept.entries)) return null;
+  const fresh = matchedFor(view);
+  const offered = new Map(fieldsOf(view).map((f) => [f.id, f]));
+  const chosen = new Map<number, Entry>();
+  const taken = new Set<string>();
+  for (const e of kept.entries as unknown[]) {
+    if (!isRecord(e) || !isColumn(e.column, fresh.columns.length) || chosen.has(e.column)) return null;
+    const { fieldId, by } = e;
+    if (fieldId !== null && (typeof fieldId !== 'string' || !offered.has(fieldId) || taken.has(fieldId))) return null;
+    if (by !== null && (typeof by !== 'string' || !(fieldId !== null && offered.get(fieldId)!.link?.by.some((b) => b.fieldId === by)))) return null;
+    if (fieldId !== null) taken.add(fieldId);
+    chosen.set(e.column, { column: e.column, fieldId, by, own: true });
+  }
+  const entries = fresh.entries.map((e) => chosen.get(e.column)
+    ?? (e.fieldId !== null && taken.has(e.fieldId) ? { ...e, fieldId: null, by: null } : e));
+  return { ...fresh, entries };
+}
+
 const without = (all: Record<number, string>, column: number): Record<number, string> =>
   Object.fromEntries(Object.entries(all).filter(([key]) => Number(key) !== column));
 
@@ -152,7 +182,7 @@ export function ImportMatch({ view, unread }: { view: ImportView; unread: Unread
     make: matchedFor, remake: (previous, next) => { const { matched, kept } = rematch(previous, next); return { made: matched, kept }; },
     // What was said of the old columns goes; a check then out says what became of it when it is answered.
     onAdopt: () => { setMessages({}); setFailure(null); },
-    dirty: (made) => matchChanged(made, view), leaveQuestion: LEAVE_MATCH,
+    dirty: (made) => matchChanged(made, view), leaveQuestion: LEAVE_MATCH, choices: matchChoices, restore: restoredMatch,
     checkFailed: (err, stillCurrent) => failed(err, true, stillCurrent), discardFailed: (err) => failed(err, false, true),
   }, unread);
   const { state: matched, put, say, notice, locked } = bound;

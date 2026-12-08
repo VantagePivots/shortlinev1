@@ -12,6 +12,7 @@ import { IMPORTING } from './api';
 import { CHECKING, columnValues, examplesText, FirstLines, keptByName } from './ImportMatch';
 import { ImportSource } from './ImportSource';
 import type { Unread } from './reading';
+import { isColumn, isRecord } from './draft';
 import { sourceKey } from './sourceControl';
 import { useSourceBound, type SourceBound } from './useSourceBound';
 
@@ -71,6 +72,30 @@ function remade(previous: Made, view: ImportView): { made: Made; kept: boolean }
   return { made: { ...fresh, ...name, entries }, kept: kept.size > 0 };
 }
 
+/** What the person chose of a new table, as the tab keeps it: the table's name if she typed it, and the columns she changed. */
+const tableChoices = (made: Made): unknown => ({
+  ...(made.nameOwn ? { name: made.name } : {}),
+  entries: made.entries.filter((e) => e.own).map(({ column, skip, name, kind }) => ({ column, skip, name, kind })),
+});
+
+/**
+ * The view's new table with the choices the tab kept for its source put back, each the person's own. Null when any of them
+ * does not fit the view as the server now gives it (a column it no longer has, a kind it does not offer): then none is.
+ */
+function restoredTable(view: ImportView, kept: unknown): Made | null {
+  if (!isRecord(kept) || !Array.isArray(kept.entries) || (kept.name !== undefined && typeof kept.name !== 'string')) return null;
+  const fresh = madeFor(view);
+  const chosen = new Map<number, Entry>();
+  for (const e of kept.entries as unknown[]) {
+    if (!isRecord(e) || !isColumn(e.column, fresh.columns.length) || chosen.has(e.column)) return null;
+    const { skip, name, kind } = e;
+    if (typeof skip !== 'boolean' || typeof name !== 'string' || !(NEW_FIELD_KINDS as readonly unknown[]).includes(kind)) return null;
+    chosen.set(e.column, { column: e.column, skip, name, kind: kind as NewFieldKind, own: true, kept: false });
+  }
+  const name = typeof kept.name === 'string' ? { name: kept.name, nameOwn: true } : {};
+  return { ...fresh, ...name, entries: fresh.entries.map((e) => chosen.get(e.column) ?? e) };
+}
+
 /** How two field names are told apart, as the server tells them: without case and white space at either end. */
 const nameKey = (name: string) => name.trim().toLowerCase();
 
@@ -127,7 +152,7 @@ export function ImportFields({ view, unread }: { view: ImportView; unread: Unrea
     make: madeFor, remake: remade,
     // What was said of the old columns goes; a check then out says what became of it when it is answered.
     onAdopt: () => { setMessages(NO_MESSAGES); setFailure(null); },
-    dirty: (made) => tableChanged(made, view), leaveQuestion: LEAVE_FIELDS,
+    dirty: (made) => tableChanged(made, view), leaveQuestion: LEAVE_FIELDS, choices: tableChoices, restore: restoredTable,
     checkFailed: (err, stillCurrent) => failed(err, true, stillCurrent), discardFailed: (err) => failed(err, false, true),
   }, unread);
   const { state: made, put, notice, locked } = bound;

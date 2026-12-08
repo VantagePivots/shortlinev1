@@ -11,6 +11,7 @@ import { importCheckPage, importKey, importStartPage, NOTHING_ADDED, runKey, typ
 import { REMATCHED } from './ImportSource';
 import type { Unread } from './reading';
 import { sourceControl, sourceKey, type SourcePage } from './sourceControl';
+import { clearDraft, readDraft, writeDraft } from './draft';
 import { runUnsureState, settleRunUnsure, subscribeRunUnsure } from './kept';
 import { mayCheck, type Asked } from './sourceState';
 
@@ -38,8 +39,12 @@ export interface SourceBoundWays<S extends SourceBound> {
   remake(previous: S, view: ImportView): { made: S; kept: boolean };
   /** The state was made again for another source: what the page said about the old one (messages, its alert) goes. */
   onAdopt(): void;
-  /** Whether the person changed anything, so leaving asks `leaveQuestion` first. */
+  /** Whether the person changed anything, so leaving asks `leaveQuestion` first, and the tab keeps `choices` of it. */
   dirty(state: S): boolean;
+  /** What the person chose in the state, as the tab keeps it (`draft.ts`): nothing of the file itself. */
+  choices(state: S): unknown;
+  /** The state for the view's source with the choices the tab kept for it; null when they do not fit the view as it is. */
+  restore(view: ImportView, choices: unknown): S | null;
   leaveQuestion: string;
   /**
    * A check failed: whichever page sent it, this one says it (a page drawn while an earlier visit's check is out takes
@@ -78,7 +83,13 @@ export function useSourceBound<S extends SourceBound>(view: ImportView, ways: So
   const runDoubt = useSyncExternalStore(subscribeRunUnsure, () => runUnsureState(queryClient, view.id));
   const latestWays = useRef(ways);
   latestWays.current = ways;
-  const [state, setState] = useState(() => ways.make(view));
+  // Choices the tab kept for this source (a reload, or a tab the phone dropped) come back; any that no longer fit go.
+  const [state, setState] = useState(() => {
+    const kept = readDraft(view.id, sourceKey(view));
+    const restored = kept === undefined ? null : ways.restore(view, kept);
+    if (kept !== undefined && restored === null) clearDraft(view.id);
+    return restored ?? ways.make(view);
+  });
   // The state as last made, ahead of the draw when an answer is dealt with before the page draws again.
   const current = useRef(state);
   const put = (change: (all: S) => S) => {
@@ -96,6 +107,11 @@ export function useSourceBound<S extends SourceBound>(view: ImportView, ways: So
   const refusals = useRef(0);
   const tick = useRef<HTMLInputElement>(null);
   const leave = useLeaveGuard(ways.dirty(state), ways.leaveQuestion);
+  // The tab keeps what the person chose as it changes, and forgets it once there is nothing of theirs to keep.
+  useEffect(() => {
+    if (latestWays.current.dirty(state)) writeDraft(view.id, state.source, latestWays.current.choices(state));
+    else clearDraft(view.id);
+  }, [state, view.id]);
 
   // The page as the control acts on it: always as last drawn.
   const page = useRef<SourcePage>(null);

@@ -3,6 +3,7 @@ import { IMPORT_MESSAGES, type ImportCheckInput, type ImportView } from '@shortl
 import { ApiFailure, refusedByServer } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { checkImport, discardImport, importKey, readImportAgain, separatorOf, setImportSource, type CheckBody } from './api';
+import { clearDraft } from './draft';
 import { sameImport, whenImportOver } from './kept';
 import { next, settled, starting, type Asked, type Effect, type Held, type Run, type SourceEvent, type SourceState } from './sourceState';
 
@@ -107,6 +108,7 @@ function makeControl(queryClient: QueryClient, importId: string, held: Held, kep
         case 'keep': if (given.view) queryClient.setQueryData(importKey(importId), given.view); break;
         case 'forget':
           forgot = true;
+          clearDraft(importId);
           kept.release();
           queryClient.removeQueries({ queryKey: importKey(importId) });
           break;
@@ -173,7 +175,10 @@ function makeControl(queryClient: QueryClient, importId: string, held: Held, kep
     // A read of the import still out would put the import as it was back over the answer.
     await queryClient.cancelQueries({ queryKey: importKey(importId) });
     catchUp();
+    // A check of the source held takes the choices the tab kept: the import holds them now.
+    const tookChoices = !kept.dead() && state.out?.what === 'check' && state.out.source === state.source;
     void dispatch({ type: 'checkPassed' }, { view: answer });
+    if (tookChoices) clearDraft(importId);
   }
 
   async function sendDiscard() {

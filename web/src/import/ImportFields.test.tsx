@@ -556,3 +556,34 @@ test('coming back from the check page, the table sent with Check is the person\'
   expect(within(column('Paid')).getByLabelText('Skip this column')).toBeChecked();
   expect((within(column('Crop')).getByLabelText('Kind') as HTMLSelectElement).selectedOptions[0]!.textContent).toBe('Text');
 });
+
+test('the table in the making comes back after a reload, kept by the tab with nothing of the file, and goes once Check takes it', async () => {
+  const checked: ImportView = { ...newImport, state: 'checked', check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0 } };
+  const routes: Parameters<typeof mockApi>[0] = { ...base, 'POST /api/imports/imp2/check': { body: checked } };
+  mockApi(routes);
+  const first = renderApp(<App />, '/imports/imp2', new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  await user.clear(screen.getByLabelText('Table name'));
+  await user.type(screen.getByLabelText('Table name'), 'Hauls');
+  await user.click(within(column('Paid')).getByLabelText('Skip this column'));
+  await user.selectOptions(within(column('Crop')).getByLabelText('Kind'), 'Text');
+  const crop = within(column('Crop')).getByLabelText('Field name');
+  await user.clear(crop);
+  await user.type(crop, 'Variety');
+  expect(Object.values({ ...sessionStorage }).join('').includes('Potatoes')).toBe(false);
+  first.unmount();
+  renderApp(<App />, '/imports/imp2', new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  expect(screen.getByLabelText('Table name')).toHaveValue('Hauls');
+  expect(within(column('Paid')).getByLabelText('Skip this column')).toBeChecked();
+  expect(fieldNames()).toEqual(['Ticket', 'Hauled', 'Variety', 'Tons']);
+  expect((within(column('Crop')).getByLabelText('Kind') as HTMLSelectElement).selectedOptions[0]!.textContent).toBe('Text');
+  routes['GET /api/imports/imp2'] = { body: checked };
+  await user.click(screen.getByRole('button', { name: 'Check' }));
+  await screen.findByRole('heading', { name: 'Check' });
+  expect(checks()[0].newTable).toEqual({ name: 'Hauls', fields: [
+    { column: 0, skip: false, name: 'Ticket', kind: 'text' }, { column: 1, skip: false, name: 'Hauled', kind: 'date' }, { column: 2, skip: false, name: 'Variety', kind: 'text' },
+    { column: 3, skip: false, name: 'Tons', kind: 'number' }, { column: 4, skip: true, name: 'Paid', kind: 'checkbox' }] });
+  expect(sessionStorage.length).toBe(0);
+});

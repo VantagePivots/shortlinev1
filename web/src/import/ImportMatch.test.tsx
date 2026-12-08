@@ -1129,3 +1129,97 @@ test('coming back from the check page, the match sent with Check is the person\'
   await vi.waitFor(() => expect(within(part).getByRole('status')).toHaveTextContent(KEPT));
   expect(['Net', 'Ticket', 'Date'].map((name) => chosen(goesInto(name)))).toEqual(['Notes', 'Skip this column', 'Date']);
 });
+
+describe('the match in the making, kept by the tab', () => {
+  const reload = (first: { unmount(): void }) => {
+    first.unmount();
+    // A reload: the page and its memory are gone; only the tab's own storage is left.
+    return renderApp(<App />, '/imports/imp1', testClient());
+  };
+
+  test('comes back after a reload, with the leave question, and goes once Check takes it', async () => {
+    const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: false, rounded: 0 } };
+    const routes: Parameters<typeof mockApi>[0] = { ...base, 'POST /api/imports/imp1/check': { body: checked } };
+    mockApi(routes);
+    const first = renderApp(<App />, '/imports/imp1', testClient());
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { name: 'Match columns' });
+    await user.selectOptions(goesInto('Net'), 'Notes');
+    await user.selectOptions(goesInto('Unit'), 'Farm unit (required)');
+    await user.selectOptions(within(column('Unit')).getByLabelText('Find the Farm Units record by'), 'Name');
+    await user.selectOptions(goesInto('Ticket'), 'Skip this column');
+    // Nothing of the file is kept: only which field each column goes to.
+    const kept = Object.values({ ...sessionStorage }).join('');
+    expect([kept.includes('T-1001'), kept.includes('loads 2025'), kept.includes('f_notes')]).toEqual([false, false, true]);
+    reload(first);
+    await screen.findByRole('heading', { name: 'Match columns' });
+    expect(['Net', 'Unit', 'Farm Unit', 'Ticket', 'Date'].map((name) => chosen(goesInto(name))))
+      .toEqual(['Notes', 'Farm unit (required)', 'Skip this column', 'Skip this column', 'Date']);
+    expect(chosen(within(column('Unit')).getByLabelText('Find the Farm Units record by') as HTMLSelectElement)).toBe('Name');
+    await user.click(screen.getByRole('link', { name: 'Back to Loads' }));
+    await user.click(within(await screen.findByRole('alertdialog', { name: LEAVE_MATCH })).getByRole('button', { name: 'Stay' }));
+    routes['GET /api/imports/imp1'] = { body: checked };
+    await user.click(screen.getByRole('button', { name: 'Check' }));
+    await screen.findByRole('heading', { name: 'Check' });
+    expect(sent('POST', '/check')[0].match.filter((m: { column: number }) => [0, 6, 7].includes(m.column)))
+      .toEqual([{ column: 0, fieldId: null, by: null }, { column: 6, fieldId: 'f_notes', by: null }, { column: 7, fieldId: 'f_unit', by: 'f_unit_name' }]);
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  test('a new reading of the file starts afresh, and choices that no longer fit the columns the server gives are dropped whole', async () => {
+    const routes: Parameters<typeof mockApi>[0] = { ...base };
+    mockApi(routes);
+    let page = renderApp(<App />, '/imports/imp1', testClient());
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { name: 'Match columns' });
+    await user.selectOptions(goesInto('Net'), 'Notes');
+    await user.selectOptions(goesInto('Ticket'), 'Skip this column');
+    // Read again elsewhere (another tab): the source the choices were made for is not the one the server holds.
+    routes['GET /api/imports/imp1'] = { body: { ...loadsImport, sourceVersion: 2 } };
+    page = reload(page);
+    await screen.findByRole('heading', { name: 'Match columns' });
+    expect(['Net', 'Ticket'].map((name) => chosen(goesInto(name)))).toEqual(['Skip this column', 'Ticket']);
+    await user.selectOptions(goesInto('Net'), 'Notes');
+    await user.selectOptions(goesInto('Ticket'), 'Skip this column');
+    // The same source, but Notes is no longer offered to this person: neither choice is put back.
+    const fields = (loadsImport.target as Extract<ImportView['target'], { kind: 'table' }>).fields.filter((f) => f.id !== 'f_notes');
+    routes['GET /api/imports/imp1'] = { body: { ...loadsImport, sourceVersion: 2, target: { ...loadsImport.target, fields } as ImportView['target'] } };
+    reload(page);
+    await screen.findByRole('heading', { name: 'Match columns' });
+    expect(['Net', 'Ticket'].map((name) => chosen(goesInto(name)))).toEqual(['Skip this column', 'Ticket']);
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  test('Choose another file forgets it', async () => {
+    mockApi({ ...base, 'DELETE /api/imports/imp1': { status: 204 } });
+    renderApp(<App />, '/imports/imp1', testClient());
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { name: 'Match columns' });
+    await user.selectOptions(goesInto('Net'), 'Notes');
+    expect(sessionStorage.length).toBe(1);
+    await user.click(screen.getByRole('button', { name: 'Choose another file' }));
+    const ask = screen.queryByRole('alertdialog');
+    if (ask) await user.click(within(ask).getByRole('button', { name: 'Leave' }));
+    await screen.findByRole('heading', { name: 'Import records into Loads' });
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  test('a browser that refuses the storage matches and checks as before', async () => {
+    const refuse = () => { throw new DOMException('refused', 'SecurityError'); };
+    const spies = [vi.spyOn(Storage.prototype, 'getItem').mockImplementation(refuse), vi.spyOn(Storage.prototype, 'setItem').mockImplementation(refuse),
+      vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(refuse)];
+    try {
+      mockApi(base);
+      renderApp(<App />, '/imports/imp1', testClient());
+      const user = userEvent.setup();
+      await screen.findByRole('heading', { name: 'Match columns' });
+      await user.selectOptions(goesInto('Net'), 'Notes');
+      expect(chosen(goesInto('Net'))).toBe('Notes');
+      await user.click(screen.getByRole('button', { name: 'Check' }));
+      await vi.waitFor(() => expect(sent('POST', '/check')).toHaveLength(1));
+      expect(sent('POST', '/check')[0].match[6]).toEqual({ column: 6, fieldId: 'f_notes', by: null });
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+});
