@@ -777,7 +777,6 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .automation-design .template-insert > .hint { flex: 1 1 100%; margin: 0; overflow-wrap: anywhere; }
 /* A line's name that sits on its box's border (a condition, a field set, an address) keeps clear of the border on both sides. */
 .automation-design .filter-builder .design-line legend, .automation-design .setting-line legend, .automation-design .recipient-line legend { padding-inline: 4px; }
-@media print { .see-as { display: none !important; } }
 /* Choosing a file to import, and an import's pages: a full tap tall, and long file and table names wrap, never widening the page */
 .import-start input[type='file'] { display: block; width: 100%; min-height: var(--tap); }
 .import-start h1, .import-page h1, .import-start .back, .import-page .back, .import-file, .import-alert { overflow-wrap: anywhere; }
