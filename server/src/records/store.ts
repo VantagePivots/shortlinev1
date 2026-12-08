@@ -21,7 +21,7 @@ import { hasColumn } from '../schema/fieldTypes.js';
 import { getTables, type Queryable } from '../schema/load.js';
 import { columnName, fieldIdFromConstraint, qualified, quoteIdent } from '../tenant/names.js';
 import { FORMULA_BUDGET, type FormulaBudget } from './formulaSql.js';
-import { filterSql } from './filterSql.js';
+import { SPACE, filterSql } from './filterSql.js';
 import { Params } from './params.js';
 import { trimNumber, type ExportRecord } from '../export/rows.js';
 import { ValueLevel, foldText, groupSql, totalSql, type GroupSql } from './reportSql.js';
@@ -271,6 +271,7 @@ function cursorValueFits(cast: SortCast, v: string | boolean | null): boolean {
 export const BULK_BATCH = 500;
 export const BULK_NO_FILES = "Files can't be added this way";
 export const BULK_NO_PEOPLE = "People can't be set this way";
+export const BULK_MATCH_FIELD = 'Choose a text field of the linked table, or its record name';
 
 /** The array each kind of column is bound as, one array a column. Fixed text, never from a table's design. */
 const ARRAY_TYPE: Record<PlainFieldType | 'link' | 'user', string> = {
@@ -1188,6 +1189,80 @@ export class RecordStore {
       },
       committed: () => undefined,
     };
+  }
+
+  /**
+   * For each text, the records of the table it names: those whose `by` field (the record's name when `by` is null)
+   * holds the same text. The same text is the one `is` finds in a filter: in small letters (`lower`, so an accented
+   * capital is its small letter, but a letter is never the same as itself without its accent) and without white space
+   * at either end (`SPACE`); white space inside counts as it is, one space for one space. A text that is empty or only
+   * white space names no record, and neither does one Postgres cannot hold (a NUL). A number, date, checkbox, link or
+   * person is not text and cannot be `by` (`BULK_MATCH_FIELD`); a choice, a text formula and a text lookup can.
+   * Answers, in the order of `texts`, how many records match and the id of the first made (the smallest). Read under
+   * the `view` decision and its record filter, so a record the person may not see is neither found nor counted, and a
+   * field hidden from them is refused as a field that is not text, in the same words. One statement whatever the number
+   * of texts. The plan's whole select list is carried in the statement so that every value the plan bound has its
+   * place; nothing reads those columns, and the planner leaves them out.
+   */
+  async matchText(ctx: AccessContext, table: TableDef, by: string | null, texts: readonly string[]): Promise<{ matches: number; id: string | null }[]> {
+    const decision = await this.decide(ctx, table, 'view');
+    if (texts.length === 0) return [];
+    const p = new Params();
+    const plan = await this.plan(ctx, table, decision, p);
+    const value = by === null ? null : plan.value(by);
+    if (by !== null && (!value || value.cast !== 'text')) throw new AppError('invalid', BULK_MATCH_FIELD);
+    const text = value ? value.sql : plan.label;
+    const fold = (x: string) => foldText(`regexp_replace(${x}, '^${SPACE}+|${SPACE}+$', '', 'g')`);
+    const sent = texts.map((t) => (t.includes('\0') ? null : t));
+    const where = decision.recordFilter ? ` where ${p.fragment(decision.recordFilter)}` : '';
+    const sql = `select u.n::int as n, count(q._rid)::int as matches, min(q._rid)::text as id
+        from (select n, ${fold('t')} as k from unnest(${p.add(sent)}::text[]) with ordinality as t(t, n)) as u
+        left join (select r.id as _rid, ${fold(`(${text})`)} as _k, ${plan.select}
+                     from ${qualified(ctx.accountId, table.id)} as r${plan.from}${where}) as q
+          on q._k = u.k and u.k <> ''
+       group by u.n order by u.n`;
+    const { rows } = await this.guarded(() => this.pool.query<{ n: number; matches: number; id: string | null }>(sql, this.bound(p)));
+    return rows.map((r) => ({ matches: r.matches, id: r.matches > 0 ? r.id : null }));
+  }
+
+  /**
+   * Deletes the record only while it is at `version`, under the `delete` decision and its record filter: `deleted`. The
+   * version is judged by the statement that deletes, so a save that commits first, even while the delete waits on it,
+   * keeps the record: `changed`. `gone` when there is no such record in the writer's reach (an id that names nothing, or
+   * a record outside the filter, alike); `linked` when other records link to it, and it stays. Its files go with it in
+   * the same transaction, as `delete` takes them.
+   */
+  async deleteUnchanged(ctx: AccessContext, table: TableDef, id: string, version: number): Promise<'deleted' | 'changed' | 'gone' | 'linked'> {
+    const decision = await this.decide(ctx, table, 'delete');
+    if (!isRecordId(id)) return 'gone';
+    if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version > MAX_VERSION) {
+      throw new AppError('invalid', 'Reload the record and try again');
+    }
+    const target = qualified(ctx.accountId, table.id);
+    const p = new Params();
+    const where = [`id = ${p.add(id)}::bigint`, `version = ${p.add(version)}::integer`];
+    if (decision.recordFilter) where.push(p.fragment(decision.recordFilter));
+    const sql = `delete from ${target} where ${where.join(' and ')}`;
+    let deleted: number | null;
+    try {
+      deleted = table.fields.some((f) => f.type === 'attachment')
+        ? await withTransaction(this.pool, async (c) => {
+          const count = (await c.query(sql, this.bound(p))).rowCount;
+          if (count) await deleteRecordFiles(c, ctx.accountId, table.id, id);
+          return count;
+        })
+        : (await this.pool.query(sql, this.bound(p))).rowCount;
+    } catch (err) {
+      const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
+      if (fieldId !== null) return 'linked';
+      throw storeError(err, this.log);
+    }
+    if (deleted) return 'deleted';
+    const q = new Params();
+    const exists = [`id = ${q.add(id)}::bigint`];
+    if (decision.recordFilter) exists.push(q.fragment(decision.recordFilter));
+    const found = await this.guarded(() => this.pool.query(`select 1 from ${target} where ${exists.join(' and ')}`, this.bound(q)));
+    return found.rowCount ? 'changed' : 'gone';
   }
 
   /**

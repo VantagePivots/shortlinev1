@@ -3,15 +3,15 @@ import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { authorize, type Authorize } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
 import { withTransaction } from '../src/db.js';
-import { BULK_BATCH, BULK_NO_FILES, BULK_NO_PEOPLE, RecordStore } from '../src/records/store.js';
+import { BULK_BATCH, BULK_MATCH_FIELD, BULK_NO_FILES, BULK_NO_PEOPLE, RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
 import { addField, updateField } from '../src/schema/service.js';
-import { qualified, schemaName } from '../src/tenant/names.js';
+import { columnName, qualified, quoteIdent, schemaName } from '../src/tenant/names.js';
 import { buildCrew } from './crew.js';
-import { refused } from './files.js';
+import { queuedIds, refused, storedFile } from './files.js';
 import { trackHarnesses } from './harness.js';
 import { buildHauling } from './hauling.js';
-import { NOW } from './reporting.js';
+import { NOW, buildWorkshop } from './reporting.js';
 
 const makeHarness = trackHarnesses();
 
@@ -271,4 +271,142 @@ test('a designer seeing the app as a role adds nothing in bulk, even as a role t
     const seeing = await resolveAppContext(k.w.h.pool, { ...owner, seeAs: { appId: k.w.appId, roleId, userId: null } }, k.w.appId);
     await expect(store.bulkAdd(seeing, t)).rejects.toMatchObject({ code: 'forbidden', message: ROLE_MESSAGES.seeingAs });
   }
+});
+
+test('matchText finds a record by its name or a text field, ignoring capitals and the space around; none and more than one are counted, and what a person may not see matches nothing', async () => {
+  const w = await buildWorkshop(makeHarness);
+  await w.store.create(w.ctx, w.equipment, { [w.f.name]: 'kubota m7', [w.f.make]: 'Kubota' });
+  const found = await w.store.matchText(w.ctx, w.equipment, null, ['JD 8245R', ' jd 8245r ', 'JD 8245', 'Kubota M7', '', 'Case 340']);
+  expect(found).toEqual([
+    { matches: 1, id: w.m.jd.id }, { matches: 1, id: w.m.jd.id }, { matches: 0, id: null }, { matches: 2, id: w.m.kubota.id }, { matches: 0, id: null },
+    { matches: 1, id: w.m.case.id }]);
+  expect(await w.store.matchText(w.ctx, w.equipment, w.f.make, ['deere', 'KUBOTA', 'Fendt'])).toEqual([
+    { matches: 1, id: w.m.jd.id }, { matches: 2, id: w.m.kubota.id }, { matches: 0, id: null }]);
+  expect(await w.store.matchText(w.ctx, w.equipment, null, [])).toEqual([]);
+  // 1,000 texts are one statement, and a text Postgres would read as a pattern is only text.
+  const many = await w.store.matchText(w.ctx, w.equipment, null, [...Array.from({ length: 999 }, (_, i) => `Machine ${i}`), 'JD%']);
+  expect([many.length, many.every((m) => m.matches === 0)]).toEqual([1000, true]);
+  await expect(w.store.matchText(w.ctx, w.workOrders, w.f.cost, ['5'])).rejects.toMatchObject({ code: 'invalid', message: BULK_MATCH_FIELD });
+  await expect(w.store.matchText(w.ctx, w.equipment, w.f.title, ['x'])).rejects.toMatchObject({ code: 'invalid', message: BULK_MATCH_FIELD });
+  // A table with a formula, a lookup and a link: every value its plan binds has a place in the statement (`buildWorkshop` checks each statement sent).
+  const leak = await w.order({ title: 'Hydraulic leak', machine: w.m.jd.id, cost: '5' });
+  expect(await w.store.matchText(w.ctx, w.workOrders, w.f.title, ['hydraulic LEAK'])).toEqual([{ matches: 1, id: leak.id }]);
+  expect(await w.store.matchText(w.ctx, w.workOrders, w.f.machineMake, ['deere'])).toEqual([{ matches: 1, id: leak.id }]);
+
+  // A record rule hides records from the match; a hidden name field leaves records named `Record <id>`.
+  const col = quoteIdent(columnName(w.f.make));
+  const ruled = new RecordStore(w.h.pool, async (ctx, action, tableId) => ({
+    ...(await authorize(ctx, action, tableId)), recordFilter: tableId === w.equipment.id ? { sql: `r.${col} = ?`, params: ['Deere'] } : null }));
+  expect(await ruled.matchText(w.ctx, w.equipment, null, ['JD 8245R', 'Case 340'])).toEqual([{ matches: 1, id: w.m.jd.id }, { matches: 0, id: null }]);
+  const hidden = new RecordStore(w.h.pool, async (ctx, action, tableId) => ({ ...(await authorize(ctx, action, tableId)), hiddenFieldIds: new Set([w.f.name, w.f.make]) }));
+  expect(await hidden.matchText(w.ctx, w.equipment, null, ['JD 8245R', `Record ${w.m.jd.id}`])).toEqual([{ matches: 0, id: null }, { matches: 1, id: w.m.jd.id }]);
+  await expect(hidden.matchText(w.ctx, w.equipment, w.f.make, ['Deere'])).rejects.toMatchObject({ code: 'invalid', message: BULK_MATCH_FIELD });
+});
+
+test('deleteUnchanged deletes a record at the version given and tells apart one that was changed, one that is gone and one other records link to', async () => {
+  const w = await buildWorkshop(makeHarness);
+  const order = await w.order({ title: 'Hydraulic leak', machine: w.m.jd.id });
+  const spare = await w.order({ title: 'Grease' });
+  expect(await w.store.deleteUnchanged(w.ctx, w.equipment, w.m.jd.id, 1)).toBe('linked');
+  expect((await w.store.get(w.ctx, w.equipment, w.m.jd.id)).id).toBe(w.m.jd.id);
+  await w.store.update(w.ctx, w.workOrders, order.id, 1, { [w.f.cost]: '5' });
+  expect(await w.store.deleteUnchanged(w.ctx, w.workOrders, order.id, 1)).toBe('changed');
+  expect(await w.store.deleteUnchanged(w.ctx, w.workOrders, order.id, 2)).toBe('deleted');
+  expect(await w.store.deleteUnchanged(w.ctx, w.workOrders, order.id, 2)).toBe('gone');
+  expect(await w.store.deleteUnchanged(w.ctx, w.workOrders, spare.id, 1)).toBe('deleted');
+  for (const id of ['x', '0', '-1', '99999999999999999999']) expect(await w.store.deleteUnchanged(w.ctx, w.workOrders, id, 1)).toBe('gone');
+  expect(await w.store.deleteUnchanged(w.ctx, w.equipment, w.m.jd.id, 1)).toBe('deleted');
+  const noDelete = new RecordStore(w.h.pool, async (ctx, action, tableId) => ({ ...(await authorize(ctx, action, tableId)), allowed: action !== 'delete' }));
+  await expect(noDelete.deleteUnchanged(w.ctx, w.equipment, w.m.kubota.id, 1)).rejects.toMatchObject({ code: 'forbidden' });
+});
+
+test('deleteUnchanged takes the record\'s files with it, as delete does', async () => {
+  const { s, store, photo } = await setup();
+  const made = await store.create(s.ctx, s.loads, { [s.f.unit]: s.r.north.id, [s.f.truck]: s.r.truck1.id });
+  const file = await storedFile(s.h, { accountId: s.ctx.accountId, tableId: s.loads.id, fieldId: photo, uploadedBy: s.ctx.userId, recordId: made.id });
+  expect(await store.deleteUnchanged(s.ctx, s.loads, made.id, 1)).toBe('deleted');
+  expect(await queuedIds(s.h)).toEqual([file]);
+});
+
+test('the same text, as matchText reads it: capitals and white space at either end do not count; accents, the spaces inside and an empty text do', async () => {
+  const w = await buildWorkshop(makeHarness);
+  const elan = await w.store.create(w.ctx, w.equipment, { [w.f.name]: 'Élan  2', [w.f.make]: '   ' });
+  const blank = await w.store.create(w.ctx, w.equipment, { [w.f.name]: '  ', [w.f.make]: 'Fendt' });
+  const one = (r: { id: string }) => ({ matches: 1, id: r.id });
+  const none = { matches: 0, id: null };
+  // An accented capital is the same letter in small; a letter without its accent, or one run of spaces for two, is another text.
+  expect(await w.store.matchText(w.ctx, w.equipment, null, ['élan  2', ' ÉLAN  2\t\n', 'Elan  2', 'élan 2', 'JD 8245R', 'JD  8245R']))
+    .toEqual([one(elan), one(elan), none, none, none, none]);
+  // An empty text, or one of only white space, names no record, not even one whose field holds only spaces; a record
+  // whose name is blank is named `Record <id>`, as everywhere else.
+  expect(await w.store.matchText(w.ctx, w.equipment, null, ['', '   ', '\t', `Record ${blank.id}`, `record ${elan.id}`]))
+    .toEqual([none, none, none, one(blank), none]);
+  expect(await w.store.matchText(w.ctx, w.equipment, w.f.make, ['', '   ', 'fendt ', 'a\u0000b'])).toEqual([none, none, one(blank), none]);
+  // A choice is matched by its text; a link, a person, a number, a formula that gives a number, a date, a checkbox, a field of
+  // another table and no field at all are not text, so they are refused alike.
+  const waiting = await w.order({ title: 'Belt', status: 'Waiting' });
+  expect(await w.store.matchText(w.ctx, w.workOrders, w.f.status, [' WAITING', 'Open'])).toEqual([one(waiting), none]);
+  for (const by of [w.f.machine, w.f.cost, w.f.doubled, w.f.due, w.f.done, w.f.name, 'nope']) {
+    await expect(w.store.matchText(w.ctx, w.workOrders, by, ['1'])).rejects.toMatchObject({ code: 'invalid', message: BULK_MATCH_FIELD });
+  }
+  // Any number of records in the table sharing the text are counted, and the first made is the one named.
+  const twin = await w.store.create(w.ctx, w.equipment, { [w.f.name]: 'ÉLAN  2' });
+  expect(await w.store.matchText(w.ctx, w.equipment, null, ['élan  2'])).toEqual([{ matches: 2, id: elan.id }]);
+  expect(BigInt(twin.id) > BigInt(elan.id)).toBe(true);
+});
+
+test('a role holder matches only the records and fields their role lets them see, and deletes only what it lets them delete', async () => {
+  const k = await buildCrew(makeHarness);
+  const t = k.w.workOrders;
+  const f = k.w.f;
+  const miguel = await k.ctxOf(k.people.miguel);
+  // Shop crew sees Work Orders assigned to them, without Cost; Dana's and nobody's are not matched, and do not count.
+  expect(await k.w.store.matchText(miguel, t, f.title, ['hydraulic leak', 'Seat cushion', 'TYRES'])).toEqual([
+    { matches: 1, id: k.o.leak.id }, { matches: 0, id: null }, { matches: 0, id: null }]);
+  expect(await k.w.store.matchText(k.w.ctx, t, f.title, ['Seat cushion'])).toEqual([{ matches: 1, id: k.o.seat.id }]);
+  for (const by of [f.cost, k.assigned]) {
+    await expect(k.w.store.matchText(miguel, t, by, ['1'])).rejects.toMatchObject({ code: 'invalid', message: BULK_MATCH_FIELD });
+  }
+  // Shop crew may not delete; Office may, but not while the owner sees the app as it.
+  await expect(k.w.store.deleteUnchanged(miguel, t, k.o.leak.id, 1)).rejects.toMatchObject({ code: 'forbidden', message: ROLE_MESSAGES.cantDelete });
+  const owner = { userId: k.w.ctx.userId, email: 'owner@example.com', accountId: k.w.ctx.accountId, accountName: 'Test Farm', isOwner: true };
+  const seeing = await resolveAppContext(k.w.h.pool, { ...owner, seeAs: { appId: k.w.appId, roleId: k.roles.office.id, userId: null } }, k.w.appId);
+  await expect(k.w.store.deleteUnchanged(seeing, t, k.o.tyres.id, 1)).rejects.toMatchObject({ code: 'forbidden', message: ROLE_MESSAGES.seeingAs });
+  // A record outside the delete decision's rule is `gone`, as one that never was, and stays.
+  const col = quoteIdent(columnName(f.status));
+  const openOnly = new RecordStore(k.w.h.pool, async (ctx, action, tableId) => ({
+    ...(await authorize(ctx, action, tableId)), recordFilter: action === 'delete' && tableId === t.id ? { sql: `${col} = ?`, params: ['Open'] } : null }));
+  expect(await openOnly.deleteUnchanged(k.w.ctx, t, k.o.tyres.id, 1)).toBe('gone');
+  expect(await openOnly.deleteUnchanged(k.w.ctx, t, k.o.filter.id, 2)).toBe('gone');
+  expect(await openOnly.deleteUnchanged(k.w.ctx, t, k.o.seat.id, 2)).toBe('changed');
+  expect(await openOnly.deleteUnchanged(k.w.ctx, t, k.o.seat.id, 1)).toBe('deleted');
+  expect((await k.w.store.getMany(k.w.ctx, t, [k.o.leak.id, k.o.filter.id, k.o.seat.id, k.o.tyres.id])).map((r) => r.id))
+    .toEqual([k.o.leak.id, k.o.filter.id, k.o.tyres.id]);
+});
+
+test('deleteUnchanged judges the version in the statement that deletes: a change that commits while it waits keeps the record, and its files', async () => {
+  const { s, store, photo } = await setup();
+  const made = await store.create(s.ctx, s.loads, { [s.f.unit]: s.r.north.id, [s.f.truck]: s.r.truck1.id });
+  await storedFile(s.h, { accountId: s.ctx.accountId, tableId: s.loads.id, fieldId: photo, uploadedBy: s.ctx.userId, recordId: made.id });
+  const table = qualified(s.ctx.accountId, s.loads.id);
+  const other = await s.h.pool.connect();
+  try {
+    // Another save holds the record, changed but not yet committed, at version 1 as far as anyone else can see.
+    await other.query('begin');
+    await other.query(`update ${table} set version = version + 1, ${quoteIdent(columnName(s.f.notes))} = 'wet' where id = $1::bigint`, [made.id]);
+    const deleting = store.deleteUnchanged(s.ctx, s.loads, made.id, 1);
+    // The delete has found the record at version 1 and waits for the save's lock on it.
+    await vi.waitFor(async () => {
+      const { rows } = await s.h.pool.query<{ n: number }>(
+        `select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and starts_with(query, $1)`, [`delete from ${table} `]);
+      expect(rows[0]!.n).toBe(1);
+    }, { timeout: 10_000, interval: 20 });
+    await other.query('commit');
+    expect(await deleting).toBe('changed');
+  } finally {
+    await other.query('rollback').catch(() => undefined);
+    other.release();
+  }
+  expect((await store.get(s.ctx, s.loads, made.id)).values[s.f.notes]).toBe('wet');
+  expect(await queuedIds(s.h)).toEqual([]);
 });
