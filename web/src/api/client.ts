@@ -44,6 +44,16 @@ export function onUnauthenticated(listener: () => void): () => void {
   };
 }
 
+const forbiddenListeners = new Set<() => void>();
+
+/** Hears every 403 the API answers (a save a role, the cap or a paused account refused); returns a function that stops listening. */
+export function onForbidden(listener: () => void): () => void {
+  forbiddenListeners.add(listener);
+  return () => {
+    forbiddenListeners.delete(listener);
+  };
+}
+
 /**
  * What an answer that is not a success means, for a request and an upload alike. Status 0 is a lost connection; a 401
  * outside /api/auth/ (a session that ended) tells the listeners; `seeAsGone` ends the seeing as a role that `sent` (the
@@ -54,6 +64,7 @@ export function onUnauthenticated(listener: () => void): () => void {
 export function answerFailure(status: number, body: string, path: string, sent: string | null = null): ApiFailure {
   if (status === 0) return new ApiFailure('invalid', OFFLINE);
   if (status === 401 && !path.startsWith('/api/auth/')) for (const listener of [...unauthenticatedListeners]) listener();
+  if (status === 403) for (const listener of [...forbiddenListeners]) listener();
   try {
     const { error } = JSON.parse(body) as Partial<ApiError>;
     if (error && typeof error.message === 'string' && CODES.includes(error.code as ErrorCode)) {

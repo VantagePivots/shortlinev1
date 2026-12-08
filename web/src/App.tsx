@@ -27,6 +27,7 @@ import { RolesPage } from './roles/RolesPage';
 import { SeeAsBanner } from './roles/SeeAsBanner';
 import { RecordPage } from './tables/RecordPage';
 import { TablePage } from './tables/TablePage';
+import { AccountLine } from './account/AccountLine';
 
 function Header() {
   const { me, signOut } = useAuth();
@@ -60,6 +61,7 @@ function Layout() {
   return (
     <>
       <Header />
+      <AccountLine />
       <SeeAsBanner />
       <main><Outlet /></main>
     </>

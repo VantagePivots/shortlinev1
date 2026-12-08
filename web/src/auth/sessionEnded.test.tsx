@@ -225,7 +225,7 @@ test('the People page keeps the choice it was saving through an ended session, a
   const line = select.closest('li')!;
   expect(within(line).getByRole('alert')).toHaveTextContent(NOT_SAVED);
   await user.click(within(line).getByRole('button', { name: 'Try again' }));
-  await vi.waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('sam@example.com now has the role Shop crew.'));
+  await vi.waitFor(() => expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('sam@example.com now has the role Shop crew.'));
   expect(bodies('PUT /api/apps/app1/members/u-sam')).toEqual([{ role: 'role1' }, { role: 'role1' }]);
 });
 

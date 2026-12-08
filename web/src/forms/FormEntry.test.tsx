@@ -303,7 +303,7 @@ test('a form id that is not a plain id is still asked for as a form, and is not 
   mockApi({ 'GET /api/me': { body: owner } });
   renderApp(<App />, '/forms/..%2Fme');
   expect(await screen.findByText("This form doesn't exist or you don't have access to it.")).toBeInTheDocument();
-  const asked = fetchMock.mock.calls.map((c) => new URL(String(c[0]), 'http://localhost').pathname).filter((p) => p !== '/api/me');
+  const asked = fetchMock.mock.calls.map((c) => new URL(String(c[0]), 'http://localhost').pathname).filter((p) => p !== '/api/me' && p !== '/api/account/standing');
   expect(asked).toEqual(['/api/forms/..%2Fme']);
 });
 
@@ -1101,7 +1101,7 @@ describe('a person who holds a role', () => {
     expect(bodies('POST')[0].values).toMatchObject({ f_k_num: 12.5, f_k_small: 'M' });
     // The record saved is one this role may not change: its page says it was saved, and what the role can't do.
     expect(await screen.findByText("Your role can't change records in this table.")).toBeInTheDocument();
-    expect(await screen.findByRole('status')).toHaveTextContent('Saved');
+    expect(await within(screen.getByRole('main')).findByRole('status')).toHaveTextContent('Saved');
     await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Everything' })).toHaveFocus());
     expect(fetchMock.mock.calls.map((c) => String(c[0]))).not.toContain('/api/tables/t13/records/l1');
   });

@@ -984,7 +984,7 @@ test('a designer page drawn for someone who may not design says the page does no
   expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
   // Nothing a designer would need is read for it either: no app tables, no preview.
-  expect(fetchMock.mock.calls.map((c) => [c[1]?.method ?? 'GET', String(c[0])]).filter(([, u]) => u !== '/api/me')).toEqual([['GET', '/api/reports/rp1']]);
+  expect(fetchMock.mock.calls.map((c) => [c[1]?.method ?? 'GET', String(c[0])]).filter(([, u]) => u !== '/api/me' && u !== '/api/account/standing')).toEqual([['GET', '/api/reports/rp1']]);
 });
 
 describe('Try again after the first read failed', () => {

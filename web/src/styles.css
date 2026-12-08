@@ -27,6 +27,16 @@ main { max-width: 640px; margin: 0 auto; padding: 16px; }
 }
 .brand { color: var(--paper); font-weight: 700; font-size: 1.25rem; text-decoration: none; min-height: var(--tap); display: inline-flex; align-items: center; }
 .who { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.account-line {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px;
+  padding: 4px 16px; border-bottom: 4px solid var(--accent); background: #e8f0f9; color: var(--ink); overflow-wrap: anywhere;
+}
+.account-line:empty { padding: 0; border: 0; }
+.account-line > p { flex: 1 1 20em; min-width: 0; margin: 0; padding: 8px 0; }
+.account-line > a { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--accent); font-weight: 600; }
+.account-line[data-tone='warn'] { border-color: #8a5300; background: #fff3d9; }
+.account-line[data-tone='stop'] { border-color: var(--danger); background: var(--danger-bg); }
+@media print { .account-line { display: none !important; } }
 .account { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 h1 { font-size: 1.5rem; margin: 8px 0 16px; }

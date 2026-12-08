@@ -1,4 +1,4 @@
-import { CUT_SHORT, api, download, onUnauthenticated } from './client';
+import { CUT_SHORT, api, download, onForbidden, onUnauthenticated } from './client';
 import { seeAs } from '../roles/seeAs';
 
 test('api throws ApiFailure with the server message', async () => {
@@ -120,4 +120,15 @@ describe('download', () => {
       stop();
     }
   });
+});
+
+test('a 403 is told to its listeners, and to none once they stop listening', async () => {
+  let heard = 0;
+  const stop = onForbidden(() => { heard += 1; });
+  fetchMock.mockResponse(JSON.stringify({ error: { code: 'forbidden', message: 'No' } }), { status: 403 });
+  await expect(api('POST', '/api/tables/t1/records', {})).rejects.toMatchObject({ code: 'forbidden', message: 'No' });
+  expect(heard).toBe(1);
+  stop();
+  await expect(api('GET', '/api/tables/t1')).rejects.toMatchObject({ code: 'forbidden' });
+  expect(heard).toBe(1);
 });

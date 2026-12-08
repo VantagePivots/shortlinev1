@@ -134,7 +134,7 @@ test('a record id that is not a plain id is asked for inside the form\'s table, 
   mockApi(base);
   renderApp(<App />, '/forms/fm1/records/..%2F..%2Fme');
   expect(await screen.findByText("This record doesn't exist or you don't have access to it.")).toBeInTheDocument();
-  const asked = fetchMock.mock.calls.map((c) => new URL(String(c[0]), 'http://localhost').pathname).filter((p) => p !== '/api/me');
+  const asked = fetchMock.mock.calls.map((c) => new URL(String(c[0]), 'http://localhost').pathname).filter((p) => p !== '/api/me' && p !== '/api/account/standing');
   expect(asked).toEqual(['/api/forms/fm1', '/api/tables/t12/records/..%2F..%2Fme']);
 });
 

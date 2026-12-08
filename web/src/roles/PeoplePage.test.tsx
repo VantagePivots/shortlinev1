@@ -39,7 +39,7 @@ test('a choice is saved at once: the list is held and keeps focus while it is ou
   renderApp(<App />, '/apps/app1/people');
   const user = userEvent.setup();
   const select = await screen.findByLabelText('Role of sam@example.com');
-  const status = screen.getByRole('status');
+  const status = within(screen.getByRole('main')).getByRole('status');
   expect(status).toBeEmptyDOMElement();
   await user.selectOptions(select, 'Shop crew');
   expect([select.getAttribute('aria-disabled'), document.activeElement]).toEqual(['true', select]);
@@ -95,7 +95,7 @@ test('a save that may go through again offers Try again under its line, held whi
   await user.click(retry);
   expect([retry.getAttribute('aria-disabled'), document.activeElement]).toEqual(['true', retry]);
   put.release();
-  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('sam@example.com is now an App admin.'));
+  await waitFor(() => expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('sam@example.com is now an App admin.'));
   expect(sent()).toEqual([['/api/apps/app1/members/u-new', { role: 'admin' }], ['/api/apps/app1/members/u-new', { role: 'admin' }]]);
   expect(within(line).queryByRole('alert')).toBeNull();
   await vi.waitFor(() => expect(select).toHaveFocus());
@@ -107,7 +107,7 @@ test('the owner takes App admin away; the app\'s people are read again for the p
   client.setQueryData(peopleKey('app1'), []);
   renderApp(<App />, '/apps/app1/people', client);
   await userEvent.setup().selectOptions(await screen.findByLabelText('Role of Dana Reyes'), 'No role');
-  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Dana Reyes now has no role in this app.'));
+  await waitFor(() => expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('Dana Reyes now has no role in this app.'));
   expect(sent()).toEqual([['/api/apps/app1/members/u-dana', { role: null }]]);
   expect(client.getQueryState(peopleKey('app1'))?.isInvalidated).toBe(true);
 });
@@ -190,7 +190,7 @@ test('a change made while that person\'s save is out is ignored', async () => {
   fireEvent.change(select, { target: { value: 'role1' } });
   expect(select).toHaveValue('role2');
   gate.release();
-  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('sam@example.com now has the role Office.'));
+  await waitFor(() => expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('sam@example.com now has the role Office.'));
   expect(sent()).toEqual([['/api/apps/app1/members/u-new', { role: 'role2' }]]);
 });
 
@@ -225,7 +225,7 @@ test('the line over a stale page says which read failed', async () => {
 test('while the apps are read the page says it is loading and offers no way into design pages', async () => {
   const gate = mockApiGated(routes, ['GET /api/apps']);
   renderApp(<App />, '/apps/app1/people');
-  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Loading people...'));
+  await waitFor(() => expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('Loading people...'));
   expect(screen.queryByRole('link', { name: 'Roles' })).toBeNull();
   gate('GET /api/apps').release();
   expect(await screen.findByRole('link', { name: 'Roles' })).toBeInTheDocument();
@@ -255,7 +255,7 @@ test('a person who has left the account: their line goes, focus goes to the head
   await userEvent.setup().selectOptions(select, 'Office');
   await waitFor(() => expect(screen.queryByLabelText('Role of sam@example.com')).toBeNull());
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'People' })).toHaveFocus());
-  expect(screen.getByRole('status')).toHaveTextContent('sam@example.com is no longer in this account.');
+  expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('sam@example.com is no longer in this account.');
 });
 
 test('while Try again reads the roles again, the line over the page still names the roles', async () => {
