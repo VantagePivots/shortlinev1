@@ -388,9 +388,13 @@ test('a new reading or a discard that came just as a run claimed the import wait
       await holding.query('begin');
       await holding.query(`update core.imports set state = 'importing' where id = $1`, [view.id]);
       const readAgain = whenSent(/from core\.imports\s+where id = \$1 and user_id = \$2 and account_id = \$3/, 2, () => holding.query('commit'));
-      const res = await send();
-      await readAgain;
-      vi.restoreAllMocks();
+      let res: Awaited<ReturnType<typeof send>>;
+      try {
+        res = await send();
+        await readAgain.held;
+      } finally {
+        readAgain.restore();
+      }
       expect([res.statusCode, res.json()]).toEqual([409, { error: { code: 'conflict', message: M.importing } }]);
     }
     // Still held, and still checked: the change is told to try again.

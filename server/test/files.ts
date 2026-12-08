@@ -128,15 +128,18 @@ export const lockWaits = async (h: Harness): Promise<number> => (await h.pool.qu
 /** A statement's text, however `query` was called. */
 const textOf = (arg: unknown): string => (typeof arg === 'string' ? arg : String((arg as { text?: unknown })?.text));
 
+/** A gate on statements, and how to put back the method it replaced: call `restore` in a `finally`. */
+export interface StatementGate { held: Promise<void>; restore(): void }
+
 /**
  * Let go once the `at`th statement that `which` picks has been sent on any connection. With `first`, that statement
- * is held until `first` has run (on another connection), then sent. The spy is put back by `vi.restoreAllMocks()`.
+ * is held until `first` has run (on another connection), then sent. `restore` puts `pg.Client.prototype.query` back.
  */
-export function whenSent(which: RegExp, at = 1, first?: () => Promise<unknown>): Promise<void> {
+export function whenSent(which: RegExp, at = 1, first?: () => Promise<unknown>): StatementGate {
   const sent = gate();
   const query = pg.Client.prototype.query;
   let seen = 0;
-  vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+  const spy = vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: unknown[]) {
     const send = () => (query as (...a: unknown[]) => unknown).apply(this, args);
     if (!which.test(textOf(args[0])) || ++seen !== at) return send();
     if (!first) {
@@ -149,19 +152,19 @@ export function whenSent(which: RegExp, at = 1, first?: () => Promise<unknown>):
       return send();
     });
   } as typeof query);
-  return sent.held;
+  return { held: sent.held, restore: () => spy.mockRestore() };
 }
 
-/** Let go once a statement that `which` picks, sent through the pool's own `query`, has been answered. */
-export function whenAnswered(pool: pg.Pool, which: RegExp): Promise<void> {
+/** Let go once a statement that `which` picks, sent through the pool's own `query`, has been answered. `restore` puts the pool's `query` back. */
+export function whenAnswered(pool: pg.Pool, which: RegExp): StatementGate {
   const answered = gate();
   const query = pool.query.bind(pool) as (...a: unknown[]) => unknown;
-  vi.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+  const spy = vi.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
     const result = query(...args);
     if (which.test(textOf(args[0])) && result instanceof Promise) void result.then(answered.release, () => undefined);
     return result;
   }) as never);
-  return answered.held;
+  return { held: answered.held, restore: () => spy.mockRestore() };
 }
 
 /**

@@ -236,11 +236,11 @@ test('who may import is asked again once the body is read: a role changed while 
     const sent = s.h.app.inject({ method: 'POST', url: tableUrl, headers: { cookie: adder.cookie, ...up.headers }, payload: up.payload });
     try {
       // The upload's claim is made once its first bytes are read, after who may import was asked.
-      await claimed;
-      vi.restoreAllMocks();
+      await claimed.held;
       const { version } = await readRole(s.h.pool, s.ctx, adder.roleId);
       await updateRole(s.h.pool, s.ctx, adder.roleId, { name: 'adder@example.com', version, tables: { ...others, [s.loads.id]: loads } });
     } finally {
+      claimed.restore();
       held.release();
     }
     return { res: await sent, whole: up.pulled() === 65_536 + 1000 };

@@ -306,10 +306,15 @@ test('a choice taken off a field after the run read the table is seen by the run
   const late = holding('add');
   await late.reached;
   const lockSent = whenSent(/from core\.tables where id = .* for update/);
-  const change = updateField(s.h.pool, s.ctx, grade, { options: ['No. 1', 'No. 2', 'No. 3'] });
-  await lockSent;
-  await someoneWaits(s.h);
-  late.release();
+  let change: ReturnType<typeof updateField>;
+  try {
+    change = updateField(s.h.pool, s.ctx, grade, { options: ['No. 1', 'No. 2', 'No. 3'] });
+    await lockSent.held;
+    await someoneWaits(s.h);
+  } finally {
+    lockSent.restore();
+    late.release();
+  }
   expect(await late.running).toMatchObject({ state: 'imported', result: { added: 2 } });
   expect((await change).options).toEqual(['No. 1', 'No. 2', 'No. 3']);
   expect((await loads()).map((r) => r.values[grade])).toEqual(['No. 2', 'No. 1']);
@@ -434,9 +439,12 @@ test('Import pressed again on an import that is gone by the time its own run is 
     // run, and reads the row again: just before that, the import is swept.
     const swept = whenSent(/from core\.imports\s+where id = \$1 and user_id = \$2 and account_id = \$3/, 2,
       () => s.h.pool.query('delete from core.imports where id = $1', [view.id]));
-    second = await runImport(deps, me, view.id, body).catch((err: unknown) => err);
-    await swept;
-    vi.restoreAllMocks();
+    try {
+      second = await runImport(deps, me, view.id, body).catch((err: unknown) => err);
+      await swept.held;
+    } finally {
+      swept.restore();
+    }
   } finally {
     held.release();
   }
@@ -727,7 +735,7 @@ test('a new table from a file sent twice at once is made once; two imports makin
   const secondInsert = whenSent(/^\s*insert into core\.tables/, 2);
   class Waits extends RecordStore {
     override async bulkAddToTableMadeHere(...a: Parameters<RecordStore['bulkAddToTableMadeHere']>): Promise<BulkAdd> {
-      await secondInsert;
+      await secondInsert.held;
       await someoneWaits(s.h);
       tableMade.release();
       return super.bulkAddToTableMadeHere(...a);
@@ -736,8 +744,13 @@ test('a new table from a file sent twice at once is made once; two imports makin
   const waits = new Waits(s.h.pool, authorize);
   const inProcess = (view: ImportView) => runImport({ pool: s.h.pool, files: s.h.files, log: quiet, store: waits, reads: new ReadSlots() }, me, view.id,
     { ready: 2, sourceVersion: view.sourceVersion }).catch((err: unknown) => err);
-  const raced = await Promise.all([inProcess(one), inProcess(two)]);
-  await tableMade.held;
+  let raced: unknown[];
+  try {
+    raced = await Promise.all([inProcess(one), inProcess(two)]);
+    await tableMade.held;
+  } finally {
+    secondInsert.restore();
+  }
   const won = raced.find((r) => !(r instanceof Error)) as ImportView;
   expect(raced.filter((r) => r instanceof Error)).toMatchObject([
     { code: 'invalid', message: 'Some fields need attention', fields: { name: 'A table named "Sales" already exists' } }]);
