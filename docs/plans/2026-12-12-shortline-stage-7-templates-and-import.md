@@ -437,7 +437,7 @@ Every other route is unchanged. Pages: `/apps/new` (making an app), `/tables/:ta
 | `TEMPLATE_MESSAGES.question` | `Remove the example records? Any you have changed are kept.` | the dialog before a removal |
 | `TEMPLATE_MESSAGES.removing` | `Removing the example records...` | the dialog's status line while the removal is out |
 | `examplesRemovedText(r)` | `Removed 8 example records.`; `Removed 6 example records. 1 was kept because it was changed. 1 was kept because other records link to it.`; `No example records were removed. 2 were kept because other records link to them.` | the app page's status line after a removal |
-| `summaryOf(template).makes` (`server/src/templates/apply.ts`) | `Tables: Equipment, Work Orders`; `Form: New work order`; `Reports: Open work orders by machine, Overdue work orders, Cost by machine this year, Open work orders by status`; `8 example records you can remove in one step` | under each template on the new-app page |
+| `summaryOf(template).makes` (`server/src/templates/apply.ts`) | `Tables: Equipment, Work Orders`; `Form: New work order`; `Reports: Open work orders by machine, Overdue work orders, Cost by machine this year, Open work orders by status, My open work orders`; `8 example records you can remove in one step` | under each template on the new-app page |
 | each template's `name` and `about` (`server/src/templates/*.ts`) | `Equipment and work orders`: `Keep a list of your machines and the work done on each, and see what is due, what is overdue and what each machine has cost.` `Farm units and yield`: `Keep your farm units, what each one grew and what came off it, with the yield per acre of each unit and how much of each crop you hold.` `Load sheets`: `Enter each load from the truck or the scale house on a phone, with its ticket photo, and see what came off each farm unit.` | the new-app page |
 | `START_EMPTY_ABOUT` (`web/src/apps/NewAppPage.tsx`) | `No tables yet. You add your own.` | under `Start empty` |
 | `MAKING_APP` | `Making your app...` | beside `Create` while the request is out |
@@ -1172,10 +1172,17 @@ create table core.example_records (
 import type { DateBucket, DateValue, FilterOp, ReportChart, RollupFn, SortDir, TotalFn } from '@shortline/shared';
 import type { TemplateId } from '@shortline/shared/templates';
 
-/** An example's value: text, a number as decimal text, yes or no; a day so many days from today; or the example of that key in the linked table. */
-export type TemplateValue = string | boolean | { days: number } | { ref: string };
+/**
+ * An example's value: text, a number as decimal text, yes or no; a day, worked out from today; or the example of that
+ * key in the linked table. A person field is left empty: a template knows no person.
+ * A day is one of: so many days from today (`days`); day `day` (1 to 28, so every month has it) of the month so many
+ * months from this one (`months`, 0 this month, -1 last month); or the last day on or before today that falls on
+ * `MM-DD` (`yearly`, never 02-29), so a harvest is dated in its own season and within the last year.
+ */
+export type TemplateDay = { days: number } | { months: number; day: number } | { yearly: string };
+export type TemplateValue = string | boolean | TemplateDay | { ref: string };
 export type TemplateField = { name: string; required?: boolean } & (
-  | { type: 'text' | 'number' | 'date' | 'checkbox' | 'attachment' }
+  | { type: 'text' | 'number' | 'date' | 'checkbox' | 'attachment' | 'user' }
   | { type: 'choice'; options: string[] }
   | { type: 'link'; to: string }                                                   // a table's key
   | { type: 'lookup'; link: string; field: string }                               // a link field of this table; a field of the table it points at
@@ -1187,7 +1194,7 @@ export interface TemplateTable { key: string; name: string; nameField?: string; 
 /** A form entry. A link field takes no default: a template names no record. */
 export interface TemplateFormField { field: string; hidden?: boolean; required?: boolean; keep?: boolean; default?: string | boolean }
 export interface TemplateForm { table: string; name: string; fields: TemplateFormField[] }
-/** A condition on a field that is not a link: a template names no record. */
+/** A condition on a field that is not a link: a template names no record. On a person field, only one that names nobody (`isMe`, `empty`). */
 export interface TemplateCondition { field: string; op: FilterOp; value: string | string[] | DateValue | null }
 export interface TemplateGroup { field: string; bucket?: DateBucket; dir?: SortDir }
 export type TemplateReport = { table: string; name: string; home?: boolean; match?: 'all' | 'any'; conditions?: TemplateCondition[] } & (
@@ -1199,7 +1206,7 @@ export interface TemplateDef {
 }
 ```
 
-The three definitions. Names are the ones the product's own tests already build by hand where they exist (`Equipment`, `Work Orders`, `Farm Units`, `Trucks`, `Loads`; `Name`, `Serial number`, `Last service`, `Service due`, `Overdue`, `Work orders`, `Total cost`, `Title`, `Equipment`, `Status` with `Open`, `Waiting`, `Done`, `Due`, `Cost`, `Ticket`, `Date`, `Farm unit`, `Truck`, `Gross`, `Tare`, `Net`, `Notes`, `Ticket photo`; the form `Load entry`; the reports `Loads this month by farm unit`, `Loads by month`, `Loads this month`, `Overdue work orders`, `Open work orders by status`, and `JD 8245R`, `Kubota M7`, `North 40`, `South 80`, `Truck 1`, `Truck 2`).
+The three definitions. Names are the ones the product's own tests already build by hand where they exist (`Equipment`, `Work Orders`, `Farm Units`, `Trucks`, `Loads`; `Name`, `Serial number`, `Last service`, `Service due`, `Overdue`, `Work orders`, `Total cost`, `Title`, `Equipment`, `Status` with `Open`, `Waiting`, `Done`, `Due`, `Cost`, `Ticket`, `Date`, `Farm unit`, `Truck`, `Notes`, `Ticket photo`; weights carry their unit in the field's name: `Gross (lb)`, `Tare (lb)`, `Net (lb)`, `Net hauled (lb)`; the form `Load entry`; the reports `Loads this month by farm unit`, `Loads by month`, `Loads this month`, `Overdue work orders`, `Open work orders by status`, and `JD 8245R`, `Kubota M7`, `North 40`, `South 80`, `Truck 1`, `Truck 2`).
 
 ```ts
 // server/src/templates/equipment.ts
@@ -1234,6 +1241,7 @@ export const equipment: TemplateDef = {
         { name: 'Title', type: 'text', required: true },
         { name: 'Equipment', type: 'link', to: 'equipment' },
         { name: 'Status', type: 'choice', options: ['Open', 'Waiting', 'Done'] },
+        { name: 'Assigned to', type: 'user' },
         { name: 'Due', type: 'date' },
         { name: 'Cost', type: 'number' },
         { name: 'Notes', type: 'text' },
@@ -1243,7 +1251,7 @@ export const equipment: TemplateDef = {
         { values: { Title: 'Hydraulic leak at the rear remote', Equipment: { ref: 'jd' }, Status: 'Open', Due: { days: -3 }, Cost: '1250.50' } },
         { values: { Title: 'Replace fuel filters', Equipment: { ref: 'jd' }, Status: 'Waiting', Due: { days: 5 }, Cost: '86.40', Notes: 'Filters on order' } },
         { values: { Title: 'Seat cushion', Equipment: { ref: 'kubota' }, Status: 'Open', Due: { days: -1 }, Cost: '142' } },
-        { values: { Title: 'Front tires', Equipment: { ref: 'kubota' }, Status: 'Done', Due: { days: -10 }, Cost: '2480' } },
+        { values: { Title: 'Front tires', Equipment: { ref: 'kubota' }, Status: 'Done', Due: { days: 0 }, Cost: '2480' } },
         { values: { Title: 'Sickle sections and guards', Equipment: { ref: 'swather' }, Status: 'Open', Due: { days: 14 }, Cost: '318.75' } },
       ] },
   ],
@@ -1266,6 +1274,9 @@ export const equipment: TemplateDef = {
     { table: 'orders', name: 'Open work orders by status', home: true, kind: 'summary',
       conditions: [{ field: 'Status', op: 'isNot', value: 'Done' }],
       groups: [{ field: 'Status' }], chart: { type: 'pie', value: 0 } },
+    { table: 'orders', name: 'My open work orders', kind: 'list',
+      conditions: [{ field: 'Assigned to', op: 'isMe', value: null }, { field: 'Status', op: 'isNot', value: 'Done' }],
+      columns: ['Title', 'Equipment', 'Status', 'Due'], sort: [{ field: 'Due', dir: 'asc' }] },
   ],
 };
 ```
@@ -1314,11 +1325,11 @@ export const farmUnits: TemplateDef = {
         { name: 'Notes', type: 'text' },
       ],
       examples: [
-        { values: { Date: { days: -40 }, 'Farm unit': { ref: 'circle' }, Crop: { ref: 'potatoes' }, Tons: '2187.5', Notes: 'Russet Burbank, to storage' } },
-        { values: { Date: { days: -38 }, 'Farm unit': { ref: 'circle' }, Crop: { ref: 'potatoes' }, Tons: '1840.25' } },
-        { values: { Date: { days: -75 }, 'Farm unit': { ref: 'south' }, Crop: { ref: 'corn' }, Tons: '742' } },
-        { values: { Date: { days: -110 }, 'Farm unit': { ref: 'north' }, Crop: { ref: 'wheat' }, Tons: '136.4' } },
-        { values: { Date: { days: 0 }, 'Farm unit': { ref: 'south' }, Crop: { ref: 'corn' }, Tons: '96.8', Notes: 'Last pick' } },
+        { values: { Date: { yearly: '10-02' }, 'Farm unit': { ref: 'circle' }, Crop: { ref: 'potatoes' }, Tons: '2187.5', Notes: 'Russet Burbank, to storage' } },
+        { values: { Date: { yearly: '10-04' }, 'Farm unit': { ref: 'circle' }, Crop: { ref: 'potatoes' }, Tons: '1840.25' } },
+        { values: { Date: { yearly: '08-20' }, 'Farm unit': { ref: 'south' }, Crop: { ref: 'corn' }, Tons: '742' } },
+        { values: { Date: { yearly: '07-28' }, 'Farm unit': { ref: 'north' }, Crop: { ref: 'wheat' }, Tons: '136.4' } },
+        { values: { Date: { yearly: '09-12' }, 'Farm unit': { ref: 'south' }, Crop: { ref: 'corn' }, Tons: '96.8', Notes: 'Fresh market, to the packer' } },
       ] },
   ],
   forms: [
@@ -1332,8 +1343,9 @@ export const farmUnits: TemplateDef = {
       groups: [{ field: 'Name' }], values: [{ field: 'Yield per acre', fn: 'avg' }, { field: 'Tons harvested', fn: 'sum' }], chart: { type: 'bar', value: 1 } },
     { table: 'crops', name: 'Inventory by crop', home: true, kind: 'list',
       columns: ['Name', 'Tons harvested', 'Tons sold', 'Tons on hand'], sort: [{ field: 'Name', dir: 'asc' }], totals: [{ field: 'Tons on hand', fn: 'sum' }] },
-    { table: 'harvest', name: 'Harvest this year by crop', home: true, kind: 'summary',
-      conditions: [{ field: 'Date', op: 'is', value: { period: 'thisYear' } }],
+    // The last 366 days hold the most recent season of every crop on any day of the year, where "this year" is empty all spring.
+    { table: 'harvest', name: 'Harvest by crop, last 12 months', home: true, kind: 'summary',
+      conditions: [{ field: 'Date', op: 'is', value: { period: 'lastDays', days: 366 } }],
       groups: [{ field: 'Crop' }], values: [{ field: 'Tons', fn: 'sum' }], chart: { type: 'pie', value: 1 } },
     { table: 'harvest', name: 'Harvest by farm unit', home: true, kind: 'list',
       columns: ['Date', 'Crop', 'Tons', 'Notes'], sort: [{ field: 'Date', dir: 'desc' }], groupBy: { field: 'Farm unit' }, totals: [{ field: 'Tons', fn: 'sum' }] },
@@ -1356,7 +1368,7 @@ export const loadSheets: TemplateDef = {
         { name: 'Name', type: 'text', required: true },
         { name: 'Acres', type: 'number' },
         { name: 'Loads', type: 'rollup', from: 'loads', link: 'Farm unit', fn: 'count' },
-        { name: 'Net hauled', type: 'rollup', from: 'loads', link: 'Farm unit', fn: 'sum', field: 'Net' },
+        { name: 'Net hauled (lb)', type: 'rollup', from: 'loads', link: 'Farm unit', fn: 'sum', field: 'Net (lb)' },
       ],
       examples: [
         { key: 'north', values: { Name: 'North 40', Acres: '40' } },
@@ -1375,38 +1387,38 @@ export const loadSheets: TemplateDef = {
         { name: 'Farm unit', type: 'link', to: 'units', required: true },
         { name: 'Crop', type: 'link', to: 'crops' },
         { name: 'Truck', type: 'link', to: 'trucks', required: true },
-        { name: 'Gross', type: 'number' },
-        { name: 'Tare', type: 'number' },
-        { name: 'Net', type: 'formula', formula: '[Gross] - [Tare]' },
+        { name: 'Gross (lb)', type: 'number' },
+        { name: 'Tare (lb)', type: 'number' },
+        { name: 'Net (lb)', type: 'formula', formula: '[Gross (lb)] - [Tare (lb)]' },
         { name: 'Notes', type: 'text' },
         { name: 'Ticket photo', type: 'attachment' },
       ],
       examples: [
-        { values: { Ticket: 'T-1001', Date: { days: 0 }, 'Farm unit': { ref: 'north' }, Crop: { ref: 'potatoes' }, Truck: { ref: 't1' }, Gross: '80140', Tare: '30020' } },
-        { values: { Ticket: 'T-1002', Date: { days: 0 }, 'Farm unit': { ref: 'north' }, Crop: { ref: 'potatoes' }, Truck: { ref: 't2' }, Gross: '79260', Tare: '29880' } },
-        { values: { Ticket: 'T-1003', Date: { days: 0 }, 'Farm unit': { ref: 'south' }, Crop: { ref: 'corn' }, Truck: { ref: 't1' }, Gross: '61400', Tare: '30020' } },
-        { values: { Ticket: 'T-0988', Date: { days: -40 }, 'Farm unit': { ref: 'south' }, Crop: { ref: 'corn' }, Truck: { ref: 't2' }, Gross: '58720', Tare: '29880', Notes: 'Wet, docked at the plant' } },
+        { values: { Ticket: 'T-1001', Date: { days: 0 }, 'Farm unit': { ref: 'north' }, Crop: { ref: 'potatoes' }, Truck: { ref: 't1' }, 'Gross (lb)': '80140', 'Tare (lb)': '30020' } },
+        { values: { Ticket: 'T-1002', Date: { days: 0 }, 'Farm unit': { ref: 'north' }, Crop: { ref: 'potatoes' }, Truck: { ref: 't2' }, 'Gross (lb)': '79260', 'Tare (lb)': '29880' } },
+        { values: { Ticket: 'T-1003', Date: { days: 0 }, 'Farm unit': { ref: 'south' }, Crop: { ref: 'corn' }, Truck: { ref: 't1' }, 'Gross (lb)': '61400', 'Tare (lb)': '30020' } },
+        { values: { Ticket: 'T-0988', Date: { months: -1, day: 20 }, 'Farm unit': { ref: 'south' }, Crop: { ref: 'corn' }, Truck: { ref: 't2' }, 'Gross (lb)': '58720', 'Tare (lb)': '29880', Notes: 'Wet, docked at the plant' } },
       ] },
   ],
   forms: [
     { table: 'loads', name: 'Load entry', fields: [
       { field: 'Farm unit', keep: true }, { field: 'Crop', keep: true }, { field: 'Truck', keep: true }, { field: 'Ticket' },
-      { field: 'Gross', required: true }, { field: 'Tare' }, { field: 'Net' }, { field: 'Ticket photo' },
+      { field: 'Gross (lb)', required: true }, { field: 'Tare (lb)' }, { field: 'Net (lb)' }, { field: 'Ticket photo' },
       { field: 'Date', hidden: true, default: 'today' },
     ] },
   ],
   reports: [
     { table: 'loads', name: 'Loads this month by farm unit', home: true, kind: 'summary',
       conditions: [{ field: 'Date', op: 'is', value: { period: 'thisMonth' } }],
-      groups: [{ field: 'Farm unit' }], values: [{ field: 'Net', fn: 'sum' }, { field: 'Net', fn: 'avg' }], chart: { type: 'bar', value: 1 } },
+      groups: [{ field: 'Farm unit' }], values: [{ field: 'Net (lb)', fn: 'sum' }, { field: 'Net (lb)', fn: 'avg' }], chart: { type: 'bar', value: 1 } },
     { table: 'loads', name: 'Loads by month', home: true, kind: 'summary',
-      groups: [{ field: 'Date', bucket: 'month' }], values: [{ field: 'Net', fn: 'sum' }], chart: { type: 'line', value: 1 } },
+      groups: [{ field: 'Date', bucket: 'month' }], values: [{ field: 'Net (lb)', fn: 'sum' }], chart: { type: 'line', value: 1 } },
     { table: 'loads', name: 'Loads by crop', home: true, kind: 'summary',
-      groups: [{ field: 'Crop' }], values: [{ field: 'Net', fn: 'sum' }], chart: { type: 'pie', value: 1 } },
+      groups: [{ field: 'Crop' }], values: [{ field: 'Net (lb)', fn: 'sum' }], chart: { type: 'pie', value: 1 } },
     { table: 'loads', name: 'Loads this month', home: true, kind: 'list',
       conditions: [{ field: 'Date', op: 'is', value: { period: 'thisMonth' } }],
-      columns: ['Ticket', 'Date', 'Farm unit', 'Crop', 'Truck', 'Gross', 'Tare', 'Net', 'Ticket photo'],
-      sort: [{ field: 'Date', dir: 'desc' }, { field: 'Ticket', dir: 'asc' }], totals: [{ field: 'Net', fn: 'sum' }] },
+      columns: ['Ticket', 'Date', 'Farm unit', 'Crop', 'Truck', 'Gross (lb)', 'Tare (lb)', 'Net (lb)', 'Ticket photo'],
+      sort: [{ field: 'Date', dir: 'desc' }, { field: 'Ticket', dir: 'asc' }], totals: [{ field: 'Net (lb)', fn: 'sum' }] },
   ],
 };
 ```
@@ -1438,9 +1450,10 @@ export async function applyTemplate(
   4. `updateTable(client, ctx, tableId, { labelFieldId })` for each table with a `nameField`.
   5. `createForm(client, store, ctx, tableId, { name, fields })` for each form, each entry `{ fieldId, hidden, required, default, keep }` with what the definition leaves out false or null.
   6. `createReport(client, store, ctx, tableId, input)` for each report: its conditions with `match` (`all` unless given), groups with `bucket` null and `dir` `asc` unless given, and a summary's `chart` only when the definition has one. The ids of the reports marked `home`, in order, then go to `saveHome(client, ctx, { reportIds, version: 1 })`.
-  7. The example records, table by table in the definition's order (a table's examples link only to tables before it): the table is read on the client (`getTable(client, tableId)`), each example's values become an input by field id (`{ days }` is `addDays(today, days)`, `{ ref }` the id of the example of that key in the link's table), and `(await store.bulkAdd(ctx, table)).add(client, inputs)` adds them; their ids, in order, are kept under their keys and marked: `insert into core.example_records (table_id, record_id) select $1, u.id from unnest($2::bigint[]) as u(id)`.
+  7. The example records, table by table in the definition's order (a table's examples link only to tables before it): the table is read on the client (`getTable(client, tableId)`), each example's values become an input by field id (a day by `exampleDay`: `{ days }` is `addDays(today, days)`, `{ months, day }` day 1 to 28 of the month that many months from this one, `{ yearly: 'MM-DD' }` the last such day on or before today; `{ ref }` the id of the example of that key in the link's table), and `(await store.bulkAdd(ctx, table)).add(client, inputs)` adds them; their ids, in order, are kept under their keys and marked: `insert into core.example_records (table_id, record_id) select $1, u.id from unnest($2::bigint[]) as u(id)`.
   8. `opts.after`, when given.
-- Every template has examples dated today (`{ days: 0 }`) under each of its reports that asks for this month or this year, so a new app's home page is never empty on the first day of a month or a year.
+- Every home tile of every template is full and true on any day of the year, the first and last of a month and of a year included (the test `on the first and last day of a year and of a month…` runs 1 January, 31 January, 1 March and 31 December): examples under a report of this month or this year are dated today; Load sheets' older load is on the 20th of last month (`{ months: -1, day: 20 }`), so `Loads by month` always shows last month and this month and never runs across an empty month; a harvest is dated in its own season (`{ yearly }`), never in the future, and its report is `Harvest by crop, last 12 months` (`lastDays` 366), since a report of this year's harvest is empty all spring; a work order done today (`Front tires`) is this year's cost on every day. Nothing a template dates is after today, except a work order's `Due`.
+- Equipment and work orders also has a person field `Assigned to` on Work Orders and a fifth report, `My open work orders` (`Assigned to is me`, `Status is not Done`), which is not on the home page.
 - A name the template gives that the model cannot find (a field, a table, an example) throws an `Error` naming the template and the name: a template that no longer fits the code fails this task's tests, never a customer. The whole call runs under `plainly(store.log, 'write', run, { source: 'templates', refused: appChanging })`.
 - Routes, in `server/src/apps/routes.ts`: `GET /api/templates` (behind `app.requireUser`) answers `TEMPLATES.map(summaryOf)`. `POST /api/apps` keeps its owner rule and `validateName(nameOf(req.body), 'App')`; with no `template` in the body (or `null`) it is exactly today's `createApp(pool, …)`; with one, `templateOf` must find it (else the field message `template`: `TEMPLATE_MESSAGES.unknown`, before anything is made) and the answer is `applyTemplate(pool, store, req.me, template, name).app`, status 201.
 - Statements and time: a template is about 250 to 350 statements on one connection (each field costs its locks, its checks and its `alter table`), which the design services already send one request at a time; "Estimates" has the count by template.
@@ -1468,12 +1481,12 @@ const makeHarness = trackHarnesses();
 /** 2026-12-08 in UTC, the zone an account has in these tests. */
 const NOW = new Date('2026-12-08T20:30:00Z');
 
-async function make(id: string, h?: Harness) {
+async function make(templateId: string, h?: Harness, now: Date = NOW) {
   const harness = h ?? await makeHarness();
   const owner = await harness.signUpVerified();
-  const store = new RecordStore(harness.pool, authorize, { now: () => NOW });
-  const template = templateOf(id)!;
-  const applied = await applyTemplate(harness.pool, store, owner, template, template.appName, { now: () => NOW });
+  const store = new RecordStore(harness.pool, authorize, { now: () => now });
+  const template = templateOf(templateId)!;
+  const applied = await applyTemplate(harness.pool, store, owner, template, template.appName, { now: () => now });
   const me: Me = { userId: owner.userId, email: 'x@example.com', accountId: owner.accountId, accountName: 'Test Farm', isOwner: true };
   const ctx = await resolveAppContext(harness.pool, me, applied.app.id);
   const reports = new Map((await listAppReports(harness.pool, ctx)).map((r) => [r.name, r.id]));
@@ -1542,6 +1555,13 @@ test('Equipment and work orders: service due, overdue and cost by machine are wo
   expect(await m.summaryOfReport('Open work orders by status')).toEqual({ groups: [['Open', 3], ['Waiting', 1]], total: [4] });
 
   const orders = m.tables.get('Work Orders')!;
+  // A person's own work orders: none is anyone's until it is given to someone, and then it is theirs alone.
+  expect(await m.listOf('My open work orders')).toMatchObject({ total: 0 });
+  const first = (await m.store.list(m.ctx, orders, { limit: 1 })).items[0]!;
+  await m.store.update(m.ctx, orders, first.id, first.version, { [m.id(orders, 'Assigned to')]: m.owner.userId });
+  const mine = await m.listOf('My open work orders');
+  expect([mine.total, mine.records.map((r) => r.values[m.id(orders, 'Title')])]).toEqual([1, ['Hydraulic leak at the rear remote']]);
+
   const jd = (await m.store.list(m.ctx, m.tables.get('Equipment')!, { limit: 1 })).items[0]!;
   const saved = await createThroughForm(m.h.pool, m.store, m.ctx, m.forms.get('New work order')!, { [m.id(orders, 'Title')]: 'Oil change', [m.id(orders, 'Equipment')]: jd.id });
   expect([saved.values[m.id(orders, 'Status')], saved.values[m.id(orders, 'Serial number')]]).toEqual(['Open', '1RW8245RCJD012345']);
@@ -1557,7 +1577,9 @@ test('Farm units and yield: yield per acre by unit, what is on hand by crop, and
   expect([inventory.total, inventory.totals]).toEqual([3, ['2892.45']]);
   expect(await m.rows('Crops', ['Name', 'Tons harvested', 'Tons sold', 'Tons on hand'])).toEqual([
     ['Potatoes', 4027.75, 1800, 2227.75], ['Sweet corn', 838.8, 310.5, 528.3], ['Wheat', 136.4, null, 136.4]]);
-  expect(await m.summaryOfReport('Harvest this year by crop')).toEqual({
+  expect(await m.rows('Harvest', ['Date', 'Crop', 'Tons'])).toEqual([
+    ['2026-10-02', 'Potatoes', 2187.5], ['2026-10-04', 'Potatoes', 1840.25], ['2026-08-20', 'Sweet corn', 742], ['2026-07-28', 'Wheat', 136.4], ['2026-09-12', 'Sweet corn', 96.8]]);
+  expect(await m.summaryOfReport('Harvest by crop, last 12 months')).toEqual({
     groups: [['Potatoes', 2, '4027.75'], ['Sweet corn', 2, '838.8'], ['Wheat', 1, '136.4']], total: [5, '5002.95'] });
   expect(await m.listOf('Harvest by farm unit')).toMatchObject({ total: 5, totals: ['5002.95'],
     groups: [['Circle 12', 2, '4027.75'], ['North 40', 1, '136.4'], ['South 80', 2, '838.8']] });
@@ -1572,12 +1594,12 @@ test('Farm units and yield: yield per acre by unit, what is on hand by crop, and
 
 test('Load sheets: net is worked out, loads this month by farm unit and by month are what the scale said, and the entry form saves a load', async () => {
   const m = await make('load-sheets');
-  expect(await m.rows('Loads', ['Ticket', 'Date', 'Farm unit', 'Crop', 'Truck', 'Net'])).toEqual([
+  expect(await m.rows('Loads', ['Ticket', 'Date', 'Farm unit', 'Crop', 'Truck', 'Net (lb)'])).toEqual([
     ['T-1001', '2026-12-08', 'North 40', 'Potatoes', 'Truck 1', 50120], ['T-1002', '2026-12-08', 'North 40', 'Potatoes', 'Truck 2', 49380],
-    ['T-1003', '2026-12-08', 'South 80', 'Sweet corn', 'Truck 1', 31380], ['T-0988', '2026-10-29', 'South 80', 'Sweet corn', 'Truck 2', 28840]]);
-  expect(await m.rows('Farm Units', ['Name', 'Loads', 'Net hauled'])).toEqual([['North 40', 2, 99500], ['South 80', 2, 60220]]);
+    ['T-1003', '2026-12-08', 'South 80', 'Sweet corn', 'Truck 1', 31380], ['T-0988', '2026-11-20', 'South 80', 'Sweet corn', 'Truck 2', 28840]]);
+  expect(await m.rows('Farm Units', ['Name', 'Loads', 'Net hauled (lb)'])).toEqual([['North 40', 2, 99500], ['South 80', 2, 60220]]);
   expect(await m.summaryOfReport('Loads this month by farm unit')).toEqual({ groups: [['North 40', 2, '99500', '49750'], ['South 80', 1, '31380', '31380']], total: [3, '130880', '43626.6667'] });
-  expect(await m.summaryOfReport('Loads by month')).toEqual({ groups: [['October 2026', 1, '28840'], ['December 2026', 3, '130880']], total: [4, '159720'] });
+  expect(await m.summaryOfReport('Loads by month')).toEqual({ groups: [['November 2026', 1, '28840'], ['December 2026', 3, '130880']], total: [4, '159720'] });
   expect(await m.summaryOfReport('Loads by crop')).toEqual({ groups: [['Potatoes', 2, '99500'], ['Sweet corn', 2, '60220']], total: [4, '159720'] });
   const month = await m.listOf('Loads this month');
   const loads = m.tables.get('Loads')!;
@@ -1586,8 +1608,46 @@ test('Load sheets: net is worked out, loads this month by farm unit and by month
   const unit = (await m.store.list(m.ctx, m.tables.get('Farm Units')!, { limit: 1 })).items[0]!;
   const truck = (await m.store.list(m.ctx, m.tables.get('Trucks')!, { limit: 1 })).items[0]!;
   const saved = await createThroughForm(m.h.pool, m.store, m.ctx, m.forms.get('Load entry')!,
-    { [m.id(loads, 'Farm unit')]: unit.id, [m.id(loads, 'Truck')]: truck.id, [m.id(loads, 'Gross')]: '80000', [m.id(loads, 'Tare')]: '30000' });
-  expect(saved.values[m.id(loads, 'Net')]).toBe(50000);
+    { [m.id(loads, 'Farm unit')]: unit.id, [m.id(loads, 'Truck')]: truck.id, [m.id(loads, 'Gross (lb)')]: '80000', [m.id(loads, 'Tare (lb)')]: '30000' });
+  expect(saved.values[m.id(loads, 'Net (lb)')]).toBe(50000);
+});
+
+/** Midday UTC on each day where a day counted from today most easily lands in a month or a year it should not. */
+const AWKWARD_DAYS = ['2027-01-01', '2027-01-31', '2027-03-01', '2026-12-31'];
+
+test('on the first and last day of a year and of a month, every template opens on tiles that are full and true: no example in the future, loads in this month and last month only, a season of harvest, work done this year', async () => {
+  const h = await makeHarness();
+  const month = (day: string) => new Date(`${day.slice(0, 7)}-01T12:00:00Z`).toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const lastMonth = (day: string) => month(new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 2, 1)).toISOString());
+  for (const today of AWKWARD_DAYS) {
+    const now = new Date(`${today}T12:00:00Z`);
+    for (const template of TEMPLATES) {
+      const m = await make(template.id, h, now);
+      // Every home tile has something to show.
+      for (const r of template.reports.filter((x) => x.home)) {
+        const shown = await m.run(r.name);
+        const size = shown.kind === 'list' ? (shown as ListResult).total : (shown as SummaryResult).groups.length;
+        expect(size, `${template.id} "${r.name}" on ${today}`).toBeGreaterThan(0);
+      }
+      // No example is dated after today.
+      for (const t of template.tables) {
+        // A work order may be due later; anything else dated is something that has happened.
+        const dates = t.fields.filter((f) => f.type === 'date' && f.name !== 'Due').map((f) => f.name);
+        for (const row of await m.rows(t.name, dates)) for (const d of row) if (d !== null) expect(d as string <= today, `${template.id} ${t.name}: ${String(d)} on ${today}`).toBe(true);
+      }
+    }
+    const loads = await make('load-sheets', h, now);
+    expect((await loads.summaryOfReport('Loads by month')).groups.map((g) => g[0])).toEqual([lastMonth(today), month(today)]);
+    expect((await loads.summaryOfReport('Loads this month by farm unit')).total[0]).toBe(3);
+
+    const farm = await make('farm-units', h, now);
+    expect((await farm.summaryOfReport('Harvest by crop, last 12 months')).total).toEqual([5, '5002.95']);
+
+    const shop = await make('equipment', h, now);
+    // The tires done today are this year's cost on every day of it; the seat cushion, due yesterday, is last year's on 1 January.
+    expect((await shop.summaryOfReport('Cost by machine this year')).groups.find((g) => g[0] === 'Kubota M7')?.[2]).toBe(today.endsWith('-01-01') ? '2480' : '2622');
+    expect((await shop.listOf('Overdue work orders')).total).toBe(2);
+  }
 });
 
 test('a template that fails at its last step leaves nothing behind: no app, no table in the account\'s area, no row of any kind', async () => {
@@ -1635,7 +1695,8 @@ test('templates over HTTP: the list for anyone signed in; an app from one for th
     id: 'equipment', name: 'Equipment and work orders', appName: 'Shop',
     about: 'Keep a list of your machines and the work done on each, and see what is due, what is overdue and what each machine has cost.',
     makes: ['Tables: Equipment, Work Orders', 'Form: New work order',
-      'Reports: Open work orders by machine, Overdue work orders, Cost by machine this year, Open work orders by status', '8 example records you can remove in one step'] });
+      'Reports: Open work orders by machine, Overdue work orders, Cost by machine this year, Open work orders by status, My open work orders',
+      '8 example records you can remove in one step'] });
   expect(listed.json().map((t: { makes: string[] }) => t.makes[3])).toEqual([
     '8 example records you can remove in one step', '11 example records you can remove in one step', '10 example records you can remove in one step']);
   expect((await as()('GET', '/api/templates')).statusCode).toBe(401);
@@ -1661,10 +1722,22 @@ test('templates over HTTP: the list for anyone signed in; an app from one for th
 });
 
 test('no template names a record: no form gives a link a default, and no report filters by a link', () => {
-  const kind = (t: TemplateDef, table: string, field: string) => t.tables.find((x) => x.key === table)!.fields.find((f) => f.name === field)!.type;
+  // What a field holds: a lookup holds what the field it shows holds, so a lookup of a link names a record as the link does.
+  const kind = (t: TemplateDef, table: string, field: string): string => {
+    const own = t.tables.find((x) => x.key === table)!.fields.find((f) => f.name === field)!;
+    if (own.type !== 'lookup') return own.type;
+    const link = t.tables.find((x) => x.key === table)!.fields.find((f) => f.name === own.link)!;
+    return link.type === 'link' ? kind(t, link.to, own.field) : link.type;
+  };
   for (const t of TEMPLATES) {
     for (const form of t.forms) for (const e of form.fields) if (e.default !== undefined) expect([t.id, e.field, kind(t, form.table, e.field)]).not.toContain('link');
     for (const r of t.reports) for (const c of r.conditions ?? []) expect([t.id, r.name, kind(t, r.table, c.field)]).not.toContain('link');
+    // Nor a person: a condition on a person field asks only for the reader, or for none.
+    for (const r of t.reports) {
+      for (const c of r.conditions ?? []) {
+        if (kind(t, r.table, c.field) === 'user') expect([t.id, r.name, c.op]).toEqual([t.id, r.name, expect.stringMatching(/^(isMe|isNotMe|empty|notEmpty)$/)]);
+      }
+    }
     expect(new Set(t.tables.map((x) => x.key)).size).toBe(t.tables.length);
   }
 });
@@ -2182,17 +2255,39 @@ async function newApp(page: Page, info: TestInfo, name: string | null, template?
   await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
   return { name: made, url: page.url() };
 }
-
-/** The app page of an app just made from a template: its four tiles, none of them empty, its tables and its example records' part, inside the screen. */
-async function expectTemplateHome(page: Page, info: TestInfo, tiles: string[], tables: string[]) {
+/**
+ * The app page of an app just made from a template: its four tiles, none of them empty or failed, each list tile with the
+ * count of records it should hold, its tables and its example records' part, inside the screen.
+ */
+async function expectTemplateHome(page: Page, info: TestInfo, tiles: string[], tables: string[], counts: Record<string, string>) {
   const shown = page.getByRole('article');
   await expect(shown).toHaveCount(4);
   await expect(shown.getByRole('heading', { level: 3 })).toHaveText(tiles);
   for (const table of tables) await expect(page.getByRole('link', { name: table, exact: true })).toBeVisible();
   await expect(page.getByText('This app came with example records, so its forms and reports have something to show.')).toBeVisible();
   await expect(shown.getByText('Loading report...')).toHaveCount(0);
+  await expect(shown.getByRole('alert')).toHaveCount(0);
   await expect(page.getByText('No records match this report.')).toHaveCount(0);
+  for (const [tile, count] of Object.entries(counts)) {
+    await expect(shown.filter({ has: page.getByRole('heading', { level: 3, name: tile, exact: true }) }).getByText(count, { exact: true })).toBeVisible();
+  }
   await expectNoSidewaysScroll(page, info);
+}
+
+/** Opens a report from its tile on the app page and waits for the report's own page, inside the screen. */
+async function openReport(page: Page, info: TestInfo, appUrl: string, name: string) {
+  await page.goto(appUrl);
+  await page.getByRole('link', { name: `Open ${name}`, exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/reports\//);
+  await expect(page.getByText('Loading report...')).toHaveCount(0);
+  await expectNoSidewaysScroll(page, info);
+}
+
+/** The month `n` months from this one, as a chart names it (`December 2026`), in UTC, which is the day of `middayZone`. */
+function monthName(n: number): string {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + n, 1)).toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 }
 
 /** Picks a record in a link field of the form on screen, as the form tests do. */
@@ -2221,10 +2316,18 @@ test.describe(() => {
     await signUp(page, request, info);
     const app = await newApp(page, info, null, 'Equipment and work orders');
     expect(app.name).toBe('Shop');
-    await expectTemplateHome(page, info, ['Open work orders by machine', 'Overdue work orders', 'Cost by machine this year', 'Open work orders by status'], ['Equipment', 'Work Orders']);
+    await expectTemplateHome(page, info, ['Open work orders by machine', 'Overdue work orders', 'Cost by machine this year', 'Open work orders by status'], ['Equipment', 'Work Orders'],
+      { 'Open work orders by machine': '4 records', 'Overdue work orders': '2 records' });
     await expect(page.getByRole('img', { name: 'Cost by machine this year, bar chart' })).toBeVisible();
     await expect(page.getByRole('img', { name: 'Open work orders by status, pie chart' })).toBeVisible();
     await shot(page, info, 'template-equipment-home');
+
+    // A second app of the same name, from a template too, is refused, and nothing of it is made.
+    const again = await page.request.post('/api/apps', { data: { name: 'Shop', template: 'equipment' } });
+    expect(again.status()).toBe(409);
+    expect(await again.json()).toEqual({ error: { code: 'conflict', message: 'An app named "Shop" already exists' } });
+    const apps = (await (await page.request.get('/api/apps')).json()) as { name: string }[];
+    expect(apps.map((a) => a.name)).toEqual(['Shop']);
 
     // Service due, overdue and cost per machine are worked out on the machine's own page, with its work orders listed.
     await page.getByRole('link', { name: 'Equipment', exact: true }).click();
@@ -2235,6 +2338,7 @@ test.describe(() => {
     await expect(page.getByLabel('Work orders', { exact: true })).toHaveText('2');
     await expect(page.getByLabel('Total cost', { exact: true })).toHaveText('1336.9');
     await expect(page.getByRole('region', { name: 'Work Orders' }).getByRole('link', { name: 'Hydraulic leak at the rear remote' })).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
 
     // The entry form, as a mechanic meets it: the machine, a title and a cost; the status is filled in for him.
     await page.goto(app.url);
@@ -2250,13 +2354,16 @@ test.describe(() => {
     await expect(page.getByText('Saved Grease the loader pins')).toBeVisible();
 
     // The shop's reports: two of the examples are overdue, and five work orders are open with the new one.
-    await page.goto(app.url);
-    await page.getByRole('link', { name: 'Open Overdue work orders' }).click();
-    await expect(page.getByRole('heading', { name: 'Overdue work orders' })).toBeVisible();
+    await openReport(page, info, app.url, 'Overdue work orders');
     await expect(page.getByText('2 records', { exact: true })).toBeVisible();
-    await page.goto(app.url);
-    await page.getByRole('link', { name: 'Open Open work orders by machine' }).click();
+    await expect(page.getByRole('link', { name: 'Open Seat cushion', exact: true })).toBeVisible();
+    await openReport(page, info, app.url, 'Open work orders by machine');
     await expect(page.getByText('5 records', { exact: true })).toBeVisible();
+    // The work order typed in was saved open, by the form's hidden default.
+    await page.getByRole('link', { name: 'Open Grease the loader pins', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
+    await expect(page.getByLabel('Status', { exact: true }).locator('option:checked')).toHaveText('Open');
+    await expectNoSidewaysScroll(page, info);
 
     // One step takes the examples away. The work order typed in is the person's, and the machine it is on is kept and said so.
     await page.goto(app.url);
@@ -2264,8 +2371,11 @@ test.describe(() => {
     await expect(page.getByRole('button', { name: 'Remove the example records' })).toBeFocused();
     await page.getByRole('link', { name: 'Work Orders', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
-    await expect(page.getByText('Grease the loader pins')).toBeVisible();
-    await expect(page.getByText('Hydraulic leak at the rear remote')).toHaveCount(0);
+    // One work order is left, the one typed in (`Hydraulic leak at the rear remote` and the other examples are gone): a phone pins its title as the record's link, a desktop's grid shows it in a text box.
+    await expect(page.locator('.grid tbody tr')).toHaveCount(1);
+    if (isPhone(info)) await expect(page.getByRole('link', { name: 'Open record 1' })).toHaveText('Grease the loader pins');
+    else await expect(page.getByLabel('Title for record 1', { exact: true })).toHaveValue('Grease the loader pins');
+    await expectNoSidewaysScroll(page, info);
   });
 
   test('a template: Farm units and yield shows yield per acre and what is on hand, and a harvest entry on its form changes both', async ({ page, request }, info) => {
@@ -2273,7 +2383,8 @@ test.describe(() => {
     await signUp(page, request, info);
     const app = await newApp(page, info, 'Home farm', 'Farm units and yield');
     expect(app.name).toBe('Home farm');
-    await expectTemplateHome(page, info, ['Yield by farm unit', 'Inventory by crop', 'Harvest this year by crop', 'Harvest by farm unit'], ['Crops', 'Farm Units', 'Harvest']);
+    await expectTemplateHome(page, info, ['Yield by farm unit', 'Inventory by crop', 'Harvest by crop, last 12 months', 'Harvest by farm unit'], ['Crops', 'Farm Units', 'Harvest'],
+      { 'Inventory by crop': '3 records', 'Harvest by farm unit': '5 records' });
     const yieldChart = page.getByRole('img', { name: 'Yield by farm unit, bar chart' });
     await expect(yieldChart.locator('.chart-name')).toHaveText(['Circle 12', 'North 40', 'South 80']);
     await expectInsideScreen(page, yieldChart);
@@ -2285,18 +2396,34 @@ test.describe(() => {
     await page.getByLabel('Tons', { exact: true }).fill('63.6');
     await expect(page.getByLabel('Date', { exact: true })).toHaveCount(0);
     await press(info, page.getByRole('button', { name: 'Save and add another' }));
-    await expect(page.getByText(/^Saved /)).toBeVisible();
+    // A harvest is named by its date, which the form's hidden default made today.
+    const today = dayFromToday(0);
+    await expect(page.getByText(`Saved ${today}`, { exact: true })).toBeVisible();
 
-    // 136.4 and 63.6 tons off 40 acres is 5 tons an acre, and with none sold the wheat on hand is 200 tons.
-    await page.goto(app.url);
-    await page.getByRole('link', { name: 'Open Yield by farm unit' }).click();
+    // 136.4 and 63.6 tons off 40 acres is 5 tons an acre, and with none sold the wheat on hand is 200 tons: harvested and on hand.
+    await openReport(page, info, app.url, 'Yield by farm unit');
     await expect(page.getByRole('row', { name: /North 40/ }).getByRole('cell', { name: '5', exact: true })).toBeVisible();
-    await page.goto(app.url);
-    await page.getByRole('link', { name: 'Open Inventory by crop' }).click();
-    await expect(page.getByRole('heading', { name: 'Inventory by crop' })).toBeVisible();
-    await expect(page.getByText('200', { exact: true }).first()).toBeVisible();
+    await openReport(page, info, app.url, 'Inventory by crop');
+    if (isPhone(info)) {
+      // A phone shows each record of a list as a card of its fields.
+      const wheat = page.getByRole('link', { name: 'Open Wheat', exact: true });
+      for (const [field, value] of [['Tons harvested', '200'], ['Tons on hand', '200']]) await expect(wheat.locator(`dt:text-is("${field}") + dd`)).toHaveText(value!);
+    } else {
+      // Name, Tons harvested, Tons sold and Tons on hand, after the cell that opens the record.
+      await expect(page.getByRole('row', { name: /Wheat/ }).getByRole('cell')).toHaveText(['Open', 'Wheat', '200', '', '200']);
+    }
+    await openReport(page, info, app.url, 'Harvest by farm unit');
+    if (isPhone(info)) {
+      const typed = page.getByRole('link', { name: `Open ${today}`, exact: true });
+      for (const [field, value] of [['Crop', 'Wheat'], ['Tons', '63.6']]) await expect(typed.locator(`dt:text-is("${field}") + dd`)).toHaveText(value!);
+    } else {
+      // Date, Crop, Tons and Notes, after the cell that opens the record.
+      await expect(page.getByRole('row', { name: new RegExp(today) }).getByRole('cell')).toHaveText(['Open', today, 'Wheat', '63.6', '']);
+    }
     await page.goto(app.url);
     await removeExamples(page, info, 'Removed 9 example records. 2 were kept because other records link to them.');
+    // Of the harvests only the one typed in is left; the unit and crop it names were kept.
+    await expect(page.getByRole('article').filter({ has: page.getByRole('heading', { level: 3, name: 'Harvest by farm unit', exact: true }) }).getByText('1 record', { exact: true })).toBeVisible();
   });
 
   test('a template: Load sheets has a phone-first entry form with a ticket photo, and loads this month by farm unit', async ({ page, request }, info) => {
@@ -2304,14 +2431,17 @@ test.describe(() => {
     await signUp(page, request, info);
     const app = await newApp(page, info, null, 'Load sheets');
     expect(app.name).toBe('Loads');
-    await expectTemplateHome(page, info, ['Loads this month by farm unit', 'Loads by month', 'Loads by crop', 'Loads this month'], ['Crops', 'Farm Units', 'Loads', 'Trucks']);
+    await expectTemplateHome(page, info, ['Loads this month by farm unit', 'Loads by month', 'Loads by crop', 'Loads this month'], ['Crops', 'Farm Units', 'Loads', 'Trucks'],
+      { 'Loads this month': '3 records' });
     await expect(page.getByRole('img', { name: 'Loads this month by farm unit, bar chart' }).locator('.chart-name')).toHaveText(['North 40', 'South 80']);
+    // The examples are this month's and last month's, so the line runs between two months that follow each other.
+    await expect(page.getByRole('img', { name: 'Loads by month, line chart' }).locator('.chart-name')).toHaveText([monthName(-1), monthName(0)]);
     await shot(page, info, 'template-loads-home');
 
     await press(info, page.getByRole('link', { name: 'Fill in Load entry' }));
     await expect(page.getByRole('heading', { name: 'Load entry' })).toBeVisible();
-    expect(await page.locator('.form-fill [data-field-id] .field-label').allTextContents()).toEqual(['Farm unit', 'Crop', 'Truck', 'Ticket', 'Gross', 'Tare', 'Ticket photo']);
-    const gross = page.getByLabel('Gross', { exact: true });
+    expect(await page.locator('.form-fill [data-field-id] .field-label').allTextContents()).toEqual(['Farm unit', 'Crop', 'Truck', 'Ticket', 'Gross (lb)', 'Tare (lb)', 'Ticket photo']);
+    const gross = page.getByLabel('Gross (lb)', { exact: true });
     await expect(gross).toHaveAttribute('inputmode', 'decimal');
     expect(await gross.evaluate((el) => el.getBoundingClientRect().height >= 48)).toBe(true);
     await pick(page, info, 'Farm unit', 'South 80');
@@ -2319,7 +2449,7 @@ test.describe(() => {
     await pick(page, info, 'Truck', 'Truck 2');
     await page.getByLabel('Ticket', { exact: true }).fill('T-1004');
     await gross.fill('60000');
-    await page.getByLabel('Tare', { exact: true }).fill('29880');
+    await page.getByLabel('Tare (lb)', { exact: true }).fill('29880');
     await page.getByLabel('Add files to Ticket photo').setInputFiles({ name: 'ticket.png', mimeType: 'image/png', buffer: png(600, 400) });
     await expect(page.getByRole('link', { name: /ticket\.png/ })).toBeVisible();
     await expectNoSidewaysScroll(page, info);
@@ -2328,11 +2458,23 @@ test.describe(() => {
     await expect(page.getByText('Saved T-1004')).toBeVisible();
 
     // The new load is in this month's summary under its farm unit: 31,380 and 30,120 lb.
-    await page.goto(app.url);
-    await page.getByRole('link', { name: 'Open Loads this month by farm unit' }).click();
+    await openReport(page, info, app.url, 'Loads this month by farm unit');
     await expect(page.getByRole('row', { name: /South 80/ }).getByRole('cell', { name: '61500', exact: true })).toBeVisible();
+    // The ticket photo was saved with the load.
+    await openReport(page, info, app.url, 'Loads this month');
+    await page.getByRole('link', { name: /^Open T-1004\b/ }).click();
+    await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
+    await expect(page.getByRole('link', { name: /ticket\.png/ })).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
     await page.goto(app.url);
     await removeExamples(page, info, 'Removed 7 example records. 3 were kept because other records link to them.');
+    // Only the load typed in is left on the page.
+    const month = page.getByRole('article').filter({ has: page.getByRole('heading', { level: 3, name: 'Loads this month', exact: true }) });
+    await expect(month.getByText('1 record', { exact: true })).toBeVisible();
+    await expect(month.getByRole('link', { name: /T-1004/ })).toBeVisible();
+    await expect(page.getByRole('link', { name: /T-100[123]/ })).toHaveCount(0);
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'template-loads-examples-removed');
   });
 });
 ```
@@ -2422,7 +2564,7 @@ export class KindGuess {
 export function firstLineIsNames(first: readonly ImportCell[]): boolean;
 /** A name for each of `width` columns: the first line's cell when it has text, else `Column A`…; a name met before gets ` 2`, ` 3`…; each cut to 80 characters. */
 export function namedColumns(first: readonly ImportCell[] | null, width: number): string[];
-/** For each column, the field it most likely goes into, or none: first by name (`matchKey`), each field once, a problem file's two columns never; then a number, date or checkbox column to the one field of its kind still free, when it is also the one such column still free. */
+/** For each column, the field it most likely goes into, or none: first by name (`matchKey`), each field once, a problem file's two columns never; then, for a column still without one, by name with one unit in round brackets at the end set aside on either side or both (`Gross`, `Gross (lb)`, `Gross (kg)`; only when something is left before it), when exactly one free field is left that way (an exact name always wins, two candidates give none); then a number, date or checkbox column to the one field of its kind still free, when it is also the one such column still free. */
 export function proposeMatch(columns: readonly string[], kinds: readonly NewFieldKind[], fields: readonly ImportField[]): ColumnMatch[];
 /** A new table as first offered: named by the file's name without its extension (`Imported table` when nothing usable is left), a field for each column by its name and guessed kind, a problem file's two columns skipped. */
 export function proposeNewTable(fileName: string, columns: readonly string[], kinds: readonly NewFieldKind[]): NewTable;
@@ -5134,7 +5276,7 @@ Each is a choice the stage left open, or a place where the code as built changed
 - **The problem file is written by `writeCsv`, guard and all**, as the stage set out, and the import's reader is the writers' counterpart: `unguarded` takes away one apostrophe exactly where `guarded` would have put it (before `=`, `+`, `-`, `@`, a tab or a return), so text is unchanged by export then import. Two things follow from the guard that the stage did not name. A negative number written as text would come back as `'-120` to a person who opens the file; so a cell that is plain negative-number text is written as a number cell. And a person's own text that began with an apostrophe before one of those characters loses it; that is in the notes as a known limit.
 - **The words of a problem.** A cell that cannot be read as its field's kind gets the import's own words (`is not a number`, `is not a date`, `is not yes or no`, `is not one of the choices`) with the column's name and the cell's text before them, because the validator's (`Enter a number`, `Pick one of the listed choices`) speak to a person at a form who is about to type. Everything the validator itself refuses (`This field is required`, `Keep this under 10,000 characters`, a date outside years 1 to 9999) keeps its words, after the column's name. The example `matches no farm unit` is `matches no record in Farm Units`: a table has one name, as its designer typed it, and no singular.
 - **Making an app moves from a one-field form on the app list to a page of its own, `/apps/new`.** Three templates, each with a paragraph and a list of what it makes, do not fit in a line of the list at 360 px. `New app` on the list is a link to it; the browser tests' `signUpAndOpenShop` changes in one place. Cost if wrong: the page's body in a dialog.
-- **The templates make what the browser tests build by hand, with the same names** (`Equipment`, `Work Orders`, `Farm Units`, `Trucks`, `Loads`; `Name`, `Serial number`, `Last service`, `Service due`, `Overdue`, `Work orders`, `Total cost`, `Title`, `Status` of `Open`, `Waiting`, `Done`, `Due`, `Cost`, `Ticket`, `Date`, `Farm unit`, `Truck`, `Gross`, `Tare`, `Net`, `Notes`, `Ticket photo`; the form `Load entry`; the reports `Loads this month by farm unit`, `Loads by month`, `Open work orders by status`, `Overdue work orders`, `Loads this month`), and add what an operation of that kind needs beside them: `Make`, `Year` and a `Status` on Equipment, a `Crops` table and a `Crop` link on Loads, `Acres`, and for Farm units and yield a `Harvest` table (date, farm unit, crop, tons) from which a unit's yield per acre and a crop's tons on hand follow. The existing tests keep building by hand: they test the designer.
+- **The templates make what the browser tests build by hand, with the same names** (`Equipment`, `Work Orders`, `Farm Units`, `Trucks`, `Loads`; `Name`, `Serial number`, `Last service`, `Service due`, `Overdue`, `Work orders`, `Total cost`, `Title`, `Status` of `Open`, `Waiting`, `Done`, `Due`, `Cost`, `Ticket`, `Date`, `Farm unit`, `Truck`, `Notes`, `Ticket photo`; weights carry their unit in the field's name: `Gross (lb)`, `Tare (lb)`, `Net (lb)`, `Net hauled (lb)`; the form `Load entry`; the reports `Loads this month by farm unit`, `Loads by month`, `Open work orders by status`, `Overdue work orders`, `Loads this month`), and add what an operation of that kind needs beside them: `Make`, `Year` and a `Status` on Equipment, a `Crops` table and a `Crop` link on Loads, `Acres`, and for Farm units and yield a `Harvest` table (date, farm unit, crop, tons) from which a unit's yield per acre and a crop's tons on hand follow. The existing tests keep building by hand: they test the designer.
 - **The plan has eighteen tasks, numbered 0 to 17**, the last of them skipped whole when automations do not exist (Task 17 says what then goes into the notes). Three checkpoints: Tasks 6, 12 and 16.
 - **Counts and numbers that depend on stage 5.** The browser test counts here start from the sixteen tests listed in each project as the code stood when this was planned; the stage 5 plan adds three, so with it merged every browser count in this plan is three higher (25 listed in each project and 75 in all at the end; 24 passed and 1 skipped in `desktop`, 25 in each phone project). The migrations are `012` and `013` here and `013` and `014` after stage 5's `012_roles.sql`. A person field (stage 5) takes no column in an import, as an attachment takes none: `isImportableType` names the kinds that do, and a line cannot yet name a person by email (in the notes).
 
