@@ -592,14 +592,13 @@ describe('a person who holds a role', () => {
       within(forms).queryByRole('link', { name: 'New form' })]).toEqual([null, null, null]);
   });
 
-  test('Fill in is offered only with the right to add', async () => {
-    mockApi({ ...withQuick, 'GET /api/tables/t1': { body: { ...table, access: { ...CREW, design: true, readOnly: [] } } } });
+  test('Fill in is offered only with the right to add: without it, and without design, the forms are not offered at all', async () => {
+    mockApi({ ...withQuick, 'GET /api/tables/t1': { body: { ...table, access: CREW } } });
     renderApp(<App />, '/tables/t1');
-    const forms = await screen.findByRole('region', { name: 'Forms' });
-    expect(await within(forms).findByRole('link', { name: 'Edit Quick entry' })).toHaveAttribute('href', '/forms/fm1/edit');
-    expect(within(forms).getByRole('button', { name: 'Delete Quick entry' })).toBeInTheDocument();
-    expect(within(forms).getByRole('link', { name: 'New form' })).toBeInTheDocument();
-    expect([within(forms).queryByRole('link', { name: 'Fill in Quick entry' }), within(forms).queryByRole('link', { name: 'Fill in All fields' })]).toEqual([null, null]);
+    expect(await screen.findByLabelText('Name for record 1')).toHaveValue('Tractor 1');
+    expect(screen.queryByRole('region', { name: 'Forms' })).toBeNull();
+    expect([screen.queryByRole('link', { name: 'Fill in Quick entry' }), screen.queryByRole('link', { name: 'Fill in All fields' })]).toEqual([null, null]);
+    expect(fetchMock.mock.calls.map((c) => String(c[0]))).not.toContain('/api/tables/t1/forms');
   });
 
   test('a designer is still told how to make the first record and the first field', async () => {
@@ -614,7 +613,7 @@ describe('a person who holds a role', () => {
 
   test('under a record rule an empty table says no records are there to be seen, whatever the person may do', async () => {
     const empty = { 'GET /api/tables/t1/records': { body: { items: [], nextCursor: null } } };
-    for (const access of [{ ...CREW, ruled: true }, { ...CREW, add: true, ruled: true }, { ...CREW, design: true, add: true, ruled: true }]) {
+    for (const access of [{ ...CREW, ruled: true }, { ...CREW, add: true, ruled: true }, { ...CREW, add: true, delete: true, ruled: true }]) {
       mockApi({ ...base, ...empty, 'GET /api/tables/t1': { body: { ...table, access } } });
       const page = renderApp(<App />, '/tables/t1');
       expect(await screen.findByText(NO_RECORDS_RULED)).toBeInTheDocument();

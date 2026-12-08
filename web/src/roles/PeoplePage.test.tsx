@@ -69,9 +69,13 @@ test('an App admin gives roles and cannot give or take App admin; someone who ma
   expect(screen.queryByLabelText('Role of Dana Reyes')).toBeNull();
   expect(within(screen.getAllByRole('listitem')[1]!).getByText('App admin')).toBeInTheDocument();
   first.unmount();
+  fetchMock.mockClear();
   mockApi({ ...routes, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'member' }] } });
   renderApp(<App />, '/apps/app1/people');
   expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  // Nothing of the app's design is asked for.
+  const asked = fetchMock.mock.calls.map((c) => String(c[0]));
+  expect([asked.includes('/api/apps/app1/members'), asked.includes('/api/apps/app1/roles')]).toEqual([false, false]);
 });
 
 test('a save that may go through again offers Try again under its line, held while it is out, and then says what was saved', async () => {
@@ -113,7 +117,10 @@ test('with no roles yet the page says to make one first, and still offers No rol
   mockApi({ ...routes, 'GET /api/apps/app1/roles': { body: [] }, 'GET /api/apps/app1/members': { body: noRoles } });
   renderApp(<App />, '/apps/app1/people');
   expect(await screen.findByText('Make a role first, then give it to people here.')).toBeInTheDocument();
+  // A button of its own, on its own line, not a link inside the sentence.
   expect(screen.getByRole('link', { name: 'New role' })).toHaveAttribute('href', '/apps/app1/roles/new');
+  expect(screen.getByRole('link', { name: 'New role' })).toHaveClass('button');
+  expect(screen.getByText('Make a role first, then give it to people here.')).not.toContainElement(screen.getByRole('link', { name: 'New role' }));
   expect(screen.getByRole('link', { name: 'Roles' })).toHaveAttribute('href', '/apps/app1/roles');
   expect(screen.getByRole('link', { name: 'Back to Shop' })).toHaveAttribute('href', '/apps/app1');
   expect([...(await screen.findByLabelText('Role of Miguel Ortiz')).querySelectorAll('option')].map((o) => o.textContent)).toEqual(['No role', 'App admin']);
@@ -130,10 +137,11 @@ test('people with the same name are told apart by their email', async () => {
 test('when the people cannot be read the page says why, and Try again reads them', async () => {
   const gate = mockApiGated(routes, ['GET /api/apps/app1/members']);
   const read = gate('GET /api/apps/app1/members');
-  read.after = { status: 500, body: { error: { code: 'internal', message: 'Something went wrong. Try again.' } } };
+  // The server's answer to a fault of its own.
+  read.after = { status: 500, body: { error: { code: 'invalid', message: 'Something went wrong' } } };
   read.release();
   renderApp(<App />, '/apps/app1/people');
-  expect(await screen.findByRole('alert')).toHaveTextContent('Something went wrong. Try again.');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Something went wrong');
   read.after = null;
   const retry = screen.getByRole('button', { name: 'Try again' });
   await userEvent.setup().click(retry);

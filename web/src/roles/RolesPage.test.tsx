@@ -4,6 +4,9 @@ import { App } from '../App';
 import { mockApi, mockApiHolding, renderApp } from '../test-utils';
 import { roleRoutes } from './fixtures';
 
+/** The DELETE requests sent, by path. */
+const deletes = () => fetchMock.mock.calls.filter((c) => c[1]?.method === 'DELETE').map((c) => String(c[0]));
+
 test('the roles of an app with how many people hold each, App admin first, and the ways on from here', async () => {
   mockApi(roleRoutes);
   renderApp(<App />, '/apps/app1/roles');
@@ -27,6 +30,7 @@ test('deleting a role in use asks first, saying what becomes of its people; then
   mockApi({ ...roleRoutes, 'DELETE /api/roles/role1': { status: 204 }, 'GET /api/apps/app1/roles': { body: [{ id: 'role2', name: 'Office', people: 1 }] } });
   await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
   await waitFor(() => expect(screen.queryByRole('link', { name: 'Edit Shop crew' })).toBeNull());
+  expect(deletes()).toEqual(['/api/roles/role1']);
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Roles' })).toHaveFocus());
 });
 
@@ -35,10 +39,12 @@ test('an app with no roles says what a role is for; someone who may not design i
   const first = renderApp(<App />, '/apps/app1/roles');
   expect(await screen.findByText('No roles yet. People who are not the owner or an App admin need a role to open this app.')).toBeInTheDocument();
   first.unmount();
+  fetchMock.mockClear();
   mockApi({ ...roleRoutes, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'member' }] },
     'GET /api/apps/app1/roles': { status: 403, body: { error: { code: 'forbidden', message: "You don't have access to this app" } } } });
   renderApp(<App />, '/apps/app1/roles');
   expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  expect(fetchMock.mock.calls.map((c) => String(c[0]))).not.toContain('/api/apps/app1/roles');
 });
 
 test('a role someone else deleted first is gone, which is what was asked: the list is read again; a one-person role and an empty one are asked about in their own words', async () => {
@@ -55,6 +61,7 @@ test('a role someone else deleted first is gone, which is what was asked: the li
     'GET /api/apps/app1/roles': { body: [{ id: 'role1', name: 'Shop crew', people: 3 }] } });
   await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  expect(deletes()).toEqual(['/api/roles/role2']);
   expect(screen.queryByRole('link', { name: 'Edit Office' })).toBeNull();
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Roles' })).toHaveFocus());
 });
@@ -68,6 +75,7 @@ test('a list that could not be read again stays under the failure with Try again
   mockApi({ ...roleRoutes, 'DELETE /api/roles/role1': { status: 204 }, 'GET /api/apps/app1/roles': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
   await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
   expect(await screen.findByRole('alert')).toHaveTextContent("The roles couldn't be read again, so this list may be out of date. Someone else is changing this app. Try again.");
+  expect(deletes()).toEqual(['/api/roles/role1']);
   expect(screen.getByRole('link', { name: 'Edit Office' })).toBeInTheDocument();
   mockApi({ ...roleRoutes, 'GET /api/apps/app1/roles': { body: [{ id: 'role2', name: 'Office', people: 1 }] } });
   const again = screen.getByRole('button', { name: 'Try again' });
@@ -96,5 +104,12 @@ test('a roles read refused while the apps still say the reader designs the app s
   renderApp(<App />, '/apps/app1/roles');
   expect(await screen.findByRole('alert')).toHaveTextContent("You don't have access to this app");
   await vi.waitFor(() => expect(fetchMock.mock.calls.filter((c) => String(c[0]) === '/api/apps')).toHaveLength(2));
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+});
+
+test('the roles of an app that is gone: the app is not found', async () => {
+  mockApi({ ...roleRoutes, 'GET /api/apps/app1/roles': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
+  renderApp(<App />, '/apps/app1/roles');
+  expect(await screen.findByText("This app doesn't exist or you don't have access to it.")).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
 });

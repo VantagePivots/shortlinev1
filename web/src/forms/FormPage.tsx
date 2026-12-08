@@ -45,17 +45,17 @@ const backTo = (view: FormView) => ({ to: `/apps/${view.table.appId}`, label: 'B
 
 /**
  * The form's page for someone whose role does not allow what it is for: the form's name and what the role can't do, in
- * place of the form. Reached after a save that made a record its writer may not change, it says Saved first.
+ * place of the form. Reached after a save that made a record its writer may not change, it says Saved first. In place of
+ * a form that was drawn (its Reload found the role no longer allows it), its heading takes focus.
  */
-function NotForRole({ view, message, justSaved = false }: { view: FormView; message: string; justSaved?: boolean }) {
+function NotForRole({ view, message, justSaved = false, takeFocus = false }: { view: FormView; message: string; justSaved?: boolean; takeFocus?: boolean }) {
   const back = backTo(view);
   const heading = useRef<HTMLHeadingElement>(null);
   // Put in after the page is drawn, so the status region is there before its text and the text is announced.
   const [saved, setSaved] = useState(false);
   useEffect(() => {
-    if (!justSaved) return;
-    setSaved(true);
-    heading.current?.focus();
+    if (justSaved) setSaved(true);
+    if (justSaved || takeFocus) heading.current?.focus();
   }, []); // once, as the page opens
   return (
     <section className="page form-page">
@@ -72,10 +72,13 @@ function NewEntryPage({ formId }: { formId: string }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const form = useForm(formId);
+  // Set once the form is drawn: what takes its place later takes focus too.
+  const drawn = useRef(false);
   const wait = formWait(form);
   if (wait || !form.data) return wait;
   const view = form.data;
-  if (!rightsOf(view.table).add) return <NotForRole view={view} message={ROLE_MESSAGES.cantAdd} />;
+  if (!rightsOf(view.table).add) return <NotForRole view={view} message={ROLE_MESSAGES.cantAdd} takeFocus={drawn.current} />;
+  drawn.current = true;
 
   async function create(values: Record<string, WireValue>): Promise<RecordDto> {
     const record = await api<RecordDto>('POST', formRecordsPath(formId), { values });
@@ -126,6 +129,8 @@ function RecordThroughFormPage({ formId, recordId }: { formId: string; recordId:
   // fetched behind the page). From then on the edit stays, whatever a later fetch answers: a record that has since gone
   // answers the next Save, which keeps what was typed. Only a record that could not be loaded is not found.
   const opened = useRef(false);
+  // Set once the form is drawn: what takes its place later takes focus too.
+  const drawn = useRef(false);
   if (record.isSuccess && record.isFetchedAfterMount) opened.current = true;
   if (justSaved && record.data) opened.current = true;
 
@@ -133,7 +138,7 @@ function RecordThroughFormPage({ formId, recordId }: { formId: string; recordId:
   if (wait || !form.data) return wait;
   const view = form.data;
   const back = backTo(view);
-  if (!rightsOf(view.table).change) return <NotForRole view={view} message={ROLE_MESSAGES.cantChange} justSaved={justSaved} />;
+  if (!rightsOf(view.table).change) return <NotForRole view={view} message={ROLE_MESSAGES.cantChange} justSaved={justSaved} takeFocus={drawn.current} />;
 
   if (!opened.current || !record.data) {
     if (isNotFound(record.error)) return <NotFound what="record" backTo={back.to} backLabel={back.label} />;
@@ -170,6 +175,7 @@ function RecordThroughFormPage({ formId, recordId }: { formId: string; recordId:
     return freshRecord.data;
   }
 
+  drawn.current = true;
   return (
     <AppScope.Provider value={view.table.appId}>
       <FormEdit key={generation} table={view.table} form={view.form} record={record.data} justSaved={justSaved && generation === 0}

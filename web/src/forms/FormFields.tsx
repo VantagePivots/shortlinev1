@@ -43,11 +43,14 @@ export function writableInputs(form: FormDef, table: TableDef): { entry: FormFie
 
 /**
  * The inputs the reader may set and, for a saved record, its calculated lines and the fields their role makes read-only
- * (shown as calculated ones are), in form order. A new entry leaves read-only fields out.
+ * (shown as calculated ones are), in form order. A new entry shows a read-only field only when the form gives it a
+ * default, which is what the app saves in it.
  */
 function linesOf(form: FormDef, table: TableDef, withCalculated: boolean): Line[] {
   const byId = new Map<string, Line>();
-  if (withCalculated) for (const { entry, field } of formInputs(form.fields, table)) byId.set(field.id, { entry, field, input: false });
+  for (const { entry, field } of formInputs(form.fields, table)) {
+    if (withCalculated || entry.default !== null) byId.set(field.id, { entry, field, input: false });
+  }
   for (const { entry, field } of writableInputs(form, table)) byId.set(field.id, { entry, field, input: true });
   if (withCalculated) for (const { entry, field } of formShows(form.fields, table)) byId.set(field.id, { entry, field, input: false });
   return form.fields.flatMap((entry) => byId.get(entry.fieldId) ?? []);
@@ -66,7 +69,7 @@ export function FormFields({ table, form, values, errors, onChange, saved, disab
             <InputLine field={field} required={isRequiredOn(entry, field)} value={values[field.id] ?? null} error={errors[field.id]}
               readOnly={readOnly} quiet={field.id !== speaker} uploads={uploads} onChange={(v) => { if (!readOnly) onChange(field.id, v); }} />
           ) : (
-            <ShownLine field={field} value={saved?.values[field.id] ?? null} />
+            <ShownLine field={field} value={saved ? saved.values[field.id] ?? null : values[field.id] ?? null} />
           )}
         </div>
       ))}

@@ -14,6 +14,8 @@ import { changedSince, useLeaveGuard } from './useLeaveGuard';
 
 /** A new entry that has nothing for the reader to fill in. */
 export const NONE_TO_FILL = 'This table has no fields to fill in yet.';
+/** A new entry whose every input the reader's role makes read-only. */
+export const NONE_TO_FILL_ROLE = 'Your role lets you fill in nothing on this form.';
 
 export interface FormEntryProps {
   table: TableDef;
@@ -30,12 +32,14 @@ export interface FormEntryProps {
 }
 
 /**
- * Each input's starting value from its default as read (an input the reader's role makes read-only has none): a date's 'today' is today in the account's time zone, a number
- * (stored as a decimal string) is a number, a link is its record's id and name.
+ * Each input's starting value from its default as read: a date's 'today' is today in the account's time zone, a number
+ * (stored as a decimal string) is a number, a link is its record's id and name. An input the reader's role makes
+ * read-only starts from its default too: it is never sent, and the app gives the new record that default, so the page
+ * shows it as what will be saved.
  */
 export function startingValues(form: FormDef, table: TableDef, timeZone: string, now: Date): Record<string, CellValue> {
   const values: Record<string, CellValue> = {};
-  for (const { entry, field } of writableInputs(form, table)) {
+  for (const { entry, field } of formInputs(form.fields, table)) {
     const given = entry.default;
     if (given === null) continue;
     if (field.type === 'date' && given === TODAY_DEFAULT) values[field.id] = todayIn(timeZone, now);
@@ -180,7 +184,7 @@ export function FormEntry({ table, form, timeZone, initial, back, create, onSave
           )}
           <UploadsHold uploads={uploads} />
         </>}>
-        {nothingToFill ? <p className="hint">{NONE_TO_FILL}</p> : null}
+        {nothingToFill ? <p className="hint">{NONE_TO_FILL_ROLE}</p> : null}
         <FormFields table={table} form={form} values={values} errors={save.errors} onChange={change} saved={null} readOnly={busy} uploads={uploads} />
       </FormFrame>
       {leave.prompt}

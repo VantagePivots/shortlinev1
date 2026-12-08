@@ -13,6 +13,7 @@ import { failureMessage } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
 import { lostDesign, useAppsAgainOn, useDesignGate } from '../designGate';
 import { deleteRole, fetchMembers, fetchRoles, refreshRoles, roleKey, rolesKey } from './api';
+import { namesOf } from './PeoplePage';
 import { seeAs } from './seeAs';
 
 /** Under `App admin`, the built-in role. */
@@ -150,7 +151,9 @@ function Roles({ appId }: { appId: string }) {
     try {
       const members = await fetchMembers(appId);
       // People invited who have not joined yet are not among those to see as.
-      const people = members.filter((m) => m.role === role.id && !m.pending).map((m) => ({ userId: m.userId, name: m.name }));
+      // Two people of one name are told apart by their emails, as the People page tells them.
+      const names = namesOf(members);
+      const people = members.filter((m) => m.role === role.id && !m.pending).map((m) => ({ userId: m.userId, name: names.get(m.userId) ?? m.name }));
       const first = people[0] ?? null;
       seeAs.start({ appId, appName: app.name, roleId: role.id, roleName: role.name, userId: first?.userId ?? null, userName: first?.name ?? null, people, by: me.userId });
       queryClient.clear();

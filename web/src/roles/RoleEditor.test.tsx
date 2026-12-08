@@ -4,7 +4,7 @@ import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { App } from '../App';
 import { mockApi, mockApiGated, mockApiHolding, renderApp } from '../test-utils';
 import { EQ, F, WO, machines, roleRoutes, shopCrew, workOrders } from './fixtures';
-import { DELETE_HINT, LEAVE_ROLE, NO_TABLES, ROLE_GONE, fieldsChangedText, fieldsReadText, fieldsSummaryText, fillsText, namedByNumberText, ruleFieldGoneText } from './RoleEditor';
+import { DELETE_HINT, LEAVE_ROLE, NO_TABLES, ROLE_GONE, fieldsChangedText, fieldsReadText, fieldsSummaryText, fillsText, namedByNumberText, reportsLostText, ruleFieldGoneText } from './RoleEditor';
 
 const sent = (method: string) => fetchMock.mock.calls.filter((c) => c[1]?.method === method).map((c) => JSON.parse(String(c[1]?.body)));
 // A role query's name given as text is matched whole, so `part('Equipment')` is the table's part, never a group whose name holds it.
@@ -147,9 +147,12 @@ test('an app without tables says to make one first; the Delete hint and a hidden
   await user.selectOptions(how('Work Orders', 'Cost'), 'Shown');
   expect(within(wo).queryByText(DELETE_HINT)).toBeNull();
   expect(within(wo).queryByText(/names this table's records/)).toBeNull();
+  expect(within(wo).queryByText(/will not see these reports/)).toBeNull();
   await user.selectOptions(how('Work Orders', 'Title'), 'Hidden');
   expect(within(wo).getByText("This role hides Title, which names this table's records, so its people see them as Record 12, Record 13 and so on.")).toBeInTheDocument();
   expect(within(wo).getByText(DELETE_HINT)).toBeInTheDocument();
+  // A list that shows only hidden fields is lost too, though it filters by one the role shows.
+  expect(within(wo).getByText(reportsLostText(['Open work orders']))).toBeInTheDocument();
 });
 
 test('leaving with changes asks first; staying keeps them', async () => {
@@ -388,7 +391,7 @@ test('a failed save says so in the page above the bar, which keeps only its stat
   expect([...bar.children].map((el) => el.getAttribute('role') ?? el.textContent)).toEqual(['status', 'Save']);
 });
 
-/** The P1 path: a save answered that Work Orders' fields changed, with Reload. */
+/** A save answered that Work Orders' fields changed, with Reload. */
 async function toReload(more: Record<string, unknown> = {}) {
   mockApi({ ...roleRoutes, 'PATCH /api/roles/role1': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { [`tables.${WO}.fields`]: ROLE_MESSAGES.fields } } } }, ...more });
   renderApp(<App />, '/roles/role1/edit');
@@ -585,4 +588,11 @@ test('a save refused because the reader may no longer design the app keeps every
   expect(within(alert).queryByRole('button')).toBeNull();
   expect(within(part('Work Orders')).getByLabelText('Add records')).toBeChecked();
   await vi.waitFor(() => expect(fetchMock.mock.calls.filter((c) => String(c[0]) === '/api/apps')).toHaveLength(2));
+});
+
+test('a role that is not there is not found', async () => {
+  mockApi({ ...roleRoutes, 'GET /api/roles/role9': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
+  renderApp(<App />, '/roles/role9/edit');
+  expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
 });

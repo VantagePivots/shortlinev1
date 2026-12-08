@@ -11,6 +11,7 @@ import { LEAVE_DESIGN } from '../forms/FormEditor';
 import { RecordGrid } from '../tables/RecordGrid';
 import { NAME_ID, record, table, YEAR_ID } from '../tables/fixtures';
 import { owner, renderApp } from '../test-utils';
+import { roleRoutes, shopCrew } from '../roles/fixtures';
 
 const NOT_SAVED = 'Not saved. Your session ended. Sign in, then try again.';
 
@@ -188,6 +189,59 @@ test('the designer keeps its changes through an ended session, and Try again sav
   expect(patches).toHaveLength(2);
   expect(patches[1]).toEqual(patches[0]);
   expect(patches[0]).toMatchObject({ name: 'Quick load' });
+});
+
+test('the role editor keeps every choice through an ended session, and Try again sends the same role once signed in', async () => {
+  serve({ ...roleRoutes, 'PATCH /api/roles/role1': (b) => ({ body: { ...shopCrew, ...(b as object), version: 4 } }) });
+  renderApp(<App />, '/roles/role1/edit');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { level: 1, name: 'Shop crew' });
+  const add = within(screen.getByRole('group', { name: 'Work Orders' })).getByLabelText('Add records');
+  await user.click(add);
+  session.ended = true;
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('dialog', { name: 'Your session ended' });
+  expect(add).toBeChecked();
+  await signInAgain(user);
+  expect(screen.getByRole('alert')).toHaveTextContent(NOT_SAVED);
+  await user.click(screen.getByRole('button', { name: 'Try again' }));
+  await screen.findByRole('heading', { level: 1, name: 'Roles' });
+  const patches = bodies('PATCH /api/roles/role1');
+  expect(patches).toHaveLength(2);
+  expect(patches[1]).toEqual(patches[0]);
+});
+
+test('the People page keeps the choice it was saving through an ended session, and Try again saves it once signed in', async () => {
+  const members = [{ userId: 'u1', name: 'Ben Calaway', email: 'ben@example.com', pending: false, role: 'owner' },
+    { userId: 'u-sam', name: 'sam@example.com', email: 'sam@example.com', pending: false, role: null }];
+  serve({ ...roleRoutes, 'GET /api/apps/app1/members': { body: members }, 'PUT /api/apps/app1/members/u-sam': { body: { ...members[1], role: 'role1' } } });
+  renderApp(<App />, '/apps/app1/people');
+  const user = userEvent.setup();
+  const select = await screen.findByLabelText('Role of sam@example.com');
+  session.ended = true;
+  await user.selectOptions(select, 'Shop crew');
+  await screen.findByRole('dialog', { name: 'Your session ended' });
+  await signInAgain(user);
+  const line = select.closest('li')!;
+  expect(within(line).getByRole('alert')).toHaveTextContent(NOT_SAVED);
+  await user.click(within(line).getByRole('button', { name: 'Try again' }));
+  await vi.waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('sam@example.com now has the role Shop crew.'));
+  expect(bodies('PUT /api/apps/app1/members/u-sam')).toEqual([{ role: 'role1' }, { role: 'role1' }]);
+});
+
+test('a role delete met by an ended session is said in its question, and Delete sends it again once signed in', async () => {
+  serve({ ...roleRoutes, 'DELETE /api/roles/role1': { status: 204 } });
+  renderApp(<App />, '/apps/app1/roles');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Delete Shop crew' }));
+  const question = screen.getByRole('alertdialog');
+  session.ended = true;
+  await user.click(within(question).getByRole('button', { name: 'Delete' }));
+  await signInAgain(user);
+  expect(within(question).getByRole('alert')).toHaveTextContent('Your session ended. Sign in, then try again.');
+  await user.click(within(question).getByRole('button', { name: 'Delete' }));
+  await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  expect(bodies('DELETE /api/roles/role1')).toHaveLength(2);
 });
 
 test('a background fetch meeting an ended session while a form holds typed values shows the dialog and keeps them', async () => {

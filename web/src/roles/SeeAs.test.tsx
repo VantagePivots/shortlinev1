@@ -65,6 +65,16 @@ test('See the app as this role opens the app as the first person who holds it, u
   await waitFor(() => expect(headerOf('/api/apps/app1/roles')).toBeNull());
 });
 
+test('two of the role\'s people with one name are told apart by their emails in the Seeing as list', async () => {
+  const twin = { userId: 'u-dana2', name: 'Dana Reyes', email: 'dana.r@example.com', pending: false, role: 'role1' };
+  mockApi({ ...routes, 'GET /api/apps/app1/members': { body: [...members, twin] } });
+  renderApp(<App />, '/apps/app1/roles');
+  await userEvent.setup().click(await screen.findByRole('button', { name: 'See the app as Shop crew' }));
+  const banner = await screen.findByRole('region', { name: 'Seeing as a role' });
+  expect([...within(banner).getByLabelText('Seeing as').querySelectorAll('option')].map((o) => o.textContent))
+    .toEqual(['Yourself', 'Dana Reyes (dana@example.com)', 'Miguel Ortiz', 'Dana Reyes (dana.r@example.com)']);
+});
+
 test('a role nobody holds is seen as yourself; while its people are read the button is held, and a failure is said on its line with nothing started', async () => {
   const gate = mockApiHolding({ ...routes, 'GET /api/apps/app1/members': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } },
     'GET /api/apps/app1/members');
@@ -95,6 +105,8 @@ test('a designer page reached by its address while seeing as a role is not there
   const first = renderApp(<App />, '/apps/app1/people');
   expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
   expect(screen.getByRole('region', { name: 'Seeing as a role' })).toBeInTheDocument();
+  const asked = fetchMock.mock.calls.map((c) => String(c[0]));
+  expect([asked.includes('/api/apps/app1/members'), asked.includes('/api/apps/app1/roles')]).toEqual([false, false]);
   first.unmount();
   renderApp(<App />, '/apps/app2');
   expect(await screen.findByRole('region', { name: 'Seeing as a role' })).toHaveTextContent('Seeing Shop as Shop crew. Nothing in Shop can be changed until you stop.');

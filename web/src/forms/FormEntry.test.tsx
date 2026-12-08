@@ -1086,12 +1086,15 @@ describe('a person who holds a role', () => {
   const CREW = { design: false, add: true, change: false, delete: false, export: true, readOnly: ['f_k_text'] };
   const crewEverything = { ...everything, table: { ...everything.table, access: CREW } };
 
-  test('a field the role may not change is left out of a new entry, and its default is not sent', async () => {
+  test('a field the role may not change shows its default as what will be saved, and nothing is sent for it', async () => {
     mockApi({ ...base, 'GET /api/forms/fm2': { body: crewEverything }, 'POST /api/forms/fm2/records': { status: 201, body: saved1 } });
     renderApp(<App />, '/forms/fm2');
     const user = userEvent.setup();
     expect(await screen.findByLabelText('Count')).toHaveValue('12.5');
-    expect(screen.queryByLabelText('Note')).toBeNull();
+    // The app gives it its default: shown as a value that can't be changed.
+    expect(screen.getByLabelText('Note').tagName).toBe('OUTPUT');
+    expect(screen.getByLabelText('Note')).toHaveTextContent('T-');
+    expect(screen.queryByRole('textbox', { name: 'Note' })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await vi.waitFor(() => expect(bodies('POST')).toHaveLength(1));
     expect(Object.keys(bodies('POST')[0].values)).not.toContain('f_k_text');
@@ -1103,14 +1106,46 @@ describe('a person who holds a role', () => {
     expect(fetchMock.mock.calls.map((c) => String(c[0]))).not.toContain('/api/tables/t13/records/l1');
   });
 
+  test('a read-only field with no default on the form is left out of a new entry; a date given as today shows today', async () => {
+    const access = { ...CREW, readOnly: ['f_k_big', 'f_k_date'] };
+    mockApi({ ...base, 'GET /api/forms/fm2': { body: { ...crewEverything, table: { ...everything.table, access } } } });
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-07T20:00:00Z') });
+    try {
+      renderApp(<App />, '/forms/fm2');
+      expect(await screen.findByLabelText('Count')).toHaveValue('12.5');
+      // Today in the account's time zone (Kiritimati, a day ahead of UTC here).
+      expect(screen.getByLabelText('Day')).toHaveTextContent(/2026-12-08|Dec 8, 2026/);
+      expect(screen.queryByLabelText('Colour')).toBeNull();
+      expect(screen.queryByRole('group', { name: 'Colour' })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test('a role that may add but makes every input of the form read-only is told there is nothing to fill in, with no Save', async () => {
     const allReadOnly = ['f_k_text', 'f_k_num', 'f_k_date', 'f_k_check', 'f_k_small', 'f_k_big', 'f_k_link', 'f_k_due'];
     mockApi({ ...base, 'GET /api/forms/fm2': { body: { ...crewEverything, table: { ...everything.table, access: { ...CREW, readOnly: allReadOnly } } } } });
     renderApp(<App />, '/forms/fm2');
-    expect(await screen.findByText('This table has no fields to fill in yet.')).toBeInTheDocument();
+    expect(await screen.findByText('Your role lets you fill in nothing on this form.')).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'Everything' })).toBeInTheDocument();
     expect([screen.queryByRole('button', { name: 'Save' }), screen.queryByRole('button', { name: 'Save and add another' })]).toEqual([null, null]);
     expect(calls('POST')).toEqual([]);
+  });
+
+  test('Reload the form after a refusal, once the role no longer adds records: the page says so and its heading takes focus', async () => {
+    const refused = { status: 403, body: { error: { code: 'forbidden', message: "Your role can't add records to this table." } } };
+    mockApi({ ...base, 'GET /api/forms/fm2': { body: crewEverything }, 'POST /api/forms/fm2/records': refused });
+    renderApp(<App />, '/forms/fm2');
+    const user = userEvent.setup();
+    await screen.findByLabelText('Count');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('alert');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const reload = await screen.findByRole('button', { name: 'Reload the form' });
+    mockApi({ ...base, 'GET /api/forms/fm2': { body: { ...crewEverything, table: { ...everything.table, access: { ...CREW, add: false } } } } });
+    await user.click(reload);
+    expect(await screen.findByText("Your role can't add records to this table.")).toBeInTheDocument();
+    await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Everything' })).toHaveFocus());
   });
 
   test('a new entry without the right to add says so instead of the form and sends nothing', async () => {

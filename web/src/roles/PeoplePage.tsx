@@ -62,7 +62,7 @@ function refreshPeople(queryClient: QueryClient, appId: string): Promise<unknown
 }
 
 /** A person as the page names them: their name, and their email beside it when someone else of the account has the same name. */
-function namesOf(members: readonly AppMember[]): Map<string, string> {
+export function namesOf(members: readonly AppMember[]): Map<string, string> {
   const count = new Map<string, number>();
   for (const m of members) count.set(m.name.toLowerCase(), (count.get(m.name.toLowerCase()) ?? 0) + 1);
   return new Map(members.map((m) => [m.userId, (count.get(m.name.toLowerCase()) ?? 0) > 1 ? `${m.name} (${m.email})` : m.name]));
@@ -199,7 +199,12 @@ function People({ appId }: { appId: string }) {
         </div>
       ) : null}
       {ready && roleList.length === 0 ? (
-        <p className="hint">{NO_ROLES_YET} <Link to={`${rolesPath(appId)}/new`}>New role</Link></p>
+        <>
+          <p className="hint">{NO_ROLES_YET}</p>
+          <div className="actions">
+            <Link className="button" to={`${rolesPath(appId)}/new`}>New role</Link>
+          </div>
+        </>
       ) : null}
       {ready ? (
         <ul className="people-list">

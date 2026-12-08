@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
+import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { useNavigate } from 'react-router-dom';
 import { App } from '../App';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
@@ -221,6 +222,18 @@ describe('a new record started from a parent', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await screen.findByRole('heading', { name: /Work Orders/ });
     expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { f_title: 'Belt' } });
+  });
+
+  test('a link the reader\'s role makes read-only is not filled from the address: nothing is read, and Save goes to the table', async () => {
+    const crew = { design: false, add: true, change: false, delete: false, export: true, readOnly: ['f_link'] };
+    mockApi({ ...prefilled, 'GET /api/tables/t2': { body: { ...linkTable, access: crew } } });
+    renderApp(<App />, '/tables/t2/records/new?link=f_link&to=r1');
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Title'), 'Belt');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('heading', { name: /Work Orders/ });
+    expect(JSON.parse(String(calls('POST')[0]?.[1]?.body))).toEqual({ values: { f_title: 'Belt' } });
+    expect(fetchMock.mock.calls.map((c) => String(c[0]))).not.toContain('/api/tables/t1/records/r1');
   });
 
   test('a prefilled link is sent on Save without being touched, and Save goes to the parent', async () => {
@@ -860,6 +873,19 @@ describe('a record under a role', () => {
     expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
   });
 
+  test('a change that would put the record out of its writer\'s sight is refused in the role\'s words, and what was typed stays', async () => {
+    mockApi({ ...crewBase, 'GET /api/tables/t1/records/r1': { body: record(1) },
+      'PATCH /api/tables/t1/records/r1': { status: 422, body: { error: { code: 'invalid', message: ROLE_MESSAGES.outOfSight } } } });
+    renderApp(<App />, '/tables/t1/records/r1');
+    const user = userEvent.setup();
+    const name = await screen.findByLabelText('Name');
+    await user.clear(name);
+    await user.type(name, 'Someone else\'s');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(ROLE_MESSAGES.outOfSight);
+    expect(screen.getByLabelText('Name')).toHaveValue('Someone else\'s');
+  });
+
   test('a save sends only the fields the role may change', async () => {
     mockApi({ ...crewBase, 'PATCH /api/tables/t1/records/r1': { body: { ...record(1, { [NAME_ID]: 'Tractor one', [YEAR_ID]: 2001 }), version: 2 } } });
     renderApp(<App />, '/tables/t1/records/r1');
@@ -964,7 +990,7 @@ describe('a record under a role', () => {
     first.unmount();
     mockApi({ ...crewBase, 'GET /api/tables/t1': { body: { ...table, access: { ...CREW, add: true, readOnly: [NAME_ID, YEAR_ID] } } } });
     const second = renderApp(<App />, '/tables/t1/records/new');
-    expect(await screen.findByText('This table has no fields to fill in yet.')).toBeInTheDocument();
+    expect(await screen.findByText('Your role lets you fill in nothing on this form.')).toBeInTheDocument();
     second.unmount();
     mockApi({ ...crewBase, 'GET /api/tables/t1': { body: empty } });
     renderApp(<App />, '/tables/t1/records/r1');

@@ -297,6 +297,7 @@ Two lines elsewhere in the notes are settled with these: "Filtering by 'me' (nee
 | `ROLE_MESSAGES.tooMany` | `An app can have up to 50 roles` | role create, 422 `invalid` |
 | `roleNameTaken(name)` | `A role named "<name>" already exists` | role save, 409 `conflict`; shown under the name |
 | `rolesUseField(names)` | `Roles depend on this field: Shop crew, Office` | field delete, 409 `conflict` |
+| `rolesUseChoice(names)` | `Roles' record rules use a choice you are removing: Office, Shop crew` (the same words for one role) | field change that takes away a choice a role's record rule names, 409 `conflict`; the `Edit choices` dialog's alert |
 | `ROLE_MESSAGES.memberRole` | `Choose App admin, a role of this app, or no role` | member save: `role` |
 | `ROLE_MESSAGES.ownerOnly` | `Only the account owner can give or take away App admin` | member save, 403 `forbidden` |
 | `ROLE_MESSAGES.ownerFixed` | `The account owner always has full access` | member save for the owner, 422 `invalid` |
@@ -304,8 +305,8 @@ Two lines elsewhere in the notes are settled with these: "Filtering by 'me' (nee
 | `ROLE_MESSAGES.cantChange` | `Your role can't change records in this table.` | record change, upload: 403 `forbidden` |
 | `ROLE_MESSAGES.cantDelete` | `Your role can't delete records in this table.` | record delete: 403 `forbidden` |
 | `ROLE_MESSAGES.cantExport` | `Your role can't export or print this table's reports.` | export: 403 `forbidden`; the print view |
-| `ROLE_MESSAGES.outOfSight` | `Not saved: with these values this would no longer be a record you can see.` | record create and change: 422 `invalid`, no field |
-| `ROLE_MESSAGES.seeingAs` | `You are seeing this app as a role, so nothing can be changed.` | any write while seeing as a role: 403 `forbidden` |
+| `ROLE_MESSAGES.outOfSight` | `Not saved: with these values this would not be a record you can see.` | record create and change: 422 `invalid`, no field |
+| `ROLE_MESSAGES.seeingAs` | `You are seeing this app as a role, so nothing can be changed.` | any write while seeing as a role to what the role can see: 403 `forbidden`; the page's alert, with no `Reload` |
 | `ROLE_MESSAGES.seeAsGone` | `The role or person you were seeing this app as is no longer there.` | any request while seeing as a role: 409 `conflict`; the banner then ends it |
 | `linkedFromText(3, 'Work Orders', 0)` | `This record is linked from 3 records in Work Orders. Remove those links first.` (`1 record`) | record delete, 409 `conflict` (today's words) |
 | `linkedFromText(2, 'Work Orders', 1)` | `This record is linked from 2 records in Work Orders and 1 other record you can't see. It can't be deleted until those links are removed.` (`2 other records`) | record delete, 409 |
@@ -322,7 +323,8 @@ Two lines elsewhere in the notes are settled with these: "Filtering by 'me' (nee
 | `MSG_NAME` (`server/src/auth/routes.ts`) | `Keep the name under 80 characters` | sign-up, invite, accept: `name` |
 | `SEEN_AS_TEXT` (`web/src/roles/SeeAsBanner.tsx`) | `Seeing Shop as Shop crew, as Miguel Ortiz. Nothing in Shop can be changed until you stop.` (without `, as …` when no person is chosen) | the banner, on every page; said once in the status `Seeing as a role` after a start or a person change |
 | `SEEN_AS_SHORT(role)` (`web/src/roles/SeeAsBanner.tsx`) | `Seeing as Shop crew` | the banner below 640 px, in place of the sentence (hidden from screen readers, which hear the sentence) |
-| `SEE_AS_ENDED` | `The role or person you were seeing this app as is no longer there, so you are back to designing.` | said once after the banner ends itself |
+| `SEE_AS_ENDED` | `The role or person you were seeing this app as is no longer there, so you are back to designing.` | shown where the banner was, and said once, after seeing ends by itself |
+| `seeAsNoDesignText(app, role)` (`web/src/roles/SeeAsBanner.tsx`) | `You are no longer seeing Shop as Shop crew: you no longer design this app.` | in place of `SEE_AS_ENDED` when the apps list then says the designer no longer designs the app |
 | `PEOPLE_LOADING`, `peopleUnreadText(message)` (`web/src/people/PersonPicker.tsx`) | `Loading people...`; `The people of this app couldn't be read. <message>` | under a person picker while its list is read; its alert, with `Try again` |
 | `ADMIN_LINE` (`web/src/roles/RolesPage.tsx`) | `Can change everything in this app. Given on the People page.` | the Roles page, under `App admin` |
 | `noRolesText` (`web/src/roles/RolesPage.tsx`) | `No roles yet. People who are not the owner or an App admin need a role to open this app.` | the Roles page |
@@ -340,7 +342,7 @@ Two lines elsewhere in the notes are settled with these: "Filtering by 'me' (nee
 | `NO_TABLES` | `This app has no tables yet. Make a table first, then say what this role may do with it.` | the editor of an app without tables |
 | `roleSavedText(person, place)` (`web/src/roles/PeoplePage.tsx`) | `Miguel Ortiz now has the role Shop crew.`; `Miguel Ortiz now has no role in this app.`; `Miguel Ortiz is now an App admin.`; `Miguel Ortiz now has a role in this app.` (a role the page has not read) | the People page's status line after each save |
 | `PEOPLE_HINT` | `The owner and App admins can change everything in this app. Everyone else needs a role to open it.` | the top of the People page |
-| `NO_ROLES_YET` | `Make a role first, then give it to people here.` | the People page of an app with no roles (with a link to New role) |
+| `NO_ROLES_YET` | `Make a role first, then give it to people here.` | the People page of an app with no roles (with the button `New role` on its own line) |
 | `NO_APPS_MEMBER` (`web/src/apps/AppListPage.tsx`) | `You don't have a role in any app yet. Ask the account owner or an app's admin to give you one.` | the app list of a member with no apps (replaces `… to add you as an admin.`) |
 | `READ_ONLY_NOTE` (`web/src/tables/RecordPage.tsx`) | `Your role can view this record but not change it.` | the record page without the change right |
 | `GIVEN_VALUE_BROKEN` (`shared/src/forms.ts`) | `A value this app fills in for you no longer works. Ask the person who set up the app to fix it.` | record create through a form: 422 `invalid`, no field (a hidden default that no longer works) |
@@ -348,7 +350,8 @@ Two lines elsewhere in the notes are settled with these: "Filtering by 'me' (nee
 | `NO_TABLES_MEMBER` (`web/src/apps/AppPage.tsx`) | `Your role doesn't open any table of this app yet. Ask the account owner or an app's admin.` | the app page of a member whose role opens no table |
 | `APPS_UNREAD` (`web/src/apps/AppPage.tsx`) | `Your apps couldn't be read, so the ways to change this app are not shown.` (then the failure's words, with `Try again`) | the app page; the design pages' gate (`web/src/designGate.tsx`) under the page's title |
 | `NO_FIELDS_SEEN` (`web/src/tables/RecordGrid.tsx`) | `This table has no fields yet.` | the grid, the record page and the new-record page, for someone who may not design |
-| `NONE_TO_FILL` (`web/src/forms/FormEntry.tsx`) | `This table has no fields to fill in yet.` | the new-record page and a form's new entry, for someone who may not design, when every field is calculated or read-only for them |
+| `NONE_TO_FILL` (`web/src/forms/FormEntry.tsx`) | `This table has no fields to fill in yet.` | the new-record page, for someone who may not design, when every field is calculated |
+| `NONE_TO_FILL_ROLE` (`web/src/forms/FormEntry.tsx`) | `Your role lets you fill in nothing on this form.` | the new-record page and a form's new entry, for someone whose role makes every field they could fill in read-only |
 | `NO_RECORDS_ADD` (`web/src/tables/RecordGrid.tsx`) | `No records yet. Use New record to add one.` | the grid, for someone who may add but not design |
 | `NO_RECORDS_SEEN` (`web/src/tables/RecordGrid.tsx`) | `No records.` | the grid, without the right to add and without a record rule |
 | `NO_RECORDS_RULED` (`web/src/tables/RecordGrid.tsx`) | `No records you can see.` | the grid, when the reader's role has a record rule on the table (`access.ruled`) |

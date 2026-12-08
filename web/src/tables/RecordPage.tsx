@@ -9,7 +9,7 @@ import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { AttachmentFiles, AttachmentInput } from '../files/AttachmentInput';
 import { UploadsHold } from '../files/UploadsHold';
 import { useUploads, withUploadedFile } from '../files/useUploads';
-import { FormEntry, NONE_TO_FILL } from '../forms/FormEntry';
+import { FormEntry, NONE_TO_FILL, NONE_TO_FILL_ROLE } from '../forms/FormEntry';
 import { changedSince, useLeaveGuard } from '../forms/useLeaveGuard';
 import { AppScope } from '../people/api';
 import { Page } from '../ui';
@@ -254,13 +254,16 @@ function RecordForm({ table, record, heading, onReload, reloadForm }: FormProps)
 // A record id from the address; anything else is never put in a request.
 const ID_IN_URL = /^[A-Za-z0-9_-]{1,64}$/;
 
-/** What `?link=<link field>&to=<record>` asks for: the link field and the id, or null when the address does not name a link field of this table. */
+/**
+ * What `?link=<link field>&to=<record>` asks for: the link field and the id, or null when the address does not name a
+ * link field of this table the reader may set.
+ */
 function prefillFrom(table: TableDef, params: URLSearchParams): { field: FieldDef; to: string; target: string } | null {
   const link = params.get('link');
   const to = params.get('to');
   if (link === null || to === null || !ID_IN_URL.test(to)) return null;
   const field = table.fields.find((f) => f.id === link);
-  if (!field || field.config?.kind !== 'link') return null;
+  if (!field || field.config?.kind !== 'link' || rightsOf(table).readOnly.includes(field.id)) return null;
   return { field, to, target: field.config.targetTableId };
 }
 
@@ -332,7 +335,7 @@ function NewRecordPage() {
         <Link className="back" to={back.to}>{back.label}</Link>
         <p className="hint">{def.fields.length === 0
           ? (design ? NO_FIELDS_DESIGN : NO_FIELDS_SEEN)
-          : (design ? NONE_TO_FILL_DESIGN : NONE_TO_FILL)}</p>
+          : (design ? NONE_TO_FILL_DESIGN : def.fields.some((f) => !isCalculated(f)) ? NONE_TO_FILL_ROLE : NONE_TO_FILL)}</p>
       </Page>
     );
   }
