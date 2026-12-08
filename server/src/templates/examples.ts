@@ -71,17 +71,18 @@ export function deleteOrder(tables: readonly TableDef[]): TableDef[] {
  * Deletes the app's example records that were never changed. Needs design of the app, and `delete` on each table
  * through the store. Each record is deleted on its own, as a person deleting them one by one would: a removal cut short
  * has removed some, and pressing again removes the rest. Records still linked to after a pass are tried again until a
- * pass settles none of them (deleted, changed, or found gone because another removal took them). A changed example is
- * the person's own from then on and loses its mark; a linked one keeps it.
+ * pass settles none of them (deleted, changed, or found gone because another removal took them). Every example the
+ * removal keeps, changed or linked to, is the person's own from then on: all the marks it went over are deleted by one
+ * statement at its end, so the app has no examples left and the answer still says how many were kept and why.
  */
 export async function removeExamples(pool: Pool, store: RecordStore, ctx: AccessContext): Promise<ExamplesRemoved> {
   return plainly(store.log, 'write', async () => {
     await requireDesign(ctx, null);
     const { ids, tables } = await marked(pool, ctx.appId);
     let waiting = deleteOrder([...tables.values()]).flatMap((table) => (ids.get(table.id) ?? []).map((id) => ({ table, id })));
-    const unmark = new Map<string, string[]>();    // by table: the marks of records deleted, gone or changed
     let removed = 0;
     let changed = 0;
+    const examples = waiting;
     for (;;) {
       const linked: typeof waiting = [];
       let deleted = 0;
@@ -93,7 +94,6 @@ export async function removeExamples(pool: Pool, store: RecordStore, ctx: Access
         }
         if (outcome === 'deleted') deleted += 1;
         if (outcome === 'changed') changed += 1;
-        unmark.set(example.table.id, [...(unmark.get(example.table.id) ?? []), example.id]);
       }
       removed += deleted;
       // Another removal at work may have taken some meanwhile (found gone): what they linked to is tried again too.
@@ -101,9 +101,11 @@ export async function removeExamples(pool: Pool, store: RecordStore, ctx: Access
       waiting = linked;
       if (settled === 0 || linked.length === 0) break;
     }
-    for (const [tableId, recordIds] of unmark) {
+    if (examples.length > 0) {
       await pool.query(
-        'delete from core.example_records where table_id = $1 and record_id = any($2::bigint[])', [tableId, recordIds]);
+        `delete from core.example_records e using unnest($1::uuid[], $2::bigint[]) as u(table_id, record_id)
+          where e.table_id = u.table_id and e.record_id = u.record_id`,
+        [examples.map((e) => e.table.id), examples.map((e) => e.id)]);
     }
     return { removed, changed, linked: waiting.length };
   }, WORDS);

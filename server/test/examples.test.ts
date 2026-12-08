@@ -62,15 +62,13 @@ test('a changed example is kept and said so, and so is a machine a kept or added
   expect(await removeExamples(s.h.pool, s.store, s.ctx)).toEqual({ removed: 5, changed: 1, linked: 2 });
   expect(await s.names(s.equipment, 'Name')).toEqual(['Kubota M7', 'MacDon M155 swather', 'Fendt 942']);
   expect(await s.names(s.orders, 'Title')).toEqual(['Seat cushion', 'Oil change']);
-  // The changed one is the person's own from now on; the two machines can still go once nothing links to them.
-  expect([await s.marks(), await examplesState(s.h.pool, s.store, s.ctx)]).toEqual([2, { count: 2 }]);
-  expect(await removeExamples(s.h.pool, s.store, s.ctx)).toEqual({ removed: 0, changed: 0, linked: 2 });
-
+  // Every one kept is the person's own from now on: none is counted as an example, and a second press has nothing to do.
+  expect([await s.marks(), await examplesState(s.h.pool, s.store, s.ctx)]).toEqual([0, { count: 0 }]);
+  expect(await removeExamples(s.h.pool, s.store, s.ctx)).toEqual({ removed: 0, changed: 0, linked: 0 });
+  // Nor once nothing links to them: the machines stay until the person deletes them.
   await s.store.delete(s.ctx, s.orders, mine.id);
-  expect(await removeExamples(s.h.pool, s.store, s.ctx)).toEqual({ removed: 1, changed: 0, linked: 1 });
-  await s.store.delete(s.ctx, s.orders, cushion.id);
-  expect(await removeExamples(s.h.pool, s.store, s.ctx)).toEqual({ removed: 1, changed: 0, linked: 0 });
-  expect([await s.names(s.equipment, 'Name'), await s.marks()]).toEqual([['Fendt 942'], 0]);
+  expect(await removeExamples(s.h.pool, s.store, s.ctx)).toEqual({ removed: 0, changed: 0, linked: 0 });
+  expect(await s.names(s.equipment, 'Name')).toEqual(['Kubota M7', 'MacDon M155 swather', 'Fendt 942']);
 });
 
 test('an example deleted by hand is not counted and is passed over; one app\'s removal never touches another\'s; a deleted app takes its marks with it', async () => {
@@ -105,7 +103,7 @@ test('an example a file was attached to is kept as changed, and every other one 
   // The load is kept, and so are the farm unit, the crop and the truck it links to; the other six of the ten go.
   expect(await removeExamples(s.h.pool, s.store, ctx)).toEqual({ removed: 6, changed: 1, linked: 3 });
   expect((await s.store.list(ctx, table, { limit: 200 })).items.map((r) => r.id)).toEqual([first.id]);
-  expect(await examplesState(s.h.pool, s.store, ctx)).toEqual({ count: 3 });
+  expect(await examplesState(s.h.pool, s.store, ctx)).toEqual({ count: 0 });
 });
 
 test('an example another example links to is tried again once that one is gone, in the same removal', async () => {
