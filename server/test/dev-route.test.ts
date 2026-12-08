@@ -90,3 +90,16 @@ test('FILES_DIR is required unless SHORTLINE_DEV=1, and the account quota is a w
       .toThrowError('ACCOUNT_FILE_QUOTA_BYTES must be a whole number of bytes, 1 or more');
   }
 });
+
+test('the dev mail routes: an address can be set to refuse mail and back, and the last email says who it was from', async () => {
+  const h = await makeHarness();
+  const refuse = (refused: unknown) => h.app.inject({ method: 'PUT', url: '/api/dev/mail-refused', payload: { to: 'a@example.com', refused } });
+  expect((await refuse(true)).statusCode).toBe(204);
+  await expect(h.mailer.send({ to: 'a@example.com', subject: 'x', text: 'y' })).rejects.toThrow();
+  expect((await refuse(false)).statusCode).toBe(204);
+  await h.mailer.send({ to: 'a@example.com', subject: 'Hello', text: 'there', fromName: 'Calaway Farms' });
+  expect((await get(h, 'a@example.com')).json()).toEqual({ to: 'a@example.com', subject: 'Hello', text: 'there', fromName: 'Calaway Farms' });
+  expect((await refuse('yes')).statusCode).toBe(422);
+  const plain = await makeHarness({ devMode: false });
+  expect((await plain.app.inject({ method: 'PUT', url: '/api/dev/mail-refused', payload: { to: 'a@example.com', refused: true } })).statusCode).toBe(404);
+});

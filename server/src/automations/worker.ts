@@ -10,8 +10,13 @@ import type { Mailer } from '../mail/mailer.js';
 import type { RecordStore, StoreLog } from '../records/store.js';
 import { runClaimed } from './run.js';
 
-export interface RunLog extends StoreLog { error(details: { runId: string; err: unknown }, message: string): void }
-export interface WorkerDeps { pool: Pool; store: RecordStore; mailer: Mailer; log: RunLog; now?: () => Date }
+export interface RunLog extends StoreLog {
+  /** Also an email not sent: by its run and action, and whether it was refused or not answered in time; never its address. */
+  warn(details: { pgCode: string; pgMessage: string } | { runId: string; actionId: string; reason: 'refused' | 'timeout' }, message: string): void;
+  error(details: { runId: string; err: unknown }, message: string): void;
+}
+/** `mailTimeoutMs` is how long a mail provider is given to answer (`AUTOMATION_LIMITS.mailTimeoutSeconds` unless given). */
+export interface WorkerDeps { pool: Pool; store: RecordStore; mailer: Mailer; log: RunLog; now?: () => Date; mailTimeoutMs?: number }
 /** A run as the worker takes it: `outcomes` are those an earlier try wrote. */
 export interface ClaimedRun {
   id: string; automationId: string; recordId: string | null; event: TriggerKind; dueKey: string | null; depth: number;

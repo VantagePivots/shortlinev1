@@ -16,6 +16,7 @@ import { isForeignKeyViolation } from '../lib/common.js';
 import { storeError, type StoreLog } from '../records/store.js';
 import type { WriteCause } from '../records/watch.js';
 import { listTables } from '../schema/service.js';
+import { RunTakenAgain, sendEmail } from './mail.js';
 import type { ClaimedRun, WorkerDeps } from './worker.js';
 
 /** How a run ended: its status and, for a run stopped or failed before any action, why. */
@@ -24,11 +25,15 @@ interface Ended { status: 'done' | 'failed' | 'stopped'; note: string | null }
 /** What a run reads once and its actions share. */
 interface Running {
   deps: WorkerDeps; run: ClaimedRun; auto: AccessContext; accountId: string;
+  /** The names an email gives: the automation's, its app's and its account's. */
+  names: { automation: string; app: string; account: string };
   table: TableDef; tables: ReadonlyMap<string, TableDef>;
   /** The record the run is for, as `readExact` read it; a formula that cannot be worked out is not among its values. */
   values: Record<string, ExportValue>;
   /** The account's day, read when an action first needs it. */
   today(): Promise<string>;
+  /** The record's values as a person reads them, by field id; none for an empty one. Made when an email first needs them. */
+  shown(): Readonly<Record<string, string>>;
 }
 
 /** An action's outcome before it is keyed by its action. */
@@ -102,7 +107,9 @@ export async function runClaimed(deps: WorkerDeps, run: ClaimedRun): Promise<voi
  */
 async function carryOut(deps: WorkerDeps, run: ClaimedRun, progress: Progress): Promise<Ended | null> {
   const { pool, store } = deps;
-  const { rows: [auto] } = await pool.query<{ app_id: string; table_id: string; enabled: boolean; definition: unknown; account_id: string }>(
+  const { rows: [auto] } = await pool.query<{
+    app_id: string; table_id: string; name: string; enabled: boolean; definition: unknown; account_id: string; app_name: string; account_name: string;
+  }>(
     `select a.app_id, a.table_id, a.name, a.enabled, a.definition, p.account_id, p.name as app_name, c.name as account_name
        from core.automations a join core.apps p on p.id = a.app_id join core.accounts c on c.id = p.account_id where a.id = $1`,
     [run.automationId],
@@ -133,10 +140,13 @@ async function carryOut(deps: WorkerDeps, run: ClaimedRun, progress: Progress): 
     return { status: 'failed', note: err.message };
   }
   let day: Promise<string> | undefined;
+  let shown: Record<string, string> | undefined;
   const now = deps.now ?? (() => new Date());
   const running: Running = {
     deps, run, auto: ctx, accountId: auto.account_id, table, tables, values,
+    names: { automation: auto.name, app: auto.app_name, account: auto.account_name },
     today: () => (day ??= accountTimeZone(pool, auto.account_id).then((zone) => todayIn(zone, now()))),
+    shown: () => (shown ??= shownValues(table, tables, values)),
   };
 
   const outcomes: RunOutcome[] = [];
@@ -156,7 +166,8 @@ async function carryOut(deps: WorkerDeps, run: ClaimedRun, progress: Progress): 
     try {
       did = await act(running, action, cause);
     } catch (err) {
-      if (runWentWithItsAutomation(err)) return null;
+      // Gone with its automation, or taken again by another delivery: either way, nothing of this one's is written.
+      if (runWentWithItsAutomation(err) || err instanceof RunTakenAgain) return null;
       throw err;
     }
     progress.actionId = null;
@@ -169,7 +180,14 @@ async function carryOut(deps: WorkerDeps, run: ClaimedRun, progress: Progress): 
 /** One action: its write through the store, and its words. What the store refuses is the action's failure in its own words. */
 async function act(r: Running, action: StoredAction, cause: WriteCause): Promise<Did> {
   const { store } = r.deps;
-  if (action.kind === 'email') throw new Error('An email action was taken, and none is sent yet');
+  if (action.kind === 'email') {
+    const sent = await sendEmail(r.deps, {
+      runId: r.run.id, action: { ...action, id: cause.actionId }, table: r.table, tries: r.run.tries,
+      automationName: r.names.automation, appId: r.auto.appId, appName: r.names.app, accountId: r.accountId, accountName: r.names.account,
+      shown: r.shown(), today: await r.today(),
+    });
+    return { status: sent.status, text: sent.text };
+  }
   if (action.kind === 'add') {
     const target = r.tables.get(action.tableId);
     if (!target) throw new Error('The table an action adds to was not among the app\'s tables');
@@ -262,6 +280,21 @@ function copy(raw: ExportValue, kind: ReturnType<typeof fieldValueKind>, target:
     default:
       return { value: raw, text: typeof raw === 'string' && raw !== '' ? raw : null };
   }
+}
+
+/**
+ * Each value of the record as a person reads it, by field id: a date as its day, a number without the zeros at the end of
+ * its fraction, a choice as it is, yes or no, a link by its record's name, a person by their name, files by their names.
+ * An empty value, and a formula that cannot be worked out, are left out, so they fill in as nothing.
+ */
+function shownValues(table: TableDef, tables: ReadonlyMap<string, TableDef>, values: Readonly<Record<string, ExportValue>>): Record<string, string> {
+  const scope = { fields: table.fields, tables };
+  const shown: Record<string, string> = {};
+  for (const field of table.fields) {
+    const cell = cellOf(values[field.id] ?? null, fieldValueKind(field, scope) ?? 'text');
+    if (cell.t !== 'empty') shown[field.id] = cell.v;
+  }
+  return shown;
 }
 
 /** A typed value as its words show it: a link by its record's name, as the run's context reads it. */

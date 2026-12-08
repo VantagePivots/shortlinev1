@@ -15,7 +15,7 @@ import { registerReportRoutes } from './reports/routes.js';
 import { registerRoleRoutes } from './roles/routes.js';
 import { registerAutomationRoutes } from './automations/routes.js';
 import { Outbox } from './automations/outbox.js';
-import type { Mailer } from './mail/mailer.js';
+import { MemoryMailer, type Mailer } from './mail/mailer.js';
 import type { FileStore } from './files/store.js';
 
 export interface AppDeps {
@@ -47,7 +47,7 @@ export interface BuildOptions {
   logger?: boolean;
 }
 
-const MSG_UNREADABLE = 'That request could not be read';
+export const MSG_UNREADABLE = 'That request could not be read';
 const MSG_TOO_LARGE = 'That request is too large';
 
 /** A client-side error raised by Fastify itself (bad JSON, empty body, too large, wrong content type). */
@@ -95,10 +95,21 @@ export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstanc
   if (deps.config.devMode) {
     app.get('/api/dev/last-email', async (req) => {
       const to = (req.query as { to?: unknown }).to;
-      const sent = (deps.mailer as { sent?: Array<{ to: string; subject: string; text: string }> }).sent;
+      const sent = deps.mailer instanceof MemoryMailer ? deps.mailer.sent : undefined;
       const last = typeof to === 'string' ? sent?.findLast((m) => m.to === to) : undefined;
       if (!last) throw new AppError('not_found', 'No email for that address');
-      return { to: last.to, subject: last.subject, text: last.text };
+      return { to: last.to, subject: last.subject, text: last.text, ...(last.fromName === undefined ? {} : { fromName: last.fromName }) };
+    });
+    // Lets the browser check have an address's mail refused, as a provider refuses one, and accepted again.
+    app.put('/api/dev/mail-refused', async (req, reply) => {
+      const { to, refused } = (req.body ?? {}) as { to?: unknown; refused?: unknown };
+      if (typeof to !== 'string' || typeof refused !== 'boolean') throw new AppError('invalid', MSG_UNREADABLE);
+      if (deps.mailer instanceof MemoryMailer) {
+        const { refusing } = deps.mailer;
+        if (refused) refusing.add(to);
+        else for (const address of refusing) if (address.toLowerCase() === to.toLowerCase()) refusing.delete(address);
+      }
+      return reply.status(204).send();
     });
   }
 

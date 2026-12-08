@@ -1,0 +1,196 @@
+import type { AutomationInput } from '@shortline/shared';
+import { authorize } from '../src/access/authorize.js';
+import { listRuns, runAgain } from '../src/automations/log.js';
+import { Worker } from '../src/automations/worker.js';
+import type { Mailer } from '../src/mail/mailer.js';
+import { RecordStore } from '../src/records/store.js';
+import { updateField } from '../src/schema/service.js';
+import { NOW, buildFarm, type Farm } from './farm.js';
+import { trackHarnesses } from './harness.js';
+
+const makeHarness = trackHarnesses();
+const FOOTER = '\n\nSent by the automation "New work order" in the Farm app.';
+const LIMIT = 'This account has sent its 200 automation emails for today, so this one was not sent. More can be sent tomorrow.';
+type Email = Extract<AutomationInput['actions'][number], { kind: 'email' }>;
+const mail = (to: Email['to'], subject = 'Overdue: {Title}', body = 'Machine: {Machine}\nDue: {Due}'): Pick<AutomationInput, 'trigger' | 'actions'> =>
+  ({ trigger: { kind: 'added' }, actions: [{ id: '', kind: 'email', to, subject, body }] });
+const typed = (...addresses: string[]) => addresses.map((address) => ({ kind: 'address' as const, address }));
+const order = (m: Farm, values: Record<string, unknown> = {}) =>
+  m.store.create(m.ctx, m.orders, { [m.f.title]: 'Hydraulic leak', [m.f.machine]: m.r.jd.id, [m.f.due]: '2026-12-09', [m.f.status]: 'Open', [m.f.hours]: '1.50', ...values });
+const last = async (m: Farm) => {
+  const r = (await listRuns(m.h.pool, m.store, m.ctx, {})).runs[0]!;
+  return [r.status, r.outcomes.map((o) => `${o.status}: ${o.text}`)];
+};
+const sentToday = async (m: Farm) => (await m.h.pool.query(`select day::text as day, sent from core.automation_mail order by day`)).rows;
+
+test('an email is sent as plain text from the account, its placeholders filled with the record\'s values as they are shown, with a line saying what sent it', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'New work order', mail(typed('foreman@example.com'), 'Overdue: {Title}',
+    'Machine: {Machine}\nDue: {Due}\nHours: {Hours}\nTotal: {Total}\nStatus: {Status}\nClosed: {Closed on}'));
+  await order(m);
+  const before = m.h.mailer.sent.length;                                              // the sign-up's own mail
+  await m.h.worker.drain();
+  expect(m.h.mailer.sent.slice(before)).toEqual([{ to: 'foreman@example.com', fromName: 'Test Farm', subject: 'Overdue: Hydraulic leak',
+    text: `Machine: JD 8245R\nDue: 2026-12-09\nHours: 1.5\nTotal: 142.5\nStatus: Open\nClosed: ${FOOTER}` }]);
+  expect(await last(m)).toEqual(['done', ['done: Sent to foreman@example.com.']]);
+  expect(await sentToday(m)).toEqual([{ day: '2026-12-10', sent: 1 }]);
+});
+
+test('a template is filled once: what a record holds is text, never a placeholder, and a subject is one line', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'New work order', mail(typed('foreman@example.com'), '{Title}', 'About {Title}.'));
+  const before = m.h.mailer.sent.length;
+  await order(m, { [m.f.title]: 'Leak\r\n{Due} {Title}  again' });
+  await order(m, { [m.f.title]: '   ' });
+  await m.h.worker.drain();
+  expect(m.h.mailer.sent.slice(before).map((s) => [s.subject, s.text])).toEqual([
+    ['Leak {Due} {Title} again', `About Leak\r\n{Due} {Title}  again.${FOOTER}`],
+    ['New work order', `About    .${FOOTER}`]]);                                       // a subject left with nothing is the automation's name
+});
+
+test('an address held in a field is used as it is written there; one that is empty, or not an address, fails the action before anything is sent', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'New work order', mail([...typed('office@example.com'), { kind: 'field', fieldId: m.f.foreman }, ...typed('OFFICE@example.com')]));
+  const before = m.h.mailer.sent.length;
+  await order(m, { [m.f.foreman]: '  boss@example.com ' });
+  await m.h.worker.drain();
+  expect(m.h.mailer.sent.slice(before).map((s) => s.to)).toEqual(['office@example.com', 'boss@example.com']);   // the same address twice is sent to once
+  expect(await last(m)).toEqual(['done', ['done: Sent to office@example.com, boss@example.com.']]);
+  await order(m);
+  await m.h.worker.drain();
+  expect(await last(m)).toEqual(['failed', ['failed: Foreman email is empty on this record, so there was no address to send to.']]);
+  await order(m, { [m.f.foreman]: 'ask Dave' });
+  await m.h.worker.drain();
+  expect(await last(m)).toEqual(['failed', ['failed: Foreman email holds "ask Dave", which is not an email address.']]);
+  expect(m.h.mailer.sent.length).toBe(before + 2);
+  expect(await sentToday(m)).toEqual([{ day: '2026-12-10', sent: 2 }]);
+});
+
+test('an email refused for one of three addresses fails the run and is counted for none it did not reach; Run again sends only to those not yet sent to', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'New work order', mail(typed('a@example.com', 'b@example.com', 'c@example.com')));
+  const warned: unknown[][] = [];
+  const store = new RecordStore(m.h.pool, authorize, { watch: m.h.outbox, now: () => NOW });
+  const worker = new Worker({ pool: m.h.pool, mailer: m.h.mailer, store, now: () => NOW, log: { warn: (...args) => { warned.push(args); }, error: () => undefined } });
+  const before = m.h.mailer.sent.length;
+  m.h.mailer.refusing.add('b@example.com');
+  await order(m);
+  await worker.drain();
+  expect(m.h.mailer.sent.slice(before).map((s) => s.to)).toEqual(['a@example.com']);
+  expect(await last(m)).toEqual(['failed', ['failed: The email to b@example.com could not be sent.']]);
+  expect(await sentToday(m)).toEqual([{ day: '2026-12-10', sent: 1 }]);
+  // The refusal is in the server's log by its run, with no address and nothing of the mail.
+  expect(JSON.stringify(warned)).not.toMatch(/example\.com|Hydraulic/);
+  expect(warned).toHaveLength(1);
+  m.h.mailer.refusing.clear();
+  const failed = (await listRuns(m.h.pool, m.store, m.ctx, {})).runs[0]!;
+  await runAgain(m.h.pool, m.store, m.ctx, failed.id);
+  await worker.drain();
+  expect(m.h.mailer.sent.slice(before).map((s) => s.to)).toEqual(['a@example.com', 'b@example.com', 'c@example.com']);
+  expect(await last(m)).toEqual(['done', ['done: Sent to a@example.com, b@example.com, c@example.com.']]);
+  expect(await sentToday(m)).toEqual([{ day: '2026-12-10', sent: 3 }]);
+});
+
+test('the 201st email of a day is not sent, and says so; the count is the account\'s own, by its own day', async () => {
+  let clock = NOW;
+  const m = await buildFarm(makeHarness, { now: () => clock });
+  await m.automate(m.orders, 'New work order', mail(typed('a@example.com', 'b@example.com')));
+  await m.h.pool.query(`insert into core.automation_mail (account_id, day, sent) values ($1, '2026-12-10', 199)`, [m.ctx.accountId]);
+  const before = m.h.mailer.sent.length;
+  await order(m);
+  await m.h.worker.drain();
+  expect([await last(m), m.h.mailer.sent.length - before]).toEqual([['failed', [`failed: ${LIMIT}`]], 0]);   // two would make 201: neither is sent
+  await m.h.pool.query(`update core.automation_mail set sent = 198`);
+  await order(m);
+  await m.h.worker.drain();
+  expect([(await last(m))[0], m.h.mailer.sent.length - before]).toEqual(['done', 2]);
+  await order(m);
+  await m.h.worker.drain();
+  expect((await last(m))[0]).toBe('failed');
+  // 07:30 UTC on the 11th is still the 10th in Los Angeles; at 09:00 it is the 11th there, and a new count.
+  clock = new Date('2026-12-11T07:30:00Z');
+  await order(m);
+  await m.h.worker.drain();
+  expect((await last(m))[0]).toBe('failed');
+  clock = new Date('2026-12-11T09:00:00Z');
+  await order(m);
+  await m.h.worker.drain();
+  expect([(await last(m))[0], await sentToday(m)]).toEqual(['done', [{ day: '2026-12-10', sent: 200 }, { day: '2026-12-11', sent: 2 }]]);
+});
+
+test('a mail provider that never answers is given up on, and the run fails as for a refusal', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'New work order', mail(typed('a@example.com')));
+  const silent: Mailer = { send: () => new Promise<void>(() => undefined) };
+  const worker = new Worker({ pool: m.h.pool, mailer: silent, mailTimeoutMs: 20, now: () => NOW, log: { warn: () => undefined, error: () => undefined },
+    store: new RecordStore(m.h.pool, authorize, { watch: m.h.outbox, now: () => NOW }) });
+  await order(m);
+  await worker.drain();
+  expect(await last(m)).toEqual(['failed', ['failed: The email to a@example.com could not be sent.']]);
+  expect(await sentToday(m)).toEqual([{ day: '2026-12-10', sent: 0 }]);
+});
+
+test('an address held in a field never carries a line break into a header: a value with CR and LF in it is not an address, and is not sent to', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'New work order', mail([{ kind: 'field', fieldId: m.f.foreman }]));
+  const before = m.h.mailer.sent.length;
+  await order(m, { [m.f.foreman]: 'boss@example.com\r\nBcc: spy@example.com' });
+  await m.h.worker.drain();
+  expect(await last(m)).toEqual(['failed', ['failed: Foreman email holds "boss@example.com\r\nBcc: spy@example.com", which is not an email address.']]);
+  expect(m.h.mailer.sent.length).toBe(before);
+  expect(await sentToday(m)).toEqual([]);
+});
+
+test('a message is cut at 100,000 characters before the line saying what sent it', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'New work order', mail(typed('foreman@example.com'), 'Long', '{Title}'.repeat(11)));
+  const before = m.h.mailer.sent.length;
+  await order(m, { [m.f.title]: 'x'.repeat(10_000) });
+  await m.h.worker.drain();
+  expect(m.h.mailer.sent.slice(before).map((s) => s.text)).toEqual([`${'x'.repeat(100_000)}${FOOTER}`]);
+});
+
+test('a field renamed so that it can no longer be named in braces fails the run as needing changes, and nothing is sent', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'New work order', mail(typed('foreman@example.com'), 'Overdue: {Title}', 'About it.'));
+  await updateField(m.h.pool, m.ctx, m.f.title, { name: 'Title {old}' });
+  const before = m.h.mailer.sent.length;
+  await order(m);
+  await m.h.worker.drain();
+  const run = (await listRuns(m.h.pool, m.store, m.ctx, {})).runs[0]!;
+  expect([run.status, run.note, run.outcomes]).toEqual(['failed',
+    'This automation needs changing before it can run. Action 1, Subject: There is no field named "A field no longer in this table" in this table.', []]);
+  expect(m.h.mailer.sent.length).toBe(before);
+});
+
+test('a mail is noted as sent only once it is sent: a worker stopped between the two leaves the run to be taken again, and that one mail is sent again, never lost', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'New work order', mail(typed('a@example.com', 'b@example.com')));
+  const quiet = { warn: () => undefined, error: () => undefined };
+  const store = new RecordStore(m.h.pool, authorize, { watch: m.h.outbox, now: () => NOW });
+  // The first worker's provider takes the mail to a@ and then does not answer until the test lets it.
+  const stalled: string[] = [];
+  let reached!: () => void;
+  let answer!: () => void;
+  const atSend = new Promise<void>((resolve) => { reached = resolve; });
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  const stalling: Mailer = { send: async (msg) => { stalled.push(msg.to); reached(); await held; } };
+  const first = new Worker({ pool: m.h.pool, mailer: stalling, mailTimeoutMs: 600_000, now: () => NOW, log: quiet, store });
+  const before = m.h.mailer.sent.length;
+  await order(m);
+  const firstPass = first.drain();
+  await atSend;
+  // Nothing is noted yet for the mail in hand: a server stopped now has sent it and not said so.
+  expect((await m.h.pool.query(`select part from core.automation_effects`)).rows).toEqual([]);
+  await m.h.pool.query(`update core.automation_runs set claimed_at = now() - interval '11 minutes'`);
+  const second = new Worker({ pool: m.h.pool, mailer: m.h.mailer, now: () => NOW, log: quiet, store });
+  expect(await second.drain()).toBe(1);
+  expect(await last(m)).toEqual(['done', ['done: Sent to a@example.com, b@example.com.']]);
+  answer();
+  await firstPass;
+  // a@ was sent twice, once by each worker; each address is noted once, and the run's result is the second worker's.
+  expect([stalled, m.h.mailer.sent.slice(before).map((s) => s.to)]).toEqual([['a@example.com'], ['a@example.com', 'b@example.com']]);
+  expect((await m.h.pool.query(`select part from core.automation_effects order by part`)).rows).toEqual([{ part: 1 }, { part: 2 }]);
+  expect(await last(m)).toEqual(['done', ['done: Sent to a@example.com, b@example.com.']]);
+  expect(await sentToday(m)).toEqual([{ day: '2026-12-10', sent: 3 }]);
+});
