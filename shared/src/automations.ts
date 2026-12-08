@@ -268,9 +268,40 @@ export function printTemplate(parts: readonly TemplatePart[], fields: readonly F
   return parts.map((p) => (isText(p) ? p.t : `{${nameOf(p.f)}}`)).join('');
 }
 
-/** The parts with each field replaced by its text in `values` (by field id; nothing for a field it does not hold). What is put in is never read again. */
-export function fillTemplate(parts: readonly TemplatePart[], values: Readonly<Record<string, string>>): string {
-  return parts.map((p) => (isText(p) ? p.t : (Object.hasOwn(values, p.f) ? values[p.f]! : ''))).join('');
+/** The first `max` characters of `text` and how many they are; a character outside the basic plane counts once and is never cut in half. */
+function headOf(text: string, max: number): { head: string; count: number } {
+  let i = 0;
+  let count = 0;
+  while (i < text.length && count < max) {
+    const c = text.charCodeAt(i);
+    const pair = c >= 0xd800 && c <= 0xdbff && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00;
+    i += pair ? 2 : 1;
+    count += 1;
+  }
+  return { head: i === text.length ? text : text.slice(0, i), count };
+}
+
+/**
+ * The parts with each field replaced by its text in `values` (by field id; nothing for a field it does not hold). What
+ * is put in is never read again. Given `max`, the text is cut at `max` characters as it is made (a character outside the
+ * basic plane counts once and is never cut in half), and no part past the cut is read: the work grows with `max` and the
+ * number of parts, however long the values are.
+ */
+export function fillTemplate(parts: readonly TemplatePart[], values: Readonly<Record<string, string>>, max = Infinity): string {
+  const made: string[] = [];
+  let left = max;
+  for (const p of parts) {
+    if (left <= 0) break;
+    const text = isText(p) ? p.t : (Object.hasOwn(values, p.f) ? values[p.f]! : '');
+    if (left === Infinity) {
+      made.push(text);
+      continue;
+    }
+    const { head, count } = headOf(text, left);
+    made.push(head);
+    left -= count;
+  }
+  return made.join('');
 }
 
 /**

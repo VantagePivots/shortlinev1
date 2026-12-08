@@ -30,7 +30,7 @@ export class RunTakenAgain extends Error {
   }
 }
 
-/** The most characters of a message sent, the line saying what sent it aside. */
+/** The most characters of a message sent, the line saying what sent it aside, and of a subject filled before it is made one line. */
 const MAX_TEXT = 100_000;
 
 type Sending = 'sent' | 'refused' | 'timeout';
@@ -48,11 +48,6 @@ function sendWithin(deps: WorkerDeps, msg: MailMessage, ms: number): Promise<Sen
     .then((): Sending => 'sent', (): Sending => 'refused');
   const late = new Promise<Sending>((resolve) => { timer = setTimeout(() => resolve('timeout'), ms); });
   return Promise.race([answered, late]).finally(() => clearTimeout(timer));
-}
-
-/** Text cut to `max` characters, a character outside the basic plane counting once and never cut in half. */
-function cut(text: string, max: number): string {
-  return text.length <= max ? text : Array.from(text).slice(0, max).join('');
 }
 
 /**
@@ -92,9 +87,10 @@ export async function sendEmail(deps: WorkerDeps, job: MailJob): Promise<MailOut
     recipients.push(address);
   }
 
-  // 2. What: plain text from the account, the subject one line (the automation's name when nothing of it is left).
-  const subject = subjectLine(fillTemplate(action.subject, job.shown)) || subjectLine(job.automationName);
-  const text = `${cut(fillTemplate(action.body, job.shown), MAX_TEXT)}\n\n${mailFooter(job.appName, job.automationName)}`;
+  // 2. What: plain text from the account, the subject one line (the automation's name when nothing of it is left). Each
+  // is filled only to `MAX_TEXT` characters, so a template of many placeholders over long values costs no more than that.
+  const subject = subjectLine(fillTemplate(action.subject, job.shown, MAX_TEXT)) || subjectLine(job.automationName);
+  const text = `${fillTemplate(action.body, job.shown, MAX_TEXT)}\n\n${mailFooter(job.appName, job.automationName)}`;
 
   // 3. Already sent: a recipient's part is its place among them, from 1.
   const { rows: noted } = await pool.query<{ part: number }>(

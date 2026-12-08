@@ -117,6 +117,29 @@ test('a template is typed with field names in braces, kept by field id, and fill
   expect(Array.from(subjectLine('é'.repeat(300)))).toHaveLength(200);
 });
 
+test('a template filled under a limit makes no more than the limit and reads no value past it, and never cuts a character in half', () => {
+  const { maxBody } = AUTOMATION_LIMITS;
+  const parsed = parseTemplate('{Notes}'.repeat(Math.floor(maxBody / 7)), orders.fields);
+  if (!parsed.ok) throw new Error('the template did not parse');
+  expect(parsed.parts).toHaveLength(1428);
+  // Each value read is counted: filled whole, the template would read all 1,428 values and make 14 million characters.
+  let reads = 0;
+  const counted = (value: string) => new Proxy({ notes: value }, {
+    get: (t, k) => { reads += 1; return Reflect.get(t, k); },
+    getOwnPropertyDescriptor: (t, k) => { reads += 1; return Reflect.getOwnPropertyDescriptor(t, k); },
+  });
+  const filled = fillTemplate(parsed.parts, counted('x'.repeat(10_000)), 100_000);
+  expect([filled.length, filled === 'x'.repeat(100_000), reads <= 2 * 11]).toEqual([100_000, true, true]);
+  // Characters outside the basic plane count once each, and the last one is whole.
+  reads = 0;
+  const emoji = fillTemplate([{ t: 'a' }, ...parsed.parts], counted('\u{1F69C}'.repeat(5_000)), 100_000);
+  expect([Array.from(emoji).length, emoji.length, /[\ud800-\udbff]$/.test(emoji), emoji.endsWith('\u{1F69C}'), reads <= 2 * 21]).toEqual([100_000, 199_999, false, true, true]);
+  // Under the limit nothing is cut; with no limit, the whole.
+  expect(fillTemplate(parsed.parts.slice(0, 3), { notes: 'ab' }, 6)).toBe('ababab');
+  expect(fillTemplate(parsed.parts.slice(0, 3), { notes: 'ab' }, 5)).toBe('ababa');
+  expect(fillTemplate(parsed.parts.slice(0, 3), { notes: 'ab' })).toBe('ababab');
+});
+
 test('a trigger falls due by the wall clock of the account\'s time zone, once for each day, whatever the clocks do', () => {
   const six: Due = { kind: 'schedule', repeat: { every: 'day' }, at: '06:00', each: true };
   // 06:00 on 10 December in Los Angeles is 14:00 UTC.

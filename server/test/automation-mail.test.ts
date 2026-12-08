@@ -10,6 +10,20 @@ import { columnName, qualified, quoteIdent } from '../src/tenant/names.js';
 import { NOW, buildFarm, overdue, person, type Farm } from './farm.js';
 import { trackHarnesses } from './harness.js';
 
+// Every text an email is filled into, by its length: what a fill makes is counted, not how long it takes.
+const filled = vi.hoisted(() => ({ lengths: [] as number[] }));
+vi.mock('@shortline/shared/automations', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@shortline/shared/automations')>();
+  return {
+    ...actual,
+    fillTemplate: (...args: Parameters<typeof actual.fillTemplate>) => {
+      const text = actual.fillTemplate(...args);
+      filled.lengths.push(text.length);
+      return text;
+    },
+  };
+});
+
 const makeHarness = trackHarnesses();
 const quiet = { warn: () => undefined, error: () => undefined };
 const FOOTER = '\n\nSent by the automation "New work order" in the Farm app.';
@@ -203,6 +217,29 @@ test('a message is cut at 100,000 characters before the line saying what sent it
   await order(m, { [m.f.title]: 'x'.repeat(10_000) });
   await m.h.worker.drain();
   expect(m.h.mailer.sent.slice(before).map((s) => s.text)).toEqual([`${'x'.repeat(100_000)}${FOOTER}`]);
+});
+
+test('a message of thousands of placeholders over a long value is filled only to its limit: the body to 100,000 characters, the subject to one line of 200', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'New work order', mail(typed('foreman@example.com'), '{Title}'.repeat(28), `a${'{Title}'.repeat(1428)}`));
+  const before = m.h.mailer.sent.length;
+  const tractor = '\u{1F69C}';
+  await order(m, { [m.f.title]: tractor.repeat(5_000) });                             // 10,000 units of text, 5,000 characters
+  filled.lengths = [];
+  await m.h.worker.drain();
+  // Filled whole, the body alone would be 14 million units of text; neither fill made more than the limit.
+  expect(filled.lengths).toEqual([200_000, 199_999]);
+  const [sent] = m.h.mailer.sent.slice(before);
+  // 'a' and 99,999 tractors: the last one whole.
+  expect([sent!.subject, sent!.text]).toEqual([tractor.repeat(200), `a${tractor.repeat(99_999)}${FOOTER}`]);
+});
+
+test('a text in an address field that is not an address is repeated in the run\'s words only to its first 40 characters', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.orders, 'New work order', mail([{ kind: 'field', fieldId: m.f.foreman }]));
+  await order(m, { [m.f.foreman]: `Ask Dave in the shop about it, he knows ${'who to send it to '.repeat(5)}` });
+  await m.h.worker.drain();
+  expect(await last(m)).toEqual(['failed', ['failed: Foreman email holds "Ask Dave in the shop about it, he knows …", which is not an email address.']]);
 });
 
 test('a field renamed so that it can no longer be named in braces fails the run as needing changes, and nothing is sent', async () => {
