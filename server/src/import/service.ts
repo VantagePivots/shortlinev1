@@ -33,6 +33,7 @@ import { seenTable } from '../access/seen.js';
 import { automationsSetOffByAdding, automationsTold } from '../automations/service.js';
 import { importFitsText } from '@shortline/shared/billing';
 import { CapReached, counterOf, reserve, roomOf, whoIs } from '../billing/counts.js';
+import { requireOpen } from '../billing/gate.js';
 import { rollbackFailure, transactionOn, withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { csvCell } from '../export/csv.js';
@@ -640,6 +641,8 @@ export async function setSource(deps: ImportDeps, me: Caller, importId: string, 
   return plainly(deps.log, 'write', async () => {
     const row = await ownImport(deps, me, importId);
     const { ctx, table } = await placeOf(deps, me, row, 'write');
+    // A table's import is held by the store's own decision further on; a new table's has none, so it is asked here.
+    if (!table) requireOpen(ctx, 'design');
     refuseUnlessOpen(row.state);
     const body = isObject(raw) ? raw : {};
     if (body.sourceVersion !== row.source_version) throw sourceChanged();

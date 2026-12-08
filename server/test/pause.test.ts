@@ -1,5 +1,11 @@
+import type { ImportView } from '@shortline/shared/import';
 import { addAdmin } from '../src/apps/service.js';
+import { createForm } from '../src/forms/service.js';
+import { createRole } from '../src/roles/service.js';
+import { addNet, buildFarm } from './farm.js';
 import { upload } from './files.js';
+import { loadEntry } from './hauling.js';
+import { importing } from './importing.js';
 import { trackHarnesses, type Harness } from './harness.js';
 
 const makeHarness = trackHarnesses();
@@ -109,4 +115,57 @@ test('signing in, the people of the account and an invitation still work while i
   // The owner's App admin ticks are not gated either.
   const adminId = (await h.pool.query<{ user_id: string }>('select user_id from core.app_admins')).rows[0]!.user_id;
   expect((await f.call('DELETE', `/api/apps/${f.appId}/admins/${adminId}`)).statusCode).toBe(204);
+});
+
+test('a failed run cannot be run again while paused, and is still failed, ready to run again, once restored', async () => {
+  const m = await buildFarm(makeHarness);
+  await m.automate(m.loads, 'Add net to inventory', addNet(m));
+  await m.store.create(m.ctx, m.loads, { [m.f.ticket]: 'T-1', [m.f.unit]: m.r.north.id, [m.f.gross]: '80000.1', [m.f.tare]: '30000' });
+  await m.h.worker.drain();
+  await m.h.pool.query("update core.automation_runs set status = 'failed', note = 'It broke.'");
+  const call = as(m.h, m.cookie);
+  await setState(m.h, m.ctx.accountId, 'paused', 'unpaid');
+  const runId = (await m.h.pool.query('select id from core.automation_runs')).rows[0].id;
+  const res = await call('POST', `/api/automation-runs/${runId}/again`);
+  expect([res.statusCode, res.json().error.message]).toEqual([403, 'This account is paused because a payment failed, so nothing can be added or changed. Update the payment details on the Account page to carry on; everything is still here.']);
+  expect((await m.h.pool.query('select status, note from core.automation_runs')).rows).toEqual([{ status: 'failed', note: 'It broke.' }]);
+  await setState(m.h, m.ctx.accountId, 'active');
+  expect((await call('POST', `/api/automation-runs/${runId}/again`)).statusCode).toBe(200);
+});
+
+test('a form\'s save, an import\'s source, check and run, and a role\'s save are refused while paused; the owner seeing the app as a role is told the owner\'s words', async () => {
+  const i = await importing(makeHarness);
+  const { s } = i;
+  const call = as(s.h, s.cookie);
+  const form = await createForm(s.h.pool, s.store, s.ctx, s.loads.id, loadEntry(s));
+  const role = await createRole(s.h.pool, s.ctx, { name: 'Crew', tables: {} });
+  const onTable = await i.upload(i.file);
+  const onNew = await i.upload(i.file, 'weigh-ins.csv', `/api/apps/${s.ctx.appId}/imports`);
+  // Both are checked before the pause, so a run is the next thing asked of them.
+  const tChecked = (await i.check(onTable)).json() as ImportView;
+  const nChecked = (await call('POST', `/api/imports/${onNew.id}/check`, { newTable: onNew.newTable, sourceVersion: onNew.sourceVersion })).json() as ImportView;
+  expect([tChecked.state, nChecked.state]).toEqual(['checked', 'checked']);
+  await setState(s.h, s.ctx.accountId, 'paused', 'trial');
+  const walk: [Parameters<Call>[0], string, object?][] = [
+    ['POST', `/api/forms/${form.id}/records`, { values: {} }],
+    ['PATCH', `/api/forms/${form.id}/records/1`, { version: 1, values: {} }],
+    ['PUT', `/api/imports/${onTable.id}/source`, { sheet: 0, firstLineNames: true, sourceVersion: onTable.sourceVersion }],
+    ['PUT', `/api/imports/${onNew.id}/source`, { sheet: 0, firstLineNames: true, sourceVersion: onNew.sourceVersion }],
+    ['POST', `/api/imports/${onTable.id}/check`, { match: onTable.match, sourceVersion: onTable.sourceVersion }],
+    ['POST', `/api/imports/${onNew.id}/check`, { newTable: onNew.newTable, sourceVersion: onNew.sourceVersion }],
+    ['POST', `/api/imports/${onTable.id}/run`, { ready: tChecked.check!.ready, sourceVersion: tChecked.sourceVersion }],
+    ['POST', `/api/imports/${onNew.id}/run`, { ready: nChecked.check!.ready, sourceVersion: nChecked.sourceVersion }],
+    ['POST', `/api/apps/${s.ctx.appId}/roles`, { name: 'Office', tables: {} }],
+    ['PATCH', `/api/roles/${role.id}`, { name: 'Crew 2', tables: {} }],
+    ['DELETE', `/api/roles/${role.id}`],
+  ];
+  for (const [method, url, payload] of walk) {
+    const res = await call(method, url, payload);
+    expect([method, url, res.statusCode, res.json().error?.message]).toEqual([method, url, 403, MINE]);
+  }
+  expect((await s.h.pool.query('select count(*)::int as n from core.roles')).rows[0].n).toBe(1);
+  // The owner seeing the app as a role is the owner still: she is told what she can do, not to ask herself.
+  const seeing = await s.h.app.inject({ method: 'PATCH', url: `/api/apps/${s.ctx.appId}`, payload: { name: 'Yard' },
+    headers: { cookie: s.cookie, 'x-shortline-see-as': `${s.ctx.appId}/${role.id}` } });
+  expect([seeing.statusCode, seeing.json().error.message]).toEqual([403, MINE]);
 });

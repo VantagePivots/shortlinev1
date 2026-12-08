@@ -5,7 +5,7 @@ import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { AppError } from '../errors.js';
 import { personNameSql } from '../accounts/people.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
-import type { Paused } from '../billing/gate.js';
+import type { PausedFor } from '../billing/gate.js';
 import type { Pool } from '../db.js';
 import { appChanging, isUuid, notFound } from '../lib/common.js';
 import { storeError, type StoreLog } from '../records/store.js';
@@ -29,7 +29,7 @@ export interface MemberAccess { roleId: string; roleName: string; me: string; se
  * `member` is there exactly when `role` is 'member'; `paused` exactly while the account is paused. An owner's and an
  * admin's context of an account that is not paused has the four keys it has always had.
  */
-export interface AccessContext { userId: string; accountId: string; appId: string; role: Role; member?: MemberAccess; paused?: Paused }
+export interface AccessContext { userId: string; accountId: string; appId: string; role: Role; member?: MemberAccess; paused?: PausedFor }
 export interface SeeAs { appId: string; roleId: string; userId: string | null }
 /** The signed-in person as a request names them: what they ask to see an app as, and the request's log. */
 export interface Caller extends Me { seeAs?: SeeAs; log?: StoreLog }
@@ -131,7 +131,7 @@ export async function resolveAppContext(
 async function contextIn(pool: Pool, me: Caller, place: Place | undefined, opts: { now?: () => Date }): Promise<AccessContext> {
   const ctx = await contextOf(pool, me, place, opts);
   const owner = place?.paused_owner;
-  return typeof owner === 'string' && place?.paused_why ? { ...ctx, paused: { ownerName: owner, why: place.paused_why } } : ctx;
+  return typeof owner === 'string' && place?.paused_why ? { ...ctx, paused: { ownerName: owner, why: place.paused_why, owner: me.isOwner } } : ctx;
 }
 
 async function contextOf(pool: Pool, me: Caller, place: Place | undefined, opts: { now?: () => Date }): Promise<AccessContext> {

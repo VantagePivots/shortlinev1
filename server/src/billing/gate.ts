@@ -20,13 +20,16 @@ export async function pausedOf(q: Queryable, accountId: string): Promise<Paused 
   return rows[0] ? { ownerName: rows[0].owner_name, why: rows[0].why } : null;
 }
 
+/** A paused account as a request's context carries it: also whether the caller is the account's owner, whatever role they are seeing the app as. */
+export interface PausedFor extends Paused { owner: boolean }
+
 const refusal = (owner: boolean, paused: Paused) =>
   new AppError('forbidden', pausedRefusal(owner ? { owner: true } : { owner: false, ownerName: paused.ownerName }, paused.why));
 
 /** Refuses a write or a design change of a paused account (`forbidden`, `pausedRefusal`); `view` and `export` pass. */
 export function requireOpen(ctx: AccessContext, action: Action): void {
   if (!ctx.paused || action === 'view' || action === 'export') return;
-  throw refusal(ctx.role === 'owner', ctx.paused);
+  throw refusal(ctx.paused.owner, ctx.paused);
 }
 
 /** The same for a route with no app context: making an app. */

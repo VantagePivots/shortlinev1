@@ -7,6 +7,7 @@ import { AUTOMATION_LIMITS, RUN_MESSAGES, wallClock } from '@shortline/shared/au
 import { isRecordId } from '@shortline/shared/filter';
 import { authorize, isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
+import { requireOpen } from '../billing/gate.js';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { recordNames } from '../forms/service.js';
@@ -129,6 +130,7 @@ export async function runAgain(
   pool: Pool, store: RecordStore, ctx: AccessContext, runId: string, outbox: { queued(): void },
 ): Promise<RunEntry> {
   return plainlyAutomations(store.log, 'write', async () => {
+    requireOpen(ctx, 'design');
     // As reading it: to anyone who may not design the app the run is not there, so no one learns that a save of theirs
     // set an automation off. A designer seeing as a role is refused as every write is.
     if (!(await authorize(ctx, 'design', null)).allowed) throw isSeeingAs(ctx) ? seeingAsRefusal() : notFound();
