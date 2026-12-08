@@ -1155,7 +1155,14 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
       throw changed();
     }
     // Refused whole, before anything is read or taken, when the account has no room for every ready line.
-    await refuseIfNoRoom(deps, ctx, ready!);
+    const noFit = await noRoomNow(deps, ctx, ready!);
+    if (noFit) {
+      // The first send of this run may have added the file since this one began: that is what it answers, not a refusal.
+      const now = await ownRow(deps.pool, me, row.id);
+      if (!now) throw notFound();
+      if (now.state !== 'checked') return settled(now);
+      throw noFit;
+    }
     const numbers = numbersOf(row);
     const finder = new LinkFinder(deps.store, ctx);
     const judged = (line: SheetLine, made: Into) => judgeLine(line, made.columns, made.bulk.problems, made.fields, finder, numbers);
@@ -1282,10 +1289,10 @@ async function noRoom(deps: ImportDeps, ctx: AccessContext, ready: number): Prom
   return new AppError('forbidden', importFitsText({ ready, room, records, cap }, await whoIs(deps.pool, counterOf(ctx))));
 }
 
-/** Throws `noRoom` when the account has less room than the file has ready lines. */
-async function refuseIfNoRoom(deps: ImportDeps, ctx: AccessContext, ready: number): Promise<void> {
+/** `noRoom` when the account has less room than the file has ready lines; null when it fits. */
+async function noRoomNow(deps: ImportDeps, ctx: AccessContext, ready: number): Promise<AppError | null> {
   const { room } = await roomOf(deps.pool, ctx.accountId);
-  if (ready > room) throw await noRoom(deps, ctx, ready);
+  return ready > room ? noRoom(deps, ctx, ready) : null;
 }
 
 /** What a run adds into once its transaction is open: the table, the store's add for it, and the columns that go into its fields. */

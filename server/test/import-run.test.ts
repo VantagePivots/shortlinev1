@@ -979,3 +979,27 @@ test('a file that fits at its check is refused whole when another add took the r
   expect(await t.state(view.id)).toBe('checked');
   expect((await t.loads()).length).toBe(0);
 });
+
+test('a run sent again after the first one added the file answers what the first did, not that nothing was added', async () => {
+  const t = await setup();
+  const { s } = t;
+  await s.h.pool.query('update core.billing set record_cap = record_count + 3 where account_id = $1', [s.ctx.accountId]);
+  const view = (await t.check(await t.upload(t.file))).json() as ImportView;
+  expect(view.check).not.toHaveProperty('room');
+  // The first run goes through the whole of its work just before this one looks at the room, which it then finds is one.
+  const query = pg.Client.prototype.query;
+  let first: { statusCode: number } | null = null;
+  let inside = false;
+  vi.spyOn(pg.Client.prototype, 'query').mockImplementation(async function (this: pg.Client, ...args: unknown[]) {
+    const text = (typeof args[0] === 'string' ? args[0] : String((args[0] as { text?: unknown })?.text)).replace(/\s+/g, ' ').trim();
+    if (!inside && text === 'select plan, record_cap, record_count::text as records from core.billing where account_id = $1') {
+      inside = true;
+      first = await t.run(view, 2);
+    }
+    return (query as (...a: unknown[]) => unknown).apply(this, args);
+  } as typeof query);
+  const second = await t.run(view, 2);
+  expect(first!.statusCode).toBe(200);
+  expect([second.statusCode, second.json().state, second.json().result]).toMatchObject([200, 'imported', { added: 2 }]);
+  expect(await t.state(view.id)).toBe('imported');
+});
