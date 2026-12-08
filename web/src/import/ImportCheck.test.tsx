@@ -1136,3 +1136,12 @@ test('Check again and the problem file answered "not found" never show the serve
   expect(await screen.findByText(IMPORT_MESSAGES.gone)).toBeInTheDocument();
   expect(screen.queryByText(/Not found/)).toBeNull();
 });
+
+test('a file that would not fit says how many of its lines would, offers no Import, and holds its own Check again', async () => {
+  mockApi({ ...base, 'GET /api/imports/imp1': { body: { ...checkedImport, check: { ...checkedImport.check!, room: 1588 } } } });
+  renderApp(<App />, '/imports/imp1/check');
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    "Only 1,588 of these 3,988 lines would fit in the account's plan, so none can be imported yet. Import a smaller file, delete records you no longer need, or move up a plan.");
+  expect(screen.queryByRole('button', { name: /^Import/ })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Check again' })).toBeVisible();
+});

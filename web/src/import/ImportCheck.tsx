@@ -4,6 +4,7 @@ import { useIsMutating, useMutation, useMutationState, useQuery, useQueryClient,
 import {
   automationsText, checkedText, firstProblemsText, IMPORT_LIMITS, IMPORT_MESSAGES, importButtonText, linesText, problemText, roundedText, type ImportView,
 } from '@shortline/shared/import';
+import { importRoomText } from '@shortline/shared/billing';
 import { ApiFailure, refusedByServer } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { useBarPadding } from '../forms/FormEditor';
@@ -299,6 +300,8 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
 
   const importing = running || view.state === 'importing';
   const none = check.ready === 0;
+  // The account's plan cannot hold the ready lines: the server would refuse the run whole, so none is offered.
+  const noRoom = check.room !== undefined;
   // A read failed over the drawn view while the import runs, after a run whose end is not known, or as not found: the
   // page says it does not know, holds Import, and offers a read.
   const gone = unread !== null && importGone(unread.error);
@@ -333,7 +336,7 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
 
   function importReady() {
     // The mutation cache is asked, not the draw: a second press before the page draws again sends nothing.
-    if (none || !check || checkOut.current || asksRead || view.state === 'importing' || queryClient.isMutating({ mutationKey: runKey(id) }) > 0) return;
+    if (none || noRoom || !check || checkOut.current || asksRead || view.state === 'importing' || queryClient.isMutating({ mutationKey: runKey(id) }) > 0) return;
     setFailure(null);
     run.mutate({ ready: check.ready, version: view.sourceVersion });
   }
@@ -421,9 +424,15 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
             {failure.offer === 'back' ? <Link className="button" to={importPage(id)}>Back to matching</Link> : null}
           </div>
         ) : null}
+        {check.room !== undefined ? (
+          <div className="import-alert">
+            <p role="alert" className="form-alert">{importRoomText(check.ready, check.room)}</p>
+            <button type="button" onClick={() => fromAlert(() => void checkAgain())}>Check again</button>
+          </div>
+        ) : null}
         <p id={statusId} role="status" className="hint list-problem">{status}</p>
-        {/* With no line ready the server would refuse a run, so none is offered: the status says why. */}
-        {none ? null : (
+        {/* With no line ready, or no room for them, the server would refuse a run, so none is offered: the status or the alert says why. */}
+        {none || noRoom ? null : (
           <div className="actions">
             <button ref={button} type="button" className="primary" aria-describedby={importing ? statusId : undefined}
               onClick={importReady} {...holdProps(held)}>{importButtonText(check.ready)}</button>
