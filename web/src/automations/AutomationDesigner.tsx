@@ -159,10 +159,11 @@ function NoTables({ appId, takeFocus }: { appId: string; takeFocus: boolean }) {
 /**
  * What the page shows until a read has come: loading, not found, no access, or a failure to try again. A first read asked
  * again has no data and goes back to loading, so the failure `Try again` asks about stays on screen, its button held and
- * keeping focus, until the read is answered.
+ * keeping focus, until the read is answered. `fresh` is false while what the query holds was read before the page opened:
+ * it is not drawn, and the page waits for its own read as if it held nothing.
  */
-function waiting(query: UseQueryResult<unknown>, what: 'app' | 'automation', retried: Retried, name: string): ReactNode {
-  if (query.data) return null;
+function waiting(query: UseQueryResult<unknown>, what: 'app' | 'automation', retried: Retried, name: string, fresh = true): ReactNode {
+  if (query.data && fresh) return null;
   const asked = retried.asked[name];
   if (asked && query.isFetching) return <ReadFailure message={asked.message} at={asked.at} fetching retried onRetry={() => undefined} />;
   const code = codeOf(query.error);
@@ -224,12 +225,15 @@ function EditAutomationPage({ automationId }: { automationId: string }) {
   const retried = useRetried();
   // The server answers only someone who may design the automation's app; anyone else is told there is no such page.
   // The design, its `On` and its version are taken once, from the read drawn first: that read is made for this visit, never
-  // one kept from an earlier visit (the read is dropped as the page is left).
+  // one kept from an earlier visit, whatever read of it was made then. Once one has landed the designer stays drawn. Every
+  // read of it is dropped as the page is left.
   const view = useQuery({ queryKey: automationKey(automationId), queryFn: () => fetchAutomation(automationId), gcTime: 0 });
+  const readThisVisit = useRef(false);
+  if (view.isSuccess && view.isFetchedAfterMount) readThisVisit.current = true;
   const appId = view.data?.table.appId ?? '';
   const design = view.data !== undefined && designsApp(apps.data, appId);
   const tables = useTables(appId, design);
-  const waitView = waiting(view, 'automation', retried, 'automation');
+  const waitView = waiting(view, 'automation', retried, 'automation', readThisVisit.current);
   if (waitView || !view.data) return waitView;
   const waitApps = waiting(apps, 'app', retried, 'apps');
   if (waitApps || !apps.data) return waitApps;
@@ -239,7 +243,7 @@ function EditAutomationPage({ automationId }: { automationId: string }) {
   const { automation, table, timeZone } = view.data;
   return <Designer appId={appId} table={table} tables={tablesMap(tables.data, table)} list={tables.data} automation={automation} focusHeading={retried.retried} timeZone={timeZone}
     save={(input, version) => updateAutomation(automationId, { ...input.body, version })}
-    readAgain={() => queryClient.fetchQuery({ queryKey: automationKey(automationId), queryFn: () => fetchAutomation(automationId), staleTime: 0 })} />;
+    readAgain={() => queryClient.fetchQuery({ queryKey: automationKey(automationId), queryFn: () => fetchAutomation(automationId), staleTime: 0, gcTime: 0 })} />;
 }
 
 const appPage = (appId: string) => `/apps/${encodeURIComponent(appId)}`;

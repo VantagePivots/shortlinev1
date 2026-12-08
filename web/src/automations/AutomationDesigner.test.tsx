@@ -878,6 +878,35 @@ test('an automation opened again shows what is stored now, not what was read the
   expect(sent('PATCH')[0]).toMatchObject({ name: 'Close done!', enabled: false, version: 9 });
 });
 
+test('saved over another person\'s changes, left and opened again after a third save, it shows what is stored now', async () => {
+  const conflict = { status: 409, body: { error: { code: 'conflict', message: AUTOMATION_MESSAGES.changed } } };
+  mockApi({ ...base, 'PATCH /api/automations/au2': conflict });
+  renderApp(<App />, '/automations/au2/edit');
+  const user = userEvent.setup();
+  await user.click(await screen.findByLabelText('On'));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  const theirs = { ...closeDone, version: 9, name: 'Theirs' };
+  mockApi({ ...base, 'GET /api/automations/au2': { body: view(theirs) }, 'PATCH /api/automations/au2': { body: { ...closeDone, enabled: false, version: 10 } } });
+  await user.click(within(alert).getByRole('button', { name: 'Save over their changes' }));
+  await screen.findByRole('heading', { level: 2, name: 'Automations' });
+  // Saved elsewhere since: renamed, turned on, a later version. Its read is held, so nothing kept from before can be drawn meanwhile.
+  const now = { ...closeDone, name: 'Close done', enabled: true, version: 11 };
+  const gate = mockApiHolding({ ...base, 'GET /api/automations/au2': { body: view(now) }, 'PATCH /api/automations/au2': { body: { ...now, version: 12 } } },
+    'GET /api/automations/au2');
+  await user.click(screen.getByRole('link', { name: 'Edit Close finished work orders' }));
+  expect(await screen.findByText('Loading automation...')).toBeInTheDocument();
+  expect(screen.queryByLabelText('Automation name')).not.toBeInTheDocument();
+  gate.release();
+  const name = await screen.findByLabelText('Automation name');
+  expect(name).toHaveValue('Close done');
+  expect(screen.getByLabelText('On')).toBeChecked();
+  await user.type(name, '!');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(sent('PATCH')).toHaveLength(3));
+  expect(sent('PATCH')[2]).toMatchObject({ name: 'Close done!', enabled: true, version: 11 });
+});
+
 test('Save over their changes is unavailable while the design does not fit, so a press never leaves the page held', async () => {
   const conflict = { status: 409, body: { error: { code: 'conflict', message: AUTOMATION_MESSAGES.changed } } };
   mockApi({ ...base, 'PATCH /api/automations/au2': conflict });
