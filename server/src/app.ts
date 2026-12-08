@@ -11,6 +11,7 @@ import { registerRecordRoutes } from './records/routes.js';
 import { registerFormRoutes } from './forms/routes.js';
 import { registerAccountRoutes } from './accounts/routes.js';
 import { registerFileRoutes } from './files/routes.js';
+import { uploadReceiver } from './files/receive.js';
 import { registerReportRoutes } from './reports/routes.js';
 import { registerRoleRoutes } from './roles/routes.js';
 import { registerAutomationRoutes } from './automations/routes.js';
@@ -26,9 +27,9 @@ export interface AppDeps {
   config: Config;
   /** Where attached files' bytes are kept. */
   files: FileStore;
-  /** How long an upload may wait for more of its body (UPLOAD_IDLE_MS in files/routes.ts unless given). */
+  /** How long an upload may wait for more of its body (UPLOAD_IDLE_MS in files/receive.ts unless given). */
   uploadIdleMs?: number;
-  /** How long an upload may take in all (UPLOAD_DEADLINE_MS in files/routes.ts unless given). */
+  /** How long an upload may take in all (UPLOAD_DEADLINE_MS in files/receive.ts unless given). */
   uploadDeadlineMs?: number;
   /** Where a report's file is made before it is sent (the system's temporary directory unless given). */
   exportDir?: string;
@@ -122,7 +123,9 @@ export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstanc
   const outbox = deps.outbox ?? new Outbox(deps.pool);
   app.register(async (instance) => registerRecordRoutes(instance, { ...deps, outbox }));
   app.register(async (instance) => registerFormRoutes(instance, { ...deps, outbox }));
-  app.register(async (instance) => registerFileRoutes(instance, deps));
+  // One receiver for every upload, so a person's uploads at once are counted together, whatever they are sent for.
+  const receiver = uploadReceiver({ pool: deps.pool, files: deps.files, log: app.log, idleMs: deps.uploadIdleMs, deadlineMs: deps.uploadDeadlineMs });
+  app.register(async (instance) => registerFileRoutes(instance, { ...deps, receiver }));
   app.register(async (instance) => registerReportRoutes(instance, deps));
   app.register(async (instance) => registerRoleRoutes(instance, deps));
   app.register(async (instance) => registerAutomationRoutes(instance, { ...deps, outbox }));
