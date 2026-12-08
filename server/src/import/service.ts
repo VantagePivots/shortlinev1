@@ -147,6 +147,26 @@ export async function readSource(open: OpenSheet, sheet: number, firstLineNames:
   };
 }
 
+const noLines = (err: unknown): boolean => err instanceof AppError && err.message === IMPORT_MESSAGES.noLines;
+
+/**
+ * A file as it is first read: a CSV file's lines, or a workbook's first sheet that has lines (`readSource`), each sheet
+ * before it passed over when it has none. A workbook none of whose sheets has a line is `noSheetLines`; a CSV file with
+ * none is `noLines`. Any other refusal of a sheet is the file's.
+ */
+async function firstSource(open: OpenSheet): Promise<StoredSource> {
+  const base = { sheets: open.sheets, separator: open.separator };
+  if (open.sheets.length === 0) return { ...base, sheet: 0, ...await readSource(open, 0, null) };
+  for (let sheet = 0; sheet < open.sheets.length; sheet += 1) {
+    try {
+      return { ...base, sheet, ...await readSource(open, sheet, null) };
+    } catch (err) {
+      if (!noLines(err)) throw err;
+    }
+  }
+  throw refuse(IMPORT_MESSAGES.noSheetLines);
+}
+
 /**
  * Whether the person can find a table's records by their name: they see the field the records are named by, or the
  * table has none and its records are named alike for everyone. A name made of a field hidden from them is a name they
@@ -386,7 +406,7 @@ export async function mayImport(deps: ImportDeps, me: Caller, place: { tableId: 
 /**
  * Keeps a received file as an import of its uploader. Who may import, and into what, is asked again first, `at` being
  * what was asked before the body (which may take a long while) was read: a role changed meanwhile is the role as it is
- * now. Then, with a read slot, the file is opened and its first sheet read once, whole (`readSource`); then, for a
+ * now. Then, with a read slot, the file is opened and its first sheet that has lines read once, whole (`firstSource`); then, for a
  * table, the match proposed against the fields the person may write, or for a new table its fields proposed; then the
  * row. Anything that fails is thrown before the row is written, and the caller removes the file.
  */
@@ -398,7 +418,7 @@ export async function createImport(deps: ImportDeps, me: Caller, before: { ctx: 
     let source: StoredSource;
     try {
       const open = await openSheet(deps.files, fileKey(at.ctx.accountId, file.id), format);
-      source = { sheets: open.sheets, sheet: 0, separator: open.separator, ...await readSource(open, 0, null) };
+      source = await firstSource(open);
     } finally {
       release();
     }

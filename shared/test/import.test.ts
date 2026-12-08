@@ -77,6 +77,7 @@ test('every message a person sees is worded here', () => {
     tooManyLines: 'That sheet has more than 50,000 lines. Split it into smaller files.',
     tooManyColumns: "That sheet has more than 200 columns. Remove the columns you don't need and try again.",
     noLines: 'There are no lines to import there. Check that the file holds your records, or choose another sheet if it has more than one.',
+    noSheetLines: 'This workbook has no lines in any sheet.',
     sheet: 'Choose one of the sheets of this workbook',
     busy: 'Other files are being read right now. Try again in a moment.',
     gone: 'This import is no longer kept. Upload the file again.',

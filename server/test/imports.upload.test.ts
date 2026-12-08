@@ -129,11 +129,30 @@ test('the first lines are the first twenty, each as wide as the widest line, a l
   expect(view.source.sample[3]).toEqual(['3', `${'x'.repeat(200)}…`, 'extra']);
 });
 
+test('a workbook opens on its first sheet that has lines: an empty first sheet does not stop an import whose records are on the next', async () => {
+  const { s, tableUrl, appUrl, send } = await setup();
+  const cell = (ref: string, text: string) => `<c r="${ref}" t="inlineStr"><is><t>${text}</t></is></c>`;
+  const bytes = await workbook({ sheets: {
+    Sheet1: '', Names: `<row r="1">${cell('A1', 'Ticket')}</row>`,
+    Loads: `<row r="1">${cell('A1', 'Ticket')}${cell('B1', 'Notes')}</row><row r="2">${cell('A2', 'T-1')}${cell('B2', 'ok')}</row>`,
+    Later: `<row r="1">${cell('A1', 'Other')}</row><row r="2">${cell('A2', 'x')}</row>` } });
+  for (const url of [tableUrl, appUrl]) {
+    const res = await send(url, { name: 'loads.xlsx', bytes });
+    expect(res.statusCode).toBe(201);
+    expect(res.json().source).toMatchObject({ sheets: ['Sheet1', 'Names', 'Loads', 'Later'], sheet: 2, columns: ['Ticket', 'Notes'], lines: 1, sample: [['T-1', 'ok']] });
+  }
+  // A sheet chosen later that has no lines is still told so in the words for a sheet.
+  const view = (await send(tableUrl, { name: 'loads.xlsx', bytes })).json() as ImportView;
+  const res = await s.h.app.inject({ method: 'PUT', url: `/api/imports/${view.id}/source`, headers: { cookie: s.cookie }, payload: { sheet: 0, firstLineNames: true, sourceVersion: view.sourceVersion } });
+  expect([res.statusCode, res.json().error.message]).toEqual([422, M.noLines]);
+});
+
 test('a file that cannot be read is refused and nothing of it is kept, whatever is wrong with it; the next upload goes through', async () => {
   const { s, tableUrl, appUrl, send, nothingLeft, loads } = await setup();
   const ole = bytesOf([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1], 4096);
   const wide = csvOf(Array.from({ length: 201 }, (_, i) => `c${i}`), [Array.from({ length: 201 }, () => '1')]);
   const long = Buffer.from(`Ticket\n${'T\n'.repeat(IMPORT_LIMITS.maxLines + 1)}`);
+  const names = '<row r="1"><c r="A1" t="inlineStr"><is><t>Ticket</t></is></c></row>';
   const cases: [string, UploadFile, number, string][] = [
     ['an older Excel file', { name: 'loads.xls', bytes: ole }, 422, M.kind],
     ['an older Excel workbook under an .xlsx name, or one with a password', { name: 'loads.xlsx', bytes: ole }, 422, M.protected],
@@ -146,7 +165,8 @@ test('a file that cannot be read is refused and nothing of it is kept, whatever 
     ['201 columns', { name: 'wide.csv', bytes: wide }, 422, M.tooManyColumns],
     ['50,001 lines', { name: 'long.csv', bytes: long }, 422, M.tooManyLines],
     ['names and no lines', { name: 'names.csv', bytes: Buffer.from('Ticket,Net\n\n \n') }, 422, M.noLines],
-    ['a workbook whose sheet is empty', { name: 'empty.xlsx', bytes: await workbook({ sheets: { S: '' } }) }, 422, M.noLines],
+    ['a workbook whose sheet is empty', { name: 'empty.xlsx', bytes: await workbook({ sheets: { S: '' } }) }, 422, M.noSheetLines],
+    ['a workbook whose sheets are all empty or names only', { name: 'empty.xlsx', bytes: await workbook({ sheets: { S: '', T: names } }) }, 422, M.noSheetLines],
     ['no bytes', { name: 'empty.csv', bytes: new Uint8Array(0) }, 422, M.empty],
   ];
   for (const [what, file, status, message] of cases) {
