@@ -1,13 +1,13 @@
 import type { Me } from '@shortline/shared';
 import { FILE_LIMITS } from '@shortline/shared/files';
-import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ColumnMatch, type ImportView } from '@shortline/shared/import';
+import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ColumnMatch, type ImportView, tableNameTaken } from '@shortline/shared/import';
 import { authorize } from '../src/access/authorize.js';
 import type { FilesLog } from '../src/files/meta.js';
 import type { FileStore } from '../src/files/store.js';
 import { PROBLEM_NUMBER_CHARS, ReadSlots, checkImport, problemCell, runImport } from '../src/import/service.js';
 import { RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
-import { addField } from '../src/schema/service.js';
+import { addField, createTable } from '../src/schema/service.js';
 import { columnName, fileKey, qualified } from '../src/tenant/names.js';
 import { blobNames, expectFilesAgree, gate, queuedIds } from './files.js';
 import { trackHarnesses } from './harness.js';
@@ -99,6 +99,38 @@ test('a cell of a minus, a digit, a point and a long run of zeros is written to 
   // Written as text, with the guard text that begins with a minus has; a short negative number is still a number.
   const { res } = await problemLines(view);
   expect(res.payload.endsWith(`,-120,,,'${long}\r\n`)).toBe(true);
+});
+
+test('crafted bodies are answered in the words of what they got wrong, never as a file that can\'t be read: a skipped column\'s name is kept only when it could be a name, and a number past what a count can be matches nothing', async () => {
+  const { s, upload, call } = await setup();
+  const fresh = await upload(csvOf(['Ticket', 'Tons', 'Notes'], [['T-1', '1', 'a'], ['T-2', '2', 'b']]), 'Deliveries.csv', `/api/apps/${s.ctx.appId}/imports`);
+  const fields = (skipped: unknown) => [{ column: 0, skip: false, name: 'Ticket', kind: 'text' }, { column: 1, skip: false, name: 'Tons', kind: 'number' },
+    { column: 2, skip: true, name: skipped, kind: 'text' }];
+  for (const [skipped, kept] of [['a\u0000b', ''], ['x'.repeat(100_000), ''], [{ name: 'Notes' }, ''], [' Notes ', 'Notes'], ['Notes', 'Notes']] as const) {
+    const res = await call('POST', `/api/imports/${fresh.id}/check`, { newTable: { name: 'Deliveries', fields: fields(skipped) }, sourceVersion: fresh.sourceVersion });
+    expect([res.statusCode, res.json().newTable?.fields[2]]).toEqual([200, { column: 2, skip: true, name: kept, kind: 'text' }]);
+  }
+  // A version or a count past the integer range, sent while the import is being added, is no version or count of it.
+  await s.h.pool.query(`update core.imports set state = 'importing' where id = $1`, [fresh.id]);
+  const runner = await s.h.pool.connect();
+  try {
+    await runner.query('select pg_advisory_lock(hashtextextended($1, 0))', [`import:${fresh.id}`]);
+    for (const body of [{ ready: 2, sourceVersion: 2 ** 40 }, { ready: 2 ** 40, sourceVersion: fresh.sourceVersion }, { ready: -2, sourceVersion: -1 }]) {
+      const res = await call('POST', `/api/imports/${fresh.id}/run`, body);
+      expect([res.statusCode, res.json().error]).toEqual([409, { code: 'conflict', message: M.importing }]);
+    }
+    await runner.query('select pg_advisory_unlock(hashtextextended($1, 0))', [`import:${fresh.id}`]);
+  } finally {
+    runner.release();
+  }
+});
+
+test('a new table\'s name is refused at Check in the words the designer uses for a name taken', async () => {
+  const { s, upload, call } = await setup();
+  const fresh = await upload(csvOf(['Ticket'], [['T-1']]), 'Loads.csv', `/api/apps/${s.ctx.appId}/imports`);
+  const res = await call('POST', `/api/imports/${fresh.id}/check`, { newTable: { name: 'loads', fields: [{ column: 0, skip: false, name: 'Ticket', kind: 'text' }] }, sourceVersion: fresh.sourceVersion });
+  expect([res.statusCode, res.json().error.fields]).toEqual([422, { name: tableNameTaken('loads') }]);
+  await expect(createTable(s.h.pool, s.ctx, 'Loads')).rejects.toMatchObject({ code: 'conflict', message: tableNameTaken('Loads') });
 });
 
 test('a link column finds its record by name whatever its capitals and spaces, or by a chosen field; two records of one name are a problem that says how many; each text is asked of the store once', async () => {
@@ -501,7 +533,7 @@ test('a problem file is stored with a cap: one that would pass it refuses the ch
   };
   const body = { match: view.match, sourceVersion: view.sourceVersion };
   const deps = { pool: s.h.pool, log: quiet, store: s.store, reads: new ReadSlots() };
-  await expect(checkImport({ ...deps, files: capped }, me, view.id, body)).rejects.toMatchObject({ code: 'invalid', message: M.unreadable });
+  await expect(checkImport({ ...deps, files: capped }, me, view.id, body)).rejects.toMatchObject({ code: 'invalid', message: M.problemsTooLarge });
   expect(caps).toEqual([4 * 20_971_520]);
   // A problem file's claim is any upload's: it falls due no sooner than the import stops being kept.
   expect(FILE_LIMITS.pendingHours).toBeGreaterThanOrEqual(IMPORT_LIMITS.keptHours);
@@ -538,6 +570,6 @@ test('a link whose table\'s record name is hidden from the importer is not offer
   const now = (await call('GET', `/api/imports/${theirs.id}`, undefined, hider.cookie)).json() as ImportView;
   const after = now.target as typeof target;
   expect(after.fields.some((f) => f.id === s.f.unit)).toBe(false);
-  expect(after.cannot).toContainEqual({ name: 'Farm unit', why: M.readOnly });
+  expect(after.cannot).toContainEqual({ name: 'Farm unit', why: M.notFindable });
   expect(now.match![2]).toEqual({ column: 2, fieldId: null, by: null });
 });

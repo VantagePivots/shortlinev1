@@ -115,6 +115,8 @@ test('every message a person sees is worded here', () => {
     choiceTooLong: "A value in this column is longer than 80 characters, so it can't be a choice list. Make it text.",
     outOfSight: "Your role would not let you see this record once it was added, so it can't be imported",
     noChoices: 'This column has no values to make choices from. Choose another kind for it, or leave it out.',
+    problemsTooLarge: 'There are too many lines with problems to put in one file. Match the columns so that fewer lines have problems, or split the file into smaller files.',
+    notFindable: "its records can't be found by a name you can see",
   });
   expect(PROBLEM_COLUMNS).toEqual({ line: 'Line in file', problem: 'What to fix' });
   expect(BY_RECORD_NAME).toBe('Its name');

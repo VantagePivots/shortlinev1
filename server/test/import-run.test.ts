@@ -1,13 +1,13 @@
 import pg from 'pg';
 import type { Me } from '@shortline/shared';
-import { IMPORT_MESSAGES as M, type ImportView } from '@shortline/shared/import';
+import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ImportView } from '@shortline/shared/import';
 import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { setMemberRole } from '../src/accounts/people.js';
 import { authorize } from '../src/access/authorize.js';
 import { addAdmin } from '../src/apps/service.js';
 import type { FilesLog } from '../src/files/meta.js';
 import { importLock, ReadSlots, runImport } from '../src/import/service.js';
-import { type BulkAdd, RecordStore } from '../src/records/store.js';
+import { BULK_BATCH, type BulkAdd, RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
 import { deleteField, listTables, updateField } from '../src/schema/service.js';
 import { qualified } from '../src/tenant/names.js';
@@ -504,6 +504,36 @@ test('a role holder imports under their own rights: the lines their role would n
   expect([await state(mine.id), (await loads()).length]).toEqual(['checked', 2]);
 });
 
+test('the lines are added in batches the record store takes, whatever the import\'s own batch is set to', async () => {
+  const { upload, check, run, count } = await setup();
+  const lines = Array.from({ length: 1200 }, (_, i) => [`T-${i}`, '2025-10-03', 'North 40', 'Truck 1', String(80000 + i), '30000', '', '', '']);
+  const checked = (await check(await upload(csvOf(NAMES, lines)))).json() as ImportView;
+  const limits = IMPORT_LIMITS as { batch: number };
+  const was = limits.batch;
+  limits.batch = BULK_BATCH + 100;
+  try {
+    expect((await run(checked, 1200)).json().result).toMatchObject({ added: 1200 });
+  } finally {
+    limits.batch = was;
+  }
+  expect(await count()).toBe(1200);
+});
+
+test('a new table from a file is refused to one who may not design the app before anything is read or claimed', async () => {
+  const { s, deliveries, state, me } = await setup();
+  const person = await holder(s.h, { cookie: s.cookie, ctx: s.ctx }, 'office@example.com', { [s.units.id]: rule(), [s.trucks.id]: rule(), [s.loads.id]: rule({ add: true }) });
+  await addAdmin(s.h.pool, s.ctx.appId, person.userId);
+  const theirs = await deliveries(DELIVERED, 'Deliveries', person.cookie);
+  await setMemberRole(s.h.pool, s.ctx, person.userId, { role: person.roleId });
+  const them: Me = { ...me, userId: person.userId, email: 'office@example.com', isOwner: false };
+  // The account is reading a file already: the right to design is asked first, so the answer is that, not that files are being read.
+  const reading = new ReadSlots();
+  reading.take(s.ctx.accountId);
+  await expect(runImport({ pool: s.h.pool, files: s.h.files, log: quiet, store: s.store, reads: reading }, them, theirs.id, { ready: 2, sourceVersion: theirs.sourceVersion }))
+    .rejects.toMatchObject({ code: 'forbidden', message: "You don't have access to this app" });
+  expect(await state(theirs.id)).toBe('checked');
+});
+
 test('a file is kept for its run however late in its day the run starts', async () => {
   const { s, upload, check, run, file } = await setup();
   const view = await upload(file);
@@ -587,9 +617,20 @@ test('a new table from a file sent twice at once is made once; two imports makin
   const [one, two] = [await deliveries(DELIVERED, 'Sales'), await deliveries(DELIVERED, 'Sales')];
   const [objects, fields] = [await schemaObjects(), await allFields()];
   // One account reads one file at a time in a server process: the two runs are two processes' (a read slot each).
-  const inProcess = (view: ImportView) => runImport({ pool: s.h.pool, files: s.h.files, log: quiet, store: s.store, reads: new ReadSlots() }, me, view.id,
+  // Each run is held once its table is made, until the other is seen waiting on it: the two overlap.
+  const tableMade = gate();
+  class Waits extends RecordStore {
+    override async bulkAdd(...a: Parameters<RecordStore['bulkAdd']>): Promise<BulkAdd> {
+      await vi.waitFor(async () => expect(await lockWaits(s.h)).toBeGreaterThanOrEqual(1), { timeout: 10_000 });
+      tableMade.release();
+      return super.bulkAdd(...a);
+    }
+  }
+  const waits = new Waits(s.h.pool, authorize);
+  const inProcess = (view: ImportView) => runImport({ pool: s.h.pool, files: s.h.files, log: quiet, store: waits, reads: new ReadSlots() }, me, view.id,
     { ready: 2, sourceVersion: view.sourceVersion }).catch((err: unknown) => err);
   const raced = await Promise.all([inProcess(one), inProcess(two)]);
+  await tableMade.held;
   const won = raced.find((r) => !(r instanceof Error)) as ImportView;
   expect(raced.filter((r) => r instanceof Error)).toMatchObject([
     { code: 'invalid', message: 'Some fields need attention', fields: { name: 'A table named "Sales" already exists' } }]);

@@ -86,8 +86,9 @@ export function checkedNewTable(raw: unknown, columns: readonly string[]): NewTa
       const key = `fields.${column}`;
       const kind = (NEW_FIELD_KINDS as readonly unknown[]).includes(entry.kind) ? entry.kind as NewFieldKind : null;
       if (entry.skip === true) {
-        // A skipped column's name and kind are kept as the page sent them, and asked nothing.
-        fields.push({ column, skip: true, name: typeof entry.name === 'string' ? entry.name : '', kind: kind ?? 'text' });
+        // A skipped column's kind is kept as the page sent it, and its name when it could be a field's (else none): asked nothing.
+        const named = checkName(entry.name, 'Field');
+        fields.push({ column, skip: true, name: 'name' in named ? named.name : '', kind: kind ?? 'text' });
         continue;
       }
       const checked = checkName(entry.name, 'Field');

@@ -23,7 +23,7 @@ import { cleanFileName, FILE_UNREADABLE, fileExtension, type FileKind } from '@s
 import {
   BY_RECORD_NAME, type ColumnMatch, CSV_SEPARATORS, type CsvSeparator, type ImportCheck, type ImportField, type ImportFormat, type ImportResult, type ImportState,
   type ImportProblem, type ImportView, type NewFieldKind, type NewTable, IMPORT_LIMITS, IMPORT_MESSAGES, importableFields, type ImportableType,
-  moreProblemsText, PROBLEM_COLUMNS, problemText,
+  moreProblemsText, PROBLEM_COLUMNS, problemText, tableNameTaken,
 } from '@shortline/shared/import';
 import { isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext, type Caller } from '../access/context.js';
@@ -40,7 +40,7 @@ import { FileMissing, type FileStore, FileTooLarge, type ReadFile } from '../fil
 import { plainly, type PlainWords } from '../forms/service.js';
 import { appChanging, isUuid, notFound, pgCode } from '../lib/common.js';
 import { labelField } from '../records/readPlan.js';
-import type { BulkAdd, RecordStore } from '../records/store.js';
+import { BULK_BATCH, type BulkAdd, type RecordStore } from '../records/store.js';
 import { validateRecordInput } from '../records/validate.js';
 import { getTable, getTables } from '../schema/load.js';
 import { addField, createTable, designError, requireDesign } from '../schema/service.js';
@@ -287,7 +287,7 @@ async function targetOf(deps: ImportDeps, ctx: AccessContext, table: TableDef, b
     }
     const linked = await appTable(deps, ctx, (f.config as LinkConfig | null)?.targetTableId ?? '');
     if (!linked) {
-      cannot.push({ name: f.name, why: IMPORT_MESSAGES.readOnly });
+      cannot.push({ name: f.name, why: IMPORT_MESSAGES.notFindable });
       continue;
     }
     let seen: TableDef;
@@ -301,7 +301,7 @@ async function targetOf(deps: ImportDeps, ctx: AccessContext, table: TableDef, b
       ...(namedFor(linked, seen) ? [{ fieldId: null, name: BY_RECORD_NAME }] : []),
       ...seen.fields.filter((x) => x.type === 'text' || x.type === 'choice').sort((a, b) => a.position - b.position).map((x) => ({ fieldId: x.id, name: x.name })),
     ];
-    if (by.length === 0) cannot.push({ name: f.name, why: IMPORT_MESSAGES.readOnly });
+    if (by.length === 0) cannot.push({ name: f.name, why: IMPORT_MESSAGES.notFindable });
     else fields.push({ ...field, link: { tableName: seen.name, by } });
   }
   const position = new Map(table.fields.map((f: FieldDef) => [f.name, f.position]));
@@ -740,7 +740,10 @@ function problemRow(line: number, said: readonly ImportProblem[], cells: readonl
   return [{ t: 'number', v: String(line) }, { t: 'text', v: shown.join('; ') }, ...Array.from({ length: width }, (_, i) => problemCell(cells[i] ?? null))];
 }
 
-/** The import's lines of records, `IMPORT_LIMITS.batch` at a time: its names line and its blank lines left out, as `readSource` counts them. */
+/** Lines read, checked and added at a time: the import's own batch, never more than the record store adds in one call. */
+const BATCH = Math.min(IMPORT_LIMITS.batch, BULK_BATCH);
+
+/** The import's lines of records, `BATCH` at a time: its names line and its blank lines left out, as `readSource` counts them. */
 async function* batchesOf(deps: ImportDeps, accountId: string, row: ImportRow): AsyncGenerator<SheetLine[]> {
   const open = await openImport(deps, accountId, row.id, row.format, row.source.separator ?? undefined);
   let names = row.source.firstLineNames;
@@ -752,7 +755,7 @@ async function* batchesOf(deps: ImportDeps, accountId: string, row: ImportRow): 
       continue;
     }
     batch.push(line);
-    if (batch.length === IMPORT_LIMITS.batch) {
+    if (batch.length >= BATCH) {
       yield batch;
       batch = [];
     }
@@ -832,7 +835,7 @@ async function writeProblemLines(header: string[], rows: AsyncIterable<ExportCel
 
 /**
  * Writes the problem file's lines, as `rows` gives them, to the file store under `key`, separated by `separator`
- * (`writeProblemLines`) through a `PassThrough`. A file that would pass `PROBLEM_FILE_BYTES` is `unreadable`; when the
+ * (`writeProblemLines`) through a `PassThrough`. A file that would pass `PROBLEM_FILE_BYTES` is `problemsTooLarge`; when the
  * lines fail, the store is stopped and their failure is thrown.
  */
 async function writeProblemFile(files: FileStore, key: string, header: string[], rows: AsyncIterable<ExportCell[]>, separator: CsvSeparator): Promise<void> {
@@ -844,7 +847,7 @@ async function writeProblemFile(files: FileStore, key: string, header: string[],
   const [wrote, stored] = await Promise.allSettled([written, files.put(key, pass, PROBLEM_FILE_BYTES)]);
   // The store's own failure, rather than the writer's, when the store stopped first.
   if (stored.status === 'rejected' && (wrote.status === 'fulfilled' || wrote.reason !== stored.reason)) {
-    if (stored.reason instanceof FileTooLarge) throw refuse(IMPORT_MESSAGES.unreadable);
+    if (stored.reason instanceof FileTooLarge) throw refuse(IMPORT_MESSAGES.problemsTooLarge);
     throw stored.reason;
   }
   if (wrote.status === 'rejected') throw wrote.reason;
@@ -860,7 +863,7 @@ async function writeProblemFile(files: FileStore, key: string, header: string[],
  * compare-and-set on the version, the state and that number in the statement that reads the import, so a check made
  * for a reading of the file that has since changed, of an import a run has since claimed, or overtaken by a check that
  * began after it (`checkedSince`), is refused and writes nothing. The lines with a problem are written, as they are judged, to a new problem file (a
- * file larger than `PROBLEM_FILE_BYTES` refuses the check, `unreadable`); the row then names it, and the one it named
+ * file larger than `PROBLEM_FILE_BYTES` refuses the check, `problemsTooLarge`); the row then names it, and the one it named
  * before is removed at once. A check that finds no problem line, or that throws or is refused once the file was begun, removes
  * the file it began.
  */
@@ -887,7 +890,7 @@ export async function checkImport(deps: ImportDeps, me: Caller, importId: string
       const newTable = checkedNewTable(body.newTable, names);
       await requireDesign(ctx, null);
       const taken = await deps.pool.query('select 1 from core.tables where app_id = $1 and lower(name) = lower($2)', [ctx.appId, newTable.name]);
-      if ((taken.rowCount ?? 0) > 0) throw new AppError('invalid', 'Some fields need attention', { name: `A table named "${newTable.name}" already exists` });
+      if ((taken.rowCount ?? 0) > 0) throw new AppError('invalid', 'Some fields need attention', { name: tableNameTaken(newTable.name) });
       setup = { newTable };
       judging = judgingNewTable(newTable, names);
     }
@@ -986,8 +989,10 @@ const notChecked = () => new AppError('conflict', IMPORT_MESSAGES.notChecked);
 const noneReady = () => new AppError('conflict', IMPORT_MESSAGES.noneReady);
 const changed = () => new AppError('conflict', IMPORT_MESSAGES.changed);
 
-/** A whole number as a body sent it, or null: anything else is a number that matches nothing. */
-const wholeNumber = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) ? v : null);
+/** The most a stored count or version can be (Postgres's `integer`). */
+const MAX_INT = 2_147_483_647;
+/** A whole number as a body sent it, from 0 to `MAX_INT`, or null: anything else is a number that matches nothing. */
+const wholeNumber = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= MAX_INT ? v : null);
 
 /**
  * Why a run of an import in this state, sent for this reading of its file with this number of ready lines, cannot go

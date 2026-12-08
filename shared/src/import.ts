@@ -157,6 +157,8 @@ export const IMPORT_MESSAGES = {
   choiceTooLong: `A value in this column is longer than ${IMPORT_LIMITS.maxChoiceChars} characters, so it can't be a choice list. Make it text.`,
   outOfSight: "Your role would not let you see this record once it was added, so it can't be imported",
   noChoices: 'This column has no values to make choices from. Choose another kind for it, or leave it out.',
+  problemsTooLarge: 'There are too many lines with problems to put in one file. Match the columns so that fewer lines have problems, or split the file into smaller files.',
+  notFindable: "its records can't be found by a name you can see",
 } as const;
 
 /** How a CSV file was read, in words. */
@@ -165,6 +167,9 @@ export const SEPARATOR_TEXT: Record<CsvSeparator, string> = {
   ';': 'Values in this file are separated by semicolons.',
   '\t': 'Values in this file are separated by tabs.',
 };
+
+/** A new table's name already taken in its app, as the designer says it: `A table named "Deliveries" already exists`. */
+export const tableNameTaken = (name: string): string => `A table named "${name}" already exists`;
 
 /** `matches no record in Farm Units`; `matches 3 records in Farm Units`. */
 export const linkProblem = (matches: number, tableName: string): string =>
