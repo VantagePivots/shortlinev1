@@ -1,0 +1,376 @@
+import pg from 'pg';
+import type { Me } from '@shortline/shared';
+import { IMPORT_MESSAGES as M, type ImportView } from '@shortline/shared/import';
+import { authorize } from '../src/access/authorize.js';
+import type { FilesLog } from '../src/files/meta.js';
+import { importLock, ReadSlots, runImport } from '../src/import/service.js';
+import { type BulkAdd, RecordStore } from '../src/records/store.js';
+import { updateRole } from '../src/roles/service.js';
+import { deleteField, updateField } from '../src/schema/service.js';
+import { qualified } from '../src/tenant/names.js';
+import { expectFilesAgree, gate } from './files.js';
+import { trackHarnesses } from './harness.js';
+import { NAMES, holder, importing, rule } from './importing.js';
+import { watchConnections } from './reporting.js';
+import { csvOf, exported } from './sheets.js';
+
+const makeHarness = trackHarnesses();
+const quiet: FilesLog = { warn: () => undefined, error: () => undefined };
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+async function setup() {
+  const base = await importing(makeHarness);
+  const { s, call } = base;
+  const run = (view: ImportView, ready: number, cookie = s.cookie) =>
+    call('POST', `/api/imports/${view.id}/run`, { ready, sourceVersion: view.sourceVersion }, cookie);
+  const loads = async () => (await s.store.list(s.ctx, s.loads, { limit: 200 })).items;
+  /** A load as its values, in the order of the file's columns, then its net weight. */
+  const values = (r: Awaited<ReturnType<typeof loads>>[number]) => [
+    r.values[s.f.ticket], r.values[s.f.date], (r.values[s.f.unit] as { label: string }).label, (r.values[s.f.truck] as { label: string }).label,
+    r.values[s.f.gross], r.values[s.f.tare], r.values[base.paid], r.values[base.grade], r.values[s.f.notes], r.values[s.f.net]];
+  const me: Me = { userId: s.ctx.userId, email: 'x@example.com', accountId: s.ctx.accountId, accountName: 'Test Farm', isOwner: true };
+  const state = async (id: string) => (await s.h.pool.query<{ state: string }>('select state from core.imports where id = $1', [id])).rows[0]?.state;
+  return { ...base, run, loads, values, me, state };
+}
+
+test('Import adds exactly the ready lines, as the person, each value as its field holds it; the answer says how many, and the import is finished', async () => {
+  const { s, upload, check, run, loads, values, call, file } = await setup();
+  const view = await upload(file);
+  await check(view);
+  const res = await run(view, 2);
+  expect(res.statusCode).toBe(200);
+  expect(res.json()).toMatchObject({ id: view.id, state: 'imported', check: { ready: 2, problemLines: 5 }, result: { added: 2, tableId: s.loads.id, tableName: 'Loads' } });
+  expect((await loads()).map(values)).toEqual([
+    ['T-1', '2025-10-03', 'North 40', 'Truck 1', 80140, 30020, true, 'No. 2', 'ok', 50120],
+    ['T-5', '2025-10-03', 'South 80', 'Truck 2', -120, 0.123457, true, 'No. 1', '=SUM(1)', -120.123457]]);
+  const by = await s.h.pool.query(`select distinct created_by::text as made, updated_by::text as changed from ${qualified(s.ctx.accountId, s.loads.id)}`);
+  expect(by.rows).toEqual([{ made: s.ctx.userId, changed: s.ctx.userId }]);
+  expect((await call('GET', `/api/imports/${view.id}`)).json()).toEqual(res.json());
+  // The problem file is still there for the lines that were not added.
+  expect((await call('GET', `/api/imports/${view.id}/problems`)).statusCode).toBe(200);
+  await expectFilesAgree(s.h);
+});
+
+test('Import sent twice at once adds once: the second is answered the finished import or told the import is being added, and sent again later answers what the first did', async () => {
+  const { upload, check, run, loads, call, file } = await setup();
+  const view = await upload(file);
+  const checked = (await check(view)).json() as ImportView;
+  const both = await Promise.all([run(checked, 2), run(checked, 2)]);
+  const done = both.filter((r) => r.statusCode === 200);
+  expect(done.length).toBeGreaterThanOrEqual(1);
+  for (const r of both) {
+    if (r.statusCode === 200) expect(r.json()).toEqual(done[0]!.json());
+    else expect([r.statusCode, r.json().error]).toEqual([409, { code: 'conflict', message: M.importing }]);
+  }
+  expect(await loads()).toHaveLength(2);
+  const later = await run(checked, 2);
+  expect([later.statusCode, later.json()]).toEqual([200, done[0]!.json()]);
+  expect((await call('GET', `/api/imports/${view.id}`)).json()).toEqual(done[0]!.json());
+  expect(await loads()).toHaveLength(2);
+});
+
+test('nothing is added before a check, with a number the check did not give, for another reading of the file, or by anyone but the uploader', async () => {
+  const { s, upload, check, run, loads, call, file, me, state } = await setup();
+  const view = await upload(file);
+  const early = await run(view, 2);
+  expect([early.statusCode, early.json().error]).toEqual([409, { code: 'conflict', message: M.notChecked }]);
+  await check(view);
+  for (const ready of [3, 0, '2', null, 2.5, undefined]) {
+    const res = await call('POST', `/api/imports/${view.id}/run`, { ready, sourceVersion: view.sourceVersion });
+    expect([ready, res.statusCode, res.json().error]).toEqual([ready, 409, { code: 'conflict', message: M.changed }]);
+  }
+  // A body made for no reading of the file, or for another, is refused before its number is looked at.
+  for (const sourceVersion of [undefined, null, '1', view.sourceVersion + 1, 1.5]) {
+    const res = await call('POST', `/api/imports/${view.id}/run`, { ready: 2, sourceVersion });
+    expect([sourceVersion, res.statusCode, res.json().error]).toEqual([sourceVersion, 409, { code: 'conflict', message: M.sourceChanged }]);
+  }
+  for (const body of [undefined, {}, [2]]) {
+    expect((await call('POST', `/api/imports/${view.id}/run`, body)).json().error).toEqual({ code: 'conflict', message: M.sourceChanged });
+  }
+  const stranger = await s.h.signUpVerified();
+  expect((await call('POST', `/api/imports/${view.id}/run`, { ready: 2, sourceVersion: view.sourceVersion }, stranger.cookie)).statusCode).toBe(404);
+  const noAdd = new RecordStore(s.h.pool, async (ctx, action, tableId) => ({ ...(await authorize(ctx, action, tableId)), allowed: action !== 'add' }));
+  await expect(runImport({ pool: s.h.pool, files: s.h.files, log: quiet, store: noAdd, reads: new ReadSlots() }, me, view.id, { ready: 2, sourceVersion: view.sourceVersion }))
+    .rejects.toMatchObject({ code: 'forbidden' });
+  // The server reading two files already: nothing is claimed.
+  const full = new ReadSlots();
+  full.take();
+  full.take();
+  await expect(runImport({ pool: s.h.pool, files: s.h.files, log: quiet, store: s.store, reads: full }, me, view.id, { ready: 2, sourceVersion: view.sourceVersion }))
+    .rejects.toMatchObject({ code: 'busy', message: M.busy });
+  expect(await state(view.id)).toBe('checked');
+  // A change of how the file is read undoes the check.
+  const again = (await call('PUT', `/api/imports/${view.id}/source`, { sheet: 0, firstLineNames: true, sourceVersion: view.sourceVersion })).json() as ImportView;
+  expect(again.sourceVersion).toBe(view.sourceVersion + 1);
+  expect((await run(view, 2)).json().error).toEqual({ code: 'conflict', message: M.sourceChanged });
+  expect((await run(again, 2)).json().error).toEqual({ code: 'conflict', message: M.notChecked });
+  expect(await loads()).toEqual([]);
+});
+
+test('a check that found no ready line has nothing to import: the import stays checked', async () => {
+  const { upload, check, run, loads, state } = await setup();
+  const view = await upload(csvOf(NAMES, [['T-1', 'soon', 'North 40', 'Truck 1', '1', '1', '', '', '']]));
+  expect((await check(view)).json().check).toMatchObject({ ready: 0, problemLines: 1 });
+  const res = await run(view, 0);
+  expect([res.statusCode, res.json().error]).toEqual([409, { code: 'conflict', message: M.notChecked }]);
+  expect([await state(view.id), await loads()]).toEqual(['checked', []]);
+});
+
+test('a record the lines link to is deleted after the check, or a choice is taken off its field: nothing is added, the person is told to check again, and the second check is right', async () => {
+  const { s, grade, upload, check, run, loads, file, state } = await setup();
+  const view = await upload(file);
+  await check(view);
+  await s.store.delete(s.ctx, s.trucks, s.r.truck2.id);
+  const res = await run(view, 2);
+  expect([res.statusCode, res.json().error]).toEqual([409, { code: 'conflict', message: M.changed }]);
+  expect([await loads(), await state(view.id)]).toEqual([[], 'checked']);
+  const again = (await check(view)).json() as ImportView;
+  expect(again.check).toMatchObject({ ready: 1, problemLines: 6 });
+  // The one ready line holds the grade `no. 2`: without that choice it is ready no longer.
+  await updateField(s.h.pool, s.ctx, grade, { options: ['No. 1'] });
+  expect((await run(again, 1)).json().error).toEqual({ code: 'conflict', message: M.changed });
+  expect(await loads()).toEqual([]);
+  await updateField(s.h.pool, s.ctx, grade, { options: ['No. 1', 'No. 2'] });
+  expect((await run(again, 1)).json().result).toMatchObject({ added: 1 });
+  expect(await loads()).toHaveLength(1);
+});
+
+test('a field a column goes into, deleted after the check or while the run is under way, adds nothing and says to check again', async () => {
+  const { s, paid, upload, check, run, count, file, me, state } = await setup();
+  const view = await upload(file);
+  await check(view);
+  await deleteField(s.h.pool, s.ctx, s.f.notes);
+  const res = await run(view, 2);
+  expect([res.statusCode, res.json().error]).toEqual([409, { code: 'conflict', message: M.changed }]);
+  expect([await count(), await state(view.id)]).toEqual([0, 'checked']);
+
+  // Under way: the store was asked before the field went, the records are added after.
+  const other = await upload(file);
+  const checked = (await check(other)).json() as ImportView;
+  expect(checked.check).toMatchObject({ ready: 2 });
+  const held = gate();
+  const reached = gate();
+  class Held extends RecordStore {
+    override async bulkAdd(...a: Parameters<RecordStore['bulkAdd']>): Promise<BulkAdd> {
+      const bulk = await super.bulkAdd(...a);
+      return { ...bulk, add: async (client, inputs) => {
+        reached.release();
+        await held.held;
+        return bulk.add(client, inputs);
+      } };
+    }
+  }
+  const running = runImport({ pool: s.h.pool, files: s.h.files, log: quiet, store: new Held(s.h.pool, authorize), reads: new ReadSlots() }, me, other.id,
+    { ready: 2, sourceVersion: other.sourceVersion }).catch((err: unknown) => err);
+  await reached.held;
+  await deleteField(s.h.pool, s.ctx, paid);
+  held.release();
+  expect(await running).toMatchObject({ code: 'conflict', message: M.changed });
+  expect([await count(), await state(other.id)]).toEqual([0, 'checked']);
+});
+
+test('while a run is adding, the import reads as being added at once, and a second run, a check, a new reading and a discard are refused; then it is imported', async () => {
+  const { s, upload, check, run, loads, call, file, me } = await setup();
+  const view = await upload(file);
+  const checked = (await check(view)).json() as ImportView;
+  const held = gate();
+  const reached = gate();
+  class Held extends RecordStore {
+    override async bulkAdd(...a: Parameters<RecordStore['bulkAdd']>): Promise<BulkAdd> {
+      const bulk = await super.bulkAdd(...a);
+      return { ...bulk, add: async (client, inputs) => {
+        reached.release();
+        await held.held;
+        return bulk.add(client, inputs);
+      } };
+    }
+  }
+  const running = runImport({ pool: s.h.pool, files: s.h.files, log: quiet, store: new Held(s.h.pool, authorize), reads: new ReadSlots() }, me, view.id,
+    { ready: 2, sourceVersion: checked.sourceVersion });
+  try {
+    await reached.held;
+    expect((await call('GET', `/api/imports/${view.id}`)).json()).toMatchObject({ state: 'importing', result: null });
+    const busy = { code: 'conflict', message: M.importing };
+    const second = await run(checked, 2);
+    expect([second.statusCode, second.json().error]).toEqual([409, busy]);
+    const again = await check(checked);
+    expect([again.statusCode, again.json().error]).toEqual([409, busy]);
+    const source = await call('PUT', `/api/imports/${view.id}/source`, { sheet: 0, firstLineNames: true, sourceVersion: checked.sourceVersion });
+    expect([source.statusCode, source.json().error]).toEqual([409, busy]);
+    const discard = await s.h.app.inject({ method: 'DELETE', url: `/api/imports/${view.id}`, headers: { cookie: s.cookie } });
+    expect([discard.statusCode, discard.json().error]).toEqual([409, busy]);
+    expect(await loads()).toEqual([]);
+  } finally {
+    held.release();
+  }
+  expect(await running).toMatchObject({ state: 'imported', result: { added: 2 } });
+  expect((await call('GET', `/api/imports/${view.id}`)).json()).toMatchObject({ state: 'imported', result: { added: 2 } });
+  expect(await loads()).toHaveLength(2);
+});
+
+test('a check or a new reading of the file that lands while the run reads the file, before its claim, wins: the run claims nothing and adds nothing', async () => {
+  const { s, upload, check, call, count, file, me, state } = await setup();
+  const view = await upload(file);
+  const checked = (await check(view)).json() as ImportView;
+  const runWhile = async (between: () => Promise<unknown>) => {
+    const reached = gate();
+    const held = gate();
+    class Held extends RecordStore {
+      override async matchText(...a: Parameters<RecordStore['matchText']>) {
+        reached.release();
+        await held.held;
+        return super.matchText(...a);
+      }
+    }
+    const running = runImport({ pool: s.h.pool, files: s.h.files, log: quiet, store: new Held(s.h.pool, authorize), reads: new ReadSlots() }, me, view.id,
+      { ready: 2, sourceVersion: checked.sourceVersion }).catch((err: unknown) => err);
+    await reached.held;
+    await between();
+    held.release();
+    return running;
+  };
+  // Checked again with the date left out: the line whose date was wrong is ready too now.
+  const without = checked.match!.map((m) => (m.fieldId === s.f.date ? { ...m, fieldId: null } : m));
+  expect(await runWhile(async () => expect((await check(checked, without)).json().check).toMatchObject({ ready: 3 })))
+    .toMatchObject({ code: 'conflict', message: M.changed });
+  expect([await count(), await state(view.id)]).toEqual([0, 'checked']);
+  // Checked as it was, then read again while the run reads.
+  await check(checked);
+  expect(await runWhile(() => call('PUT', `/api/imports/${view.id}/source`, { sheet: 0, firstLineNames: true, sourceVersion: checked.sourceVersion })))
+    .toMatchObject({ code: 'conflict', message: M.sourceChanged });
+  expect([await count(), await state(view.id)]).toEqual([0, 'uploaded']);
+});
+
+test('a run that died leaves its import being added only until it is next read: it is checked again, and its run adds once', async () => {
+  const { s, upload, check, run, loads, call, file, state } = await setup();
+  const view = await upload(file);
+  const checked = (await check(view)).json() as ImportView;
+  await s.h.pool.query(`update core.imports set state = 'importing' where id = $1`, [view.id]);
+  expect((await call('GET', `/api/imports/${view.id}`)).json()).toMatchObject({ state: 'checked' });
+  expect(await state(view.id)).toBe('checked');
+  // Planted again, and found by the run itself.
+  await s.h.pool.query(`update core.imports set state = 'importing' where id = $1`, [view.id]);
+  expect((await run(checked, 2)).json()).toMatchObject({ state: 'imported', result: { added: 2 } });
+  expect((await run(checked, 2)).json()).toMatchObject({ state: 'imported', result: { added: 2 } });
+  expect(await loads()).toHaveLength(2);
+  // A run whose lock another connection holds is alive: refused, and nothing is claimed.
+  const other = await upload(file);
+  const second = (await check(other)).json() as ImportView;
+  const holding = await s.h.pool.connect();
+  try {
+    await holding.query('select pg_advisory_lock(hashtextextended($1, 0))', [importLock(other.id)]);
+    const res = await run(second, 2);
+    expect([res.statusCode, res.json().error]).toEqual([409, { code: 'conflict', message: M.importing }]);
+    expect(await state(other.id)).toBe('checked');
+    await holding.query('select pg_advisory_unlock(hashtextextended($1, 0))', [importLock(other.id)]);
+  } finally {
+    holding.release();
+  }
+  expect((await run(second, 2)).json().result).toMatchObject({ added: 2 });
+  expect(await loads()).toHaveLength(4);
+});
+
+test('1,200 lines are one transaction of three inserts on one connection; a failure in the last batch adds nothing, and the import can be run again', async () => {
+  const { s, upload, check, run, loads, count } = await setup();
+  const lines = Array.from({ length: 1200 }, (_, i) => [`T-${i}`, '2025-10-03', i % 2 ? 'North 40' : 'South 80', 'Truck 1', String(80000 + i), '30000', '', '', '']);
+  const view = await upload(csvOf(NAMES, lines));
+  const checked = (await check(view)).json() as ImportView;
+  // The third insert is refused as a deadlock would end it.
+  const query = pg.Client.prototype.query;
+  let inserts = 0;
+  vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+    const text = typeof args[0] === 'string' ? args[0] : String((args[0] as { text?: unknown })?.text);
+    if (/^\s*insert into "acct_/.test(text) && ++inserts === 3) return Promise.reject(Object.assign(new Error('deadlock detected'), { code: '40P01' }));
+    return (query as (...a: unknown[]) => unknown).apply(this, args);
+  } as typeof query);
+  const failed = await run(checked, 1200);
+  expect([failed.statusCode, failed.json().error]).toEqual([503, { code: 'busy', message: 'Someone else is changing this app. Try again.' }]);
+  vi.restoreAllMocks();
+  expect(await loads()).toEqual([]);
+  expect((await s.h.pool.query<{ state: string }>('select state from core.imports')).rows).toEqual([{ state: 'checked' }]);
+
+  const watch = watchConnections({ h: s.h });
+  try {
+    expect((await run(checked, 1200)).json().result).toMatchObject({ added: 1200 });
+    const said = (sql: string) => (/pg_try_advisory_lock/.test(sql) ? 'lock' : /pg_advisory_unlock/.test(sql) ? 'unlock' : sql.trim().split(/\s+/).slice(0, 2).join(' ').toLowerCase());
+    expect(watch.sent.map(said)).toEqual(['lock', 'update core.imports', 'begin', 'select 1', 'insert into', 'insert into', 'insert into', 'update core.imports', 'commit', 'unlock']);
+    expect(watch.released).toEqual([undefined]);
+  } finally {
+    watch.restore();
+  }
+  expect(await count()).toBe(1200);
+});
+
+test('the problem file, fixed, imports as exactly its lines: its two extra columns are skipped, and a weight below zero and text that looks like a formula come back as they were', async () => {
+  const { upload, check, run, loads, values, problemLines, file } = await setup();
+  const first = await upload(file);
+  await run((await check(first)).json() as ImportView, 2);
+  const { res } = await problemLines(first);
+  // The office fixes each cell where it stands; what the same words say in the `What to fix` column does not matter, since that column is skipped.
+  const fixed = res.payload.replaceAll('13/45/2025', '10/5/2025').replaceAll('North 4O', 'North 40').replace('T-4,2025-10-04,,', 'T-4,2025-10-04,South 80,')
+    .replaceAll('heavy', '79000').replaceAll('maybe', 'no').replaceAll('No. 9', 'no. 1').replaceAll('10/3/25', '10/3/2025').replaceAll('Truck 9', 'Truck 2');
+  const second = await upload(Buffer.from(fixed, 'utf8'), 'loads 2025 problems.csv');
+  expect(second.source.columns.slice(0, 2)).toEqual(['Line in file', 'What to fix']);
+  expect(second.match!.slice(0, 2).map((m) => m.fieldId)).toEqual([null, null]);
+  expect(second.match!.slice(2).every((m) => m.fieldId !== null)).toBe(true);
+  const checked = (await check(second)).json() as ImportView;
+  expect(checked.check).toMatchObject({ ready: 5, problemLines: 0 });
+  expect((await run(checked, 5)).json().result).toMatchObject({ added: 5 });
+  const all = (await loads()).map(values);
+  expect(all).toHaveLength(7);
+  expect(all.slice(2)).toEqual([
+    ['T-2', '2025-10-05', 'North 40', 'Truck 1', 80000, 30000, false, null, null, 50000],
+    ['T-3', '2025-10-04', 'North 40', 'Truck 1', 80000, 30000, false, null, null, 50000],
+    ['T-4', '2025-10-04', 'South 80', 'Truck 1', 79000, 30000, false, 'No. 1', null, 49000],
+    ['T-6', '2025-10-03', 'South 80', 'Truck 2', 1, 1, false, null, null, 0],
+    ['T-7', '2025-10-05', 'North 40', 'Truck 1', -120, 30000, false, null, '=SUM(1)', -30120]]);
+});
+
+test('a workbook imports as a CSV file does: its numbers, its days and its ticks are read as what they are', async () => {
+  const { upload, check, run, loads, values } = await setup();
+  const bytes = await exported(NAMES, [[{ t: 'text', v: 'T-1' }, { t: 'date', v: '2025-10-03' }, { t: 'text', v: 'north 40' }, { t: 'text', v: 'Truck 1' },
+    { t: 'number', v: '80140.5' }, { t: 'number', v: '30020' }, { t: 'text', v: 'Y' }, { t: 'text', v: 'No. 2' }, { t: 'empty' }]]);
+  const view = await upload(bytes, 'loads.xlsx');
+  const checked = (await check(view)).json() as ImportView;
+  expect(checked.check).toMatchObject({ ready: 1, problemLines: 0, monthFirst: false });
+  await run(checked, 1);
+  expect((await loads()).map(values)).toEqual([['T-1', '2025-10-03', 'North 40', 'Truck 1', 80140.5, 30020, true, 'No. 2', null, 50120.5]]);
+});
+
+test('a role holder imports under their own rights: the lines their role would not let them see are not added, the maker is theirs, and a role that loses add adds nothing', async () => {
+  const { s, upload, check, run, loads, state } = await setup();
+  const ruledLoads = rule({ add: true, records: { match: 'all', conditions: [{ fieldId: s.f.notes, op: 'isNot', value: 'secret' }] } });
+  const ruled = await holder(s.h, { cookie: s.cookie, ctx: s.ctx }, 'ruled@example.com', { [s.units.id]: rule(), [s.trucks.id]: rule(), [s.loads.id]: ruledLoads });
+  const lines = [['T-1', '2025-10-03', 'North 40', 'Truck 1', '1', '1', '', '', 'ok'], ['T-2', '2025-10-03', 'North 40', 'Truck 1', '1', '1', '', '', 'secret'],
+    ['T-3', '2025-10-03', 'North 40', 'Truck 1', '2', '1', '', '', '']];
+  const theirs = await upload(csvOf(NAMES, lines), 'loads.csv', undefined, ruled.cookie);
+  const checked = (await check(theirs, theirs.match, ruled.cookie)).json() as ImportView;
+  expect(checked.check).toMatchObject({ ready: 2, problemLines: 1, first: [{ line: 3, column: null, text: null, message: M.outOfSight }] });
+  const res = await run(checked, 2, ruled.cookie);
+  expect([res.statusCode, res.json().result]).toEqual([200, { added: 2, tableId: s.loads.id, tableName: 'Loads' }]);
+  expect((await loads()).map((r) => r.values[s.f.ticket])).toEqual(['T-1', 'T-3']);
+  const by = await s.h.pool.query(`select distinct created_by::text as made from ${qualified(s.ctx.accountId, s.loads.id)}`);
+  expect(by.rows).toEqual([{ made: ruled.userId }]);
+
+  const lost = await holder(s.h, { cookie: s.cookie, ctx: s.ctx }, 'lost@example.com', { [s.units.id]: rule(), [s.trucks.id]: rule(), [s.loads.id]: rule({ add: true }) });
+  const mine = await upload(csvOf(NAMES, lines.slice(0, 1)), 'loads.csv', undefined, lost.cookie);
+  const mineChecked = (await check(mine, mine.match, lost.cookie)).json() as ImportView;
+  await updateRole(s.h.pool, s.ctx, lost.roleId, { name: 'lost@example.com', version: 1, tables: { [s.units.id]: rule(), [s.trucks.id]: rule(), [s.loads.id]: rule() } });
+  const refused = await run(mineChecked, 1, lost.cookie);
+  expect([refused.statusCode, refused.json().error.message]).toEqual([403, "Your role can't add records to this table."]);
+  expect([await state(mine.id), (await loads()).length]).toEqual(['checked', 2]);
+});
+
+test('a file is kept for its run however late in its day the run starts', async () => {
+  const { s, upload, check, run, file } = await setup();
+  const view = await upload(file);
+  const checked = (await check(view)).json() as ImportView;
+  // Its import is nearly a day old, and its file's claim falls due in a few minutes.
+  await s.h.pool.query(`update core.imports set created_at = now() - interval '23 hours 55 minutes' where id = $1`, [view.id]);
+  await s.h.pool.query(`update core.file_removals set not_before = now() + interval '5 minutes' where file_id = $1`, [view.id]);
+  expect((await run(checked, 2)).json().result).toMatchObject({ added: 2 });
+  const due = await s.h.pool.query<{ later: boolean }>(`select not_before > now() + interval '30 minutes' as later from core.file_removals where file_id = $1`, [view.id]);
+  expect(due.rows).toEqual([{ later: true }]);
+});

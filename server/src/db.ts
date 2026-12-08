@@ -66,6 +66,16 @@ export const inTransaction = (db: Db): boolean => !isPool(db) && open.has(db);
 const unsound = new WeakMap<PoolClient, Error>();
 
 /**
+ * Why the last rollback `transactionOn` made on this client failed, once, or undefined when it did not: a caller that
+ * holds its own connection gives it back with this error (`client.release(err)`), so the pool closes it.
+ */
+export function rollbackFailure(client: PoolClient): Error | undefined {
+  const failed = unsound.get(client);
+  unsound.delete(client);
+  return failed;
+}
+
+/**
  * Runs `fn` in a transaction on a connection the caller holds and that is in no transaction: begun here, committed when
  * `fn` resolves, rolled back when it throws. The connection stays the caller's, with whatever its session holds (an
  * advisory lock). `withTransaction` given that client while `fn` runs joins the transaction.
@@ -110,10 +120,8 @@ export async function withTransaction<T>(db: Db, fn: (c: PoolClient) => Promise<
   try {
     return await transactionOn(client, fn);
   } finally {
-    const failed = unsound.get(client);
-    unsound.delete(client);
     // Released with an error, the pool closes the connection instead of giving it out again.
-    client.release(failed);
+    client.release(rollbackFailure(client));
   }
 }
 

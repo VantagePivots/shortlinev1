@@ -1,8 +1,8 @@
 // The import's routes. A file is uploaded for a table or for a new table of an app by the upload receiver every upload
 // goes through (files/receive.ts), counted with the person's other uploads: who may import is asked before any byte of
 // the body is read, and a file that cannot be kept as an import leaves nothing behind. An import is then read back by
-// its uploader alone, read again another way, checked line by line against its table, or discarded; the file of the
-// lines its last check found not ready is sent to its uploader as a report's export is sent.
+// its uploader alone, read again another way, checked line by line against its table, run (its ready lines added, once),
+// or discarded; the file of the lines its last check found not ready is sent to its uploader as a report's export is sent.
 import { fileKind } from '@shortline/shared/files';
 import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -15,7 +15,7 @@ import type { FileStore } from '../files/store.js';
 import { RecordStore } from '../records/store.js';
 import { FILE_SIZE_HEADER } from '../reports/routes.js';
 import {
-  checkImport, createImport, discardImport, type ImportDeps, importKind, mayImport, problemFile, ReadSlots, readImport, setSource,
+  checkImport, createImport, discardImport, type ImportDeps, importKind, mayImport, problemFile, ReadSlots, readImport, runImport, setSource,
 } from './service.js';
 
 /** An import's file: a CSV file or a workbook up to the import's own limit, answered in the import's own words, with no thumbnail. */
@@ -61,6 +61,8 @@ export function registerImportRoutes(app: FastifyInstance, deps: { pool: Pool; f
     (req) => setSource(service, req.me, req.params.importId, req.body));
   app.post<{ Params: { importId: string } }>('/api/imports/:importId/check', { preHandler: app.requireUser },
     (req) => checkImport(service, req.me, req.params.importId, req.body));
+  app.post<{ Params: { importId: string } }>('/api/imports/:importId/run', { preHandler: app.requireUser },
+    (req) => runImport(service, req.me, req.params.importId, req.body));
   app.get<{ Params: { importId: string } }>('/api/imports/:importId/problems', { preHandler: app.requireUser }, async (req, reply) => {
     const { read, name } = await problemFile(service, req.me, req.params.importId);
     const size = String(read.size);

@@ -6,8 +6,11 @@
 // named nowhere. The file's bytes are removed only by the sweep, by the claim its upload made: the claim falls due when
 // the import stops being kept, or at once when its row is deleted (discarded, or pushed out by a sixth upload), the row
 // always first, so no bytes go while a row that names them can be read. An import a live run is adding is changed,
-// discarded, pushed out and swept by nothing, and none of those wait for the run. A check leaves a file of the lines
-// that are not ready (its problem file), stored under an id of its own that is claimed before a byte of it is stored:
+// discarded, pushed out and swept by nothing, and none of those wait for the run (a change whose statement began just
+// before the run's claim committed waits for the row at most `ROW_WAIT_MS`). A run adds the lines its import's check
+// called ready, all of them or none, in one transaction, under its uploader's rights as they are when it starts; it
+// keeps its file from the sweep while it reads it. A check leaves a file of the lines that are not ready (its problem
+// file), stored under an id of its own that is claimed before a byte of it is stored:
 // the claim falls due a day after the check, as any upload's does (`FILE_LIMITS.pendingHours`, no shorter than
 // `IMPORT_LIMITS.keptHours`), and at once when the next check or a new reading of the file replaces it, or the
 // import's row is deleted. A file the row does not name is never sent.
@@ -23,7 +26,7 @@ import {
 import { isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext, type Caller } from '../access/context.js';
 import { seenTable } from '../access/seen.js';
-import { withTransaction, type Pool, type PoolClient } from '../db.js';
+import { rollbackFailure, transactionOn, withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { writeCsv } from '../export/csv.js';
 import { type ExportCell, numberCell } from '../export/rows.js';
@@ -32,12 +35,12 @@ import type { Received } from '../files/receive.js';
 import { sniffKind } from '../files/sniff.js';
 import { FileMissing, type FileStore, FileTooLarge, type ReadFile } from '../files/store.js';
 import { plainly, type PlainWords } from '../forms/service.js';
-import { isUuid, notFound } from '../lib/common.js';
+import { appChanging, isUuid, notFound, pgCode } from '../lib/common.js';
 import { labelField } from '../records/readPlan.js';
 import type { BulkAdd, RecordStore } from '../records/store.js';
 import { validateRecordInput } from '../records/validate.js';
 import { getTable, getTables } from '../schema/load.js';
-import { requireDesign } from '../schema/service.js';
+import { designError, requireDesign } from '../schema/service.js';
 import { fileKey } from '../tenant/names.js';
 import { cellText, type ImportCell, isBlankLine, plainText, refuse, type SheetLine } from './cells.js';
 import { firstLineIsNames, KindGuess, namedColumns, proposeMatch, proposeNewTable } from './guess.js';
@@ -65,6 +68,8 @@ export class ReadSlots {
 
 /** The text an import's advisory lock is keyed on (`hashtextextended(<it>, 0)`), held by its run for the run's whole life. */
 export const importLock = (importId: string): string => `import:${importId}`;
+/** The text one person's uploads are kept under, one at a time, for the length of the transaction that keeps each. */
+const uploaderLock = (userId: string): string => `imports-of:${userId}`;
 
 const WORDS: PlainWords = { source: 'import', refused: () => refuse(IMPORT_MESSAGES.unreadable) };
 
@@ -312,6 +317,33 @@ function refuseUnlessOpen(state: ImportState): void {
   if (state === 'importing') throw beingAdded();
 }
 
+/** How long a change to an import waits for its row before it reads the row again: far longer than any write to the row but a run's takes. */
+const ROW_WAIT_MS = 2000;
+
+/**
+ * Sends one statement that writes an import's row, waiting at most `ROW_WAIT_MS` for the row. Its rows, or null when
+ * it gave up: the row is held by a run's work, whose claim committed just after the statement began.
+ */
+async function briefly<R extends object>(pool: Pool, sql: string, params: unknown[]): Promise<R[] | null> {
+  try {
+    return await withTransaction(pool, async (client) => {
+      await client.query(`set local lock_timeout = ${ROW_WAIT_MS}`);
+      return (await client.query<R>(sql, params)).rows;
+    });
+  } catch (err) {
+    if (pgCode(err) === '55P03') return null;
+    throw err;
+  }
+}
+
+/** The answer to a write that gave up waiting for its import's row (`briefly`), by the row as it is now. */
+async function afterWaiting(deps: ImportDeps, me: Caller, importId: string): Promise<never> {
+  const now = await ownRow(deps.pool, me, importId);
+  if (!now) throw notFound();
+  refuseUnlessOpen(now.state);
+  throw appChanging();
+}
+
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isSeparator = (v: unknown): v is CsvSeparator => (CSV_SEPARATORS as readonly unknown[]).includes(v);
 
@@ -374,6 +406,8 @@ export async function createImport(deps: ImportDeps, me: Caller, before: { ctx: 
       ? { match: proposeMatch(source.columns, source.kinds, target.fields) }
       : { newTable: proposeNewTable(file.name, source.columns, source.kinds) };
     const { row, pushed } = await withTransaction(deps.pool, async (client) => {
+      // One person's uploads are kept one after another, so that two at once cannot each push out the same oldest import.
+      await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [uploaderLock(me.userId)]);
       const { rows } = await client.query<ImportRow>(
         `insert into core.imports (id, account_id, user_id, app_id, table_id, file_name, format, size_bytes, source, setup)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb)
@@ -440,7 +474,7 @@ export async function setSource(deps: ImportDeps, me: Caller, importId: string, 
       ? { match: proposeMatch(source.columns, source.kinds, target.fields) }
       : { newTable: proposeNewTable(row.file_name, source.columns, source.kinds) };
     // A row a run has claimed is passed over, not waited for.
-    const { rows } = await deps.pool.query<ImportRow & { replaced: string | null }>(
+    const rows = await briefly<ImportRow & { replaced: string | null }>(deps.pool,
       `with old as (select problems_file_id as replaced from core.imports where id = $1 and state in ('uploaded', 'checked') for update)
        update core.imports set source = $2::jsonb, setup = $3::jsonb, state = 'uploaded', checked = null, problems_file_id = null,
          source_version = source_version + 1
@@ -448,6 +482,7 @@ export async function setSource(deps: ImportDeps, me: Caller, importId: string, 
        returning ${ROW}, old.replaced`,
       [row.id, JSON.stringify(source), JSON.stringify(setup), row.source_version],
     );
+    if (rows === null) return afterWaiting(deps, me, row.id);
     const updated = rows[0];
     if (!updated) {
       const now = await ownRow(deps.pool, me, row.id);
@@ -469,8 +504,9 @@ export async function discardImport(deps: ImportDeps, me: Caller, importId: stri
     const row = await ownImport(deps, me, importId);
     await placeOf(deps, me, row, 'write');
     if (row.state === 'importing') throw beingAdded();
-    const { rows } = await deps.pool.query<GoneImport>(
+    const rows = await briefly<GoneImport>(deps.pool,
       `delete from core.imports where id = $1 and state <> 'importing' returning id, account_id, problems_file_id`, [row.id]);
+    if (rows === null) return afterWaiting(deps, me, row.id);
     const gone = rows[0];
     if (!gone) {
       if ((await ownRow(deps.pool, me, row.id))?.state === 'importing') throw beingAdded();
@@ -573,6 +609,29 @@ function problemRow(line: number, said: readonly ImportProblem[], cells: readonl
   return [{ t: 'number', v: String(line) }, { t: 'text', v: shown.join('; ') }, ...Array.from({ length: width }, (_, i) => problemCell(cells[i] ?? null))];
 }
 
+/** The import's lines of records, `IMPORT_LIMITS.batch` at a time: its names line and its blank lines left out, as `readSource` counts them. */
+async function* batchesOf(deps: ImportDeps, accountId: string, row: ImportRow): AsyncGenerator<SheetLine[]> {
+  const open = await openSheet(deps.files, fileKey(accountId, row.id), row.format, row.source.separator ?? undefined);
+  let names = row.source.firstLineNames;
+  let batch: SheetLine[] = [];
+  for await (const line of open.lines(row.source.sheet)) {
+    if (isBlankLine(line.cells)) continue;
+    if (names) {
+      names = false;
+      continue;
+    }
+    batch.push(line);
+    if (batch.length === IMPORT_LIMITS.batch) {
+      yield batch;
+      batch = [];
+    }
+  }
+  if (batch.length > 0) yield batch;
+}
+
+/** How the import's file writes numbers: a semicolon file's comma is no thousands separator. */
+const numbersOf = (row: ImportRow) => ({ commaGroups: row.source.separator !== ';' });
+
 /**
  * Judges every line of the import's sheet, a batch at a time, into `out`: counted ready, or kept among the first
  * problems; each line with a problem is given as a line of the problem file as it is judged. The caller holds a read slot.
@@ -580,7 +639,7 @@ function problemRow(line: number, said: readonly ImportProblem[], cells: readonl
 async function* judgeFile(deps: ImportDeps, ctx: AccessContext, row: ImportRow, judging: Judging, out: Checked): AsyncGenerator<ExportCell[]> {
   const { columns, fields, problems, unseen } = judging;
   const finder = new LinkFinder(deps.store, ctx);
-  const numbers = { commaGroups: row.source.separator !== ';' };
+  const numbers = numbersOf(row);
   const width = row.source.columns.length;
   async function* judgeBatch(lines: SheetLine[]): AsyncGenerator<ExportCell[]> {
     await finder.learn(lines, columns);
@@ -605,22 +664,7 @@ async function* judgeFile(deps: ImportDeps, ctx: AccessContext, row: ImportRow, 
     }
     await breathe();
   }
-  const open = await openSheet(deps.files, fileKey(ctx.accountId, row.id), row.format, row.source.separator ?? undefined);
-  let names = row.source.firstLineNames;
-  let batch: SheetLine[] = [];
-  for await (const line of open.lines(row.source.sheet)) {
-    if (isBlankLine(line.cells)) continue;
-    if (names) {
-      names = false;
-      continue;
-    }
-    batch.push(line);
-    if (batch.length === IMPORT_LIMITS.batch) {
-      yield* judgeBatch(batch);
-      batch = [];
-    }
-  }
-  if (batch.length > 0) yield* judgeBatch(batch);
+  for await (const batch of batchesOf(deps, ctx.accountId, row)) yield* judgeBatch(batch);
   if (judging.choices.size > 0) out.choices = choiceLists(judging.choices);
 }
 
@@ -691,6 +735,7 @@ export async function checkImport(deps: ImportDeps, me: Caller, importId: string
     const release = deps.reads.take();
     const fileId = randomUUID();
     let updated: (ImportRow & { replaced: string | null }) | undefined;
+    let waited = false;
     let kept: string | null = null;
     try {
       await claimUpload(deps.pool, ctx.accountId, fileId, deps.log);
@@ -699,19 +744,22 @@ export async function checkImport(deps: ImportDeps, me: Caller, importId: string
         await writeProblemFile(deps.files, fileKey(ctx.accountId, fileId), [PROBLEM_COLUMNS.line, PROBLEM_COLUMNS.problem, ...names],
           judgeFile(deps, ctx, row, judging, checked));
         kept = checked.problemLines > 0 ? fileId : null;
-        ({ rows: [updated] } = await deps.pool.query<ImportRow & { replaced: string | null }>(
+        const rows = await briefly<ImportRow & { replaced: string | null }>(deps.pool,
           `with old as (select problems_file_id as replaced from core.imports where id = $1 and state in ('uploaded', 'checked') for update)
            update core.imports set setup = $2::jsonb, state = 'checked', checked = $3::jsonb, problems_file_id = $5
            from old where id = $1 and state in ('uploaded', 'checked') and source_version = $4
            returning ${ROW}, old.replaced`,
           [row.id, JSON.stringify(setup), JSON.stringify(checked), row.source_version, kept],
-        ));
+        );
+        if (rows === null) waited = true;
+        else updated = rows[0];
       } finally {
         if (!updated || kept === null) await abandonUpload(deps.pool, deps.files, ctx.accountId, fileId, deps.log);
       }
     } finally {
       release();
     }
+    if (waited) return afterWaiting(deps, me, row.id);
     if (!updated) {
       const now = await ownRow(deps.pool, me, row.id);
       if (!now) throw notFound();
@@ -744,5 +792,181 @@ export async function problemFile(deps: ImportDeps, me: Caller, importId: string
     }
     const dot = row.file_name.lastIndexOf('.');
     return { read, name: cleanFileName(`${dot > 0 ? row.file_name.slice(0, dot) : row.file_name} problems.csv`) };
+  }, WORDS);
+}
+
+/** How long a run keeps its file from the sweep, from the moment it is asked for: far longer than a run of the largest file takes. */
+const RUN_FILE_HOURS = 1;
+
+const notChecked = () => new AppError('conflict', IMPORT_MESSAGES.notChecked);
+const changed = () => new AppError('conflict', IMPORT_MESSAGES.changed);
+
+/** A whole number as a body sent it, or null: anything else is a number that matches nothing. */
+const wholeNumber = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) ? v : null);
+
+/**
+ * Why a run of an import in this state, sent for this reading of its file with this number of ready lines, cannot go
+ * on; null when it can. A check that found no ready line is one there is nothing to import from.
+ */
+function runRefusal(row: ImportRow, sourceVersion: number | null, ready: number | null): AppError | null {
+  if (row.state === 'imported') return finished();
+  if (row.state === 'importing') return null;
+  if (sourceVersion !== row.source_version) return sourceChanged();
+  if (row.state === 'uploaded' || row.checked === null || row.checked.ready === 0) return notChecked();
+  return ready === row.checked.ready ? null : changed();
+}
+
+/** Whether every column the saved match sends into a field still goes there, and a link's text still names what it named. */
+function matchHolds(match: readonly ColumnMatch[], fields: readonly ImportField[]): boolean {
+  const now = matchNow(match, fields);
+  return match.every((m, i) => now[i]!.fieldId === m.fieldId && now[i]!.by === m.by);
+}
+
+/** Whether the table's fields are no longer those the run was asked for with: one gone, or of another kind, requirement or choices. */
+async function designMoved(deps: ImportDeps, table: TableDef): Promise<boolean> {
+  const shape = (fields: readonly FieldDef[]) => JSON.stringify(
+    [...fields].sort((a, b) => (a.id < b.id ? -1 : 1)).map((f) => [f.id, f.type, f.required, f.options ?? null]));
+  try {
+    const now = await getTable(deps.pool, table.id);
+    return now === null || shape(now.fields) !== shape(table.fields);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Adds the ready lines of a checked import, all of them or none, as the person and under their rights. Sent again, it
+ * answers what the first one did.
+ *
+ * In this order: the caller's own import and its place (`ownImport`, `placeOf`); by its state, a finished import is
+ * answered as it stands, and one not checked, checked for another reading of the file (`sourceVersion`) or with
+ * another number of ready lines (`ready`) is refused; the right to add (`bulkAdd`), and the saved match against the
+ * fields the person may write now; a read slot for the whole run; when a column is a link, or a role's record rule may
+ * leave a line out of the person's sight, the file read once before anything is taken, to learn every text the links
+ * hold and which lines would be out of sight. Then on one connection held to the end: the import's advisory lock
+ * (`importLock`), taken or the run is another's that is alive; the claim, a statement of its own that commits, moving the
+ * import to `importing` only while it is checked for that reading with that number; and the work, one transaction that
+ * takes the import's row first, reads the file again, adds each batch's ready lines (`bulk.add`), refuses a number added
+ * that is not the check's, and sets the import `imported` with its result. Should the work fail, the import is set back
+ * to `checked` on the same connection and nothing was added; a run that dies leaves it `importing`, which the next read
+ * sets back (`ownImport`). The lock goes when the connection is given back.
+ */
+export async function runImport(deps: ImportDeps, me: Caller, importId: string, raw: unknown): Promise<ImportView> {
+  return plainly(deps.log, 'write', async () => {
+    const row = await ownImport(deps, me, importId);
+    const { ctx, table } = await placeOf(deps, me, row, 'write');
+    const body = isObject(raw) ? raw : {};
+    const sourceVersion = wholeNumber(body.sourceVersion);
+    const ready = wholeNumber(body.ready);
+    /** The answer by the import as it now stands, once the run can go no further: a finished import's view, or why not. */
+    const settled = async (now: ImportRow): Promise<ImportView> => {
+      if (now.state === 'imported') return viewOf(now, table ? await tableTarget(deps, ctx, table) : null);
+      throw runRefusal(now, sourceVersion, ready) ?? (now.state === 'importing' ? beingAdded() : changed());
+    };
+    if (row.state !== 'checked' && row.state !== 'importing') return settled(row);
+    const refused = runRefusal(row, sourceVersion, ready);
+    if (refused) throw refused;
+    if (!table || !('match' in row.setup)) {
+      await requireDesign(ctx, null);
+      throw new Error('a new table is not made from a file by this run');
+    }
+    const bulk = await deps.store.bulkAdd(ctx, table);
+    const target = await targetOf(deps, ctx, table, bulk);
+    const match = row.setup.match;
+    if (!matchHolds(match, target.fields)) throw changed();
+    let judging: Judging;
+    try {
+      judging = await judgingTable(deps, ctx, bulk, match, row.source.columns);
+    } catch (err) {
+      throw err instanceof AppError && err.code === 'invalid' ? changed() : err;
+    }
+    const { columns, fields } = judging;
+    const numbers = numbersOf(row);
+    const finder = new LinkFinder(deps.store, ctx);
+    const judged = (line: SheetLine) => judgeLine(line, columns, bulk.problems, fields, finder, numbers);
+    const release = deps.reads.take();
+    /** The lines whose records the person could not see once added: problem lines, as the check counted them. */
+    const away = new Set<number>();
+    let done: ImportRow;
+    try {
+      // The file's claim falls due no sooner than the run could end, so the sweep never takes the bytes it reads.
+      await deps.pool.query(
+        `update core.file_removals set not_before = greatest(not_before, now() + make_interval(hours => $3::int)) where file_id = $1 and account_id = $2`,
+        [row.id, ctx.accountId, RUN_FILE_HOURS]);
+      // A record rule is a role's alone: for anyone else no line is out of sight, and no statement asks.
+      const ruled = Boolean(ctx.member);
+      if (ruled || columns.some((c) => c.target !== null)) {
+        for await (const batch of batchesOf(deps, ctx.accountId, row)) {
+          await finder.learn(batch, columns);
+          if (ruled) {
+            const inSight = batch.map(judged).filter((j) => j.input !== null);
+            if (inSight.length > 0) for (const n of await bulk.unseen(inSight.map((j) => j.input!))) away.add(inSight[n]!.line);
+          }
+          await breathe();
+        }
+      }
+      const client = await deps.pool.connect();
+      let locked = false;
+      let releaseWith: Error | undefined;
+      try {
+        const lock = await client.query<{ got: boolean }>('select pg_try_advisory_lock(hashtextextended($1, 0)) as got', [importLock(row.id)]);
+        locked = lock.rows[0]?.got === true;
+        if (!locked) throw beingAdded();
+        // The run's compare-and-set: an import being added here is one whose run died, since a live one holds the lock.
+        const claimed = await client.query(
+          `update core.imports set state = 'importing'
+           where id = $1 and user_id = $2 and state in ('checked', 'importing') and source_version = $3::int
+             and (checked->>'ready')::int = $4::int and $4::int > 0
+           returning id`, [row.id, me.userId, sourceVersion, ready]);
+        if (claimed.rowCount === 0) {
+          const now = await ownRow(deps.pool, me, row.id);
+          if (!now) throw notFound();
+          return await settled(now);
+        }
+        try {
+          done = await transactionOn(client, async (c) => {
+            // The import's own row, first in the lock order.
+            const held = await c.query(`select 1 from core.imports where id = $1 and state = 'importing' for update`, [row.id]);
+            if (held.rowCount === 0) throw changed();
+            let added = 0;
+            for await (const batch of batchesOf(deps, ctx.accountId, row)) {
+              const inputs = batch.map(judged).filter((j) => j.input !== null && !away.has(j.line)).map((j) => j.input!);
+              added += (await bulk.add(c, inputs)).length;
+              await breathe();
+            }
+            if (added !== ready) throw changed();
+            const result: ImportResult = { added, tableId: table.id, tableName: table.name };
+            const { rows } = await c.query<ImportRow>(
+              `update core.imports set state = 'imported', result = $2::jsonb where id = $1 returning ${ROW}`, [row.id, JSON.stringify(result)]);
+            return rows[0]!;
+          });
+        } catch (err) {
+          releaseWith = rollbackFailure(client);
+          if (!releaseWith) {
+            // Nothing was added: the import is checked again. Should this fail, the next read of it sets it back.
+            await client.query(`update core.imports set state = 'checked' where id = $1 and state = 'importing'`, [row.id]).catch(() => undefined);
+          }
+          const answer = designError(err);
+          // A record the check passed that the store now refuses, or fields no longer those of the check: things have changed.
+          if (answer instanceof AppError && answer.code === 'invalid') throw changed();
+          if (!(answer instanceof AppError && answer.code === 'conflict') && await designMoved(deps, table)) throw changed();
+          throw answer;
+        }
+      } finally {
+        if (locked && !releaseWith) {
+          try {
+            await client.query('select pg_advisory_unlock(hashtextextended($1, 0))', [importLock(row.id)]);
+          } catch (err) {
+            // Given back with the error, the connection is closed, and the lock with it.
+            releaseWith = err instanceof Error ? err : new Error('the import\'s lock was not let go');
+          }
+        }
+        client.release(releaseWith);
+      }
+    } finally {
+      release();
+    }
+    bulk.committed();
+    return viewOf(done, target);
   }, WORDS);
 }

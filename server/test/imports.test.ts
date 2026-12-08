@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import type { PoolClient } from 'pg';
+import type { MockInstance } from 'vitest';
 import type { Me } from '@shortline/shared';
 import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ImportView } from '@shortline/shared/import';
 import { authorize } from '../src/access/authorize.js';
@@ -10,7 +12,7 @@ import { RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
 import { deleteTable } from '../src/schema/service.js';
 import { fileKey } from '../src/tenant/names.js';
-import { blobNames, expectFilesAgree, queuedIds } from './files.js';
+import { blobNames, expectFilesAgree, lockWaits, queuedIds } from './files.js';
 import { trackHarnesses } from './harness.js';
 import { buildHauling } from './hauling.js';
 import { holder, rule } from './importing.js';
@@ -318,6 +320,70 @@ test('an import being added is left alone, and nothing waits for its run: its so
   expect((await s.h.pool.query('select state from core.imports where id = $1', [running.id])).rows).toEqual([{ state: 'importing' }]);
   await sweepOnce(s.h.pool, s.h.files, quiet);
   expect((await kept()).includes(running.id)).toBe(false);
+});
+
+test('a new reading or a discard that came just as a run claimed the import waits for its row only briefly, then answers by the import as it is', async () => {
+  const { s, call, upload, loads } = await setup();
+  const view = await upload(loads);
+  // The run is alive (its lock), and something holds the import's row while the claim commits under it.
+  const run = await s.h.pool.connect();
+  const holding = await s.h.pool.connect();
+  try {
+    await run.query('select pg_advisory_lock(hashtextextended($1, 0))', [importLock(view.id)]);
+    for (const send of [
+      () => call('DELETE', `/api/imports/${view.id}`),
+      () => call('PUT', `/api/imports/${view.id}/source`, { sheet: 0, firstLineNames: false, sourceVersion: view.sourceVersion }),
+    ]) {
+      await s.h.pool.query(`update core.imports set state = 'checked' where id = $1`, [view.id]);
+      await holding.query('begin');
+      await holding.query('select 1 from core.imports where id = $1 for key share', [view.id]);
+      const answer = send();
+      await vi.waitFor(async () => expect(await lockWaits(s.h)).toBe(1), { timeout: 5000 });
+      await s.h.pool.query(`update core.imports set state = 'importing' where id = $1`, [view.id]);
+      const res = await answer;
+      await holding.query('rollback');
+      expect([res.statusCode, res.json()]).toEqual([409, { error: { code: 'conflict', message: M.importing } }]);
+    }
+    // Still held, and still checked: the change is told to try again.
+    await s.h.pool.query(`update core.imports set state = 'checked' where id = $1`, [view.id]);
+    await holding.query('begin');
+    await holding.query(`update core.imports set state = 'importing' where id = $1`, [view.id]);
+    const res = await call('DELETE', `/api/imports/${view.id}`);
+    await holding.query('rollback');
+    expect([res.statusCode, res.json()]).toEqual([503, { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } }]);
+    expect((await s.h.pool.query('select state from core.imports where id = $1', [view.id])).rows).toEqual([{ state: 'checked' }]);
+  } finally {
+    await holding.query('rollback').catch(() => undefined);
+    holding.release();
+    run.release(true);
+  }
+});
+
+test('one person\'s uploads at once are kept one after another: however many overlap, five are kept', async () => {
+  const { s, upload, loads, kept } = await setup();
+  for (let n = 1; n <= IMPORT_LIMITS.keptPerPerson; n++) await upload(loads, `n${n}.csv`);
+  // The first upload to push out an import holds its commit until another statement is waiting for a lock.
+  const connect = s.h.pool.connect.bind(s.h.pool) as () => Promise<PoolClient>;
+  let holder: PoolClient | null = null;
+  const spies: MockInstance[] = [];
+  spies.push(vi.spyOn(s.h.pool, 'connect').mockImplementation((async (...args: unknown[]) => {
+    if (args.length > 0) return (connect as (...a: unknown[]) => unknown)(...args);
+    const client = await connect();
+    const query = client.query.bind(client) as (...a: unknown[]) => Promise<unknown>;
+    spies.push(vi.spyOn(client, 'query').mockImplementation((async (...a: unknown[]) => {
+      const sql = String(a[0]);
+      if (holder === null && /^\s*delete from core\.imports\s+where user_id/.test(sql)) holder = client;
+      if (holder === client && sql === 'commit') await vi.waitFor(async () => expect(await lockWaits(s.h)).toBe(1), { timeout: 5000 });
+      return query(...a);
+    }) as never));
+    return client;
+  }) as never));
+  try {
+    await Promise.all([upload(loads, 'a.csv'), upload(loads, 'b.csv')]);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+  expect(await kept()).toHaveLength(IMPORT_LIMITS.keptPerPerson);
 });
 
 test('while its app is seen as a role, an import is not read, its source is not read again and it is not discarded; one who may no longer add does not read it again', async () => {
