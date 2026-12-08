@@ -11,6 +11,7 @@ import { inviteLetter, passwordLetter, resetLetter, signUpExistsLetter, verifyLe
 import { queueMail } from '../mail/queue.js';
 import { accountTimeZone, knownTimeZone } from '../accounts/timeZone.js';
 import { createTenantSchema } from '../tenant/schema.js';
+import { THROTTLES, throttle } from './throttle.js';
 import { hashPassword, verifyPassword } from './passwords.js';
 
 export interface AuthDeps {
@@ -23,6 +24,8 @@ export interface AuthDeps {
 }
 
 export const SESSION_DAYS = 30;
+/** A session in use has its end moved when its last move was more than this many hours ago. */
+export const RENEW_AFTER_HOURS = 24;
 const VERIFY_HOURS = 24;
 export const INVITE_DAYS = 7;
 const MAX_FAILURES = 10;
@@ -93,6 +96,15 @@ export async function signUp(
  * never joined is sent their invitation again, since signing in or choosing a new password cannot work for them yet.
  */
 async function addressTaken(deps: AuthDeps, email: string): Promise<void> {
+  try {
+    await mailTheTaken(deps, email);
+  } catch (err) {
+    // Over a limit on invitations: the answer is the same as for any address, and nothing is sent.
+    if (!(err instanceof AppError) || err.code !== 'rate_limited') throw err;
+  }
+}
+
+async function mailTheTaken(deps: AuthDeps, email: string): Promise<void> {
   await withTransaction(deps.pool, async (c) => {
     const { rows } = await c.query<{ id: string; account_id: string; email: string; password_hash: string | null; account_name: string }>(
       `select u.id, u.account_id, u.email::text as email, u.password_hash, a.name as account_name
@@ -113,6 +125,20 @@ async function addressTaken(deps: AuthDeps, email: string): Promise<void> {
 }
 
 /**
+ * Counts one invitation email to `email` and of the account, in the caller's transaction, so the count commits only with
+ * the mail. The address's count is by the day, from the start of today in the account's time zone; it comes first, so a
+ * mail refused for its address is not counted against the account. Refuses with `rate_limited`.
+ */
+export async function throttleInvitation(c: PoolClient, accountId: string, email: string): Promise<void> {
+  const { rows } = await c.query<{ start: Date }>(
+    `select ((now() at time zone time_zone)::date)::timestamp at time zone time_zone as start from core.accounts where id = $1`,
+    [accountId],
+  );
+  await throttle(c, THROTTLES.inviteAddress, email, undefined, rows[0]?.start);
+  await throttle(c, THROTTLES.inviteAccount, accountId);
+}
+
+/**
  * Sends a person invited who has not joined a new invitation link, in the caller's transaction; their older links stop
  * working. Their links are taken before the person, as accepting an invitation takes them, so the two never wait on each
  * other. A person who joined meanwhile is sent nothing. Whether it was sent.
@@ -130,6 +156,7 @@ export async function inviteAgain(
   );
   const person = rows[0];
   if (!person) return false;
+  await throttleInvitation(c, who.accountId, person.email);
   const token = newToken();
   await c.query(
     `insert into core.email_tokens (id, user_id, purpose, token_hash, expires_at)
@@ -308,6 +335,7 @@ export async function logIn(deps: AuthDeps, email: string, password: string): Pr
 
   return withTransaction(pool, async (c) => {
     const token = await createSession(c, user.id);
+    await c.query('update core.users set last_seen_at = now() where id = $1', [user.id]);
     await c.query('delete from core.login_failures where email = $1', [email]);
     return { token };
   });
@@ -328,19 +356,33 @@ export async function logOut(deps: AuthDeps, token: string): Promise<void> {
   await deps.pool.query('delete from core.sessions where token_hash = $1', [hashToken(token)]);
 }
 
-export async function getSessionUser(pool: Pool, token: string | undefined): Promise<Me | null> {
+/**
+ * The session's person, and whether its end was just moved (the cookie is then sent again). A session last renewed more
+ * than `RENEW_AFTER_HOURS` ago is renewed to `SESSION_DAYS` from now and its person noted as seen: one extra statement a
+ * day for each session. By the database's clock, as the session's end is.
+ */
+export async function getSessionUser(pool: Pool, token: string | undefined): Promise<(Me & { renewed: boolean }) | null> {
   if (!token) return null;
+  const hash = hashToken(token);
   const { rows } = await pool.query<{
-    user_id: string; email: string; account_id: string; account_name: string; is_owner: boolean;
+    user_id: string; email: string; account_id: string; account_name: string; is_owner: boolean; stale: boolean;
   }>(
-    `select u.id as user_id, u.email::text as email, a.id as account_id, a.name as account_name, u.is_owner
+    `select u.id as user_id, u.email::text as email, a.id as account_id, a.name as account_name, u.is_owner,
+            s.expires_at < now() + make_interval(days => $2) - make_interval(hours => $3) as stale
      from core.sessions s
      join core.users u on u.id = s.user_id
      join core.accounts a on a.id = u.account_id
      where s.token_hash = $1 and s.expires_at > now()`,
-    [hashToken(token)],
+    [hash, SESSION_DAYS, RENEW_AFTER_HOURS],
   );
   const r = rows[0];
   if (!r) return null;
-  return { userId: r.user_id, email: r.email, accountId: r.account_id, accountName: r.account_name, isOwner: r.is_owner };
+  if (r.stale) {
+    await pool.query(
+      `with s as (update core.sessions set expires_at = now() + make_interval(days => $2) where token_hash = $1 returning user_id)
+       update core.users u set last_seen_at = now() from s where u.id = s.user_id`,
+      [hash, SESSION_DAYS],
+    );
+  }
+  return { userId: r.user_id, email: r.email, accountId: r.account_id, accountName: r.account_name, isOwner: r.is_owner, renewed: r.stale };
 }

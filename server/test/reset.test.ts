@@ -47,6 +47,8 @@ test('a reset link works once, for an hour, and only the newest', async () => {
   await post(h, '/api/auth/signup', { email: 'new@example.com', password: 'correct horse 1', accountName: 'New' });
   const verify = (await linkTo(h, 'new@example.com', '/verify')).token;
   expect((await post(h, '/api/auth/reset', { token: verify, password: 'another long password' })).json()).toEqual(INVALID);
+  // Four reset emails are over the hourly limit: the count is cleared so this asks for a fourth.
+  await h.pool.query('delete from core.throttle');
   expect((await post(h, '/api/auth/verify', { token: await ask() })).statusCode).toBe(422);
 });
 

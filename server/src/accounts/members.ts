@@ -6,7 +6,7 @@ import { isUniqueViolation, isUuid, notFound } from '../lib/common.js';
 import { hashPassword } from '../auth/passwords.js';
 import { inviteLetter } from '../mail/letters.js';
 import { queueMail } from '../mail/queue.js';
-import { createSession, hashToken, INVITE_DAYS, inviteAgain, newToken, type AuthDeps } from '../auth/service.js';
+import { createSession, hashToken, INVITE_DAYS, inviteAgain, newToken, throttleInvitation, type AuthDeps } from '../auth/service.js';
 
 export interface Member { userId: string; email: string; isOwner: boolean; pending: boolean }
 
@@ -31,6 +31,8 @@ export async function inviteMember(
   const userId = randomUUID();
   try {
     await withTransaction(deps.pool, async (c) => {
+      // Before the person and the link are written: the count commits only with the mail, and an address taken is not counted.
+      await throttleInvitation(c, accountId, email);
       await c.query('insert into core.users (id, account_id, email, is_owner, name) values ($1, $2, $3, false, $4)',
         [userId, accountId, email, name]);
       await c.query(

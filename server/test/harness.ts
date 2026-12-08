@@ -110,6 +110,8 @@ export interface HarnessOptions {
   uploadDeadlineMs?: number;
   /** The worker's clock, and its store's: the real clock unless given. */
   now?: () => Date;
+  /** Behind the proxy: visitors are told apart by the address the proxy forwards. */
+  trustProxy?: boolean;
   /** False to build the app with sign-up closed; open unless given. */
   signUpOpen?: boolean;
 }
@@ -157,7 +159,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
     const mailer = new MemoryMailer();
     const config = loadConfig({
       DATABASE_URL: url.toString(), PUBLIC_URL: 'http://localhost:5173', SHORTLINE_DEV: opts.devMode === false ? '' : '1',
-      FILES_DIR: filesDir, PAYMENTS: 'standin',
+      FILES_DIR: filesDir, PAYMENTS: 'standin', ...(opts.trustProxy ? { TRUST_PROXY: '1' } : {}),
       ...(opts.accountFileQuotaBytes === undefined ? {} : { ACCOUNT_FILE_QUOTA_BYTES: String(opts.accountFileQuotaBytes) }),
     });
     const disk = await DiskFileStore.open(filesDir);

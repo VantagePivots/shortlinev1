@@ -73,7 +73,7 @@ export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstanc
 
   app.register(cookie);
   app.decorateRequest('me');
-  app.decorate('requireUser', (req: FastifyRequest, reply: FastifyReply) => requireUser(req, reply, deps.pool));
+  app.decorate('requireUser', (req: FastifyRequest, reply: FastifyReply) => requireUser(req, reply, deps));
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof AppError) {

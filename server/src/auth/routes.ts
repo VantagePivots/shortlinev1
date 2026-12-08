@@ -11,6 +11,7 @@ import {
   changePassword, forgotPassword, getSessionUser, logIn, logOut, resendVerification, resetPassword, signUp, verifyEmail,
   SESSION_DAYS, type AuthDeps,
 } from './service.js';
+import { THROTTLES, throttle } from './throttle.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -106,13 +107,17 @@ export function parse<S extends z.ZodType>(schema: S, body: unknown): z.infer<S>
   throw new AppError('invalid', 'Some fields need attention', fields);
 }
 
-export async function requireUser(request: FastifyRequest, _reply: FastifyReply, pool: AuthDeps['pool']): Promise<void> {
-  const me = await getSessionUser(pool, request.cookies[SESSION_COOKIE]);
+export async function requireUser(request: FastifyRequest, reply: FastifyReply, deps: Pick<AuthDeps, 'pool' | 'config'>): Promise<void> {
+  const token = request.cookies[SESSION_COOKIE];
+  const me = await getSessionUser(deps.pool, token);
   if (!me) throw new AppError('unauthenticated', 'Sign in to continue');
+  // A session just renewed: the browser's copy of the cookie lasts as long.
+  if (me.renewed) setSessionCookie(reply, deps.config, token!);
   // What the request asks to see an app as; only the app it names reads it, and only for its designers. The request's
   // log goes with the person, so a failure while finding their place in an app is logged with the request.
   const seeAs = seeAsOf(request.headers[SEE_AS_HEADER]);
-  request.me = { ...me, ...(seeAs ? { seeAs } : {}), log: request.log };
+  const { renewed: _renewed, ...person } = me;
+  request.me = { ...person, ...(seeAs ? { seeAs } : {}), log: request.log };
 }
 
 export function setSessionCookie(reply: FastifyReply, config: AuthDeps['config'], token: string): void {
@@ -123,11 +128,17 @@ function cookieOptions(config: AuthDeps['config']) {
   return { path: '/', httpOnly: true, sameSite: 'lax' as const, secure: config.cookieSecure };
 }
 
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+const isLoopback = (ip: string): boolean => LOOPBACK.has(ip);
+
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
   app.post('/api/auth/signup', async (req, reply) => {
     // Before the body is read, so a closed sign-up is never counted.
     if (!deps.signUpOpen) throw new AppError('forbidden', AUTH_MESSAGES.signUpClosed);
     const body = parse(signUpBody, req.body);
+    // A visitor on this machine's own address (no proxy in front, as in development) is not counted.
+    if (!isLoopback(req.ip)) await throttle(deps.pool, THROTTLES.signUpNet, req.ip);
+    await throttle(deps.pool, THROTTLES.verifyMail, body.email);
     await signUp(deps, body);
     deps.mail.nudge();
     return reply.status(201).send({ ok: true });
@@ -141,6 +152,8 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
 
   app.post('/api/auth/forgot', async (req, reply) => {
     const { email } = parse(addressBody, req.body);
+    // Counted for any address, so the refusal says nothing of who has an account.
+    await throttle(deps.pool, THROTTLES.resetMail, email);
     await forgotPassword(deps, email);
     deps.mail.nudge();
     return reply.status(202).send({ ok: true });
@@ -157,6 +170,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
 
   app.post('/api/auth/resend-verification', async (req, reply) => {
     const { email } = parse(addressBody, req.body);
+    await throttle(deps.pool, THROTTLES.verifyMail, email);
     await resendVerification(deps, email);
     deps.mail.nudge();
     return reply.status(202).send({ ok: true });

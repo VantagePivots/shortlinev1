@@ -10,6 +10,7 @@ import { SmtpMailer, smtpOptions } from './mail/smtp.js';
 import { DiskFileStore } from './files/store.js';
 import { clearExports } from './reports/export.js';
 import { SWEEP_EVERY_MS, startSweeper, sweepOnce } from './files/sweeper.js';
+import { purgeOld } from './auth/purge.js';
 import { stopOnSignals } from './shutdown.js';
 import { makeAutomations } from './automations/start.js';
 import { loadLegal, productionProblems, signUpClosedBecause } from './startup.js';
@@ -74,10 +75,18 @@ await clearExports(tmpdir(), { log: (code, name) => server.log.warn({ code, name
 
 await server.listen({ port: config.port, host: '0.0.0.0' });
 const sweeper = startSweeper((signal) => sweepOnce(pool, files, server.log, { signal }), SWEEP_EVERY_MS);
+// Old sign-in failures, throttle counts, sessions and links are removed at start and every hour.
+const purge = startSweeper(async () => {
+  try {
+    await purgeOld(pool);
+  } catch (err) {
+    server.log.error({ code: (err as { code?: unknown }).code }, `The purge of old rows failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}, 3_600_000);
 automations.start();
 billing.start();
 stopOnSignals(process, {
   sweeper, server, pool, exit: (code) => process.exit(code),
   log: { info: (message) => server.log.info(message), error: (message) => server.log.error(message) },
-  others: [{ what: 'the automations', stop: () => automations.stop() }, { what: 'billing and mail', stop: () => billing.stop() }],
+  others: [{ what: 'the automations', stop: () => automations.stop() }, { what: 'billing and mail', stop: () => billing.stop() }, { what: 'the purge of old rows', stop: () => purge.stop() }],
 });
