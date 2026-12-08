@@ -7,6 +7,7 @@ import { cellOf, type ExportRecord } from '../src/export/rows.js';
 import { createReport, previewReport, readReport, updateReport } from '../src/reports/service.js';
 import { addField, createTable, deleteField, deleteTable, setLabelField } from '../src/schema/service.js';
 import { columnName, qualified, quoteIdent, schemaName, tableName, userIndexName } from '../src/tenant/names.js';
+import { buildCrew } from './crew.js';
 import { trackHarnesses, type Harness } from './harness.js';
 import { buildWorkshop, list, summary } from './reporting.js';
 
@@ -159,7 +160,7 @@ test('is me is judged for the person asking; a person field is filtered, sorted 
   expect(exported).toEqual([[{ t: 'text', v: 'B' }, { t: 'text', v: 'Dana Reyes' }], [{ t: 'text', v: 'C' }, { t: 'text', v: 'Dana Reyes' }]]);
 });
 
-test('each record read looks a person up once, for the value, its name and the sort', async () => {
+test('each record read looks a person up once for its value and name, and a sort by the person once more for its key', async () => {
   const { w, assigned, dana, order } = await setup();
   const helper = (await addField(w.h.pool, w.ctx, w.workOrders.id, { name: 'Helper', type: 'user' })).id;
   await w.reload();
@@ -172,7 +173,11 @@ test('each record read looks a person up once, for the value, its name and the s
     const page = await w.store.list(w.ctx, w.workOrders, { sort: assigned });
     expect(page.items.map((r) => [r.values[assigned], r.values[helper]])).toEqual([
       [{ id: dana.userId, label: 'Dana Reyes' }, { id: w.ctx.userId, label: 'Ben Calaway' }], [null, null]]);
-    // One statement, with one lookup for each of the two person fields, whatever reads the name.
+    // One statement: one lookup for each of the two person fields, which gives the value and its name, and one more for
+    // the sort key. The name of a value is looked up for the page kept, the sort key for every record sorted.
+    expect(lookups()).toEqual([3]);
+    sent.mockClear();
+    await w.store.list(w.ctx, w.workOrders, { sort: w.f.title });
     expect(lookups()).toEqual([2]);
   } finally {
     sent.mockRestore();
@@ -210,4 +215,41 @@ test('a report names the person a condition points at; one who is no longer of t
     { name: 'Mine', ...list({ columns: [w.f.title], filter: { match: 'all', conditions: [c(assigned, 'isMe')] } }) });
   expect((await w.h.pool.query('select definition from core.reports where id = $1', [mine.id])).rows[0].definition.filter.conditions)
     .toEqual([{ fieldId: assigned, op: 'isMe', value: null }]);
+});
+
+test("a page of records looks up the names of the people of that page, not of every record the statement passes over", async () => {
+  const k = await buildCrew(makeHarness);
+  const { w } = k;
+  const t = qualified(w.ctx.accountId, w.workOrders.id);
+  await w.h.pool.query(`insert into ${t} (created_by, updated_by, ${quoteIdent(columnName(w.f.title))}, ${quoteIdent(columnName(k.assigned))})
+    select $2::uuid, $2::uuid, 'Job ' || g, $1::uuid from generate_series(1, 300) g`, [k.people.dana.userId, w.ctx.userId]);
+  // The statement the list sends, run again under explain: how many times the people's names are looked up.
+  const lookups = async (sort: string) => {
+    const sent: { sql: string; values: unknown[] }[] = [];
+    const query = w.h.pool.query.bind(w.h.pool) as (...a: unknown[]) => Promise<unknown>;
+    const spy = vi.spyOn(w.h.pool, 'query').mockImplementation((async (...a: unknown[]) => {
+      sent.push({ sql: String(a[0]), values: (a[1] ?? []) as unknown[] });
+      return query(...a);
+    }) as never);
+    let page;
+    try {
+      page = await w.store.list(w.ctx, w.workOrders, { limit: 5, sort, dir: 'asc' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(page.items.at(-1)!.values[k.assigned]).toEqual({ id: k.people.dana.userId, label: 'Dana Reyes' });
+    const statement = sent.find((s) => s.sql.includes(' limit '))!;
+    const plan = (await w.h.pool.query(`explain (analyze, format json) ${statement.sql}`, statement.values)).rows[0]['QUERY PLAN'];
+    let loops = 0;
+    const walk = (node: { 'Relation Name'?: string; 'Actual Loops': number; Plans?: unknown[] }) => {
+      if (node['Relation Name'] === 'users') loops += node['Actual Loops'];
+      for (const child of node.Plans ?? []) walk(child as typeof node);
+    };
+    walk(plan[0].Plan);
+    return loops;
+  };
+  // A page of five, sorted by Title: the names of the six records read (five and one to know there is more).
+  expect(await lookups(w.f.title)).toBeLessThanOrEqual(6);
+  // Sorted by the person, the name is the sort key, so every record's is looked up.
+  expect(await lookups(k.assigned)).toBeGreaterThanOrEqual(300);
 });

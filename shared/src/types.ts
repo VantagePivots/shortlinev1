@@ -35,7 +35,11 @@ export interface FieldDef {
  */
 export interface TableRights { design: boolean; add: boolean; change: boolean; delete: boolean; export: boolean; readOnly: string[]; ruled?: boolean }
 /** `access`: always sent by the routes that answer a table. */
-export interface TableDef { id: string; appId: string; name: string; labelFieldId: string | null; fields: FieldDef[]; access?: TableRights }
+/**
+ * `nameFieldId`: the field the reader's records are named by (the chosen record-name field while it can be worked out,
+ * else the first plain field), null when there is none or it is hidden from the reader; sent with `access`.
+ */
+export interface TableDef { id: string; appId: string; name: string; labelFieldId: string | null; fields: FieldDef[]; access?: TableRights; nameFieldId?: string | null }
 export interface LinkValue { id: string; label: string }
 /** A person field's value as read: the person's id and name, in the shape of a link's value. Written as the id, or null. */
 export type UserValue = LinkValue;

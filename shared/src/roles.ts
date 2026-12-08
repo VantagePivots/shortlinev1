@@ -32,7 +32,7 @@ export const ROLE_MESSAGES = {
   cantChange: "Your role can't change records in this table.",
   cantDelete: "Your role can't delete records in this table.",
   cantExport: "Your role can't export or print this table's reports.",
-  outOfSight: 'Not saved: with these values this would no longer be a record you can see.',
+  outOfSight: 'Not saved: with these values this would not be a record you can see.',
   seeingAs: 'You are seeing this app as a role, so nothing can be changed.',
   seeAsGone: 'The role or person you were seeing this app as is no longer there.',
 } as const;

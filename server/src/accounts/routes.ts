@@ -15,7 +15,11 @@ const acceptBody = z.object({
 export function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps): void {
   const guard = { preHandler: app.requireUser };
 
-  app.get('/api/account/members', guard, async (req) => listMembers(deps.pool, req.me.accountId));
+  // The account's people, their emails and pending invitations: for the owner's page alone.
+  app.get('/api/account/members', guard, async (req) => {
+    if (!req.me.isOwner) throw new AppError('forbidden', "You don't have access to this app");
+    return listMembers(deps.pool, req.me.accountId);
+  });
 
   app.post('/api/account/invites', guard, async (req, reply) => {
     if (!req.me.isOwner) throw new AppError('forbidden', 'Only the account owner can invite people');

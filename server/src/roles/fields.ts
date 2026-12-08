@@ -71,10 +71,10 @@ async function lockRoles(client: PoolClient, appId: string): Promise<Row[]> {
   return rows;
 }
 
-async function writeBack(client: PoolClient, id: string, definition: unknown): Promise<void> {
+async function writeBack(client: PoolClient, appId: string, id: string, definition: unknown): Promise<void> {
   await client.query(
-    'update core.roles set definition = $2::jsonb, version = version + 1, updated_at = now() where id = $1',
-    [id, JSON.stringify(definition)],
+    'update core.roles set definition = $2::jsonb, version = version + 1, updated_at = now() where id = $1 and app_id = $3',
+    [id, JSON.stringify(definition), appId],
   );
 }
 
@@ -111,7 +111,7 @@ export async function rolesWithoutField(client: PoolClient, appId: string, table
     const kept = { ...fields };
     delete kept[fieldId];
     const tables = own(r.definition as Obj, 'tables') as Obj;
-    await writeBack(client, r.id, { ...(r.definition as Obj), tables: { ...tables, [tableId]: { ...entry, fields: kept } } });
+    await writeBack(client, appId, r.id, { ...(r.definition as Obj), tables: { ...tables, [tableId]: { ...entry, fields: kept } } });
   }
 }
 
@@ -148,6 +148,6 @@ export async function rolesWithoutTable(client: PoolClient, appId: string, table
     if (!isObject(tables) || !Object.hasOwn(tables, tableId)) continue;
     const kept = { ...tables };
     delete kept[tableId];
-    await writeBack(client, r.id, { ...(r.definition as Obj), tables: kept });
+    await writeBack(client, appId, r.id, { ...(r.definition as Obj), tables: kept });
   }
 }

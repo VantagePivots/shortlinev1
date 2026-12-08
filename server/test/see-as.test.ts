@@ -51,10 +51,10 @@ test('a designer seeing the app as a role, as one of its people, is answered exa
     const [seen, his] = [await asMiguel('GET', url), await miguel('GET', url)];
     expect([url, seen.statusCode, seen.json()]).toEqual([url, his.statusCode, his.json()]);
   }
-  // The same tables and fields; the rights are the role's with every write off: Shop crew changes work orders, the designer seeing as it does not.
+  // The same tables, fields and rights: Shop crew changes work orders, and seeing as it says so, though nothing can be changed while seeing.
   const shape = (res: { json(): { name: string; fields: { name: string }[] }[] }) => res.json().map((t) => [t.name, t.fields.map((x) => x.name)]);
   expect(shape(await asMiguel('GET', `/api/apps/${w.appId}/tables`))).toEqual(shape(await miguel('GET', `/api/apps/${w.appId}/tables`)));
-  expect((await asMiguel('GET', `/api/tables/${wo}`)).json().access).toEqual({ design: false, add: false, change: false, delete: false, export: true, readOnly: [w.f.due], ruled: true });
+  expect((await asMiguel('GET', `/api/tables/${wo}`)).json().access).toEqual({ design: false, add: false, change: true, delete: false, export: true, readOnly: [w.f.due], ruled: true });
   expect((await miguel('GET', `/api/tables/${wo}`)).json().access).toEqual({ design: false, add: false, change: true, delete: false, export: true, readOnly: [w.f.due], ruled: true });
   expect((await asMiguel('GET', `/api/tables/${wo}/records/${k.o.seat.id}`)).statusCode).toBe(404);
   // As the role alone, `is me` is the designer, who has no work orders; as Dana, hers.
@@ -93,19 +93,13 @@ test('every read of the app is answered to the designer seeing as a person byte 
     ['GET', `/api/apps/${w.appId}/admins`], ['GET', `/api/tables/${wo}/files/count`], ['GET', `/api/files/${file}`], ['GET', `/api/files/${theirs}`],
     ['POST', `/api/tables/${wo}/reports/preview`, { name: 'X', ...list({ columns: [w.f.title] }) }],
   ];
-  // The one thing the contract lets differ: a table's `access` says no add, change or delete while seeing as the role.
-  const writesOff = (body: string) => body.replace(/"access":\{"design":false,"add":(true|false),"change":(true|false),"delete":(true|false),/g,
-    '"access":{"design":false,"add":false,"change":false,"delete":false,');
   const answer = (res: { statusCode: number; body: string; headers: Record<string, unknown> }) =>
     [res.statusCode, res.headers['content-type'], res.headers['content-disposition'], res.body];
-  let differ = 0;
+  // Nothing differs, a table's rights included: they are the role's own.
   for (const [method, url, payload] of reads) {
     const [seen, his] = [await asMiguel(method, url, payload), await miguel(method, url, payload)];
-    if (writesOff(his.body) !== his.body) differ += 1;
-    expect([method, url, ...answer(seen)]).toEqual([method, url, ...answer({ ...his, body: writesOff(his.body) })]);
+    expect([method, url, ...answer(seen)]).toEqual([method, url, ...answer(his)]);
   }
-  // Every answer that holds Work Orders' rights: the tables, the table, the form and the report; nothing else differs at all.
-  expect(differ).toBe(4);
   // Without the export right the export is refused in the role's words, as it is to him.
   expect((await asMiguel('GET', `/api/reports/${r.machines}/export?format=csv`)).json().error.message).toBe("Your role can't export or print this table's reports.");
 });
@@ -295,7 +289,7 @@ test('the header is read only as three ids, in any capitals; anything else is as
   expect(upper.json().items.map((r: { id: string }) => r.id)).toEqual([k.o.leak.id, k.o.filter.id]);
   expect((await send(`${app.toUpperCase()}/${role}`)).json().items).toEqual([]);
   const byCapitals = await w.h.app.inject({ method: 'GET', url: `/api/apps/${app.toUpperCase()}/tables`, headers: { cookie: w.cookie, 'x-shortline-see-as': whole } });
-  expect(byCapitals.json()[1].access.change).toBe(false);
+  expect([byCapitals.json()[1].access.change, byCapitals.json()[1].appId]).toEqual([true, app]);
 });
 
 test('a designer who stops designing, or a person who leaves, ends the seeing at the next request', async () => {

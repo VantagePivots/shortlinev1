@@ -4,7 +4,7 @@ import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { notFound } from '../lib/common.js';
 import { authorize } from '../access/authorize.js';
-import { resolveAppContext, resolveTableContext } from '../access/context.js';
+import { resolveAppContext, resolveTableContext, type Caller } from '../access/context.js';
 import { seenTables } from '../access/seen.js';
 import { fileCounts } from '../files/meta.js';
 import { storeError } from '../records/store.js';
@@ -69,10 +69,16 @@ export function registerSchemaRoutes(app: FastifyInstance, deps: { pool: Pool })
     return reply.status(201).send(field);
   });
 
-  async function fieldContext(req: { me: import('@shortline/shared').Me }, fieldId: string) {
+  /**
+   * The caller's context for the table a field belongs to; not_found for any id that names no field, and for a field
+   * the caller's role hides, which is as an id that names nothing to them.
+   */
+  async function fieldContext(req: { me: Caller }, fieldId: string) {
     const tableId = await tableIdOfField(pool, fieldId);
     if (!tableId) throw notFound();
-    return (await resolveTableContext(pool, req.me, tableId)).ctx;
+    const { ctx, table } = await resolveTableContext(pool, req.me, tableId);
+    if ((await authorize(ctx, 'view', table.id)).hiddenFieldIds.has(fieldId.toLowerCase())) throw notFound();
+    return ctx;
   }
 
   app.patch<{ Params: { fieldId: string } }>('/api/fields/:fieldId', guard, async (req) => {

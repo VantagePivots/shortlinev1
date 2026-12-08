@@ -1,8 +1,8 @@
 import type { FastifyInstance } from 'fastify';
-import type { FormView, Me } from '@shortline/shared';
+import type { FormView } from '@shortline/shared';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { authorize, isSeeingAs, seeingAsRefusal } from '../access/authorize.js';
-import { resolveAppContext, resolveTableContext } from '../access/context.js';
+import { resolveAppContext, resolveTableContext, type Caller } from '../access/context.js';
 import type { Pool } from '../db.js';
 import { notFound } from '../lib/common.js';
 import { valuesOf, versionOf } from '../records/routes.js';
@@ -20,7 +20,7 @@ export function registerFormRoutes(app: FastifyInstance, deps: { pool: Pool }): 
   const guard = { preHandler: app.requireUser };
 
   /** The caller's context for the table a form belongs to; not_found for any id that names no form. */
-  async function formContext(me: Me, formId: string) {
+  async function formContext(me: Caller, formId: string) {
     const tableId = await tableIdOfForm(pool, formId);
     if (!tableId) throw notFound();
     return (await resolveTableContext(pool, me, tableId)).ctx;

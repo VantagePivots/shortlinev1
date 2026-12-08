@@ -368,17 +368,21 @@ export async function listAppForms(pool: Pool, ctx: AccessContext, log: StoreLog
   });
 }
 
-/** What `readForm` gives: the form, its table, and the hidden entries whose stored default no longer reads (see `stale`). */
-export interface ReadForm { form: FormDef; table: TableDef; stale: ReadonlySet<string> }
+/**
+ * What `readForm` gives: the form, its table, the entries whose stored default no longer reads (`lapsed`), and those of
+ * them the form hides (`stale`).
+ */
+export interface ReadForm { form: FormDef; table: TableDef; stale: ReadonlySet<string>; lapsed: ReadonlySet<string> }
 
 /**
- * The fields of hidden entries that were given a default which no longer reads: a link default whose record is gone (or,
- * in a read under a person's sight, one they cannot see), a choice no longer listed. Such an entry reads as hidden with
- * no default, which a form takes as an input.
+ * The fields of entries that were given a default which no longer reads: a link default whose record is gone (or, in a
+ * read under a person's sight, one they cannot see), a choice no longer listed. Such an entry reads with no default; a
+ * hidden one (`stale`) is then taken by a form as an input.
  */
-function staleDefaults(rows: EntryRow[], form: FormDef): Set<string> {
+function lapsedDefaults(rows: EntryRow[], form: FormDef): { lapsed: Set<string>; stale: Set<string> } {
   const stored = new Map(rows.map((r) => [r.field_id, r.default_value]));
-  return new Set(form.fields.filter((e) => e.hidden && e.default === null && (stored.get(e.fieldId) ?? null) !== null).map((e) => e.fieldId));
+  const lapsed = form.fields.filter((e) => e.default === null && (stored.get(e.fieldId) ?? null) !== null);
+  return { lapsed: new Set(lapsed.map((e) => e.fieldId)), stale: new Set(lapsed.filter((e) => e.hidden).map((e) => e.fieldId)) };
 }
 
 /**
@@ -403,7 +407,8 @@ async function existingDefaults(pool: Pool, store: RecordStore, ctx: AccessConte
  * A custom form with its table, as the caller may see them: no entry of a field hidden from them, and the table as
  * `seenTable` gives it. For a reader who does not design the table, a hidden entry whose default they cannot read (a
  * link default's record out of their sight, or a default that no longer reads) is left out, so it is never taken for an
- * input and tells nothing of the record; and an entry on a field they may not change is not required of them.
+ * input and tells nothing of the record; and an entry on a field they may not change is not required of them, and
+ * keeps its default, which a save through the form gives the record (`createThroughForm`).
  *
  * The form's own saves read it `whole`: every entry and the table with every field, since a hidden default is saved
  * whether or not its writer sees the field. A whole read takes a link default by its record's id whenever that record
@@ -428,15 +433,15 @@ export async function readForm(
     const read = readEntries(table, rows, wanted);
     if (opts.whole) {
       const form = assemble(own, table, read, await existingDefaults(pool, store, ctx, wanted));
-      return { form, table, stale: staleDefaults(rows, form) };
+      return { form, table, ...lapsedDefaults(rows, form) };
     }
     const form = assemble(own, table, read, await recordNames(pool, store, ctx, wanted));
-    const stale = staleDefaults(rows, form);
+    const { stale, lapsed } = lapsedDefaults(rows, form);
     if (!(await authorize(ctx, 'design', table.id)).allowed) {
       const readOnly = view.readOnlyFieldIds;
       form.fields = form.fields.filter((e) => !stale.has(e.fieldId)).map((e) => (readOnly.has(e.fieldId) ? { ...e, required: false } : e));
     }
-    return { form, table: await seenTable(ctx, table), stale };
+    return { form, table: await seenTable(ctx, table), stale, lapsed };
   });
 }
 

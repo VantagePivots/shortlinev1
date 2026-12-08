@@ -25,9 +25,23 @@ function hiddenDefaults(form: FormDef, table: TableDef): { entry: FormField; fie
   });
 }
 
+/**
+ * The form's shown entries with a default whose field the writer's role hides or lets them see but not change: they
+ * cannot give that field a value, so the form's default is the value it is given (see `createThroughForm`).
+ */
+function roleDefaults(form: FormDef, table: TableDef, writer: FormWriter): { entry: FormField; field: FieldDef }[] {
+  const onForm = new Set(hiddenDefaults(form, table).map(({ entry }) => entry));
+  const byId = new Map(table.fields.map((f) => [f.id, f]));
+  return form.fields.flatMap((entry) => {
+    const field = byId.get(entry.fieldId);
+    if (!field || !isFormInputField(field) || onForm.has(entry) || entry.default === null) return [];
+    return writer.hidden.has(field.id) || writer.readOnly.has(field.id) ? [{ entry, field }] : [];
+  });
+}
+
 const isToday = (entry: FormField, field: FieldDef) => field.type === 'date' && entry.default === TODAY_DEFAULT;
 
-/** A hidden entry's default as a value to save: today for a date's 'today', the record id for a link. */
+/** An entry's default as a value to save: today for a date's 'today', the record id for a link. */
 function defaultValue(entry: FormField, field: FieldDef, today: string | null): unknown {
   if (isToday(entry, field)) {
     if (today === null) throw new Error('A form with a hidden today default needs today');
@@ -147,20 +161,26 @@ async function refusal(
 const designs = async (ctx: AccessContext, table: TableDef): Promise<boolean> => (await authorize(ctx, 'design', table.id)).allowed;
 
 /**
- * Makes a record through a custom form. The writer's own values go to the store as their input; the form's hidden
- * defaults go as values the server gives (`set`), saved whether or not the writer sees or may change their fields. A
+ * Makes a record through a custom form. The writer's own values go to the store as their input. The form's defaults go
+ * as values the server gives (`set`), saved whether or not the writer sees or may change their fields: those of entries
+ * the form hides, and those of entries it shows on a field the writer's role hides or makes read-only, which the
+ * writer cannot give another value (a value they send for one is refused by the store, as for any read-only field). A
  * hidden default that no longer reads is, for its designer, no default (the field is taken as an input, as it always
- * was); anyone else is refused with `GIVEN_VALUE_BROKEN`, together with the other messages of the save.
+ * was); anyone else is refused with `GIVEN_VALUE_BROKEN`, together with the other messages of the save, and so is a
+ * shown one on a field their role keeps them from giving a value.
  */
 export async function createThroughForm(
   pool: Pool, store: RecordStore, ctx: AccessContext, formId: string, input: Record<string, unknown>,
 ): Promise<RecordDto> {
-  const { form, table, stale } = await readForm(pool, store, ctx, formId, { whole: true });
+  const { form, table, stale, lapsed } = await readForm(pool, store, ctx, formId, { whole: true });
   const decision = await store.decide(ctx, table, 'add');
-  const broken = stale.size > 0 && !(await designs(ctx, table));
+  const designer = await designs(ctx, table);
+  const roleFixed = (id: string) => decision.hiddenFieldIds.has(id) || decision.readOnlyFieldIds.has(id);
+  const broken = !designer && [...lapsed].some((id) => stale.has(id) || roleFixed(id));
   const writer = writerOf(decision, broken ? stale : new Set());
   const defaults = hiddenDefaults(form, table);
-  const needsToday = defaults.some(({ entry, field }) => isToday(entry, field));
+  const byRole = roleDefaults(form, table, writer);
+  const needsToday = [...defaults, ...byRole].some(({ entry, field }) => isToday(entry, field));
   const today = needsToday ? await accountToday(pool, store, ctx.accountId) : null;
   const checked = formValues(form, table, input, 'create', today, writer);
   if (!checked.ok || broken) throw await refusal(store, ctx, table, decision, input, checked.ok ? {} : checked.fields, broken);
@@ -168,6 +188,7 @@ export async function createThroughForm(
   const own: Record<string, unknown> = {};
   const set: Record<string, unknown> = {};
   for (const [id, value] of Object.entries(checked.values)) (given.has(id) ? set : own)[id] = value;
+  for (const { entry, field } of byRole) set[field.id] = defaultValue(entry, field, today);
   return store.create(ctx, table, own, { set });
 }
 

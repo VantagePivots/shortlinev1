@@ -96,9 +96,10 @@ export function parse<S extends z.ZodType>(schema: S, body: unknown): z.infer<S>
 export async function requireUser(request: FastifyRequest, _reply: FastifyReply, pool: AuthDeps['pool']): Promise<void> {
   const me = await getSessionUser(pool, request.cookies[SESSION_COOKIE]);
   if (!me) throw new AppError('unauthenticated', 'Sign in to continue');
-  // What the request asks to see an app as; only the app it names reads it, and only for its designers.
+  // What the request asks to see an app as; only the app it names reads it, and only for its designers. The request's
+  // log goes with the person, so a failure while finding their place in an app is logged with the request.
   const seeAs = seeAsOf(request.headers[SEE_AS_HEADER]);
-  request.me = seeAs ? { ...me, seeAs } : me;
+  request.me = { ...me, ...(seeAs ? { seeAs } : {}), log: request.log };
 }
 
 export function setSessionCookie(reply: FastifyReply, config: AuthDeps['config'], token: string): void {

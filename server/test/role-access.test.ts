@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import type { Condition, Filter } from '@shortline/shared';
 import { SEE_AS_HEADER } from '@shortline/shared/roles';
@@ -230,7 +231,7 @@ test("a records list costs a role holder one statement more than the owner: thei
   expect(await statements(k.people.miguel)).toEqual([200, 9, 2]);
 });
 
-test('a database failure while finding who the caller is in the app is answered as the record store answers it', async () => {
+test('a database failure while finding who the caller is in the app is answered as the record store answers a clash, and logged', async () => {
   const k = await buildCrew(makeHarness);
   const { w } = k;
   const records = `/api/tables/${w.workOrders.id}/records`;
@@ -260,10 +261,12 @@ test('a database failure while finding who the caller is in the app is answered 
       spy.mockRestore();
     }
   };
+  // What the store answers when its own read of the records meets a clash. A lookup of who the caller is cut off at the
+  // time limit was waiting for another change's locks, so it is answered as that clash too, not as a long formula.
+  const store = await failing(w, records, /select q\.\*/, '40P01');
+  expect(store).toEqual([503, { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } }]);
+  const warn = vi.spyOn(w.h.app.log, 'warn');
   for (const code of ['57014', '40P01']) {
-    // What the store answers when its own read of the records fails so.
-    const store = await failing(w, records, /select q\.\*/, code);
-    expect(store[0]).toBe(503);
     const place = /select a\.id as app_id, a\.account_id/;
     expect(await failing(w, records, place, code)).toEqual(store);
     expect(await failing(w, `/api/apps/${w.appId}/tables`, place, code)).toEqual(store);
@@ -274,6 +277,9 @@ test('a database failure while finding who the caller is in the app is answered 
     expect(await failing(w, records, /from core\.roles where id = \$1 and app_id = \$2/, code, { [SEE_AS_HEADER]: `${w.appId}/${k.roles.crew.id}` }))
       .toEqual(store);
   }
+  // Each of the twelve is in the request's log, by where it happened.
+  expect(warn.mock.calls.filter(([, message]) => message === 'access answered busy')).toHaveLength(12);
+  warn.mockRestore();
 });
 
 test("a role holder's rule is in every statement the store sends over the table, its own and those that reach it through links, lookups and rollups", async () => {
@@ -361,7 +367,7 @@ test('a member with no role gets the same 404 as another account on every route 
     ['POST', `/api/tables/${wo}/reports`, {}], ['POST', `/api/tables/${wo}/reports/preview`, {}], ['PUT', `/api/tables/${wo}/reports/order`, { ids: [report] }],
     ['PATCH', `/api/reports/${report}`, {}], ['DELETE', `/api/reports/${report}`], ['PUT', `/api/apps/${app}/home`, { reportIds: [], version: 1 }],
     ['GET', `/api/apps/${app}/roles`], ['POST', `/api/apps/${app}/roles`, body], ['GET', `/api/roles/${role}`], ['PATCH', `/api/roles/${role}`, { ...body, version: 1 }], ['DELETE', `/api/roles/${role}`],
-    ['GET', `/api/apps/${app}/members`], ['PUT', `/api/apps/${app}/members/${k.people.dana.userId}`, { role: null }],
+    ['GET', `/api/apps/${app}/members`], ['PUT', `/api/apps/${app}/members/${k.people.dana.userId}`, { role: null }], ['GET', `/api/apps/${app}/admins`],
   ];
   // Routes that address a file or a form's record by its own id.
   const photos = (await addField(w.h.pool, w.ctx, wo, { name: 'Photos', type: 'attachment' })).id;
@@ -386,8 +392,23 @@ test('a member with no role gets the same 404 as another account on every route 
     const res = await miguel(method, url, payload);
     expect([method, url, res.statusCode, res.json()]).toEqual([method, url, 403, { error: { code: 'forbidden', message: "You don't have access to this app" } }]);
   }
+  // A field his role hides, or one hidden because it reads Cost, is to the design routes as an id that names nothing.
+  for (const method of ['PATCH', 'DELETE'] as const) {
+    const payload = method === 'PATCH' ? { name: 'X' } : undefined;
+    const missing = await miguel(method, `/api/fields/${randomUUID()}`, payload);
+    expect([missing.statusCode, missing.json()]).toEqual([404, NOT_FOUND]);
+    for (const hidden of [w.f.cost, w.f.doubled, k.totalCost, w.f.cost.toUpperCase()]) {
+      const res = await miguel(method, `/api/fields/${hidden}`, payload);
+      expect([method, hidden, res.statusCode, res.body]).toEqual([method, hidden, 404, missing.body]);
+    }
+  }
   expect((await miguel('GET', '/api/apps')).json()).toEqual([{ id: app, name: 'Shop', role: 'member' }]);
   expect((await nobody('GET', '/api/apps')).json()).toEqual([]);
+  // The account's people and their emails are the owner's page alone, whoever holds a role or no place at all.
+  for (const who of [miguel, nobody]) {
+    const res = await who('GET', '/api/account/members');
+    expect([res.statusCode, res.json()]).toEqual([403, { error: { code: 'forbidden', message: "You don't have access to this app" } }]);
+  }
   // A table the role does not name is as an id that names nothing; so is every table once the role is gone.
   await addField(w.h.pool, w.ctx, eq, { name: 'Notes', type: 'text' });
   const parts = (await k.as(w)('POST', `/api/apps/${app}/tables`, { name: 'Parts' })).json().id as string;

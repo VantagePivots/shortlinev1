@@ -1,6 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { Me } from '@shortline/shared';
-import { resolveAppContext } from '../access/context.js';
+import { resolveAppContext, type Caller } from '../access/context.js';
 import type { Pool } from '../db.js';
 import { notFound } from '../lib/common.js';
 import { appIdOfRole, createRole, deleteRole, listRoles, readRole, updateRole } from './service.js';
@@ -14,7 +13,7 @@ export function registerRoleRoutes(app: FastifyInstance, deps: { pool: Pool }): 
   const guard = { preHandler: app.requireUser };
 
   /** The caller's context for the app a role belongs to; not_found for any id that names no role. */
-  async function roleContext(me: Me, roleId: string) {
+  async function roleContext(me: Caller, roleId: string) {
     const appId = await appIdOfRole(pool, roleId, app.log);
     if (!appId) throw notFound();
     return resolveAppContext(pool, me, appId);

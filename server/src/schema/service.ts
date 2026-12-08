@@ -504,9 +504,9 @@ export async function updateField(pool: Pool, ctx: AccessContext, fieldId: strin
     }
     const updated = toFieldDef({ ...current, name, required, options });
     if (hasRoles) {
-      const before = (await getTable(client, current.table_id))!;
-      const fieldsBefore = before.fields.map((f) => (f.id === updated.id ? { ...f, options: current.options ?? null } : f));
-      await rolesKeepFitting(client, ctx.appId, { ...before, fields: fieldsBefore }, before);
+      const written = (await getTable(client, current.table_id))!;
+      const fieldsBefore = written.fields.map((f) => (f.id === updated.id ? { ...f, options: current.options ?? null } : f));
+      await rolesKeepFitting(client, ctx.appId, { ...written, fields: fieldsBefore }, written);
     }
     if (current.type !== 'formula') return updated;
     return (await getTable(client, current.table_id))!.fields.find((f) => f.id === updated.id) ?? updated;

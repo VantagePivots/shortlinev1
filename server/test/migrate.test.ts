@@ -225,7 +225,8 @@ test('012 keeps everyone of a stage 4 database where they were: the owner and Ap
   // The member still opens no app; the invitation still works, and the person who takes it up is not let in either.
   const memberCookie = await signIn('member@example.com');
   expect(await apps(memberCookie)).toEqual([]);
-  expect((await people(memberCookie)).statusCode).not.toBe(200);
+  const theirs = await people(memberCookie);
+  expect([theirs.statusCode, theirs.json()]).toEqual([404, { error: { code: 'not_found', message: 'Not found' } }]);
   const accepted = await h.app.inject({ method: 'POST', url: '/api/auth/accept-invite', payload: { token: 'planted invitation', password } });
   expect(accepted.statusCode).toBe(200);
   const invitedCookie = String(accepted.headers['set-cookie']).split(';')[0]!;

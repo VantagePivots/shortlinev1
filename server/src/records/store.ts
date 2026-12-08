@@ -310,12 +310,11 @@ export class RecordStore {
    * fields. A caller outside the store that uses the decision must apply those itself, or pass the save on to the store.
    */
   async decide(ctx: AccessContext, table: TableDef, action: Action): Promise<Decision> {
+    // Seeing the app as a role, a change is refused for that, whatever the role allows; a read or an export is decided
+    // as the role's would be.
+    if (isSeeingAs(ctx) && (action === 'add' || action === 'change' || action === 'delete')) throw seeingAsRefusal();
     const decision = await this.authorize(ctx, action, table.id);
-    if (!decision.allowed) {
-      // Seeing the app as a role, a change is refused for that; a read or an export is refused as the role's would be.
-      if (isSeeingAs(ctx) && (action === 'add' || action === 'change' || action === 'delete')) throw seeingAsRefusal();
-      throw new AppError('forbidden', REFUSED[action]);
-    }
+    if (!decision.allowed) throw new AppError('forbidden', REFUSED[action]);
     if (table.appId !== ctx.appId) throw notFound();
     return decision;
   }
@@ -679,8 +678,9 @@ export class RecordStore {
     for (const [id, value] of Object.entries(given.values)) {
       if (typeof value === 'string' && table.fields.some((f) => f.id === id && f.type === 'link')) givenLinks.set(id, value);
     }
-    // Those who design the app are told a given link gone under its field; anyone else that the app needs mending.
-    const designs = ctx.member === undefined;
+    // Those who design the table are told a given link gone under its field; anyone else that the app needs mending.
+    // Asked only when there is a given link to tell of.
+    const designs = givenLinks.size > 0 && (await this.authorize(ctx, 'design', table.id)).allowed;
     const linksGone = (gone: readonly string[]): AppError =>
       (designs ? new AppError('invalid', 'Some fields need attention', Object.fromEntries(gone.map((id) => [id, LINK_GONE])))
         : new AppError('invalid', GIVEN_VALUE_BROKEN));

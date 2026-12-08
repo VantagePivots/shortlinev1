@@ -31,7 +31,7 @@ test('a name is up to 80 characters, each emoji or accented letter counted once'
 test('a name that turns its text around, breaks its line or shows nothing is refused in the words of its kind', () => {
   const kinds = ['App', 'Table', 'Field', 'Form', 'Report', 'Business', 'Role'] as const;
   const turning = ['\u202A', '\u202B', '\u202C', '\u202D', '\u202E', '\u2066', '\u2067', '\u2068', '\u2069', '\u2028', '\u2029'];
-  const invisible = ['\u200B', '\u200C', '\u2060', '\uFEFF', '\u00AD', '\u200B \u00AD\u2060', ' \u200C\t'];
+  const invisible = ['\u200B', '\u200C', '\u200D', '\u200D\u200D', '\u2060', '\uFEFF', '\u00AD', '\u200B \u00AD\u2060', ' \u200C\t'];
   for (const kind of kinds) {
     for (const c of turning) {
       expect(checkName(`Shop${c}Tractors`, kind), `${kind} ${JSON.stringify(c)}`).toEqual({ problem: `${kind} name contains a character that can't be used` });

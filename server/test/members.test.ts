@@ -118,13 +118,16 @@ test('inviting an email that already has an account is a conflict', async () => 
   expect(bad.json().error.fields).toEqual({ email: 'Enter a valid email address' });
 });
 
-test('members list shows the owner first and marks pending invitees', async () => {
+test('members list shows the owner first and marks pending invitees, and is read by the account owner alone', async () => {
   const h = await makeHarness();
   const owner = await h.signUpVerified('owner@example.com');
   await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: owner.cookie }, payload: { email: 'waiting@example.com' } });
   const joined = await h.invitedMember(owner.cookie, 'joined@example.com');
   const other = await h.signUpVerified('other@example.com', 'Other Farm');
-  const res = await h.app.inject({ method: 'GET', url: '/api/account/members', headers: { cookie: joined.cookie } });
+  // Only the owner's page reads the account's people: a joined member, who may hold a role in one app, is not given every email.
+  const refused = await h.app.inject({ method: 'GET', url: '/api/account/members', headers: { cookie: joined.cookie } });
+  expect([refused.statusCode, refused.json()]).toEqual([403, { error: { code: 'forbidden', message: "You don't have access to this app" } }]);
+  const res = await h.app.inject({ method: 'GET', url: '/api/account/members', headers: { cookie: owner.cookie } });
   expect(res.statusCode).toBe(200);
   expect(res.json()).toEqual([
     { userId: owner.userId, email: 'owner@example.com', isOwner: true, pending: false },

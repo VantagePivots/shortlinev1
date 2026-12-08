@@ -369,10 +369,12 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
     scope.post<{ Params: { tableId: string; fieldId: string } }>(
       '/api/tables/:tableId/fields/:fieldId/files', { preHandler: scope.requireUser }, async (req, reply) => {
         const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
+        // Seeing the app as a role, nothing is uploaded, whatever the role allows.
+        if (isSeeingAs(ctx)) throw seeingAsRefusal();
         // A file is uploaded for a new record or for a change: either right lets the person upload to a field that
         // right lets them write. Without either they are refused before the file is read.
         const ways = [await authorize(ctx, 'add', table.id), await authorize(ctx, 'change', table.id)].filter((d) => d.allowed);
-        if (ways.length === 0) throw isSeeingAs(ctx) ? seeingAsRefusal() : new AppError('forbidden', ROLE_MESSAGES.cantChange);
+        if (ways.length === 0) throw new AppError('forbidden', ROLE_MESSAGES.cantChange);
         const field = table.fields.find((f) => f.id === req.params.fieldId);
         const writes = (d: Decision) => !!field && !d.hiddenFieldIds.has(field.id) && !d.readOnlyFieldIds.has(field.id);
         if (!field || field.type !== 'attachment' || !ways.some(writes)) throw notFound();

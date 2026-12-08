@@ -1,9 +1,8 @@
 import type { FastifyInstance } from 'fastify';
-import type { Me } from '@shortline/shared';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { authorize, isSeeingAs, seeingAsRefusal } from '../access/authorize.js';
-import { resolveAppContext } from '../access/context.js';
+import { resolveAppContext, type Caller } from '../access/context.js';
 import { appMembers, appPeople, setMemberRole } from '../accounts/people.js';
 import { isUuid, notFound, validateName } from '../lib/common.js';
 import { storeError } from '../records/store.js';
@@ -85,13 +84,16 @@ export function registerAppRoutes(app: FastifyInstance, deps: { pool: Pool }): v
   app.put<{ Params: { appId: string } }>('/api/apps/:appId/home', guard, async (req) =>
     saveHome(pool, await resolveAppContext(pool, req.me, req.params.appId), req.body, app.log));
 
+  // The App admins, for the owner's page. A role holder, or a designer seeing the app as a role, is refused as for any
+  // design read; an App admin is told who changes them.
   app.get<{ Params: { appId: string } }>('/api/apps/:appId/admins', guard, async (req) => {
     const ctx = await resolveAppContext(pool, req.me, req.params.appId);
+    if (ctx.member) throw new AppError('forbidden', "You don't have access to this app");
     if (ctx.role !== 'owner') throw new AppError('forbidden', 'Only the account owner can change app admins');
     return listAdmins(pool, ctx.appId);
   });
 
-  async function ownerAdminTarget(req: { me: Me; params: { appId: string; userId: string } }) {
+  async function ownerAdminTarget(req: { me: Caller; params: { appId: string; userId: string } }) {
     const ctx = await resolveAppContext(pool, req.me, req.params.appId);
     if (isSeeingAs(ctx)) throw seeingAsRefusal();
     if (ctx.role !== 'owner') throw new AppError('forbidden', 'Only the account owner can change app admins');

@@ -9,7 +9,7 @@
 // write waits for a second connection while holding the first. Database errors a person can meet are answered plainly
 // (`busy`, `not_found`, or a field message) and logged as the reports'.
 import { randomUUID } from 'node:crypto';
-import type { AppReportSummary, Condition, ReportBody, ReportDef, ReportKind, ReportResult, ReportSummary, TableDef } from '@shortline/shared';
+import type { AppReportSummary, Condition, Filter, ReportBody, ReportDef, ReportKind, ReportResult, ReportSummary, TableDef } from '@shortline/shared';
 import { FILTER_MESSAGES, filterLinks, filterPeople } from '@shortline/shared/filter';
 import { REPORT_LIMITS, REPORT_MESSAGES, checkReport, reportFieldUses, reportNameTaken } from '@shortline/shared/reports';
 import { PERSON_MESSAGES } from '@shortline/shared/roles';
@@ -112,6 +112,19 @@ function labelled(body: ReportBody, table: TableDef, tables: ReadonlyMap<string,
     return person ? { ...c, value: { id: person, label: people.get(person) ?? null } } : c;
   });
   return { ...body, filter: { ...filter, conditions } } as ReportBody;
+}
+
+/**
+ * A filter of `table` (a role's record rule) with the records and people its conditions name filled in as a report's
+ * read fills them (`labelled`): each record by its name as the caller sees it, each person by their name in the app;
+ * null for a record that is gone or a person no longer of the app.
+ */
+export async function namedFilter(pool: Pool, store: RecordStore, ctx: AccessContext, filter: Filter, table: TableDef): Promise<Filter> {
+  const body = { filter } as unknown as ReportBody;
+  const tables = await scopeOf(pool, table);
+  const names = await recordNames(pool, store, ctx, wantedOf(body, table, tables));
+  const people = await peopleNames(pool, ctx, body, table, tables);
+  return (labelled(body, table, tables, names, people) as unknown as { filter: Filter }).filter;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

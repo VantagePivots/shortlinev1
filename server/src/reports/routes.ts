@@ -1,11 +1,11 @@
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import type { FastifyInstance } from 'fastify';
-import type { ExportFormat, Me, ReportView } from '@shortline/shared';
+import type { ExportFormat, ReportView } from '@shortline/shared';
 import { REPORT_LIMITS, REPORT_MESSAGES } from '@shortline/shared/reports';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { authorize } from '../access/authorize.js';
-import { resolveAppContext, resolveTableContext } from '../access/context.js';
+import { resolveAppContext, resolveTableContext, type Caller } from '../access/context.js';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { contentDisposition } from '../files/routes.js';
@@ -59,7 +59,7 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
   let exporting = 0;
 
   /** The caller's context for the table a report belongs to; not_found for any id that names no report. */
-  async function reportContext(me: Me, reportId: string) {
+  async function reportContext(me: Caller, reportId: string) {
     const tableId = await tableIdOfReport(pool, reportId, app.log);
     if (!tableId) throw notFound();
     return (await resolveTableContext(pool, me, tableId)).ctx;
@@ -70,7 +70,7 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
    * found, exactly as one that does not exist, before the design's own refusal could tell them it is there. Those who
    * design the app may run every report, so nothing more is read for them.
    */
-  async function changeContext(me: Me, reportId: string) {
+  async function changeContext(me: Caller, reportId: string) {
     const ctx = await reportContext(me, reportId);
     if (ctx.member) await plainlyReports(app.log, 'read', () => storedReport(pool, ctx, reportId));
     return ctx;

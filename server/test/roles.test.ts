@@ -358,3 +358,51 @@ describe('taking a choice off a field a role\'s record rule names', () => {
     }
   });
 });
+
+test('a rule that names a person or a record is answered with their names when read, made and changed; a name is null only for one that is gone', async () => {
+  const k = await buildCrew(makeHarness);
+  const { w } = k;
+  const baler = await w.store.create(w.ctx, w.equipment, { [w.f.name]: 'Old baler' });
+  const named = (person: string, machine: string) => ({ tables: {
+    [w.workOrders.id]: { ...none, records: rule(c(k.assigned, 'is', { id: person, label: null }), c(w.f.machine, 'is', { id: machine, label: null }),
+      c(w.f.machine, 'isNot', { id: baler.id, label: null })) },
+    [w.equipment.id]: none,
+  } });
+  const labels = (role: RoleDef) => role.tables[w.workOrders.id]!.records!.conditions.map((x) => (x.value as { id: string; label: string | null }));
+  const made = await createRole(w.h.pool, w.ctx, { name: 'Danas', ...named(k.people.dana.userId, w.m.jd.id) });
+  const expected = [{ id: k.people.dana.userId, label: 'Dana Reyes' }, { id: w.m.jd.id, label: 'JD 8245R' }, { id: baler.id, label: 'Old baler' }];
+  expect(labels(made)).toEqual(expected);
+  expect(labels(await readRole(w.h.pool, w.ctx, made.id))).toEqual(expected);
+  const route = await k.as(w)('GET', `/api/roles/${made.id}`);
+  expect(labels(route.json())).toEqual(expected);
+  // What is stored keeps no name: a name is read each time, so a renamed record reads with its new one.
+  expect(JSON.stringify((await stored(w, made.id)).definition)).not.toContain('Dana Reyes');
+  await w.store.update(w.ctx, w.equipment, w.m.jd.id, w.m.jd.version, { [w.f.name]: 'JD 8245R II' });
+  const changed = await updateRole(w.h.pool, w.ctx, made.id, { name: 'Danas', ...named(k.people.dana.userId, w.m.jd.id), version: 1 });
+  expect(labels(changed)).toEqual([expected[0], { id: w.m.jd.id, label: 'JD 8245R II' }, expected[2]]);
+  // Dana taken out of the app and the baler deleted: those two are gone, and only they read without a name.
+  await w.h.pool.query('delete from core.app_members where app_id = $1 and user_id = $2', [w.appId, k.people.dana.userId]);
+  await w.store.delete(w.ctx, w.equipment, baler.id);
+  expect(labels(await readRole(w.h.pool, w.ctx, made.id))).toEqual([{ id: k.people.dana.userId, label: null }, { id: w.m.jd.id, label: 'JD 8245R II' }, { id: baler.id, label: null }]);
+});
+
+test("every statement that writes a role names the role's app as well as its id", async () => {
+  const w = await buildWorkshop(makeHarness);
+  const notes = await addField(w.h.pool, w.ctx, w.workOrders.id, { name: 'Notes', type: 'text' });
+  await w.reload();
+  const watch = watchConnections(w);
+  try {
+    const made = await createRole(w.h.pool, w.ctx, { name: 'Crew', ...crew(w) });
+    await updateRole(w.h.pool, w.ctx, made.id, { name: 'Crew', ...crew(w, { fields: { [notes.id]: 'hidden' } }), version: 1 });
+    await deleteField(w.h.pool, w.ctx, notes.id);                                          // the role is written back without Notes
+    const parts = await createTable(w.h.pool, w.ctx, 'Parts');
+    await updateRole(w.h.pool, w.ctx, made.id, { name: 'Crew', tables: { ...crew(w).tables, [parts.id]: none }, version: 3 });
+    await deleteTable(w.h.pool, w.ctx, parts.id);                                           // and without Parts
+    await deleteRole(w.h.pool, w.ctx, made.id);
+  } finally {
+    watch.restore();
+  }
+  const writes = watch.sent.filter((sql) => /^\s*(update|delete from) core\.roles\b/i.test(sql));
+  expect(writes.length).toBe(5);
+  for (const sql of writes) expect(sql).toMatch(/\bapp_id = \$\d/);
+});

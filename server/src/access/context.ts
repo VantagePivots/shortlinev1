@@ -4,7 +4,7 @@ import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { AppError } from '../errors.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import type { Pool } from '../db.js';
-import { isUuid, notFound } from '../lib/common.js';
+import { appChanging, isUuid, notFound } from '../lib/common.js';
 import { storeError, type StoreLog } from '../records/store.js';
 import { readStoredRole } from '../roles/fields.js';
 import { getTable } from '../schema/load.js';
@@ -20,11 +20,13 @@ export interface TableAccess {
   recordFilter: SqlFragment | null;          // the record rule over the table's own columns, unqualified; `?` placeholders; a conjunct of a `where` only, never negated or under `or` or `case` (SqlFragment)
   fills: readonly string[];                  // person fields a new record gets `me` in when its maker set none
 }
-export interface MemberAccess { roleId: string; roleName: string; me: string; seeingAs: boolean; tables: ReadonlyMap<string, TableAccess> }
+/** `appTables`: the app's tables as they were read to work out `tables`, whole, so nothing that answers the request reads them again. */
+export interface MemberAccess { roleId: string; roleName: string; me: string; seeingAs: boolean; tables: ReadonlyMap<string, TableAccess>; appTables: readonly TableDef[] }
 /** `member` is there exactly when `role` is 'member'. An owner's and an admin's context has the four keys it has always had. */
 export interface AccessContext { userId: string; accountId: string; appId: string; role: Role; member?: MemberAccess }
 export interface SeeAs { appId: string; roleId: string; userId: string | null }
-export interface Caller extends Me { seeAs?: SeeAs }
+/** The signed-in person as a request names them: what they ask to see an app as, and the request's log. */
+export interface Caller extends Me { seeAs?: SeeAs; log?: StoreLog }
 
 /**
  * The See-As header's value read as an app, a role and perhaps a person: three ids in any capitals, `<appId>/<roleId>`
@@ -75,17 +77,18 @@ async function placeIn(pool: Pool, me: Caller, where: { appId: string } | { tabl
 
 const NO_LOG: StoreLog = { warn: () => undefined };
 
-/** Runs the lookups of a context, answering a database error as the record store does (`storeError`), in the log `log`. */
+/**
+ * Runs the lookups of a context, answering a database error as the record store does (`storeError`), logged in `log`.
+ * Nothing a lookup reads is slow of itself, so one cut off at the time limit was waiting for another change's locks:
+ * it is answered as that clash (`appChanging`).
+ */
 async function lookups<T>(log: StoreLog, run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (err) {
-    throw storeError(err, log, 'access');
+    throw storeError(err, log, 'access', appChanging);
   }
 }
-
-/** A context worked out, and for a role holder's (or a designer seeing as a role) the app's tables it was worked out from. */
-interface Worked { ctx: AccessContext; tables?: readonly TableDef[] }
 
 /**
  * Who the caller is in the app: its account's owner, an App admin of it, or the holder of one role in it. Anyone else,
@@ -102,24 +105,25 @@ interface Worked { ctx: AccessContext; tables?: readonly TableDef[] }
  * designer's own and the person's alike.
  *
  * The app and the caller's place in it are read in one statement (for the owner, the app alone); a role holder's
- * context then reads their role and the app's tables (two), and the time zone only for a dated rule. A database error in any of them is answered as the record store
- * answers it (`storeError`), and logged in `opts.log` when given.
+ * context then reads their role and the app's tables (two), and the time zone only for a dated rule. A database error
+ * in any of them is answered as `lookups` says, and logged in `opts.log`, else in the request's log (`Caller.log`).
  */
 export async function resolveAppContext(
   pool: Pool, me: Caller, appId: string, opts: { now?: () => Date; log?: StoreLog } = {},
 ): Promise<AccessContext> {
   if (!isUuid(appId)) throw notFound();
-  return lookups(opts.log ?? NO_LOG, async () => (await contextIn(pool, me, appId, await placeIn(pool, me, { appId }), opts)).ctx);
+  return lookups(opts.log ?? me.log ?? NO_LOG, async () => contextIn(pool, me, await placeIn(pool, me, { appId }), opts));
 }
 
-/** The caller's context in the app `place` read (`appId` as the caller named it), as `resolveAppContext` describes. */
-async function contextIn(pool: Pool, me: Caller, appId: string, place: Place | undefined, opts: { now?: () => Date }): Promise<Worked> {
+/** The caller's context in the app `place` read, with the app's id as stored, as `resolveAppContext` describes. */
+async function contextIn(pool: Pool, me: Caller, place: Place | undefined, opts: { now?: () => Date }): Promise<AccessContext> {
   // Another account's app is indistinguishable from a missing one.
   if (!place || place.account_id !== me.accountId) throw notFound();
+  const appId = place.app_id;
   const base = { userId: me.userId, accountId: me.accountId, appId };
-  const seeAs = me.seeAs?.appId === appId.toLowerCase() ? me.seeAs : undefined;
-  if (me.isOwner) return seeAs ? seeingAs(pool, me, appId, seeAs, opts) : { ctx: { ...base, role: 'owner' } };
-  if (place.admin) return seeAs ? seeingAs(pool, me, appId, seeAs, opts) : { ctx: { ...base, role: 'admin' } };
+  const seeAs = me.seeAs?.appId === appId ? me.seeAs : undefined;
+  if (me.isOwner) return seeAs ? seeingAs(pool, me, appId, seeAs, opts) : { ...base, role: 'owner' };
+  if (place.admin) return seeAs ? seeingAs(pool, me, appId, seeAs, opts) : { ...base, role: 'admin' };
   // No place in the app: it does not exist for them.
   if (place.role_id === null) throw notFound();
   // A place, but no design: whatever they were seeing the app as is over for them.
@@ -134,7 +138,7 @@ async function contextIn(pool: Pool, me: Caller, appId: string, place: Place | u
 interface HeldRole { id: string; name: string; definition: unknown }
 
 /** A designer's context seeing the app as the role `seeAs` names, and as its person when it names one. */
-async function seeingAs(pool: Pool, me: Caller, appId: string, seeAs: SeeAs, opts: { now?: () => Date }): Promise<Worked> {
+async function seeingAs(pool: Pool, me: Caller, appId: string, seeAs: SeeAs, opts: { now?: () => Date }): Promise<AccessContext> {
   const found = await pool.query<HeldRole>('select id, name, definition from core.roles where id = $1 and app_id = $2', [seeAs.roleId, appId]);
   const role = found.rows[0];
   if (!role) throw seeAsGone();
@@ -150,16 +154,16 @@ async function seeingAs(pool: Pool, me: Caller, appId: string, seeAs: SeeAs, opt
 /** A role holder's context: what the role gives each of the app's tables as they are now, with `is me` meaning `who.me`. */
 async function memberContext(
   pool: Pool, me: Caller, appId: string, role: HeldRole, who: { me: string; seeingAs: boolean }, opts: { now?: () => Date },
-): Promise<Worked> {
+): Promise<AccessContext> {
   const body = readStoredRole(role.definition);
   const tables = await listTables(pool, appId);
   const today = hasPeriod(body) ? todayIn(await accountTimeZone(pool, me.accountId), (opts.now ?? (() => new Date()))()) : '';
   return {
-    ctx: {
-      userId: me.userId, accountId: me.accountId, appId, role: 'member',
-      member: { roleId: role.id, roleName: role.name, me: who.me, seeingAs: who.seeingAs, tables: roleAccess(body, tables, { accountId: me.accountId, today, me: who.me }) },
+    userId: me.userId, accountId: me.accountId, appId, role: 'member',
+    member: {
+      roleId: role.id, roleName: role.name, me: who.me, seeingAs: who.seeingAs,
+      tables: roleAccess(body, tables, { accountId: me.accountId, today, me: who.me }), appTables: tables,
     },
-    tables,
   };
 }
 
@@ -170,14 +174,14 @@ async function memberContext(
  * and anyone else's is read on its own. A database error is answered as `resolveAppContext` answers it.
  */
 export async function resolveTableContext(
-  pool: Pool, me: Caller, tableId: string, log: StoreLog = NO_LOG,
+  pool: Pool, me: Caller, tableId: string, log: StoreLog = me.log ?? NO_LOG,
 ): Promise<{ ctx: AccessContext; table: TableDef }> {
   if (!isUuid(tableId)) throw notFound();
   return lookups(log, async () => {
     const place = await placeIn(pool, me, { tableId });
-    const { ctx, tables } = await contextIn(pool, me, place?.app_id ?? '', place, {});
+    const ctx = await contextIn(pool, me, place, {});
     const id = tableId.toLowerCase();
-    const table = tables ? tables.find((t) => t.id === id) : await getTable(pool, tableId);
+    const table = ctx.member ? ctx.member.appTables.find((t) => t.id === id) : await getTable(pool, tableId);
     if (!table) throw notFound();
     // A table the role does not name is as an id that names nothing.
     if (ctx.member && !ctx.member.tables.has(table.id)) throw notFound();

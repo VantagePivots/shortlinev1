@@ -118,7 +118,8 @@ test('the same report gives each person the totals of the records they may see, 
 test('the owner and an App admin are told what they were told before, with every right', async () => {
   const { k, w, wo, form } = await setup();
   await addAdmin(w.h.pool, w.appId, k.people.nobody.userId);
-  const whole = async (id: string) => ({ ...(await getTable(w.h.pool, id))!, access: FULL });
+  // Every right, and the field records are named by: no record name is chosen, so each table's first plain field.
+  const whole = async (id: string) => ({ ...(await getTable(w.h.pool, id))!, access: FULL, nameFieldId: id === wo ? w.f.title : w.f.name });
   const before = {
     tables: JSON.stringify(await Promise.all((await listTables(w.h.pool, w.appId)).map((t) => whole(t.id)))),
     table: JSON.stringify(await whole(wo)),
@@ -157,14 +158,25 @@ test('a table a role does not name is absent everywhere, as the far end of a lin
   // The app's forms are those of the tables he may open.
   expect((await counter('GET', `/api/apps/${w.appId}/forms`)).json().map((x: { name: string }) => x.name)).toEqual(['New job']);
   expect((await k.as(w)('GET', `/api/apps/${w.appId}/forms`)).json().map((x: { name: string }) => x.name)).toEqual(['New machine', 'New job']);
-  // Another role sees Equipment without its Name: every machine is named by its number, in the link and in a group.
-  await k.as(w)('PATCH', `/api/tables/${w.equipment.id}`, { name: 'Equipment', labelFieldId: f.name });
+  // Another role sees Equipment without its Name: every machine is named by its number, in the link and in a group. No
+  // record-name field is chosen, so Equipment is named by its first plain field, Name: the definition says so to the
+  // designer, and names no field to the role's people.
+  expect(w.equipment.labelFieldId).toBeNull();
   const noName = await createRole(w.h.pool, w.ctx, { name: 'Nameless', tables: { [wo]: { add: false, change: false, delete: false, export: true, fields: {}, records: null },
     [w.equipment.id]: { add: false, change: false, delete: false, export: true, fields: { [f.name]: 'hidden' }, records: null } } });
   await setMemberRole(w.h.pool, w.ctx, k.people.nobody.userId, { role: noName.id });
-  expect((await counter('GET', `/api/tables/${wo}/records/${k.o.leak.id}`)).json().values[f.machine]).toEqual({ id: w.m.jd.id, label: `Record ${w.m.jd.id}` });
-  expect((await k.as(w)('GET', `/api/tables/${w.equipment.id}`)).json().labelFieldId).toBe(f.name);
-  expect((await counter('GET', `/api/tables/${w.equipment.id}`)).json().labelFieldId).toBeNull();
+  const named = async () => [(await counter('GET', `/api/tables/${wo}/records/${k.o.leak.id}`)).json().values[f.machine],
+    (await counter('GET', `/api/tables/${w.equipment.id}/records`)).json().items.map((r: { label: string }) => r.label)];
+  const byNumber = [{ id: w.m.jd.id, label: `Record ${w.m.jd.id}` }, [`Record ${w.m.jd.id}`, `Record ${w.m.kubota.id}`, `Record ${w.m.case.id}`]];
+  expect(await named()).toEqual(byNumber);
+  const definitions = async () => [(await k.as(w)('GET', `/api/tables/${w.equipment.id}`)).json(), (await counter('GET', `/api/tables/${w.equipment.id}`)).json()]
+    .map((t: TableDef) => [t.labelFieldId, t.nameFieldId]);
+  expect(await definitions()).toEqual([[null, f.name], [null, null]]);
+  expect((await k.as(w)('GET', `/api/apps/${w.appId}/tables`)).json().map((t: TableDef) => t.nameFieldId)).toEqual([f.name, f.title]);
+  // Chosen, the same.
+  await k.as(w)('PATCH', `/api/tables/${w.equipment.id}`, { name: 'Equipment', labelFieldId: f.name });
+  expect(await named()).toEqual(byNumber);
+  expect(await definitions()).toEqual([[f.name, f.name], [null, null]]);
 });
 
 test('a table whose rule no longer fits is closed, and a field that reads it is absent from the definitions of the tables that stay open', async () => {
@@ -211,6 +223,52 @@ test('forms and files under a role: a form saves its hidden defaults whatever it
   expect((await miguel('GET', `/api/reports/${eqReport.id}/run`)).statusCode).toBe(200);
   const noExport = await miguel('GET', `/api/reports/${eqReport.id}/export?format=csv`);
   expect([noExport.statusCode, noExport.json(), noExport.headers['content-disposition']]).toEqual([403, { error: { code: 'forbidden', message: "Your role can't export or print this table's reports." } }, undefined]);
+});
+
+test('a form\'s default is saved for a field its writer\'s role makes read-only or hides, whether the form shows the entry or not, and never a value sent for it', async () => {
+  const k = await buildCrew(makeHarness);
+  const { w } = k;
+  const { f } = w;
+  const wo = w.workOrders.id;
+  const crew = k.roles.crew;
+  // Shop crew adds work orders; Status, Due and Machine are read-only for it, Cost hidden.
+  const saved = await k.as(w)('PATCH', `/api/roles/${crew.id}`, { ...crew, tables: { ...crew.tables,
+    [wo]: { ...crew.tables[wo]!, add: true, fields: { [f.cost]: 'hidden', [f.due]: 'readOnly', [f.status]: 'readOnly', [f.machine]: 'readOnly' } } } });
+  expect(saved.statusCode).toBe(200);
+  const spare = await w.store.create(w.ctx, w.equipment, { [f.name]: 'Spare' });
+  const loaner = await w.store.create(w.ctx, w.equipment, { [f.name]: 'Loaner' });
+  const fields = (hidden: boolean, machine = spare.id) => [entry(f.title, { required: true }), entry(f.status, { hidden, default: 'Open' }),
+    entry(f.due, { hidden, default: 'today' }), entry(f.cost, { hidden, default: '25' }), entry(f.machine, { hidden, default: machine })];
+  const shown = (await createForm(w.h.pool, w.store, w.ctx, wo, { name: 'Shown', fields: fields(false) })).id;
+  const hidden = (await createForm(w.h.pool, w.store, w.ctx, wo, { name: 'Hidden', fields: fields(true) })).id;
+  const stale = (await createForm(w.h.pool, w.store, w.ctx, wo, { name: 'Stale', fields: fields(false, loaner.id) })).id;
+  await w.store.delete(w.ctx, w.equipment, loaner.id);
+  const miguel = k.as(k.people.miguel);
+  // His form shows the defaults he will be given on the entries he may read but not change.
+  expect((await miguel('GET', `/api/forms/${shown}`)).json().form.fields.map((e: { default: unknown }) => e.default))
+    .toEqual([null, 'Open', 'today', { id: spare.id, label: 'Spare' }]);
+  // He sends what he may write, Title alone: the form's defaults are the record's, shown on the form or hidden there alike.
+  const stored = async (form: string) => {
+    const made = await miguel('POST', `/api/forms/${form}/records`, { values: { [f.title]: 'Belt' } });
+    expect(made.statusCode).toBe(201);
+    const whole = (await w.store.get(w.ctx, w.workOrders, made.json().id as string)).values;
+    return [whole[f.status], whole[f.due], whole[f.cost], whole[f.machine]];
+  };
+  const fromShown = await stored(shown);
+  expect(fromShown).toEqual(['Open', expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), 25, { id: spare.id, label: 'Spare' }]);
+  expect(await stored(hidden)).toEqual(fromShown);
+  // A value sent for such a field is refused, the default sent as it was shown included.
+  for (const values of [{ [f.status]: 'Open' }, { [f.status]: 'Done' }, { [f.machine]: w.m.jd.id }]) {
+    const sent = await miguel('POST', `/api/forms/${shown}/records`, { values: { [f.title]: 'Belt', ...values } });
+    expect([sent.statusCode, sent.json().error.fields]).toEqual([422, { [Object.keys(values)[0]!]: "You can't change this field" }]);
+  }
+  // A default that can no longer be given tells him the app needs mending; the owner, who fills in the entry, is not stopped.
+  const broken = await miguel('POST', `/api/forms/${stale}/records`, { values: { [f.title]: 'Belt' } });
+  expect([broken.statusCode, broken.json()]).toEqual([422, { error: { code: 'invalid', message: GIVEN_VALUE_BROKEN } }]);
+  // The owner's page sends what it shows; nothing is put in for the owner that was not sent.
+  const owner = await k.as(w)('POST', `/api/forms/${stale}/records`, { values: { [f.title]: 'Belt', [f.status]: 'Done' } });
+  expect(owner.statusCode).toBe(201);
+  expect([owner.json().values[f.status], owner.json().values[f.machine], owner.json().values[f.cost]]).toEqual(['Done', null, null]);
 });
 
 test('a form asks its writer only for what they may write: a read-only field is not required of them, and the role fills its person field', async () => {
@@ -420,7 +478,7 @@ test('a form of a table the role does not name answers as one that does not exis
 test('the owner and an App admin are told of reports what they were told before: the lists, the home list, each report, its run and its file', async () => {
   const { k, w, wo, r, defs } = await setup();
   await addAdmin(w.h.pool, w.appId, k.people.nobody.userId);
-  const whole = { ...(await getTable(w.h.pool, wo))!, access: FULL };
+  const whole = { ...(await getTable(w.h.pool, wo))!, access: FULL, nameFieldId: w.f.title };
   const summaryOf = (d: ReportDef) => ({ id: d.id, tableId: d.tableId, name: d.name, kind: d.kind, columns: d.kind === 'list' ? d.columns : [], uses: [...reportFieldUses(d).uses] });
   const before = {
     app: JSON.stringify(defs.map((d) => ({ ...summaryOf(d), tableName: 'Work Orders' }))),

@@ -12,8 +12,8 @@ export type NameKind = 'App' | 'Table' | 'Field' | 'Form' | 'Report' | 'Business
 
 /** Characters that turn the text around it (direction overrides and isolates) or break its line: never in a name. */
 const TURNING = /[\u202A-\u202E\u2066-\u2069\u2028\u2029]/u;
-/** A name made only of these shows nothing: zero-width characters, the soft hyphen and whitespace. */
-const SHOWS_NOTHING = /^[\u200B\u200C\u2060\uFEFF\u00AD\s]*$/u;
+/** A name made only of these shows nothing: zero-width characters (the joiner too), the soft hyphen and whitespace. */
+const SHOWS_NOTHING = /^[\u200B\u200C\u200D\u2060\uFEFF\u00AD\s]*$/u;
 
 /**
  * Trims a customer-typed name; returns it, or the message saying what is wrong. `what` only words the message.

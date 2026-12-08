@@ -8,12 +8,13 @@
 import { randomUUID } from 'node:crypto';
 import type { RoleBody, RoleDef, RoleSummary, TableDef } from '@shortline/shared';
 import { ADMIN_ROLE_NAME, ROLE_LIMITS, ROLE_MESSAGES, checkRole } from '@shortline/shared/roles';
-import type { AccessContext } from '../access/authorize.js';
+import { authorize, type AccessContext } from '../access/authorize.js';
 import type { Pool, PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { plainly, type PlainWords } from '../forms/service.js';
 import { appChanging, checkName, isUniqueViolation, isUuid, notFound } from '../lib/common.js';
-import type { StoreLog } from '../records/store.js';
+import { RecordStore, type StoreLog } from '../records/store.js';
+import { namedFilter } from '../reports/service.js';
 import { getTables } from '../schema/load.js';
 import { designTransaction, lockTables, requireDesign } from '../schema/service.js';
 import { own, readStoredRole } from './fields.js';
@@ -91,6 +92,21 @@ function checkedBody(name: ReturnType<typeof sentName>, raw: unknown, tables: re
   return { name: name.name, body: checked.role };
 }
 
+/**
+ * The role as answered: every rule's records and people named as a report's are (`namedFilter`), read through the
+ * record store under the designer's own context, so a name is null only for a record that is gone or a person no longer
+ * of the app. What is stored keeps no name.
+ */
+async function named(pool: Pool, ctx: AccessContext, role: RoleDef, tables: readonly TableDef[], log: StoreLog): Promise<RoleDef> {
+  const store = new RecordStore(pool, authorize, { log });
+  const out: RoleBody['tables'] = {};
+  for (const [tableId, entry] of Object.entries(role.tables)) {
+    const table = tables.find((t) => t.id === tableId);
+    out[tableId] = entry.records && table ? { ...entry, records: await namedFilter(pool, store, ctx, entry.records, table) } : entry;
+  }
+  return { ...role, tables: out };
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Calls
 
@@ -142,7 +158,9 @@ export async function readRole(pool: Pool, ctx: AccessContext, roleId: string, l
       if (!fields) continue;
       tables[tableId] = { ...entry, fields: Object.fromEntries(Object.entries(entry.fields).filter(([id]) => fields.has(id))) };
     }
-    return { id: row.id, appId: ctx.appId, version: row.version, name: row.name, tables };
+    const ruled = Object.keys(tables).filter((id) => tables[id]!.records);
+    const defs = ruled.length > 0 ? [...(await getTables(pool, ruled)).values()] : [];
+    return named(pool, ctx, { id: row.id, appId: ctx.appId, version: row.version, name: row.name, tables }, defs, log);
   });
 }
 
@@ -157,7 +175,7 @@ export async function createRole(pool: Pool, ctx: AccessContext, raw: unknown, l
     await requireDesign(ctx, null);
     const name = sentName(raw);
     const id = randomUUID();
-    return designTransaction(pool, async (client) => {
+    const made = await designTransaction(pool, async (client) => {
       const tables = await tablesUnderLock(client, ctx.appId, 'for no key update');
       const { rows } = await client.query<{ n: number }>('select count(*)::int as n from core.roles where app_id = $1', [ctx.appId]);
       if (rows[0]!.n >= ROLE_LIMITS.maxRoles) throw new AppError('invalid', ROLE_MESSAGES.tooMany);
@@ -171,8 +189,9 @@ export async function createRole(pool: Pool, ctx: AccessContext, raw: unknown, l
         if (isUniqueViolation(err)) throw new AppError('conflict', roleNameTaken(now.name));
         throw err;
       }
-      return { id, appId: ctx.appId, version: 1, name: now.name, ...now.body };
+      return { role: { id, appId: ctx.appId, version: 1, name: now.name, ...now.body }, tables };
     });
+    return named(pool, ctx, made.role, made.tables, log);
   });
 }
 
@@ -190,7 +209,7 @@ export async function updateRole(pool: Pool, ctx: AccessContext, roleId: string,
     const name = sentName(raw);
     const version = sentVersion(raw);
     if (stored.version !== version) throw new AppError('conflict', ROLE_MESSAGES.changed);
-    return designTransaction(pool, async (client) => {
+    const saved = await designTransaction(pool, async (client) => {
       const tables = await tablesUnderLock(client, ctx.appId);
       const { rows } = await client.query<{ version: number }>(
         'select version from core.roles where id = $1 and app_id = $2 for update', [stored.id, ctx.appId],
@@ -200,15 +219,16 @@ export async function updateRole(pool: Pool, ctx: AccessContext, roleId: string,
       const now = checkedBody(name, raw, tables);
       try {
         await client.query(
-          'update core.roles set name = $2, definition = $3::jsonb, version = version + 1, updated_at = now() where id = $1',
-          [stored.id, now.name, JSON.stringify(now.body)],
+          'update core.roles set name = $2, definition = $3::jsonb, version = version + 1, updated_at = now() where id = $1 and app_id = $4',
+          [stored.id, now.name, JSON.stringify(now.body), ctx.appId],
         );
       } catch (err) {
         if (isUniqueViolation(err)) throw new AppError('conflict', roleNameTaken(now.name));
         throw err;
       }
-      return { id: stored.id, appId: ctx.appId, version: version + 1, name: now.name, ...now.body };
+      return { role: { id: stored.id, appId: ctx.appId, version: version + 1, name: now.name, ...now.body }, tables };
     });
+    return named(pool, ctx, saved.role, saved.tables, log);
   });
 }
 
@@ -222,7 +242,7 @@ export async function deleteRole(pool: Pool, ctx: AccessContext, roleId: string,
       if (!app.rowCount) throw notFound();
       const { rowCount } = await client.query('select 1 from core.roles where id = $1 and app_id = $2 for update', [roleId, ctx.appId]);
       if (!rowCount) throw notFound();
-      await client.query('delete from core.roles where id = $1', [roleId]);
+      await client.query('delete from core.roles where id = $1 and app_id = $2', [roleId, ctx.appId]);
     });
   });
 }

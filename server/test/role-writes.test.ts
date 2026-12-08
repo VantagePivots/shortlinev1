@@ -13,7 +13,7 @@ import { trackHarnesses } from './harness.js';
 import { NOW, watchConnections } from './reporting.js';
 
 const makeHarness = trackHarnesses();
-const OUT = 'Not saved: with these values this would no longer be a record you can see.';
+const OUT = 'Not saved: with these values this would not be a record you can see.';
 const ATTENTION = 'Some fields need attention';
 
 /** A refused call's answer as the routes send it: its code, its message and, only when it has them, its fields. */
@@ -269,6 +269,12 @@ test('a given link to a record since deleted names the link only to those who de
     .toEqual({ code: 'invalid', message: GIVEN_VALUE_BROKEN });
   expect(await answer(k.w.store.create(k.w.ctx, t, { [f.title]: 'x' }, { set: { [f.machine]: k.w.m.case.id } })))
     .toEqual({ code: 'invalid', message: ATTENTION, fields: { [f.machine]: 'That record no longer exists' } });
+  // Who designs is the decision's to say, not the context's: a store whose `authorize` refuses design tells the owner's
+  // context what it tells anyone who does not design.
+  const designless = new RecordStore(k.w.h.pool, async (ctx, action, tableId) =>
+    (action === 'design' ? { ...(await authorize(ctx, 'view', tableId)), allowed: false } : authorize(ctx, action, tableId)));
+  expect(await answer(designless.create(k.w.ctx, t, { [f.title]: 'x' }, { set: { [f.machine]: k.w.m.case.id } })))
+    .toEqual({ code: 'invalid', message: GIVEN_VALUE_BROKEN });
   expect(await count()).toBe(before);
 });
 

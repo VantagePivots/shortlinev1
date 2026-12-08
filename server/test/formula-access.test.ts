@@ -1,4 +1,5 @@
 import type { TableDef } from '@shortline/shared';
+import { seenTable } from '../src/access/seen.js';
 import { Params } from '../src/records/params.js';
 import { buildReadPlan, type RelatedTable } from '../src/records/readPlan.js';
 import { RecordStore } from '../src/records/store.js';
@@ -97,6 +98,9 @@ test('a record-name formula that can no longer be worked out names records as if
   const label = async () => (await y.store.get(y.ctx, y.loads, s.l1.id)).label;
   const linked = async () => (await y.store.get(y.ctx, y.deliveries, s.d1.id)).values[y.f.load];
   expect(await label()).toBe('T-100 / 80000');
+  // The table's definition names the field its records are named by, so a page can tell without working the formula out.
+  const nameField = async () => (await seenTable(y.ctx, y.loads)).nameFieldId;
+  expect(await nameField()).toBe(ticketFirst.id);
   const good = (await y.h.pool.query('select config from core.fields where id = $1', [ticketFirst.id])).rows[0].config as object;
   const broken: unknown[] = [
     { ...good, resultType: 'number' },                                                  // a kind that no longer matches
@@ -107,6 +111,7 @@ test('a record-name formula that can no longer be worked out names records as if
     await plant(y, ticketFirst.id, config);
     expect(await label(), JSON.stringify(config)).toBe('2026-10-01');                   // the first plain field, Date
     expect(await linked()).toEqual({ id: s.l1.id, label: '2026-10-01' });
+    expect(await nameField()).toBe(y.f.date);
   }
   await plant(y, ticketFirst.id, good);
   await y.h.pool.query('delete from core.fields where id = $1', [y.f.gross]);           // a field it uses deleted
@@ -115,6 +120,7 @@ test('a record-name formula that can no longer be worked out names records as if
   for (const id of [y.f.date, y.f.ticket, y.f.tare]) await y.h.pool.query('delete from core.fields where id = $1', [id]);
   await y.reload();
   expect(await label()).toBe(`Record ${s.l1.id}`);                                      // no plain field left
+  expect(await nameField()).toBeNull();
   expect(await linked()).toEqual({ id: s.l1.id, label: `Record ${s.l1.id}` });
 });
 

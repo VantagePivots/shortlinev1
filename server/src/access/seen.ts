@@ -6,6 +6,7 @@ import type { ReportBody, TableDef, TableRights } from '@shortline/shared';
 import { reportFieldUses } from '@shortline/shared/reports';
 import type { Pool } from '../db.js';
 import { notFound } from '../lib/common.js';
+import { labelField } from '../records/readPlan.js';
 import { listTables } from '../schema/service.js';
 import { authorize, type AccessContext } from './authorize.js';
 
@@ -28,20 +29,29 @@ async function seenOrNull(ctx: AccessContext, table: TableDef): Promise<TableDef
     ruled: view.recordFilter !== null,
   };
   const labelFieldId = table.labelFieldId !== null && hidden.has(table.labelFieldId) ? null : table.labelFieldId;
-  return { ...table, labelFieldId, fields, access };
+  const named = labelField(table);
+  const nameFieldId = named === null || hidden.has(named.id) ? null : named.id;
+  return { ...table, labelFieldId, fields, access, nameFieldId };
 }
 
-/** The table as this person may see it: without the fields hidden from them, `labelFieldId` null when that field is hidden, and `access`. A designer's is whole. */
+/**
+ * The table as this person may see it: without the fields hidden from them, `labelFieldId` null when that field is
+ * hidden, `access`, and `nameFieldId`, the field their records are named by (`labelField`), null when it is hidden from
+ * them. A designer's is whole.
+ */
 export async function seenTable(ctx: AccessContext, table: TableDef): Promise<TableDef> {
   const seen = await seenOrNull(ctx, table);
   if (!seen) throw notFound();
   return seen;
 }
 
-/** The app's tables this person may view, each as `seenTable` gives it, by name. */
+/**
+ * The app's tables this person may view, each as `seenTable` gives it, by name. A role holder's are those their
+ * context was worked out from, so what is hidden and what is answered come from one read.
+ */
 export async function seenTables(pool: Pool, ctx: AccessContext): Promise<TableDef[]> {
   const out: TableDef[] = [];
-  for (const table of await listTables(pool, ctx.appId)) {
+  for (const table of ctx.member?.appTables ?? await listTables(pool, ctx.appId)) {
     const seen = await seenOrNull(ctx, table);
     if (seen) out.push(seen);
   }
