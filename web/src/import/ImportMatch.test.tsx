@@ -183,16 +183,21 @@ test('Choose another file: an import already gone counts as let go; any other fa
   await screen.findByRole('heading', { name: 'Match columns' });
   await user.selectOptions(goesInto('Net'), 'Notes');
   const another = screen.getByRole('button', { name: 'Choose another file' });
+  // With a choice made, each press asks first.
+  const leaveAnyway = async () => user.click(within(await screen.findByRole('alertdialog', { name: LEAVE_MATCH })).getByRole('button', { name: 'Leave' }));
   await user.click(another);
+  await leaveAnyway();
   const first = await within(document.querySelector<HTMLElement>('.design-actions')!).findByRole('alert');
   expect(first).toHaveTextContent(IMPORT_MESSAGES.busy);
-  expect(another).toHaveFocus();
+  await vi.waitFor(() => expect(another).toHaveFocus());
   expect(chosen(goesInto('Net'))).toBe('Notes');
   await user.click(another);
-  await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
-  expect(screen.getByRole('alert')).toHaveTextContent(IMPORT_MESSAGES.busy);
+  await leaveAnyway();
+  await vi.waitFor(() => expect(within(document.querySelector<HTMLElement>('.design-actions')!).getByRole('alert')).not.toBe(first));
+  expect(within(document.querySelector<HTMLElement>('.design-actions')!).getByRole('alert')).toHaveTextContent(IMPORT_MESSAGES.busy);
   routes['DELETE /api/imports/imp1'] = { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } };
   await user.click(another);
+  await leaveAnyway();
   await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Import records into Loads' })).toHaveFocus());
 });
 
@@ -1222,4 +1227,22 @@ describe('the match in the making, kept by the tab', () => {
       for (const spy of spies) spy.mockRestore();
     }
   });
+});
+
+test('Choose another file asks the back link\'s question once the person has chosen something: Stay keeps the match and sends nothing; with nothing to lose it does not ask', async () => {
+  mockApi({ ...base, 'DELETE /api/imports/imp1': { status: 204 } });
+  renderApp(<App />, '/imports/imp1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  await user.selectOptions(goesInto('Net'), 'Notes');
+  const another = screen.getByRole('button', { name: 'Choose another file' });
+  await user.click(another);
+  const ask = await screen.findByRole('alertdialog', { name: LEAVE_MATCH });
+  await user.click(within(ask).getByRole('button', { name: 'Stay' }));
+  expect([sent('DELETE', '/api/imports/imp1'), chosen(goesInto('Net'))]).toEqual([[], 'Notes']);
+  await vi.waitFor(() => expect(another).toHaveFocus());
+  await user.click(another);
+  await user.click(within(await screen.findByRole('alertdialog', { name: LEAVE_MATCH })).getByRole('button', { name: 'Leave' }));
+  expect(await screen.findByRole('heading', { name: 'Import records into Loads' })).toBeInTheDocument();
+  expect(sent('DELETE', '/api/imports/imp1')).toEqual([null]);
 });
