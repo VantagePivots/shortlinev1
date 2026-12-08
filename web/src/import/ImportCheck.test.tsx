@@ -2,7 +2,7 @@ import { act, render, screen, within } from '@testing-library/react';
 import { defaultScheduler, notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
-import { IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
+import { IMPORT_LIMITS, IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
 import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { CUT_SHORT } from '../api/client';
 import { App } from '../App';
@@ -542,14 +542,15 @@ test('the result says how many lines were not added, in the singular too, and of
   expect(screen.queryByRole('button', { name: 'Download the problem lines' })).toBeNull();
 });
 
-test('the result says until when the lines with problems can be downloaded, in the server\'s words, and nothing of it when the server gives no time', async () => {
-  expect(problemsKeptUntilText('2026-12-09 14:05')).toBe('The lines with problems can be downloaded until 2026-12-09 14:05.');
+test('the result says until when at the latest the lines with problems can be downloaded, in the server\'s words, and that five more uploads remove them sooner; nothing of it when the server gives no time', async () => {
+  const sentence = 'The lines with problems can be downloaded until 2026-12-09 14:05 at the latest. Uploading five more files removes them sooner.';
+  expect(problemsKeptUntilText('2026-12-09 14:05')).toBe(sentence);
   for (const [until, shown] of [['2026-12-09 14:05', true], [null, false]] as const) {
     const view: ImportView = { ...doneImport, problemsKeptUntil: until };
     mockApi({ ...base, 'GET /api/imports/imp1': { body: view } });
     const page = renderApp(<App />, '/imports/imp1/done');
     await screen.findByText(notAddedText(12));
-    expect(screen.queryByText(/can be downloaded until/)?.textContent ?? null).toBe(shown ? 'The lines with problems can be downloaded until 2026-12-09 14:05.' : null);
+    expect(screen.queryByText(/can be downloaded until/)?.textContent ?? null).toBe(shown ? sentence : null);
     page.unmount();
   }
 });
@@ -661,6 +662,57 @@ test('a running import holds Import and says so, offers no way back to matching,
     const heading = await screen.findByRole('heading', { name: 'Import finished' });
     await act(() => vi.waitFor(() => expect(heading).toHaveFocus()));
     expect(posts('/run')).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('Import answered that the import is being added (a press during another run\'s reading of the file) follows that run: Importing..., Import held, never that no record was added; then its result', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const routes: Parameters<typeof mockApi>[0] = { ...base, 'POST /api/imports/imp1/run': error(409, 'conflict', IMPORT_MESSAGES.importing) };
+    mockApi(routes);
+    renderApp(<App />, '/imports/imp1/check');
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+    // The other run is still reading the file: the import still reads as checked.
+    await act(() => vi.advanceTimersByTimeAsync(POLL_MS));
+    expect(barStatus()).toHaveTextContent('Importing...');
+    expect(importButton()).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.queryByRole('alert')).toBeNull();
+    // It has begun adding; then it is done.
+    routes['GET /api/imports/imp1'] = { body: importingImport };
+    await act(() => vi.advanceTimersByTimeAsync(POLL_MS));
+    await act(() => vi.waitFor(() => expect(barStatus()).toHaveTextContent('Importing...')));
+    expect(screen.queryByRole('alert')).toBeNull();
+    routes['GET /api/imports/imp1'] = { body: doneImport };
+    await act(() => vi.advanceTimersByTimeAsync(POLL_MS));
+    const heading = await screen.findByRole('heading', { name: 'Import finished' });
+    await act(() => vi.waitFor(() => expect(heading).toHaveFocus()));
+    expect(screen.queryByText(new RegExp(NOTHING_ADDED))).toBeNull();
+    expect(posts('/run')).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('Import answered that the import is being added, whose run is still not adding once a reading of the file must have ended, says the server\'s words with Try again, never that no record was added; a busy server still says nothing was added', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const routes: Parameters<typeof mockApi>[0] = { ...base, 'POST /api/imports/imp1/run': error(409, 'conflict', IMPORT_MESSAGES.importing) };
+    mockApi(routes);
+    renderApp(<App />, '/imports/imp1/check');
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+    await act(() => vi.advanceTimersByTimeAsync(IMPORT_LIMITS.readMs + 2 * POLL_MS));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(IMPORT_MESSAGES.importing);
+    expect(alert).not.toHaveTextContent(NOTHING_ADDED);
+    expect(importButton()).not.toHaveAttribute('aria-disabled');
+    routes['POST /api/imports/imp1/run'] = error(503, 'busy', IMPORT_MESSAGES.busy);
+    await user.click(within(alert).getByRole('button', { name: 'Try again' }));
+    await act(() => vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(`${NOTHING_ADDED} ${IMPORT_MESSAGES.busy}`)));
+    expect(posts('/run')).toHaveLength(2);
   } finally {
     vi.useRealTimers();
   }

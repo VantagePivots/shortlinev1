@@ -26,6 +26,12 @@ export { NOTHING_ADDED } from './api';
 export const RUN_UNFINISHED = 'The import did not finish. No record was added.';
 /** How often an import that is running is read again, to follow it to its end. */
 export const POLL_MS = 3000;
+/**
+ * How many times a run told that the import is being added reads it while it still shows checked: another run of it is
+ * reading the file before it starts adding, which takes at most one reading's time.
+ */
+const FOLLOW_READS = Math.ceil(IMPORT_LIMITS.readMs / POLL_MS) + 1;
+const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 export { IMPORT_UNSURE } from './api';
 
 const grouped = (n: number): string => n.toLocaleString('en-US');
@@ -130,6 +136,22 @@ async function runAndSettle(queryClient: QueryClient, id: string, ready: number,
     // A session that ended was refused before anything was done: the sign-in dialog says so, and Import goes again after.
     if (isSessionEnded(err) || !held()) return gone;
     if (refusedByServer(err)) {
+      if (err.code === 'conflict' && err.message === IMPORT_MESSAGES.importing) {
+        // Another run of the import is under way (another tab, or this press sent again after a lost answer): this one
+        // follows it. While that run reads the file the import still shows checked, so it is read until it shows the
+        // run adding, its end, or the file read again. Nothing is said of what was added until a read says it.
+        for (let reads = 0; reads < FOLLOW_READS; reads += 1) {
+          if (reads > 0) await pause(POLL_MS);
+          if (!held()) return gone;
+          const fresh = await readImportAgain(queryClient, id, held);
+          if (!held()) return gone;
+          if (!fresh) return { kind: 'unsure' };
+          const settled = settle(fresh, IMPORT_MESSAGES.sourceChanged);
+          if (settled) return settled;
+        }
+        // Still not adding once a reading must have ended: the server's words, and Import may be sent again.
+        return { kind: 'failed', message: err.message, offer: 'retry' };
+      }
       if (err.code === 'conflict') {
         // Nothing was added by this run. The import is read again: imported already (an answer lost before), running,
         // or read again from its file since the check.

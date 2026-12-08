@@ -13,8 +13,12 @@ export const notAddedText = (lines: number): string => (lines === 1
   ? '1 line had a problem and was not added. Download it, fix it in the file and import it again.'
   : `${lines.toLocaleString('en-US')} lines had problems and were not added. Download them, fix them in the file and import it again.`);
 
-/** Under `notAddedText`: until when the problem file can be had, the day and time as the server gives them. */
-export const problemsKeptUntilText = (until: string): string => `The lines with problems can be downloaded until ${until}.`;
+/**
+ * Under `notAddedText`: until when at the latest the problem file can be had, the day and time as the server gives them.
+ * Five more uploads by the person push the import out sooner.
+ */
+export const problemsKeptUntilText = (until: string): string =>
+  `The lines with problems can be downloaded until ${until} at the latest. Uploading five more files removes them sooner.`;
 
 /** The result of an import (`/imports/:importId/done`): how many records were added, and where to go next. */
 export function ImportDone() {
