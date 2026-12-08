@@ -26,7 +26,7 @@ test('a table that is not there says so and links back to the app list', async (
   mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t1': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
   renderApp(<App />, '/tables/t1');
   expect(await screen.findByText("This table doesn't exist or you don't have access to it.")).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
 });
 
 test('the table page shows its name, fields and the main actions', async () => {

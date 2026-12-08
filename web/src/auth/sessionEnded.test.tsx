@@ -356,7 +356,7 @@ describe('a different person signing in through the dialog', () => {
     return screen.findByRole('dialog', { name: 'Your session ended' });
   }
 
-  test('with values typed, the page reloads at / without the browser\'s leave prompt, and the dialog can be used again if it does not', async () => {
+  test('with values typed, the page reloads at /apps without the browser\'s leave prompt, and the dialog can be used again if it does not', async () => {
     const user = userEvent.setup();
     const dialog = await typedAndEnded(user);
     // Typed values hold the browser's prompt while the page is open...
@@ -367,7 +367,7 @@ describe('a different person signing in through the dialog', () => {
     session.me = { ...owner, userId: 'u2', email: 'sam@example.com' };
     await user.type(within(dialog).getByLabelText('Password'), 'another password 1');
     await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
-    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/'));
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/apps'));
     const after = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(after);
     expect(after.defaultPrevented).toBe(false);

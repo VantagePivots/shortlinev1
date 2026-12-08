@@ -393,7 +393,7 @@ test('the session ends and someone else signs in through the dialog: seeing ends
     await user.type(email, 'sam@example.com');
     await user.type(within(dialog).getByLabelText('Password'), 'correct horse 1');
     await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
-    await vi.waitFor(() => expect(reload).toHaveBeenCalledWith('/'));
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledWith('/apps'));
     // Removed before the reload, so the page loaded for the next person has nothing of it.
     expect([seeAs.current(), sessionStorage.getItem('shortline.seeAs')]).toEqual([null, null]);
     expect(screen.queryByRole('region', { name: 'Seeing as a role' })).toBeNull();

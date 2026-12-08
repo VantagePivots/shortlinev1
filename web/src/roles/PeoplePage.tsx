@@ -157,7 +157,7 @@ function People({ appId }: { appId: string }) {
   });
 
   const gone = [members.error, roles.error].some((err) => err instanceof ApiFailure && err.code === 'not_found');
-  if (gone) return <NotFound what="app" backTo="/" backLabel="Back to your apps" />;
+  if (gone) return <NotFound what="app" backTo="/apps" backLabel="Back to your apps" />;
   if (gate.element) return gate.element;
 
   /** Asks again for what could not be read; while it is asked for, the button is held (focus stays on it). */

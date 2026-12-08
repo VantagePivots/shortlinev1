@@ -288,7 +288,7 @@ const isNotFound = (err: unknown) => err instanceof ApiFailure && err.code === '
 /** What the page shows while the table is not there: loading, not found, or the failure. */
 function tableWait(table: UseQueryResult<TableDef>) {
   if (table.isPending) return <p role="status" className="page">Loading table...</p>;
-  if (isNotFound(table.error)) return <NotFound what="table" backTo="/" backLabel="Back to your apps" />;
+  if (isNotFound(table.error)) return <NotFound what="table" backTo="/apps" backLabel="Back to your apps" />;
   if (!table.data) return <Page title="Record"><p role="alert" className="form-alert">{table.error?.message ?? UNEXPECTED}</p></Page>;
   return null;
 }

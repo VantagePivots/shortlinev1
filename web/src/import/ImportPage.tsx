@@ -27,7 +27,7 @@ export const refusedRead = (err: unknown): err is ApiFailure => err instanceof A
  * before), with no Try again, since reading it again is refused the same way until someone changes the person's role.
  */
 export function ImportRefused({ error, view, focusHeading = false }: { error: ApiFailure; view: ImportView | undefined; focusHeading?: boolean }) {
-  const back = view ? backFrom(view) : { to: '/', label: 'Back to your apps' };
+  const back = view ? backFrom(view) : { to: '/apps', label: 'Back to your apps' };
   const heading = useRef<HTMLHeadingElement>(null);
   useFocusOnce(heading, focusHeading);
   return (
@@ -48,7 +48,7 @@ export function ImportGone({ focusHeading }: { focusHeading: boolean }) {
   return (
     <Page title="Import" headingRef={heading}>
       <p>{IMPORT_MESSAGES.gone}</p>
-      <Link className="button" to="/">Back to your apps</Link>
+      <Link className="button" to="/apps">Back to your apps</Link>
     </Page>
   );
 }

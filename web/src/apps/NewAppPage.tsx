@@ -40,7 +40,7 @@ export function NewAppPage() {
   if (me?.isOwner !== true) {
     return (
       <section className="page new-app">
-        <Link className="back" to="/">Back to your apps</Link>
+        <Link className="back" to="/apps">Back to your apps</Link>
         <h1>New app</h1>
         <p>{OWNER_ONLY}</p>
       </section>
@@ -250,7 +250,7 @@ function NewAppForm() {
   const templatesFailure = read.failure;
   return (
     <section className="page new-app">
-      <Link className="back" to="/">Back to your apps</Link>
+      <Link className="back" to="/apps">Back to your apps</Link>
       <h1 ref={heading} tabIndex={-1}>New app</h1>
       <form ref={form} onSubmit={submit} noValidate>
         <TextField label="App name" value={name} onChange={(e) => setName(e.target.value)} error={fieldError} autoFocus />

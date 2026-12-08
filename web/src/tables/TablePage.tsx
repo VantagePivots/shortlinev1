@@ -121,13 +121,13 @@ export function TablePage() {
 
   if (table.isPending) return <p role="status" className="page">Loading table...</p>;
   if (table.error instanceof ApiFailure && table.error.code === 'not_found') {
-    return <NotFound what="table" backTo="/" backLabel="Back to your apps" />;
+    return <NotFound what="table" backTo="/apps" backLabel="Back to your apps" />;
   }
   if (!table.data) {
     return (
       <Page title="Table">
         <p role="alert" className="form-alert">{table.error?.message ?? 'Something went wrong. Try again.'}</p>
-        <Link className="button" to="/">Back to your apps</Link>
+        <Link className="button" to="/apps">Back to your apps</Link>
       </Page>
     );
   }

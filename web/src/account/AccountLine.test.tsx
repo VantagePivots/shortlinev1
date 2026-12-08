@@ -116,7 +116,7 @@ test('while a designer sees an app as a role, the line is still their own standi
 
 test('a standing that cannot be read shows nothing and is not asked for again', async () => {
   mockApi({ ...base(standing()), 'GET /api/account/standing': { status: 503, body: { error: { code: 'busy', message: 'Busy' } } } });
-  renderApp(<App />, '/');
+  renderApp(<App />, '/apps');
   await screen.findByRole('heading', { name: 'Your apps' });
   await vi.waitFor(() => expect(standingReads()).toBe(1));
   expect(await line()).toBeEmptyDOMElement();

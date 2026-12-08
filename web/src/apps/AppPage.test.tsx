@@ -257,7 +257,7 @@ describe('what a person may do in the app', () => {
     mockApi({ ...base, 'GET /api/apps': { body: [] }, 'GET /api/apps/app1/tables': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
     renderApp(<App />, '/apps/app1');
     expect(await screen.findByText("This app doesn't exist or you don't have access to it.")).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+    expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
     expect(screen.queryByRole('button', { name: 'New table' })).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
   });

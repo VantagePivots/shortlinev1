@@ -22,7 +22,7 @@ export function AcceptInvitePage() {
       // The name is sent only when one was typed.
       await api('POST', '/api/auth/accept-invite', { token, ...(name.trim() ? { name } : {}), password });
       await refresh();
-      navigate('/');
+      navigate('/apps');
     } catch (err) {
       setErrors(formErrors(err, ['name', 'password']));
       setBusy(false);

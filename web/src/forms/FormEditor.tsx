@@ -117,7 +117,7 @@ export function FormEditor() {
 function waiting(query: UseQueryResult<unknown>, what: 'table' | 'form') {
   if (query.data) return null;
   if (query.isPending) return <p role="status" className="page">{`Loading ${what}...`}</p>;
-  if (query.error instanceof ApiFailure && query.error.code === 'not_found') return <NotFound what={what} backTo="/" backLabel="Back to your apps" />;
+  if (query.error instanceof ApiFailure && query.error.code === 'not_found') return <NotFound what={what} backTo="/apps" backLabel="Back to your apps" />;
   return (
     <Page title="Form">
       <p role="alert" className="form-alert">{query.error?.message ?? UNEXPECTED}</p>
@@ -128,7 +128,7 @@ function waiting(query: UseQueryResult<unknown>, what: 'table' | 'form') {
 
 /** The designer for someone who may not design the table: as far as they are concerned there is no such page. */
 function NoDesign() {
-  return <NotFound what="page" backTo="/" backLabel="Back to your apps" />;
+  return <NotFound what="page" backTo="/apps" backLabel="Back to your apps" />;
 }
 
 function NewFormPage({ tableId }: { tableId: string }) {

@@ -70,7 +70,7 @@ export function useDesignGate(appId: string, { title, retried: retriedBefore = f
   } else if (apps.data && !design) {
     // An app the reader holds no place in is not there for them; in one they hold a role in, this page is not.
     const held = apps.data.some((a) => a.id === appId);
-    element = <NotFound what={held ? 'page' : 'app'} backTo="/" backLabel="Back to your apps" takeFocus={retried || focus} />;
+    element = <NotFound what={held ? 'page' : 'app'} backTo="/apps" backLabel="Back to your apps" takeFocus={retried || focus} />;
   } else if (apps.isError && !apps.data && !isSessionEnded(apps.error)) {
     const tryAgain = () => {
       if (fetching) return;

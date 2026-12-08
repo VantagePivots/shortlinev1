@@ -19,7 +19,7 @@ test('a page that throws while drawing shows the plain error page, with no detai
   render(<RouterProvider router={router} />);
   expect(await screen.findByRole('heading', { level: 1, name: 'Something went wrong.' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
   expect(document.body).not.toHaveTextContent('secret detail');
   expect(document.body).not.toHaveTextContent('Unexpected Application Error');
 });

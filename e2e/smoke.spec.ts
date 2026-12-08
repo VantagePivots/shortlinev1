@@ -342,7 +342,7 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
   await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
 
   // A third work order picks the machine by searching.
-  await page.goto('/');
+  await page.goto('/apps');
   await page.getByRole('link', { name: 'Shop', exact: true }).click();
   await page.getByRole('link', { name: 'Work Orders', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
@@ -443,7 +443,7 @@ test('loads named by their ticket: choosing the field records are named by', asy
   await expectNoSidewaysScroll(page, info);
 
   // Name the loads by their ticket from the Ticket field's menu.
-  await page.goto('/');
+  await page.goto('/apps');
   await page.getByRole('link', { name: 'Shop', exact: true }).click();
   await page.getByRole('link', { name: 'Loads', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
@@ -633,7 +633,7 @@ test('formulas: service due dates, work order totals, and loads named by date an
   await shot(page, info, 'formula-work-order');
 
   // Loads: net weight, and a name from date and ticket that links show.
-  await page.goto('/');
+  await page.goto('/apps');
   await page.getByRole('link', { name: 'Shop', exact: true }).click();
   await newTable(page, info, 'Loads');
   await addField(page, info, { name: 'Date', kind: 'Date' });
@@ -2522,7 +2522,7 @@ test.describe(() => {
     await asOwner('PUT', `/api/apps/${made.app}/members/${made.miguelId}`, { role: null });
     await page.goto(`/apps/${made.app}`);
     await expect(page.getByText("This app doesn't exist or you don't have access to it.")).toBeVisible();
-    await page.goto('/');
+    await page.goto('/apps');
     await expect(page.getByText("You don't have a role in any app yet. Ask the account owner or an app's admin to give you one.")).toBeVisible();
   });
 });
@@ -3497,7 +3497,7 @@ test.describe(() => {
     try {
       await press(info, page.getByRole('button', { name: 'Import the 12 ready records' }));
       await expect(page.getByText('Importing...', { exact: true })).toBeVisible();
-      await page.goto('/');
+      await page.goto('/apps');
       await page.goto(checkUrl);
       await expect(page.getByText('Importing...', { exact: true })).toBeVisible();
       await expect(page.getByRole('button', { name: 'Import the 12 ready records' })).toHaveAttribute('aria-disabled', 'true');

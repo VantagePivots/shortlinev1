@@ -223,8 +223,8 @@ test('leaving the page stops its asking', async () => {
   renderApp(<><App /><Where /></>, '/account?checkout=sc_1');
   expect(await screen.findByRole('button', { name: 'Check again' })).toBeVisible();
   const asks = () => confirmsSent().length;
-  act(() => where.to('/'));
-  await vi.waitFor(() => expect(where.path).toBe('/'));
+  act(() => where.to('/apps'));
+  await vi.waitFor(() => expect(where.path).toBe('/apps'));
   const left = asks();
   await vi.advanceTimersByTimeAsync(WAIT_EVERY_MS * 5);
   expect(asks()).toBe(left);
@@ -249,8 +249,8 @@ test('someone else’s page, and coming back having given nothing', async () => 
   await waitFor(() => expect(status).toHaveTextContent('No payment details were added.'));
   await vi.waitFor(() => expect(where.path).toBe('/account'));
   // Said once: away and Back again, the address no longer carries the mark, and the line says nothing.
-  act(() => where.to('/'));
-  await vi.waitFor(() => expect(where.path).toBe('/'));
+  act(() => where.to('/apps'));
+  await vi.waitFor(() => expect(where.path).toBe('/apps'));
   act(() => where.back());
   await vi.waitFor(() => expect(where.path).toBe('/account'));
   expect(await screen.findByText('23 days left in your trial')).toBeVisible();

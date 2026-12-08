@@ -108,7 +108,7 @@ test('two 401s at once open one dialog', async () => {
   expect(screen.getAllByRole('dialog')).toHaveLength(1);
 });
 
-test('someone else signing in through the dialog loads the app afresh at /', async () => {
+test('someone else signing in through the dialog loads the app afresh at /apps', async () => {
   const reload = vi.spyOn(appReload, 'to').mockImplementation(() => undefined);
   try {
     mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps': SIGNED_OUT });
@@ -121,7 +121,7 @@ test('someone else signing in through the dialog loads the app afresh at /', asy
     await user.type(email, 'sam@example.com');
     await user.type(within(dialog).getByLabelText('Password'), 'correct horse 1');
     await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
-    await vi.waitFor(() => expect(reload).toHaveBeenCalledWith('/'));
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledWith('/apps'));
     expect(reload).toHaveBeenCalledTimes(1);
   } finally {
     reload.mockRestore();

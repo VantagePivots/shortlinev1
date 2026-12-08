@@ -160,7 +160,7 @@ function waiting(query: UseQueryResult<unknown>, what: 'table' | 'report', retry
   const asked = retry.asked[name];
   if (asked && query.isFetching) return <ReadFailure message={asked.message} at={asked.at} fetching retried onRetry={() => undefined} />;
   if (query.isPending && query.fetchStatus !== 'idle') return <LoadingLine text={`Loading ${what}...`} takeFocus={retry.retried} />;
-  if (query.error instanceof ApiFailure && query.error.code === 'not_found') return <NotFound what={what} backTo="/" backLabel="Back to your apps" takeFocus={retry.retried} />;
+  if (query.error instanceof ApiFailure && query.error.code === 'not_found') return <NotFound what={what} backTo="/apps" backLabel="Back to your apps" takeFocus={retry.retried} />;
   if (query.error instanceof ApiFailure && query.error.code === 'unauthenticated') return <LoadingLine text={`Loading ${what}...`} takeFocus={retry.retried} />;
   if (!query.error) return <LoadingLine text={`Loading ${what}...`} takeFocus={retry.retried} />;
   const failure = { message: query.error.message || UNEXPECTED, at: query.errorUpdatedAt };
@@ -208,7 +208,7 @@ function tablesMap(table: TableDef, all: TableDef[]): ReadonlyMap<string, TableD
 
 /** The designer for someone who may not design the table: as far as they are concerned there is no such page. */
 function NoDesign({ takeFocus }: { takeFocus: boolean }) {
-  return <NotFound what="page" backTo="/" backLabel="Back to your apps" takeFocus={takeFocus} />;
+  return <NotFound what="page" backTo="/apps" backLabel="Back to your apps" takeFocus={takeFocus} />;
 }
 
 function NewReportPage({ tableId }: { tableId: string }) {
@@ -721,7 +721,7 @@ function Designer({ table, tables, report, save, create, readAgain, focusHeading
                 {failure?.tryAgain ? <button type="button" {...hold} onClick={() => { if (!saving) void submit(); }}>Try again</button> : null}
                 {failure?.overwrite ? <button type="button" {...hold} onClick={() => { if (!saving) void saveOver(); }}>Save over their changes</button> : null}
                 {failure?.saveAsNew ? <button type="button" {...hold} onClick={() => { if (!saving) void submit(); }}>Save as a new report</button> : null}
-                {failure?.tableGone ? <Link className="button" to="/">Back to your apps</Link> : null}
+                {failure?.tableGone ? <Link className="button" to="/apps">Back to your apps</Link> : null}
               </div>
             ) : null}
             {/* Says why Save is off as the reason appears or changes, and the server's words about a part after a save; an

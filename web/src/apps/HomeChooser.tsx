@@ -79,7 +79,7 @@ function ChooserPage({ appId }: { appId: string }) {
     return <Chooser appId={appId} appName={appName} start={home.data} reports={reports.data} focusHeading={gate.retried} />;
   }
   const codes = [codeOf(home.error), codeOf(reports.error)];
-  if (codes.includes('not_found')) return <NotFound what="app" backTo="/" backLabel="Back to your apps" />;
+  if (codes.includes('not_found')) return <NotFound what="app" backTo="/apps" backLabel="Back to your apps" />;
   if (gate.element) return gate.element;
   const failed = [home, reports].find((q) => q.isError && codeOf(q.error) !== 'unauthenticated');
   // Still coming, or a session that ended (the sign-in dialog is over the page, and the reads go again once it closes).
@@ -356,7 +356,7 @@ function Chooser({ appId, appName, start, reports, focusHeading }: ChooserProps)
                 <span id={alertTextId}>{failure.alert}</span>
                 {failure.tryAgain ? <button type="button" {...hold} onClick={() => { if (!saving) void submit(); }}>Try again</button> : null}
                 {failure.overwrite ? <button type="button" {...hold} onClick={() => { if (!saving) void saveOver(); }}>Save over their changes</button> : null}
-                {failure.appGone ? <Link className="button" to="/">Back to your apps</Link> : null}
+                {failure.appGone ? <Link className="button" to="/apps">Back to your apps</Link> : null}
               </div>
             ) : null}
             <p role="status" className="list-problem">{status}</p>

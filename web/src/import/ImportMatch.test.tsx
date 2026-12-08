@@ -1098,7 +1098,7 @@ test('an import its uploader\'s role may no longer add from is said in the serve
   mockApi({ ...base, 'GET /api/imports/imp1': refused });
   const first = renderApp(<App />, '/imports/imp1');
   expect(await screen.findByRole('alert')).toHaveTextContent(ROLE_MESSAGES.cantAdd);
-  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
   expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   first.unmount();
   // Read before, and refused now: the page drawn before gives way, and the way back is to its table.

@@ -46,7 +46,7 @@ function Header() {
   return (
     <>
     <header className="topbar">
-      <Link to="/" className="brand">Shortline</Link>
+      <Link to="/apps" className="brand">Shortline</Link>
       {me ? (
         <div className="who">
           <span className="account">{me.accountName}</span>
@@ -99,7 +99,8 @@ export function App() {
         <Route path="/forgot" element={<ForgotPage />} />
         <Route path="/reset" element={<ResetPage />} />
         <Route path="/account" element={<RequireSignIn><AccountPage /></RequireSignIn>} />
-        <Route path="/" element={<RequireSignIn><AppListPage /></RequireSignIn>} />
+        <Route path="/apps" element={<RequireSignIn><AppListPage /></RequireSignIn>} />
+        <Route path="/" element={<RequireSignIn><Navigate to="/apps" replace /></RequireSignIn>} />
         <Route path="/apps/:appId" element={<RequireSignIn><AppPage /></RequireSignIn>} />
         <Route path="/apps/:appId/automations/new" element={<RequireSignIn><AutomationDesigner /></RequireSignIn>} />
         <Route path="/automations/:automationId/edit" element={<RequireSignIn><AutomationDesigner /></RequireSignIn>} />
@@ -126,7 +127,7 @@ export function App() {
         <Route path="/imports/:importId/check" element={<RequireSignIn><ImportCheck /></RequireSignIn>} />
         <Route path="/imports/:importId/done" element={<RequireSignIn><ImportDone /></RequireSignIn>} />
         <Route path="/apps/new" element={<RequireSignIn><NewAppPage /></RequireSignIn>} />
-        <Route path="*" element={<RequireSignIn><Navigate to="/" replace /></RequireSignIn>} />
+        <Route path="*" element={<RequireSignIn><Navigate to="/apps" replace /></RequireSignIn>} />
       </Route>
     </Routes>
   );

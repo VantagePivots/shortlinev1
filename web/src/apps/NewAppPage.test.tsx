@@ -456,5 +456,5 @@ test('someone who is not the owner is told who can make apps, and the app list o
   renderApp(<App />, '/apps/new');
   expect(await screen.findByText('Only the account owner can create apps')).toBeInTheDocument();
   expect(screen.queryByLabelText('App name')).not.toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
 });

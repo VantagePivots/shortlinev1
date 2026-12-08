@@ -373,7 +373,7 @@ test('a designer page drawn for someone who may not design says the page does no
   mockApi({ ...base, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'member' }] } });
   renderApp(<App />, '/apps/app1/home');
   expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
   expect([screen.queryByRole('heading', { name: 'Choose reports' }), screen.queryByRole('button', { name: 'Save' })]).toEqual([null, null]);
   expect(puts()).toEqual([]);
 });

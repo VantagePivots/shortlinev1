@@ -506,7 +506,7 @@ test('a report that does not exist, or is another account\'s, is not found', asy
   mockApi({ 'GET /api/me': { body: owner } });
   renderApp(<App />, '/reports/rp9');
   expect(await screen.findByText("This report doesn't exist or you don't have access to it.")).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
 });
 
 test('a report deleted after it was read is not found when it runs', async () => {

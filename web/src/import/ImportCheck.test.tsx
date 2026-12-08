@@ -1113,7 +1113,7 @@ test('the check and the result of an import whose uploader\'s role may no longer
   check.unmount();
   renderApp(<App />, '/imports/imp1/done');
   expect(await screen.findByRole('alert')).toHaveTextContent(ROLE_MESSAGES.cantAdd);
-  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
   expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
 });
 

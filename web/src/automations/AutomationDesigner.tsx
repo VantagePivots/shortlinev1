@@ -115,7 +115,7 @@ const codeOf = (err: unknown) => (err instanceof ApiFailure ? err.code : null);
 
 /** The designer for someone who may not design the app: as far as they are concerned there is no such page. */
 function NoDesign({ takeFocus = false }: { takeFocus?: boolean }) {
-  return <NotFound what="page" backTo="/" backLabel="Back to your apps" takeFocus={takeFocus} />;
+  return <NotFound what="page" backTo="/apps" backLabel="Back to your apps" takeFocus={takeFocus} />;
 }
 
 /**
@@ -167,7 +167,7 @@ function waiting(query: UseQueryResult<unknown>, what: 'app' | 'automation', ret
   const asked = retried.asked[name];
   if (asked && query.isFetching) return <ReadFailure message={asked.message} at={asked.at} fetching retried onRetry={() => undefined} />;
   const code = codeOf(query.error);
-  if (code === 'not_found') return <NotFound what={what} backTo="/" backLabel="Back to your apps" takeFocus={retried.retried} />;
+  if (code === 'not_found') return <NotFound what={what} backTo="/apps" backLabel="Back to your apps" takeFocus={retried.retried} />;
   if (code === 'forbidden') return <NoDesign takeFocus={retried.retried} />;
   // Still coming, or a session that ended (the sign-in dialog is over the page, and the read goes again once it closes).
   if (!query.error || code === 'unauthenticated') return <LoadingLine text={LOADING} takeFocus={retried.retried} />;

@@ -75,7 +75,7 @@ function PrintScreen({ reportId }: { reportId: string }) {
   const view = useQuery({ queryKey: reportKey(reportId), queryFn: () => fetchReport(reportId) });
   if (view.isPending) return <p role="status" className="page">{LOADING}</p>;
   const viewCode = codeOf(view.error);
-  if (viewCode === 'not_found') return <NotFound what="report" backTo="/" backLabel="Back to your apps" />;
+  if (viewCode === 'not_found') return <NotFound what="report" backTo="/apps" backLabel="Back to your apps" />;
   if (!view.data) {
     // A session that ended: the sign-in dialog is over the page, and the report is read again once it is closed.
     if (viewCode === 'unauthenticated') return <p role="status" className="page">{LOADING}</p>;
@@ -191,7 +191,7 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
     if (at === null || at === document.body) heading.current?.focus();
   }, [phase, failure]);
 
-  if (notFound) return <NotFound what="report" backTo="/" backLabel="Back to your apps" />;
+  if (notFound) return <NotFound what="report" backTo="/apps" backLabel="Back to your apps" />;
 
   /** Reads on from the page that failed; while it reads, its button is held (it keeps focus) and a press does nothing. */
   function tryAgain() {

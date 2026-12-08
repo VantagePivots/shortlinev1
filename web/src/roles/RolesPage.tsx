@@ -129,7 +129,7 @@ function Roles({ appId }: { appId: string }) {
   });
 
   if (roles.error instanceof ApiFailure && roles.error.code === 'not_found') {
-    return <NotFound what="app" backTo="/" backLabel="Back to your apps" />;
+    return <NotFound what="app" backTo="/apps" backLabel="Back to your apps" />;
   }
   if (gate.element) return gate.element;
 

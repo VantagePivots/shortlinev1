@@ -102,7 +102,7 @@ export function RunLogPage(): ReactNode {
 
 /** The run log for someone who may not design the app: as far as they are concerned there is no such page. */
 function NoDesign({ takeFocus = false }: { takeFocus?: boolean }) {
-  return <NotFound what="page" backTo="/" backLabel="Back to your apps" takeFocus={takeFocus} />;
+  return <NotFound what="page" backTo="/apps" backLabel="Back to your apps" takeFocus={takeFocus} />;
 }
 
 /**
@@ -121,7 +121,7 @@ function RunLogGate({ appId }: { appId: string }) {
   }
   const failure = apps.isError ? { error: apps.error, at: apps.errorUpdatedAt } : rerunning ? retrying : null;
   const code = codeOf(failure?.error);
-  if (code === 'not_found') return <NotFound what="app" backTo="/" backLabel="Back to your apps" takeFocus={retried} />;
+  if (code === 'not_found') return <NotFound what="app" backTo="/apps" backLabel="Back to your apps" takeFocus={retried} />;
   if (code === 'forbidden') return <NoDesign takeFocus={retried} />;
   // Still coming, or a session that ended (the sign-in dialog is over the page, and the read goes again once it closes).
   if (!failure || code === 'unauthenticated') return <p role="status" className="page">{LOADING}</p>;
@@ -226,7 +226,7 @@ function RunLog({ appId, focusHeading }: { appId: string; focusHeading: boolean 
   const rerunning = retrying !== null && runs.isFetching;
   const first = data ? null : runs.isError ? { error: runs.error, at: runs.errorUpdatedAt } : rerunning ? retrying : null;
   const firstCode = codeOf(first?.error);
-  if (firstCode === 'not_found') return <NotFound what="app" backTo="/" backLabel="Back to your apps" takeFocus={retried} />;
+  if (firstCode === 'not_found') return <NotFound what="app" backTo="/apps" backLabel="Back to your apps" takeFocus={retried} />;
   if (firstCode === 'forbidden') return <NoDesign takeFocus={retried} />;
 
   /** The person starts a new read: what was said about the last one goes. */

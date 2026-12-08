@@ -329,7 +329,7 @@ test('refusals of the upload are said in the server\'s words, and one saying the
     expect([status, within(screen.getByRole('alert')).queryByRole('button', { name: 'Try again' })]).toEqual([status, null]);
   }
   expect(screen.getByRole('alert')).not.toHaveTextContent('Not found');
-  expect(within(screen.getByRole('alert')).getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(within(screen.getByRole('alert')).getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
   first.unmount();
   renderApp(<App />, '/apps/app1/import');
   await user.upload(await screen.findByLabelText('File'), file('Deliveries 2025.csv'));
@@ -337,7 +337,7 @@ test('refusals of the upload are said in the server\'s words, and one saying the
   FakeXhr.sent[3]!.answer(404, { error: { code: 'not_found', message: 'Not found' } });
   const gone = await screen.findByRole('alert');
   expect(gone).toHaveTextContent(APP_GONE);
-  expect(within(gone).getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(within(gone).getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
 });
 
 test('while the app is seen as a role, a file chosen is not sent: the seeing-as words are said at once and again at Upload; once seeing stops, it goes', async () => {
@@ -417,7 +417,7 @@ test('an import that is no longer kept says so with a way back; the table page a
     'GET /api/apps/app1/home': { body: { reportIds: [], version: 1 } } });
   const gone = renderApp(<App />, '/imports/imp1');
   expect(await screen.findByText(IMPORT_MESSAGES.gone)).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
   gone.unmount();
   const table = renderApp(<App />, '/tables/t12');
   expect(await screen.findByRole('link', { name: 'Import records' })).toHaveAttribute('href', '/tables/t12/import');
@@ -441,7 +441,7 @@ test('the app\'s page: a failed read of the apps is said with Try again, and an 
   mockApi({ ...base, 'GET /api/apps': { body: [{ id: 'app2', name: 'Shop' }] } });
   renderApp(<App />, '/apps/app1/import');
   expect(await screen.findByText("This app doesn't exist or you don't have access to it.")).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
   expect(screen.queryByLabelText('File')).toBeNull();
 });
 
@@ -449,7 +449,7 @@ test('a table that is not there is said so with the way back, and no file is ask
   mockApi({ ...base, 'GET /api/tables/t12': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
   renderApp(<App />, '/tables/t12/import');
   expect(await screen.findByText("This table doesn't exist or you don't have access to it.")).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
   expect(screen.queryByLabelText('File')).toBeNull();
 });
 

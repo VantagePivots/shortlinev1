@@ -82,7 +82,7 @@ function TableStart({ tableId, arrived }: { tableId: string; arrived: boolean })
       </StartPage>
     );
   }
-  if (table.error instanceof ApiFailure && table.error.code === 'not_found') return <NotFound what="table" backTo="/" backLabel="Back to your apps" />;
+  if (table.error instanceof ApiFailure && table.error.code === 'not_found') return <NotFound what="table" backTo="/apps" backLabel="Back to your apps" />;
   if (read.failure) return <ReadFailure title="Import records" failure={read.failure} onRetry={read.readAgain} />;
   return <p role="status" className="page">{LOADING_TABLE}</p>;
 }
@@ -95,7 +95,7 @@ function AppStart({ appId, arrived }: { appId: string; arrived: boolean }) {
     if (!designsApp(apps.data, appId)) {
       // An app the reader holds no place in is not there for them; in one they hold a role in, this page is not.
       const held = apps.data.some((a) => a.id === appId);
-      return <NotFound what={held ? 'page' : 'app'} backTo="/" backLabel="Back to your apps" />;
+      return <NotFound what={held ? 'page' : 'app'} backTo="/apps" backLabel="Back to your apps" />;
     }
     const app = apps.data.find((a) => a.id === appId);
     const back = { to: `/apps/${seg(appId)}`, label: app ? `Back to ${app.name}` : 'Back to the app' };
@@ -377,7 +377,7 @@ function UploadForm({ place, appId }: { place: ImportPlace; appId: string }) {
           <div key={failure.n} role="alert" className="form-alert grid-alert import-alert">
             <span>{failure.message}</span>
             {failure.retry ? <button type="button" onClick={tryAgain}>Try again</button> : null}
-            {failure.gone ? <Link className="button" to="/">Back to your apps</Link> : null}
+            {failure.gone ? <Link className="button" to="/apps">Back to your apps</Link> : null}
           </div>
         ) : null}
         <p role="status" className="hint">{status}</p>

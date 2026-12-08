@@ -165,7 +165,7 @@ function EditRolePage({ roleId }: { roleId: string }) {
   if (opened) return <AppPart appId={opened.appId} role={opened} retried={retried} />;
   // A role of an app the reader may not design is answered forbidden; one that is not there, not found: neither is there.
   const code = codeOf(role.error);
-  if (code === 'not_found' || code === 'forbidden') return <NotFound what="page" backTo="/" backLabel="Back to your apps" takeFocus={retried} />;
+  if (code === 'not_found' || code === 'forbidden') return <NotFound what="page" backTo="/apps" backLabel="Back to your apps" takeFocus={retried} />;
   if (retrying && role.isFetching) return <ReadFailure message={retrying.message} at={retrying.at} fetching onRetry={() => undefined} />;
   if (!role.isError || isSessionEnded(role.error)) return <LoadingLine text={LOADING} takeFocus={retried} />;
   const failed = { message: failureMessage(role.error), at: role.errorUpdatedAt };
@@ -200,7 +200,7 @@ function AppPart({ appId, role, retried: retriedRole = false }: { appId: string;
       </AppScope.Provider>
     );
   }
-  if ([codeOf(tables.error), codeOf(reports.error)].includes('not_found')) return <NotFound what="app" backTo="/" backLabel="Back to your apps" />;
+  if ([codeOf(tables.error), codeOf(reports.error)].includes('not_found')) return <NotFound what="app" backTo="/apps" backLabel="Back to your apps" />;
   if (gate.element) return gate.element;
   const failed = [tables, reports].find((q) => q.isError && !isSessionEnded(q.error));
   const fetching = gate.apps.isFetching || tables.isFetching || reports.isFetching;
@@ -549,7 +549,7 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
 
   const hold = holdProps(saving);
   const alert = reloadError ?? failure?.alert ?? null;
-  if (refused) return <NotFound what="page" backTo="/" backLabel="Back to your apps" takeFocus />;
+  if (refused) return <NotFound what="page" backTo="/apps" backLabel="Back to your apps" takeFocus />;
 
   return (
     <section className="page role-editor">
@@ -581,7 +581,7 @@ function Editor({ appId, role, tables, reports, focusHeading, reload }: EditorPr
               {failure?.overwrite && !reloadError ? <button type="button" {...hold} onClick={() => { if (!saving) void saveOver(); }}>Save over their changes</button> : null}
               {failure?.reload ? <button type="button" {...holdProps(reloading || saving)} onClick={() => void reloadTables()}>Reload</button> : null}
               {failure?.gone === 'role' && !reloadError ? <Link className="button" to={rolesPath(appId)}>Back to roles</Link> : null}
-              {failure?.gone === 'place' && !reloadError ? <Link className="button" to="/">Back to your apps</Link> : null}
+              {failure?.gone === 'place' && !reloadError ? <Link className="button" to="/apps">Back to your apps</Link> : null}
           </div>
         ) : null}
         <div ref={bar} className="design-actions">

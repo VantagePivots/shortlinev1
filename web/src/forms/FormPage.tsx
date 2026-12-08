@@ -33,7 +33,7 @@ function useForm(formId: string) {
 function formWait(form: UseQueryResult<FormView>) {
   if (form.data) return null;
   if (form.isPending) return <p role="status" className="page">Loading form...</p>;
-  if (isNotFound(form.error)) return <NotFound what="form" backTo="/" backLabel="Back to your apps" />;
+  if (isNotFound(form.error)) return <NotFound what="form" backTo="/apps" backLabel="Back to your apps" />;
   return (
     <Page title="Form">
       <p role="alert" className="form-alert">{form.error?.message ?? UNEXPECTED}</p>

@@ -631,7 +631,7 @@ test('a designer page drawn for someone who may not design says the page does no
   mockApi({ ...base, 'GET /api/tables/t12': { body: { ...loads, access: crew } } });
   const first = renderApp(<App />, '/tables/t12/forms/new');
   expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
   expect([screen.queryByRole('button', { name: 'Save' }), screen.queryByLabelText('Form name')]).toEqual([null, null]);
   first.unmount();
   fetchMock.mockClear();

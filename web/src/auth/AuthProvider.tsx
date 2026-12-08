@@ -21,7 +21,7 @@ interface Auth {
   signIn(email: string, password: string): Promise<void>;
   /**
    * Signs in again after the session ended. The same person carries on where they were, and what failed is fetched
-   * again; someone else gets the app afresh at `/`, so nothing of the last person's stays on screen.
+   * again; someone else gets the app afresh at `/apps`, so nothing of the last person's stays on screen.
    */
   resume(email: string, password: string): Promise<void | 'again'>;
   /** Leaves an ended session without signing in again: nobody is signed in, and the sign-in page shows. */
@@ -129,7 +129,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // What is typed on the page belonged to the last person and goes with it, so no leave question or browser prompt
       // stands in the way. The dialog stays until the page is gone; if the reload does not happen, it can be used again.
       allowEveryLeave();
-      appReload.to('/');
+      appReload.to('/apps');
       return 'again';
     }
     // The page stayed after all (a reload for someone else that never happened): what is typed on it is asked about again.

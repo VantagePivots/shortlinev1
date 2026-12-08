@@ -236,14 +236,14 @@ export function AppPage() {
     onSuccess: async () => {
       queryClient.removeQueries({ queryKey: tablesKey(appId) });
       await queryClient.invalidateQueries({ queryKey: APPS_KEY });
-      navigate('/', { replace: true });
+      navigate('/apps', { replace: true });
     },
     onError: (err) => setDeleteError(err instanceof ApiFailure ? err.message : 'Something went wrong. Try again.'),
   });
 
   // An app that is gone, or that the reader holds no place in, answers its tables as not found.
   if (tables.error instanceof ApiFailure && tables.error.code === 'not_found') {
-    return <NotFound what="app" backTo="/" backLabel="Back to your apps" />;
+    return <NotFound what="app" backTo="/apps" backLabel="Back to your apps" />;
   }
 
   // Forms are offered to fill in only for tables the reader may add records to.
@@ -254,7 +254,7 @@ export function AppPage() {
 
   return (
     <section className="page wide app-page">
-      <Link className="back" to="/">Back to your apps</Link>
+      <Link className="back" to="/apps">Back to your apps</Link>
       {app && design && renaming ? (
         <RenameAppForm app={app} onDone={() => setRenaming(false)} />
       ) : (

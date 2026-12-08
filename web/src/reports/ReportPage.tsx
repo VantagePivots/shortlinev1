@@ -94,7 +94,7 @@ function ReportScreen({ reportId }: { reportId: string }) {
 
   if (view.isPending) return <p role="status" className="page">{LOADING}</p>;
   const viewCode = codeOf(view.error);
-  if (viewCode === 'not_found' || runCode === 'not_found') return <NotFound what="report" backTo="/" backLabel="Back to your apps" />;
+  if (viewCode === 'not_found' || runCode === 'not_found') return <NotFound what="report" backTo="/apps" backLabel="Back to your apps" />;
   if (!view.data) {
     // A session that ended: the sign-in dialog is over the page, and the report is read again once it is closed.
     if (viewCode === 'unauthenticated') return <p role="status" className="page">{LOADING}</p>;

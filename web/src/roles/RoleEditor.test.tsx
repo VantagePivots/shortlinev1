@@ -120,7 +120,7 @@ test('someone who may not design is told the editor is not there, and nothing is
     'GET /api/roles/role1': { status: 403, body: { error: { code: 'forbidden', message: "You don't have access to this app" } } } });
   const first = renderApp(<App />, '/roles/role1/edit');
   expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
   first.unmount();
   // A role read for an app the apps list says the reader holds a role in: the page is not there either.
   mockApi({ ...roleRoutes, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'member' }] } });
@@ -301,7 +301,7 @@ test('a save answered not found after the designer lost every place in the app s
   expect(alert).not.toHaveTextContent(ROLE_GONE);
   expect(appsReads()).toBeGreaterThan(before);
   expect(within(alert).queryByRole('button')).toBeNull();
-  expect(within(alert).getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(within(alert).getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
   expect(within(part('Work Orders')).getByLabelText('Add records')).toBeChecked();
 });
 
@@ -614,5 +614,5 @@ test('a role that is not there is not found', async () => {
   mockApi({ ...roleRoutes, 'GET /api/roles/role9': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
   renderApp(<App />, '/roles/role9/edit');
   expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
 });

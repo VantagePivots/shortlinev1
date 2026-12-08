@@ -828,7 +828,7 @@ test('saving as a new report when the table is gone too says so, offers no save,
   const alert = screen.getByRole('alert');
   await vi.waitFor(() => expect(alert).toHaveFocus());
   expect(within(alert).queryAllByRole('button')).toHaveLength(0);
-  expect(within(alert).getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(within(alert).getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
   const save = screen.getByRole('button', { name: 'Save' });
   expect(save).toBeDisabled();
   expect(announced()).toContain(TABLE_DELETED);
@@ -974,7 +974,7 @@ test('a designer page drawn for someone who may not design says the page does no
   mockApi({ ...base, 'GET /api/tables/t20': { body: { ...workOrders, access: crew } } });
   const first = renderApp(<App />, '/tables/t20/reports/new');
   expect(await screen.findByText("This page doesn't exist or you don't have access to it.")).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/');
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
   expect([screen.queryByRole('button', { name: 'Save' }), screen.queryByLabelText('Report name')]).toEqual([null, null]);
   first.unmount();
   fetchMock.mockClear();

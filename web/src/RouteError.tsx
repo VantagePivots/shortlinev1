@@ -8,7 +8,7 @@ export function RouteError({ reload = () => window.location.reload() }: { reload
     <Page title="Something went wrong.">
       <div className="actions">
         <button type="button" className="primary" onClick={reload}>Reload</button>
-        <Link className="button" to="/">Back to your apps</Link>
+        <Link className="button" to="/apps">Back to your apps</Link>
       </div>
     </Page>
   );
