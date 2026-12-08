@@ -105,7 +105,7 @@ test('an import left being added by a run that is gone is set back to checked wh
   expect((await s.h.pool.query('select state from core.imports where id = $1', [mine.id])).rows).toEqual([{ state: 'checked' }]);
 });
 
-test('the right to add is asked of the store before a byte is read, and the server reads two files at once', async () => {
+test('the right to add is asked of the store before a byte is read, and the server reads two files at once, one for an account', async () => {
   const { s } = await setup();
   const me: Me = { userId: s.ctx.userId, email: 'x@example.com', accountId: s.ctx.accountId, accountName: 'Test Farm', isOwner: true };
   const noAdd = new RecordStore(s.h.pool, async (ctx, action, tableId) => ({ ...(await authorize(ctx, action, tableId)), allowed: action !== 'add' }));
@@ -114,14 +114,19 @@ test('the right to add is asked of the store before a byte is read, and the serv
   expect((await mayImport({ ...deps, store: s.store }, me, { tableId: s.loads.id })).table?.id).toBe(s.loads.id);
   expect((await mayImport({ ...deps, store: s.store }, me, { appId: s.ctx.appId })).table).toBeNull();
   const slots = new ReadSlots();
-  const [a, b] = [slots.take(), slots.take()];
-  expect(() => slots.take()).toThrow(M.busy);
+  const a = slots.take('account-1');
+  // A second read for the same account waits for the first, whoever of the account sends it.
+  expect(() => slots.take('account-1')).toThrow(M.busy);
+  const b = slots.take('account-2');
+  expect(() => slots.take('account-3')).toThrow(M.busy);
   a();
   a();
-  const c = slots.take();
-  expect(() => slots.take()).toThrow(M.busy);
+  expect(() => slots.take('account-2')).toThrow(M.busy);
+  const c = slots.take('account-1');
+  expect(() => slots.take('account-3')).toThrow(M.busy);
   b();
   c();
+  slots.take('account-3')();
 });
 
 test('the source can be read another way: the first line as a record, or another sheet; each time the file is read again and the match proposed afresh', async () => {

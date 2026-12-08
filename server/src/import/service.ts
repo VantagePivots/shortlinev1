@@ -50,21 +50,94 @@ import { openSheet, type OpenSheet } from './sheet.js';
 
 export interface ImportDeps { pool: Pool; files: FileStore; store: RecordStore; log: FilesLog; reads: ReadSlots }
 
-/** The files this server process is reading: at most `IMPORT_LIMITS.readsAtOnce`; one more is `busy`, `IMPORT_MESSAGES.busy`. */
+/**
+ * The files this server process is reading: at most `IMPORT_LIMITS.readsAtOnce`, and at most
+ * `IMPORT_LIMITS.readsPerAccount` for one account, so one account's people cannot keep everyone else's out; one more
+ * is `busy`, `IMPORT_MESSAGES.busy`. `clock` (milliseconds) times each reading of a file (`ReadTime`); a test gives
+ * one it moves.
+ */
 export class ReadSlots {
   private held = 0;
+  private readonly byAccount = new Map<string, number>();
 
-  /** Takes a slot; the function returned gives it back, once however often it is called. */
-  take(): () => void {
-    if (this.held >= IMPORT_LIMITS.readsAtOnce) throw new AppError('busy', IMPORT_MESSAGES.busy);
+  constructor(private readonly clock: () => number = () => performance.now()) {}
+
+  /** Takes a slot for one of the account's reads; the function returned gives it back, once however often it is called. */
+  take(accountId: string): () => void {
+    const theirs = this.byAccount.get(accountId) ?? 0;
+    if (this.held >= IMPORT_LIMITS.readsAtOnce || theirs >= IMPORT_LIMITS.readsPerAccount) throw new AppError('busy', IMPORT_MESSAGES.busy);
     this.held += 1;
+    this.byAccount.set(accountId, theirs + 1);
     let given = false;
     return () => {
       if (given) return;
       given = true;
       this.held -= 1;
+      const left = (this.byAccount.get(accountId) ?? 1) - 1;
+      if (left > 0) this.byAccount.set(accountId, left);
+      else this.byAccount.delete(accountId);
     };
   }
+
+  /** The time of one reading of a file, from nothing. */
+  time(): ReadTime {
+    return new ReadTime(this.clock);
+  }
+}
+
+/**
+ * The time one reading of a file has used: the time spent opening it and getting each of its lines from the reader,
+ * and not the time its caller spends between lines (judging them, asking the record store, adding records). Past
+ * `IMPORT_LIMITS.readMs` the reading is stopped and the file refused, `IMPORT_MESSAGES.tooSlow`. While a reader gives
+ * way to other requests their time is counted too, so on a busy server a reading reaches its limit sooner, never later.
+ */
+class ReadTime {
+  private used = 0;
+
+  constructor(private readonly clock: () => number) {}
+
+  private spent(since: number): void {
+    this.used += this.clock() - since;
+    if (this.used > IMPORT_LIMITS.readMs) throw tooSlow();
+  }
+
+  /** `work`'s result, its time counted. */
+  async timed<T>(work: () => Promise<T>): Promise<T> {
+    const since = this.clock();
+    const result = await work();
+    this.spent(since);
+    return result;
+  }
+
+  /** `lines` as they come, the time of getting each counted; once past the limit the reader is stopped and the file refused. */
+  async *lines<T>(lines: AsyncGenerator<T>): AsyncGenerator<T> {
+    try {
+      for (;;) {
+        const since = this.clock();
+        const next = await lines.next();
+        this.spent(since);
+        if (next.done) return;
+        yield next.value;
+      }
+    } finally {
+      await lines.return(undefined);
+    }
+  }
+}
+
+const tooSlow = () => refuse(IMPORT_MESSAGES.tooSlow);
+const isTooSlow = (err: unknown): boolean => err instanceof AppError && err.message === IMPORT_MESSAGES.tooSlow;
+
+/**
+ * Opens an import's stored file for one reading of it, that reading's time counted (`ReadTime`). The one place an
+ * import's file is opened and its lines read, and so the place where the readers' asynchronous CSV reading, which
+ * gives way between slices of lines, is to be called once it is joined: `openSheet` reads a CSV file's lines without
+ * giving way today.
+ */
+async function openImport(deps: ImportDeps, accountId: string, fileId: string, format: ImportFormat, separator?: CsvSeparator): Promise<OpenSheet> {
+  const time = deps.reads.time();
+  const open = await time.timed(() => openSheet(deps.files, fileKey(accountId, fileId), format, separator));
+  return { ...open, lines: (sheet) => time.lines(open.lines(sheet)) };
 }
 
 /** The text an import's advisory lock is keyed on (`hashtextextended(<it>, 0)`), held by its run for the run's whole life. */
@@ -437,10 +510,10 @@ export async function createImport(deps: ImportDeps, me: Caller, before: { ctx: 
   return plainly(deps.log, 'write', async () => {
     const at = await mayImport(deps, me, before.table ? { tableId: before.table.id } : { appId: before.ctx.appId });
     const format: ImportFormat = file.kind.id === 'xlsx' ? 'xlsx' : 'csv';
-    const release = deps.reads.take();
+    const release = deps.reads.take(at.ctx.accountId);
     let source: StoredSource;
     try {
-      const open = await openSheet(deps.files, fileKey(at.ctx.accountId, file.id), format);
+      const open = await openImport(deps, at.ctx.accountId, file.id, format);
       source = await firstSource(open);
     } finally {
       release();
@@ -506,10 +579,10 @@ export async function setSource(deps: ImportDeps, me: Caller, importId: string, 
     const asked = sourceAsked(body, row.source, row.format);
     // What the person may write is asked before the file is read: one who may no longer add is refused at once.
     const target = table ? await tableTarget(deps, ctx, table) : null;
-    const release = deps.reads.take();
+    const release = deps.reads.take(ctx.accountId);
     let source: StoredSource;
     try {
-      const open = await openSheet(deps.files, fileKey(ctx.accountId, row.id), row.format, asked.separator);
+      const open = await openImport(deps, ctx.accountId, row.id, row.format, asked.separator);
       source = { sheets: open.sheets, sheet: asked.sheet, separator: open.separator, ...await readSource(open, asked.sheet, asked.firstLineNames) };
     } finally {
       release();
@@ -655,7 +728,7 @@ function problemRow(line: number, said: readonly ImportProblem[], cells: readonl
 
 /** The import's lines of records, `IMPORT_LIMITS.batch` at a time: its names line and its blank lines left out, as `readSource` counts them. */
 async function* batchesOf(deps: ImportDeps, accountId: string, row: ImportRow): AsyncGenerator<SheetLine[]> {
-  const open = await openSheet(deps.files, fileKey(accountId, row.id), row.format, row.source.separator ?? undefined);
+  const open = await openImport(deps, accountId, row.id, row.format, row.source.separator ?? undefined);
   let names = row.source.firstLineNames;
   let batch: SheetLine[] = [];
   for await (const line of open.lines(row.source.sheet)) {
@@ -804,7 +877,7 @@ export async function checkImport(deps: ImportDeps, me: Caller, importId: string
       setup = { newTable };
       judging = judgingNewTable(newTable, names);
     }
-    const release = deps.reads.take();
+    const release = deps.reads.take(ctx.accountId);
     const fileId = randomUUID();
     let updated: (ImportRow & { replaced: string | null }) | undefined;
     let waited = false;
@@ -995,7 +1068,16 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
     const numbers = numbersOf(row);
     const finder = new LinkFinder(deps.store, ctx);
     const judged = (line: SheetLine, made: Into) => judgeLine(line, made.columns, made.bulk.problems, made.fields, finder, numbers);
-    const release = deps.reads.take();
+    let release: () => void;
+    try {
+      release = deps.reads.take(ctx.accountId);
+    } catch (err) {
+      // The account is reading a file already: perhaps this import's own run, sent before this one.
+      if (!(err instanceof AppError && err.code === 'busy')) throw err;
+      const now = await ownRow(deps.pool, me, row.id);
+      if (now?.state === 'importing' || now?.state === 'imported') return settled(now);
+      throw err;
+    }
     /** The lines whose records the person could not see once added: problem lines, as the check counted them. */
     const away = new Set<number>();
     let done: { row: ImportRow; made: Into };
@@ -1062,6 +1144,8 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
           }
           // The new table refused as the designer refuses it: its name taken since the check, or a field it can't have.
           if (err instanceof Unmade) throw err.answer;
+          // The file took too long to read: said so, not as a change since the check.
+          if (isTooSlow(err)) throw err;
           const answer = designError(err);
           // A record the check passed that the store now refuses, or fields no longer those of the check: things have changed.
           if (answer instanceof AppError && answer.code === 'invalid') throw changed();

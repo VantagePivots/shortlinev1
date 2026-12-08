@@ -128,7 +128,8 @@ test('Import sent twice at once adds once: the second is answered the finished i
   expect(done.length).toBeGreaterThanOrEqual(1);
   for (const r of both) {
     if (r.statusCode === 200) expect(r.json()).toEqual(done[0]!.json());
-    else expect([r.statusCode, r.json().error]).toEqual([409, { code: 'conflict', message: M.importing }]);
+    // Being added, or (sent while the first still reads the file, before its claim) the account's one reading of a file at a time.
+    else expect([[409, { code: 'conflict', message: M.importing }], [503, { code: 'busy', message: M.busy }]]).toContainEqual([r.statusCode, r.json().error]);
   }
   expect(await loads()).toHaveLength(2);
   const later = await run(checked, 2);
@@ -162,8 +163,8 @@ test('nothing is added before a check, with a number the check did not give, for
     .rejects.toMatchObject({ code: 'forbidden' });
   // The server reading two files already: nothing is claimed.
   const full = new ReadSlots();
-  full.take();
-  full.take();
+  full.take('another account');
+  full.take('a third');
   await expect(runImport({ pool: s.h.pool, files: s.h.files, log: quiet, store: s.store, reads: full }, me, view.id, { ready: 2, sourceVersion: view.sourceVersion }))
     .rejects.toMatchObject({ code: 'busy', message: M.busy });
   expect(await state(view.id)).toBe('checked');
@@ -325,7 +326,7 @@ test('a check or a new reading of the file that lands while the run reads the fi
 });
 
 test('a run that died leaves its import being added only until it is next read: it is checked again, and its run adds once', async () => {
-  const { s, upload, check, run, loads, call, file, state } = await setup();
+  const { s, upload, check, run, loads, call, file, state, me } = await setup();
   const view = await upload(file);
   const checked = (await check(view)).json() as ImportView;
   await s.h.pool.query(`update core.imports set state = 'importing' where id = $1`, [view.id]);
@@ -345,6 +346,13 @@ test('a run that died leaves its import being added only until it is next read: 
     const res = await run(second, 2);
     expect([res.statusCode, res.json().error]).toEqual([409, { code: 'conflict', message: M.importing }]);
     expect(await state(other.id)).toBe('checked');
+    // Its run alive and claimed, the account's one read is that run's: a second is told it is being added, not that files are being read.
+    await s.h.pool.query(`update core.imports set state = 'importing' where id = $1`, [other.id]);
+    const reading = new ReadSlots();
+    reading.take(s.ctx.accountId);
+    await expect(runImport({ pool: s.h.pool, files: s.h.files, log: quiet, store: s.store, reads: reading }, me, other.id, { ready: 2, sourceVersion: second.sourceVersion }))
+      .rejects.toMatchObject({ code: 'conflict', message: M.importing });
+    await s.h.pool.query(`update core.imports set state = 'checked' where id = $1`, [other.id]);
     await holding.query('select pg_advisory_unlock(hashtextextended($1, 0))', [importLock(other.id)]);
   } finally {
     holding.release();
@@ -507,14 +515,15 @@ test('a new table whose last batch of records, or whose last field, fails leaves
 });
 
 test('a new table from a file sent twice at once is made once; two imports making one name at once make one table, and the other is told the name is taken, with nothing of it left', async () => {
-  const { s, run, call, tablesNamed, schemaObjects, allFields, deliveries, state } = await setup();
+  const { s, run, call, tablesNamed, schemaObjects, allFields, deliveries, state, me } = await setup();
   const checked = await deliveries(DELIVERED);
   const both = await Promise.all([run(checked, 2), run(checked, 2)]);
   const done = both.filter((r) => r.statusCode === 200);
   expect(done.length).toBeGreaterThanOrEqual(1);
   for (const r of both) {
     if (r.statusCode === 200) expect(r.json()).toEqual(done[0]!.json());
-    else expect([r.statusCode, r.json().error]).toEqual([409, { code: 'conflict', message: M.importing }]);
+    // Being added, or (sent while the first still reads the file, before its claim) the account's one reading of a file at a time.
+    else expect([[409, { code: 'conflict', message: M.importing }], [503, { code: 'busy', message: M.busy }]]).toContainEqual([r.statusCode, r.json().error]);
   }
   const [made] = await tablesNamed('Deliveries');
   expect(await tablesNamed('Deliveries')).toHaveLength(1);
@@ -525,11 +534,13 @@ test('a new table from a file sent twice at once is made once; two imports makin
 
   const [one, two] = [await deliveries(DELIVERED, 'Sales'), await deliveries(DELIVERED, 'Sales')];
   const [objects, fields] = [await schemaObjects(), await allFields()];
-  const raced = await Promise.all([run(one, 2), run(two, 2)]);
-  expect(raced.map((r) => r.statusCode).sort()).toEqual([200, 422]);
-  const won = raced.find((r) => r.statusCode === 200)!.json() as ImportView;
-  const lost = raced.find((r) => r.statusCode === 422)!;
-  expect(lost.json().error).toEqual({ code: 'invalid', message: 'Some fields need attention', fields: { name: 'A table named "Sales" already exists' } });
+  // One account reads one file at a time in a server process: the two runs are two processes' (a read slot each).
+  const inProcess = (view: ImportView) => runImport({ pool: s.h.pool, files: s.h.files, log: quiet, store: s.store, reads: new ReadSlots() }, me, view.id,
+    { ready: 2, sourceVersion: view.sourceVersion }).catch((err: unknown) => err);
+  const raced = await Promise.all([inProcess(one), inProcess(two)]);
+  const won = raced.find((r) => !(r instanceof Error)) as ImportView;
+  expect(raced.filter((r) => r instanceof Error)).toMatchObject([
+    { code: 'invalid', message: 'Some fields need attention', fields: { name: 'A table named "Sales" already exists' } }]);
   expect((await tablesNamed('Sales')).map((t) => t.id)).toEqual([won.result!.tableId]);
   // What the schema gained is the winner's table alone, and the fields its four.
   const own = `t_${won.result!.tableId.replaceAll('-', '')}`;

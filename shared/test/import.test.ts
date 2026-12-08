@@ -9,7 +9,7 @@ import type { FieldDef, FieldType } from '../src/types.js';
 test('the limits are stated once, and an import is kept exactly as long as an uploaded file waits', () => {
   expect(IMPORT_LIMITS).toEqual({
     maxFileBytes: 20_971_520, maxLines: 50_000, maxColumns: 200, sampleLines: 20, problemsShown: 100, keptPerPerson: 5, keptHours: 24, batch: 500,
-    readsAtOnce: 2, maxSheetBytes: 268_435_456, maxStringsBytes: 33_554_432, maxPartBytes: 4_194_304, maxCellChars: 32_767, maxSheets: 100, maxChoices: 100, maxChoiceChars: 80,
+    readsAtOnce: 2, readsPerAccount: 1, readMs: 20_000, maxSheetBytes: 268_435_456, maxStringsBytes: 33_554_432, maxPartBytes: 4_194_304, maxCellChars: 32_767, maxSheets: 100, maxChoices: 100, maxChoiceChars: 80,
     problemsPerLine: 5, choiceValues: 12 });
   expect(IMPORT_LIMITS.keptHours).toBe(FILE_LIMITS.pendingHours);
   expect(IMPORT_LIMITS.maxFileBytes).toBeLessThan(FILE_LIMITS.maxFileBytes);
@@ -80,6 +80,7 @@ test('every message a person sees is worded here', () => {
     noSheetLines: 'This workbook has no lines in any sheet.',
     sheet: 'Choose one of the sheets of this workbook',
     busy: 'Other files are being read right now. Try again in a moment.',
+    tooSlow: 'This file takes too long to read. Save it as CSV, or split it into smaller files.',
     gone: 'This import is no longer kept. If it was finished, its records are already in the table; upload the file again only if it was not.',
     finished: 'This import is finished. Upload a file to import again.',
     match: 'Match each column to a field or skip it',

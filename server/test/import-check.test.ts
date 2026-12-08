@@ -4,7 +4,7 @@ import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ColumnMatch, type ImportView 
 import { authorize } from '../src/access/authorize.js';
 import type { FilesLog } from '../src/files/meta.js';
 import type { FileStore } from '../src/files/store.js';
-import { ReadSlots, checkImport } from '../src/import/service.js';
+import { ReadSlots, checkImport, runImport } from '../src/import/service.js';
 import { RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
 import { addField } from '../src/schema/service.js';
@@ -311,6 +311,50 @@ test('a check overtaken by a later one writes nothing: the match the person last
   await expectFilesAgree(s.h);
 });
 
+test('a reading of the file that has used its time is stopped and the file refused, at Check and at Import; the time counted is the reading\'s own, on the clock it is given', async () => {
+  const { s, upload, check, call, file, count } = await setup();
+  const me: Me = { userId: s.ctx.userId, email: 'x@example.com', accountId: s.ctx.accountId, accountName: 'Test Farm', isOwner: true };
+  // A clock that moves only when it is read: each line the reader gives uses `step` of it.
+  let now = 0;
+  let step = 0;
+  const clock = () => (now += step);
+  const reads = new ReadSlots(clock);
+  // The store is slow: its time is the check's, not the reading's.
+  class Slow extends RecordStore {
+    override async matchText(...a: Parameters<RecordStore['matchText']>) {
+      now += 60_000;
+      return super.matchText(...a);
+    }
+  }
+  const deps = { pool: s.h.pool, files: s.h.files, log: quiet, store: new Slow(s.h.pool, authorize), reads };
+  const view = await upload(file);
+  const body = { match: view.match, sourceVersion: view.sourceVersion };
+  expect(await checkImport(deps, me, view.id, body)).toMatchObject({ check: { ready: 2, problemLines: 5 } });
+  // Eight lines and the names read at a second of the clock each, the opening another: the reading is within its time.
+  step = IMPORT_LIMITS.readMs / 20;
+  expect(await checkImport(deps, me, view.id, body)).toMatchObject({ check: { ready: 2, problemLines: 5 } });
+  step = IMPORT_LIMITS.readMs / 4;
+  await expect(checkImport(deps, me, view.id, body)).rejects.toMatchObject({ code: 'invalid', message: M.tooSlow });
+  // Refused, the check wrote nothing and kept no file; and the slot was given back.
+  expect((await call('GET', `/api/imports/${view.id}`)).json()).toMatchObject({ state: 'checked', check: { ready: 2 } });
+  await expectFilesAgree(s.h);
+  step = 0;
+  const checked = await checkImport(deps, me, view.id, body);
+  step = IMPORT_LIMITS.readMs / 4;
+  await expect(runImport(deps, me, view.id, { ready: 2, sourceVersion: checked.sourceVersion })).rejects.toMatchObject({ code: 'invalid', message: M.tooSlow });
+  expect([await count(), (await call('GET', `/api/imports/${view.id}`)).json().state]).toEqual([0, 'checked']);
+  // A new table's run reads the file inside its transaction: refused there too, and nothing of it is made.
+  step = 0;
+  const fresh = await upload(csvOf(['Ticket', 'Tons'], [['T-1', '1'], ['T-2', '2']]), 'Deliveries.csv', `/api/apps/${s.ctx.appId}/imports`);
+  const newTable = { name: 'Deliveries', fields: [{ column: 0, skip: false, name: 'Ticket', kind: 'text' }, { column: 1, skip: false, name: 'Tons', kind: 'number' }] };
+  const ready = await checkImport(deps, me, fresh.id, { newTable, sourceVersion: fresh.sourceVersion });
+  step = IMPORT_LIMITS.readMs / 2;
+  await expect(runImport(deps, me, fresh.id, { ready: 2, sourceVersion: ready.sourceVersion })).rejects.toMatchObject({ code: 'invalid', message: M.tooSlow });
+  expect((await s.h.pool.query(`select count(*)::int as n from core.tables where app_id = $1 and name = 'Deliveries'`, [s.ctx.appId])).rows).toEqual([{ n: 0 }]);
+  step = 0;
+  expect((await runImport(deps, me, fresh.id, { ready: 2, sourceVersion: ready.sourceVersion })).result).toMatchObject({ added: 2 });
+});
+
 test('who may check is who may import: anyone else\'s import is not found, a role without add or a designer seeing the app as a role is refused, two files at most are read at once, and an import being added or finished is not checked', async () => {
   const { s, upload, check, call, file } = await setup();
   const others = { [s.units.id]: rule(), [s.trucks.id]: rule() };
@@ -338,9 +382,12 @@ test('who may check is who may import: anyone else\'s import is not found, a rol
   const body = { match: mine.match, sourceVersion: mine.sourceVersion };
   await expect(checkImport({ ...deps, store: noAdd, reads: new ReadSlots() }, me, mine.id, body)).rejects.toMatchObject({ code: 'forbidden' });
   const full = new ReadSlots();
-  full.take();
-  full.take();
+  full.take('another account');
+  full.take('a third');
   await expect(checkImport({ ...deps, store: s.store, reads: full }, me, mine.id, body)).rejects.toMatchObject({ code: 'busy', message: M.busy });
+  const oursBusy = new ReadSlots();
+  oursBusy.take(s.ctx.accountId);
+  await expect(checkImport({ ...deps, store: s.store, reads: oursBusy }, me, mine.id, body)).rejects.toMatchObject({ code: 'busy', message: M.busy });
   expect((await call('GET', `/api/imports/${mine.id}`)).json()).toMatchObject({ state: 'uploaded', check: null });
   // A run that holds the import: being added. One that ended: finished.
   await s.h.pool.query(`update core.imports set state = 'importing' where id = $1`, [mine.id]);
