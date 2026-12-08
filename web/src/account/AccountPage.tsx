@@ -7,6 +7,7 @@ import { ApiFailure, UNEXPECTED } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { holdProps, holdTick } from '../tables/hold';
 import { BILLING_KEY, STANDING_KEY, confirmCheckout, leave, openPortal, readBilling, startCheckout, useBilling, useStanding } from './api';
+import { PasswordPart } from './PasswordPart';
 
 /** What anyone but the owner is told on the account page. */
 export const ACCOUNT_NOT_OWNER = (ownerName: string) => `The plan and payments of this account are looked after by ${ownerName}, its owner.`;
@@ -55,8 +56,9 @@ const standingMoved = (s: Standing | undefined, b: AccountBilling) => !s || s.st
 /**
  * `/account`: for the owner, the plan, the records used against its cap, the state in words, and the way to the payment
  * provider's page and back (`?checkout=<id>` coming back from it, `?left=1` having given nothing); for anyone else, who
- * looks after it. Until there is something to show only a loading line is drawn; the heading comes with what it heads,
- * and takes focus then, once.
+ * looks after it. Under those, for everyone, the `Password` part (also when the account could not be read: a password is
+ * not the account's). Until there is something to show only a loading line is drawn; the heading comes with what it
+ * heads, and takes focus then, once.
  */
 export function AccountPage() {
   const { me } = useAuth();
@@ -113,6 +115,7 @@ function OthersAccount() {
       {standing ? <p>{ACCOUNT_NOT_OWNER(standing.ownerName)}</p>
         : unread ? <Unread failure={unread} held={fetching} onTryAgain={() => { setRetrying(unread); refetch(); }} />
         : <Loading />}
+      {standing || unread ? <PasswordPart /> : null}
     </AccountFrame>
   );
 }
@@ -271,6 +274,7 @@ function OwnerAccount() {
           setRetrying(unread);
           void billing.refetch();
         }} /> : <Loading />}
+        {unread ? <PasswordPart key="password" /> : null}
       </AccountFrame>
     );
   }
@@ -323,6 +327,7 @@ function OwnerAccount() {
           </>
         )}
       </section>
+      <PasswordPart key="password" />
     </AccountFrame>
   );
 }

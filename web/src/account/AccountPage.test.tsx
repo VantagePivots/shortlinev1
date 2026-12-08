@@ -4,6 +4,7 @@ import { StrictMode } from 'react';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { AUTH_MESSAGES } from '@shortline/shared/auth';
 import { App } from '../App';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
 import { WAIT_ASKS, WAIT_EVERY_MS } from './AccountPage';
@@ -347,4 +348,118 @@ test('the page keeps to one column of full-width buttons at least 48 px tall', (
   const css = readFileSync(join(__dirname, '../styles.css'), 'utf8');
   expect(css).toMatch(/\.account-page button \{[^}]*width: 100%[^}]*min-height: var\(--tap\)/);
   expect(css).toMatch(/\.account-page \{[^}]*overflow-wrap: anywhere/);
+});
+
+describe('the Password part', () => {
+  const field = (name: string) => within(screen.getByRole('region', { name: 'Password' })).getByLabelText(name);
+  const passwordPosts = () => fetchMock.requests().filter((r) => r.url.endsWith('/api/account/password'));
+
+  test('a password is changed from the account page: the fields are emptied and it says the other devices were signed out; a wrong current password is said under its field with what was typed kept; someone who is not the owner has the part too', async () => {
+    mockApi({ ...routes(billing()), 'POST /api/account/password': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { current: 'That is not your current password' } } } } });
+    const user = userEvent.setup();
+    const first = renderApp(<App />, '/account');
+    const part = within(await screen.findByRole('region', { name: 'Password' }));
+    expect(part.getByRole('heading', { name: 'Password', level: 2 })).toBeVisible();
+    expect(field('Current password')).toHaveAttribute('autocomplete', 'current-password');
+    expect(field('New password')).toHaveAttribute('autocomplete', 'new-password');
+    const status = screen.getByRole('status', { name: 'Password' });
+    expect(status).toBeEmptyDOMElement();
+    await user.type(field('Current password'), 'not the one');
+    await user.type(field('New password'), 'a new long password');
+    const button = part.getByRole('button', { name: 'Change password' });
+    await user.click(button);
+    expect(await part.findByText('That is not your current password', { selector: '.field-error' })).toBeVisible();
+    expect(field('Current password')).toHaveValue('not the one');
+    expect(field('New password')).toHaveValue('a new long password');
+    expect(button).toHaveFocus();
+    expect(status).toBeEmptyDOMElement();
+    const [sent] = passwordPosts();
+    expect(sent!.method).toBe('POST');
+    expect(await sent!.clone().json()).toEqual({ current: 'not the one', password: 'a new long password' });
+
+    mockApi({ ...routes(billing()), 'POST /api/account/password': { status: 204 } });
+    await user.clear(field('Current password'));
+    await user.type(field('Current password'), 'the right one');
+    await user.click(button);
+    await vi.waitFor(() => expect(status).toHaveTextContent('Your password is changed. Your other devices have been signed out.'));
+    expect(field('Current password')).toHaveValue('');
+    expect(field('New password')).toHaveValue('');
+    expect(part.queryByText('That is not your current password')).toBeNull();
+    expect(button).toHaveFocus();
+    // The plan's part is as it was.
+    expect(planButtons()).toEqual(['Add payment details']);
+    first.unmount();
+
+    // Anyone but the owner has the part too, under who looks after the plan.
+    fetchMock.mockClear();
+    mockApi({ 'GET /api/me': { body: { ...owner, isOwner: false } }, 'GET /api/account/standing': { body: standing({ isOwner: false, usage: null }) },
+      'POST /api/account/password': { status: 204 } });
+    renderApp(<App />, '/account');
+    expect(await screen.findByText('The plan and payments of this account are looked after by Dana Reyes, its owner.')).toBeVisible();
+    await user.type(field('Current password'), 'the right one');
+    await user.type(field('New password'), 'a new long password');
+    await user.click(screen.getByRole('button', { name: 'Change password' }));
+    await vi.waitFor(() => expect(screen.getByRole('status', { name: 'Password' })).toHaveTextContent(AUTH_MESSAGES.passwordChanged));
+    expect(passwordPosts()).toHaveLength(1);
+  });
+
+  test('the button is held while the change is out and keeps focus; a password too short is said under its field; each other failure is a fresh alert', async () => {
+    const gate = mockApiGated({ ...routes(billing()),
+      'POST /api/account/password': { status: 422, body: { error: { code: 'invalid', message: 'Some fields need attention', fields: { password: 'Use at least 10 characters' } } } } },
+    ['POST /api/account/password']);
+    const user = userEvent.setup();
+    renderApp(<App />, '/account');
+    await screen.findByRole('region', { name: 'Password' });
+    await user.type(field('Current password'), 'the right one');
+    await user.type(field('New password'), 'short');
+    const button = screen.getByRole('button', { name: 'Change password' });
+    await user.click(button);
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).not.toBeDisabled();
+    expect(button).toHaveFocus();
+    await user.click(button);
+    await user.keyboard('{Enter}');
+    expect(passwordPosts()).toHaveLength(1);
+    gate('POST /api/account/password').release();
+    expect(await screen.findByText('Use at least 10 characters', { selector: '.field-error' })).toBeVisible();
+    expect(button).not.toHaveAttribute('aria-disabled');
+    expect(field('New password')).toHaveValue('short');
+
+    gate('POST /api/account/password').after = { status: 503, body: { error: { code: 'busy', message: 'Shortline is busy. Try again in a moment.' } } };
+    await user.click(button);
+    gate('POST /api/account/password').release();
+    const part = within(screen.getByRole('region', { name: 'Password' }));
+    const first = await part.findByRole('alert');
+    expect(first).toHaveTextContent('Shortline is busy. Try again in a moment.');
+    await user.click(button);
+    gate('POST /api/account/password').release();
+    await vi.waitFor(() => expect(part.getByRole('alert')).not.toBe(first));
+    expect(part.getByRole('alert')).toHaveTextContent('Shortline is busy. Try again in a moment.');
+    expect(field('Current password')).toHaveValue('the right one');
+    expect(field('New password')).toHaveValue('short');
+    expect(button).toHaveFocus();
+  });
+
+  test('while the provider is confirming, the plan still offers only Check again, and the page has one status line for each part', async () => {
+    mockApi(routes(billing({ waiting: true })));
+    renderApp(<App />, '/account');
+    await screen.findByRole('region', { name: 'Password' });
+    expect(planButtons()).toEqual(['Check again']);
+    expect(within(screen.getByRole('main')).getAllByRole('status').map((s) => s.getAttribute('aria-label'))).toEqual(['Payment', 'Password']);
+  });
+
+  test('an account that could not be read still has the part, and what was typed in it stays when Try again brings the account', async () => {
+    const gate = mockApiGated({ 'GET /api/me': { body: owner }, 'GET /api/account/standing': { body: standing() },
+      'GET /api/account/billing': { status: 503, body: { error: { code: 'busy', message: 'That took too long. Try again.' } } } }, ['GET /api/account/billing']);
+    const user = userEvent.setup();
+    renderApp(<App />, '/account');
+    gate('GET /api/account/billing').release();
+    expect(await screen.findByRole('alert')).toHaveTextContent("The account couldn't be read.");
+    await user.type(field('Current password'), 'the right one');
+    gate('GET /api/account/billing').after = { body: billing() };
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    gate('GET /api/account/billing').release();
+    expect(await screen.findByText('23 days left in your trial')).toBeVisible();
+    expect(field('Current password')).toHaveValue('the right one');
+  });
 });
