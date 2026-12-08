@@ -4,7 +4,7 @@ Items deliberately left for later stages.
 
 ## Stage 8 (account settings)
 
-- The account's time zone (set from the browser at sign-up, UTC when unknown) has no screen to see or change it.
+- The account's time zone (set from the browser at sign-up, UTC when unknown) has no screen to see or change it. `GET /api/apps` sends it with each app (`AppDef.timeZone`, the same for every app of the account, read in the list's one statement), which is how the page for a new automation names it; a create and a rename answer the app without it. Forms, reports and saved automations carry it in their own answers (`FormView`, `ReportView`, `AutomationView`).
 - A week-start setting. Reports' weeks (`this week`, `last week`, grouping by week) start on Sunday.
 - An S3-compatible `FileStore` driver, once the host is chosen (callers hold keys and streams only). A network driver must bound how long a read's first byte may take (the disk driver always answers; today a stalled first read is ended only by the reader leaving).
 - Per-plan storage tiers and a storage-used display (`ACCOUNT_FILE_QUOTA_BYTES` is one number for every account).
@@ -136,7 +136,7 @@ Items deliberately left for later stages.
 - Deleting a record deletes the values and files of fields its role hides, counted nowhere in the question.
 - A file opened in its own tab while seeing as a role is fetched as the designer.
 - `Print` is hidden without the export right, and a person who can read a report on screen can still print the screen.
-- Automations and roles, as stage 5 left them. Every automation route needs the right to design the app (`requireDesign`, with `'read'` for the three reads), and a role holder is refused each. The Automations section, the designer and the run log are drawn only for those the apps list says design the app, so not while seeing the app as a role. An automation reads and writes as the app (`automationContext`: a context with no `member`), so `authorize` must go on answering a context without `member` as unlimited. A save's answer holds nothing an automation read. A record an automation adds or changes carries the automation's id as `created_by` and `updated_by`, which is no person's id: a later stage that reads either as a person must expect an automation's id there. An outcome's words can name a record or a value, and only designers read the log. An email goes to whoever its design names, and where that is taken from a field (`An address held in a field`, `The person in a field`), anyone who may change that field chooses who is sent the email's fields, fields their own role hides included. A person recipient is emailed only while they are one of the app's people, and a person no longer in the account reads as an empty field.
+- Automations and roles, as stage 5 left them. Every automation route needs the right to design the app, and a role holder is refused each (`requireDesign`, with `'read'` for the three reads), except the two that address one run by its id, `GET /api/automation-runs/:id` and `POST /api/automation-runs/:id/again`: to anyone who may not design the run's app they answer `not_found`, the same body as an id that names no run, so no one learns from them that a save of theirs set an automation off (`readRun` and `runAgain` in `server/src/automations/log.ts` ask `authorize` themselves). A designer seeing the app as a role is refused `Run again` in the seeing words, as every write. The Automations section, the designer and the run log are drawn only for those the apps list says design the app, so not while seeing the app as a role. An automation reads and writes as the app (`automationContext`: a context with no `member`), so `authorize` must go on answering a context without `member` as unlimited. A save's answer holds nothing an automation read. A record an automation adds or changes carries the automation's id as `created_by` and `updated_by`, which is no person's id: a later stage that reads either as a person must expect an automation's id there. An outcome's words can name a record or a value, and only designers read the log. An email goes to whoever its design names, and where that is taken from a field (`An address held in a field`, `The person in a field`), anyone who may change that field chooses who is sent the email's fields, fields their own role hides included. A person recipient is emailed only while they are one of the app's people, and a person no longer in the account reads as an empty field.
 
 ## Automations, later
 
@@ -155,19 +155,18 @@ Items deliberately left for later stages.
 - Turning an automation on or off from the app page's list (today only in the designer).
 - A filter of the run log by record and by day.
 - A run log entry that links to the records its actions wrote (it names them in words).
-- A `date` trigger looks at the records whose date is the due day when the tick comes: a date changed after that day's time has passed gets no run for that day.
-- `changed` and `reaches` are judged when the record itself is saved: a lookup or rollup that changes because another table's record did sets nothing off.
+- A `date` trigger looks at the records whose date is the due day when the tick comes: a date changed after that day's time has passed gets no run for that day. A schedule or a date trigger is set off once a day at most: its time of day moved later on a day it has already run does not set it off again that day.
+- `changed` and `reaches` are judged when the record itself is saved: a lookup or rollup that changes because another table's record did sets nothing off. `reaches` therefore refuses a condition that can become true without a save (`AUTOMATION_MESSAGES.comesTrueUnsaved`: a lookup, a rollup, a formula that reads one or `today()`, or a period), in both the designer's check and a run's; `changed` takes them, judged as they stand at the save. One kind is not refused: a Person field reads empty once its person leaves the account, so `Assigned to is empty` can come true without a save, and `reaches` misses it.
 - An automation that adds a load's weight to its farm unit does not take it back when the load is changed or deleted; a rollup field is the tool for a total that follows its records.
-- A save that sends a list of files for an attachment field counts as a change even when the list is the same.
-- A run's actions are run for the record as it is when the worker takes the run, a moment after the save, not as it was at the save.
-- Runs are run in the order they were queued by one server process; with more than one process two runs for one record can run out of order.
+- A run's actions are run for the record as it is when the worker takes the run, a moment after the save, not as it was at the save. After an action that wrote (the run's own record, a linked record, or a record added) the next action reads the run's record again, so its lookups, rollups and formulas hold what the earlier action did, as they would for `Run again`: one read more for each action that follows a write, four at most a run. A record deleted between two actions stops the run with `runWords.recordGoneMidRun()`, its earlier actions' outcomes kept.
+- Runs are run in the order they were queued by one server process; with more than one process two runs for one record can run out of order. A process has one worker for every account and runs one run at a time, so a schedule's round of 1,000 runs, or a slow mail provider (30 seconds a mail before it is given up on), holds every other account's runs behind it. A run run again keeps its place (its id), so it goes ahead of runs queued after it first was, and the log shows the time it was first queued.
 - A server stopped between sending an email and noting it sends that one email again when the run is taken again.
 - Each tick reads every date and schedule automation of every account (one indexed statement); at many thousands of accounts it should read only the automations whose time of day lies in the tick's window.
 
 ## Before real users
 
 - Tenant table base-shape migrations.
-- A mail provider implementing `Mailer` (links currently go to the server log).
+- A mail provider implementing `Mailer`. Until then no email leaves any server: every server, with or without `SHORTLINE_DEV`, is given the console mailer (`server/src/main.ts`), which writes each email whole into the server's output (verification and invitation links, and automation emails with up to 100,000 characters of record values) and keeps the last 50 in memory; the run log says `Sent to …` for each. When the provider lands, tell a passing refusal or a timeout (not counted toward turning an automation off) from a permanent rejection of an address and from a fault of Shortline's own code (both counted): today `sendWithin` (`server/src/automations/mail.ts`) takes every error a mailer throws as a refusal.
 - Resend verification email.
 - Resend and revoke invitations.
 - Password reset and change.
@@ -205,7 +204,7 @@ Items deliberately left for later stages.
 - The log's hourly sweep numbers every run of every app (`row_number() over (partition by app_id order by id desc)` over the whole table) to keep 10,000 an app; with many accounts it should walk app by app.
 - A schedule that runs for each record finds its records as a report does: at 100,000 records it reads and sorts them all before taking the first 1,000.
 - The `/api/dev/…` routes (the last email, `settle`, `tick` and `mail-refused`) exist only with `SHORTLINE_DEV=1`.
-- While the console mailer is in use (development, with no mail provider), the server's output holds each automation's mail whole (its addresses, subject and message), and the last 50 mails are kept in memory for the development routes (`/api/dev/last-email`).
+- While the console mailer is in use (on every server until a mail provider is added, not only in development), the server's output holds each automation's mail whole (its addresses, subject and message), and the last 50 mails are kept in memory, read only by the development routes (`/api/dev/last-email`).
 
 ## Stage 7 (import)
 
@@ -273,7 +272,9 @@ Items deliberately left for later stages.
 - A failed run is run again as the automation is now. An email's recipients are noted by their place in its list, so a list or an address changed before `Run again` can skip the wrong one. A mail provider that delivers after the 30-second timeout leaves that mail uncounted, the run failed, and `Run again` sends it again.
 - `Run again` on a schedule's run that found its records queues only the records not already queued for that day.
 - Deleting an automation deletes its run log.
+- What turns an automation off (`failed_in_a_row` reaching 20, `writeResult` in `server/src/automations/run.ts`): a failed run counts unless it is `uncounted`, which a run is when it failed for nothing of the automation's or the record's making: busy after its last try, the day's mail limit, a mail provider's refusal or timeout. A run that finds the records of a schedule or a date trigger is `uncounted` too; a stopped run counts as neither. An unexpected fault counts, so twenty in a row stop a storm. An automation whose every run meets a busy record (a heavy formula on the table it writes, say) therefore fails each run and is never turned off; it shows in the log.
+- A run refused by the day's mail limit is not queued again for the next day; it waits for `Run again`.
 - A schedule's day of the month past the month's end runs on its last day. A time of day the clocks skip runs just after the gap, and one they repeat runs once. A server down for more than 24 hours over a schedule's time does not run that morning. The tick comes up to a minute after the time of day.
 - Deleting an automation while a tick is queueing it fails that minute's tick, and the next tick queues what it missed. An automation whose stored trigger cannot be read is not ticked, and the server's log warns of it at every tick.
-- Three more rare deadlocks answer `busy` or are tried again: a run's write racing the delete of its own automation; an automation's save racing a delete of a table it names; two runs writing the same two records in opposite orders.
+- Four more rare deadlocks answer `busy` or are tried again: a run's write racing the delete of its own automation; an automation's save racing a delete of a table it names; two runs writing the same two records in opposite orders; an app's delete racing a run's write to one of its tables.
 
