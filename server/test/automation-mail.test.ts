@@ -5,10 +5,13 @@ import { Worker } from '../src/automations/worker.js';
 import type { Mailer } from '../src/mail/mailer.js';
 import { RecordStore } from '../src/records/store.js';
 import { addField, updateField } from '../src/schema/service.js';
-import { NOW, buildFarm, person, type Farm } from './farm.js';
+import { tickWindow } from '../src/automations/tick.js';
+import { columnName, qualified, quoteIdent } from '../src/tenant/names.js';
+import { NOW, buildFarm, overdue, person, type Farm } from './farm.js';
 import { trackHarnesses } from './harness.js';
 
 const makeHarness = trackHarnesses();
+const quiet = { warn: () => undefined, error: () => undefined };
 const FOOTER = '\n\nSent by the automation "New work order" in the Farm app.';
 const LIMIT = 'This account has sent its 200 automation emails for today, so this one was not sent. More can be sent tomorrow.';
 type Email = Extract<AutomationInput['actions'][number], { kind: 'email' }>;
@@ -118,6 +121,34 @@ test('the 201st email of a day is not sent, and says so; the count is the accoun
   expect([(await last(m))[0], await sentToday(m)]).toEqual(['done', [{ day: '2026-12-10', sent: 200 }, { day: '2026-12-11', sent: 2 }]]);
 });
 
+test('a morning of 220 overdue work orders over a limit of 200: 200 are sent, 20 fail saying more can be sent tomorrow, and the automation stays on', async () => {
+  const m = await buildFarm(makeHarness);
+  const a = await m.automate(m.orders, 'Overdue work orders', overdue(m));
+  await m.h.pool.query(
+    `insert into ${qualified(m.ctx.accountId, m.orders.id)} (created_by, updated_by, ${[m.f.title, m.f.status, m.f.due].map((id) => quoteIdent(columnName(id))).join(', ')})
+     select $1, $1, 'Order ' || n, 'Open', '2026-12-01' from generate_series(1, 220) n`, [m.ctx.userId]);
+  const before = m.h.mailer.sent.length;
+  await tickWindow(m.h.pool, quiet, new Date('2026-12-10T13:59:00Z'), NOW);
+  expect(await m.h.worker.drain()).toBe(221);
+  const runs = (await m.h.pool.query<{ status: string; text: string }>(
+    `select status, outcomes->0->>'text' as text from core.automation_runs where record_id is not null order by id`)).rows;
+  expect([runs.filter((r) => r.status === 'done').length, runs.filter((r) => r.status === 'failed' && r.text === LIMIT).length]).toEqual([200, 20]);
+  expect([m.h.mailer.sent.length - before, await sentToday(m)]).toEqual([200, [{ day: '2026-12-10', sent: 200 }]]);
+  expect((await m.h.pool.query('select enabled, off_reason, failed_in_a_row from core.automations where id = $1', [a.id])).rows[0])
+    .toEqual({ enabled: true, off_reason: null, failed_in_a_row: 0 });
+}, 180_000);
+
+test('a mail provider that refuses twenty times in a row does not turn the automation off', async () => {
+  const m = await buildFarm(makeHarness);
+  const a = await m.automate(m.orders, 'New work order', mail(typed('a@example.com')));
+  m.h.mailer.refusing.add('a@example.com');
+  for (let n = 0; n < 20; n++) await order(m);
+  await m.h.worker.drain();
+  expect((await m.h.pool.query(`select count(*)::int as n from core.automation_runs where status = 'failed'`)).rows[0].n).toBe(20);
+  expect((await m.h.pool.query('select enabled, off_reason, failed_in_a_row from core.automations where id = $1', [a.id])).rows[0])
+    .toEqual({ enabled: true, off_reason: null, failed_in_a_row: 0 });
+});
+
 test('a mail provider that never answers is given up on, and the run fails as for a refusal', async () => {
   const m = await buildFarm(makeHarness);
   await m.automate(m.orders, 'New work order', mail(typed('a@example.com')));
@@ -166,7 +197,6 @@ test('a field renamed so that it can no longer be named in braces fails the run 
 test('a mail is noted as sent only once it is sent: a worker stopped between the two leaves the run to be taken again, and that one mail is sent again, never lost', async () => {
   const m = await buildFarm(makeHarness);
   await m.automate(m.orders, 'New work order', mail(typed('a@example.com', 'b@example.com')));
-  const quiet = { warn: () => undefined, error: () => undefined };
   const store = new RecordStore(m.h.pool, authorize, { watch: m.h.outbox, now: () => NOW });
   // The first worker's provider takes the mail to a@ and then does not answer until the test lets it.
   const stalled: string[] = [];

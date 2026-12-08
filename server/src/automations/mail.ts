@@ -35,6 +35,12 @@ const MAX_TEXT = 100_000;
 
 type Sending = 'sent' | 'refused' | 'timeout';
 
+/**
+ * An email action's outcome. `uncounted`: it failed for nothing of the automation's or the record's making (the day's
+ * limit, a provider that refused or did not answer), so the run does not count toward turning the automation off.
+ */
+export type MailOutcome = RunOutcome & { uncounted?: true };
+
 /** The provider's answer to one mail, or `timeout` once `ms` have passed without one. A send that throws is refused. */
 function sendWithin(deps: WorkerDeps, msg: MailMessage, ms: number): Promise<Sending> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -53,7 +59,7 @@ function cut(text: string, max: number): string {
  * Sends the action's email to each address not yet sent to for this run. Answers the outcome; it throws only what the
  * worker tries again (`busy`), and `RunTakenAgain` when another delivery has the run, whose result is then not this one's.
  */
-export async function sendEmail(deps: WorkerDeps, job: MailJob): Promise<RunOutcome> {
+export async function sendEmail(deps: WorkerDeps, job: MailJob): Promise<MailOutcome> {
   const { pool, log } = deps;
   const { action, runId } = job;
   const outcome = (status: 'done' | 'failed', text: string): RunOutcome => ({ actionId: action.id, status, text });
@@ -105,7 +111,7 @@ export async function sendEmail(deps: WorkerDeps, job: MailJob): Promise<RunOutc
        returning sent`,
       [job.accountId, job.today, left.length, AUTOMATION_LIMITS.mailsPerDay],
     );
-    if (counted.length === 0) return outcome('failed', RUN_MESSAGES.mailLimit);
+    if (counted.length === 0) return { ...outcome('failed', RUN_MESSAGES.mailLimit), uncounted: true };
 
     // 5. Sending, one recipient after another; the count of those not sent is given back however the sending ends.
     const timeoutMs = deps.mailTimeoutMs ?? AUTOMATION_LIMITS.mailTimeoutSeconds * 1000;
@@ -128,7 +134,7 @@ export async function sendEmail(deps: WorkerDeps, job: MailJob): Promise<RunOutc
           await giveBack();
           // The server's log has the run, never the address nor anything of the mail.
           log.warn({ runId, actionId: action.id, reason: answer }, 'automation email was not sent');
-          return outcome('failed', runWords.mailRefused(address));
+          return { ...outcome('failed', runWords.mailRefused(address)), uncounted: true };
         }
         sent += 1;
         await pool.query(

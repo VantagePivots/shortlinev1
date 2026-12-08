@@ -24,6 +24,8 @@ const load = (m: Farm, gross: string | null, unit: string | null = m.r.north.id)
 const fixed = (fieldId: string, value: string): AutomationInput['actions'][number] =>
   ({ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId, source: { from: 'fixed', value } }] });
 const statuses = async (m: Farm) => (await m.h.pool.query<{ status: string }>('select status from core.automation_runs order by id')).rows.map((r) => r.status);
+const quiet = { warn: () => undefined, error: () => undefined };
+const depsOf = (m: Farm): WorkerDeps => ({ pool: m.h.pool, mailer: m.h.mailer, now: () => NOW, store: m.store, log: quiet });
 test('a load added: its farm unit\'s inventory is increased by its net, exactly, and the run says so', async () => {
   const m = await buildFarm(makeHarness);
   const a = await m.automate(m.loads, 'Add net to inventory', addNet(m));
@@ -269,6 +271,29 @@ test('twenty failed runs in a row turn an automation off, saying why; a run that
   expect((await state(m, a.id)).failed_in_a_row).toBe(20);
 });
 
+test('only failures of the automation\'s or the record\'s own making count toward turning it off: twenty busy failures leave it on, twenty of the record\'s still turn it off', async () => {
+  const m = await buildFarm(makeHarness);
+  const a = await m.automate(m.loads, 'Add net', addNet(m));
+  for (let n = 0; n < 20; n++) await load(m, '100');
+  // Each run on its last try, and the record busy every time.
+  await m.h.pool.query('update core.automation_runs set tries = 2');
+  const store = new RecordStore(m.h.pool, authorize, { watch: m.h.outbox, now: () => NOW });
+  store.readExact = () => Promise.reject(new AppError('busy', TOO_SLOW));
+  expect(await new Worker({ ...depsOf(m), store }).drain()).toBe(20);
+  expect(new Set((await log(m)).map((r) => `${r[1]}: ${r[2]}`))).toEqual(new Set([`failed: ${TOO_SLOW}`]));
+  expect(await state(m, a.id)).toEqual({ enabled: true, off_reason: null, failed_in_a_row: 0 });
+  // A busy failure neither adds to the count nor starts it again.
+  await load(m, '100', null);
+  await m.h.worker.drain();
+  await load(m, '100');
+  await m.h.pool.query(`update core.automation_runs set tries = 2 where status = 'queued'`);
+  await new Worker({ ...depsOf(m), store }).drain();
+  expect((await state(m, a.id)).failed_in_a_row).toBe(1);
+  for (let n = 0; n < 19; n++) await load(m, '100', null);
+  await m.h.worker.drain();
+  expect(await state(m, a.id)).toEqual({ enabled: false, off_reason: 'failures', failed_in_a_row: 20 });
+});
+
 test('a run left running by a server that stopped is taken again after ten minutes, and what it had done is not done twice', async () => {
   const m = await buildFarm(makeHarness);
   const a = await m.automate(m.loads, 'Add net', addNet(m));
@@ -335,7 +360,7 @@ test('a run that meets a busy database waits and is tried again, three times in 
     holder.release();
   }
   expect(await log(m)).toEqual([['Add net', 'failed', TOO_SLOW, []]]);
-  expect((await state(m, a.id)).failed_in_a_row).toBe(1);
+  expect((await state(m, a.id)).failed_in_a_row).toBe(0);                    // busy is not the automation's doing
 
   const errors: unknown[][] = [];
   const store = new RecordStore(m.h.pool, authorize, { watch: m.h.outbox, now: () => NOW });
@@ -370,7 +395,7 @@ test('busy met inside an action: the run waits 30 seconds a try with what was do
     holder.release();
   }
   expect(await log(m)).toEqual([['Close finished', 'failed', null, [closed, `failed: ${TOO_SLOW}`]]]);
-  expect((await state(m, a.id)).failed_in_a_row).toBe(1);
+  expect((await state(m, a.id)).failed_in_a_row).toBe(0);
   // The order was closed once, on the first try.
   expect((await m.store.get(m.ctx, m.orders, order.id)).version).toBe(2);
   expect((await m.store.list(m.ctx, m.history, {})).items).toHaveLength(0);
@@ -417,8 +442,6 @@ test('the three loops the check lets through each stop: an automation that chang
   expect([await exact(two, two.units, two.r.north.id, two.f.inventory), await exact(two, two.loads, truck.id, two.f.gross)]).toEqual(['272000', '181000']);
 });
 
-const quiet = { warn: () => undefined, error: () => undefined };
-const depsOf = (m: Farm): WorkerDeps => ({ pool: m.h.pool, mailer: m.h.mailer, now: () => NOW, store: m.store, log: quiet });
 
 test('a delivery whose run was taken again meanwhile writes nothing: neither its result nor the count of failed runs', async () => {
   const m = await buildFarm(makeHarness);

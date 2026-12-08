@@ -22,8 +22,10 @@ import { RunTakenAgain, sendEmail } from './mail.js';
 import type { ClaimedRun, WorkerDeps } from './worker.js';
 
 /**
- * How a run ended: its status and, for a run stopped or failed before any action, why. `uncounted`: a run that found
- * its records, which is neither a success nor a failure of its automation.
+ * How a run ended: its status and, for a run stopped or failed before any action, why. `uncounted`: neither a success
+ * nor a failure of its automation: a run that found its records, or one that failed for nothing of the automation's or
+ * the record's making (a record busy past its tries, the day's email limit, a mail provider that refused or did not
+ * answer). An unexpected fault counts: twenty in a row stop a storm.
  */
 interface Ended { status: 'done' | 'failed' | 'stopped'; note: string | null; uncounted?: true }
 
@@ -41,8 +43,8 @@ interface Running {
   shown(): Readonly<Record<string, string>>;
 }
 
-/** An action's outcome before it is keyed by its action. */
-interface Did { status: 'done' | 'failed'; text: string }
+/** An action's outcome before it is keyed by its action; `uncounted` as for `Ended`. */
+interface Did { status: 'done' | 'failed'; text: string; uncounted?: true }
 
 /** How far a run got: the action in hand, and the outcomes written once its actions are reached (until then, its stored ones stand). */
 interface Progress { actionId: string | null; outcomes: RunOutcome[] | null }
@@ -94,9 +96,9 @@ export async function runClaimed(deps: WorkerDeps, run: ClaimedRun): Promise<voi
       return;
     } else if (progress.actionId !== null && progress.outcomes !== null) {
       progress.outcomes.push({ actionId: progress.actionId, status: 'failed', text: busy });
-      ended = { status: 'failed', note: null };
+      ended = { status: 'failed', note: null, uncounted: true };
     } else {
-      ended = { status: 'failed', note: busy };
+      ended = { status: 'failed', note: busy, uncounted: true };
     }
   }
   // The automation is gone, and its runs with it: there is nothing to write to.
@@ -187,8 +189,8 @@ async function carryOut(deps: WorkerDeps, run: ClaimedRun, progress: Progress): 
       throw err;
     }
     progress.actionId = null;
-    outcomes.push({ actionId, ...did });
-    if (did.status === 'failed') return { status: 'failed', note: null };
+    outcomes.push({ actionId, status: did.status, text: did.text });
+    if (did.status === 'failed') return { status: 'failed', note: null, ...(did.uncounted ? { uncounted: true as const } : {}) };
   }
   return { status: 'done', note: null };
 }
@@ -248,7 +250,7 @@ async function act(r: Running, action: StoredAction, cause: WriteCause): Promise
       automationName: r.names.automation, appId: r.auto.appId, appName: r.names.app, accountId: r.accountId, accountName: r.names.account,
       shown: r.shown(), today: await r.today(), values: r.values,
     });
-    return { status: sent.status, text: sent.text };
+    return { status: sent.status, text: sent.text, ...(sent.uncounted ? { uncounted: true as const } : {}) };
   }
   if (action.kind === 'add') {
     const target = r.tables.get(action.tableId);
@@ -399,7 +401,7 @@ async function putBack(deps: WorkerDeps, run: ClaimedRun, outcomes: readonly Run
  * Step 5: the run's result, written only while it is still this delivery's: running, and not taken again since (a
  * delivery that was overtaken writes nothing). Then, as a statement of its own, a run done starts its automation's count
  * of failed runs again, and a run failed adds one to it, turning the automation off at `AUTOMATION_LIMITS.failuresToOff`.
- * A stopped run counts as neither, nor does a run that found its records.
+ * A stopped run counts as neither, nor does an `uncounted` one.
  */
 async function writeResult(deps: WorkerDeps, run: ClaimedRun, ended: Ended, outcomes: readonly RunOutcome[]): Promise<void> {
   const { pool } = deps;
