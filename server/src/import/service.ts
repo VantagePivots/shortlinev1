@@ -3,11 +3,14 @@
 // starts from `ownImport`, which reads it by its id, its uploader and their account, and only while it is kept, so
 // anyone else's, a malformed id and an id that names nothing answer alike. What a person is told of the fields a column
 // can go into is worked out afresh each time from what the record store lets them write, so a field their role hides is
-// named nowhere. The file's bytes are removed only by the sweep, by the claim its upload made.
+// named nowhere. The file's bytes are removed only by the sweep, by the claim its upload made: the claim falls due when
+// the import stops being kept, or at once when its row is deleted (discarded, or pushed out by a sixth upload), the row
+// always first, so no bytes go while a row that names them can be read. An import a live run is adding is changed,
+// discarded, pushed out and swept by nothing, and none of those wait for the run.
 import type { FieldDef, LinkConfig, TableDef } from '@shortline/shared';
 import { fileExtension, type FileKind } from '@shortline/shared/files';
 import {
-  BY_RECORD_NAME, type ColumnMatch, type CsvSeparator, type ImportCheck, type ImportField, type ImportFormat, type ImportResult, type ImportState,
+  BY_RECORD_NAME, type ColumnMatch, CSV_SEPARATORS, type CsvSeparator, type ImportCheck, type ImportField, type ImportFormat, type ImportResult, type ImportState,
   type ImportView, type NewFieldKind, type NewTable, IMPORT_LIMITS, IMPORT_MESSAGES, importableFields, type ImportableType,
 } from '@shortline/shared/import';
 import { isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
@@ -15,7 +18,7 @@ import { resolveAppContext, resolveTableContext, type Caller } from '../access/c
 import { seenTable } from '../access/seen.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
-import type { FilesLog } from '../files/meta.js';
+import { type FilesLog, queueRemoval } from '../files/meta.js';
 import type { Received } from '../files/receive.js';
 import { sniffKind } from '../files/sniff.js';
 import type { FileStore } from '../files/store.js';
@@ -263,6 +266,47 @@ async function placeOf(deps: ImportDeps, me: Caller, row: ImportRow, use: 'read'
   return { ctx, table };
 }
 
+/** An import's row as it is deleted: whose files to let go. */
+interface GoneImport { id: string; account_id: string; problems_file_id: string | null }
+
+/**
+ * Makes the claims of a deleted import's files due now, for the next sweep: its own file and its problem file. Called
+ * once the row's delete has committed, so no bytes go while a row names them; should this fail, the claims fall due when
+ * the import would have stopped being kept, and the sweep takes the files then.
+ */
+async function letFilesGo(deps: ImportDeps, gone: GoneImport): Promise<void> {
+  for (const fileId of [gone.id, gone.problems_file_id]) if (fileId !== null) await queueRemoval(deps.pool, gone.account_id, fileId, deps.log);
+}
+
+const finished = () => new AppError('conflict', IMPORT_MESSAGES.finished);
+const beingAdded = () => new AppError('conflict', IMPORT_MESSAGES.importing);
+const sourceChanged = () => new AppError('conflict', IMPORT_MESSAGES.sourceChanged);
+
+/** The refusal of a change to an import that is finished or that a run is adding, by the state it was read in. */
+function refuseUnlessOpen(state: ImportState): void {
+  if (state === 'imported') throw finished();
+  if (state === 'importing') throw beingAdded();
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isSeparator = (v: unknown): v is CsvSeparator => (CSV_SEPARATORS as readonly unknown[]).includes(v);
+
+/**
+ * How a body asks the file to be read: a sheet of the file (0 for a CSV file), whether the first line holds names
+ * (anything but a boolean reads as true), and for a CSV file a separator, the one the import holds when left out. A
+ * sheet that names none of the file's, or a separator that is none of the three or is sent for a workbook, is refused
+ * with every field message at once.
+ */
+function sourceAsked(body: Record<string, unknown>, source: StoredSource, format: ImportFormat): { sheet: number; firstLineNames: boolean; separator?: CsvSeparator } {
+  const fields: Record<string, string> = {};
+  const { sheet, separator } = body;
+  if (typeof sheet !== 'number' || !Number.isInteger(sheet) || sheet < 0 || sheet >= Math.max(1, source.sheets.length)) fields.sheet = IMPORT_MESSAGES.sheet;
+  if (separator !== undefined && (format !== 'csv' || !isSeparator(separator))) fields.separator = IMPORT_MESSAGES.separator;
+  if (Object.keys(fields).length > 0) throw new AppError('invalid', 'Some fields need attention', fields);
+  const using = isSeparator(separator) ? separator : source.separator;
+  return { sheet: sheet as number, firstLineNames: typeof body.firstLineNames === 'boolean' ? body.firstLineNames : true, ...(using === null ? {} : { separator: using }) };
+}
+
 /**
  * Who may import here, asked before any byte of a file is read: into a table, whoever the record store lets add to it
  * (`bulkAdd`, with its own refusal); a new table, whoever designs the app (`requireDesign`). Nobody while seeing the app
@@ -303,13 +347,31 @@ export async function createImport(deps: ImportDeps, me: Caller, at: { ctx: Acce
     const setup: Setup = target
       ? { match: proposeMatch(source.columns, source.kinds, target.fields) }
       : { newTable: proposeNewTable(file.name, source.columns, source.kinds) };
-    const { rows } = await deps.pool.query<ImportRow>(
-      `insert into core.imports (id, account_id, user_id, app_id, table_id, file_name, format, size_bytes, source, setup)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb)
-       returning ${ROW}`,
-      [file.id, at.ctx.accountId, me.userId, at.ctx.appId, at.table?.id ?? null, file.name, format, file.size, JSON.stringify(source), JSON.stringify(setup)],
-    );
-    return viewOf(rows[0]!, target);
+    const { row, pushed } = await withTransaction(deps.pool, async (client) => {
+      const { rows } = await client.query<ImportRow>(
+        `insert into core.imports (id, account_id, user_id, app_id, table_id, file_name, format, size_bytes, source, setup)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb)
+         returning ${ROW}`,
+        [file.id, at.ctx.accountId, me.userId, at.ctx.appId, at.table?.id ?? null, file.name, format, file.size, JSON.stringify(source), JSON.stringify(setup)],
+      );
+      // The file's claim falls due when the import stops being kept, not sooner: the upload began before this row.
+      await client.query(
+        `insert into core.file_removals (file_id, account_id, not_before) values ($1, $2, now() + make_interval(hours => $3::int))
+         on conflict (file_id) do update set not_before = greatest(core.file_removals.not_before, excluded.not_before)`,
+        [file.id, at.ctx.accountId, IMPORT_LIMITS.keptHours],
+      );
+      // The person's imports beyond the newest `keptPerPerson`, but for one a run is adding.
+      const out = await client.query<GoneImport>(
+        `delete from core.imports
+         where user_id = $1 and state <> 'importing' and id in (
+           select id from core.imports where user_id = $1 and state <> 'importing' order by created_at desc, id desc offset $2)
+         returning id, account_id, problems_file_id`,
+        [me.userId, IMPORT_LIMITS.keptPerPerson],
+      );
+      return { row: rows[0]!, pushed: out.rows };
+    });
+    for (const gone of pushed) await letFilesGo(deps, gone);
+    return viewOf(row, target);
   }, WORDS);
 }
 
@@ -319,5 +381,75 @@ export async function readImport(deps: ImportDeps, me: Caller, importId: string)
     const row = await ownImport(deps, me, importId);
     const { ctx, table } = await placeOf(deps, me, row, 'read');
     return viewOf(row, table ? await tableTarget(deps, ctx, table) : null);
+  }, WORDS);
+}
+
+/**
+ * Reads the import's file again as the body asks (`sourceAsked`), for the reading of it the page holds: the body's
+ * `sourceVersion` must be the import's, else nothing is read and the answer is `sourceChanged`. With a read slot the
+ * file is opened and read whole; the match (or the new table) is then proposed afresh, the import is `uploaded` with no
+ * check, its version is raised, and its problem file, if it had one, is let go. Nothing is written unless all of that
+ * succeeds, and the one write is a compare-and-set on the version and the state, so of two reads sent for one version
+ * only one goes through.
+ */
+export async function setSource(deps: ImportDeps, me: Caller, importId: string, raw: unknown): Promise<ImportView> {
+  return plainly(deps.log, 'write', async () => {
+    const row = await ownImport(deps, me, importId);
+    const { ctx, table } = await placeOf(deps, me, row, 'write');
+    refuseUnlessOpen(row.state);
+    const body = isObject(raw) ? raw : {};
+    if (body.sourceVersion !== row.source_version) throw sourceChanged();
+    const asked = sourceAsked(body, row.source, row.format);
+    // What the person may write is asked before the file is read: one who may no longer add is refused at once.
+    const target = table ? await tableTarget(deps, ctx, table) : null;
+    const release = deps.reads.take();
+    let source: StoredSource;
+    try {
+      const open = await openSheet(deps.files, fileKey(ctx.accountId, row.id), row.format, asked.separator);
+      source = { sheets: open.sheets, sheet: asked.sheet, separator: open.separator, ...await readSource(open, asked.sheet, asked.firstLineNames) };
+    } finally {
+      release();
+    }
+    const setup: Setup = target
+      ? { match: proposeMatch(source.columns, source.kinds, target.fields) }
+      : { newTable: proposeNewTable(row.file_name, source.columns, source.kinds) };
+    // A row a run has claimed is passed over, not waited for.
+    const { rows } = await deps.pool.query<ImportRow & { replaced: string | null }>(
+      `with old as (select problems_file_id from core.imports where id = $1 and state in ('uploaded', 'checked') for update)
+       update core.imports set source = $2::jsonb, setup = $3::jsonb, state = 'uploaded', checked = null, problems_file_id = null,
+         source_version = source_version + 1
+       from old where id = $1 and state in ('uploaded', 'checked') and source_version = $4
+       returning ${ROW}, old.problems_file_id as replaced`,
+      [row.id, JSON.stringify(source), JSON.stringify(setup), row.source_version],
+    );
+    const updated = rows[0];
+    if (!updated) {
+      const now = await ownRow(deps.pool, me, row.id);
+      if (!now) throw notFound();
+      refuseUnlessOpen(now.state);
+      throw sourceChanged();
+    }
+    if (updated.replaced !== null) await queueRemoval(deps.pool, ctx.accountId, updated.replaced, deps.log);
+    return viewOf(updated, target);
+  }, WORDS);
+}
+
+/**
+ * Deletes the caller's import and lets its files go (`letFilesGo`), the row first. One a run is adding is not deleted:
+ * the delete passes it over rather than waiting for the run, and the answer is `importing`.
+ */
+export async function discardImport(deps: ImportDeps, me: Caller, importId: string): Promise<void> {
+  return plainly(deps.log, 'write', async () => {
+    const row = await ownImport(deps, me, importId);
+    await placeOf(deps, me, row, 'write');
+    if (row.state === 'importing') throw beingAdded();
+    const { rows } = await deps.pool.query<GoneImport>(
+      `delete from core.imports where id = $1 and state <> 'importing' returning id, account_id, problems_file_id`, [row.id]);
+    const gone = rows[0];
+    if (!gone) {
+      if ((await ownRow(deps.pool, me, row.id))?.state === 'importing') throw beingAdded();
+      throw notFound();
+    }
+    await letFilesGo(deps, gone);
   }, WORDS);
 }

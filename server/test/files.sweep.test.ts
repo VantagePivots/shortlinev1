@@ -421,9 +421,9 @@ test('a pass over thousands of failing rows looks at each once, two store calls 
   expect(await sweep(failing)).toEqual({ expired: 0, removed: 0, failed: total });
   vi.restoreAllMocks();
   expect(deletes).toBe(2 * total);
-  // One expiry, then a batch select for each 200 rows and the empty one that ends the pass; none binds more than three
-  // values, and no list grows with the pass.
-  expect(bound).toHaveLength(1 + total / 200 + 1);
+  // One expiry, then a batch select for each 200 rows and the empty one that ends the pass, then the imports no longer
+  // kept; none binds more than three values, and no list grows with the pass.
+  expect(bound).toHaveLength(1 + total / 200 + 1 + 1);
   expect(Math.max(...bound.map((values) => values.length))).toBeLessThanOrEqual(3);
   expect(bound.flat().some((value) => Array.isArray(value))).toBe(false);
   expect(await queuedIds(s.h)).toHaveLength(total);

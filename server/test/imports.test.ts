@@ -1,15 +1,20 @@
+import { randomUUID } from 'node:crypto';
 import type { Me } from '@shortline/shared';
-import { IMPORT_MESSAGES as M, type ImportView } from '@shortline/shared/import';
+import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ImportView } from '@shortline/shared/import';
 import { authorize } from '../src/access/authorize.js';
 import { addAdmin } from '../src/apps/service.js';
 import type { FilesLog } from '../src/files/meta.js';
+import { sweepOnce } from '../src/files/sweeper.js';
 import { ReadSlots, importLock, mayImport } from '../src/import/service.js';
 import { RecordStore } from '../src/records/store.js';
 import { updateRole } from '../src/roles/service.js';
+import { deleteTable } from '../src/schema/service.js';
+import { fileKey } from '../src/tenant/names.js';
+import { blobNames, expectFilesAgree, queuedIds } from './files.js';
 import { trackHarnesses } from './harness.js';
 import { buildHauling } from './hauling.js';
 import { holder, rule } from './importing.js';
-import { csvOf } from './sheets.js';
+import { csvOf, workbook } from './sheets.js';
 
 const makeHarness = trackHarnesses();
 const quiet: FilesLog = { warn: () => undefined, error: () => undefined };
@@ -115,4 +120,243 @@ test('the right to add is asked of the store before a byte is read, and the serv
   expect(() => slots.take()).toThrow(M.busy);
   b();
   c();
+});
+
+test('the source can be read another way: the first line as a record, or another sheet; each time the file is read again and the match proposed afresh', async () => {
+  const { s, call, upload, loads } = await setup();
+  const mine = await upload(loads);
+  const plain = await call('PUT', `/api/imports/${mine.id}/source`, { sheet: 0, firstLineNames: false, sourceVersion: mine.sourceVersion });
+  expect(plain.json()).toMatchObject({ state: 'uploaded', check: null, sourceVersion: 2,
+    source: { firstLineNames: false, lines: 3, columns: ['Column A', 'Column B', 'Column C'], sample: [['Ticket', 'Date', 'Net'], ['T-1', '10/3/2025', '50120'], ['T-2', '10/4/2025', '49380']] } });
+  expect((plain.json() as ImportView).match!.map((m) => m.fieldId)).toEqual([null, null, null]);
+  const back = await call('PUT', `/api/imports/${mine.id}/source`, { sheet: 0, firstLineNames: true, sourceVersion: 2 });
+  expect((back.json() as ImportView).match!.map((m) => m.fieldId)).toEqual([s.f.ticket, s.f.date, null]);
+  for (const sheet of [1, -1, 0.5, '0', null]) {
+    const res = await call('PUT', `/api/imports/${mine.id}/source`, { sheet, firstLineNames: true, sourceVersion: 3 });
+    expect([sheet, res.statusCode, res.json().error.fields]).toEqual([sheet, 422, { sheet: M.sheet }]);
+  }
+  expect((await call('GET', `/api/imports/${mine.id}`)).json()).toEqual(back.json());
+  // A workbook's second sheet; a sheet with nothing in it is refused and the import stays as it was.
+  const cell = (ref: string, text: string) => `<c r="${ref}" t="inlineStr"><is><t>${text}</t></is></c>`;
+  const book = await upload(await workbook({ sheets: {
+    Summary: `<row r="1">${cell('A1', 'Totals')}</row><row r="2">${cell('A2', 'x')}</row>`,
+    Loads: `<row r="1">${cell('A1', 'Ticket')}${cell('B1', 'Truck')}</row><row r="2">${cell('A2', 'T-9')}${cell('B2', 'Truck 2')}</row>`, Blank: '' } }), 'book.xlsx');
+  expect(book.source).toMatchObject({ sheets: ['Summary', 'Loads', 'Blank'], sheet: 0, columns: ['Totals'], lines: 1 });
+  const second = await call('PUT', `/api/imports/${book.id}/source`, { sheet: 1, firstLineNames: true, sourceVersion: book.sourceVersion });
+  expect(second.json()).toMatchObject({ sourceVersion: 2, source: { sheet: 1, columns: ['Ticket', 'Truck'], sample: [['T-9', 'Truck 2']], lines: 1 } });
+  expect((second.json() as ImportView).match!.map((m) => m.fieldId)).toEqual([s.f.ticket, s.f.truck]);
+  const blank = await call('PUT', `/api/imports/${book.id}/source`, { sheet: 2, firstLineNames: true, sourceVersion: 2 });
+  expect([blank.statusCode, blank.json().error.message]).toEqual([422, M.noLines]);
+  expect((await call('GET', `/api/imports/${book.id}`)).json()).toEqual(second.json());
+  expect((second.json() as ImportView).sourceVersion).toBe(2);
+});
+
+test('the source is read again only for the reading the page holds: an older version, another one or none is refused and changes nothing, and of two sent at once one goes through', async () => {
+  const { call, upload, loads } = await setup();
+  const mine = await upload(loads);
+  const read = (body: object) => call('PUT', `/api/imports/${mine.id}/source`, body);
+  const changed = { error: { code: 'conflict', message: M.sourceChanged } };
+  const next = (await read({ sheet: 0, firstLineNames: false, sourceVersion: 1 })).json() as ImportView;
+  expect(next.sourceVersion).toBe(2);
+  for (const sourceVersion of [1, 3, undefined, '2', 2.5, null]) {
+    const res = await read({ sheet: 0, firstLineNames: true, ...(sourceVersion === undefined ? {} : { sourceVersion }) });
+    expect([sourceVersion, res.statusCode, res.json()]).toEqual([sourceVersion, 409, changed]);
+  }
+  // The version is asked before the rest of the body.
+  const stale = await read({ sheet: 9, firstLineNames: true, sourceVersion: 1 });
+  expect([stale.statusCode, stale.json()]).toEqual([409, changed]);
+  expect((await call('GET', `/api/imports/${mine.id}`)).json()).toEqual(next);
+  const both = await Promise.all([read({ sheet: 0, firstLineNames: true, sourceVersion: 2 }), read({ sheet: 0, firstLineNames: true, sourceVersion: 2 })]);
+  expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+  const won = both.find((r) => r.statusCode === 200)!.json() as ImportView;
+  expect([won.sourceVersion, won.source.firstLineNames]).toEqual([3, true]);
+  expect(both.find((r) => r.statusCode === 409)!.json()).toEqual(changed);
+  expect((await call('GET', `/api/imports/${mine.id}`)).json()).toEqual(won);
+});
+
+test('a CSV file can be read again with another separator, and the one it holds is kept when none is sent; anything else is refused', async () => {
+  const { call, upload } = await setup();
+  const mine = await upload(Buffer.from('Ticket;Net\nT-1;15\nT-2;25\n'), 'semi.csv');
+  expect(mine.source).toMatchObject({ separator: ';', columns: ['Ticket', 'Net'] });
+  const read = async (body: object) => (await call('PUT', `/api/imports/${mine.id}/source`, body));
+  const commas = (await read({ sheet: 0, firstLineNames: true, separator: ',', sourceVersion: 1 })).json() as ImportView;
+  expect(commas.source).toMatchObject({ separator: ',', columns: ['Ticket;Net'], sample: [['T-1;15'], ['T-2;25']], lines: 2 });
+  // Left out, the file is read with the separator the import holds.
+  const kept = (await read({ sheet: 0, firstLineNames: false, sourceVersion: 2 })).json() as ImportView;
+  expect(kept.source).toMatchObject({ separator: ',', columns: ['Column A'], lines: 3 });
+  const back = (await read({ sheet: 0, firstLineNames: true, separator: ';', sourceVersion: 3 })).json() as ImportView;
+  expect(back.source).toMatchObject({ separator: ';', columns: ['Ticket', 'Net'], sample: [['T-1', '15'], ['T-2', '25']] });
+  for (const separator of ['|', '', 5, null, ',;']) {
+    const res = await read({ sheet: 0, firstLineNames: true, separator, sourceVersion: 4 });
+    expect([separator, res.statusCode, res.json().error.fields]).toEqual([separator, 422, { separator: M.separator }]);
+  }
+  const both = await read({ sheet: 2, firstLineNames: true, separator: '|', sourceVersion: 4 });
+  expect([both.statusCode, both.json().error.fields]).toEqual([422, { sheet: M.sheet, separator: M.separator }]);
+  expect((await call('GET', `/api/imports/${mine.id}`)).json()).toEqual(back);
+  // A workbook is read with no separator: one sent is refused.
+  const book = await upload(await workbook({ sheets: { S: '<row r="1"><c r="A1" t="inlineStr"><is><t>Ticket</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>T-1</t></is></c></row>' } }), 'book.xlsx');
+  expect(book.source.separator).toBeNull();
+  for (const separator of [',', ';', '\t']) {
+    const res = await call('PUT', `/api/imports/${book.id}/source`, { sheet: 0, firstLineNames: true, separator, sourceVersion: 1 });
+    expect([separator, res.statusCode, res.json().error.fields]).toEqual([separator, 422, { separator: M.separator }]);
+  }
+});
+
+test('reading the source again sets a checked import back to uploaded and lets its problem file go; a finished import is not read again, and discarding it lets both its files go', async () => {
+  const { s, call, upload, loads, dueNow } = await setup();
+  const mine = await upload(loads);
+  const problems = randomUUID();
+  await s.h.pool.query(`insert into core.file_removals (file_id, account_id, not_before) values ($1, $2, now() + interval '1 day')`, [problems, s.ctx.accountId]);
+  await s.h.pool.query(`update core.imports set state = 'checked', checked = $2::jsonb, problems_file_id = $3 where id = $1`,
+    [mine.id, JSON.stringify({ ready: 1, problemLines: 1, first: [], monthFirst: false, rounded: 0 }), problems]);
+  expect((await call('GET', `/api/imports/${mine.id}`)).json()).toMatchObject({ state: 'checked', check: { ready: 1, problemLines: 1 } });
+  const again = await call('PUT', `/api/imports/${mine.id}/source`, { sheet: 0, firstLineNames: true, sourceVersion: 1 });
+  expect(again.json()).toMatchObject({ state: 'uploaded', check: null, sourceVersion: 2 });
+  expect(await dueNow()).toEqual([problems]);
+  expect((await s.h.pool.query('select problems_file_id from core.imports where id = $1', [mine.id])).rows).toEqual([{ problems_file_id: null }]);
+
+  const second = randomUUID();
+  await s.h.pool.query(`insert into core.file_removals (file_id, account_id, not_before) values ($1, $2, now() + interval '1 day')`, [second, s.ctx.accountId]);
+  await s.h.pool.query(`update core.imports set state = 'imported', problems_file_id = $2, result = $3::jsonb where id = $1`,
+    [mine.id, second, JSON.stringify({ added: 2, tableId: s.loads.id, tableName: 'Loads' })]);
+  const finished = await call('PUT', `/api/imports/${mine.id}/source`, { sheet: 0, firstLineNames: false, sourceVersion: 2 });
+  expect([finished.statusCode, finished.json()]).toEqual([409, { error: { code: 'conflict', message: M.finished } }]);
+  expect((await call('GET', `/api/imports/${mine.id}`)).json()).toMatchObject({ state: 'imported', sourceVersion: 2, result: { added: 2 } });
+  const gone = await call('DELETE', `/api/imports/${mine.id}`);
+  expect([gone.statusCode, gone.body]).toEqual([204, '']);
+  expect(await dueNow()).toEqual([mine.id, problems, second].sort());
+  expect((await call('GET', `/api/imports/${mine.id}`)).json()).toEqual(notFound);
+  expect((await call('DELETE', `/api/imports/${mine.id}`)).json()).toEqual(notFound);
+});
+
+test('an import is kept until it is discarded, pushed out by a sixth, or a day old; its bytes go by the sweep, and never before their claim', async () => {
+  const { s, call, upload, loads, kept, dueNow } = await setup();
+  const first = await upload(loads, 'first.csv');
+  await s.h.pool.query(`update core.imports set created_at = now() - interval '1 hour' where id = $1`, [first.id]);
+  const ids = [first.id];
+  for (let n = 2; n <= IMPORT_LIMITS.keptPerPerson; n++) ids.push((await upload(loads, `n${n}.csv`)).id);
+  expect([(await kept()).length, await dueNow()]).toEqual([5, []]);
+  // Each file's claim falls due no sooner than its import stops being kept, however long its upload took.
+  const ends = await s.h.pool.query<{ id: string }>(
+    `select i.id from core.imports i join core.file_removals r on r.file_id = i.id
+     where i.id <> $1 and r.not_before >= i.created_at + make_interval(hours => $2::int)`, [first.id, IMPORT_LIMITS.keptHours]);
+  expect(ends.rows.map((r) => r.id).sort()).toEqual(ids.slice(1).sort());
+  // A sixth pushes the oldest out: its row goes at once and its bytes are due.
+  const sixth = await upload(loads, 'sixth.csv');
+  expect([(await kept()).includes(first.id), (await kept()).length, await dueNow()]).toEqual([false, 5, [first.id]]);
+  expect((await call('GET', `/api/imports/${first.id}`)).statusCode).toBe(404);
+  // Discarding: gone at once, bytes due.
+  expect((await call('DELETE', `/api/imports/${sixth.id}`)).statusCode).toBe(204);
+  expect((await dueNow()).sort()).toEqual([first.id, sixth.id].sort());
+  expect(await sweepOnce(s.h.pool, s.h.files, quiet)).toEqual({ expired: 0, removed: 2, failed: 0 });
+  expect((await blobNames(s.h)).sort()).toEqual(ids.slice(1).map((id) => fileKey(s.ctx.accountId, id)).sort());
+  await expectFilesAgree(s.h);
+
+  // A day old: not found from that moment; the sweep takes the row, and the bytes when their claim falls due.
+  const old = ids[1]!;
+  await s.h.pool.query(`update core.imports set created_at = now() - interval '25 hours' where id = $1`, [old]);
+  expect((await call('GET', `/api/imports/${old}`)).statusCode).toBe(404);
+  expect(await sweepOnce(s.h.pool, s.h.files, quiet)).toEqual({ expired: 0, removed: 0, failed: 0 });
+  expect([(await kept()).includes(old), (await blobNames(s.h)).includes(fileKey(s.ctx.accountId, old))]).toEqual([false, true]);
+  await s.h.pool.query(`update core.file_removals set not_before = now() - interval '1 minute' where file_id = $1`, [old]);
+  expect(await sweepOnce(s.h.pool, s.h.files, quiet)).toEqual({ expired: 0, removed: 1, failed: 0 });
+  expect((await blobNames(s.h)).includes(fileKey(s.ctx.accountId, old))).toBe(false);
+  expect((await queuedIds(s.h)).includes(old)).toBe(false);
+});
+
+test('an import being added is left alone, and nothing waits for its run: its source is not read again, it is not discarded, pushed out or swept; once its run is gone the sweep takes it', async () => {
+  const { s, call, upload, loads, kept, dueNow } = await setup();
+  const running = await upload(loads, 'running.csv');
+  await s.h.pool.query(`update core.imports set created_at = now() - interval '2 hours' where id = $1`, [running.id]);
+  // A run: its lock on a connection of its own, its claim committed, then the import's row held for update by its work.
+  const run = await s.h.pool.connect();
+  let ended = false;
+  const end = async () => {
+    if (ended) return;
+    ended = true;
+    await run.query('rollback');
+    await run.query('select pg_advisory_unlock(hashtextextended($1, 0))', [importLock(running.id)]);
+    run.release();
+  };
+  try {
+    await run.query('select pg_advisory_lock(hashtextextended($1, 0))', [importLock(running.id)]);
+    await run.query(`update core.imports set state = 'importing' where id = $1`, [running.id]);
+    await run.query('begin');
+    await run.query(`select 1 from core.imports where id = $1 and state = 'importing' for update`, [running.id]);
+
+    const importing = { error: { code: 'conflict', message: M.importing } };
+    expect((await call('GET', `/api/imports/${running.id}`)).json()).toMatchObject({ state: 'importing' });
+    const put = await call('PUT', `/api/imports/${running.id}/source`, { sheet: 0, firstLineNames: false, sourceVersion: running.sourceVersion });
+    expect([put.statusCode, put.json()]).toEqual([409, importing]);
+    const del = await call('DELETE', `/api/imports/${running.id}`);
+    expect([del.statusCode, del.json()]).toEqual([409, importing]);
+
+    // Five more: six kept, the one being added not counted among the five a person keeps.
+    const others: string[] = [];
+    for (let n = 1; n <= IMPORT_LIMITS.keptPerPerson; n++) others.push((await upload(loads, `n${n}.csv`)).id);
+    expect(await kept()).toEqual([running.id, ...others]);
+    // One more pushes out the oldest that is not being added, and its problem file goes with it.
+    const problems = randomUUID();
+    await s.h.pool.query(`insert into core.file_removals (file_id, account_id, not_before) values ($1, $2, now() + interval '1 day')`, [problems, s.ctx.accountId]);
+    await s.h.pool.query('update core.imports set problems_file_id = $2 where id = $1', [others[0], problems]);
+    const last = await upload(loads, 'last.csv');
+    expect(await kept()).toEqual([running.id, ...others.slice(1), last.id]);
+    expect(await dueNow()).toEqual([others[0]!, problems].sort());
+
+    // A day old while its run is at work: left for a later sweep. (The run's work lets go of the row for a moment, so
+    // that the test can make it a day old.)
+    await run.query('rollback');
+    await s.h.pool.query(`update core.imports set created_at = now() - interval '25 hours' where id = $1`, [running.id]);
+    await run.query('begin');
+    await run.query(`select 1 from core.imports where id = $1 and state = 'importing' for update`, [running.id]);
+    await sweepOnce(s.h.pool, s.h.files, quiet);
+    expect((await kept()).includes(running.id)).toBe(true);
+  } finally {
+    await end();
+  }
+  // Its run gone, still marked as being added: the sweep takes it.
+  expect((await s.h.pool.query('select state from core.imports where id = $1', [running.id])).rows).toEqual([{ state: 'importing' }]);
+  await sweepOnce(s.h.pool, s.h.files, quiet);
+  expect((await kept()).includes(running.id)).toBe(false);
+});
+
+test('while its app is seen as a role, an import is not read, its source is not read again and it is not discarded; one who may no longer add does not read it again', async () => {
+  const { s, as, call, upload, loads, dueNow } = await setup();
+  const others = { [s.units.id]: rule(), [s.trucks.id]: rule() };
+  const adder = await holder(s.h, { cookie: s.cookie, ctx: s.ctx }, 'adder@example.com', { ...others, [s.loads.id]: rule({ add: true }) });
+  const mine = await upload(loads);
+  const fresh = await upload(loads, 'new.csv', `/api/apps/${s.ctx.appId}/imports`);
+  const headers = { cookie: s.cookie, 'x-shortline-see-as': `${s.ctx.appId}/${adder.roleId}` };
+  const seeing = { error: { code: 'forbidden', message: 'You are seeing this app as a role, so nothing can be changed.' } };
+  for (const view of [mine, fresh]) {
+    const url = `/api/imports/${view.id}`;
+    const read = await s.h.app.inject({ method: 'GET', url, headers });
+    expect([view.id, read.statusCode, read.json()]).toEqual([view.id, 404, notFound]);
+    const put = await s.h.app.inject({ method: 'PUT', url: `${url}/source`, headers, payload: { sheet: 0, firstLineNames: false, sourceVersion: 1 } });
+    expect([view.id, put.statusCode, put.json()]).toEqual([view.id, 403, seeing]);
+    const del = await s.h.app.inject({ method: 'DELETE', url, headers });
+    expect([view.id, del.statusCode, del.json()]).toEqual([view.id, 403, seeing]);
+    expect((await call('GET', url)).json()).toEqual(view);
+  }
+  expect(await dueNow()).toEqual([]);
+  // A role holder who may no longer add is refused before the file is read (its bytes are gone, and that is not what is said).
+  const theirs = await upload(loads, 'theirs.csv', undefined, adder.cookie);
+  await updateRole(s.h.pool, s.ctx, adder.roleId, { name: 'adder@example.com', version: 1, tables: { ...others, [s.loads.id]: rule() } });
+  await s.h.files.delete(fileKey(s.ctx.accountId, theirs.id));
+  const refused = await as(adder.cookie)('PUT', `/api/imports/${theirs.id}/source`, { sheet: 0, firstLineNames: false, sourceVersion: 1 });
+  expect([refused.statusCode, refused.json()]).toEqual([403, { error: { code: 'forbidden', message: "Your role can't add records to this table." } }]);
+  expect((await s.h.pool.query('select source_version from core.imports where id = $1', [theirs.id])).rows).toEqual([{ source_version: 1 }]);
+});
+
+test('an import whose table or bytes are gone says so and is never a server error', async () => {
+  const { s, call, upload, loads } = await setup();
+  const mine = await upload(loads);
+  await s.h.files.delete(fileKey(s.ctx.accountId, mine.id));
+  const res = await call('PUT', `/api/imports/${mine.id}/source`, { sheet: 0, firstLineNames: false, sourceVersion: mine.sourceVersion });
+  expect([res.statusCode, res.json()]).toEqual([404, { error: { code: 'not_found', message: M.gone } }]);
+  // Reading it back needs no bytes, and the refused read changed nothing; once its table is deleted it is not found.
+  expect((await call('GET', `/api/imports/${mine.id}`)).json()).toEqual(mine);
+  await deleteTable(s.h.pool, s.ctx, s.loads.id);
+  expect((await call('GET', `/api/imports/${mine.id}`)).json()).toEqual(notFound);
+  expect((await s.h.pool.query('select 1 from core.imports')).rowCount).toBe(1);
 });

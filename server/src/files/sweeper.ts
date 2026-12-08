@@ -1,10 +1,13 @@
 // The one place bytes are ever deleted. A file's row leaves core.files first (a save, a record, field, table, app or
 // account delete, or the expiry below), and the trigger queues its bytes in the same transaction; the sweep removes them
 // only once that commit is in the queue. An upload's claim is on the same queue, due long after any upload has ended.
+// An import's rows past their time are deleted here too; their files are on the queue already, by their claims.
 import { FILE_LIMITS } from '@shortline/shared/files';
+import { IMPORT_LIMITS } from '@shortline/shared/import';
 import type { Pool } from 'pg';
 import { withTransaction } from '../db.js';
 import { pgCode } from '../lib/common.js';
+import { importLock } from '../import/service.js';
 import { storeError } from '../records/store.js';
 import { type FilesLog, reasonOf, removeBlobs, reportBlobNotRemoved } from './meta.js';
 import type { FileStore } from './store.js';
@@ -34,6 +37,10 @@ interface Cursor { notBefore: string; fileId: string }
  * at twice in a pass and a pass over many failing rows costs no more than one over rows that go. Only rows due when the
  * pass began are taken, so a pass ends however fast new rows arrive. With `signal`, the pass stops before the next batch
  * once it is aborted; every batch commits on its own, so nothing is lost.
+ *
+ * Last, unless the pass was stopped, imports no longer kept are deleted. One still marked as being added is deleted only
+ * when its run's lock can be taken, which means the run is gone; one whose run is at work is left for a later pass, and
+ * not waited for. Their files go by their claims, which fall due when the import stops being kept.
  *
  * Nothing here is made for a request, so no account is bound: each key is built from the queue row's own account, which
  * may no longer exist. A database error ends the pass (logged); the next pass carries on from the queue.
@@ -75,6 +82,14 @@ export async function sweepOnce(
         result.failed += rows.length - gone.length;
         return rows.length;
       });
+    }
+    if (!opts.signal?.aborted) {
+      // The lock is the one a run holds (`importLock`), keyed on the text before the id and the id.
+      await pool.query(
+        `delete from core.imports i where i.created_at < now() - make_interval(hours => $1::int)
+         and (i.state <> 'importing' or pg_try_advisory_xact_lock(hashtextextended($2 || i.id::text, 0)))`,
+        [IMPORT_LIMITS.keptHours, importLock('')],
+      );
     }
     return result;
   } catch (err) {

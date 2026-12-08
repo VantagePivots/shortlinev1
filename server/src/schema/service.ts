@@ -27,6 +27,10 @@
 // then the effect row of the run that made it; it takes no table, field, form, report or role row after those. Taking
 // them in any other order lets two design calls deadlock. Each call re-checks, after taking its locks, that the table
 // or field still belongs to the caller's app; one that finds its app or table gone answers not_found.
+// An import's own row (core.imports) is taken before any of these, by the import's run, which holds a session
+// advisory lock on the import for its whole life; no design call reaches an import row, which has no foreign key to
+// an app, a table or a field. An import's insert takes only what its foreign keys take: its account's and its
+// uploader's rows, for key share.
 import { randomUUID } from 'node:crypto';
 import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
 import { ATTACHMENT_CANT } from '@shortline/shared/files';
