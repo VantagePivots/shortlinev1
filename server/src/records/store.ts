@@ -1490,10 +1490,10 @@ export class RecordStore {
       const p = new Params();
       const named = new Set([...body.filter.conditions.map((c) => c.fieldId), ...(on ? [on.fieldId] : [])]);
       const choose = await this.plan(ctx, table, decision, p, { related, timeZone, only: named });
-      // A field hidden from the caller, or a formula past the budget or damaged, has no value to judge.
+      // A field hidden from the caller, or a formula past the budget or damaged, has no value to judge. A field of files
+      // is judged from its files, which the plan reads only when the caller's decision shows the field.
       body.filter.conditions.forEach((c, n) => {
-        const field = table.fields.find((f) => f.id === c.fieldId)!;
-        if (choose.value(c.fieldId) === null && fieldValueKind(field, scope) !== 'attachment') problems[`filter.${n}`] = FILTER_MESSAGES.cantFilter;
+        if (choose.readAs.get(c.fieldId) !== 'files' && choose.value(c.fieldId) === null) problems[`filter.${n}`] = FILTER_MESSAGES.cantFilter;
       });
       if (on && choose.value(on.fieldId) === null) problems['trigger.fieldId'] = AUTOMATION_MESSAGES.dateField;
       needsFixing(problems);
