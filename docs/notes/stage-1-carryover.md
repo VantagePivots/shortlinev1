@@ -294,7 +294,7 @@ Items deliberately left for later stages.
 - Deleting an automation while a tick is queueing it fails that minute's tick, and the next tick queues what it missed. An automation whose stored trigger cannot be read is not ticked, and the server's log warns of it at every tick.
 - Four more rare deadlocks answer `busy` or are tried again: a run's write racing the delete of its own automation; an automation's save racing a delete of a table it names; two runs writing the same two records in opposite orders; an app's delete racing a run's write to one of its tables.
 
-- An import reads at most 50,000 lines and 200 columns of one sheet of a file of at most 20 MB; a workbook's shared text may be at most 32 MB unpacked and its sheet 256 MB. A workbook of 64 MB of tiny elements takes about 7 s to read, and 6.5 million empty shared texts take about 221 MB more memory.
+- An import reads at most 50,000 lines and 200 columns of one sheet of a file of at most 20 MB; a workbook's shared text may be at most 32 MB unpacked and its sheet 256 MB. A sheet that unpacks to 64 MB of tiny elements takes about 7 s to read, and 6.5 million empty shared texts take about 221 MB more memory.
 - A date with only digits is always read month first.
 - A number of more than 6 decimal places is rounded to 6 and the check says how many were.
 - A link column must name exactly one record; two records of one name are a problem on every line that names them.
