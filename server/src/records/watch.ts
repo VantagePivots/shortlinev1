@@ -3,8 +3,8 @@ import type { PoolClient } from '../db.js';
 
 export type WriteEvent = 'added' | 'changed' | 'reaches';
 
-/** An automation a record write may set off: its trigger's kind, the fields a `changed` trigger watches (none: any), and its conditions as stored. */
-export interface Watched { id: string; kind: WriteEvent; fieldIds: string[]; filter: unknown }
+/** An automation a record write may set off: its name, its trigger's kind, the fields a `changed` trigger watches (none: any), and its conditions as stored. */
+export interface Watched { id: string; name: string; kind: WriteEvent; fieldIds: string[]; filter: unknown }
 
 /** A run to queue. `judged` false: the automation's conditions did not fit its table, so it was not judged and its run will say so. */
 export interface Fired { automationId: string; recordId: string; event: WriteEvent; judged: boolean; depth: number; causeRunId: string | null }

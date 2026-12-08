@@ -40,10 +40,11 @@
 // advisory lock on the import for its whole life; no design call reaches an import row, which has no foreign key to
 // an app, a table or a field. The run's transaction then takes its target table's core.tables row for share (a new
 // table's run takes none: it makes the table), so a design change of that table waits for the run, and the run
-// compares the table's fields with those it was built from before it adds a line. Then, as any bulk add, each batch's
-// records and, for key share, the rows of the table's automations those records set off (read before the transaction
-// opens; a new table has none), after which it takes no design row: an automation's save, which takes the table's row
-// before its own, waits for the run; an automation's delete waits for the run's key share or, begun first, is waited
+// compares the table's fields with those it was built from before it adds a line. Only then does it read the table's
+// automations a record added can set off (on the pool, taking no lock; a new table has none): an automation's save,
+// which takes the table's row before its own, now waits for the run, so what it read stays true until it commits.
+// Then, as any bulk add, each batch's records and, for key share, the rows of the automations those records set off,
+// after which it takes no design row; an automation's delete waits for the run's key share or, begun first, is waited
 // for and its automation left out.
 // A role's save and a formula's change take every core.tables row of the app, so they wait behind a running import into
 // any table of that app; past the statement limit such a call is answered as busy (`appChanging`). In turn a run whose

@@ -891,3 +891,45 @@ test('the check counts the automations an import can set off, as they are now, n
   expect(await s.h.worker.drain()).toBe(2);
   expect(s.h.mailer.sent.slice(before).map((m) => m.subject).sort()).toEqual(['Load T-1', 'Load T-5']);
 });
+
+test('an import\'s run reads its table\'s automations once it holds the table: automations changed while it reads its file are queued as saved, and its answer counts what it queued', async () => {
+  const { s, upload, check, file, me } = await setup();
+  const store = new RecordStore(s.h.pool, authorize, { watch: s.h.outbox });
+  const automate = (name: string, enabled: boolean, conditions: unknown[] = []) => createAutomation(s.h.pool, store, s.ctx, s.loads.id, {
+    name, enabled, trigger: { kind: 'added' }, filter: { match: 'all', conditions },
+    actions: [{ id: '', kind: 'email', to: [{ kind: 'address', address: 'office@example.com' }], subject: 'Load {Ticket}', body: 'Added.' }] });
+  const office = await automate('Tell the office', true);
+  const yard = await automate('Tell the yard', false);
+  const heavy = await automate('Heavy loads', true);
+  const view = await upload(file);
+  const checked = (await check(view)).json() as ImportView;
+  expect(checked.check).toMatchObject({ ready: 2, automationCount: 2 });
+  // The run is held while it reads its file for the links its lines name, before it holds the table.
+  const held = gate();
+  const reached = gate();
+  class Held extends RecordStore {
+    override async matchText(...a: Parameters<RecordStore['matchText']>) {
+      reached.release();
+      await held.held;
+      return super.matchText(...a);
+    }
+  }
+  const read = vi.spyOn(s.h.outbox, 'forTable');
+  const running = runImport({ pool: s.h.pool, files: s.h.files, log: quiet, store: new Held(s.h.pool, authorize, { watch: s.h.outbox }), reads: new ReadSlots() }, me, view.id,
+    { ready: 2, sourceVersion: checked.sourceVersion });
+  await reached.held;
+  // Meanwhile the yard's automation is turned on, and Heavy loads given a condition only T-1's gross of 80,140 meets.
+  await updateAutomation(s.h.pool, store, s.ctx, yard.id, { name: yard.name, enabled: true, trigger: yard.trigger, filter: yard.filter, actions: yard.actions, version: yard.version });
+  await updateAutomation(s.h.pool, store, s.ctx, heavy.id, { name: heavy.name, enabled: true, trigger: heavy.trigger,
+    filter: { match: 'all', conditions: [{ fieldId: s.f.gross, op: 'gt', value: '80100' }] }, actions: heavy.actions, version: heavy.version });
+  held.release();
+  const done = await running;
+  expect(done.result).toMatchObject({ added: 2 });
+  expect(done.check).toMatchObject({ automationCount: 3, automations: ['Tell the office', 'Tell the yard', 'Heavy loads'] });
+  expect(read).toHaveBeenCalledTimes(1);
+  const [t1, t5] = (await s.store.list(s.ctx, s.loads, { limit: 10 })).items.map((r) => r.id);
+  const runs = await s.h.pool.query<{ automation_id: string; record_id: string }>('select automation_id, record_id::text as record_id from core.automation_runs order by id');
+  expect(runs.rows).toEqual([
+    { automation_id: office.id, record_id: t1 }, { automation_id: yard.id, record_id: t1 }, { automation_id: heavy.id, record_id: t1 },
+    { automation_id: office.id, record_id: t5 }, { automation_id: yard.id, record_id: t5 }]);
+});

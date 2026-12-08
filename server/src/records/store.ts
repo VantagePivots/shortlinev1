@@ -113,8 +113,11 @@ interface Judging {
   reads: SaveReads | null;
 }
 
-/** What a bulk add does for its automations: `after` each batch is written, on its client; `committed` after the commit. */
-interface AddedWatch { after(c: PoolClient, recordIds: readonly string[]): Promise<void>; committed(): void }
+/**
+ * What a bulk add does for its automations: `names`, those a new record can set off, in the app's order; `after` each
+ * batch is written, on its client; `committed` after the commit.
+ */
+interface AddedWatch { names: readonly string[]; after(c: PoolClient, recordIds: readonly string[]): Promise<void>; committed(): void }
 
 /** The tables a table's links and rollups read from (gone ones left out by the reader), and the account's time zone. */
 interface SaveReads { tables: ReadonlyMap<string, TableDef>; timeZone: string }
@@ -310,6 +313,13 @@ export interface BulkCheck {
 }
 
 export interface BulkAdd extends BulkCheck {
+  /**
+   * The names of the table's automations that are on and that a record added can set off, in the app's order ([] when
+   * the store watches no writes, or for a table made here). Read once for this `BulkAdd`, on the store's pool, by the
+   * first call of this or of `add`; `add` queues runs of these and no others. A caller that holds its table's row asks
+   * once it holds it, so that no automation of the table can be changed between the read and the commit.
+   */
+  setOff(): Promise<readonly string[]>;
   /**
    * Adds the records on `client`, which must be inside a transaction: all of them or, when one is refused (`invalid`,
    * its place among `inputs` under `fields.record`), none. Their ids, in the order given. At most `BULK_BATCH` a call,
@@ -812,6 +822,7 @@ export class RecordStore {
     const judging = await this.guarded(() => this.judging(ctx, table, autos));
     let queued = 0;
     return {
+      names: autos.map((a) => a.name),
       after: async (c, recordIds) => {
         const met = autos.some((a) => judging.sound.has(a.id)) ? await judging.verdictsOf(c, recordIds) : new Map<string, ReadonlyMap<string, boolean>>();
         const fired: Fired[] = [];
@@ -1122,8 +1133,8 @@ export class RecordStore {
    * transaction. Nothing is read back. A person field the role's rule fills is the maker's, as in `create`, and a person
    * field sent null or '' is left empty, as `create` leaves it; a file or a person is never taken (`BULK_NO_FILES`,
    * `BULK_NO_PEOPLE`), and a field the writer may not change is refused as read-only whatever its kind. Once the
-   * decisions allow it, the table's automations a new record can set off are read (`watchAdded`), on the store's pool,
-   * so a caller asks for this before its transaction opens.
+   * decisions allow it, the add reads the table's automations a new record can set off (`watchAdded`) once, on the
+   * store's pool, at its first `setOff` or `add` (see `BulkAdd.setOff`).
    */
   async bulkAdd(ctx: AccessContext, table: TableDef): Promise<BulkAdd> {
     return this.bulk(ctx, table, () => this.watchAdded(ctx, table));
@@ -1151,7 +1162,7 @@ export class RecordStore {
     return this.bulk(ctx, table, async () => null);
   }
 
-  /** What `bulkAdd`, `bulkCheck` and `bulkAddToTableMadeHere` share; `watched` is asked once the decisions allow the add. */
+  /** What `bulkAdd`, `bulkCheck` and `bulkAddToTableMadeHere` share; `watched` is asked once, at the first `setOff` or `add`. */
   private async bulk(ctx: AccessContext, table: TableDef, watched: () => Promise<AddedWatch | null>): Promise<BulkAdd> {
     const decision = await this.decide(ctx, table, 'add');
     const view = await this.decide(ctx, table, 'view');
@@ -1197,7 +1208,9 @@ export class RecordStore {
       if (checked.ok) for (const id of later) checked.values[id] = fill!.userId;
       return checked;
     };
-    const watching = await watched();
+    let watching: AddedWatch | null = null;
+    let reading: Promise<AddedWatch | null> | null = null;
+    const watchNow = async (): Promise<AddedWatch | null> => (watching = await (reading ??= watched()));
     const target = qualified(ctx.accountId, table.id);
     const names = columns.map((f) => quoteIdent(columnName(f.id)));
     /** One array for each column, so the values bound do not grow with the number of records. */
@@ -1260,11 +1273,13 @@ export class RecordStore {
         const rows = valuesOf(inputs);
         return this.guarded(() => outOfSightAll(this.pool, rows));
       },
+      setOff: async () => (await watchNow())?.names ?? [],
       add: async (client, inputs) => {
         if (!inTransaction(client)) throw new Error('records are added in bulk inside a transaction');
         if (inputs.length > BULK_BATCH) throw new Error(`at most ${BULK_BATCH} records are added by one statement`);
         if (inputs.length === 0) return [];
         const rows = valuesOf(inputs);
+        const watch = await watchNow();
         try {
           // A link to a record its writer may not see is told as a link to a record that is gone, with its record's place.
           for (const [tableId, { seen, fieldIds }] of ruled) {
@@ -1302,7 +1317,7 @@ export class RecordStore {
             ids.push(...made.map((r) => r.id).sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1)));
           }
           // The runs the batch sets off, queued on `client` as `create` queues a record's in its own transaction.
-          await watching?.after(client, ids);
+          await watch?.after(client, ids);
           return ids;
         } catch (err) {
           if (err instanceof AppError) throw err;
@@ -1316,7 +1331,7 @@ export class RecordStore {
           throw storeError(err, this.log);
         }
       },
-      committed: () => watching?.committed(),
+      committed: () => (watching as AddedWatch | null)?.committed(),
     };
   }
 

@@ -13,12 +13,12 @@ export class Outbox implements WriteWatcher {
   constructor(private readonly pool: Pool) {}
 
   async forTable(tableId: string): Promise<Watched[]> {
-    const { rows } = await this.pool.query<{ id: string; trigger_kind: WriteEvent; field_ids: unknown; filter: unknown }>(
-      `select id, trigger_kind, definition->'trigger'->'fieldIds' as field_ids, definition->'filter' as filter
+    const { rows } = await this.pool.query<{ id: string; name: string; trigger_kind: WriteEvent; field_ids: unknown; filter: unknown }>(
+      `select id, name, trigger_kind, definition->'trigger'->'fieldIds' as field_ids, definition->'filter' as filter
          from core.automations where table_id = $1 and enabled and trigger_kind in ('added', 'changed', 'reaches') order by position, id`,
       [tableId],
     );
-    return rows.map((r) => ({ id: r.id, kind: r.trigger_kind, fieldIds: isTextList(r.field_ids) ? r.field_ids : [], filter: r.filter }));
+    return rows.map((r) => ({ id: r.id, name: r.name, kind: r.trigger_kind, fieldIds: isTextList(r.field_ids) ? r.field_ids : [], filter: r.filter }));
   }
 
   /**

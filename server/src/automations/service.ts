@@ -332,9 +332,19 @@ export async function automationsSetOffByAdding(
   return plainlyAutomations(log, 'read', async () => {
     const { rows } = await q.query<{ name: string }>(
       `select name from core.automations where table_id = $1 and enabled and trigger_kind in ('added', 'reaches') order by position, id`, [tableId]);
-    const designs = rows.length > 0 && (await authorize(ctx, 'design', null)).allowed;
-    return { count: rows.length, names: designs ? rows.map((r) => r.name) : [] };
+    return told(ctx, rows.map((r) => r.name));
   });
+}
+
+/** How an import tells of the automations named: how many to anyone, and the names only to a person who may design the app. */
+async function told(ctx: AccessContext, names: readonly string[]): Promise<{ count: number; names: string[] }> {
+  const designs = names.length > 0 && (await authorize(ctx, 'design', null)).allowed;
+  return { count: names.length, names: designs ? [...names] : [] };
+}
+
+/** `automationsSetOffByAdding`'s answer for automations an import's run has already read (`BulkAdd.setOff`): no statement but the right. */
+export async function automationsTold(ctx: AccessContext, names: readonly string[], log: StoreLog = NO_LOG): Promise<{ count: number; names: string[] }> {
+  return plainlyAutomations(log, 'read', () => told(ctx, names));
 }
 
 /** The app's automations, in their order, each with its table's name. */

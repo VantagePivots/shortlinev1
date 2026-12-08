@@ -30,7 +30,7 @@ import {
 import { isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext, type Caller } from '../access/context.js';
 import { seenTable } from '../access/seen.js';
-import { automationsSetOffByAdding } from '../automations/service.js';
+import { automationsSetOffByAdding, automationsTold } from '../automations/service.js';
 import { rollbackFailure, transactionOn, withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { csvCell } from '../export/csv.js';
@@ -1101,7 +1101,7 @@ async function holdDesign(client: PoolClient, table: TableDef): Promise<void> {
  * statement of its own that commits, moving the import to `importing` only while it is checked for that reading with
  * that number, by the check whose match the run was built from (no check began since it was read); and the work, one
  * transaction that takes the import's row first, then for a table holds the table's row and compares its design
- * (`holdDesign`), or for a new table makes it with its fields on the same connection (`makeTable`), reads the file
+ * (`holdDesign`) and then reads, once, the table's automations its records can set off (`setOff`), or for a new table makes it with its fields on the same connection (`makeTable`), reads the file
  * again, adds each batch's ready lines (`bulk.add`), refuses a number added that is not the check's, and sets the
  * import `imported` with its result. Should the work fail,
  * the import is set back to `checked` on the same connection and nothing was added, nor a table made; a run that dies
@@ -1124,7 +1124,8 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
     if (refused) throw refused;
     let into: Into | null = null;
     let target: TableTarget | null = null;
-    let automations = NO_AUTOMATIONS;
+    /** The automations the run's records can set off, as the run read them once it held the table: what it queued runs of. */
+    let setOff: readonly string[] = [];
     let newTable: { table: NewTable; choices: Record<string, string[]> } | null = null;
     if (table && 'match' in row.setup) {
       const bulk = await deps.store.bulkAdd(ctx, table);
@@ -1138,8 +1139,6 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
         throw err instanceof AppError && err.code === 'invalid' ? changed() : err;
       }
       into = { table, bulk, columns: judging.columns, fields: judging.fields };
-      // Read before the run's connection is taken, beside the bulk add's own read of what its records set off.
-      automations = await automationsSetOffByAdding(deps.pool, ctx, table.id, deps.log);
     } else if (!table && 'newTable' in row.setup) {
       await requireDesign(ctx, null);
       // Every choice column of the table has the list its check collected, never an empty one.
@@ -1213,7 +1212,11 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
             // row is the run's own, made in this transaction.
             const held = await c.query(`select 1 from core.imports where id = $1 and state = 'importing' for update`, [row.id]);
             if (held.rowCount === 0) throw changed();
-            if (into) await holdDesign(c, into.table);
+            if (into) {
+              await holdDesign(c, into.table);
+              // Read once the table is held, so no automation of it can be saved until the run commits.
+              setOff = await into.bulk.setOff();
+            }
             const made = into ?? await makeTable(deps, c, ctx, newTable!.table, newTable!.choices, row.source.columns);
             let added = 0;
             for await (const batch of batchesOf(deps, ctx.accountId, row)) {
@@ -1258,7 +1261,7 @@ export async function runImport(deps: ImportDeps, me: Caller, importId: string, 
       release();
     }
     done.made.bulk.committed();
-    return viewOf(done.row, target, automations);
+    return viewOf(done.row, target, await automationsTold(ctx, setOff, deps.log));
   }, WORDS);
 }
 
