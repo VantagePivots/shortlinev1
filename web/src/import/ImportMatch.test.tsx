@@ -11,7 +11,7 @@ import { IMPORT_UNREAD, importKey, SOURCE_UNSURE } from './api';
 import { doneImport, importingImport, loadsImport, newImport } from './fixtures';
 import { CHECK_WAITS, CHECKING, DISCARDING, examplesText, KEPT, LEAVE_MATCH } from './ImportMatch';
 import { REMATCHED } from './ImportSource';
-import { sourceControl } from './sourceControl';
+import { sourceControl, sourceKey } from './sourceControl';
 
 const base = {
   'GET /api/me': { body: owner }, 'GET /api/apps': { body: [{ id: 'app1', name: 'Hauling' }] }, 'GET /api/account/members': { body: [] },
@@ -1141,6 +1141,75 @@ describe('the match in the making, kept by the tab', () => {
     // A reload: the page and its memory are gone; only the tab's own storage is left.
     return renderApp(<App />, '/imports/imp1', testClient());
   };
+  const storedText = () => Object.values({ ...sessionStorage }).join('');
+  /** What of the file is in the text: its columns' names, a cell of its first lines, its name. */
+  const fileIn = (text: string) => [...loadsImport.source.columns, 'T-1001', 'North 40', 'loads 2025'].filter((part) => text.includes(part));
+
+  test('after a check too, what is kept holds no column\'s name, no cell and not the file\'s name', async () => {
+    const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: false, rounded: 0 } };
+    mockApi({ ...base, 'GET /api/imports/imp1': { body: checked } });
+    renderApp(<App />, '/imports/imp1', testClient());
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { name: 'Match columns' });
+    await user.selectOptions(goesInto('Net'), 'Notes');
+    expect(sessionStorage.length).toBe(1);
+    expect(fileIn(storedText())).toEqual([]);
+  });
+
+  test('a write the browser refuses removes what was kept before, so a reload does not bring back older choices', async () => {
+    const routes: Parameters<typeof mockApi>[0] = { ...base };
+    mockApi(routes);
+    const first = renderApp(<App />, '/imports/imp1', testClient());
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { name: 'Match columns' });
+    await user.selectOptions(goesInto('Net'), 'Notes');
+    expect(sessionStorage.length).toBe(1);
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    try {
+      await user.selectOptions(goesInto('Ticket'), 'Skip this column');
+      expect(sessionStorage.length).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+    reload(first);
+    await screen.findByRole('heading', { name: 'Match columns' });
+    expect(['Net', 'Ticket'].map((name) => chosen(goesInto(name)))).toEqual(['Skip this column', 'Ticket']);
+  });
+
+  test('what was kept in the form used before, which may hold the columns\' names, is dropped when met, not put back', async () => {
+    sessionStorage.setItem('shortline.importChoices.imp1', JSON.stringify({ source: sourceKey(loadsImport), choices: { entries: [{ column: 6, fieldId: 'f_notes', by: null }] } }));
+    mockApi(base);
+    renderApp(<App />, '/imports/imp1', testClient());
+    await screen.findByRole('heading', { name: 'Match columns' });
+    expect(chosen(goesInto('Net'))).toBe('Skip this column');
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  test('signing out lets it go', async () => {
+    mockApi({ ...base, 'POST /api/auth/logout': { status: 204 } });
+    renderApp(<App />, '/imports/imp1', testClient());
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { name: 'Match columns' });
+    await user.selectOptions(goesInto('Net'), 'Notes');
+    expect(sessionStorage.length).toBe(1);
+    await user.click(screen.getByRole('button', { name: 'Sign out' }));
+    await user.click(within(await screen.findByRole('alertdialog', { name: LEAVE_MATCH })).getByRole('button', { name: 'Leave' }));
+    await vi.waitFor(() => expect(sessionStorage.length).toBe(0));
+  });
+
+  test('another person signing in on the tab lets it go', async () => {
+    mockApi(base);
+    const first = renderApp(<App />, '/imports/imp1', testClient());
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { name: 'Match columns' });
+    await user.selectOptions(goesInto('Net'), 'Notes');
+    expect(sessionStorage.length).toBe(1);
+    first.unmount();
+    mockApi({ ...base, 'GET /api/me': { body: { ...owner, userId: 'u2', email: 'sam@example.com' } } });
+    renderApp(<App />, '/', testClient());
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/api/me'))).toBe(true));
+    await vi.waitFor(() => expect(sessionStorage.length).toBe(0));
+  });
 
   test('comes back after a reload, with the leave question, and goes once Check takes it', async () => {
     const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: false, rounded: 0 } };
@@ -1154,8 +1223,8 @@ describe('the match in the making, kept by the tab', () => {
     await user.selectOptions(within(column('Unit')).getByLabelText('Find the Farm Units record by'), 'Name');
     await user.selectOptions(goesInto('Ticket'), 'Skip this column');
     // Nothing of the file is kept: only which field each column goes to.
-    const kept = Object.values({ ...sessionStorage }).join('');
-    expect([kept.includes('T-1001'), kept.includes('loads 2025'), kept.includes('f_notes')]).toEqual([false, false, true]);
+    expect(fileIn(storedText())).toEqual([]);
+    expect(storedText().includes('f_notes')).toBe(true);
     reload(first);
     await screen.findByRole('heading', { name: 'Match columns' });
     expect(['Net', 'Unit', 'Farm Unit', 'Ticket', 'Date'].map((name) => chosen(goesInto(name))))

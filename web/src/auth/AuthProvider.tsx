@@ -4,6 +4,7 @@ import type { Me } from '@shortline/shared';
 import { api, ApiFailure, onUnauthenticated, UNEXPECTED } from '../api/client';
 import { allowEveryLeave, askEveryLeaveAgain } from '../forms/useLeaveGuard';
 import { seeAs } from '../roles/seeAs';
+import { draftsSignedIn, forgetDrafts } from '../import/draft';
 import { SessionDialog } from './SessionDialog';
 
 interface Auth {
@@ -43,13 +44,14 @@ export const appReload = {
 const logIn = (email: string, password: string) => api('POST', '/api/auth/login', { email, password });
 
 /**
- * Null means nobody is signed in (a 401); any other failure throws. Seeing an app as a role is kept only for the person
- * who started it, so it is checked against whoever this finds signed in.
+ * Null means nobody is signed in (a 401); any other failure throws. Seeing an app as a role, and an import's choices
+ * kept by the tab, are kept only for the person who made them, so both are checked against whoever this finds signed in.
  */
 async function loadMe(): Promise<Me | null> {
   try {
     const found = await api<Me>('GET', '/api/me');
     seeAs.signedIn(found.userId);
+    draftsSignedIn(found.userId);
     return found;
   } catch (err) {
     if (err instanceof ApiFailure && err.status === 401) return null;
@@ -140,6 +142,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const forget = useCallback(() => {
     seeAs.stop();
+    forgetDrafts();
     queryClient.clear();
     setMe(null);
     setSessionEnded(false);
@@ -153,6 +156,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!(err instanceof ApiFailure && err.code === 'unauthenticated')) throw err;
     }
     seeAs.stop();
+    forgetDrafts();
     queryClient.clear();
     setMe(null);
     setSessionEnded(false);

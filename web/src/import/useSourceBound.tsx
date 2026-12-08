@@ -9,7 +9,7 @@ import { ARRIVED } from '../reading';
 import { importCheckPage, importFailureText, importGone, importKey, importStartPage, NOTHING_ADDED, runKey, type CheckBody, type ImportPlace } from './api';
 import { REMATCHED } from './ImportSource';
 import type { Unread } from './reading';
-import { sourceControl, sourceKey, type SourcePage } from './sourceControl';
+import { draftSource, sourceControl, sourceKey, type SourcePage } from './sourceControl';
 import { clearDraft, readDraft, writeDraft } from './draft';
 import { runUnsureState, settleRunUnsure, subscribeRunUnsure } from './kept';
 import { inDoubt, mayCheck, type Asked } from './sourceState';
@@ -40,8 +40,11 @@ export interface SourceBoundWays<S extends SourceBound> {
   onAdopt(): void;
   /** Whether the person changed anything, so leaving asks `leaveQuestion` first, and the tab keeps `choices` of it. */
   dirty(state: S): boolean;
-  /** What the person chose in the state, as the tab keeps it (`draft.ts`): nothing of the file itself. */
-  choices(state: S): unknown;
+  /**
+   * What the person chose in the state, made for the view's source, as the tab keeps it (`draft.ts`): nothing of the file
+   * itself (no column's name, cell or file name), only what she changed.
+   */
+  choices(state: S, view: ImportView): unknown;
   /** The state for the view's source with the choices the tab kept for it; null when they do not fit the view as it is. */
   restore(view: ImportView, choices: unknown): S | null;
   leaveQuestion: string;
@@ -76,7 +79,8 @@ export interface SourceBoundWays<S extends SourceBound> {
 export function useSourceBound<S extends SourceBound>(view: ImportView, ways: SourceBoundWays<S>, unread: Unread | null) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { sessionEnded } = useAuth();
+  const { sessionEnded, me } = useAuth();
+  const by = me?.userId ?? null;
   const control = sourceControl(queryClient, view);
   const source = useSyncExternalStore(control.subscribe, control.state);
   const runPending = useIsMutating({ mutationKey: runKey(view.id) }) > 0;
@@ -85,7 +89,7 @@ export function useSourceBound<S extends SourceBound>(view: ImportView, ways: So
   latestWays.current = ways;
   // Choices the tab kept for this source (a reload, or a tab the phone dropped) come back; any that no longer fit go.
   const [state, setState] = useState(() => {
-    const kept = readDraft(view.id, sourceKey(view));
+    const kept = by === null ? undefined : readDraft(view.id, by, draftSource(view));
     const restored = kept === undefined ? null : ways.restore(view, kept);
     if (kept !== undefined && restored === null) clearDraft(view.id);
     return restored ?? ways.make(view);
@@ -107,11 +111,16 @@ export function useSourceBound<S extends SourceBound>(view: ImportView, ways: So
   const refusals = useRef(0);
   const tick = useRef<HTMLInputElement>(null);
   const leave = useLeaveGuard(ways.dirty(state), ways.leaveQuestion);
-  // The tab keeps what the person chose as it changes, and forgets it once there is nothing of theirs to keep.
+  // The tab keeps what the person chose as it changes, and forgets it once there is nothing of theirs to keep. A state
+  // not yet made again for the view's source is kept once it has been.
+  // Only a change of the state writes: an answer that leaves the page (a check that passed) has forgotten them already.
+  const latestView = useRef(view);
+  latestView.current = view;
   useEffect(() => {
-    if (latestWays.current.dirty(state)) writeDraft(view.id, state.source, latestWays.current.choices(state));
-    else clearDraft(view.id);
-  }, [state, view.id]);
+    const now = latestView.current;
+    if (!latestWays.current.dirty(state)) clearDraft(now.id);
+    else if (by !== null && state.source === sourceKey(now)) writeDraft(now.id, by, draftSource(now), latestWays.current.choices(state, now));
+  }, [state, view.id, by]);
 
   // A request answered that the import is not there: the import is read, and the page turns to say it is no longer kept.
   const goneFrom = (err: unknown) => {

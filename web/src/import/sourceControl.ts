@@ -10,6 +10,13 @@ import { next, settled, starting, type Asked, type Effect, type Held, type Run, 
 /** What a match belongs to: the source's version, the sheet, the first-line choice, the separator and the columns' names. */
 export const sourceKey = (view: ImportView): string =>
   JSON.stringify([view.sourceVersion, view.source.sheet, view.source.firstLineNames, separatorOf(view), view.source.columns]);
+/**
+ * The reading of the file the tab keeps a person's choices for (`draft.ts`): the source's version, the sheet, the
+ * first-line choice and the separator, and nothing of the file itself. The version is raised by every new reading, so it
+ * names the same source as `sourceKey` does.
+ */
+export const draftSource = (view: ImportView): string =>
+  JSON.stringify([view.sourceVersion, view.source.sheet, view.source.firstLineNames, separatorOf(view)]);
 /** A view's source, as a page holds it. */
 export const heldOf = (view: ImportView): Held => ({ source: sourceKey(view), version: view.sourceVersion });
 

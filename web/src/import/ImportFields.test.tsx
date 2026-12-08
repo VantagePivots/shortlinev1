@@ -588,6 +588,36 @@ test('the table in the making comes back after a reload, kept by the tab with no
   expect(sessionStorage.length).toBe(0);
 });
 
+/** What of the file is in the tab's storage: its columns' names, a cell of its first lines, its name. */
+const fileKept = () => {
+  const text = Object.values({ ...sessionStorage }).join('');
+  return [...newImport.source.columns, 'Potatoes', '00123', 'Deliveries'].filter((part) => text.includes(part));
+};
+
+test('what the tab keeps of a new table is only what the person changed, never a column\'s name or the file\'s name, before and after a check', async () => {
+  mockApi(base);
+  const first = renderApp(<App />, '/imports/imp2', new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  // A kind changed alone keeps the column's proposed name, which is the file's.
+  await user.selectOptions(within(column('Crop')).getByLabelText('Kind'), 'Text');
+  const tons = within(column('Tons')).getByLabelText('Field name');
+  await user.clear(tons);
+  await user.type(tons, 'Weight');
+  expect(sessionStorage.length).toBe(1);
+  expect(fileKept()).toEqual([]);
+  first.unmount();
+  // Checked: everything on the page is the person's own, and still only what differs from what the server holds is kept.
+  const checked: ImportView = { ...newImport, state: 'checked', check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0 } };
+  mockApi({ ...base, 'GET /api/imports/imp2': { body: checked } });
+  sessionStorage.clear();
+  renderApp(<App />, '/imports/imp2', new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  await user.selectOptions(within(column('Paid')).getByLabelText('Kind'), 'Text');
+  expect(sessionStorage.length).toBe(1);
+  expect(fileKept()).toEqual([]);
+});
+
 test('Choose another file asks the back link\'s question once the person has changed something: Stay keeps what was typed and sends nothing', async () => {
   mockApi({ ...base, 'DELETE /api/imports/imp2': { status: 204 } });
   renderApp(<App />, '/imports/imp2');

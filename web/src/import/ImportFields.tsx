@@ -71,15 +71,30 @@ function remade(previous: Made, view: ImportView): { made: Made; kept: boolean }
   return { made: { ...fresh, ...name, entries }, kept: kept.size > 0 };
 }
 
-/** What the person chose of a new table, as the tab keeps it: the table's name if she typed it, and the columns she changed. */
-const tableChoices = (made: Made): unknown => ({
-  ...(made.nameOwn ? { name: made.name } : {}),
-  entries: made.entries.filter((e) => e.own).map(({ column, skip, name, kind }) => ({ column, skip, name, kind })),
-});
+/**
+ * What the person chose of a new table, as the tab keeps it: only what differs from what the view holds for the same
+ * source (its proposal, or after a check the table she sent): the table's name if she typed another, and for each column
+ * she changed, only the skip, name or kind that differs. A column's name from the file, or a table name made from the
+ * file's name, is never kept: neither differs from what the view holds.
+ */
+const tableChoices = (made: Made, view: ImportView): unknown => {
+  const held = madeFor(view);
+  const entries = made.entries.flatMap((e, i) => {
+    const h = held.entries[i];
+    const changed = {
+      ...(!h || e.skip !== h.skip ? { skip: e.skip } : {}),
+      ...(!h || e.name !== h.name ? { name: e.name } : {}),
+      ...(!h || e.kind !== h.kind ? { kind: e.kind } : {}),
+    };
+    return Object.keys(changed).length > 0 ? [{ column: e.column, ...changed }] : [];
+  });
+  return { ...(made.nameOwn && made.name !== held.name ? { name: made.name } : {}), entries };
+};
 
 /**
- * The view's new table with the choices the tab kept for its source put back, each the person's own. Null when any of them
- * does not fit the view as the server now gives it (a column it no longer has, a kind it does not offer): then none is.
+ * The view's new table with the changes the tab kept for its source put back, each column changed the person's own. Null
+ * when any of them does not fit the view as the server now gives it (a column it no longer has, a kind it does not offer):
+ * then none is.
  */
 function restoredTable(view: ImportView, kept: unknown): Made | null {
   if (!isRecord(kept) || !Array.isArray(kept.entries) || (kept.name !== undefined && typeof kept.name !== 'string')) return null;
@@ -88,8 +103,11 @@ function restoredTable(view: ImportView, kept: unknown): Made | null {
   for (const e of kept.entries as unknown[]) {
     if (!isRecord(e) || !isColumn(e.column, fresh.columns.length) || chosen.has(e.column)) return null;
     const { skip, name, kind } = e;
-    if (typeof skip !== 'boolean' || typeof name !== 'string' || !(NEW_FIELD_KINDS as readonly unknown[]).includes(kind)) return null;
-    chosen.set(e.column, { column: e.column, skip, name, kind: kind as NewFieldKind, own: true, kept: false });
+    if ((skip !== undefined && typeof skip !== 'boolean') || (name !== undefined && typeof name !== 'string')
+      || (kind !== undefined && !(NEW_FIELD_KINDS as readonly unknown[]).includes(kind))) return null;
+    const proposed = fresh.entries[e.column]!;
+    chosen.set(e.column, { ...proposed, ...(skip === undefined ? {} : { skip }), ...(name === undefined ? {} : { name }),
+      ...(kind === undefined ? {} : { kind: kind as NewFieldKind }), own: true, kept: false });
   }
   const name = typeof kept.name === 'string' ? { name: kept.name, nameOwn: true } : {};
   return { ...fresh, ...name, entries: fresh.entries.map((e) => chosen.get(e.column) ?? e) };
