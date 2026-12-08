@@ -1,0 +1,61 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { SUPPORT_EMAIL, readLegal, type LegalText } from '@shortline/shared/site';
+import type { Config } from './config.js';
+
+/** The two legal texts as read. */
+export interface Legal { terms: LegalText; privacy: LegalText }
+
+const LEGAL_DIR = fileURLToPath(new URL('../../shared/legal/', import.meta.url));
+
+/** The two legal texts, read from `shared/legal/` beside the code (or from `dir`). */
+export function loadLegal(dir: string = LEGAL_DIR): Legal {
+  const read = (name: string) => readLegal(readFileSync(join(dir, name), 'utf8'));
+  return { terms: read('terms.txt'), privacy: read('privacy.txt') };
+}
+
+/** The development database's password: a real server must not still have it. */
+const DEVELOPMENT_PASSWORD = 'shortline';
+
+/** Whether an address is at a domain that is reserved for examples. */
+function isExampleAddress(address: string): boolean {
+  const domain = address.slice(address.lastIndexOf('@') + 1).toLowerCase();
+  return domain === 'example.com' || domain === 'example.org' || domain === 'example.net' || domain.endsWith('.example');
+}
+
+/** The password of a database URL, or null when it has none or is not a URL. */
+function passwordOf(databaseUrl: string): string | null {
+  try {
+    return decodeURIComponent(new URL(databaseUrl).password) || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Why this configuration must not serve real people, each as one line; none when it may. Never asked in development.
+ * No line carries a value of the configuration: only the names of the variables.
+ */
+export function productionProblems(config: Config, _env: NodeJS.ProcessEnv): string[] {
+  if (config.devMode) return [];
+  const found: string[] = [];
+  if (!config.publicUrl.startsWith('https://')) found.push('PUBLIC_URL must start with https://');
+  if (passwordOf(config.databaseUrl) === DEVELOPMENT_PASSWORD) found.push('DATABASE_URL still has the development password');
+  if (config.smtpUrl === null) found.push('SMTP_URL is required: without it mail only goes to the log');
+  if (config.mailFrom !== null && isExampleAddress(config.mailFrom)) found.push('MAIL_FROM is an example address');
+  if (config.payments === 'standin') found.push('PAYMENTS=standin is for development: set PAYMENTS=stripe and its variables');
+  if (config.stripe?.secretKey.startsWith('sk_test_')) found.push('STRIPE_SECRET_KEY is a test key');
+  if (!config.trustProxy) found.push('TRUST_PROXY must be 1: the server runs behind a reverse proxy, and without it every visitor counts as one');
+  return found;
+}
+
+/** Why sign-up is closed, each as one line; none when it is open. Always open in development. */
+export function signUpClosedBecause(config: Config, legal: Legal, supportEmail: string = SUPPORT_EMAIL): string[] {
+  if (config.devMode) return [];
+  const found: string[] = [];
+  if (legal.terms.toCome) found.push('the terms are still to come');
+  if (legal.privacy.toCome) found.push('the privacy notice is still to come');
+  if (supportEmail.toLowerCase().endsWith('.example')) found.push('the support address is still the example one');
+  return found;
+}

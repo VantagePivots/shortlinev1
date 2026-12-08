@@ -8,7 +8,7 @@ import { trackHarnesses } from './harness.js';
 import { hashPassword } from '../src/auth/passwords.js';
 import { hashToken } from '../src/auth/service.js';
 import { recountMissing } from '../src/billing/counts.js';
-import { runMigrations } from '../src/migrate.js';
+import { MIGRATE_LOCK, runMigrations } from '../src/migrate.js';
 import { qualified } from '../src/tenant/names.js';
 
 const makeHarness = trackHarnesses();
@@ -307,4 +307,27 @@ test('019 starts the trial of an account made before it from that account\'s own
   expect(await recountMissing(h.pool, { warn: () => undefined })).toBe(1);
   expect((await row())[0]).toMatchObject({ records: 4, counted: true });
   expect(await recountMissing(h.pool, { warn: () => undefined })).toBe(0);
+});
+
+test('two servers starting at once apply each migration once, and neither fails', async () => {
+  const { pool } = await makeHarness();
+  // Back to an empty database: the harness had already run them.
+  await pool.query('drop schema core cascade');
+  await pool.query('drop table public.schema_migrations');
+  const [a, b] = await Promise.all([runMigrations(pool), runMigrations(pool)]);
+  expect([...a, ...b].sort()).toEqual((await pool.query<{ name: string }>('select name from public.schema_migrations order by name')).rows.map((r) => r.name));
+  expect(a.length === 0 || b.length === 0).toBe(true);
+  // While one holds the lock, another waits and does nothing until it is given back.
+  const holder = await pool.connect();
+  try {
+    await holder.query('select pg_advisory_lock($1)', [MIGRATE_LOCK]);
+    let done = false;
+    const waiting = runMigrations(pool).then((applied) => { done = true; return applied; });
+    await vi.waitFor(() => pool.query("select 1 from pg_locks where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database())").then((r) => expect(r.rowCount).toBe(1)), { timeout: 10_000 });
+    expect(done).toBe(false);
+    await holder.query('select pg_advisory_unlock($1)', [MIGRATE_LOCK]);
+    expect(await waiting).toEqual([]);
+  } finally {
+    holder.release();
+  }
 });

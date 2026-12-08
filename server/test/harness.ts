@@ -110,6 +110,8 @@ export interface HarnessOptions {
   uploadDeadlineMs?: number;
   /** The worker's clock, and its store's: the real clock unless given. */
   now?: () => Date;
+  /** False to build the app with sign-up closed; open unless given. */
+  signUpOpen?: boolean;
 }
 
 export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
@@ -176,7 +178,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
       return found;
     };
     app = buildApp({
-      pool, mailer, config, files, exportDir, outbox, worker, mail, billing,
+      pool, mailer, config, files, exportDir, outbox, worker, mail, billing, signUpOpen: opts.signUpOpen !== false,
       ...(opts.uploadIdleMs === undefined ? {} : { uploadIdleMs: opts.uploadIdleMs }),
       ...(opts.uploadDeadlineMs === undefined ? {} : { uploadDeadlineMs: opts.uploadDeadlineMs }),
     });

@@ -45,6 +45,8 @@ export interface AppDeps {
   mail: { nudge(): void; drain(): Promise<number> };
   /** The process's billing: its payment provider and the pass that applies what the provider tells. Never started here. */
   billing: Billing;
+  /** False while sign-up is closed (see `signUpClosedBecause`): the server still serves everyone who has an account. */
+  signUpOpen: boolean;
 }
 
 declare module 'fastify' {
@@ -67,7 +69,7 @@ function clientStatus(err: unknown): number | null {
 }
 
 export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstance {
-  const app = Fastify({ logger: opts.logger ?? false });
+  const app = Fastify({ logger: opts.logger ?? false, trustProxy: deps.config.trustProxy });
 
   app.register(cookie);
   app.decorateRequest('me');

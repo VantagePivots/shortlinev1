@@ -12,8 +12,18 @@ import { clearExports } from './reports/export.js';
 import { SWEEP_EVERY_MS, startSweeper, sweepOnce } from './files/sweeper.js';
 import { stopOnSignals } from './shutdown.js';
 import { makeAutomations } from './automations/start.js';
+import { loadLegal, productionProblems, signUpClosedBecause } from './startup.js';
 
 const config = loadConfig(process.env);
+// A real server that still has a development setting does not start: every problem is named, before any connection is made.
+const problems = productionProblems(config, process.env);
+if (problems.length > 0) {
+  console.error(['Shortline will not start:', ...problems.map((line) => `  ${line}`)].join('\n'));
+  process.exit(1);
+}
+// While the legal text is still to come, nobody new can sign up; everyone who has an account is served.
+const closedBecause = signUpClosedBecause(config, loadLegal());
+for (const why of closedBecause) console.warn(`Sign-up is closed: ${why}`);
 let app: ReturnType<typeof buildApp> | undefined;
 // Only the message and code are logged: the whole error object can carry connection details.
 const onError = (err: Error) => {
@@ -55,7 +65,7 @@ const log = {
 const automations = makeAutomations({ pool, mailer, log });
 // The payment provider, the mail worker and the pass that applies the provider's deliveries, started together.
 const billing = makeBilling({ pool, config, mailer, log });
-const server = buildApp({ pool, mailer, config, files, outbox: automations.outbox, worker: automations.worker, mail: billing.mail, billing }, { logger: true });
+const server = buildApp({ pool, mailer, config, files, outbox: automations.outbox, worker: automations.worker, mail: billing.mail, billing, signUpOpen: closedBecause.length === 0 }, { logger: true });
 app = server;
 // Folders an export left in the temporary directory when a server stopped while making it: those more than an hour
 // old are removed (a live export, this server's or another's, is seconds old). One that cannot be is logged, and the server

@@ -18,6 +18,8 @@ export interface AuthDeps {
   config: Config;
   /** The mail worker: told when a request has queued mail, so it is sent at once. */
   mail: { nudge(): void };
+  /** False while sign-up is closed: the sign-up route then answers 403. */
+  signUpOpen: boolean;
 }
 
 export const SESSION_DAYS = 30;

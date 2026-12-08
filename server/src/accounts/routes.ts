@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import type { SiteState } from '@shortline/shared/site';
 import { AppError } from '../errors.js';
 import { emailField, nameField, parse, passwordField, setSessionCookie } from '../auth/routes.js';
 import type { AuthDeps } from '../auth/service.js';
@@ -14,6 +15,9 @@ const acceptBody = z.object({
 
 export function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps): void {
   const guard = { preHandler: app.requireUser };
+
+  // What the sign-up page needs before anyone types: no session.
+  app.get('/api/site', async (): Promise<SiteState> => ({ signUpOpen: deps.signUpOpen }));
 
   // The account's people, their emails and pending invitations: for the owner's page alone.
   app.get('/api/account/members', guard, async (req) => {

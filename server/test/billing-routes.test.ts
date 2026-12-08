@@ -106,7 +106,7 @@ test('on a real host the stand-in is not there: its addresses answer as any othe
   const quiet = { warn: () => undefined, error: () => undefined };
   const billing = makeBilling({ pool: h.pool, config, mailer: h.mailer, log: quiet });
   expect(billing.provider.name).toBe('stripe');
-  const app = buildApp({ pool: h.pool, mailer: h.mailer, config, files: h.files, mail: billing.mail, billing });
+  const app = buildApp({ pool: h.pool, mailer: h.mailer, config, files: h.files, mail: billing.mail, billing, signUpOpen: true });
   try {
     const ask = async (method: 'GET' | 'POST', url: string) => {
       const res = await app.inject({ method, url, ...(method === 'POST' ? { headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: 'do=pay' } : {}) });

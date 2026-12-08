@@ -125,6 +125,8 @@ function cookieOptions(config: AuthDeps['config']) {
 
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
   app.post('/api/auth/signup', async (req, reply) => {
+    // Before the body is read, so a closed sign-up is never counted.
+    if (!deps.signUpOpen) throw new AppError('forbidden', AUTH_MESSAGES.signUpClosed);
     const body = parse(signUpBody, req.body);
     await signUp(deps, body);
     deps.mail.nudge();

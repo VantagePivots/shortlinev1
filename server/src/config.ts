@@ -26,7 +26,28 @@ export interface Config {
   stripe: StripeConfig | null;
   /** The address every mail is from (MAIL_FROM), such as `hello@example.com`. Required when SMTP_URL is set. */
   mailFrom: string | null;
+  /** TRUST_PROXY=1: the server runs behind a reverse proxy, and the visitor's address is read from the proxy's header. */
+  trustProxy: boolean;
 }
+
+/** Every variable the server and its commands read, with what it is for: the one list the deployment guide's table and `.env.example` are checked against. */
+export const ENV_VARS: readonly { name: string; what: string; secret: boolean }[] = [
+  { name: 'DATABASE_URL', what: 'The Postgres connection string, with the database user and its password.', secret: true },
+  { name: 'PORT', what: 'The port the server listens on (3000 when not set).', secret: false },
+  { name: 'PUBLIC_URL', what: 'Where people reach the web app; emailed links and the payment provider\'s return addresses start with it.', secret: false },
+  { name: 'SHORTLINE_DEV', what: 'Set to 1 in development only: turns on the development routes, stand-ins and cookies without Secure.', secret: false },
+  { name: 'STATEMENT_TIMEOUT_MS', what: 'The longest one database statement may run, in milliseconds (15000 when not set).', secret: false },
+  { name: 'FILES_DIR', what: 'The folder where attached files are kept; it is backed up together with the database.', secret: false },
+  { name: 'ACCOUNT_FILE_QUOTA_BYTES', what: 'The most bytes of files one account may hold (5 GB when not set).', secret: false },
+  { name: 'SMTP_URL', what: 'Where mail is handed over, such as smtp://user:password@host:587; without it mail only goes to the log.', secret: true },
+  { name: 'MAIL_FROM', what: 'The address every mail is from; required when SMTP_URL is set.', secret: false },
+  { name: 'PAYMENTS', what: 'Which payment provider is used: stripe on a real server, standin (no payment taken) in development.', secret: false },
+  { name: 'STRIPE_SECRET_KEY', what: 'Stripe\'s secret API key; required with PAYMENTS=stripe.', secret: true },
+  { name: 'STRIPE_WEBHOOK_SECRET', what: 'The signing secret of Stripe\'s webhook endpoint (starts whsec_); required with PAYMENTS=stripe.', secret: true },
+  ...PLAN_IDS.map((id) => ({ name: `STRIPE_PRICE_${id.toUpperCase()}`, what: `The id of the Stripe price of the ${id} plan; required with PAYMENTS=stripe.`, secret: false })),
+  { name: 'TRUST_PROXY', what: 'Set to 1 when the server runs behind a reverse proxy, so the visitor\'s address is read from the proxy\'s header.', secret: false },
+  { name: 'PG_BIN', what: 'The folder where pg_dump, pg_restore and psql are, when they are not on the path.', secret: false },
+];
 
 const MIN_TIMEOUT_MS = 1000;
 const MAX_TIMEOUT_MS = 120000;
@@ -95,5 +116,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     stripe,
     smtpUrl,
     mailFrom,
+    trustProxy: env.TRUST_PROXY === '1',
   };
 }
