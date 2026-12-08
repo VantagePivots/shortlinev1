@@ -190,6 +190,11 @@ test('a semicolon file of decimal commas is found as a semicolon file, though it
   expect(openCsv('Ticket,Date,Net\t\nT-1,2025-10-03,5\t\n').separator).toBe(',');
   expect(openCsv('Ticket;Net;Notes a\tb\nT-1;5;wet\tdocked\n').separator).toBe(';');
   expect(lines('a,"x\ty"\nb,"z\tw"\n')).toEqual([[1, 'a', 'x\ty'], [2, 'b', 'z\tw']]);
+  // In a tie of all three, the tab is weighed against the one of the other two that wins, not against either: a
+  // semicolon file of decimal commas whose notes hold a tab stays a semicolon file.
+  expect(openCsv('T1;12,5;wet\tdocked\nT2;11,5;dry\tlate\n').separator).toBe(';');
+  expect(lines('T1;12,5;wet\tdocked\n')).toEqual([[1, 'T1', '12,5', 'wet\tdocked']]);
+  expect(openCsv('a\tb;c,d\ne\tf;g,h\n').separator).toBe('\t');
   expect(openCsv('a\tb\tc\nd\te\tf\n').separator).toBe('\t');
 });
 

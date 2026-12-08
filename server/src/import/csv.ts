@@ -166,12 +166,12 @@ function firstFilledLine(text: string, at: number): number {
  * cells among the first ten lines that start within `SAMPLE_CHARS` characters of the first line holding anything but
  * white space and separators; a separator qualifies when that number is more than one and more than half of those
  * lines have it. The one that does so on the most lines wins. Among equals:
- * - the tab wins when a cell another of them splits off (not quoted) holds a tab inside it, and the tab gives at least as
- *   many cells: `a<tab>b;c` is two cells either way, and only the tab leaves its own separator out of the cells. A tab
- *   in a quoted cell, or at a cell's end, says nothing;
- * - otherwise the comma, then the semicolon, except that the semicolon wins over the comma when a cell the comma splits
- *   off (not quoted) holds a semicolon: `T1;12,5;0,15` is three cells either way, and only the semicolon leaves no
- *   separator inside a cell.
+ * - first the comma or the semicolon is chosen: the comma, except that the semicolon wins over the comma when a cell
+ *   the comma splits off (not quoted) holds a semicolon: `T1;12,5;0,15` is three cells either way, and only the
+ *   semicolon leaves no separator inside a cell;
+ * - then the tab wins over that one only when a cell it splits off (not quoted) holds a tab inside it, and the tab gives
+ *   at least as many cells: `a<tab>b;c` is two cells either way, and only the tab leaves its own separator out of the
+ *   cells. A tab in a quoted cell, or at a cell's end, says nothing; nor does one in a cell of a separator that lost.
  * The comma when none qualifies. A line that cannot be read with a separator ends that separator's count.
  */
 function findSeparator(text: string, from: number): string {
@@ -211,11 +211,12 @@ function findSeparator(text: string, from: number): string {
   }
   const most = Math.max(0, ...found.map((f) => f.lines));
   const tied = found.filter((f) => f.lines === most);
+  // The comma or the semicolon that wins among them, by their own rule; then the tab, only against that one.
+  const others = tied.filter((f) => f.sep !== '\t');
+  const commaOrSemicolon = others.length === 2 && semicolonInCommaCells ? others[1] : others[0];
   const tab = tied.find((f) => f.sep === '\t');
-  if (tab && tied.some((f) => f.sep !== '\t' && tabInCells.has(f.sep) && tab.mode >= f.mode)) return '\t';
-  const best = tied.map((f) => f.sep).filter((sep) => sep !== '\t' || tied.length === 1);
-  if (best.includes(',') && best.includes(';') && semicolonInCommaCells) return ';';
-  return best[0] ?? ',';
+  if (tab && (commaOrSemicolon === undefined || (tabInCells.has(commaOrSemicolon.sep) && tab.mode >= commaOrSemicolon.mode))) return '\t';
+  return commaOrSemicolon?.sep ?? ',';
 }
 
 /** A first line `sep=<character>` (as a spreadsheet writes it): the separator and where the sheet starts, or null. */

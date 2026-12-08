@@ -7,7 +7,7 @@ import { useAuth } from '../auth/AuthProvider';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
 import { ARRIVED } from '../reading';
 import { failureMessage } from '../tables/saveFailure';
-import { importCheckPage, importStartPage, runKey, type ImportPlace, type ImportViewWithSeparator } from './api';
+import { importCheckPage, importKey, importStartPage, NOTHING_ADDED, runKey, type ImportPlace, type ImportViewWithSeparator } from './api';
 import { REMATCHED } from './ImportSource';
 import type { Unread } from './reading';
 import { sourceControl, sourceKey, type SourcePage } from './sourceControl';
@@ -133,9 +133,12 @@ export function useSourceBound<S extends SourceBound>(view: ImportViewWithSepara
 
   // The run, as it stands, before the page is painted: so a first draw already holds what it must.
   useLayoutEffect(() => control.runIs(runPending ? 'out' : runDoubt !== undefined ? 'unsure' : 'none'), [control, runPending, runDoubt]);
-  // A read of the import since the run's end was found not known says what became of it: the doubt ends.
+  // A read of the import since the run's end was found not known says what became of it: the doubt ends. One that finds
+  // it neither imported nor running says so in the source part, once, as the check page does: nothing was added.
   useEffect(() => {
-    if (runDoubt === 'read') settleRunUnsure(queryClient, view.id);
+    if (runDoubt !== 'read' || !settleRunUnsure(queryClient, view.id)) return;
+    const now = queryClient.getQueryData<ImportViewWithSeparator>(importKey(view.id));
+    if (now && now.state !== 'imported' && now.state !== 'importing') setSaid(NOTHING_ADDED);
   }, [runDoubt, queryClient, view.id]);
   // However another source came under the import's key, the state follows it, before the page is painted.
   useLayoutEffect(() => control.seen(view), [control, view]);

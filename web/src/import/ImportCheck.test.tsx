@@ -904,11 +904,14 @@ test('(b) a run whose end is not known holds the match page reached by history: 
   expect(posts('/run')).toHaveLength(1);
 });
 
-test('(b) the same, and a read that finds it as checked frees Check', async () => {
+test('(b) the same, and a read that finds it as checked frees Check and says, once, that no record was added', async () => {
   const { user, part, check, setRead } = await unsureOnTheMatch();
+  expect(part.queryByText(NOTHING_ADDED)).toBeNull();
   setRead(() => json(checkedImport));
   await user.click(part.getByRole('button', { name: 'Try again' }));
   await act(() => vi.waitFor(() => expect(check).not.toHaveAttribute('aria-disabled')));
   expect(part.queryByText(IMPORT_UNSURE)).toBeNull();
+  await act(() => vi.waitFor(() => expect(part.getByRole('status')).toHaveTextContent(NOTHING_ADDED)));
+  expect(screen.getAllByText(NOTHING_ADDED)).toHaveLength(1);
   expect(posts('/run')).toHaveLength(1);
 });

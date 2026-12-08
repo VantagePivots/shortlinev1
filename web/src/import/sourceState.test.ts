@@ -361,6 +361,22 @@ test('while a run is out or its end is not known, nothing about the source is se
   expect(seen).toBeGreaterThan(0);
 });
 
+test('while a run\'s end is not known, Try again reads the import, and only that, whenever nothing else is out; while a run is out it does nothing', () => {
+  let offered = 0;
+  for (const state of reachable()) {
+    if (state.run === 'none') continue;
+    const stepped = next(state, { type: 'tryAgain' });
+    if (state.run === 'unsure' && state.phase !== 'reading' && state.out === null) {
+      offered += 1;
+      expect(stepped.effects).toEqual([{ do: 'readImport' }]);
+      expect(stepped.state).toMatchObject({ phase: 'reading', read: 'import', run: 'unsure' });
+    } else {
+      expect(stepped).toEqual({ state, effects: [] });
+    }
+  }
+  expect(offered).toBeGreaterThan(0);
+});
+
 test('in every state a page can reach: a check or discard is out only while the page is sure, doubt is never forgotten without a read, and a check that goes out is for the source held', () => {
   for (const state of reachable()) {
     if (state.out) expect(state.phase).toBe('sure');
@@ -384,11 +400,16 @@ test('nothing is held for ever: from every state a page can reach, answers to wh
     'the check was refused (422)', 'letting the import go failed'];
   for (const start of reachable()) {
     let state = start;
+    // A run whose end is not known is settled only by a read of the import that answered since: the walk takes `a read
+    // settled the run` only after `the import was read`, which only the read the state offers can bring.
+    let answered = false;
     // One step more where a run is out or not known: its end comes first.
     for (let steps = 0; steps < 4 + (start.run === 'none' ? 0 : 1) && !mayCheck(state); steps += 1) {
-      const moved = onward.map((name) => next(state, EVENTS[name](state)).state).find((after) => after !== state);
+      const moved = onward.filter((name) => name !== 'a read settled the run' || answered)
+        .map((name) => ({ name, after: next(state, EVENTS[name](state)).state })).find(({ after }) => after !== state);
       expect(moved, `no way on from ${rowOf(state)}`).toBeDefined();
-      state = moved!;
+      if (moved!.name === 'the import was read: the same source') answered = true;
+      state = moved!.after;
     }
     expect(mayCheck(state), `from ${rowOf(start)}`).toBe(true);
   }

@@ -70,6 +70,8 @@ export const importDonePage = (importId: string) => `${importPage(importId)}/don
 export const READING_FILE = 'Reading the file...';
 /** Said when the answer to Import was lost, or a running import could not be read again, and the import could not be read since. */
 export const IMPORT_UNSURE = "Shortline couldn't be reached to find out whether the records were added. Press Try again to find out.";
+/** Said before why an import did not go through, once it is known that nothing was added. */
+export const NOTHING_ADDED = 'No record was added.';
 /** Said while an import's run is out, or the server says it is running. */
 export const IMPORTING = 'Importing...';
 /** The mutation key of an import's run: every page of the import sees a run out, whichever page sent it. */

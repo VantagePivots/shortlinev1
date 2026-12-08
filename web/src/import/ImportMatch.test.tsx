@@ -10,6 +10,7 @@ import { IMPORT_UNREAD, importKey, SOURCE_CHANGED, SOURCE_UNSURE, type ImportVie
 import { loadsImport, newImport } from './fixtures';
 import { CHECKING, examplesText, KEPT, LEAVE_MATCH } from './ImportMatch';
 import { REMATCHED } from './ImportSource';
+import { sourceControl } from './sourceControl';
 
 const base = {
   'GET /api/me': { body: owner }, 'GET /api/apps': { body: [{ id: 'app1', name: 'Hauling' }] }, 'GET /api/account/members': { body: [] },
@@ -863,6 +864,8 @@ test('a page come back to while an earlier visit\'s check is out says what came 
   first.unmount();
   renderApp(<App />, '/imports/imp1', client);
   await screen.findByRole('heading', { name: 'Match columns' });
+  // The page drawn has taken the check over (its effects ran) before the answer comes.
+  await act(() => vi.waitFor(() => expect(sourceControl(client, loadsImport).state().out).toMatchObject({ what: 'check', orphan: false })));
   await act(async () => { gate('POST /api/imports/imp1/check').release(); });
   await act(() => vi.waitFor(() => expect(within(column('Gross')).getByText(IMPORT_MESSAGES.matchField)).toBeInTheDocument()));
   expect(screen.getByRole('button', { name: 'Check' })).not.toHaveAttribute('aria-disabled');

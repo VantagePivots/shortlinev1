@@ -13,7 +13,7 @@ import { failureMessage, mayGoThroughAgain } from '../tables/saveFailure';
 import { Page } from '../ui';
 import { ARRIVED, ReadFailure, useArrived, useFocusOnce, useReadAgain } from '../reading';
 import {
-  arrivedSaying, checkImport, downloadProblems, fetchImport, importDonePage, IMPORT_UNSURE, IMPORTING, importKey, importPage, readImportAgain, runImport, runKey,
+  arrivedSaying, checkImport, downloadProblems, fetchImport, importDonePage, IMPORT_UNSURE, IMPORTING, NOTHING_ADDED, importKey, importPage, readImportAgain, runImport, runKey,
   SOURCE_CHANGED, versionOf, type ImportViewWithSeparator,
 } from './api';
 import { LOADING_IMPORT } from './ImportPage';
@@ -22,8 +22,7 @@ import { markRunUnsure, runUnsureState, sameImport, settleRunUnsure, subscribeRu
 import { unreadOver, useDataNow, type Unread } from './reading';
 
 export const NOTHING_READY = 'No line is ready to import.';
-/** Said before why an import did not go through, once it is known that nothing was added. */
-export const NOTHING_ADDED = 'No record was added.';
+export { NOTHING_ADDED } from './api';
 /** Said when an import that was running is found stopped short: the server added nothing. */
 export const RUN_UNFINISHED = 'The import did not finish. No record was added.';
 /** How often an import that is running is read again, to follow it to its end. */
