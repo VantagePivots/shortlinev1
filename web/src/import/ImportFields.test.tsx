@@ -600,6 +600,17 @@ test('Choose another file asks the back link\'s question once the person has cha
   expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'DELETE')).toEqual([]);
 });
 
+test('Choose another file asks after a check too, though nothing differs from what the server holds: Stay sends nothing', async () => {
+  const checked: ImportView = { ...newImport, state: 'checked', check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0 } };
+  mockApi({ ...base, 'GET /api/imports/imp2': { body: checked }, 'DELETE /api/imports/imp2': { status: 204 } });
+  renderApp(<App />, '/imports/imp2');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  await user.click(screen.getByRole('button', { name: 'Choose another file' }));
+  await user.click(within(await screen.findByRole('alertdialog', { name: LEAVE_FIELDS })).getByRole('button', { name: 'Stay' }));
+  expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'DELETE')).toEqual([]);
+});
+
 test('while the file is being let go, the bar says so beside the held buttons', async () => {
   const gate = mockApiGated({ ...base, 'DELETE /api/imports/imp2': { status: 204 } }, ['DELETE /api/imports/imp2']);
   renderApp(<App />, '/imports/imp2');

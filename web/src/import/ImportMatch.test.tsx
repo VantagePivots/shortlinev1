@@ -1247,6 +1247,23 @@ test('Choose another file asks the back link\'s question once the person has cho
   expect(sent('DELETE', '/api/imports/imp1')).toEqual([null]);
 });
 
+test('Choose another file asks after a check too, though nothing differs from what the server holds: it would delete the match she sent; Stay sends nothing', async () => {
+  const checked: ImportView = { ...loadsImport, state: 'checked', check: { ready: 3988, problemLines: 12, first: [], monthFirst: false, rounded: 0 } };
+  mockApi({ ...base, 'GET /api/imports/imp1': { body: checked }, 'DELETE /api/imports/imp1': { status: 204 } });
+  renderApp(<App />, '/imports/imp1');
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  const another = screen.getByRole('button', { name: 'Choose another file' });
+  await user.click(another);
+  await user.click(within(await screen.findByRole('alertdialog', { name: LEAVE_MATCH })).getByRole('button', { name: 'Stay' }));
+  expect(sent('DELETE', '/api/imports/imp1')).toEqual([]);
+  await vi.waitFor(() => expect(another).toHaveFocus());
+  await user.click(another);
+  await user.click(within(await screen.findByRole('alertdialog', { name: LEAVE_MATCH })).getByRole('button', { name: 'Leave' }));
+  expect(await screen.findByRole('heading', { name: 'Import records into Loads' })).toBeInTheDocument();
+  expect(sent('DELETE', '/api/imports/imp1')).toEqual([null]);
+});
+
 test('the bar says what a held Check and Choose another file wait for: the file being let go, and an import that must be read again first', async () => {
   expect([DISCARDING, CHECK_WAITS]).toEqual(['Letting go of this file...', 'Check waits until the import has been read again.']);
   const routes: Parameters<typeof mockApi>[0] = { ...base, 'PUT /api/imports/imp1/source': failing500, 'DELETE /api/imports/imp1': failing500 };

@@ -69,7 +69,8 @@ export interface SourceBoundWays<S extends SourceBound> {
  * - The import's run (`runKey`, sent from its check page) is told to the source state as it stands: out while its
  *   mutation is, not known while the store of unsure runs says so (`markRunUnsure`), else none. The state then holds
  *   everything from the first draw; a read of the import since the run's end was found not known settles it.
- * - Leaving after a change asks first (`prompt`), and so does `chooseAnother`; a check that passed goes through unasked.
+ * - Leaving after a change asks first (`prompt`), and so does `chooseAnother`, which also asks while the import holds a
+ *   check; a check that passed goes through unasked.
  * `unread` is a read of the import that failed over the view drawn, which the source part says with Try again.
  */
 export function useSourceBound<S extends SourceBound>(view: ImportView, ways: SourceBoundWays<S>, unread: Unread | null) {
@@ -206,12 +207,13 @@ export function useSourceBound<S extends SourceBound>(view: ImportView, ways: So
       control.check(state.source, () => body(current.current));
     },
     /**
-     * Lets the import go and goes back to choosing a file for its place; one already gone counts as let go. With a choice
-     * of the person's own on the page it asks the leave question first, as the way back does.
+     * Lets the import go and goes back to choosing a file for its place; one already gone counts as let go. It deletes
+     * the server's copy, so it asks the leave question first whenever there is anything of the person's to lose: a choice
+     * of her own on the page, or a check the import holds (the match she sent with it), even with nothing changed since.
      */
     chooseAnother() {
       if (!mayCheck(control.state())) return;
-      leave.ask(() => control.discard());
+      leave.ask(() => control.discard(), view.check !== null);
     },
     prompt: leave.prompt,
   };

@@ -104,9 +104,12 @@ export function useLeaveGuard(dirty: boolean, question: string = LEAVE_QUESTION)
     allowLeave() {
       allowed.current = true;
     },
-    /** For a leave the router does not see (a page's own button): asks first while `dirty`, and `leave` runs on `Leave`. */
-    ask(leave: () => void) {
-      if (shouldBlock()) setAsked({ leave });
+    /**
+     * For a leave the router does not see (a page's own button): asks first while `dirty`, or whenever `always` says
+     * there is something to lose that `dirty` does not see, and `leave` runs on `Leave`.
+     */
+    ask(leave: () => void, always = false) {
+      if (always || shouldBlock()) setAsked({ leave });
       else leave();
     },
     prompt,
