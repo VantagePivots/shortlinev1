@@ -1,6 +1,6 @@
 // What every email of the account's own says: its subject and its text. Each ends with a blank line and `whyLine`.
 import { nextPlanText, type PausedWhy } from '@shortline/shared/billing';
-import { nextPlan, planOf, type PlanId } from '@shortline/shared/plans';
+import { nextPlan, planOf, priceText, TRIAL_PLAN, type PlanId } from '@shortline/shared/plans';
 
 export interface Letter { subject: string; text: string }
 
@@ -95,6 +95,25 @@ export function pausedLetter(a: { publicUrl: string; to: string; accountName: st
     text: `${PAUSED_FIRST_LINE[a.why](a.accountName)}\n\n`
       + 'The account is paused: everyone can still sign in and read, export and print everything, but nothing can be added or changed. Nothing has been deleted and nothing will be.\n\n'
       + (a.why === 'operator' ? '' : `To carry on, add or update the payment details: ${a.publicUrl}/account\n\n`)
+      + whyLine(a.publicUrl, a.to, `you are the owner of the ${a.accountName} account`),
+  };
+}
+
+/**
+ * To the owner while the trial is ending: with 7 days left, with 1 (`tomorrow`) and, for a reminder that is late, on the
+ * trial's last day itself (`0`, `today`). `endsOn` is that last day, `YYYY-MM-DD` in the account's time zone.
+ */
+export function trialLetter(a: { publicUrl: string; to: string; accountName: string; endsOn: string; days: 7 | 1 | 0 }): Letter {
+  const plan = planOf(TRIAL_PLAN);
+  const subject = { 7: 'Your Shortline trial ends in 7 days', 1: 'Your Shortline trial ends tomorrow', 0: 'Your Shortline trial ends today' }[a.days];
+  const first = a.days === 0
+    ? `The trial of ${a.accountName} ends today. To carry on after today, add payment details: ${a.publicUrl}/account`
+    : `The trial of ${a.accountName} ends on ${a.endsOn}. To carry on after that day, add payment details: ${a.publicUrl}/account`;
+  return {
+    subject,
+    text: `${first}\n\n`
+      + `The ${plan.name} plan is ${priceText(plan.monthlyCents)} a month for up to ${num(plan.records)} records, with as many people as you like.\n\n`
+      + `If you do nothing, the account is paused ${a.days === 0 ? 'after today' : 'on that day'}: everything stays where it is and can still be read, exported and printed, and adding payment details brings it back.\n\n`
       + whyLine(a.publicUrl, a.to, `you are the owner of the ${a.accountName} account`),
   };
 }

@@ -142,7 +142,7 @@ export async function recount(pool: Pool, accountId: string, log: StoreLog, now:
       }
       kept = Number(row.rows[0].n);
       const tables = await client.query<{ id: string }>(
-        'select t.id from core.tables t join core.apps a on a.id = t.app_id where a.account_id = $1', [accountId]);
+        'select t.id from core.tables t join core.apps a on a.id = t.app_id where a.account_id = $1 order by t.id', [accountId]);
       for (const t of tables.rows) {
         counted += Number((await client.query<{ n: string }>(`select count(*)::text as n from ${qualified(accountId, t.id)}`)).rows[0]!.n);
       }

@@ -4,6 +4,7 @@ import type { Config } from '../config.js';
 import type { Pool } from '../db.js';
 import type { Mailer } from '../mail/mailer.js';
 import { MailWorker, type MailLog } from '../mail/queue.js';
+import { billingTick, TICK_EVERY_MS, type TickResult } from './clock.js';
 import { startSweeper } from '../files/sweeper.js';
 import type { PaymentProvider } from './provider.js';
 import { applyEvents, receiveEvent, type BillingDeps, type BillingLog } from './service.js';
@@ -16,7 +17,9 @@ export interface Billing {
   mail: MailWorker;
   /** Applies every event stored and not yet applied; one pass at a time, and a call while one is going joins it and sees it through again. Answers how many it applied. */
   drainEvents(): Promise<number>;
-  /** Starts the mail worker and, every minute, a pass of events. */
+  /** One tick of the billing clock, for every account or for the one named; null when another process holds the lock. */
+  tick(accountId?: string): Promise<TickResult | null>;
+  /** Starts the mail worker, every minute a pass of events, and every ten minutes the billing clock. */
   start(): void;
   /** Stops both and waits for the work in hand. */
   stop(): Promise<void>;
@@ -74,17 +77,25 @@ export function makeBilling(d: { pool: Pool; config: Config; mailer: Mailer; log
     };
   }
 
+  const tick = (accountId?: string): Promise<TickResult | null> => billingTick(deps, accountId === undefined ? {} : { accountId });
+  /** A tick nobody waits for: what stops it is logged, never thrown. */
+  const tickInBackground = (): Promise<unknown> => tick().catch((err: unknown) =>
+    log.error({ message: err instanceof Error ? err.message : String(err) }, 'the billing clock failed'));
+
   let sweeper: { stop(): Promise<void> } | null = null;
+  let clock: { stop(): Promise<void> } | null = null;
   return {
-    deps, provider, mail, drainEvents,
+    deps, provider, mail, drainEvents, tick,
     start() {
       mail.start();
       sweeper ??= startSweeper(() => inBackground(), EVENTS_EVERY_MS);
+      clock ??= startSweeper(() => tickInBackground(), TICK_EVERY_MS);
     },
     async stop() {
-      const stopping = sweeper;
+      const stopping = [sweeper, clock];
       sweeper = null;
-      await Promise.all([mail.stop(), stopping?.stop(), going?.catch(() => undefined)]);
+      clock = null;
+      await Promise.all([mail.stop(), ...stopping.map((s) => s?.stop()), going?.catch(() => undefined)]);
     },
   };
 }

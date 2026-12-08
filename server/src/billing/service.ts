@@ -92,11 +92,11 @@ async function viaProvider<T>(deps: BillingDeps, call: () => Promise<T>): Promis
   }
 }
 
-const logDown = (deps: BillingDeps, err: ProviderDown): void =>
+export const logDown = (deps: BillingDeps, err: ProviderDown): void =>
   deps.log.error({ provider: deps.provider.name, message: err.message }, 'the payment provider could not be reached');
 
 /** Mail to the account's owner, queued in `c`'s transaction. */
-async function mailOwner(c: PoolClient, accountId: string, kind: 'payment' | 'paused', letter: (a: { to: string; accountName: string }) => { subject: string; text: string }): Promise<void> {
+export async function mailOwner(c: PoolClient, accountId: string, kind: 'payment' | 'paused' | 'trial', letter: (a: { to: string; accountName: string }) => { subject: string; text: string }): Promise<void> {
   const { rows } = await c.query<{ email: string; account: string }>(
     `select u.email::text as email, a.name as account from core.users u join core.accounts a on a.id = u.account_id where u.account_id = $1 and u.is_owner`, [accountId]);
   const owner = rows[0];

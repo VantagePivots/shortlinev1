@@ -7,6 +7,7 @@ import { AppError, BadRequestError } from '../errors.js';
 import { isUuid, MSG_UNREADABLE, notFound } from '../lib/common.js';
 import { BILLING_MESSAGES } from '@shortline/shared/billing';
 import { isDay } from '@shortline/shared/dates';
+import { billingTick } from './clock.js';
 import { BadDelivery } from './provider.js';
 import { confirmCheckout, openPortal, receiveEvent, requireOwner, startCheckout } from './service.js';
 import { StandinProvider } from './standin.js';
@@ -90,6 +91,14 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDe
   // Only with SHORTLINE_DEV=1: gives an account a cap of its own and the last day of its trial, so a check need not add
   // thousands of records or wait for days to pass.
   if (deps.config.devMode) {
+    // Runs the billing clock for one account as if it were `now`, so a check need not wait for days to pass.
+    app.post('/api/dev/billing/tick', async (req) => {
+      const body = req.body as { accountId?: unknown; now?: unknown } | null | undefined;
+      const { accountId, now } = body ?? {};
+      if (!isUuid(accountId) || typeof now !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(now) || Number.isNaN(Date.parse(now))) throw unreadable();
+      const done = await billingTick({ ...billing.deps, now: () => new Date(now) }, { accountId });
+      return { changed: done ? done.reminded + done.paused + done.reread : 0 };
+    });
     app.put<{ Params: { accountId: string } }>('/api/dev/billing/:accountId', async (req, reply) => {
       const body = req.body;
       if (typeof body !== 'object' || body === null || Array.isArray(body)) throw unreadable();
