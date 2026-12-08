@@ -17,7 +17,7 @@ import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailu
 import { NotFound } from '../tables/TablePage';
 import { fetchAppTables, tablesKey } from '../tables/useRecords';
 import { LoadingLine, Page, TextField } from '../ui';
-import { actionControl, ActionsPart, goneRecords, keyed, openedAction, unfilledValues, unkeyed, type Keyed } from './ActionsPart';
+import { actionControl, ActionsPart, goneRecords, keyed, openedAction, unchosenFields, unfilledValues, unkeyed, type Keyed } from './ActionsPart';
 import { automationKey, createAutomation, fetchAutomation, fetchAutomations, refreshAutomations, updateAutomation } from './api';
 import { SAVED_AUTOMATION, SAVED_FIRST_TIME } from './AutomationsSection';
 import { draftForTable, draftOf, TriggerPart, triggerOf, type TriggerDraft } from './TriggerPart';
@@ -334,8 +334,10 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
   const input = inputOf(design);
   const checked = checkAutomation(input, table, tables, 'save');
   // The check's problems, and what the page knows the server will refuse or take wrongly that the check cannot: a typed link
-  // to a record the automation was read with as gone, and a typed value not yet typed.
-  const problems: Record<string, string> = { ...goneRecords(input.actions), ...unfilledValues(input.actions), ...(checked.ok ? {} : checked.problems) };
+  // to a record the automation was read with as gone, and a typed value not yet typed. A field not yet chosen is said in
+  // the page's own words.
+  const checkedProblems: Record<string, string> = { ...goneRecords(input.actions), ...unfilledValues(input.actions), ...(checked.ok ? {} : checked.problems) };
+  const problems: Record<string, string> = { ...checkedProblems, ...unchosenFields(input.actions, checkedProblems) };
   const fits = Object.keys(problems).length === 0;
   // The server's words go where the design's own check has none.
   const shownProblems: Record<string, string> = { ...(failure?.fields ?? {}), ...problems };

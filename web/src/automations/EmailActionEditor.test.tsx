@@ -6,6 +6,7 @@ import { FIELD_GONE_NAME } from '@shortline/shared/filter';
 import { App } from '../App';
 import { field } from '../tables/fixtures';
 import { mockApi, mockApiHolding, owner, renderApp, typeText } from '../test-utils';
+import { CHOOSE_FIELD } from './ActionsPart';
 import { CHOOSE_FIELD_TO_INSERT, PLACEHOLDER_HINT, TEMPLATE_NAME_HINT } from './EmailActionEditor';
 import { dueSoon, farmTables, orders, overdue, statusChanged, summaries, view } from './fixtures';
 
@@ -95,7 +96,7 @@ test('an address can be one a field of the record holds; up to ten addresses, an
   await user.selectOptions(second.getByLabelText('Send to'), 'An address held in a field');
   // The fields that hold text; none is chosen for the designer, and Save waits for one.
   expect(second.getByLabelText('Field')).toHaveDisplayValue('');
-  expect(second.getByLabelText('Field')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.toField);
+  expect(second.getByLabelText('Field')).toHaveAccessibleDescription(CHOOSE_FIELD);
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   expect(options(second.getByLabelText('Field'))).toEqual(['', 'Title', 'Foreman email']);
   await user.selectOptions(second.getByLabelText('Field'), 'Foreman email');
@@ -142,6 +143,7 @@ test('an address can be the person a field holds', async () => {
   await user.selectOptions(second.getByLabelText('Send to'), 'The person in a field');
   expect(options(second.getByLabelText('Field'))).toEqual(['', 'Assigned to']);
   expect(second.getByLabelText('Field')).toHaveDisplayValue('');
+  expect(second.getByLabelText('Field')).toHaveAccessibleDescription(CHOOSE_FIELD);
   await user.selectOptions(second.getByLabelText('Field'), 'Assigned to');
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await vi.waitFor(() => expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'PATCH')).toBe(true));

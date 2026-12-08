@@ -509,7 +509,7 @@ function FixedValue({ id, field, value, error, held, onValue }: {
     <div className="field" data-control="value">
       <label htmlFor={id}>Value</label>
       {/* A number stays the decimal text it is typed as, so no digit is rounded away. */}
-      <CellEditor live exactNumber id={id} field={field} value={typeof value === 'string' ? value : null} error={error} readOnly={held}
+      <CellEditor live id={id} field={field} value={typeof value === 'string' ? value : null} error={error} readOnly={held}
         onCommit={(next) => take(asText(next))} />
     </div>
   );

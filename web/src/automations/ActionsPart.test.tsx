@@ -7,7 +7,7 @@ import { machine } from '../tables/fixtures';
 import { FIX_PARTS } from '../reports/ReportDesigner';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { SAVING_AUTOMATION } from './AutomationDesigner';
-import { FIELDS_WAIT, NO_MORE_FIELDS, REQUIRED_HINT, TABLE_GONE_HINT, TABLE_GONE_NAME } from './ActionsPart';
+import { CHOOSE_FIELD, FIELDS_WAIT, NO_MORE_FIELDS, REQUIRED_HINT, TABLE_GONE_HINT, TABLE_GONE_NAME } from './ActionsPart';
 import { addNet, closeDone, farmTables, summaries, view } from './fixtures';
 
 const base = {
@@ -536,10 +536,13 @@ test('a new line is no instruction until it is filled: nothing is chosen for the
   await user.selectOptions(line.getByLabelText('Field'), 'Cost');
   await user.selectOptions(line.getByLabelText('Set to'), 'Increased by');
   expect(line.getByLabelText('By field')).toHaveDisplayValue('');
+  // Nothing chosen is said in plain words, under the list it is about.
+  expect(line.getByLabelText('By field')).toHaveAccessibleDescription(CHOOSE_FIELD);
+  expect(line.getByLabelText('Set to')).not.toHaveAccessibleDescription(AUTOMATION_MESSAGES.step);
   expect(save).toBeDisabled();
   await user.selectOptions(line.getByLabelText('Set to'), 'A field of this record');
   expect(line.getByLabelText('From field')).toHaveDisplayValue('');
-  expect(line.getByLabelText('From field')).toHaveAccessibleDescription(AUTOMATION_MESSAGES.sourceField);
+  expect(line.getByLabelText('From field')).toHaveAccessibleDescription(CHOOSE_FIELD);
   expect(save).toBeDisabled();
   await user.selectOptions(line.getByLabelText('Set to'), 'Empty');
   await user.click(save);

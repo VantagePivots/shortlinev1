@@ -29,11 +29,6 @@ interface Props {
    */
   readOnly?: boolean;
   /**
-   * @deprecated Every number box commits the decimal text a number field stores (`numberText`), so no digit is lost to
-   * rounding; this changes nothing more.
-   */
-  exactNumber?: boolean;
-  /**
    * Set (as a new object each time) when the last save of this cell failed for a reason other than a field message.
    * With `retry`, the cell may send the same value again; after a conflict it may not, the grid must reload first.
    * With `saving`, a newer save of this cell is still out: Try saving again waits for it, and the cell says so.

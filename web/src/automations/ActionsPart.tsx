@@ -17,6 +17,33 @@ export function actionControl(line: Element | null, key: number, place: readonly
   return emailControl(line, key, place) ?? recordControl(line, key, place);
 }
 
+/** What the page says under `By field`, `From field` or an address's `Field` while nothing is chosen there. */
+export const CHOOSE_FIELD = 'Choose a field.';
+
+/** The check's words for a field that does not fit: about a choice made, not about one still to make. */
+const WRONG_FIELD: readonly string[] = [AUTOMATION_MESSAGES.step, AUTOMATION_MESSAGES.sourceField, AUTOMATION_MESSAGES.toField, AUTOMATION_MESSAGES.toPerson];
+
+/**
+ * The lines whose `By field`, `From field` or address field has nothing chosen yet, by place, marked in the page's own
+ * words where the check (`problems`) would give its words for a field that does not fit. Any other word of the check
+ * there (a run with no record, say) stands.
+ */
+export function unchosenFields(actions: readonly AutomationAction[], problems: Readonly<Record<string, string>>): Record<string, string> {
+  const marks: Record<string, string> = {};
+  const mark = (place: string) => { if (WRONG_FIELD.includes(problems[place] ?? '')) marks[place] = CHOOSE_FIELD; };
+  actions.forEach((action, n) => {
+    if (action.kind === 'email') {
+      if (Array.isArray(action.to)) action.to.forEach((to, k) => { if (to.kind !== 'address' && to.fieldId === '') mark(`actions.${n}.to.${k}`); });
+      return;
+    }
+    if (!Array.isArray(action.values)) return;
+    action.values.forEach(({ source }, m) => {
+      if ((source.from === 'field' || source.from === 'increase' || source.from === 'decrease') && source.fieldId === '') mark(`actions.${n}.values.${m}`);
+    });
+  });
+  return marks;
+}
+
 /** A line of the designer's list of actions, with a key that stays with it while lines before it are removed or moved. */
 export type Keyed<T> = T & { key: number };
 type ActionKind = AutomationAction['kind'];
