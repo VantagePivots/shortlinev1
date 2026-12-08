@@ -2094,8 +2094,14 @@ async function haulingApp(page: Page) {
 ```ts
 // e2e/smoke.spec.ts (added)
 test('automations: Add net to inventory is designed on the app page, saved, reopened as it was saved, put in order, and stops a field it uses being deleted', async ({ page, request }, info) => {
+  test.setTimeout(90_000);
   await signUpAndOpenShop(page, request, info);
   const made = await haulingApp(page);
+  // A field whose name is as long as a name may be, and an address as long as one may be, for the email editor at a phone's width.
+  const longName = 'Ticket number as written on the paper slip by the weigh master at the scalehouse';
+  const longAddress = `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(57)}.com`;
+  expect([longName.length, longAddress.length]).toEqual([80, 254]);
+  await api(page, 'POST', `/api/tables/${made.loads}/fields`, { name: longName, type: 'text' });
   await page.reload();
 
   // The app page ends with its automations: none yet.
@@ -2116,13 +2122,69 @@ test('automations: Add net to inventory is designed on the app page, saved, reop
   await setting.getByLabel('Field', { exact: true }).selectOption({ label: 'Inventory' });
   await setting.getByLabel('Set to', { exact: true }).selectOption({ label: 'Increased by' });
   await setting.getByLabel('By field', { exact: true }).selectOption({ label: 'Net' });
+
+  // Opened out, with a condition and an action of each kind, the designer still fits a phone's width. An email's field is
+  // inserted from the keyboard: arrowing through the fields to insert inserts nothing; Insert puts the chosen one in.
+  await press(info, page.getByRole('button', { name: 'Add condition', exact: true }));
+  const condition = page.getByRole('group', { name: 'Condition 1', exact: true });
+  await condition.getByLabel('Field', { exact: true }).selectOption({ label: 'Gross' });
+  await condition.getByLabel('Number', { exact: true }).fill('20000');
+  await press(info, page.getByRole('button', { name: 'Add action', exact: true }));
+  const email = page.getByRole('group', { name: 'Action 2', exact: true });
+  await email.getByLabel('Does', { exact: true }).selectOption({ label: 'Send an email' });
+  await email.getByLabel('Address', { exact: true }).fill(longAddress);
+  const subject = email.getByLabel('Subject', { exact: true });
+  await subject.fill('Load ');
+  const toInsert = email.getByLabel('Field to insert', { exact: true });
+  await toInsert.focus();
+  for (let n = 0; n < 3; n++) await page.keyboard.press('ArrowDown');
+  await expect(toInsert).not.toHaveValue('');
+  await expect(subject).toHaveValue('Load ');
+  await toInsert.selectOption({ label: longName });
+  await expect(subject).toHaveValue('Load ');
+  await email.getByRole('button', { name: 'Insert into Subject', exact: true }).focus();
+  await expect(subject).toHaveValue('Load ');
+  await page.keyboard.press('Enter');
+  await expect(subject).toHaveValue(`Load {${longName}}`);
+  await email.getByLabel('Message', { exact: true }).fill('Net: {Net}');
+  await press(info, page.getByRole('button', { name: 'Add action', exact: true }));
+  const adding = page.getByRole('group', { name: 'Action 3', exact: true });
+  await adding.getByLabel('Does', { exact: true }).selectOption({ label: 'Add a record' });
+  await adding.getByLabel('Table', { exact: true }).selectOption({ label: 'Service History' });
+  await expect(adding.getByText('This table requires: Machine.', { exact: true })).toBeVisible();
+  // The record added is for JD 8245R, so every part is complete and nothing is marked: the design is ready to save.
+  await press(info, adding.getByRole('button', { name: 'Add field', exact: true }));
+  const machineSetting = adding.getByRole('group', { name: 'Field 1', exact: true });
+  await machineSetting.getByLabel('Field', { exact: true }).selectOption({ label: 'Machine' });
+  await expect(machineSetting.getByLabel('Set to', { exact: true })).toHaveValue('fixed');
+  await machineSetting.getByLabel('Search for Value', { exact: true }).click();
+  await machineSetting.locator('.link-results').getByRole('button', { name: 'JD 8245R', exact: true }).click();
+  await expect(machineSetting.getByRole('link', { name: 'JD 8245R', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  await expect(page.locator('.automation-design .field-error:not(:empty)')).toHaveCount(0);
   if (isPhone(info)) {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), 'the designer is wider than the phone').toBeLessThanOrEqual(360);
+    // Each list reads across its line, a field set inside an action's line too: none is squeezed to a few letters.
+    for (const list of await page.locator('.automation-design select').all()) {
+      const named = await list.evaluate((el) => `${(el as HTMLSelectElement).labels[0]?.textContent ?? '?'} in ${el.closest('fieldset')?.querySelector('legend')?.textContent ?? 'the page'}`);
+      expect((await list.boundingBox())!.width, `the list ${named} is squeezed`).toBeGreaterThanOrEqual(240);
+    }
+    // At the end of the page the save bar is below the last action, not over it.
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const lastRemove = (await adding.getByRole('button', { name: 'Remove action 3', exact: true }).boundingBox())!;
+    const bar = (await page.locator('.automation-design .design-actions').boundingBox())!;
+    expect(lastRemove.y + lastRemove.height, 'the save bar covers the last action').toBeLessThanOrEqual(bar.y);
     await expectTall(page.locator('.automation-design select'));
     await expectTall(page.locator('.automation-design button'));
     await expectTall(page.locator('.automation-design input:not([type="checkbox"])'));
   }
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'automation-design');
+  // Back to the one rule: the email, the record added and the condition go.
+  await press(info, adding.getByRole('button', { name: 'Remove action 3', exact: true }));
+  await press(info, email.getByRole('button', { name: 'Remove action 2', exact: true }));
+  await press(info, condition.getByRole('button', { name: 'Remove condition 1', exact: true }));
+  await expect(page.getByRole('group', { name: /^(Action 2|Condition 1)$/ })).toHaveCount(0);
   await press(info, page.getByRole('button', { name: 'Save', exact: true }));
 
   // Back on the app page, with focus on the section's heading, the automation is listed with its table and state.
@@ -2145,6 +2207,9 @@ test('automations: Add net to inventory is designed on the app page, saved, reop
   await expect(saved.getByLabel('Record', { exact: true })).toHaveValue(made.f.unit);
   await expect(saved.getByRole('group', { name: 'Field 1', exact: true }).getByLabel('Field', { exact: true })).toHaveValue(made.f.inventory);
   await expect(saved.getByRole('group', { name: 'Field 1', exact: true }).getByLabel('By field', { exact: true })).toHaveValue(made.f.net);
+  await expect(saved.getByRole('group', { name: 'Field 1', exact: true }).getByLabel('Set to', { exact: true })).toHaveValue('increase');
+  await expect(page.getByRole('group', { name: 'Trigger', exact: true }).getByLabel('Runs when', { exact: true })).toHaveValue('added');
+  await expect(page.getByRole('group', { name: /^(Action 2|Condition 1)$/ })).toHaveCount(0);
   await page.getByLabel('Automation name', { exact: true }).fill('Net to inventory');
   await press(info, page.getByRole('link', { name: 'Back to the app', exact: true }));
   const leave = page.getByRole('alertdialog', { name: 'Leave this page? The changes to this automation will be lost.' });

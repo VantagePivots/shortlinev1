@@ -789,3 +789,5 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .automation-design .template-insert > .field { flex: 1 1 16rem; min-width: 0; margin: 0; }
 .automation-design .template-insert > button { flex: 0 0 auto; }
 .automation-design .template-insert > .hint { flex: 1 1 100%; margin: 0; overflow-wrap: anywhere; }
+/* A line's name that sits on its box's border (a condition, a field set, an address) keeps clear of the border on both sides. */
+.automation-design .filter-builder .design-line legend, .automation-design .setting-line legend, .automation-design .recipient-line legend { padding-inline: 4px; }

@@ -2475,6 +2475,7 @@ test.describe(() => {
 });
 
 test('automations: Add net to inventory is designed on the app page, saved, reopened as it was saved, put in order, and stops a field it uses being deleted', async ({ page, request }, info) => {
+  test.setTimeout(90_000);
   await signUpAndOpenShop(page, request, info);
   const made = await haulingApp(page);
   // A field whose name is as long as a name may be, and an address as long as one may be, for the email editor at a phone's width.
@@ -2518,9 +2519,12 @@ test('automations: Add net to inventory is designed on the app page, saved, reop
   const toInsert = email.getByLabel('Field to insert', { exact: true });
   await toInsert.focus();
   for (let n = 0; n < 3; n++) await page.keyboard.press('ArrowDown');
+  await expect(toInsert).not.toHaveValue('');
   await expect(subject).toHaveValue('Load ');
   await toInsert.selectOption({ label: longName });
+  await expect(subject).toHaveValue('Load ');
   await email.getByRole('button', { name: 'Insert into Subject', exact: true }).focus();
+  await expect(subject).toHaveValue('Load ');
   await page.keyboard.press('Enter');
   await expect(subject).toHaveValue(`Load {${longName}}`);
   await email.getByLabel('Message', { exact: true }).fill('Net: {Net}');
@@ -2529,10 +2533,28 @@ test('automations: Add net to inventory is designed on the app page, saved, reop
   await adding.getByLabel('Does', { exact: true }).selectOption({ label: 'Add a record' });
   await adding.getByLabel('Table', { exact: true }).selectOption({ label: 'Service History' });
   await expect(adding.getByText('This table requires: Machine.', { exact: true })).toBeVisible();
+  // The record added is for JD 8245R, so every part is complete and nothing is marked: the design is ready to save.
+  await press(info, adding.getByRole('button', { name: 'Add field', exact: true }));
+  const machineSetting = adding.getByRole('group', { name: 'Field 1', exact: true });
+  await machineSetting.getByLabel('Field', { exact: true }).selectOption({ label: 'Machine' });
+  await expect(machineSetting.getByLabel('Set to', { exact: true })).toHaveValue('fixed');
+  await machineSetting.getByLabel('Search for Value', { exact: true }).click();
+  await machineSetting.locator('.link-results').getByRole('button', { name: 'JD 8245R', exact: true }).click();
+  await expect(machineSetting.getByRole('link', { name: 'JD 8245R', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  await expect(page.locator('.automation-design .field-error:not(:empty)')).toHaveCount(0);
   if (isPhone(info)) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth), 'the designer is wider than the phone').toBeLessThanOrEqual(360);
     // Each list reads across its line, a field set inside an action's line too: none is squeezed to a few letters.
-    for (const list of await page.locator('.automation-design select').all()) expect((await list.boundingBox())!.width).toBeGreaterThanOrEqual(240);
+    for (const list of await page.locator('.automation-design select').all()) {
+      const named = await list.evaluate((el) => `${(el as HTMLSelectElement).labels[0]?.textContent ?? '?'} in ${el.closest('fieldset')?.querySelector('legend')?.textContent ?? 'the page'}`);
+      expect((await list.boundingBox())!.width, `the list ${named} is squeezed`).toBeGreaterThanOrEqual(240);
+    }
+    // At the end of the page the save bar is below the last action, not over it.
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const lastRemove = (await adding.getByRole('button', { name: 'Remove action 3', exact: true }).boundingBox())!;
+    const bar = (await page.locator('.automation-design .design-actions').boundingBox())!;
+    expect(lastRemove.y + lastRemove.height, 'the save bar covers the last action').toBeLessThanOrEqual(bar.y);
     await expectTall(page.locator('.automation-design select'));
     await expectTall(page.locator('.automation-design button'));
     await expectTall(page.locator('.automation-design input:not([type="checkbox"])'));
@@ -2566,6 +2588,9 @@ test('automations: Add net to inventory is designed on the app page, saved, reop
   await expect(saved.getByLabel('Record', { exact: true })).toHaveValue(made.f.unit);
   await expect(saved.getByRole('group', { name: 'Field 1', exact: true }).getByLabel('Field', { exact: true })).toHaveValue(made.f.inventory);
   await expect(saved.getByRole('group', { name: 'Field 1', exact: true }).getByLabel('By field', { exact: true })).toHaveValue(made.f.net);
+  await expect(saved.getByRole('group', { name: 'Field 1', exact: true }).getByLabel('Set to', { exact: true })).toHaveValue('increase');
+  await expect(page.getByRole('group', { name: 'Trigger', exact: true }).getByLabel('Runs when', { exact: true })).toHaveValue('added');
+  await expect(page.getByRole('group', { name: /^(Action 2|Condition 1)$/ })).toHaveCount(0);
   await page.getByLabel('Automation name', { exact: true }).fill('Net to inventory');
   await press(info, page.getByRole('link', { name: 'Back to the app', exact: true }));
   const leave = page.getByRole('alertdialog', { name: 'Leave this page? The changes to this automation will be lost.' });
