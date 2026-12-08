@@ -13,7 +13,7 @@ import { importKey } from './api';
 import { checkedImport, doneImport, importingImport, loadsImport } from './fixtures';
 import { runUnsureState } from './kept';
 import { IMPORT_UNSURE, NOTHING_ADDED, POLL_MS, RUN_UNFINISHED } from './ImportCheck';
-import { notAddedText } from './ImportDone';
+import { notAddedText, problemsKeptUntilText } from './ImportDone';
 
 // The run is a mutation, whose news reaches the page in a batch the query library schedules after a timeout by default:
 // here it is scheduled as a microtask, so it lands inside the act() of the press that caused it.
@@ -508,6 +508,18 @@ test('the result says how many lines were not added, in the singular too, and of
   expect(await screen.findByText('4,000 records were added to Loads.')).toBeInTheDocument();
   expect(screen.queryByText(/were not added/)).toBeNull();
   expect(screen.queryByRole('button', { name: 'Download the problem lines' })).toBeNull();
+});
+
+test('the result says until when the lines with problems can be downloaded, in the server\'s words, and nothing of it when the server gives no time', async () => {
+  expect(problemsKeptUntilText('2026-12-09 14:05')).toBe('The lines with problems can be downloaded until 2026-12-09 14:05.');
+  for (const [until, shown] of [['2026-12-09 14:05', true], [null, false], [undefined, false]] as const) {
+    const view = { ...doneImport, ...(until === undefined ? {} : { problemsKeptUntil: until }) };
+    mockApi({ ...base, 'GET /api/imports/imp1': { body: view } });
+    const page = renderApp(<App />, '/imports/imp1/done');
+    await screen.findByText(notAddedText(12));
+    expect(screen.queryByText(/can be downloaded until/)?.textContent ?? null).toBe(shown ? 'The lines with problems can be downloaded until 2026-12-09 14:05.' : null);
+    page.unmount();
+  }
 });
 
 test('an import no longer kept says so on the check and result pages; a failed read offers Try again', async () => {
