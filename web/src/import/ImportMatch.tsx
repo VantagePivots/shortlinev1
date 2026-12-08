@@ -41,11 +41,22 @@ interface Entry extends ColumnMatch { own: boolean }
 /** The match and the source it was made for: the columns' names, how the file was read, and the source's version. */
 export interface Matched { source: string; version: number; columns: readonly string[]; entries: Entry[] }
 
-/** The view's own proposal, for its source. */
+/**
+ * The view's match, for its source: its proposal, or once it was checked the match the person sent with Check, which is
+ * hers and is kept as hers through a read of the file again.
+ */
 export const matchedFor = (view: ImportView): Matched => ({
   source: sourceKey(view), version: view.sourceVersion, columns: view.source.columns,
-  entries: startingMatch(view).map((m) => ({ ...m, own: false })),
+  entries: startingMatch(view).map((m) => ({ ...m, own: view.check !== null })),
 });
+
+/** Whether the page's match differs from what the view holds for the same source: only then is there anything to lose. */
+export const matchChanged = (matched: Matched, view: ImportView): boolean => {
+  const held = matchedFor(view);
+  return matched.source !== held.source
+    ? matched.entries.some((e) => e.own)
+    : matched.entries.some((e, i) => e.fieldId !== held.entries[i]?.fieldId || e.by !== held.entries[i]?.by);
+};
 
 /**
  * The person's own entries (`own`) that outlive a read of the file again: those of every column whose name is in both
@@ -141,7 +152,7 @@ export function ImportMatch({ view, unread }: { view: ImportView; unread: Unread
     make: matchedFor, remake: (previous, next) => { const { matched, kept } = rematch(previous, next); return { made: matched, kept }; },
     // What was said of the old columns goes; a check then out says what became of it when it is answered.
     onAdopt: () => { setMessages({}); setFailure(null); },
-    dirty: (made) => made.entries.some((m) => m.own), leaveQuestion: LEAVE_MATCH,
+    dirty: (made) => matchChanged(made, view), leaveQuestion: LEAVE_MATCH,
     checkFailed: (err, stillCurrent) => failed(err, true, stillCurrent), discardFailed: (err) => failed(err, false, true),
   }, unread);
   const { state: matched, put, say, notice, locked } = bound;

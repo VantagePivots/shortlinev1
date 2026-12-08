@@ -34,13 +34,28 @@ interface Entry extends NewField { own: boolean; kept: boolean }
 /** The new table and the source it was made for. */
 interface Made extends SourceBound { name: string; nameOwn: boolean; entries: Entry[] }
 
-/** The view's own proposal: a field for each column, in order; a column it proposes nothing for is text of its name. */
+/**
+ * The view's new table: a field for each column, in order; a column it proposes nothing for is text of its name. Once it
+ * was checked, the table is what the person sent with Check, which is hers and is kept as hers through a read of the file
+ * again.
+ */
 function madeFor(view: ImportView): Made {
+  const own = view.check !== null;
   const entries = view.source.columns.map((columnName, column) => {
     const proposed = view.newTable?.fields.find((f) => f.column === column);
-    return { column, skip: proposed?.skip ?? false, name: proposed?.name ?? columnName, kind: proposed?.kind ?? 'text', own: false, kept: false };
+    return { column, skip: proposed?.skip ?? false, name: proposed?.name ?? columnName, kind: proposed?.kind ?? 'text', own, kept: false };
   });
-  return { source: sourceKey(view), version: view.sourceVersion, columns: view.source.columns, name: view.newTable?.name ?? '', nameOwn: false, entries };
+  return { source: sourceKey(view), version: view.sourceVersion, columns: view.source.columns, name: view.newTable?.name ?? '', nameOwn: own, entries };
+}
+
+/** Whether the page's table differs from what the view holds for the same source: only then is there anything to lose. */
+function tableChanged(made: Made, view: ImportView): boolean {
+  const held = madeFor(view);
+  if (made.source !== held.source) return made.nameOwn || made.entries.some((e) => e.own);
+  return made.name !== held.name || made.entries.some((e, i) => {
+    const h = held.entries[i];
+    return !h || e.skip !== h.skip || e.name !== h.name || e.kind !== h.kind;
+  });
 }
 
 /**
@@ -112,7 +127,7 @@ export function ImportFields({ view, unread }: { view: ImportView; unread: Unrea
     make: madeFor, remake: remade,
     // What was said of the old columns goes; a check then out says what became of it when it is answered.
     onAdopt: () => { setMessages(NO_MESSAGES); setFailure(null); },
-    dirty: (made) => made.nameOwn || made.entries.some((e) => e.own), leaveQuestion: LEAVE_FIELDS,
+    dirty: (made) => tableChanged(made, view), leaveQuestion: LEAVE_FIELDS,
     checkFailed: (err, stillCurrent) => failed(err, true, stillCurrent), discardFailed: (err) => failed(err, false, true),
   }, unread);
   const { state: made, put, notice, locked } = bound;

@@ -533,3 +533,26 @@ test('while the first kept field has no name the line names the next kept field 
   await user.type(within(column('Tons')).getByLabelText('Field name'), 'Weight');
   expect(line().textContent).toBe(recordNamedByText('Weight'));
 });
+
+test('coming back from the check page, the table sent with Check is the person\'s own: another separator keeps its name and fields, and leaving with nothing changed asks nothing', async () => {
+  const sentTable = { name: 'Hauls', fields: newImport.newTable!.fields.map((f) => (f.column === 2 ? { ...f, kind: 'text' as const } : f.column === 4 ? { ...f, skip: true } : f)) };
+  const checked: ImportView = { ...newImport, state: 'checked', newTable: sentTable, check: { ready: 3, problemLines: 0, first: [], monthFirst: false, rounded: 0 } };
+  const semicolons: ImportView = { ...newImport, sourceVersion: 2, source: { ...newImport.source, separator: ';' } };
+  mockApi({ ...base, 'GET /api/imports/imp2': { body: checked }, 'PUT /api/imports/imp2/source': { body: semicolons } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const first = renderApp(<App />, '/imports/imp2', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  await user.click(screen.getByRole('link', { name: 'Back to the app' }));
+  await vi.waitFor(() => expect(screen.queryByRole('heading', { name: 'New table from a file' })).toBeNull());
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  first.unmount();
+  renderApp(<App />, '/imports/imp2', client);
+  await screen.findByRole('heading', { name: 'New table from a file' });
+  const part = screen.getByRole('group', { name: 'The file' });
+  await user.selectOptions(within(part).getByLabelText('Separated by'), 'Semicolons');
+  await vi.waitFor(() => expect(within(part).getByRole('status')).toHaveTextContent(KEPT));
+  expect(screen.getByLabelText('Table name')).toHaveValue('Hauls');
+  expect(within(column('Paid')).getByLabelText('Skip this column')).toBeChecked();
+  expect((within(column('Crop')).getByLabelText('Kind') as HTMLSelectElement).selectedOptions[0]!.textContent).toBe('Text');
+});

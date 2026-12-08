@@ -1105,3 +1105,27 @@ test('an import its uploader\'s role may no longer add from is said in the serve
   expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Check' })).toBeNull();
 });
+
+test('coming back from the check page, the match sent with Check is the person\'s own: another sheet keeps every choice it can, and leaving with nothing changed asks nothing', async () => {
+  // The person sent Net to Notes and skipped Ticket; the check page showed the wrong sheet, and she came back.
+  const sentMatch = loadsImport.match!.map((m) => (m.column === 6 ? { ...m, fieldId: 'f_notes' } : m.column === 0 ? { ...m, fieldId: null } : m));
+  const checked: ImportView = { ...loadsImport, state: 'checked', match: sentMatch, check: { ready: 3988, problemLines: 12, first: [], monthFirst: false, rounded: 0 } };
+  const notesSheet: ImportView = { ...loadsImport, sourceVersion: 2, source: { ...loadsImport.source, sheet: 1 } };
+  mockApi({ ...base, 'GET /api/imports/imp1': { body: checked }, 'PUT /api/imports/imp1/source': { body: notesSheet } });
+  const client = testClient();
+  const first = renderApp(<App />, '/imports/imp1', client);
+  const user = userEvent.setup();
+  await screen.findByRole('heading', { name: 'Match columns' });
+  expect(['Net', 'Ticket'].map((name) => chosen(goesInto(name)))).toEqual(['Notes', 'Skip this column']);
+  // Nothing changed since the check: the way back goes straight through.
+  await user.click(screen.getByRole('link', { name: 'Back to Loads' }));
+  await vi.waitFor(() => expect(screen.queryByRole('heading', { name: 'Match columns' })).toBeNull());
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  first.unmount();
+  renderApp(<App />, '/imports/imp1', client);
+  await screen.findByRole('heading', { name: 'Match columns' });
+  const part = screen.getByRole('group', { name: 'The file' });
+  await user.selectOptions(within(part).getByLabelText('Sheet'), 'Notes');
+  await vi.waitFor(() => expect(within(part).getByRole('status')).toHaveTextContent(KEPT));
+  expect(['Net', 'Ticket', 'Date'].map((name) => chosen(goesInto(name)))).toEqual(['Notes', 'Skip this column', 'Date']);
+});
