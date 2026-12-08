@@ -29,6 +29,35 @@ const posts = (path: string) => fetchMock.mock.calls.filter((c) => c[1]?.method 
 const barStatus = () => document.querySelector('.import-check .design-actions [role="status"]')!;
 const importButton = () => screen.getByRole('button', { name: /^Import the / });
 
+/**
+ * Fake timers with no real time under them: the 3 s poll moves only when a test moves it. React's own scheduler
+ * (`setImmediate`) stays real. Testing Library's waits move fake timers only where a `jest` global says they are fake, so
+ * one is given for as long as they are; `realTimers` takes it away again.
+ */
+function plainFakeTimers() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  (globalThis as { jest?: unknown }).jest = { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) };
+}
+function realTimers() {
+  delete (globalThis as { jest?: unknown }).jest;
+  vi.useRealTimers();
+}
+/**
+ * Under those timers: what `check` finds once the answers out have landed. A mocked answer's body is read on the event
+ * loop's own turns (`setImmediate`, left real), which a wait on fake timers never gives; so this waits turn by turn,
+ * counted, never by time.
+ */
+async function afterTurns<T>(check: () => T): Promise<T> {
+  for (let turn = 0; turn < 50; turn += 1) {
+    try {
+      return check();
+    } catch {
+      await act(() => new Promise<void>((resolve) => { setImmediate(resolve); }));
+    }
+  }
+  return check();
+}
+
 test('the check page says how many lines are ready and how many are not, each problem by its line, and how dates and long numbers were read', async () => {
   mockApi(base);
   renderApp(<App />, '/imports/imp1/check');
@@ -643,7 +672,7 @@ test('an answer that is not the server\'s word (a body cut short, a proxy\'s pag
 });
 
 test('a running import holds Import and says so, offers no way back to matching, and is read again until it ends; then its result, with focus', async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
+  plainFakeTimers();
   try {
     const routes: Parameters<typeof mockApi>[0] = { ...base, 'GET /api/imports/imp1': { body: importingImport } };
     mockApi(routes);
@@ -663,12 +692,12 @@ test('a running import holds Import and says so, offers no way back to matching,
     await act(() => vi.waitFor(() => expect(heading).toHaveFocus()));
     expect(posts('/run')).toEqual([]);
   } finally {
-    vi.useRealTimers();
+    realTimers();
   }
 });
 
 test('Import answered that the import is being added (a press during another run\'s reading of the file) follows that run: Importing..., Import held, never that no record was added; then its result', async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
+  plainFakeTimers();
   try {
     const routes: Parameters<typeof mockApi>[0] = { ...base, 'POST /api/imports/imp1/run': error(409, 'conflict', IMPORT_MESSAGES.importing) };
     mockApi(routes);
@@ -692,34 +721,35 @@ test('Import answered that the import is being added (a press during another run
     expect(screen.queryByText(new RegExp(NOTHING_ADDED))).toBeNull();
     expect(posts('/run')).toHaveLength(1);
   } finally {
-    vi.useRealTimers();
+    realTimers();
   }
 });
 
 test('Import answered that the import is being added, whose run is still not adding once a reading of the file must have ended, says the server\'s words with Try again, never that no record was added; a busy server still says nothing was added', async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
+  plainFakeTimers();
   try {
     const routes: Parameters<typeof mockApi>[0] = { ...base, 'POST /api/imports/imp1/run': error(409, 'conflict', IMPORT_MESSAGES.importing) };
     mockApi(routes);
     renderApp(<App />, '/imports/imp1/check');
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
-    await act(() => vi.advanceTimersByTimeAsync(IMPORT_LIMITS.readMs + 2 * POLL_MS));
-    const alert = await screen.findByRole('alert');
+    // One poll at a time, past a whole reading's time.
+    for (let waited = 0; waited <= IMPORT_LIMITS.readMs + POLL_MS; waited += POLL_MS) await act(() => vi.advanceTimersByTimeAsync(POLL_MS));
+    const alert = await afterTurns(() => screen.getByRole('alert'));
     expect(alert).toHaveTextContent(IMPORT_MESSAGES.importing);
     expect(alert).not.toHaveTextContent(NOTHING_ADDED);
     expect(importButton()).not.toHaveAttribute('aria-disabled');
     routes['POST /api/imports/imp1/run'] = error(503, 'busy', IMPORT_MESSAGES.busy);
     await user.click(within(alert).getByRole('button', { name: 'Try again' }));
-    await act(() => vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(`${NOTHING_ADDED} ${IMPORT_MESSAGES.busy}`)));
+    await afterTurns(() => expect(screen.getByRole('alert')).toHaveTextContent(`${NOTHING_ADDED} ${IMPORT_MESSAGES.busy}`));
     expect(posts('/run')).toHaveLength(2);
   } finally {
-    vi.useRealTimers();
+    realTimers();
   }
 });
 
 test('a running import found stopped short says nothing was added and frees Import; a failed read of it says so, and Try again reads it, never sending the run', async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
+  plainFakeTimers();
   try {
     const routes: Parameters<typeof mockApi>[0] = { ...base, 'GET /api/imports/imp1': { body: importingImport } };
     mockApi(routes);
@@ -733,19 +763,19 @@ test('a running import found stopped short says nothing was added and frees Impo
     expect(barStatus()).toHaveTextContent('Importing...');
     routes['GET /api/imports/imp1'] = { body: checkedImport };
     await user.click(screen.getByRole('button', { name: 'Try again' }));
-    const stopped = await screen.findByRole('alert');
-    expect(stopped).toHaveTextContent(RUN_UNFINISHED);
+    const stopped = (await screen.findByText(RUN_UNFINISHED)).closest('[role="alert"]');
+    expect(stopped).not.toBeNull();
     expect(importButton()).toHaveFocus();
     expect(screen.getByRole('button', { name: 'Import the 3,988 ready records' })).not.toHaveAttribute('aria-disabled');
     expect(screen.getByRole('link', { name: 'Back to matching' })).toBeInTheDocument();
     expect(posts('/run')).toEqual([]);
   } finally {
-    vi.useRealTimers();
+    realTimers();
   }
 });
 
 test('the running page\'s read Try again leaves focus on Import when the read succeeds and the alert goes', async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
+  plainFakeTimers();
   try {
     const routes: Parameters<typeof mockApi>[0] = { ...base, 'GET /api/imports/imp1': { body: importingImport } };
     mockApi(routes);
@@ -762,7 +792,7 @@ test('the running page\'s read Try again leaves focus on Import when the read su
     expect(importButton()).toHaveAttribute('aria-disabled', 'true');
     expect(barStatus()).toHaveTextContent('Importing...');
   } finally {
-    vi.useRealTimers();
+    realTimers();
   }
 });
 
