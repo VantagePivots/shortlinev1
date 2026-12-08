@@ -721,7 +721,7 @@ test('a record changed can be watched for a change of person, as the check allow
 
 describe('a save whose answer was lost, refused when sent again, is judged by what is stored', () => {
   const lostAnswer = { status: 500, body: { error: { code: 'internal', message: 'Something went wrong. Try again.' } } };
-  const taken = { status: 409, body: { error: { code: 'conflict', message: automationNameTaken('Mark done'), fields: { name: automationNameTaken('Mark done') } } } };
+  const taken = { status: 409, body: { error: { code: 'conflict', message: automationNameTaken('Mark done') } } };
   const changed = { status: 409, body: { error: { code: 'conflict', message: AUTOMATION_MESSAGES.changed } } };
   const markDone = { ...closeDone, id: 'au9', version: 1, name: 'Mark done', trigger: { kind: 'added' as const }, filter: { match: 'all' as const, conditions: [] },
     actions: [{ id: 'ac7', kind: 'update' as const, linkFieldId: null, values: [{ fieldId: 'f_title', source: { from: 'fixed' as const, value: 'Finished' } }] }] };
@@ -784,6 +784,76 @@ describe('a save whose answer was lost, refused when sent again, is judged by wh
       expect(within(screen.getByRole('alert')).getByRole('button', { name: 'Save over their changes' })).toBeInTheDocument();
       expect(screen.getByLabelText('On')).not.toBeChecked();
     }
+    expect(sent('PATCH')).toHaveLength(2);
+  });
+
+  /** A value as Postgres `jsonb` gives it back: each object's keys shorter first, then by their bytes. */
+  const jsonbOrder = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(jsonbOrder);
+    if (typeof value !== 'object' || value === null) return value;
+    const bytes = (k: string) => Buffer.from(k, 'utf8');
+    const keys = Object.keys(value).sort((a, b) => a.length - b.length || Buffer.compare(bytes(a), bytes(b)));
+    return Object.fromEntries(keys.map((k) => [k, jsonbOrder((value as Record<string, unknown>)[k])]));
+  };
+  /** What the server stores of a sent body: the body in `jsonb`'s order, its actions given ids. */
+  const storedOf = (base: AutomationView['automation'], body: Record<string, unknown>, version: number) => {
+    const { version: _sentVersion, ...rest } = body;
+    const actions = (rest.actions as Record<string, unknown>[]).map((a, i) => ({ id: `ac${i + 1}`, ...a }));
+    return jsonbOrder({ ...base, ...rest, actions, version }) as AutomationView['automation'];
+  };
+  /** A schedule for each record, whose keys `jsonb` reorders as it does a condition's and a field setting's. */
+  async function designScheduled(user: ReturnType<typeof userEvent.setup>) {
+    await user.selectOptions(within(group('Trigger')).getByLabelText('Runs when'), 'On a schedule');
+  }
+  /** Status is Done. */
+  async function addCondition(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(within(group('Conditions')).getByRole('button', { name: 'Add condition' }));
+    const condition = within(group('Condition 1'));
+    await user.selectOptions(condition.getByLabelText('Field'), 'Status');
+    await user.selectOptions(condition.getByLabelText('Choice'), 'Done');
+  }
+
+  test('a new automation whose stored design comes back in the order the database keeps its keys', async () => {
+    mockApi({ ...base, 'POST /api/tables/t20/automations': lostAnswer });
+    renderApp(<App />, '/apps/app1/automations/new');
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByLabelText('Table'), 'Work Orders');
+    await user.type(screen.getByLabelText('Automation name'), 'Mark done');
+    await designScheduled(user);
+    await addCondition(user);
+    await user.click(screen.getByRole('button', { name: 'Add action' }));
+    await user.click(within(group('Action 1')).getByRole('button', { name: 'Add field' }));
+    const line = within(within(group('Action 1')).getByRole('group', { name: 'Field 1' }));
+    await user.selectOptions(line.getByLabelText('Field'), 'Title');
+    await user.type(line.getByLabelText('Value'), 'Finished');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    const stored = storedOf(markDone, sent('POST')[0], 1);
+    expect(JSON.stringify(stored)).not.toBe(JSON.stringify({ ...markDone, ...sent('POST')[0] }));
+    mockApi({ ...base, 'POST /api/tables/t20/automations': taken, 'GET /api/apps/app1/automations': { body: withMarkDone },
+      'GET /api/automations/au9': { body: view(stored) } });
+    await user.click(within(alert).getByRole('button', { name: 'Try again' }));
+    const heading = await screen.findByRole('heading', { level: 2, name: 'Automations' });
+    await vi.waitFor(() => expect(heading).toHaveFocus());
+    await vi.waitFor(() => expect(announced()).toContain(SAVED_FIRST_TIME));
+    expect(sent('POST')).toHaveLength(2);
+  });
+
+  test('a saved automation whose stored design comes back in the order the database keeps its keys', async () => {
+    mockApi({ ...base, 'PATCH /api/automations/au2': lostAnswer });
+    renderApp(<App />, '/automations/au2/edit');
+    const user = userEvent.setup();
+    // Its condition and its field settings are stored already; the trigger becomes a schedule.
+    await screen.findByLabelText('On');
+    await designScheduled(user);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    const stored = storedOf(closeDone, sent('PATCH')[0], 5);
+    mockApi({ ...base, 'PATCH /api/automations/au2': changed, 'GET /api/automations/au2': { body: view(stored) } });
+    await user.click(within(alert).getByRole('button', { name: 'Try again' }));
+    const heading = await screen.findByRole('heading', { level: 2, name: 'Automations' });
+    await vi.waitFor(() => expect(heading).toHaveFocus());
+    await vi.waitFor(() => expect(announced()).toContain(SAVED_FIRST_TIME));
     expect(sent('PATCH')).toHaveLength(2);
   });
 });

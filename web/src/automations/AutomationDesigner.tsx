@@ -81,7 +81,10 @@ const sentence = (text: string) => (text.endsWith('.') ? text : `${text}.`);
  */
 const mayHaveSaved = (err: unknown) => !(err instanceof ApiFailure) || err.status === 0 || (err.status >= 500 && err.code !== 'busy');
 
-/** An automation as it is compared with what was sent: its actions' ids (given by the server) and a linked record's name left out. */
+/**
+ * An automation as it is compared with what was sent: its actions' ids (given by the server) and a linked record's name
+ * left out, and every object's keys in one order, since the stored design comes back with its keys in the database's order.
+ */
 function comparable(input: AutomationInput): unknown {
   const plain = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(plain);
@@ -90,7 +93,7 @@ function comparable(input: AutomationInput): unknown {
     // A linked record is named by its id; its name is the server's to give.
     const { id } = value as { id?: unknown };
     if (entries.length === 2 && typeof id === 'string' && 'label' in value) return { id };
-    return Object.fromEntries(entries.map(([k, v]) => [k, plain(v)]));
+    return Object.fromEntries(entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => [k, plain(v)]));
   };
   const { name, enabled, trigger, filter, actions } = input;
   return plain({ name: name.trim(), enabled, trigger, filter, actions: actions.map(({ id: _id, ...rest }) => rest) });

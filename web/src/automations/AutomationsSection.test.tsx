@@ -151,7 +151,8 @@ test('arriving from the designer\'s Save takes focus once: a later read of the l
 });
 
 test('a delete the server refuses stays in the dialog as a fresh alert each time', async () => {
-  const refused = { status: 409, body: { error: { code: 'conflict', message: 'Someone else is changing this app. Try again.' } } };
+  // As the server answers a delete that met a design change: busy, never a conflict.
+  const refused = { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } };
   mockApi({ ...base, [LIST]: { body: summaries }, 'DELETE /api/automations/au1': refused });
   renderApp(<AutomationsSection appId="app1" arrived={false} />);
   const user = userEvent.setup();

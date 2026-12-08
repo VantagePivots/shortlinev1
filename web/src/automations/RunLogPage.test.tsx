@@ -134,7 +134,7 @@ test('Run again holds its button, then shows the run waiting, says so and puts f
   await user.click(button);
   await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(alert));
 
-  const gate = mockApiHolding({ ...base, [AGAIN]: { body: { ...failed, status: 'queued', canRunAgain: false } } }, AGAIN);
+  const gate = mockApiHolding({ ...base, [AGAIN]: { body: { ...failed, status: 'queued', canRunAgain: false, attempt: 2 } } }, AGAIN);
   await user.click(button);
   await vi.waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'));
   await user.click(button);
