@@ -34,7 +34,10 @@
 // or field still belongs to the caller's app; one that finds its app or table gone answers not_found.
 // An import's own row (core.imports) is taken before any of these, by the import's run, which holds a session
 // advisory lock on the import for its whole life; no design call reaches an import row, which has no foreign key to
-// an app, a table or a field. A check's, a new reading's or a discard's write of an import row whose statement began
+// an app, a table or a field. The run's transaction then takes its target table's core.tables row for share (a new
+// table's run takes none: it makes the table), so a design change of that table waits for the run, and the run
+// compares the table's fields with those it was built from before it adds a line.
+// A check's, a new reading's or a discard's write of an import row whose statement began
 // just before a run's claim committed can find the row held by the run's work; it waits for it at most a short lock
 // timeout, then reads the row again. An import's insert takes only what its foreign keys take: its account's and its
 // uploader's rows, for key share, after an advisory lock on its uploader that keeps one person's uploads one after
@@ -42,6 +45,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
 import { ATTACHMENT_CANT } from '@shortline/shared/files';
+import { tableNameTaken } from '@shortline/shared/import';
 import { PERSON_CANT } from '@shortline/shared/roles';
 import { checkFormula, formulaErrorText, recordNameField } from '@shortline/shared/formula';
 import { authorize, isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
@@ -146,7 +150,7 @@ export async function createTable(pool: Db, ctx: AccessContext, rawName: string)
     try {
       await client.query('insert into core.tables (id, app_id, name) values ($1, $2, $3)', [id, ctx.appId, name]);
     } catch (err) {
-      if (isUniqueViolation(err)) throw new AppError('conflict', `A table named "${name}" already exists`);
+      if (isUniqueViolation(err)) throw new AppError('conflict', tableNameTaken(name));
       throw err;
     }
     await client.query(
@@ -180,7 +184,7 @@ async function changeTable(
       try {
         await client.query('update core.tables set name = $2 where id = $1', [tableId, change.name]);
       } catch (err) {
-        if (isUniqueViolation(err)) throw new AppError('conflict', `A table named "${change.name}" already exists`);
+        if (isUniqueViolation(err)) throw new AppError('conflict', tableNameTaken(change.name));
         throw err;
       }
     }

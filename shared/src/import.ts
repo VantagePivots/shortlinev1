@@ -9,7 +9,7 @@ export const IMPORT_LIMITS = {
   problemsShown: 100,             // problems listed on the check page; the problem file has every one
   keptPerPerson: 5,               // imports one person has waiting; the oldest goes when a sixth is uploaded
   keptHours: 24,                  // how long an import and its files are kept
-  batch: 500,                     // lines read, checked and added at a time
+  batch: 500,                     // lines read, checked and added at a time; the record store adds at most this many with one call (BULK_BATCH)
   readsAtOnce: 2,                 // files one server process reads at once
   readsPerAccount: 1,             // files one account's people read at once, within readsAtOnce
   readMs: 20_000,                 // the time one reading of a file may use before the file is refused
@@ -17,6 +17,7 @@ export const IMPORT_LIMITS = {
   maxStringsBytes: 33_554_432,    // a workbook's shared text, inflated (32 MB)
   maxPartBytes: 4_194_304,        // each of a workbook's small parts, inflated (4 MB)
   maxCellChars: 32_767,           // one cell, a spreadsheet's own limit
+  sheetText: 67_108_864,          // the text a sheet's cells add up to, a shared text counted each time a cell names it (64 MB)
   maxSheets: 100,
   maxChoices: 100,                // a choice list's options, as the designer allows
   maxChoiceChars: 80,             // one choice of a choice list, as the designer allows
@@ -159,6 +160,7 @@ export const IMPORT_MESSAGES = {
   noChoices: 'This column has no values to make choices from. Choose another kind for it, or leave it out.',
   problemsTooLarge: 'There are too many lines with problems to put in one file. Match the columns so that fewer lines have problems, or split the file into smaller files.',
   notFindable: "its records can't be found by a name you can see",
+  sheetText: `This sheet holds more text than can be imported at once (${IMPORT_LIMITS.sheetText / 1_048_576} MB). Split it into smaller files.`,
 } as const;
 
 /** How a CSV file was read, in words. */
@@ -170,6 +172,10 @@ export const SEPARATOR_TEXT: Record<CsvSeparator, string> = {
 
 /** A new table's name already taken in its app, as the designer says it: `A table named "Deliveries" already exists`. */
 export const tableNameTaken = (name: string): string => `A table named "${name}" already exists`;
+
+/** A CSV cell longer than a spreadsheet's cell holds, on the line it starts on: `Line 1,234 has a cell longer than 32,767 characters. Shorten that cell and try again.` */
+export const cellTooLong = (line: number): string =>
+  `Line ${n(line)} has a cell longer than ${n(IMPORT_LIMITS.maxCellChars)} characters. Shorten that cell and try again.`;
 
 /** `matches no record in Farm Units`; `matches 3 records in Farm Units`. */
 export const linkProblem = (matches: number, tableName: string): string =>

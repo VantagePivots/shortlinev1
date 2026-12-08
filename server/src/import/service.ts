@@ -740,10 +740,7 @@ function problemRow(line: number, said: readonly ImportProblem[], cells: readonl
   return [{ t: 'number', v: String(line) }, { t: 'text', v: shown.join('; ') }, ...Array.from({ length: width }, (_, i) => problemCell(cells[i] ?? null))];
 }
 
-/** Lines read, checked and added at a time: the import's own batch, never more than the record store adds in one call. */
-const BATCH = Math.min(IMPORT_LIMITS.batch, BULK_BATCH);
-
-/** The import's lines of records, `BATCH` at a time: its names line and its blank lines left out, as `readSource` counts them. */
+/** The import's lines of records, `BULK_BATCH` (`IMPORT_LIMITS.batch`) at a time: its names line and its blank lines left out, as `readSource` counts them. */
 async function* batchesOf(deps: ImportDeps, accountId: string, row: ImportRow): AsyncGenerator<SheetLine[]> {
   const open = await openImport(deps, accountId, row.id, row.format, row.source.separator ?? undefined);
   let names = row.source.firstLineNames;
@@ -755,7 +752,7 @@ async function* batchesOf(deps: ImportDeps, accountId: string, row: ImportRow): 
       continue;
     }
     batch.push(line);
-    if (batch.length >= BATCH) {
+    if (batch.length >= BULK_BATCH) {
       yield batch;
       batch = [];
     }

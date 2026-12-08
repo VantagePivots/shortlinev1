@@ -1,10 +1,10 @@
 import { PassThrough } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
-import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
+import { cellTooLong, IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
 import { writeCsv } from '../src/export/csv.js';
 import type { ExportCell } from '../src/export/rows.js';
 import { cellText, plainText, type SheetLine } from '../src/import/cells.js';
-import { cellTooLong, CSV_SLICE_CHARS, CSV_SLICE_LINES, decodeText, openCsv, readCsv } from '../src/import/csv.js';
+import { CSV_SLICE_CHARS, CSV_SLICE_LINES, decodeText, openCsv, readCsv } from '../src/import/csv.js';
 import { KindGuess } from '../src/import/guess.js';
 import { openBytes } from '../src/import/sheet.js';
 import { readNumber } from '../src/import/values.js';

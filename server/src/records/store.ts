@@ -8,6 +8,7 @@ import { automationContext, meOf } from '../access/context.js';
 import { AUTOMATION_MESSAGES } from '@shortline/shared/automations';
 import { isDay } from '@shortline/shared/dates';
 import { FILTER_MESSAGES, cleanFilter, filterProblems, fieldValueKind, isRecordId } from '@shortline/shared/filter';
+import { IMPORT_LIMITS } from '@shortline/shared/import';
 import { GIVEN_VALUE_BROKEN, RECORD_CHANGED, RECORD_CHANGED_BY_AUTOMATION, UNKNOWN_FIELD, todayIn } from '@shortline/shared/forms';
 import { EMPTY_GROUP, REPORT_LIMITS, REPORT_MESSAGES, checkReport, groupLabel, reportFieldUses } from '@shortline/shared/reports';
 import { PERSON_MESSAGES, ROLE_MESSAGES, linkedFromText } from '@shortline/shared/roles';
@@ -267,8 +268,11 @@ function cursorValueFits(cast: SortCast, v: string | boolean | null): boolean {
   }
 }
 
-/** The most records `BulkAdd.add` writes with one statement: the write counterpart of `REPORT_LIMITS.exportBatch`. */
-export const BULK_BATCH = 500;
+/**
+ * The most records `BulkAdd.add` takes in one call: the write counterpart of `REPORT_LIMITS.exportBatch`, and the
+ * import's own batch (`IMPORT_LIMITS.batch`), so the number is stated once.
+ */
+export const BULK_BATCH: number = IMPORT_LIMITS.batch;
 /**
  * The most values, in UTF-8 bytes of their text, one statement of `BulkAdd` binds: a batch whose values are longer is
  * written by as many statements as keep each within it, so no statement grows with how long a file's cells are.

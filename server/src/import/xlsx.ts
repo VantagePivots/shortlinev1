@@ -13,16 +13,11 @@ import { type XmlEvent, XmlScanner } from './xml.js';
 import { ZipFile } from './zipRead.js';
 
 /**
- * The most text a sheet's cells may add up to as they are read, in characters (64 MB), a shared text counted each time
- * a cell names it. A CSV file's text is its bytes, at most 20 MB; a workbook's cells can name one long shared text as
- * often as they like, so without this a file of a few KB could be read as gigabytes.
+ * The limits a workbook is read within. `sheetText` is the most text a sheet's cells may add up to as they are read: a
+ * CSV file's text is its bytes, at most 20 MB, but a workbook's cells can name one long shared text as often as they
+ * like, so without it a file of a few KB could be read as gigabytes.
  */
-export const SHEET_TEXT_CHARS = 67_108_864;
-/** A sheet whose cells add up to more than `SHEET_TEXT_CHARS`. */
-export const SHEET_TEXT_MESSAGE = 'This sheet holds more text than can be imported at once (64 MB). Split it into smaller files.';
-
-/** `sheetText` is `SHEET_TEXT_CHARS` when not given. */
-export type WorkbookLimits = Record<'maxSheetBytes' | 'maxStringsBytes' | 'maxPartBytes' | 'maxCellChars' | 'maxSheets', number> & { sheetText?: number };
+export type WorkbookLimits = Record<'maxSheetBytes' | 'maxStringsBytes' | 'maxPartBytes' | 'maxCellChars' | 'maxSheets' | 'sheetText', number>;
 
 /**
  * How a cell format shows a number, where that changes what is read: as a day; as a percent; as a code padded with zeros
@@ -376,7 +371,7 @@ function columnOf(ref: string): number | null {
  * column past `IMPORT_LIMITS.maxColumns` is `tooManyColumns` at once; a column or line no spreadsheet has, a cell
  * longer than `maxCellChars` and a shared text that is not there are `unreadable`. The text of the cells is added up as
  * each is read (as `cellText` gives it, a shared text each time a cell names it); past `maxSheetText` the sheet is
- * `SHEET_TEXT_MESSAGE` at once, before the line that passed it is given.
+ * `IMPORT_MESSAGES.sheetText` at once, before the line that passed it is given.
  */
 export async function* sheetLines(xml: AsyncIterable<Uint8Array>, book: WorkbookParts): AsyncGenerator<SheetLine> {
   let inData = false;
@@ -399,7 +394,7 @@ export async function* sheetLines(xml: AsyncIterable<Uint8Array>, book: Workbook
     if (cell.outside) throw unreadable();
     if (value !== null) {
       text += cellText(value).length;
-      if (text > book.maxSheetText) throw refuse(SHEET_TEXT_MESSAGE);
+      if (text > book.maxSheetText) throw refuse(IMPORT_MESSAGES.sheetText);
       while (cells.length < col) cells.push(null);
       cells[col] = value;
     }
@@ -541,7 +536,7 @@ async function open(bytes: Buffer, limits: WorkbookLimits, fault: ReaderFault | 
     formats: stylesRel === undefined ? [] : await cellFormats(small(partOf(stylesRel)), limits.maxCellChars),
     date1904,
     maxCellChars: limits.maxCellChars,
-    maxSheetText: limits.sheetText ?? SHEET_TEXT_CHARS,
+    maxSheetText: limits.sheetText,
   };
 
   return {

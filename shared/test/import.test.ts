@@ -2,15 +2,16 @@ import { expect, test } from 'vitest';
 import { FILE_LIMITS } from '../src/files.js';
 import {
   BY_RECORD_NAME, CSV_SEPARATORS, IMPORT_LIMITS, SEPARATOR_TEXT, NEW_FIELD_KINDS, NEW_FIELD_KIND_NAMES, IMPORT_MESSAGES, PROBLEM_COLUMNS, addedText, cannotText, checkedText, columnName, echoCell, firstProblemsText, importButtonText,
-  importableFields, isImportableType, linesText, linkProblem, matchKey, problemText, moreProblemsText, requiredUnmatchedText, roundedText,
+  cellTooLong, importableFields, isImportableType, linesText, linkProblem, matchKey, problemText, moreProblemsText, requiredUnmatchedText, roundedText,
 } from '../src/import.js';
 import type { FieldDef, FieldType } from '../src/types.js';
 
 test('the limits are stated once, and an import is kept exactly as long as an uploaded file waits', () => {
   expect(IMPORT_LIMITS).toEqual({
     maxFileBytes: 20_971_520, maxLines: 50_000, maxColumns: 200, sampleLines: 20, problemsShown: 100, keptPerPerson: 5, keptHours: 24, batch: 500,
-    readsAtOnce: 2, readsPerAccount: 1, readMs: 20_000, maxSheetBytes: 268_435_456, maxStringsBytes: 33_554_432, maxPartBytes: 4_194_304, maxCellChars: 32_767, maxSheets: 100, maxChoices: 100, maxChoiceChars: 80,
+    readsAtOnce: 2, readsPerAccount: 1, readMs: 20_000, maxSheetBytes: 268_435_456, maxStringsBytes: 33_554_432, maxPartBytes: 4_194_304, maxCellChars: 32_767, sheetText: 67_108_864, maxSheets: 100, maxChoices: 100, maxChoiceChars: 80,
     problemsPerLine: 5, choiceValues: 12 });
+  expect(IMPORT_LIMITS.sheetText).toBe(64 * 1_048_576);
   expect(IMPORT_LIMITS.keptHours).toBe(FILE_LIMITS.pendingHours);
   expect(IMPORT_LIMITS.maxFileBytes).toBeLessThan(FILE_LIMITS.maxFileBytes);
 });
@@ -117,6 +118,7 @@ test('every message a person sees is worded here', () => {
     noChoices: 'This column has no values to make choices from. Choose another kind for it, or leave it out.',
     problemsTooLarge: 'There are too many lines with problems to put in one file. Match the columns so that fewer lines have problems, or split the file into smaller files.',
     notFindable: "its records can't be found by a name you can see",
+    sheetText: 'This sheet holds more text than can be imported at once (64 MB). Split it into smaller files.',
   });
   expect(PROBLEM_COLUMNS).toEqual({ line: 'Line in file', problem: 'What to fix' });
   expect(BY_RECORD_NAME).toBe('Its name');
@@ -130,6 +132,8 @@ test('the sentences that name a limit carry the limit', () => {
   expect(IMPORT_MESSAGES.tooManyColumns).toContain(`more than ${IMPORT_LIMITS.maxColumns} columns`);
   expect(IMPORT_MESSAGES.tooManyChoices).toContain(`more than ${IMPORT_LIMITS.maxChoices} different values`);
   expect(IMPORT_MESSAGES.choiceTooLong).toContain(`longer than ${IMPORT_LIMITS.maxChoiceChars} characters`);
+  expect(IMPORT_MESSAGES.sheetText).toContain(`(${IMPORT_LIMITS.sheetText / 1_048_576} MB)`);
+  expect(cellTooLong(1)).toContain(`longer than ${IMPORT_LIMITS.maxCellChars.toLocaleString('en-US')} characters`);
 });
 
 test('wording functions at their edges', () => {
@@ -139,6 +143,8 @@ test('wording functions at their edges', () => {
   expect(linkProblem(1, 'T')).toBe('matches 1 record in T');
   expect(linkProblem(2, 'T')).toBe('matches 2 records in T');
   expect(linkProblem(1200, 'T')).toBe('matches 1,200 records in T');
+  expect(cellTooLong(4)).toBe('Line 4 has a cell longer than 32,767 characters. Shorten that cell and try again.');
+  expect(cellTooLong(1_234)).toBe('Line 1,234 has a cell longer than 32,767 characters. Shorten that cell and try again.');
   expect(firstProblemsText(100, 1212)).toBe('Showing the first 100 problems. The file of problem lines has all 1,212 lines.');
   expect([0, 25, 26, 199].map(columnName)).toEqual(['Column A', 'Column Z', 'Column AA', 'Column GR']);
   expect([-1, 1.5, Number.NaN].map(columnName)).toEqual(['Column A', 'Column A', 'Column A']);

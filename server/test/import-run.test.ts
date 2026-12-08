@@ -504,18 +504,12 @@ test('a role holder imports under their own rights: the lines their role would n
   expect([await state(mine.id), (await loads()).length]).toEqual(['checked', 2]);
 });
 
-test('the lines are added in batches the record store takes, whatever the import\'s own batch is set to', async () => {
+test('the lines are added in batches the record store takes: the import\'s batch and the store\'s are one number', async () => {
+  expect(BULK_BATCH).toBe(IMPORT_LIMITS.batch);
   const { upload, check, run, count } = await setup();
   const lines = Array.from({ length: 1200 }, (_, i) => [`T-${i}`, '2025-10-03', 'North 40', 'Truck 1', String(80000 + i), '30000', '', '', '']);
   const checked = (await check(await upload(csvOf(NAMES, lines)))).json() as ImportView;
-  const limits = IMPORT_LIMITS as { batch: number };
-  const was = limits.batch;
-  limits.batch = BULK_BATCH + 100;
-  try {
-    expect((await run(checked, 1200)).json().result).toMatchObject({ added: 1200 });
-  } finally {
-    limits.batch = was;
-  }
+  expect((await run(checked, 1200)).json().result).toMatchObject({ added: 1200 });
   expect(await count()).toBe(1200);
 });
 

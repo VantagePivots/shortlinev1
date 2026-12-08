@@ -4,7 +4,7 @@
 // and empty cells past the most columns are only counted, so a file of separators or one giant cell never becomes
 // millions of cells in memory. Nothing is unguarded here: the cells are
 // the file's, and `plainText` unguards when a value is read.
-import { type CsvSeparator, IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
+import { cellTooLong, type CsvSeparator, IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
 import { AppError } from '../errors.js';
 import { type ImportCell, isBlankLine, refuse, type SheetLine } from './cells.js';
 
@@ -40,10 +40,6 @@ export function decodeText(bytes: Uint8Array): string {
   if (text.includes('\0')) throw refuse(IMPORT_MESSAGES.unreadable);
   return text;
 }
-
-/** A cell longer than a spreadsheet's cell holds, on the line it starts on: what to do about it. */
-export const cellTooLong = (line: number): string =>
-  `Line ${line.toLocaleString('en-US')} has a cell longer than ${IMPORT_LIMITS.maxCellChars.toLocaleString('en-US')} characters. Shorten that cell and try again.`;
 
 /** A cell past `IMPORT_LIMITS.maxCellChars`, found by `readLine`; worded with its line by whoever knows the line. */
 class LongCell extends AppError {
