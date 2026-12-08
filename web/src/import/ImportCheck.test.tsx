@@ -191,9 +191,9 @@ test('when things changed since the check nothing was added: the page says so an
   expect(alert).toHaveTextContent('Things have changed since the check, so nothing was added. Check the file again.');
   await user.click(within(alert).getByRole('button', { name: 'Check again' }));
   expect(barStatus()).toHaveTextContent('Checking every line...');
-  // The alert's button goes with it: focus is on Import, held while the check is out.
-  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  expect(importButton()).toHaveFocus();
+  // The alert stays through the check and its button is held, still holding focus; Import is held too.
+  expect(screen.getByRole('alert')).toBe(alert);
+  expect(within(alert).getByRole('button', { name: 'Check again' })).toHaveAttribute('aria-disabled', 'true');
   expect(importButton()).toHaveAttribute('aria-disabled', 'true');
   await act(async () => { gate('POST /api/imports/imp1/check').release(); });
   expect(await screen.findByText('3,900 lines are ready and 100 have problems.')).toBeInTheDocument();
@@ -1182,5 +1182,29 @@ test('Check again in the room alert is held while it checks: it keeps focus, a s
   await act(async () => { gate('POST /api/imports/imp1/check').release(); });
   expect(await screen.findByRole('button', { name: 'Import the 1,500 ready records' })).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
+  expect(posts('/check')).toHaveLength(1);
+});
+
+test('Check again in the failure alert is held while it checks: the alert stays, the button keeps focus, a second press sends nothing more, and the new answer replaces the alert', async () => {
+  const fewer: ImportView = { ...checkedImport, check: { ...checkedImport.check!, ready: 3900, problemLines: 100 } };
+  const gate = mockApiGated({ ...base, 'POST /api/imports/imp1/run': error(409, 'conflict', IMPORT_MESSAGES.changed), 'POST /api/imports/imp1/check': { body: fewer } },
+    ['POST /api/imports/imp1/run', 'POST /api/imports/imp1/check']);
+  renderApp(<App />, '/imports/imp1/check');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
+  await act(async () => { gate('POST /api/imports/imp1/run').release(); });
+  const alert = await screen.findByRole('alert');
+  const again = within(alert).getByRole('button', { name: 'Check again' });
+  await user.click(again);
+  expect(barStatus()).toHaveTextContent('Checking every line...');
+  expect(screen.getByRole('alert')).toBe(alert);
+  expect(again).toHaveAttribute('aria-disabled', 'true');
+  expect(again).not.toBeDisabled();
+  expect(again).toHaveFocus();
+  await user.click(again);
+  expect(posts('/check')).toHaveLength(1);
+  await act(async () => { gate('POST /api/imports/imp1/check').release(); });
+  expect(await screen.findByText('3,900 lines are ready and 100 have problems.')).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(posts('/check')).toHaveLength(1);
 });

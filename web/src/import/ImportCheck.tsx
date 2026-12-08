@@ -351,7 +351,14 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
     if (checkOut.current || held) return;
     checkOut.current = true;
     setChecking(true);
-    setFailure(null);
+    // A failure's alert stays through the check, with its button held; what the check settles is taken away unless it is a new failure.
+    let failedAgain = false;
+    const failAgain = (message: string, offer: Offer) => {
+      failedAgain = true;
+      // The alert it replaces held the focus: it goes to Import, as for any alert's button.
+      (button.current ?? heading.current)?.focus();
+      fail(message, offer);
+    };
     // Its answer is written only into the cache it was sent from.
     const sentHere = sameImport(queryClient, id);
     try {
@@ -368,15 +375,18 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
         const where = fresh ? whereIs(fresh, view.sourceVersion) : null;
         if (where === 'imported' || where === 'importing') return;
         if (where === 'moved' || err.message === IMPORT_MESSAGES.sourceChanged) setMovedTo(err.message);
-        else fail(err.message, aboutTheCheck(err.message) ? 'check' : 'retry');
+        else failAgain(err.message, aboutTheCheck(err.message) ? 'check' : 'retry');
         return;
       }
       // An import no longer kept: its read says so over the page, with the way to the table.
       if (importGone(err)) void readImportAgain(queryClient, id, sentHere);
-      fail(messageOf(err), mayGoThroughAgain(err) ? 'check' : importGone(err) || (err instanceof ApiFailure && err.code === 'forbidden') ? 'none' : 'back');
+      failAgain(messageOf(err), mayGoThroughAgain(err) ? 'check' : importGone(err) || (err instanceof ApiFailure && err.code === 'forbidden') ? 'none' : 'back');
     } finally {
       checkOut.current = false;
-      if (!left.current) setChecking(false);
+      if (!left.current) {
+        setChecking(false);
+        if (!failedAgain) setFailure(null);
+      }
     }
   }
 
@@ -420,7 +430,7 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
           <div key={failure.n} role="alert" className="form-alert save-alert import-alert">
             <p>{failure.message}</p>
             {failure.offer === 'retry' ? <button type="button" onClick={() => fromAlert(importReady)}>Try again</button> : null}
-            {failure.offer === 'check' ? <button type="button" onClick={() => fromAlert(() => void checkAgain())}>Check again</button> : null}
+            {failure.offer === 'check' ? <button type="button" onClick={() => void checkAgain()} {...holdProps(held)}>Check again</button> : null}
             {failure.offer === 'back' ? <Link className="button" to={importPage(id)}>Back to matching</Link> : null}
           </div>
         ) : null}
