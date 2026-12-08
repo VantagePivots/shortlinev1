@@ -257,15 +257,18 @@ export async function restoreAccount(o: { from: string; databaseUrl: string; fil
   try {
     const statements = join(work, 'schema.sql');
     await pgTool('pg_restore', ['--no-owner', '--no-privileges', '--no-tablespaces', `--schema=${schemaName(manifest.accountId)}`, '--file=-'],
-      o.databaseUrl, { stdin: createReadStream(join(o.from, 'schema.dump')), stdout: createWriteStream(statements) });
-    checkStatements(await readFile(statements, 'utf8'), schemaName(manifest.accountId));
+      o.databaseUrl, { stdin: createReadStream(join(o.from, 'schema.dump')), stdout: createWriteStream(statements), env: { PGCLIENTENCODING: 'UTF8' } });
+    checkStatements(await readFile(statements), schemaName(manifest.accountId));
     if (o.filesDir !== null) placed = await placeFiles(o.from, o.filesDir, manifest);
     const script = Readable.from((async function* () {
       yield before(layout, backup);
       yield* createReadStream(statements);
       yield after(layout);
     })());
-    await pgTool('psql', ['--no-psqlrc', '--quiet', '--set=ON_ERROR_STOP=1', `--set=account=${manifest.accountId}`], o.databaseUrl, { stdin: script });
+    // pg_restore writes, and psql reads, UTF-8 from the first byte, whatever the operator's own environment says (pg_restore
+    // would otherwise write `SET client_encoding` to the environment's encoding).
+    await pgTool('psql', ['--no-psqlrc', '--quiet', '--set=ON_ERROR_STOP=1', `--set=account=${manifest.accountId}`], o.databaseUrl,
+      { stdin: script, env: { PGCLIENTENCODING: 'UTF8' } });
   } catch (err) {
     if (placed) {
       await rm(placed.place, { recursive: true, force: true });
@@ -288,7 +291,9 @@ export async function restoreAccount(o: { from: string; databaseUrl: string; fil
 }
 
 const IDENT = '[a-z_][a-z0-9_]{0,62}';
-const COLUMN_TYPE = '(?:bigint|integer|text|uuid|date|boolean|numeric\\(\\d{1,4},\\d{1,4}\\)|timestamp with time zone)';
+/** The column types the app makes in an account's tables (`numeric` with its precision and scale, as `numeric(21,6)`). */
+export const RECORD_COLUMN_TYPES: readonly string[] = ['bigint', 'integer', 'text', 'uuid', 'date', 'boolean', 'numeric', 'timestamp with time zone'];
+const COLUMN_TYPE = `(?:${RECORD_COLUMN_TYPES.map((t) => (t === 'numeric' ? 'numeric\\(\\d{1,4},\\d{1,4}\\)' : t)).join('|')})`;
 
 /**
  * Every statement an account's schema is put back with, as pg_restore writes it: the session settings it begins with,
@@ -325,16 +330,45 @@ function statementShapes(schema: string): { statement: RegExp[]; copy: RegExp } 
 
 /**
  * Checks the statements pg_restore made from `schema.dump` before any of them is run: a backup is input from outside,
- * and these go to psql. They must sit inside pg_restore's own `\restrict` and `\unrestrict` lines (which keep psql
- * from taking a line of them as a command of its own), every statement must be one of `statementShapes`, and no other
- * line may begin with a backslash. A COPY's rows are data: they are skipped to their `\.`. The first line that does
- * not fit refuses the restore, by its number.
+ * and these go to psql. The check reads them exactly as psql and the server will, and refuses what it cannot read so:
+ *
+ * - The bytes are split into lines at line feeds, as psql reads its input. Each line must be UTF-8 (a byte-order mark
+ *   is kept, not dropped, so it is seen), with no NUL and no carriage return anywhere: psql and the server also end a
+ *   line, a `--` comment and a COPY's `\.` at a carriage return, so one would let them see a line the check does not.
+ *   pg_dump writes a carriage return in a COPY's data as the two characters `\r`, and none anywhere else, so a genuine
+ *   backup has none. No other character ends a line or a comment for either of them (form feed, vertical tab, NEL,
+ *   U+2028 and U+2029 do not).
+ * - They must sit inside pg_restore's own `\restrict` and `\unrestrict` lines (which keep psql from taking a line as a
+ *   command of its own), and no other line may begin with a backslash (so no `\encoding`, `\!`, `\i`, `\set`).
+ * - Between statements only blank lines and whole-line `--` comments may stand; every statement must be one of
+ *   `statementShapes`, matched whole. No shape holds a quote but its fixed `''` and `'UTF8'`, a `$`, `E'`, `/*`, `--`,
+ *   `:` or `;` before its end, so no statement can leave a string, a comment or a psql variable open for what follows;
+ *   `standard_conforming_strings` and `client_encoding` can only be set to `on` and `UTF8`.
+ * - A COPY's rows are data, skipped exactly as psql sends them: every line after the COPY up to the first line that is
+ *   `\.` and nothing else (the only end psql and the server know without a carriage return).
+ *
+ * The first line that does not fit refuses the restore, by its number.
  */
-export function checkStatements(text: string, schema: string): void {
+export function checkStatements(bytes: Buffer, schema: string): void {
   const shapes = statementShapes(schema);
-  const lines = text.split('\n');
   const refuse = (n: number, line: string) =>
     new RestoreRefused(`This backup's records part holds something a restore will not run, at line ${n} of its statements: ${line.slice(0, 160)}`);
+  const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  const lines: string[] = [];
+  for (let start = 0, n = 1; start <= bytes.length; n += 1) {
+    const end = bytes.indexOf(0x0a, start);
+    const raw = bytes.subarray(start, end === -1 ? bytes.length : end);
+    start = end === -1 ? bytes.length + 1 : end + 1;
+    if (raw.includes(0)) throw refuse(n, 'a NUL byte');
+    let line: string;
+    try {
+      line = utf8.decode(raw);
+    } catch {
+      throw refuse(n, 'bytes that are not UTF-8');
+    }
+    if (line.includes('\r')) throw refuse(n, 'a carriage return');
+    lines.push(line);
+  }
   let key: string | null = null;
   let ended = false;
   let inCopy = false;

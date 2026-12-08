@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
 import { accountTables, backupAccount, backupAll, NOT_BACKED_UP } from '../src/ops/backup.js';
-import { connectionFor, tooOldToRestore } from '../src/ops/pgTools.js';
-import { RestoreRefused, restoreAccount } from '../src/ops/restore.js';
+import { connectionFor, redact, tooOldToRestore } from '../src/ops/pgTools.js';
+import { checkStatements, RECORD_COLUMN_TYPES, RestoreRefused, restoreAccount } from '../src/ops/restore.js';
 import { runMigrations } from '../src/migrate.js';
 import { createPool } from '../src/db.js';
 import { sweepOnce } from '../src/files/sweeper.js';
@@ -51,11 +51,15 @@ async function farm(h: Harness, email: string, machines: string[]) {
   const photos = (await call('POST', `/api/tables/${equipment}/fields`, { name: 'Photos', type: 'attachment' })).json().id as string;
   const machine = (await call('POST', `/api/tables/${jobs}/fields`, { name: 'Machine', type: 'link', config: { targetTableId: equipment } })).json().id as string;
   const cost = (await call('POST', `/api/tables/${jobs}/fields`, { name: 'Cost', type: 'number' })).json().id as string;
+  const due = (await call('POST', `/api/tables/${jobs}/fields`, { name: 'Due', type: 'date' })).json().id as string;
+  const done = (await call('POST', `/api/tables/${jobs}/fields`, { name: 'Done', type: 'checkbox' })).json().id as string;
+  const who = (await call('POST', `/api/tables/${jobs}/fields`, { name: 'Who', type: 'user' })).json().id as string;
   const fileId = (await upload(h, o.cookie, equipment, photos, { name: 'note.txt', bytes: new TextEncoder().encode(`a note of ${email}`) })).json().id as string;
   const photoId = (await upload(h, o.cookie, equipment, photos, { name: 'cab.jpg', type: 'image/jpeg', bytes: jpeg() }, jpeg(512))).json().id as string;
   for (const [i, m] of machines.entries()) {
     const rec = (await call('POST', `/api/tables/${equipment}/records`, { values: { [name]: m, ...(i === 0 ? { [photos]: [fileId, photoId] } : {}) } })).json();
-    await call('POST', `/api/tables/${jobs}/records`, { values: { [machine]: rec.id, [cost]: '1250.5' } });
+    const job = await call('POST', `/api/tables/${jobs}/records`, { values: { [machine]: rec.id, [cost]: '1250.5', [due]: '2026-12-07', [done]: true, [who]: o.userId } });
+    if (job.statusCode !== 201) throw new Error(`job not added: ${job.body}`);
   }
   return { o, call, appId, equipment, jobs, name, photos, cost };
 }
@@ -171,7 +175,7 @@ test('one account is restored into a scratch database, the same as it was, and t
   // Characters a backup line must carry raw or escaped and read back the same: line and paragraph separators, a
   // control character, a lone carriage return and a character outside the basic plane, in a file's name (as uploaded),
   // in a text of core (a person's name) and in a record's value.
-  const odd = 'Ledger\u2028Jan\u2029\u0007 end\r 🚜';
+  const odd = 'Ledger\u2028Jan\u2029\u0007 end\r 🚜\r\nnext\f\v\u0085 last';
   const invoice = (await upload(h, a.o.cookie, a.equipment, a.photos, { name: 'Invoice\u2028Jan\u2029 🚜.txt', bytes: new TextEncoder().encode('paid') })).json();
   expect(invoice.name).toBe('Invoice\u2028Jan\u2029 🚜.txt');
   await h.pool.query('update core.users set name = $1 where id = $2', [odd, a.o.userId]);
@@ -179,6 +183,9 @@ test('one account is restored into a scratch database, the same as it was, and t
   const out = await tempDir();
   const before = { a: await everything(h.pool, a.o.accountId), b: await everything(h.pool, b.o.accountId) };
   expect(before.a.core.users!.some((u) => JSON.parse(u).name === odd)).toBe(true);
+  // Every column type the app makes is in this account, so every shape the restore's statement check admits is used.
+  const types = new Set(before.a.columns.map((c) => String(c.type).replace(/\(.*\)$/, '')));
+  expect(RECORD_COLUMN_TYPES.filter((t) => !types.has(t))).toEqual([]);
   expect(before.a.records[`t_${a.equipment.replaceAll('-', '')}`]!.some((r) => Object.values(JSON.parse(r)).includes(odd))).toBe(true);
   expect(before.a.core.tables!.some((t) => JSON.parse(t).label_field_id === a.name)).toBe(true);
   const made = await backupAll({ pool: h.pool, databaseUrl: await dbUrl(h), filesDir: h.filesDir, outDir: out });
@@ -403,6 +410,7 @@ test('the database password reaches the tools only in their environment, and nev
   expect(connectionFor('postgres://ops:s3cret%21pw@db.example:5433/shortline?sslmode=require')).toEqual({ url: 'postgres://ops@db.example:5433/shortline?sslmode=require', password: 's3cret!pw' });
   expect(connectionFor('postgres://ops@db.example/shortline?password=s3cret')).toEqual({ url: 'postgres://ops@db.example/shortline', password: 's3cret' });
   expect(connectionFor('postgres://ops@db.example/shortline')).toEqual({ url: 'postgres://ops@db.example/shortline', password: null });
+  expect(redact('failed for a/b:c, given as a%2Fb%3Ac', 'a/b:c')).toBe('failed for [password], given as [password]');
   const h = await makeHarness();
   const a = await farm(h, 'a@example.com', ['JD 8245R']);
   const bin = await tempDir();
@@ -433,13 +441,13 @@ test('the database password reaches the tools only in their environment, and nev
 });
 
 /** A backup's `schema.dump` with `extra` written after its first table's statement, as someone editing the archive by hand would (its sum made to fit). */
-async function inject(dir: string, extra: string) {
+async function inject(dir: string, extra: string | Buffer) {
   const path = join(dir, 'schema.dump');
   const buf = await readFile(path);
   const at = buf.indexOf('CREATE TABLE acct_');
   expect(buf[at - 5]).toBe(0);
   const length = buf.readInt32LE(at - 4);
-  const changed = Buffer.from(buf.subarray(at, at + length).toString('utf8') + extra, 'utf8');
+  const changed = Buffer.concat([buf.subarray(at, at + length), Buffer.isBuffer(extra) ? extra : Buffer.from(extra, 'utf8')]);
   const head = Buffer.alloc(5);
   head.writeInt32LE(changed.length, 1);
   const edited = Buffer.concat([buf.subarray(0, at - 5), head, changed, buf.subarray(at + length)]);
@@ -468,9 +476,38 @@ test('a schema.dump edited to reach outside its account, or to run a command, is
     await inject(dir, `\n\\! touch ${flag}\n`);
     await expect(restoreAccount({ from: dir, databaseUrl: target.url, filesDir: filesTo })).rejects.toThrow(/at line \d+ of its statements: \\! touch /);
     await expect(stat(flag)).rejects.toThrow();
+    // psql and the server end a line, a `--` comment and a COPY's end mark at a carriage return too: a comment holding
+    // one, and a COPY that ends at `\.` and a carriage return, would each run a statement the check never read.
+    const schema = schemaName(a.o.accountId);
+    // The table whose statement `inject` writes after: made by then, so a COPY into it is accepted.
+    const table = /CREATE TABLE acct_[0-9a-f]{32}\.(t_[0-9a-f]{32})/.exec((await readFile(join(await fresh(), 'schema.dump'))).toString('latin1'))![1];
+    for (const [extra, words] of [
+      ['\n-- note\rcreate table public.injected_by_backup (x int);\n', 'a carriage return'],
+      [`\nCOPY ${schema}.${table} (id, created_by, updated_by) FROM stdin;\n999\t${a.o.userId}\t${a.o.userId}\r\n\\.\r\nCREATE TABLE public.injected_by_backup (x int); /*\n\\.\n-- */\n`, 'a carriage return'],
+      // Bytes that are not UTF-8 are not what the check would read.
+      [Buffer.concat([Buffer.from('\n-- a'), Buffer.from([0xff, 0x0a]), Buffer.from('create table public.injected_by_backup (x int);\n')]), 'bytes that are not UTF-8'],
+    ] as const) {
+      dir = await fresh();
+      await inject(dir, extra);
+      await expect(restoreAccount({ from: dir, databaseUrl: target.url, filesDir: filesTo })).rejects.toThrow(new RegExp(`at line \\d+ of its statements: ${words}$`));
+      expect((await target.pool.query("select to_regclass('public.injected_by_backup') as t")).rows).toEqual([{ t: null }]);
+    }
+    // pg_restore itself stops a definition at a NUL (seen with 16.15), so one never reaches the statements from an
+    // archive; the check refuses one all the same, as psql would read a line holding one short.
+    expect(() => checkStatements(Buffer.from('\\restrict k\n-- a\u0000b\n\\unrestrict k\n'), schema)).toThrow(/at line 2 of its statements: a NUL byte$/);
+    expect(() => checkStatements(Buffer.from('\\restrict k\n-- a\n\\unrestrict k\n'), schema)).not.toThrow();
+    expect(() => checkStatements(Buffer.from('\ufeff\\restrict k\n\\unrestrict k\n'), schema)).toThrow(/at line 1 of its statements/);
     expect(await wholeDatabase(target.pool)).toEqual(empty);
     expect(await readdir(filesTo)).toEqual([]);
-    await restoreAccount({ from: await fresh(), databaseUrl: target.url, filesDir: filesTo });
+    // Whatever client encoding the operator's environment names when the backup is made and when it is restored, the
+    // backup's statements are UTF-8 and it restores.
+    const encoding = process.env.PGCLIENTENCODING;
+    process.env.PGCLIENTENCODING = 'LATIN1';
+    try {
+      await restoreAccount({ from: await fresh(), databaseUrl: target.url, filesDir: filesTo });
+    } finally {
+      if (encoding === undefined) delete process.env.PGCLIENTENCODING; else process.env.PGCLIENTENCODING = encoding;
+    }
     expect((await target.pool.query('select count(*)::int as n from core.accounts')).rows).toEqual([{ n: 1 }]);
   } finally {
     await target.pool.end();

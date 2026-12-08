@@ -60,7 +60,7 @@ async function commandFor(name: PgToolName): Promise<(args: string[]) => Command
   const local = await findTool(name);
   if (local) return (args) => ({ file: local, args });
   if (process.env.SHORTLINE_DEV === '1') {
-    return (args) => ({ file: 'docker', args: ['compose', 'exec', '-T', '-e', 'PGPASSWORD', 'db', name, ...args] });
+    return (args) => ({ file: 'docker', args: ['compose', 'exec', '-T', '-e', 'PGPASSWORD', '-e', 'PGCLIENTENCODING', 'db', name, ...args] });
   }
   throw new Error(process.env.PG_BIN
     ? `${name} is not in PG_BIN (${process.env.PG_BIN}). Install the PostgreSQL client tools there, or set PG_BIN to the folder that holds them.`
@@ -76,8 +76,11 @@ function inContainer(url: string): string {
 }
 
 /** Runs a command; resolves with nothing when it exits 0, rejects with what it said on standard error otherwise. */
-async function run(command: Command, name: string, password: string | null, io: { stdin?: Readable; stdout?: Writable }): Promise<void> {
-  const env = { ...process.env };
+/** What a tool reads and writes, and settings of its environment to add to this process's own. */
+export interface ToolIo { stdin?: Readable; stdout?: Writable; env?: Record<string, string> }
+
+async function run(command: Command, name: string, password: string | null, io: ToolIo): Promise<void> {
+  const env = { ...process.env, ...io.env };
   if (password !== null) env.PGPASSWORD = password;
   const child = spawn(command.file, command.args, {
     env,
@@ -111,7 +114,7 @@ async function run(command: Command, name: string, password: string | null, io: 
   if (fed) throw new Error(`${name}'s input could not be read: ${(fed as Error).message}`);
 }
 
-function redact(text: string, password: string | null): string {
+export function redact(text: string, password: string | null): string {
   if (!password) return text;
   return [password, encodeURIComponent(password)].reduce((t, p) => t.split(p).join('[password]'), text);
 }
@@ -153,7 +156,7 @@ const VERB: Record<PgToolName, string> = { pg_dump: 'back up', pg_restore: 'rest
  * given the database as `--dbname` with no password in it; `pg_restore` here only turns an archive into statements and
  * connects to nothing. The tool's major version must be the server's or newer. The password is in PGPASSWORD only.
  */
-export async function pgTool(name: PgToolName, args: string[], databaseUrl: string, io: { stdin?: Readable; stdout?: Writable } = {}): Promise<void> {
+export async function pgTool(name: PgToolName, args: string[], databaseUrl: string, io: ToolIo = {}): Promise<void> {
   const { url, password } = connectionFor(databaseUrl);
   const commandOf = await commandFor(name);
   const docker = commandOf([]).file === 'docker';

@@ -413,7 +413,8 @@ async function writeBackup(o: BackupOptions, accountId: string, at: Date, into: 
 
     // pg_dump takes its own locks too. Were a design change to queue for one of these tables, it would wait on this
     // transaction's lock and pg_dump would queue behind it: a wait Postgres cannot see as a deadlock, ended here.
-    await pgTool('pg_dump', ['--format=custom', '--no-owner', '--no-privileges', '--lock-wait-timeout=60s', `--snapshot=${snapshot}`, `--schema=${schema}`],
+    // Its text is UTF-8 whatever the environment's PGCLIENTENCODING says: a restore reads nothing else.
+    await pgTool('pg_dump', ['--format=custom', '--encoding=UTF8', '--no-owner', '--no-privileges', '--lock-wait-timeout=60s', `--snapshot=${snapshot}`, `--schema=${schema}`],
       o.databaseUrl, { stdout: createWriteStream(join(into, 'schema.dump'), { flags: 'wx' }) });
     await client.query('commit');
     inTransaction = false;
