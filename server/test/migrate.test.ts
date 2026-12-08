@@ -19,7 +19,7 @@ test('migrations create the core tables and are safe to rerun', async () => {
   expect(rows.map((r) => r.table_name as string).sort()).toEqual([
     'accounts', 'app_admins', 'app_home_reports', 'app_members', 'apps', 'automation_clock', 'automation_effects', 'automation_mail',
     'automation_runs', 'automations', 'billing', 'billing_notices', 'email_tokens', 'example_records', 'fields', 'file_removals', 'files',
-    'form_fields', 'forms', 'imports', 'login_failures', 'mail', 'payment_events', 'reports', 'roles', 'sessions', 'standin', 'tables', 'users']);
+    'form_fields', 'forms', 'imports', 'login_failures', 'mail', 'payment_events', 'reports', 'roles', 'sessions', 'standin', 'tables', 'throttle', 'users']);
   expect(await runMigrations(h.pool)).toEqual([]);
 });
 
@@ -202,7 +202,7 @@ test('012 keeps everyone of a stage 4 database where they were: the owner and Ap
   await h.pool.query(`insert into core.email_tokens (id, user_id, purpose, token_hash, expires_at)
     values ($1, $2, 'invite', $3, now() + interval '7 days')`, [randomUUID(), invited, hashToken('planted invitation')]);
 
-  expect(await runMigrations(h.pool)).toEqual(['012_roles.sql', '013_people_of_account.sql', '014_automations.sql', '015_example_records.sql', '016_imports.sql', '017_import_checks.sql', '018_mail.sql', '019_billing.sql']);
+  expect(await runMigrations(h.pool)).toEqual(['012_roles.sql', '013_people_of_account.sql', '014_automations.sql', '015_example_records.sql', '016_imports.sql', '017_import_checks.sql', '018_mail.sql', '019_billing.sql', '020_account_keeping.sql']);
 
   // No one has a name yet, so each is shown by their email; no one holds a role.
   expect((await h.pool.query('select count(*)::int as n from core.users where name is not null')).rows[0].n).toBe(0);

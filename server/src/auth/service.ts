@@ -1,13 +1,15 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Me } from '@shortline/shared';
+import { AUTH_MESSAGES, RESET_MINUTES } from '@shortline/shared/auth';
+import { todayIn } from '@shortline/shared/forms';
 import { TRIAL_DAYS, TRIAL_PLAN } from '@shortline/shared/plans';
 import type { Config } from '../config.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { isUniqueViolation } from '../lib/common.js';
-import { verifyLetter } from '../mail/letters.js';
+import { inviteLetter, passwordLetter, resetLetter, signUpExistsLetter, verifyLetter } from '../mail/letters.js';
 import { queueMail } from '../mail/queue.js';
-import { knownTimeZone } from '../accounts/timeZone.js';
+import { accountTimeZone, knownTimeZone } from '../accounts/timeZone.js';
 import { createTenantSchema } from '../tenant/schema.js';
 import { hashPassword, verifyPassword } from './passwords.js';
 
@@ -37,10 +39,15 @@ export function hashToken(token: string): string {
 
 let dummyHash: Promise<string> | undefined;
 
+/**
+ * Makes an account, its owner and their verification link, and queues the verification email. An address that already
+ * has a person makes nothing and answers the same, so sign-up never says whether an address has an account: that
+ * address is told instead (`addressTaken`). The answer is then null.
+ */
 export async function signUp(
   deps: AuthDeps,
   input: { email: string; password: string; accountName: string; name?: string | null; timeZone?: unknown },
-): Promise<{ userId: string; accountId: string }> {
+): Promise<{ userId: string; accountId: string } | null> {
   const passwordHash = await hashPassword(input.password);
   const accountId = randomUUID();
   const userId = randomUUID();
@@ -69,12 +76,187 @@ export async function signUp(
       });
     });
   } catch (err) {
-    if (isUniqueViolation(err)) {
-      throw new AppError('conflict', 'An account with that email already exists');
-    }
-    throw err;
+    if (!isUniqueViolation(err)) throw err;
+    await addressTaken(deps, input.email);
+    return null;
   }
   return { userId, accountId };
+}
+
+/**
+ * Someone signed up with an address that already has a person. One who has joined is told so by email; one invited who
+ * never joined is sent their invitation again, since signing in or choosing a new password cannot work for them yet.
+ */
+async function addressTaken(deps: AuthDeps, email: string): Promise<void> {
+  await withTransaction(deps.pool, async (c) => {
+    const { rows } = await c.query<{ id: string; account_id: string; email: string; password_hash: string | null; account_name: string }>(
+      `select u.id, u.account_id, u.email::text as email, u.password_hash, a.name as account_name
+       from core.users u join core.accounts a on a.id = u.account_id where u.email = $1`,
+      [email],
+    );
+    const person = rows[0];
+    if (!person) return;
+    if (person.password_hash === null) {
+      await inviteAgain(c, deps.config.publicUrl, { userId: person.id, accountId: person.account_id, accountName: person.account_name });
+      return;
+    }
+    await queueMail(c, {
+      kind: 'signup-exists', accountId: person.account_id, to: person.email,
+      ...signUpExistsLetter({ publicUrl: deps.config.publicUrl, to: person.email }),
+    });
+  });
+}
+
+/**
+ * Sends a person invited who has not joined a new invitation link, in the caller's transaction; their older links stop
+ * working. Their links are taken before the person, as accepting an invitation takes them, so the two never wait on each
+ * other. A person who joined meanwhile is sent nothing. Whether it was sent.
+ */
+export async function inviteAgain(
+  c: PoolClient, publicUrl: string, who: { userId: string; accountId: string; accountName: string },
+): Promise<boolean> {
+  await c.query(
+    "update core.email_tokens set used_at = now() where user_id = $1 and purpose = 'invite' and used_at is null",
+    [who.userId],
+  );
+  const { rows } = await c.query<{ email: string }>(
+    'select email::text as email from core.users where id = $1 and password_hash is null for update',
+    [who.userId],
+  );
+  const person = rows[0];
+  if (!person) return false;
+  const token = newToken();
+  await c.query(
+    `insert into core.email_tokens (id, user_id, purpose, token_hash, expires_at)
+     values ($1, $2, 'invite', $3, now() + make_interval(days => $4))`,
+    [randomUUID(), who.userId, hashToken(token), INVITE_DAYS],
+  );
+  await queueMail(c, {
+    kind: 'invite', accountId: who.accountId, to: person.email,
+    ...inviteLetter({ publicUrl, to: person.email, accountName: who.accountName, token, days: INVITE_DAYS }),
+  });
+  return true;
+}
+
+/** No person has this id: a statement for nobody costs what it costs for someone and changes nothing. */
+const NOBODY = '00000000-0000-0000-0000-000000000000';
+
+/** Closes a person's open links of one purpose, so only the one made next works. */
+async function closeLinks(c: PoolClient, userId: string, purpose: 'verify' | 'reset'): Promise<void> {
+  await c.query(
+    'update core.email_tokens set used_at = now() where user_id = $1 and purpose = $2 and used_at is null',
+    [userId, purpose],
+  );
+}
+
+/** Emails a link to choose a new password, when the address is a person who has one. Answers nothing either way. */
+export async function forgotPassword(deps: AuthDeps, email: string): Promise<void> {
+  await withTransaction(deps.pool, async (c) => {
+    const { rows } = await c.query<{ id: string; account_id: string; email: string; password_hash: string | null }>(
+      'select id, account_id, email::text as email, password_hash from core.users where email = $1',
+      [email],
+    );
+    const person = rows[0];
+    // Nobody, or a person invited who never joined: the same statement runs and nothing is written.
+    if (!person || person.password_hash === null) {
+      await closeLinks(c, NOBODY, 'reset');
+      return;
+    }
+    await closeLinks(c, person.id, 'reset');
+    const token = newToken();
+    await c.query(
+      `insert into core.email_tokens (id, user_id, purpose, token_hash, expires_at)
+       values ($1, $2, 'reset', $3, now() + make_interval(mins => $4))`,
+      [randomUUID(), person.id, hashToken(token), RESET_MINUTES],
+    );
+    await queueMail(c, {
+      kind: 'reset', accountId: person.account_id, to: person.email,
+      ...resetLetter({ publicUrl: deps.config.publicUrl, to: person.email, token, minutes: RESET_MINUTES }),
+    });
+  });
+}
+
+/** Tells a person by email that their password was changed today, in their account's time zone. */
+async function queuePasswordLetter(c: PoolClient, publicUrl: string, who: { accountId: string; email: string }): Promise<void> {
+  const day = todayIn(await accountTimeZone(c, who.accountId), new Date());
+  await queueMail(c, { kind: 'reset', accountId: who.accountId, to: who.email, ...passwordLetter({ publicUrl, to: who.email, day }) });
+}
+
+/** Spends a reset link: the new password is set, the address counts as verified, every session of the person ends, and they are told by email. */
+export async function resetPassword(deps: AuthDeps, token: string, password: string): Promise<void> {
+  const passwordHash = await hashPassword(password);
+  await withTransaction(deps.pool, async (c) => {
+    const spent = await c.query<{ user_id: string }>(
+      `update core.email_tokens set used_at = now()
+       where token_hash = $1 and purpose = 'reset' and used_at is null and expires_at > now()
+       returning user_id`,
+      [hashToken(token)],
+    );
+    const userId = spent.rows[0]?.user_id;
+    if (!userId) throw new AppError('invalid', AUTH_MESSAGES.resetInvalid);
+    await closeLinks(c, userId, 'reset');
+    const { rows } = await c.query<{ account_id: string; email: string }>(
+      `update core.users set password_hash = $2, email_verified_at = coalesce(email_verified_at, now()) where id = $1
+       returning account_id, email::text as email`,
+      [userId, passwordHash],
+    );
+    const person = rows[0]!;
+    await c.query('delete from core.sessions where user_id = $1', [userId]);
+    await c.query('delete from core.login_failures where email = $1', [person.email]);
+    await queuePasswordLetter(c, deps.config.publicUrl, { accountId: person.account_id, email: person.email });
+  });
+}
+
+/** Changes the signed-in person's password; every session of theirs but `keepToken`'s ends, and they are told by email. */
+export async function changePassword(deps: AuthDeps, me: Me, keepToken: string, current: string, password: string): Promise<void> {
+  const wrong = () => new AppError('invalid', 'Some fields need attention', { current: AUTH_MESSAGES.currentWrong });
+  const { rows } = await deps.pool.query<{ password_hash: string | null }>(
+    'select password_hash from core.users where id = $1', [me.userId],
+  );
+  const stored = rows[0]?.password_hash;
+  if (!stored || !(await verifyPassword(stored, current))) throw wrong();
+  const passwordHash = await hashPassword(password);
+  await withTransaction(deps.pool, async (c) => {
+    // The links before the person, as a reset takes them.
+    await closeLinks(c, me.userId, 'reset');
+    // Only over the password just checked: one changed meanwhile, by a reset or another device, is not the one given.
+    const changed = await c.query(
+      'update core.users set password_hash = $2 where id = $1 and password_hash = $3',
+      [me.userId, passwordHash, stored],
+    );
+    if (changed.rowCount !== 1) throw wrong();
+    await c.query('delete from core.sessions where user_id = $1 and token_hash <> $2', [me.userId, hashToken(keepToken)]);
+    await queuePasswordLetter(c, deps.config.publicUrl, { accountId: me.accountId, email: me.email });
+  });
+}
+
+/** Emails a new verification link, when the address is a person still waiting to verify. Answers nothing either way. */
+export async function resendVerification(deps: AuthDeps, email: string): Promise<void> {
+  await withTransaction(deps.pool, async (c) => {
+    const { rows } = await c.query<{ id: string; account_id: string; email: string; waiting: boolean; account_name: string }>(
+      `select u.id, u.account_id, u.email::text as email,
+              (u.password_hash is not null and u.email_verified_at is null) as waiting, a.name as account_name
+       from core.users u join core.accounts a on a.id = u.account_id where u.email = $1`,
+      [email],
+    );
+    const person = rows[0];
+    // Nobody, a person invited who never joined, or one already verified: the same statement runs and nothing is written.
+    if (!person?.waiting) {
+      await closeLinks(c, NOBODY, 'verify');
+      return;
+    }
+    await closeLinks(c, person.id, 'verify');
+    const token = newToken();
+    await c.query(
+      `insert into core.email_tokens (id, user_id, purpose, token_hash, expires_at)
+       values ($1, $2, 'verify', $3, now() + make_interval(hours => $4))`,
+      [randomUUID(), person.id, hashToken(token), VERIFY_HOURS],
+    );
+    await queueMail(c, {
+      kind: 'verify', accountId: person.account_id, to: person.email,
+      ...verifyLetter({ publicUrl: deps.config.publicUrl, to: person.email, accountName: person.account_name, token }),
+    });
+  });
 }
 
 export async function verifyEmail(deps: AuthDeps, token: string): Promise<void> {

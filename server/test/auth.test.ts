@@ -73,8 +73,44 @@ test('email match ignores case', async () => {
   expect(login.statusCode).toBe(200);
   const dup = await h.app.inject({ method: 'POST', url: '/api/auth/signup',
     payload: { email: 'BEN@example.com', password: 'correct horse 1', accountName: 'Other' } });
-  expect(dup.statusCode).toBe(409);
-  expect(dup.json().error.message).toBe('An account with that email already exists');
+  expect([dup.statusCode, dup.json()]).toEqual([201, { ok: true }]);
+  expect((await h.pool.query("select count(*)::int as n from core.users where email = 'ben@example.com'")).rows).toEqual([{ n: 1 }]);
+  expect((await h.sentTo('Ben@Example.com')).subject).toBe('Someone tried to sign up with your address');
+});
+
+test('signing up with an address that has an account answers as for a new one, makes nothing, and tells that address', async () => {
+  const h = await makeHarness();
+  const o = await h.signUpVerified('dana@example.com', 'Calaway Farms');
+  await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: o.cookie }, payload: { email: 'sam@example.com' } });
+  const invited = (await h.sentTo('sam@example.com')).text;
+  const count = async () => (await h.pool.query('select (select count(*) from core.accounts)::int as accounts, (select count(*) from core.users)::int as users')).rows[0];
+  const before = await count();
+  const sent = h.mailer.sent.length;
+  const answers = [];
+  for (const email of ['new@example.com', 'dana@example.com', 'sam@example.com']) {
+    const r = await h.app.inject({ method: 'POST', url: '/api/auth/signup', payload: { email, password: 'correct horse 1', accountName: 'Other' } });
+    answers.push([r.statusCode, r.body]);
+  }
+  expect(new Set(answers.map((a) => JSON.stringify(a)))).toEqual(new Set([JSON.stringify([201, '{"ok":true}'])]));
+  // Only the new address made an account and a person.
+  expect(await count()).toEqual({ accounts: before.accounts + 1, users: before.users + 1 });
+  await h.mail.drain();
+  expect(h.mailer.sent.slice(sent).map((m) => [m.to, m.subject])).toEqual([
+    ['new@example.com', 'Verify your email address'],
+    ['dana@example.com', 'Someone tried to sign up with your address'],
+    ["sam@example.com", "You're invited to Calaway Farms on Shortline"],
+  ]);
+  expect((await h.sentTo('dana@example.com')).text).toMatch(/^Someone tried to sign up for Shortline with this address, but you already have an account\. Sign in here:\n\nhttp:\/\/localhost:5173\/signin\n\nIf you have forgotten your password, choose Forgot your password\? on that page\. If it was not you, nothing has changed and you can ignore this email\.\n\n--\nShortline \(http:\/\/localhost:5173\) sent this to dana@example\.com because someone tried to sign up for Shortline with this address\.$/);
+  // The person invited is sent their invitation again with a new link; the older one stops working.
+  const tokenOf = (text: string) => new URL(text.match(/https?:\S+/)![0]).searchParams.get('token');
+  const again = (await h.sentTo('sam@example.com')).text;
+  expect(tokenOf(again)).not.toBe(tokenOf(invited));
+  const accept = (token: string | null) => h.app.inject({ method: 'POST', url: '/api/auth/accept-invite', payload: { token, password: 'member password 1' } });
+  expect((await accept(tokenOf(invited))).statusCode).toBe(422);
+  expect((await accept(tokenOf(again))).statusCode).toBe(200);
+  // Joined, the same sign-up tells them they have an account.
+  await h.app.inject({ method: 'POST', url: '/api/auth/signup', payload: { email: 'sam@example.com', password: 'correct horse 1', accountName: 'Other' } });
+  expect((await h.sentTo('sam@example.com')).subject).toBe('Someone tried to sign up with your address');
 });
 
 test('/api/me without a session is 401', async () => {

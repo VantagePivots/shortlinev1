@@ -21,15 +21,15 @@ test('mail is written with its cause and sent only by the worker; a cause that i
   expect((await signup(h, 'ben@example.com')).statusCode).toBe(201);
   expect(h.mailer.sent).toEqual([]);
   expect(await rows(h)).toMatchObject([{ kind: 'verify', status: 'queued', attempts: 0 }]);
-  // The same address again is refused, and its transaction's mail goes with it.
-  expect((await signup(h, 'ben@example.com')).statusCode).toBe(409);
+  // The same address again answers as a new one would, makes nothing, and the address is told; an undone cause leaves no mail.
+  expect((await signup(h, 'ben@example.com')).statusCode).toBe(201);
   await expect(withTransaction(h.pool, async (c) => { await queueMail(c, letter); throw new Error('undone'); })).rejects.toThrow('undone');
-  expect(await rows(h)).toHaveLength(1);
-  expect(await h.mail.drain()).toBe(1);
-  expect(h.mailer.sent).toMatchObject([{ to: 'ben@example.com', subject: 'Verify your email address' }]);
+  expect(await rows(h)).toMatchObject([{ kind: 'verify' }, { kind: 'signup-exists' }]);
+  expect(await h.mail.drain()).toBe(2);
+  expect(h.mailer.sent).toMatchObject([{ to: 'ben@example.com', subject: 'Verify your email address' }, { to: 'ben@example.com', subject: 'Someone tried to sign up with your address' }]);
   expect(h.mailer.sent[0]!.text).toMatch(/^Welcome to Shortline\. Verify your email address to finish setting up Calaway Farms:\n\nhttp:\/\/localhost:5173\/verify\?token=\S+\n\nThis link works for 24 hours\.\n\n--\nShortline \(http:\/\/localhost:5173\) sent this to ben@example\.com because this address was used to sign up for Shortline\.$/);
   // Sent, the row keeps no link.
-  expect(await rows(h)).toMatchObject([{ status: 'sent', attempts: 1, body: '' }]);
+  expect(await rows(h)).toMatchObject([{ status: 'sent', attempts: 1, body: '' }, { status: 'sent', attempts: 1, body: '' }]);
   expect(await h.mail.drain()).toBe(0);
 });
 

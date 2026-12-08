@@ -34,8 +34,8 @@ function span(minutes: number): { one: boolean; text: string } {
 const inSpan = (minutes: number) => { const s = span(minutes); return s.one ? 'in an hour' : `in ${s.text}`; };
 /** `in the last hour`, `in the last 2 hours`. */
 const inTheLast = (minutes: number) => `in the last ${span(minutes).text}`;
-/** `one hour`, `2 hours`. */
-const forSpan = (minutes: number) => { const s = span(minutes); return s.one ? 'one hour' : s.text; };
+/** `one hour`, `2 hours`: how long something works, as the forgot page and the reset email say it. */
+export const forSpan = (minutes: number) => { const s = span(minutes); return s.one ? 'one hour' : s.text; };
 
 /** The forgot page's words once a link was asked for, with how long it works. */
 export const forgotSentText = (resetMinutes: number): string =>

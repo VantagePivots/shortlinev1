@@ -3,7 +3,7 @@
 create table core.mail (
   id bigint generated always as identity primary key,
   account_id uuid references core.accounts on delete cascade,     -- whose mail it is; null for none
-  kind text not null,                                             -- verify, invite, cap, trial, payment, paused, reset, notice, test
+  kind text not null,                                             -- verify, invite, signup-exists, cap, trial, payment, paused, reset, notice, test
   to_address text not null,
   subject text not null,
   body text not null,                                             -- emptied once the mail is sent or given up: it can hold a link

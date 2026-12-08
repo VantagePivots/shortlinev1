@@ -1,12 +1,16 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Me } from '@shortline/shared';
+import { AUTH_MESSAGES } from '@shortline/shared/auth';
 import { SEE_AS_HEADER } from '@shortline/shared/roles';
 import { z } from 'zod';
 import { seeAsOf, type Caller } from '../access/context.js';
 import { AppError } from '../errors.js';
 import { checkName } from '../lib/common.js';
 import { isMailAddress } from '../mail/mailer.js';
-import { getSessionUser, logIn, logOut, signUp, verifyEmail, SESSION_DAYS, type AuthDeps } from './service.js';
+import {
+  changePassword, forgotPassword, getSessionUser, logIn, logOut, resendVerification, resetPassword, signUp, verifyEmail,
+  SESSION_DAYS, type AuthDeps,
+} from './service.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -83,6 +87,14 @@ const loginBody = z.object({
   password: passwordBounds('Enter your password', 1),
 });
 
+/** Forgot and resend: an address to look up, which must be one mail can be sent to. */
+const addressBody = z.object({ email: emailField });
+const resetBody = z.object({ password: passwordField });
+const changeBody = z.object({
+  current: passwordBounds(AUTH_MESSAGES.currentWrong, 1),
+  password: passwordField,
+});
+
 export function parse<S extends z.ZodType>(schema: S, body: unknown): z.infer<S> {
   const result = schema.safeParse(body ?? {});
   if (result.success) return result.data;
@@ -122,6 +134,36 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
   app.post('/api/auth/verify', async (req, reply) => {
     const { token } = parse(verifyBody, req.body);
     await verifyEmail(deps, token);
+    return reply.status(204).send();
+  });
+
+  app.post('/api/auth/forgot', async (req, reply) => {
+    const { email } = parse(addressBody, req.body);
+    await forgotPassword(deps, email);
+    deps.mail.nudge();
+    return reply.status(202).send({ ok: true });
+  });
+
+  app.post('/api/auth/reset', async (req, reply) => {
+    const token = (req.body as { token?: unknown } | undefined)?.token;
+    if (typeof token !== 'string' || token === '') throw new AppError('invalid', AUTH_MESSAGES.resetInvalid);
+    const { password } = parse(resetBody, req.body);
+    await resetPassword(deps, token, password);
+    deps.mail.nudge();
+    return reply.status(204).send();
+  });
+
+  app.post('/api/auth/resend-verification', async (req, reply) => {
+    const { email } = parse(addressBody, req.body);
+    await resendVerification(deps, email);
+    deps.mail.nudge();
+    return reply.status(202).send({ ok: true });
+  });
+
+  app.post('/api/account/password', { preHandler: app.requireUser }, async (req, reply) => {
+    const { current, password } = parse(changeBody, req.body);
+    await changePassword(deps, req.me, req.cookies[SESSION_COOKIE]!, current, password);
+    deps.mail.nudge();
     return reply.status(204).send();
   });
 

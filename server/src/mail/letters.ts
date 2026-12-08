@@ -1,6 +1,7 @@
 // What every email of the account's own says: its subject and its text. Each ends with a blank line and `whyLine`.
 import { nextPlanText, type PausedWhy } from '@shortline/shared/billing';
 import { nextPlan, planOf, priceText, TRIAL_PLAN, type PlanId } from '@shortline/shared/plans';
+import { forSpan } from '@shortline/shared/auth';
 
 export interface Letter { subject: string; text: string }
 
@@ -119,5 +120,37 @@ export function trialLetter(a: { publicUrl: string; to: string; accountName: str
       + `The ${plan.name} plan is ${priceText(plan.monthlyCents)} a month for up to ${num(plan.records)} records, with as many people as you like.\n\n`
       + `If you do nothing, the account is paused after ${a.days === 0 ? 'today' : 'that day'}: everything stays where it is and can still be read, exported and printed, and adding payment details brings it back.\n\n`
       + whyLine(a.publicUrl, a.to, `you are the owner of the ${a.accountName} account`),
+  };
+}
+
+/** To an address that already has an account, when someone signs up with it again. */
+export function signUpExistsLetter(a: { publicUrl: string; to: string }): Letter {
+  return {
+    subject: 'Someone tried to sign up with your address',
+    text: 'Someone tried to sign up for Shortline with this address, but you already have an account. Sign in here:\n\n'
+      + `${a.publicUrl}/signin\n\nIf you have forgotten your password, choose Forgot your password? on that page. `
+      + 'If it was not you, nothing has changed and you can ignore this email.\n\n'
+      + whyLine(a.publicUrl, a.to, 'someone tried to sign up for Shortline with this address'),
+  };
+}
+
+/** A link to choose a new password, which works for `minutes` and once. */
+export function resetLetter(a: { publicUrl: string; to: string; token: string; minutes: number }): Letter {
+  return {
+    subject: 'Choose a new Shortline password',
+    text: 'Someone asked to choose a new password for the Shortline account of this address. If it was you, use this link:\n\n'
+      + `${a.publicUrl}/reset?token=${a.token}\n\nIt works for ${forSpan(a.minutes)}, and once. `
+      + 'If it was not you, nothing has changed and you can ignore this email.\n\n'
+      + whyLine(a.publicUrl, a.to, 'a new password was asked for at this address'),
+  };
+}
+
+/** Tells a person their password was changed, on `day` (`YYYY-MM-DD`, in the account's time zone). */
+export function passwordLetter(a: { publicUrl: string; to: string; day: string }): Letter {
+  return {
+    subject: 'Your Shortline password was changed',
+    text: `The password of your Shortline account was changed on ${a.day}. If it was you, there is nothing to do.\n\n`
+      + `If it was not you, choose a new password now: ${a.publicUrl}/forgot\n\n`
+      + whyLine(a.publicUrl, a.to, 'this is the address of the account whose password changed'),
   };
 }
