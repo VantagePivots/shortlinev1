@@ -1,8 +1,10 @@
 import { expect, test as base, type APIRequestContext, type Locator, type Page, type TestInfo } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { crc32, deflateSync, inflateRawSync } from 'node:zlib';
+import pg from 'pg';
 import { letThrough } from './guard.ts';
 import { csvFile, lastYearsLoads, workbookFile } from './sheets.ts';
+import { databaseUrls } from './urls.ts';
 
 /** See guard.ts for what a page may log without failing a test. */
 const test = base.extend({
@@ -3251,3 +3253,217 @@ test.describe(() => {
     await expectNoSidewaysScroll(page, info);
   });
 });
+
+/**
+ * Holds a table's records still: a connection of the test's own takes the table in share mode, so an import's records
+ * wait to be added (and the import stays `importing`) until `release`. Reads of the table go on. The run's insert waits
+ * under the server's statement time limit, so the hold is let go well inside it.
+ */
+async function holdRecords(appId: string, tableName: string): Promise<{ release: () => Promise<void> }> {
+  const client = new pg.Client({ connectionString: databaseUrls().url });
+  await client.connect();
+  try {
+    const { rows } = await client.query<{ account: string; table: string }>(
+      'select a.account_id::text as account, t.id::text as table from core.tables t join core.apps a on a.id = t.app_id where t.app_id = $1 and t.name = $2', [appId, tableName]);
+    const hex = (id: string) => id.replaceAll('-', '');
+    await client.query('begin');
+    await client.query(`lock table acct_${hex(rows[0]!.account)}.t_${hex(rows[0]!.table)} in share mode`);
+  } catch (err) {
+    await client.end();
+    throw err;
+  }
+  let released = false;
+  return {
+    release: async () => {
+      if (released) return;
+      released = true;
+      try { await client.query('commit'); } finally { await client.end(); }
+    },
+  };
+}
+
+test.describe(() => {
+  test.use({ timezoneId: middayZone() });
+
+  test('import: last year\'s loads, 4,000 lines of a workbook: 3,988 are ready and 12 are not; the 3,988 are imported, and the 12 are downloaded, fixed and imported', async ({ page, request }, info) => {
+    // A workbook of 4,000 lines is uploaded, read three times by the server and its records are counted in a report, then a second person imports as a role, in three browsers.
+    test.setTimeout(180_000);
+    await signUp(page, request, info);
+    const app = await newApp(page, info, null, 'Load sheets');
+    const bad = {
+      17: { Date: '13/45/2025' }, 301: { 'Farm Unit': 'North 4O' }, 512: { Gross: 'heavy' }, 513: { Truck: 'Truck 9' }, 1000: { Date: '10/3/25' }, 1500: { 'Farm Unit': '' },
+      2000: { Gross: '1,2,3' }, 2500: { Truck: '' }, 3000: { Date: '25/12/2025' }, 3500: { 'Farm Unit': 'North Forty' }, 3999: { Gross: 'n/a' }, 4001: { Truck: 'Truck 3' },
+    };
+    const lines = lastYearsLoads(4000, bad);
+
+    await page.getByRole('link', { name: 'Loads', exact: true }).click();
+    await press(info, page.getByRole('link', { name: 'Import records' }));
+    await page.getByLabel('File', { exact: true }).setInputFiles({ name: 'loads last year.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: workbookFile('Loads', lines) });
+    await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
+    await expect(page.getByRole('heading', { name: 'Match columns' })).toBeFocused();
+    await expect(page.getByText('loads last year.xlsx, 4,000 lines')).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Date', exact: true }).getByLabel('Goes into').locator('option:checked')).toHaveText('Date');
+    await press(info, page.getByRole('button', { name: 'Check', exact: true }));
+
+    await expect(page.getByRole('heading', { name: 'Check', exact: true })).toBeFocused();
+    await expect(page.getByText('3,988 lines are ready and 12 have problems.')).toBeVisible();
+    const problems = page.locator('.import-problems').getByRole('listitem');
+    await expect(problems).toHaveCount(12);
+    await expect(problems.nth(0)).toHaveText('Line 17: Date "13/45/2025" is not a date');
+    await expect(problems.nth(1)).toHaveText('Line 301: Farm Unit "North 4O" matches no record in Farm Units');
+    await expect(page.getByText('Line 1,500: Farm Unit: This field is required')).toBeVisible();
+    await expect(page.getByText('Line 3,000: Date "25/12/2025" is not a date: dates are read month first')).toBeVisible();
+    await expect(page.getByText('Line 4,001: Truck "Truck 3" matches no record in Trucks')).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'import-check');
+
+    // The 12 as a file, with a column that says what to fix.
+    const downloading = page.waitForEvent('download');
+    await press(info, page.getByRole('button', { name: 'Download the problem lines' }));
+    const download = await downloading;
+    expect(download.suggestedFilename()).toMatch(/^loads[ _]last[ _]year[ _]problems\.csv$/);
+    const text = (await readFile((await download.path())!)).toString('utf8');
+    const rows = text.trimEnd().split('\r\n');
+    expect(rows).toHaveLength(13);
+    expect(rows[0]).toBe('﻿Line in file,What to fix,Ticket,Date,Farm Unit,Crop,Truck,Gross,Tare,Net');
+    expect(rows[1]).toMatch(/^17,"Date ""13\/45\/2025"" is not a date",L-00016,13\/45\/2025,/);
+
+    // The ready lines are imported: all 3,988, with the four examples the app came with.
+    await press(info, page.getByRole('button', { name: 'Import the 3,988 ready records' }));
+    await expect(page.getByRole('heading', { name: 'Import finished' })).toBeFocused();
+    await expect(page.getByText('3,988 records were added to Loads.')).toBeVisible();
+    await expect(page.getByText('12 lines had problems and were not added. Download them, fix them in the file and import it again.')).toBeVisible();
+    await shot(page, info, 'import-done');
+    await page.goto(app.url);
+    await page.getByRole('link', { name: 'Open Loads by crop' }).click();
+    await expect(page.locator('.report-totals-block')).toContainText('3,992 records');
+
+    // The office fixes the 12 where they stand and imports the file it downloaded.
+    const fixed = text.replaceAll('13/45/2025', '10/13/2025').replaceAll('North 4O', 'North 40').replaceAll('North Forty', 'North 40').replaceAll('heavy', '80000')
+      .replaceAll('Truck 9', 'Truck 1').replaceAll('Truck 3', 'Truck 2').replaceAll('10/3/25', '10/3/2025').replaceAll(',"1,2,3",', ',80000,').replaceAll('25/12/2025', '12/25/2025').replaceAll('n/a', '80000')
+      .split('\r\n').map((row, i) => (i === 0 || row === '' ? row : fillBlanks(row))).join('\r\n');
+    await page.goto(app.url);
+    await page.getByRole('link', { name: 'Loads', exact: true }).click();
+    await press(info, page.getByRole('link', { name: 'Import records' }));
+    await page.getByLabel('File', { exact: true }).setInputFiles({ name: 'loads fixed.csv', mimeType: 'text/csv', buffer: Buffer.from(fixed, 'utf8') });
+    await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
+    await expect(page.getByRole('heading', { name: 'Match columns' })).toBeFocused();
+    for (const column of ['Line in file', 'What to fix']) {
+      await expect(page.getByRole('group', { name: column, exact: true }).getByLabel('Goes into').locator('option:checked')).toHaveText('Skip this column');
+    }
+    await press(info, page.getByRole('button', { name: 'Check', exact: true }));
+    await expect(page.getByText('12 lines are ready.')).toBeVisible();
+    await expect(page.getByText('Dates written like 03/04/2025 are read month first: March 4, 2025.')).toBeVisible();
+
+    // A run that takes a while: the Loads table is held, so its records wait to be added. The page left and come back to
+    // says the import is being added, and moves on by itself once it is.
+    const appId = /\/apps\/([^/?#]+)/.exec(app.url)![1]!;
+    const checkUrl = page.url();
+    const held = await holdRecords(appId, 'Loads');
+    try {
+      await press(info, page.getByRole('button', { name: 'Import the 12 ready records' }));
+      await expect(page.getByText('Importing...', { exact: true })).toBeVisible();
+      await page.goto(app.url);
+      await expect(page.getByRole('button', { name: `Rename app ${app.name}` })).toBeVisible();
+      await page.goto(checkUrl);
+      await expect(page.getByText('Importing...', { exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Import the 12 ready records' })).toHaveAttribute('aria-disabled', 'true');
+      await expectNoSidewaysScroll(page, info);
+      await shot(page, info, 'import-importing');
+    } finally {
+      await held.release();
+    }
+    await expect(page.getByRole('heading', { name: 'Import finished' })).toBeVisible();
+    await expect(page.getByText('12 records were added to Loads.')).toBeVisible();
+    await page.goto(app.url);
+    await page.getByRole('link', { name: 'Open Loads by crop' }).click();
+    await expect(page.locator('.report-totals-block')).toContainText('4,004 records');
+    await expectNoSidewaysScroll(page, info);
+
+    // A hauler whose role adds loads with Notes hidden: his file's Notes column has no field to go into, and his lines are added.
+    const tables = (await (await page.request.get(`/api/apps/${appId}/tables`)).json()) as { id: string; name: string; fields: { id: string; name: string }[] }[];
+    const loads = tables.find((t) => t.name === 'Loads')!;
+    const sees = { add: false, change: false, delete: false, export: false, fields: {}, records: null };
+    const role = await api<Made>(page, 'POST', `/api/apps/${appId}/roles`, { name: 'Hauler', tables: {
+      ...Object.fromEntries(tables.map((t) => [t.id, sees])),
+      [loads.id]: { ...sees, add: true, fields: { [loads.fields.find((f) => f.name === 'Notes')!.id]: 'hidden' } },
+    } });
+    const hauler = `hauler+${info.project.name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`;
+    await api(page, 'POST', '/api/account/invites', { email: hauler, name: 'Dale Hauler' });
+    const mail = (await (await request.get(`/api/dev/last-email?to=${encodeURIComponent(hauler)}`)).json()) as { text: string };
+    const token = new URL(mail.text.match(/https?:\S+/)![0]).searchParams.get('token');
+    expect((await request.post('/api/auth/accept-invite', { data: { token, password: PASSWORD } })).ok()).toBe(true);
+    expect((await request.post('/api/auth/logout')).status()).toBe(204);
+    const people = (await (await page.request.get('/api/account/members')).json()) as { userId: string; email: string }[];
+    await api(page, 'PUT', `/api/apps/${appId}/members/${people.find((m) => m.email === hauler)!.userId}`, { role: role.id });
+    await signInAs(page, hauler);
+    await page.goto(app.url);
+    await page.getByRole('link', { name: 'Loads', exact: true }).click();
+    await press(info, page.getByRole('link', { name: 'Import records' }));
+    const his = [['Ticket', 'Date', 'Farm Unit', 'Crop', 'Truck', 'Gross', 'Tare', 'Notes'],
+      ...['H-1', 'H-2', 'H-3'].map((ticket) => [ticket, '10/14/2025', 'South 80', 'Sweet corn', 'Truck 2', '61000', '30000', 'Wet'])];
+    await page.getByLabel('File', { exact: true }).setInputFiles({ name: 'hauler.csv', mimeType: 'text/csv', buffer: csvFile(his[0]!, his.slice(1)) });
+    await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
+    await expect(page.getByRole('heading', { name: 'Match columns' })).toBeFocused();
+    const notes = page.getByRole('group', { name: 'Notes', exact: true }).getByLabel('Goes into');
+    await expect(notes.locator('option:checked')).toHaveText('Skip this column');
+    await expect(notes.locator('option', { hasText: 'Notes' })).toHaveCount(0);
+    await press(info, page.getByRole('button', { name: 'Check', exact: true }));
+    await expect(page.getByText('3 lines are ready.')).toBeVisible();
+    await press(info, page.getByRole('button', { name: 'Import the 3 ready records' }));
+    await expect(page.getByText('3 records were added to Loads.')).toBeVisible();
+    await expectNoSidewaysScroll(page, info);
+  });
+
+  test('a new table from a spreadsheet: its columns become fields with guessed kinds, one changed and one skipped before anything is made', async ({ page, request }, info) => {
+    test.setTimeout(90_000);   // a file is uploaded, checked and imported into a table made for it; WebKit is the slow one
+    await signUp(page, request, info);
+    const app = await newApp(page, info, 'Yard');
+    const crops = ['Potatoes', 'Sweet corn', 'Wheat'];
+    const lines = Array.from({ length: 30 }, (_, i) => [
+      String(123 + i).padStart(5, '0'), `10/${(i % 28) + 1}/2025`, crops[i % 3]!, i === 10 ? 'heavy' : (20 + i / 4).toFixed(2), i % 2 ? 'yes' : 'no', i === 3 ? 'Wet, docked at the plant' : '']);
+    await press(info, page.getByRole('link', { name: 'New table from a file' }));
+    await page.getByLabel('File', { exact: true }).setInputFiles({ name: 'Deliveries 2025.csv', mimeType: 'text/csv', buffer: csvFile(['Ticket', 'Hauled', 'Crop', 'Tons', 'Paid', 'Notes'], lines) });
+    await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
+    await expect(page.getByRole('heading', { name: 'New table from a file' })).toBeFocused();
+    const column = (name: string) => page.getByRole('group', { name, exact: true });
+    // One line's Tons is a word, so the column is offered as text; the office knows it is a number.
+    for (const [name, kind] of [['Ticket', 'Text'], ['Hauled', 'Date'], ['Crop', 'Choice list'], ['Tons', 'Text'], ['Paid', 'Checkbox'], ['Notes', 'Text']]) {
+      await expect(column(name!).getByLabel('Kind').locator('option:checked')).toHaveText(kind!);
+    }
+    await page.getByLabel('Table name').fill('Deliveries');
+    await column('Tons').getByLabel('Kind').selectOption({ label: 'Number' });
+    await press(info, column('Notes').getByLabel('Skip this column'));
+    await expect(column('Notes').getByLabel('Field name')).toHaveCount(0);
+    await expectNoSidewaysScroll(page, info);
+    await shot(page, info, 'import-new-fields');
+    await press(info, page.getByRole('button', { name: 'Check', exact: true }));
+
+    await expect(page.getByText('29 lines are ready and 1 has problems.')).toBeVisible();
+    await expect(page.getByText('Dates written like 03/04/2025 are read month first: March 4, 2025.')).toBeVisible();
+    await expect(page.locator('.import-problems').getByRole('listitem')).toHaveText(['Line 12: Tons "heavy" is not a number']);
+    // Nothing is made yet.
+    const tables = await (await page.request.get(`/api/apps/${/\/apps\/([^/?#]+)/.exec(app.url)![1]}/tables`)).json() as { name: string }[];
+    expect(tables).toEqual([]);
+    await press(info, page.getByRole('button', { name: 'Import the 29 ready records' }));
+    await expect(page.getByText('29 records were added to Deliveries.')).toBeVisible();
+
+    await press(info, page.getByRole('link', { name: 'Open Deliveries' }));
+    await expect(page.getByRole('button', { name: 'Rename table Deliveries' })).toBeVisible();
+    for (const field of ['Ticket', 'Hauled', 'Crop', 'Tons', 'Paid']) await expect(page.getByRole('button', { name: `Field options for ${field}` })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Field options for Notes' })).toHaveCount(0);
+    // The ticket keeps its leading zeros: a phone pins it as the record's link, a desktop's grid shows it in a text box.
+    if (isPhone(info)) await expect(page.getByRole('link', { name: 'Open record 1', exact: true })).toHaveText('00123');
+    else await expect(page.getByLabel('Ticket for record 1', { exact: true })).toHaveValue('00123');
+    await expectNoSidewaysScroll(page, info);
+  });
+});
+
+/** A problem line of the downloaded file with its empty Farm Unit or Truck filled in: the cells are counted from the end, where no cell holds a comma. */
+function fillBlanks(row: string): string {
+  const cells = row.split(',');
+  const at = (fromEnd: number) => cells.length - fromEnd;
+  if (cells[at(6)] === '') cells[at(6)] = 'South 80';   // Farm Unit, the sixth cell from the end: Farm Unit, Crop, Truck, Gross, Tare, Net
+  if (cells[at(4)] === '') cells[at(4)] = 'Truck 2';
+  return cells.join(',');
+}
