@@ -4,15 +4,17 @@ import type { Config } from '../config.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { isUniqueViolation } from '../lib/common.js';
-import type { Mailer } from '../mail/mailer.js';
+import { verifyLetter } from '../mail/letters.js';
+import { queueMail } from '../mail/queue.js';
 import { knownTimeZone } from '../accounts/timeZone.js';
 import { createTenantSchema } from '../tenant/schema.js';
 import { hashPassword, verifyPassword } from './passwords.js';
 
 export interface AuthDeps {
   pool: Pool;
-  mailer: Mailer;
   config: Config;
+  /** The mail worker: told when a request has queued mail, so it is sent at once. */
+  mail: { nudge(): void };
 }
 
 export const SESSION_DAYS = 30;
@@ -56,6 +58,11 @@ export async function signUp(
          values ($1, $2, 'verify', $3, now() + make_interval(hours => $4))`,
         [randomUUID(), userId, hashToken(token), VERIFY_HOURS],
       );
+      // Last: the mail exists exactly when the account does, and the worker sends it.
+      await queueMail(c, {
+        kind: 'verify', accountId, to: input.email,
+        ...verifyLetter({ publicUrl: deps.config.publicUrl, to: input.email, accountName: input.accountName, token }),
+      });
     });
   } catch (err) {
     if (isUniqueViolation(err)) {
@@ -63,11 +70,6 @@ export async function signUp(
     }
     throw err;
   }
-  await deps.mailer.send({
-    to: input.email,
-    subject: 'Verify your email address',
-    text: `Welcome to Shortline. Verify your email address to finish setting up your account:\n\n${deps.config.publicUrl}/verify?token=${token}\n\nThis link works for 24 hours.`,
-  });
   return { userId, accountId };
 }
 

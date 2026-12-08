@@ -7,7 +7,8 @@ import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { createPool, type Pool } from '../src/db.js';
 import { runMigrations } from '../src/migrate.js';
-import { MemoryMailer } from '../src/mail/mailer.js';
+import { MemoryMailer, type MailMessage } from '../src/mail/mailer.js';
+import { MailWorker } from '../src/mail/queue.js';
 import { DiskFileStore, type FileStore } from '../src/files/store.js';
 import { Outbox } from '../src/automations/outbox.js';
 import { Worker } from '../src/automations/worker.js';
@@ -30,6 +31,13 @@ export interface Harness {
   outbox: Outbox;
   /** Runs the queued runs when a test calls `drain()`: it is never started, and it logs nothing. */
   worker: Worker;
+  /**
+   * Sends the queued mail through `mailer` when a test calls `drain()`: it is never started, and it logs nothing. It runs
+   * on the database's clock, the one a mail's time is written by, whatever `HarnessOptions.now` is.
+   */
+  mail: MailWorker;
+  /** Sends what is waiting, then answers the newest mail sent to the address; throws `no mail for <email>` when there is none. */
+  sentTo(email: string): Promise<MailMessage>;
   signUpVerified(email?: string, accountName?: string): Promise<{ userId: string; accountId: string; cookie: string }>;
   invitedMember(ownerCookie: string, email: string): Promise<{ userId: string; cookie: string }>;
   /**
@@ -81,7 +89,7 @@ async function dropDatabase(adminUrl: string, dbName: string): Promise<void> {
  * use one far shorter than a server may be started with. `accountFileQuotaBytes` sets ACCOUNT_FILE_QUOTA_BYTES, and
  * `files` wraps the harness's disk store, so a test can watch or break what the app does with it. `uploadIdleMs` is how
  * long an upload may wait for more of its body, and `uploadDeadlineMs` how long it may take in all. `now` is the clock
- * of the harness's worker.
+ * of the harness's worker (the automations'), not of its mail worker.
  */
 export interface HarnessOptions {
   devMode?: boolean;
@@ -146,8 +154,15 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
     const now = opts.now ?? (() => new Date());
     const quiet = { warn: () => undefined, error: () => undefined };
     const worker = new Worker({ pool, mailer, now, log: quiet, store: new RecordStore(pool, authorize, { watch: outbox, now }) });
+    const mail = new MailWorker({ pool, mailer, log: quiet });
+    const sentTo = async (email: string): Promise<MailMessage> => {
+      await mail.drain();
+      const found = mailer.sent.findLast((m) => m.to === email);
+      if (!found) throw new Error(`no mail for ${email}`);
+      return found;
+    };
     app = buildApp({
-      pool, mailer, config, files, exportDir, outbox, worker,
+      pool, mailer, config, files, exportDir, outbox, worker, mail,
       ...(opts.uploadIdleMs === undefined ? {} : { uploadIdleMs: opts.uploadIdleMs }),
       ...(opts.uploadDeadlineMs === undefined ? {} : { uploadDeadlineMs: opts.uploadDeadlineMs }),
     });
@@ -164,12 +179,13 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
       exportDir,
       outbox,
       worker,
+      mail,
+      sentTo,
       async signUpVerified(email = `owner-${randomBytes(4).toString('hex')}@example.com`, accountName = 'Test Farm') {
         const password = 'correct horse 1';
         const signup = await openApp.inject({ method: 'POST', url: '/api/auth/signup', payload: { email, password, accountName } });
         if (signup.statusCode !== 201) throw new Error(`signup failed: ${signup.body}`);
-        const mail = [...mailer.sent].reverse().find((m) => m.to === email);
-        const token = new URL(mail!.text.match(/https?:\S+/)![0]).searchParams.get('token');
+        const token = new URL((await sentTo(email)).text.match(/https?:\S+/)![0]).searchParams.get('token');
         const verify = await openApp.inject({ method: 'POST', url: '/api/auth/verify', payload: { token } });
         if (verify.statusCode !== 204) throw new Error(`verify failed: ${verify.body}`);
         const login = await openApp.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password } });
@@ -182,8 +198,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
       async invitedMember(ownerCookie: string, email: string) {
         const invite = await openApp.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: ownerCookie }, payload: { email } });
         if (invite.statusCode !== 201) throw new Error(`invite failed: ${invite.body}`);
-        const mail = [...mailer.sent].reverse().find((m) => m.to === email);
-        const token = new URL(mail!.text.match(/https?:\S+/)![0]).searchParams.get('token');
+        const token = new URL((await sentTo(email)).text.match(/https?:\S+/)![0]).searchParams.get('token');
         const accept = await openApp.inject({ method: 'POST', url: '/api/auth/accept-invite', payload: { token, password: 'member password 1' } });
         if (accept.statusCode !== 200) throw new Error(`accept failed: ${accept.body}`);
         const cookie = String(accept.headers['set-cookie']).split(';')[0]!;
@@ -200,6 +215,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
         closing ??= (async () => {
           try {
             await worker.stop();
+            await mail.stop();
             await openApp.close();
             await openEndPool();
             await dropDatabase(adminUrl, dbName);

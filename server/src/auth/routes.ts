@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { seeAsOf, type Caller } from '../access/context.js';
 import { AppError } from '../errors.js';
 import { checkName } from '../lib/common.js';
+import { isMailAddress } from '../mail/mailer.js';
 import { getSessionUser, logIn, logOut, signUp, verifyEmail, SESSION_DAYS, type AuthDeps } from './service.js';
 
 declare module 'fastify' {
@@ -31,8 +32,8 @@ const emailBounds = z.string(MESSAGES.email).trim()
   .min(1, MESSAGES.email).max(MAX_EMAIL, MESSAGES.email)
   .refine((v) => !v.includes('\0'), MESSAGES.email);
 
-/** An address someone can be sent mail at: the bounds above, an @ and no spaces. */
-export const emailField = emailBounds.refine((v) => v.includes('@') && !/\s/.test(v), MESSAGES.email);
+/** An address someone can be sent mail at: the bounds above and the mailer's own rule, so every address taken can be mailed. */
+export const emailField = emailBounds.refine(isMailAddress, MESSAGES.email);
 
 /** At most 200 characters and no NUL, on every route that takes a password. */
 const passwordBounds = (tooShort: string, minLength: number) => z.string(tooShort)
@@ -114,6 +115,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
   app.post('/api/auth/signup', async (req, reply) => {
     const body = parse(signUpBody, req.body);
     await signUp(deps, body);
+    deps.mail.nudge();
     return reply.status(201).send({ ok: true });
   });
 

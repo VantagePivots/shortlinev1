@@ -25,6 +25,7 @@ export function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps): voi
     if (!req.me.isOwner) throw new AppError('forbidden', 'Only the account owner can invite people');
     const { email, name } = parse(inviteBody, req.body);
     await inviteMember(deps, req.me.accountId, req.me.accountName, email, name ?? null);
+    deps.mail.nudge();
     return reply.status(201).send({ ok: true });
   });
 

@@ -67,7 +67,7 @@ test('an invite token cannot be used twice', async () => {
   const owner = await h.signUpVerified();
   const invite = await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: owner.cookie }, payload: { email: 'sam@example.com' } });
   expect(invite.statusCode).toBe(201);
-  const mail = h.mailer.sent.find((m) => m.to === 'sam@example.com')!;
+  const mail = await h.sentTo('sam@example.com');
   expect(mail.text).toContain('/accept-invite?token=');
   const token = new URL(mail.text.match(/https?:\S+/)![0]).searchParams.get('token');
   const first = await h.app.inject({ method: 'POST', url: '/api/auth/accept-invite', payload: { token, password: 'a long password' } });
@@ -85,7 +85,7 @@ test('an expired invite token is refused and a short password is rejected withou
   const h = await makeHarness();
   const owner = await h.signUpVerified();
   await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: owner.cookie }, payload: { email: 'sam@example.com' } });
-  const token = new URL(h.mailer.sent.find((m) => m.to === 'sam@example.com')!.text.match(/https?:\S+/)![0]).searchParams.get('token');
+  const token = new URL((await h.sentTo('sam@example.com')).text.match(/https?:\S+/)![0]).searchParams.get('token');
   const short = await h.app.inject({ method: 'POST', url: '/api/auth/accept-invite', payload: { token, password: 'short' } });
   expect(short.statusCode).toBe(422);
   expect(short.json().error.fields).toEqual({ password: 'Use at least 10 characters' });
@@ -138,20 +138,18 @@ test('members list shows the owner first and marks pending invitees, and is read
   expect(theirs.json()).toHaveLength(1);
 });
 
-test('a failed invitation email leaves nothing behind and the address can be invited again', async () => {
+test('an invitation is kept when its mail cannot be sent, and the mail is sent when the provider is back', async () => {
   const h = await makeHarness();
   const owner = await h.signUpVerified('owner@example.com');
-  const realSend = h.mailer.send.bind(h.mailer);
-  h.mailer.send = async () => { h.mailer.send = realSend; throw new Error('smtp down'); };
-
-  const failed = await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: owner.cookie }, payload: { email: 'sam@example.com' } });
-  expect(failed.statusCode).toBe(422);
-  expect(failed.json().error).toMatchObject({ code: 'invalid', message: "We couldn't send the invitation email. Try again." });
+  h.mailer.refusing.add('sam@example.com');
+  const invited = await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: owner.cookie }, payload: { email: 'sam@example.com' } });
+  expect(invited.statusCode).toBe(201);
+  expect(await h.mail.drain()).toBe(0);
   const members = await h.app.inject({ method: 'GET', url: '/api/account/members', headers: { cookie: owner.cookie } });
-  expect(members.json().map((m: { email: string }) => m.email)).toEqual(['owner@example.com']);
-
-  const member = await h.invitedMember(owner.cookie, 'sam@example.com');
-  expect(member.userId).toEqual(expect.any(String));
+  expect(members.json().map((m: { email: string; pending: boolean }) => [m.email, m.pending])).toEqual([['owner@example.com', false], ['sam@example.com', true]]);
+  h.mailer.refusing.clear();
+  await h.pool.query('update core.mail set send_after = now()');
+  expect((await h.sentTo('sam@example.com')).text).toContain('/accept-invite?token=');
 });
 
 test('an invitation email over 254 characters or containing NUL is refused, and accepting checks the password length', async () => {
@@ -163,7 +161,7 @@ test('an invitation email over 254 characters or containing NUL is refused, and 
     expect(res.json().error.fields).toEqual({ email: 'Enter a valid email address' });
   }
   await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: owner.cookie }, payload: { email: 'sam@example.com' } });
-  const mail = [...h.mailer.sent].reverse().find((m) => m.to === 'sam@example.com')!;
+  const mail = await h.sentTo('sam@example.com');
   const token = new URL(mail.text.match(/https?:\S+/)![0]).searchParams.get('token');
   const accept = await h.app.inject({ method: 'POST', url: '/api/auth/accept-invite', payload: { token, password: 'p'.repeat(201) } });
   expect(accept.statusCode).toBe(422);

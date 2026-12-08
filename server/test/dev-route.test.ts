@@ -38,12 +38,19 @@ test('the dev email route is absent unless dev mode is on, and cookies are Secur
   const email = 'owner@example.com';
   const password = 'correct horse 1';
   await h.app.inject({ method: 'POST', url: '/api/auth/signup', payload: { email, password, accountName: 'Farm' } });
-  const mail = [...h.mailer.sent].reverse().find((m) => m.to === email)!;
+  const mail = await h.sentTo(email);
   const token = new URL(mail.text.match(/https?:\S+/)![0]).searchParams.get('token');
   await h.app.inject({ method: 'POST', url: '/api/auth/verify', payload: { token } });
   const login = await h.app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password } });
   expect(login.statusCode).toBe(200);
   expect(String(login.headers['set-cookie'])).toMatch(/;\s*Secure/i);
+});
+
+test('the dev email route sends what is waiting before it answers', async () => {
+  const h = await makeHarness();
+  await h.app.inject({ method: 'POST', url: '/api/auth/signup', payload: { email: 'ben@example.com', password: 'correct horse 1', accountName: 'Farm' } });
+  const res = await get(h, 'ben@example.com');
+  expect([res.statusCode, (res.json() as { subject: string }).subject]).toEqual([200, 'Verify your email address']);
 });
 
 test('NODE_ENV=production without SHORTLINE_DEV leaves the route absent', async () => {

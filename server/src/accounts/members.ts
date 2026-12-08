@@ -3,12 +3,13 @@ import { withTransaction, type Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { isUniqueViolation } from '../lib/common.js';
 import { hashPassword } from '../auth/passwords.js';
+import { inviteLetter } from '../mail/letters.js';
+import { queueMail } from '../mail/queue.js';
 import { createSession, hashToken, INVITE_DAYS, newToken, type AuthDeps } from '../auth/service.js';
 
 export interface Member { userId: string; email: string; isOwner: boolean; pending: boolean }
 
 export const MSG_INVITE_INVALID = 'That invitation link is no longer valid';
-const MSG_INVITE_NOT_SENT = "We couldn't send the invitation email. Try again.";
 const MSG_EMAIL_TAKEN = 'Someone with that email already has a Shortline account';
 
 export async function listMembers(pool: Pool, accountId: string): Promise<Member[]> {
@@ -36,21 +37,16 @@ export async function inviteMember(
          values ($1, $2, 'invite', $3, now() + make_interval(days => $4))`,
         [randomUUID(), userId, hashToken(token), INVITE_DAYS],
       );
+      // Last: the invitation's mail exists exactly when the invitation does, and the worker sends it, trying again until
+      // the provider takes it.
+      await queueMail(c, {
+        kind: 'invite', accountId, to: email,
+        ...inviteLetter({ publicUrl: deps.config.publicUrl, to: email, accountName, token, days: INVITE_DAYS }),
+      });
     });
   } catch (err) {
     if (isUniqueViolation(err)) throw new AppError('conflict', MSG_EMAIL_TAKEN);
     throw err;
-  }
-  try {
-    await deps.mailer.send({
-      to: email,
-      subject: `You're invited to ${accountName} on Shortline`,
-      text: `You've been invited to join ${accountName} on Shortline. Choose a password to accept:\n\n${deps.config.publicUrl}/accept-invite?token=${token}\n\nThis link works for ${INVITE_DAYS} days.`,
-    });
-  } catch {
-    // Nothing was delivered, so don't leave a pending member (and a stranded address) behind.
-    await deps.pool.query('delete from core.users where id = $1 and password_hash is null', [userId]);
-    throw new AppError('invalid', MSG_INVITE_NOT_SENT);
   }
 }
 

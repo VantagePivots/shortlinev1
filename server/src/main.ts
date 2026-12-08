@@ -4,6 +4,8 @@ import { loadConfig } from './config.js';
 import { createPool, encodingProblem } from './db.js';
 import { runMigrations } from './migrate.js';
 import { ConsoleMailer } from './mail/mailer.js';
+import { MailWorker } from './mail/queue.js';
+import { SmtpMailer, smtpOptions } from './mail/smtp.js';
 import { DiskFileStore } from './files/store.js';
 import { clearExports } from './reports/export.js';
 import { SWEEP_EVERY_MS, startSweeper, sweepOnce } from './files/sweeper.js';
@@ -39,16 +41,16 @@ await runMigrations(startup);
 await startup.end();
 
 const pool = createPool(config.databaseUrl, onError, { statementTimeoutMs: config.statementTimeoutMs });
-const mailer = new ConsoleMailer();
-// What the automations' worker logs goes to the server's log once there is one, as connection errors do.
-const automations = makeAutomations({
-  pool, mailer,
-  log: {
-    warn: (details, message) => (app ? app.log.warn(details, message) : console.warn(message, details)),
-    error: (details, message) => (app ? app.log.error(details, message) : console.error(message, details)),
-  },
-});
-const server = buildApp({ pool, mailer, config, files, outbox: automations.outbox, worker: automations.worker }, { logger: true });
+// The one mailer, for the automations and the mail worker alike.
+const mailer = config.smtpUrl ? new SmtpMailer(smtpOptions(config.smtpUrl, config.mailFrom!, config.publicUrl)) : new ConsoleMailer();
+// What the workers log goes to the server's log once there is one, as connection errors do.
+const log = {
+  warn: (details: object, message: string) => (app ? app.log.warn(details, message) : console.warn(message, details)),
+  error: (details: object, message: string) => (app ? app.log.error(details, message) : console.error(message, details)),
+};
+const automations = makeAutomations({ pool, mailer, log });
+const mail = new MailWorker({ pool, mailer, log });
+const server = buildApp({ pool, mailer, config, files, outbox: automations.outbox, worker: automations.worker, mail }, { logger: true });
 app = server;
 // Folders an export left in the temporary directory when a server stopped while making it: those more than an hour
 // old are removed (a live export, this server's or another's, is seconds old). One that cannot be is logged, and the server
@@ -58,8 +60,9 @@ await clearExports(tmpdir(), { log: (code, name) => server.log.warn({ code, name
 await server.listen({ port: config.port, host: '0.0.0.0' });
 const sweeper = startSweeper((signal) => sweepOnce(pool, files, server.log, { signal }), SWEEP_EVERY_MS);
 automations.start();
+mail.start();
 stopOnSignals(process, {
   sweeper, server, pool, exit: (code) => process.exit(code),
   log: { info: (message) => server.log.info(message), error: (message) => server.log.error(message) },
-  others: [{ what: 'the automations', stop: () => automations.stop() }],
+  others: [{ what: 'the automations', stop: () => automations.stop() }, { what: 'the mail', stop: () => mail.stop() }],
 });

@@ -1,15 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
-import type { Mailer } from './mailer.js';
-
-/** A mail server did not take a mail. `permanent` is true when trying the same mail again cannot succeed. */
-export class SmtpRefused extends Error {
-  constructor(readonly reply: string, readonly permanent: boolean) { super(reply); this.name = 'SmtpRefused'; }
-}
-
-/** One mail as the mailer is given it. */
-export interface SmtpMessage { to: string; subject: string; text: string; fromName?: string }
+import { ATOM_CHARS, isMailAddress, SmtpRefused, type MailMessage, type Mailer } from './mailer.js';
 
 export interface SmtpOptions {
   host: string; port: number; secure: boolean; user: string | null; password: string | null;
@@ -64,7 +56,7 @@ export function smtpOptions(url: string, from: string, publicUrl: string): SmtpO
   }
   if (user !== null && password === null) throw new Error('SMTP_URL has a user but no password');
   if (user === null && password !== null) throw new Error('SMTP_URL has a password but no user');
-  if (!isAddress(from)) throw new Error('MAIL_FROM must be one address such as hello@example.com');
+  if (!isMailAddress(from)) throw new Error('MAIL_FROM must be one address such as hello@example.com');
   let helo: string;
   try { helo = heloName(new URL(publicUrl).hostname); } catch { throw new Error('PUBLIC_URL is not a URL'); }
   return { host, port, secure, user, password, from, helo };
@@ -78,23 +70,14 @@ function heloName(hostname: string): string {
   return kind === 4 ? `[${bare}]` : kind === 6 ? `[IPv6:${bare}]` : bare;
 }
 
-const ATOM_CHARS = "A-Za-z0-9!#$%&'*+/=?^_`{|}~\\-";
-const LABEL = '[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?';
-const ADDRESS = new RegExp(`^[${ATOM_CHARS}](?:[.${ATOM_CHARS}]*[${ATOM_CHARS}])?@${LABEL}(?:\\.${LABEL})*$`);
-
-/** One plain address, local@domain: nothing a header or a command could read as more than one. */
-function isAddress(text: string): boolean {
-  return text.length <= 254 && ADDRESS.test(text) && text.indexOf('@') <= 64 && !text.includes('..');
-}
-
 const PRINTABLE = /^[\x20-\x7e]*$/;
 const BREAKS = /[\r\n\0]/;
 const MAX_LINE = 78;
 
 /** One mail as it is handed over: headers, a blank line, the text as base64 in lines of 76. Lines end CRLF. */
-export function mimeMessage(msg: SmtpMessage, from: string, at: Date, id: string): string {
+export function mimeMessage(msg: MailMessage, from: string, at: Date, id: string): string {
   if (!PRINTABLE.test(msg.to)) throw new SmtpRefused(ADDRESS_BEYOND_ASCII, true);
-  if (!isAddress(msg.to) || !isAddress(from)) throw new SmtpRefused(NOT_AN_ADDRESS, true);
+  if (!isMailAddress(msg.to) || !isMailAddress(from)) throw new SmtpRefused(NOT_AN_ADDRESS, true);
   if (BREAKS.test(msg.subject) || BREAKS.test(msg.fromName ?? '')) throw new SmtpRefused(LINE_BREAK, true);
   const domain = from.slice(from.indexOf('@') + 1);
   const head = [
@@ -108,7 +91,8 @@ export function mimeMessage(msg: SmtpMessage, from: string, at: Date, id: string
     'Content-Transfer-Encoding: base64',
     'Auto-Submitted: auto-generated',
   ];
-  const body = Buffer.from(msg.text, 'utf8').toString('base64').match(/.{1,76}/g) ?? [];
+  // The text's lines end CRLF, whatever they were given with, as the standard's canonical form of text has them.
+  const body = Buffer.from(msg.text.replace(/\r\n|\r|\n/g, '\r\n'), 'utf8').toString('base64').match(/.{1,76}/g) ?? [];
   return `${head.join('\r\n')}\r\n\r\n${body.map((line) => `${line}\r\n`).join('')}`;
 }
 
@@ -352,7 +336,7 @@ export class SmtpMailer implements Mailer {
   constructor(private readonly options: SmtpOptions) {}
 
   /** Hands one mail over on a connection of its own. Throws `SmtpRefused` for anything but the provider taking it. */
-  async send(msg: SmtpMessage): Promise<void> {
+  async send(msg: MailMessage): Promise<void> {
     const at = (this.options.now ?? (() => new Date()))();
     const message = mimeMessage(msg, this.options.from, at, randomUUID());
     await this.converse(async (c) => {

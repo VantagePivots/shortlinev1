@@ -7,7 +7,7 @@ import { trackHarnesses, type Harness } from './harness.js';
 const makeHarness = trackHarnesses();
 const post = (h: Harness, url: string, payload: object, cookie?: string) => h.app.inject({ method: 'POST', url, payload, ...(cookie ? { headers: { cookie } } : {}) });
 const nameOf = async (h: Harness, id: string) => (await h.pool.query<{ name: string | null }>('select name from core.users where id = $1', [id])).rows[0]!.name;
-const tokenFor = (h: Harness, email: string) => new URL([...h.mailer.sent].reverse().find((m) => m.to === email)!.text.match(/https?:\S+/)![0]).searchParams.get('token');
+const tokenFor = async (h: Harness, email: string) => new URL((await h.sentTo(email)).text.match(/https?:\S+/)![0]).searchParams.get('token');
 
 test('a name is taken at sign-up, with an invitation and on joining; none is needed, and one too long is refused under name', async () => {
   const h = await makeHarness();
@@ -21,10 +21,10 @@ test('a name is taken at sign-up, with an invitation and on joining; none is nee
   expect((await post(h, '/api/account/invites', { email: 'miguel@example.com', name: 'Miguel' }, o.cookie)).statusCode).toBe(201);
   const invited = (await h.pool.query<{ id: string; name: string }>("select id, name from core.users where email = 'miguel@example.com'")).rows[0]!;
   expect(invited.name).toBe('Miguel');
-  expect((await post(h, '/api/auth/accept-invite', { token: tokenFor(h, 'miguel@example.com'), password: 'member password 1', name: 'Miguel Ortiz' })).statusCode).toBe(200);
+  expect((await post(h, '/api/auth/accept-invite', { token: await tokenFor(h, 'miguel@example.com'), password: 'member password 1', name: 'Miguel Ortiz' })).statusCode).toBe(200);
   expect(await nameOf(h, invited.id)).toBe('Miguel Ortiz');
   expect((await post(h, '/api/account/invites', { email: 'dana@example.com', name: 'Dana Reyes' }, o.cookie)).statusCode).toBe(201);
-  expect((await post(h, '/api/auth/accept-invite', { token: tokenFor(h, 'dana@example.com'), password: 'member password 1' })).statusCode).toBe(200);
+  expect((await post(h, '/api/auth/accept-invite', { token: await tokenFor(h, 'dana@example.com'), password: 'member password 1' })).statusCode).toBe(200);
   expect((await h.pool.query("select name from core.users where email = 'dana@example.com'")).rows).toEqual([{ name: 'Dana Reyes' }]);
   const long = { name: 'x'.repeat(81) };
   for (const res of [
@@ -75,7 +75,7 @@ test('a blank name is no name, a name with a control character is refused, and j
   expect((await h.pool.query("select name from core.users where email = 'null@example.com'")).rows).toEqual([{ name: null }]);
   // A refused name on joining leaves the invitation unspent and the name as it was.
   expect((await post(h, '/api/account/invites', { email: 'eve@example.com', name: 'Eve' }, o.cookie)).statusCode).toBe(201);
-  const token = tokenFor(h, 'eve@example.com');
+  const token = await tokenFor(h, 'eve@example.com');
   const long = await post(h, '/api/auth/accept-invite', { token, password: 'member password 1', name: 'é'.repeat(81) });
   expect([long.statusCode, long.json().error.fields]).toEqual([422, { name: 'Keep the name under 80 characters' }]);
   expect((await post(h, '/api/auth/accept-invite', { token, password: 'member password 1', name: ` ${'é'.repeat(80)} ` })).statusCode).toBe(200);

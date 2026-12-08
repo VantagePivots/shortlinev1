@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { loadConfig } from '../src/config.js';
-import { SMTP_TIMEOUT_MS, SmtpMailer, SmtpRefused, mimeMessage, smtpOptions, type SmtpOptions } from '../src/mail/smtp.js';
+import { SmtpRefused } from '../src/mail/mailer.js';
+import { SMTP_TIMEOUT_MS, SmtpMailer, mimeMessage, smtpOptions, type SmtpOptions } from '../src/mail/smtp.js';
 import { fakeSmtp } from './fakeSmtp.js';
 
 const ca = readFileSync(new URL('./fixtures/smtp/localhost.crt', import.meta.url));
@@ -11,6 +12,8 @@ const server = async (opts: Parameters<typeof fakeSmtp>[0] = {}) => { const s = 
 const mailer = (port: number, over: Partial<SmtpOptions> = {}) =>
   new SmtpMailer({ ...smtpOptions(`smtp://shortline:s3cret@localhost:${port}`, 'hello@shortline.test', 'https://app.shortline.test'), ca, ...over });
 const bodyOf = (data: string) => Buffer.from(data.split('\r\n\r\n')[1]!.replace(/\r\n/g, ''), 'base64').toString('utf8');
+/** A text as a mail carries it: every line ending CRLF. */
+const canonical = (text: string) => text.replace(/\r\n|\r|\n/g, '\r\n');
 
 test('the URL says where and how; one that cannot be read says so without repeating itself', () => {
   expect(smtpOptions('smtp://u%40x:p%3Aw@mail.example.com', 'hello@example.com', 'https://app.example.com/'))
@@ -30,7 +33,7 @@ test('a mail is handed over under STARTTLS after signing in: what the server was
   expect(s.data).toMatch(/^From: Shortline <hello@shortline\.test>\r\nTo: dana@example\.com\r\nSubject: Calaway Farms is paused\r\nDate: .+ \+0000\r\nMessage-ID: <[0-9a-f-]{36}@shortline\.test>\r\n/);
   expect(s.data).toContain('Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\nAuto-Submitted: auto-generated\r\n\r\n');
   // The text arrives whole, a line that is only a dot included.
-  expect(bodyOf(s.data!)).toBe(mail.text);
+  expect(bodyOf(s.data!)).toBe(canonical(mail.text));
 });
 
 test('smtps is TLS from the first byte, and LOGIN is used where PLAIN is not offered', async () => {
@@ -118,7 +121,7 @@ test('replies over several lines and in pieces are read whole, and the connectio
   const s = await server({ trickle: true, replies: { MAIL: '250-first\r\n250-second\r\n250 third', RCPT: '251 2.1.5 forwarded' } });
   await mailer(s.port).send(mail);
   expect(s.said).toContain('DATA');
-  expect(bodyOf(s.data!)).toBe(mail.text);
+  expect(bodyOf(s.data!)).toBe(canonical(mail.text));
   await vi.waitFor(async () => expect(await s.open()).toBe(0));
 });
 
@@ -180,7 +183,7 @@ test('a body with bare line feeds and carriage returns, and a header beyond ASCI
   await mailer(s.port).send({ ...mail, subject: 'Café\tdues', fromName: 'Ünit "7"', text });
   // Every line the server was sent ends CRLF: nothing in the mail can end it early or be read as a command.
   expect(s.raw.replace(/\r\n/g, '')).not.toMatch(/[\r\n]/);
-  expect(bodyOf(s.data!)).toBe(text);
+  expect(bodyOf(s.data!)).toBe(canonical(text));
   const head = s.data!.split('\r\n\r\n')[0]!;
   expect(head.split('\r\n').every((line) => /^[\x20-\x7e]*$/.test(line))).toBe(true);
   expect(s.said.filter((l) => !/^(EHLO|STARTTLS|AUTH|MAIL|RCPT|DATA|QUIT)/.test(l))).toEqual([]);

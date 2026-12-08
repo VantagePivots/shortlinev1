@@ -38,6 +38,8 @@ export interface AppDeps {
   outbox?: Outbox;
   /** The process's worker: never started here; only the dev route `settle` drains it. */
   worker?: Worker;
+  /** The process's mail worker: never started here. A route that queued mail nudges it; the dev email route drains it. */
+  mail: { nudge(): void; drain(): Promise<number> };
 }
 
 declare module 'fastify' {
@@ -98,6 +100,8 @@ export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstanc
   if (deps.config.devMode) {
     app.get('/api/dev/last-email', async (req) => {
       const to = (req.query as { to?: unknown }).to;
+      // What is waiting is sent first, so a mail queued a moment ago is there to read.
+      await deps.mail.drain();
       const sent = deps.mailer instanceof MemoryMailer ? deps.mailer.sent : undefined;
       const last = typeof to === 'string' ? sent?.findLast((m) => m.to === to) : undefined;
       if (!last) throw new AppError('not_found', 'No email for that address');

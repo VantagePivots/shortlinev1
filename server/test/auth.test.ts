@@ -11,7 +11,7 @@ test('sign up, verify, sign in, read /api/me', async () => {
   const early = await h.app.inject({ method: 'POST', url: '/api/auth/login', payload: body });
   expect(early.json().error.code).toBe('email_unverified');
   expect(early.json().error.message).toBe('Check your email to verify your address first');
-  const token = new URL(h.mailer.sent[0]!.text.match(/https?:\S+/)![0]).searchParams.get('token');
+  const token = new URL((await h.sentTo('ben@example.com')).text.match(/https?:\S+/)![0]).searchParams.get('token');
   expect((await h.app.inject({ method: 'POST', url: '/api/auth/verify', payload: { token } })).statusCode).toBe(204);
   const login = await h.app.inject({ method: 'POST', url: '/api/auth/login', payload: body });
   const cookie = login.headers['set-cookie'] as string;
@@ -38,7 +38,7 @@ test('a verify token works once', async () => {
   const h = await makeHarness();
   await h.app.inject({ method: 'POST', url: '/api/auth/signup',
     payload: { email: 'ben@example.com', password: 'correct horse 1', accountName: 'Farm' } });
-  const token = new URL(h.mailer.sent[0]!.text.match(/https?:\S+/)![0]).searchParams.get('token');
+  const token = new URL((await h.sentTo('ben@example.com')).text.match(/https?:\S+/)![0]).searchParams.get('token');
   expect((await h.app.inject({ method: 'POST', url: '/api/auth/verify', payload: { token } })).statusCode).toBe(204);
   const again = await h.app.inject({ method: 'POST', url: '/api/auth/verify', payload: { token } });
   expect(again.statusCode).toBe(422);
@@ -89,14 +89,15 @@ const signup = (h: Awaited<ReturnType<typeof makeHarness>>, payload: Record<stri
 
 test('sign-up email is trimmed, at most 254 characters and free of NUL', async () => {
   const h = await makeHarness();
-  const at254 = `${'a'.repeat(254 - '@example.com'.length)}@example.com`;
+  // 254 characters that mail can be sent to: a local part of at most 64, then the domain's labels.
+  const at254 = `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(254 - 64 - 1 - 64 - 64 - '.example.com'.length)}.example.com`;
   for (const email of [`${'a'.repeat(255 - '@example.com'.length)}@example.com`, 'ben\u0000@example.com', 'nope']) {
     const res = await signup(h, { email });
     expect(res.statusCode, email).toBe(422);
     expect(res.json().error.fields, email).toEqual({ email: 'Enter a valid email address' });
   }
   expect((await signup(h, { email: `  ${at254}  ` })).statusCode).toBe(201);
-  expect(h.mailer.sent.at(-1)!.to).toBe(at254);
+  expect((await h.sentTo(at254)).to).toBe(at254);
 });
 
 test('the business name follows the name rules', async () => {
