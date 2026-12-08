@@ -20,7 +20,9 @@ const isSeparator = (sep: string): sep is CsvSeparator => (CSV_SEPARATORS as rea
 
 /**
  * A file's bytes opened as what `format` says: a CSV file has no sheets (`[]`) and `lines(0)` is its lines, split by
- * `separator` when it is given, else by the one the file says or uses. `separator` is not read for a workbook.
+ * `separator` when it is given, else by the one the file says or uses. `separator` is not read for a workbook. Either
+ * way the lines give other requests a turn as they are read: a workbook's between the pieces of its sheet as they
+ * inflate, a CSV file's after each slice of lines (`CSV_SLICE_LINES`, `CSV_SLICE_CHARS`).
  */
 export async function openBytes(bytes: Buffer, format: ImportFormat, separator?: CsvSeparator): Promise<OpenSheet> {
   if (format === 'xlsx') return openWorkbook(bytes);
@@ -30,7 +32,7 @@ export async function openBytes(bytes: Buffer, format: ImportFormat, separator?:
     separator: isSeparator(csv.separator) ? csv.separator : null,
     async *lines(sheet: number): AsyncGenerator<SheetLine> {
       if (sheet !== 0) throw refuse(IMPORT_MESSAGES.sheet);
-      yield* csv.lines();
+      yield* csv.linesGivingWay();
     },
   };
 }

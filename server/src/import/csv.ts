@@ -236,6 +236,49 @@ function layout(text: string, given?: CsvSeparator): { sep: string; start: numbe
   return { sep: given ?? named?.sep ?? findSeparator(text, at), start };
 }
 
+/**
+ * How many lines (blank ones included) a reading that gives way reads before it lets other requests have a turn: the
+ * whole server is one event loop, and a file of 20 MB read in one go holds it for seconds.
+ */
+export const CSV_SLICE_LINES = 1_000;
+/** How much text (in characters) it reads before it gives way, whatever the number of lines: a few wide lines are a slice. */
+export const CSV_SLICE_CHARS = 262_144;
+
+/** Where a reading of the lines may give other requests a turn. */
+const GIVE_WAY = Symbol('give way');
+
+/**
+ * The lines of a CSV text from `start`, and `GIVE_WAY` after each `CSV_SLICE_LINES` lines read (blank ones included)
+ * or `CSV_SLICE_CHARS` characters, whichever comes first.
+ */
+function* scan(text: string, sep: string, start: number): Generator<SheetLine | typeof GIVE_WAY> {
+  let pos = start;
+  const ends = cellEnds(sep);
+  let line = 0;
+  let sliceLines = 0;
+  let sliceFrom = start;
+  while (pos < text.length) {
+    if (sliceLines >= CSV_SLICE_LINES || pos - sliceFrom >= CSV_SLICE_CHARS) {
+      yield GIVE_WAY;
+      sliceLines = 0;
+      sliceFrom = pos;
+    }
+    line += 1;
+    sliceLines += 1;
+    const blank = pastBlankLine(text, pos);
+    if (blank >= 0) {
+      pos = blank;   // a blank line, passed over without reading it as cells
+      continue;
+    }
+    const read = readLine(text, pos, sep, ends);
+    pos = read.next;
+    if (!isBlankLine(read.cells)) yield { line, cells: read.cells };
+  }
+}
+
+/** A turn of the event loop for everything else that is waiting. */
+const giveWay = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
 /** A CSV text opened: the separator its cells are split by, found once, and its lines. */
 export interface OpenCsv {
   /**
@@ -244,8 +287,14 @@ export interface OpenCsv {
    * there a comma is a decimal comma.
    */
   separator: string;
-  /** The lines of the text, each numbered from 1 as a spreadsheet numbers them; a line with nothing in it is not given, and keeps its number. */
+  /**
+   * The lines of the text, each numbered from 1 as a spreadsheet numbers them; a line with nothing in it is not given,
+   * and keeps its number. All in one turn of the event loop: for a text already in hand that is not a person's upload
+   * (the export's own file read back).
+   */
   lines(): Generator<SheetLine>;
+  /** The same lines, giving other requests a turn after each slice of lines read (`CSV_SLICE_LINES`, `CSV_SLICE_CHARS`): how an import reads a file. */
+  linesGivingWay(): AsyncGenerator<SheetLine>;
 }
 
 /** A CSV text opened once: its separator found, or the one given, and its lines to read as often as wanted. */
@@ -254,25 +303,18 @@ export function openCsv(text: string, separator?: CsvSeparator): OpenCsv {
   return {
     separator: sep,
     *lines(): Generator<SheetLine> {
-      let pos = start;
-      const ends = cellEnds(sep);
-      let line = 0;
-      while (pos < text.length) {
-        line += 1;
-        const blank = pastBlankLine(text, pos);
-        if (blank >= 0) {
-          pos = blank;   // a blank line, passed over without reading it as cells
-          continue;
-        }
-        const read = readLine(text, pos, sep, ends);
-        pos = read.next;
-        if (!isBlankLine(read.cells)) yield { line, cells: read.cells };
+      for (const read of scan(text, sep, start)) if (read !== GIVE_WAY) yield read;
+    },
+    async *linesGivingWay(): AsyncGenerator<SheetLine> {
+      for (const read of scan(text, sep, start)) {
+        if (read === GIVE_WAY) await giveWay();
+        else yield read;
       }
     },
   };
 }
 
-/** The lines of a CSV text, each numbered from 1 as a spreadsheet numbers them; a line with nothing in it is not given, and keeps its number. */
+/** The lines of a CSV text, each numbered from 1 as a spreadsheet numbers them; a line with nothing in it is not given, and keeps its number. All in one turn, as `OpenCsv.lines`. */
 export function readCsv(text: string): Generator<SheetLine> {
   return openCsv(text).lines();
 }

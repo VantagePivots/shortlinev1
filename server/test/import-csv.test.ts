@@ -3,9 +3,10 @@ import { buffer } from 'node:stream/consumers';
 import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
 import { writeCsv } from '../src/export/csv.js';
 import type { ExportCell } from '../src/export/rows.js';
-import { cellText, plainText } from '../src/import/cells.js';
-import { decodeText, openCsv, readCsv } from '../src/import/csv.js';
+import { cellText, plainText, type SheetLine } from '../src/import/cells.js';
+import { CSV_SLICE_CHARS, CSV_SLICE_LINES, decodeText, openCsv, readCsv } from '../src/import/csv.js';
 import { KindGuess } from '../src/import/guess.js';
+import { openBytes } from '../src/import/sheet.js';
 import { readNumber } from '../src/import/values.js';
 
 const lines = (text: string) => [...readCsv(text)].map((l) => [l.line, ...l.cells.map(cellText)]);
@@ -247,4 +248,46 @@ test('a 20 MB line of separators and white space past the most columns is a blan
   expect(thrown(() => lines(`${', '.repeat(300)}\u00a0x`))).toMatchObject({ message: IMPORT_MESSAGES.tooManyColumns });
   // White space up to the 200th column is text, as it always was; past it, any white space (a no-break space too) is nothing.
   expect(lines(`a${', '.repeat(300)}\u00a0\n`)[0]).toHaveLength(IMPORT_LIMITS.maxColumns + 1);
+});
+
+test('a CSV file read for an import gives other requests a turn after each slice of lines read, blank ones included, and after each slice of text', async () => {
+  // A ticker that counts the turns other work was given while the file was read.
+  let turns = 0;
+  let ticking = true;
+  const tick = () => {
+    turns += 1;
+    if (ticking) setImmediate(tick);
+  };
+  setImmediate(tick);
+  /** The turns counted when each line came, and in all. */
+  const read = async (lines: AsyncGenerator<SheetLine>) => {
+    const from = turns;
+    const at: number[] = [];
+    for await (const _ of lines) at.push(turns - from);
+    return { at, all: turns - from };
+  };
+  try {
+    // 5,000 lines: within each run of `CSV_SLICE_LINES` lines another request had a turn; the same through the import's own opening.
+    const text = 'Ticket,Net\n'.repeat(5_000);
+    for (const lines of [openCsv(text).linesGivingWay(), (await openBytes(Buffer.from(text), 'csv')).lines(0)]) {
+      const { at } = await read(lines);
+      expect(at).toHaveLength(5_000);
+      const stalled = at.findIndex((t, i) => i + CSV_SLICE_LINES < at.length && at[i + CSV_SLICE_LINES]! <= t);
+      expect(stalled).toBe(-1);
+    }
+    // 10,000 lines of one space: no line is given, yet a turn came after each slice read.
+    expect((await read(openCsv(' \n'.repeat(10_000)).linesGivingWay())).all).toBeGreaterThanOrEqual(10_000 / CSV_SLICE_LINES - 1);
+    // Ten lines of 300,000 characters each: a turn between every two lines, since each is past a slice of text.
+    const wide = `${Array.from({ length: 10 }, () => 'x'.repeat(30_000)).join(',')}\n`.repeat(10);
+    const { at } = await read(openCsv(wide).linesGivingWay());
+    expect(at.every((t, i) => i === 0 || t > at[i - 1]!)).toBe(true);
+    expect(CSV_SLICE_CHARS).toBeLessThan(300_000);
+    // Given way or not, the lines are the same.
+    const plain = [...openCsv('a,b\n\n"c\nd",e\n').lines()];
+    const slices: SheetLine[] = [];
+    for await (const l of openCsv('a,b\n\n"c\nd",e\n').linesGivingWay()) slices.push(l);
+    expect(slices).toEqual(plain);
+  } finally {
+    ticking = false;
+  }
 });
