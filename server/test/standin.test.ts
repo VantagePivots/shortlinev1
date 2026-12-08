@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { BadDelivery, CHECKOUT_MARK, ProviderDown, signatureFor, signedBy } from '../src/billing/provider.js';
 import { StandinProvider } from '../src/billing/standin.js';
 import { trackHarnesses } from './harness.js';
@@ -183,6 +184,18 @@ test('a delivery is the stand-in’s only with its signature over the bytes as t
     expect(() => s.p.readEvent(bytes, signatureFor(bytes, 'standin-secret', NOW), NOW)).toThrow(BadDelivery);
   }
   expect(s.p.readEvent(raw, signatureFor(raw, 'standin-secret', NOW), NOW)).toEqual({ id: 'se_1', type: 'payment.paid', subscriptionId: 'ss_1', checkoutId: null });
+});
+
+test('a delivery’s time is whole seconds of at most 12 digits: a 12-digit one is read and refused by the tolerance, a 13-digit one is unreadable', () => {
+  const raw = Buffer.from('{"id":"se_1"}');
+  const twelve = new Date(999_999_999_999_000);
+  const header12 = signatureFor(raw, 'k', twelve);
+  expect(header12).toMatch(/^t=999999999999,/);
+  // Read: it fits when `now` is that time, and when the tolerance reaches it; far from `now` it is refused for its age alone.
+  expect([signedBy(raw, header12, 'k', twelve), signedBy(raw, header12, 'k', NOW), signedBy(raw, header12, 'k', NOW, Number.MAX_SAFE_INTEGER)]).toEqual([true, false, true]);
+  // Thirteen digits, signed correctly, are refused as unreadable whatever the tolerance.
+  const sig13 = createHmac('sha256', 'k').update('1000000000000.').update(raw).digest('hex');
+  expect(signedBy(raw, `t=1000000000000,v1=${sig13}`, 'k', NOW, Number.MAX_SAFE_INTEGER)).toBe(false);
 });
 
 test('its pages work with no script, at a thumb’s size, and escape what they are given', async () => {

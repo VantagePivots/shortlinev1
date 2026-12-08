@@ -95,8 +95,9 @@ export function signedBy(raw: Buffer, header: string | undefined, secret: string
     if (key === 't') times.push(value);
     else if (key === 'v1') signatures.push(value);
   }
-  // One time, written as whole seconds; more than one could be read two ways, so it is none.
-  if (times.length !== 1 || !/^\d{1,15}$/.test(times[0]!)) return false;
+  // One time, written as whole seconds (at most 12 digits, far past any date this product will see, and exact as a number);
+  // more than one could be read two ways, so it is none.
+  if (times.length !== 1 || !/^\d{1,12}$/.test(times[0]!)) return false;
   const seconds = times[0]!;
   if (Math.abs(now.getTime() / 1000 - Number(seconds)) > toleranceSeconds) return false;
   const expected = hmacOf(raw, seconds, secret);
