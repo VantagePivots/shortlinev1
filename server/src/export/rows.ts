@@ -21,10 +21,20 @@ const EXACT_DIGITS = 15;
 const EMPTY: ExportCell = { t: 'empty' };
 const text = (v: string): ExportCell => (v === '' ? EMPTY : { t: 'text', v });
 
-/** Decimal text without the zeros at the end of its fraction, nor a point with nothing after it: `1250.500000` is `1250.5`. */
+const ZERO = 0x30;
+const POINT = 0x2e;
+
+/**
+ * Decimal text without the zeros at the end of its fraction, nor a point with nothing after it: `1250.500000` is
+ * `1250.5`. The zeros are counted back from the end by hand, each looked at once, so a long run of them that does not
+ * reach the end (a file's own text can be one) costs no more than its length.
+ */
 export function trimNumber(value: string): string {
   if (!value.includes('.')) return value;
-  const trimmed = value.replace(/0+$/, '').replace(/\.$/, '');
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === ZERO) end -= 1;
+  if (end > 0 && value.charCodeAt(end - 1) === POINT) end -= 1;
+  const trimmed = value.slice(0, end);
   return trimmed === '-0' ? '0' : trimmed;
 }
 

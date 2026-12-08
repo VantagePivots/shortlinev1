@@ -24,6 +24,32 @@ test('a number is written as the decimal text it is; one of more than 15 signifi
   expect(cellOf('1250.500000', 'number')).toEqual(number('1250.5'));
 });
 
+test('trailing zeros come off in one pass from the end, however many there are: no pattern is run over the text, and each character at its end is looked at once', () => {
+  const zeros = '0'.repeat(32_000);
+  // A minus, a digit, a point and 32,000 zeros; the same with a last digit that is not a zero; and a negative zero.
+  const inputs = [`-1.${zeros}`, `-1.${zeros}1`, `-0.${zeros}`];
+  const patterns = vi.spyOn(RegExp.prototype, 'exec');
+  const looks = vi.spyOn(String.prototype, 'charCodeAt');
+  let results: string[];
+  let patternCalls: number;
+  let lookCalls: number;
+  try {
+    results = inputs.map(trimNumber);
+  } finally {
+    patternCalls = patterns.mock.calls.length;
+    lookCalls = looks.mock.calls.length;
+    patterns.mockRestore();
+    looks.mockRestore();
+  }
+  expect(results.map((r) => (r.length > 20 ? `${r.slice(0, 4)}…${r.slice(-2)} (${r.length})` : r)))
+    .toEqual(['-1', `-1.0…01 (${zeros.length + 4})`, '0']);
+  expect(patternCalls).toBe(0);
+  // Each zero and the point of the first and third, and the last digit of the second, at most twice over.
+  expect(lookCalls).toBeLessThanOrEqual(2 * (2 * zeros.length + 5));
+  expect(['1250.500000', '30000.000000', '0.000000', '-0.100000', '1250', '0.000001', '0.', '-0.0', '100', '-.0', '.000'].map(trimNumber))
+    .toEqual(['1250.5', '30000', '0', '-0.1', '1250', '0.000001', '0', '0', '100', '-', '']);
+});
+
 test('a person\'s cell is their name, and a summary grouped by a person writes the names', () => {
   const dana = '0b9d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
   expect([cellOf({ id: dana, label: 'Dana Reyes' }, 'user'), cellOf({ id: dana, label: '=HYPERLINK("x")' }, 'user'), cellOf(null, 'user')])
