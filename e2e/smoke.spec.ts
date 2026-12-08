@@ -2335,9 +2335,16 @@ test.describe(() => {
     await press(info, page.getByRole('button', { name: `See the app as ${longName}`, exact: true }));
     await expect(page.getByRole('heading', { level: 1, name: 'Shop' })).toBeFocused();
     if (isPhone(info)) await expectTwoRowBanner(page, info, banner);
-    // A design page by its address reads nothing of the app while seeing, so nothing can end it before the owner acts.
+    // A design page by its address reads nothing of the app's design while seeing, so nothing can end it before the owner acts.
+    const designReads: string[] = [];
+    const noteDesignRead = (req: { url(): string }) => {
+      if (/\/api\/apps\/[^/]+\/(members|roles)$/.test(new URL(req.url()).pathname)) designReads.push(req.url());
+    };
+    page.on('request', noteDesignRead);
     await page.goto(`/apps/${made.app}/people`);
     await expect(page.getByText("This page doesn't exist or you don't have access to it.")).toBeVisible();
+    page.off('request', noteDesignRead);
+    expect(designReads).toEqual([]);
     await asOwner('DELETE', `/api/roles/${long.id}`);
     await press(info, page.getByRole('link', { name: 'Back to your apps', exact: true }));
     await press(info, page.getByRole('link', { name: 'Shop', exact: true }));
