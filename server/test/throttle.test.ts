@@ -15,7 +15,7 @@ const refused = (words: string) => [429, { error: { code: 'rate_limited', messag
 const answer = (r: { statusCode: number; json(): unknown }) => [r.statusCode, r.json()];
 
 test('the limits are stated once, and their words say them', () => {
-  expect(Object.values(THROTTLES).map((t) => [t.what, t.limit, t.minutes])).toEqual([['signup-net', 10, 60], ['verify-mail', 3, 60], ['reset-mail', 3, 60], ['invite-account', 20, 60], ['invite-address', 3, 1440], ['invite-signup', 3, 1440]]);
+  expect(Object.values(THROTTLES).map((t) => [t.what, t.limit, t.minutes])).toEqual([['signup-net', 10, 60], ['verify-mail', 3, 60], ['reset-mail', 3, 60], ['invite-account', 20, 60], ['invite-address', 3, 1440], ['invite-signup', 3, 1440], ['billing-checkout', 10, 60]]);
   expect([THROTTLES.verifyMail.words === THROTTLE_MESSAGES.verifyMail, THROTTLES.resetMail.words === THROTTLE_MESSAGES.resetMail, THROTTLES.signUpNet.words === THROTTLE_MESSAGES.signUp, THROTTLES.inviteAccount.words.includes('20 invitations'), THROTTLES.inviteAddress.words.includes('three times'), THROTTLES.inviteSignUp.words === THROTTLES.inviteAddress.words]).toEqual([true, true, true, true, true, true]);
 });
 
