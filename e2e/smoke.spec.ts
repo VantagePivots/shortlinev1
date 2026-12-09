@@ -3113,6 +3113,8 @@ test.describe(() => {
     // The new load is in this month's summary under its farm unit: 31,380 and 30,120 lb.
     await openReport(page, info, app.url, 'Loads this month by farm unit');
     await expect(page.getByRole('row', { name: /South 80/ }).getByRole('cell', { name: '61500', exact: true })).toBeVisible();
+    // The tons are the loads' tons added up: 15.69 and 15.06.
+    await expect(page.getByRole('row', { name: /South 80/ }).getByRole('cell', { name: '30.75', exact: true })).toBeVisible();
     // The ticket photo was saved with the load.
     await openReport(page, info, app.url, 'Loads this month');
     await inMain(page).getByRole('link', { name: /^Open T-1004\b/ }).click();

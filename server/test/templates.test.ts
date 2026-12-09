@@ -186,13 +186,14 @@ test('Farm units and yield in its second season: last season\'s harvest is out o
 
 test('Load sheets: net is worked out, loads this month by farm unit and by month are what the scale said, and the entry form saves a load', async () => {
   const m = await make('load-sheets');
-  expect(await m.rows('Loads', ['Ticket', 'Date', 'Farm unit', 'Crop', 'Truck', 'Net (lb)'])).toEqual([
-    ['T-1001', '2026-12-08', 'North 40', 'Potatoes', 'Truck 1', 50120], ['T-1002', '2026-12-08', 'North 40', 'Potatoes', 'Truck 2', 49380],
-    ['T-1003', '2026-12-08', 'South 80', 'Sweet corn', 'Truck 1', 31380], ['T-0988', '2026-11-20', 'South 80', 'Sweet corn', 'Truck 2', 28840]]);
-  expect(await m.rows('Farm Units', ['Name', 'Loads', 'Net hauled (lb)'])).toEqual([['North 40', 2, 99500], ['South 80', 2, 60220]]);
-  expect(await m.summaryOfReport('Loads this month by farm unit')).toEqual({ groups: [['North 40', 2, '99500', '49750'], ['South 80', 1, '31380', '31380']], total: [3, '130880', '43626.6667'] });
+  expect(await m.rows('Loads', ['Ticket', 'Date', 'Farm unit', 'Crop', 'Truck', 'Net (lb)', 'Net (tons)'])).toEqual([
+    ['T-1001', '2026-12-08', 'North 40', 'Potatoes', 'Truck 1', 50120, 25.06], ['T-1002', '2026-12-08', 'North 40', 'Potatoes', 'Truck 2', 49380, 24.69],
+    ['T-1003', '2026-12-08', 'South 80', 'Sweet corn', 'Truck 1', 31380, 15.69], ['T-0988', '2026-11-20', 'South 80', 'Sweet corn', 'Truck 2', 28840, 14.42]]);
+  // Weights are kept in pounds; a farm unit's tons are its pounds total over 2,000, not a sum of rounded loads.
+  expect(await m.rows('Farm Units', ['Name', 'Loads', 'Net hauled (lb)', 'Net hauled (tons)'])).toEqual([['North 40', 2, 99500, 49.75], ['South 80', 2, 60220, 30.11]]);
+  expect(await m.summaryOfReport('Loads this month by farm unit')).toEqual({ groups: [['North 40', 2, '99500', '49750', '49.75'], ['South 80', 1, '31380', '31380', '15.69']], total: [3, '130880', '43626.6667', '65.44'] });
   expect(await m.summaryOfReport('Loads by month')).toEqual({ groups: [['November 2026', 1, '28840'], ['December 2026', 3, '130880']], total: [4, '159720'] });
-  expect(await m.summaryOfReport('Loads by crop')).toEqual({ groups: [['Potatoes', 2, '99500'], ['Sweet corn', 2, '60220']], total: [4, '159720'] });
+  expect(await m.summaryOfReport('Loads by crop')).toEqual({ groups: [['Potatoes', 2, '99500', '49.75'], ['Sweet corn', 2, '60220', '30.11']], total: [4, '159720', '79.86'] });
   const month = await m.listOf('Loads this month');
   const loads = m.tables.get('Loads')!;
   expect([month.total, month.totals, month.records.map((r) => r.values[m.id(loads, 'Ticket')])]).toEqual([3, ['130880'], ['T-1001', 'T-1002', 'T-1003']]);
@@ -202,6 +203,17 @@ test('Load sheets: net is worked out, loads this month by farm unit and by month
   const saved = await createThroughForm(m.h.pool, m.store, m.ctx, m.forms.get('Load entry')!,
     { [m.id(loads, 'Farm unit')]: unit.id, [m.id(loads, 'Truck')]: truck.id, [m.id(loads, 'Gross (lb)')]: '80000', [m.id(loads, 'Tare (lb)')]: '30000' });
   expect(saved.values[m.id(loads, 'Net (lb)')]).toBe(50000);
+  expect(saved.values[m.id(loads, 'Net (tons)')]).toBe(25);
+  // A load of 80,140 lb gross and 30,020 lb tare is 50,120 lb and 25.06 tons.
+  const odd = await createThroughForm(m.h.pool, m.store, m.ctx, m.forms.get('Load entry')!,
+    { [m.id(loads, 'Farm unit')]: unit.id, [m.id(loads, 'Truck')]: truck.id, [m.id(loads, 'Gross (lb)')]: '80140', [m.id(loads, 'Tare (lb)')]: '30020' });
+  expect([odd.values[m.id(loads, 'Net (lb)')], odd.values[m.id(loads, 'Net (tons)')]]).toEqual([50120, 25.06]);
+  // The farm unit's tons follow its pounds total (99,500 + 50,000 + 50,120 = 199,620 lb is 99.81 tons).
+  expect(await m.rows('Farm Units', ['Name', 'Net hauled (lb)', 'Net hauled (tons)'])).toEqual([['North 40', 199620, 99.81], ['South 80', 60220, 30.11]]);
+  // The entry form shows the net in pounds and then in tons.
+  const form = (await readForm(m.h.pool, m.store, m.ctx, m.forms.get('Load entry')!)).form;
+  expect(form.fields.map((e) => loads.fields.find((x) => x.id === e.fieldId)!.name)).toEqual(
+    ['Farm unit', 'Crop', 'Truck', 'Ticket', 'Gross (lb)', 'Tare (lb)', 'Net (lb)', 'Net (tons)', 'Ticket photo', 'Date']);
 });
 
 /** Midday UTC on each day where a day counted from today most easily lands in a month or a year it should not. */
