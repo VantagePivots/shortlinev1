@@ -72,12 +72,18 @@ export async function newApp(page: Page, info: TestInfo, name: string | null, te
   return { name: made, url: page.url() };
 }
 
-/** Every control a locator finds is a full tap target, and it finds some. */
+/** The least height of a control on this screen: 36 px at a desk with a fine pointer, a full 48 px tap target everywhere else. */
+export async function tapMin(page: Page): Promise<number> {
+  return (await page.evaluate(() => window.matchMedia('(min-width: 1024px) and (pointer: fine)').matches)) ? 36 : 48;
+}
+
+/** Every control a locator finds is a full tap target (36 px at a desk with a fine pointer), and it finds some. */
 export async function expectTall(controls: Locator) {
   // A page drawn after a read has them once it has been read.
   await expect(controls.first()).toBeVisible();
   expect(await controls.count()).toBeGreaterThan(0);
-  for (const control of await controls.all()) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+  const min = await tapMin(controls.first().page());
+  for (const control of await controls.all()) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(min);
 }
 
 /**
@@ -111,3 +117,9 @@ export async function pick(page: Page, info: TestInfo, field: string, record: st
   await press(info, page.locator('.link-results').getByRole('button', { name: record, exact: true }));
   await expect(page.getByRole('group', { name: field }).getByRole('link', { name: record })).toBeVisible();
 }
+
+/** The page's own area, apart from the band and the rail of an app's pages at a desk: a locator that names something on the page is made here so it never finds a link of the rail of the same name. */
+export const inMain = (page: Page): Locator => page.getByRole('main');
+
+/** The rail down the side of an app's pages, at desk width only. */
+export const appRail = (page: Page): Locator => page.getByRole('navigation', { name: 'This app' });

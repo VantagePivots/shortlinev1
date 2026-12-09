@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { crc32, deflateSync, inflateRawSync } from 'node:zlib';
 import pg from 'pg';
 import { letThrough } from './guard.ts';
-import { PASSWORD, expectNoSidewaysScroll, expectTall, isPhone, newApp, pick, press, shot, signUp } from './steps.ts';
+import { PASSWORD, appRail, expectNoSidewaysScroll, expectTall, inMain, isPhone, tapMin, newApp, pick, press, shot, signUp } from './steps.ts';
 import { csvFile, lastYearsLoads, workbookFile } from './sheets.ts';
 import { databaseUrls } from './urls.ts';
 
@@ -55,7 +55,7 @@ async function newTable(page: Page, info: TestInfo, name: string) {
   await page.getByRole('button', { name: 'New table' }).click();
   await page.getByLabel('Table name').fill(name);
   await page.getByRole('button', { name: 'Create' }).click();
-  await page.getByRole('link', { name, exact: true }).click();
+  await inMain(page).getByRole('link', { name, exact: true }).click();
   await expect(page.getByRole('button', { name: `Rename table ${name}` })).toBeVisible();
   await expectNoSidewaysScroll(page, info);
 }
@@ -81,8 +81,8 @@ async function accountId(page: Page): Promise<string> {
 
 /** Opens the nth record (from 1) of the table on screen: a phone has the pinned link, a desktop the Open link of the row. */
 async function openRecord(page: Page, info: TestInfo, n: number) {
-  if (isPhone(info)) await page.getByRole('link', { name: `Open record ${n}` }).click();
-  else await page.getByRole('link', { name: 'Open', exact: true }).nth(n - 1).click();
+  if (isPhone(info)) await inMain(page).getByRole('link', { name: `Open record ${n}` }).click();
+  else await inMain(page).getByRole('link', { name: 'Open', exact: true }).nth(n - 1).click();
   await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
 }
 
@@ -127,7 +127,7 @@ test('sign up, build the Equipment table, add and edit a record', async ({ page,
 
   if (isPhone(info)) {
     // A tap on any cell of a row opens that row's record; nothing lies over the grid, so no forced click.
-    await expect(page.getByRole('link', { name: 'Open record 2' })).toHaveText('Kubota M7');
+    await expect(inMain(page).getByRole('link', { name: 'Open record 2' })).toHaveText('Kubota M7');
     await page.getByRole('row').nth(2).getByRole('cell', { name: '2015', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
     await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Kubota M7');
@@ -137,10 +137,10 @@ test('sign up, build the Equipment table, add and edit a record', async ({ page,
 
   // Open the first record and change the year.
   if (isPhone(info)) {
-    await expect(page.getByRole('link', { name: 'Open record 1' })).toHaveText('JD 8245R');
-    await page.getByRole('link', { name: 'Open record 1' }).click();
+    await expect(inMain(page).getByRole('link', { name: 'Open record 1' })).toHaveText('JD 8245R');
+    await inMain(page).getByRole('link', { name: 'Open record 1' }).click();
   } else {
-    await page.getByRole('link', { name: 'Open', exact: true }).first().click();
+    await inMain(page).getByRole('link', { name: 'Open', exact: true }).first().click();
   }
   await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
   await expect(page.getByLabel('Year', { exact: true })).toHaveValue('2019');
@@ -154,7 +154,7 @@ test('sign up, build the Equipment table, add and edit a record', async ({ page,
   await page.reload();
   await expectNoSidewaysScroll(page, info);
   if (isPhone(info)) {
-    await expect(page.getByRole('link', { name: 'Open record 1' })).toHaveText('JD 8245R');
+    await expect(inMain(page).getByRole('link', { name: 'Open record 1' })).toHaveText('JD 8245R');
     await expect(page.getByRole('cell', { name: '2020', exact: true })).toBeVisible();
     await expect(page.getByRole('cell', { name: 'Active', exact: true })).toBeVisible();
   } else {
@@ -193,14 +193,14 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
   await newTable(page, info, 'Equipment');
   await addField(page, info, { name: 'Name', kind: 'Text', required: true });
   await addField(page, info, { name: 'Serial number', kind: 'Text' });
-  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
   await newTable(page, info, 'Work Orders');
   await addField(page, info, { name: 'Title', kind: 'Text', required: true });
   await addField(page, info, { name: 'Cost', kind: 'Number' });
   await addField(page, info, { name: 'Equipment', kind: 'Link to another table', selects: { 'Table to link to': 'Equipment' } });
   await addField(page, info, { name: 'Serial number', kind: 'Lookup', selects: { 'Link field': 'Equipment', 'Field to show': 'Serial number' } });
-  await page.getByRole('link', { name: 'Back to tables' }).click();
-  await page.getByRole('link', { name: 'Equipment', exact: true }).click();
+  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
+  await inMain(page).getByRole('link', { name: 'Equipment', exact: true }).click();
   const rollup = { 'Table that links here': 'Work Orders', 'Link field': 'Equipment' };
   await addField(page, info, { name: 'Work orders', kind: 'Rollup', selects: { ...rollup, Function: 'Count' } });
 
@@ -236,7 +236,7 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
   await expect(page.getByLabel('Work orders', { exact: true })).toHaveText('2');
 
   // A rollup added once the work orders exist shows its value straight away, in the grid and on the machine's page.
-  await page.getByRole('link', { name: 'Back to Equipment' }).click();
+  await inMain(page).getByRole('link', { name: 'Back to Equipment' }).click();
   await addField(page, info, { name: 'Total cost', kind: 'Rollup', selects: { ...rollup, Function: 'Sum', 'Field to total': 'Cost' } });
   await expect(page.getByRole('row').nth(1).getByRole('cell', { name: '1550.5', exact: true })).toBeVisible();
   await openRecord(page, info, 1);
@@ -260,8 +260,8 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
 
   // A third work order picks the machine by searching.
   await page.goto('/apps');
-  await page.getByRole('link', { name: 'Shop', exact: true }).click();
-  await page.getByRole('link', { name: 'Work Orders', exact: true }).click();
+  await inMain(page).getByRole('link', { name: 'Shop', exact: true }).click();
+  await inMain(page).getByRole('link', { name: 'Work Orders', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
   await page.getByRole('button', { name: 'New record' }).click();
   await page.getByLabel('Title', { exact: true }).fill('Grease');
@@ -291,7 +291,7 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
 
   if (isPhone(info)) {
     // The grid is read-only on a phone: the link shows as text in the row.
-    await expect(page.getByRole('link', { name: 'Open record 3' })).toHaveText('Grease');
+    await expect(inMain(page).getByRole('link', { name: 'Open record 3' })).toHaveText('Grease');
     await expect(page.getByRole('row').nth(3).getByRole('cell', { name: 'JD 8245R', exact: true })).toBeVisible();
   } else {
     await expect(page.getByRole('group', { name: 'Equipment for record 3' }).getByRole('link', { name: 'JD 8245R' })).toBeVisible();
@@ -345,7 +345,7 @@ test('loads named by their ticket: choosing the field records are named by', asy
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page).toHaveURL(/\/tables\/[^/]+$/);
   }
-  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
   await newTable(page, info, 'Deliveries');
   await addField(page, info, { name: 'Note', kind: 'Text' });
   await addField(page, info, { name: 'Load', kind: 'Link to another table', selects: { 'Table to link to': 'Loads' } });
@@ -361,8 +361,8 @@ test('loads named by their ticket: choosing the field records are named by', asy
 
   // Name the loads by their ticket from the Ticket field's menu.
   await page.goto('/apps');
-  await page.getByRole('link', { name: 'Shop', exact: true }).click();
-  await page.getByRole('link', { name: 'Loads', exact: true }).click();
+  await inMain(page).getByRole('link', { name: 'Shop', exact: true }).click();
+  await inMain(page).getByRole('link', { name: 'Loads', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
   await page.getByRole('button', { name: 'Field options for Ticket' }).click();
   const menu = page.getByRole('dialog', { name: 'Field options for Ticket' });
@@ -378,15 +378,15 @@ test('loads named by their ticket: choosing the field records are named by', asy
   if (isPhone(info)) {
     // On a phone the pinned first column is the record name.
     await expect(page.getByRole('columnheader').first()).toHaveText(/^Ticket/);
-    await expect(page.getByRole('link', { name: 'Open record 1' })).toHaveText('T-100');
-    await expect(page.getByRole('link', { name: 'Open record 2' })).toHaveText('T-101');
+    await expect(inMain(page).getByRole('link', { name: 'Open record 1' })).toHaveText('T-100');
+    await expect(inMain(page).getByRole('link', { name: 'Open record 2' })).toHaveText('T-101');
     await expectNoSidewaysScroll(page, info);
     await shot(page, info, 'loads-table');
   }
 
   // A new delivery now picks its load by ticket.
-  await page.getByRole('link', { name: 'Back to tables' }).click();
-  await page.getByRole('link', { name: 'Deliveries', exact: true }).click();
+  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
+  await inMain(page).getByRole('link', { name: 'Deliveries', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Rename table Deliveries' })).toBeVisible();
   await page.getByRole('button', { name: 'New record' }).click();
   const search = page.getByLabel('Search for Load');
@@ -428,11 +428,11 @@ test('formulas: service due dates, work order totals, and loads named by date an
   await expect(page.getByLabel('Overdue', { exact: true })).toHaveText('Yes');
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'formula-service-due');
-  await page.getByRole('link', { name: 'Back to Equipment' }).click();
+  await inMain(page).getByRole('link', { name: 'Back to Equipment' }).click();
   await openRecord(page, info, 2);
   await expect(page.getByLabel('Service due', { exact: true })).toHaveText(addDays(farAhead, 180));
   await expect(page.getByLabel('Overdue', { exact: true })).toHaveText('No');
-  await page.getByRole('link', { name: 'Back to Equipment' }).click();
+  await inMain(page).getByRole('link', { name: 'Back to Equipment' }).click();
 
   // (d) A change that would break what depends on it is refused, naming the field, under the box.
   await expect(page.getByRole('button', { name: 'Rename table Equipment' })).toBeVisible();
@@ -463,8 +463,8 @@ test('formulas: service due dates, work order totals, and loads named by date an
   await openRecord(page, info, 1);
   await expect(page.getByLabel('Service due', { exact: true })).toHaveText(addDays(longAgo, 180));
   await expect(page.getByLabel('Overdue', { exact: true })).toHaveText('Yes');
-  await page.getByRole('link', { name: 'Back to Equipment' }).click();
-  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await inMain(page).getByRole('link', { name: 'Back to Equipment' }).click();
+  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
 
   // Work Orders: the total, written partly by typing and partly by tapping a field; a mistake shows where it is.
   await newTable(page, info, 'Work Orders');
@@ -528,8 +528,8 @@ test('formulas: service due dates, work order totals, and loads named by date an
   await expect(dialog).toBeHidden();
 
   // Equipment totals its work orders' formula.
-  await page.getByRole('link', { name: 'Back to tables' }).click();
-  await page.getByRole('link', { name: 'Equipment', exact: true }).click();
+  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
+  await inMain(page).getByRole('link', { name: 'Equipment', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Rename table Equipment' })).toBeVisible();
   await addField(page, info, { name: 'Total spent', kind: 'Rollup',
     selects: { 'Table that links here': 'Work Orders', 'Link field': 'Machine', Function: 'Sum', 'Field to total': 'Total' } });
@@ -551,7 +551,7 @@ test('formulas: service due dates, work order totals, and loads named by date an
 
   // Loads: net weight, and a name from date and ticket that links show.
   await page.goto('/apps');
-  await page.getByRole('link', { name: 'Shop', exact: true }).click();
+  await inMain(page).getByRole('link', { name: 'Shop', exact: true }).click();
   await newTable(page, info, 'Loads');
   await addField(page, info, { name: 'Date', kind: 'Date' });
   await addField(page, info, { name: 'Ticket', kind: 'Text' });
@@ -576,10 +576,10 @@ test('formulas: service due dates, work order totals, and loads named by date an
   if (isPhone(info)) {
     // (e) The pinned first column is the formula, and it reads date and ticket.
     await expect(page.getByRole('columnheader').first()).toHaveText(/^Name/);
-    await expect(page.getByRole('link', { name: 'Open record 1' })).toHaveText('2026-10-01 T-100');
+    await expect(inMain(page).getByRole('link', { name: 'Open record 1' })).toHaveText('2026-10-01 T-100');
     await expect(page.getByRole('row').nth(1).getByRole('cell', { name: '50000', exact: true })).toBeVisible();
     // The name wraps at its space, never at the hyphen inside the ticket: T-100 is on one line.
-    const ticketLines = await page.getByRole('link', { name: 'Open record 1' }).evaluate((link) => {
+    const ticketLines = await inMain(page).getByRole('link', { name: 'Open record 1' }).evaluate((link) => {
       const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const at = node.textContent!.indexOf('T-100');
@@ -603,7 +603,7 @@ test('formulas: service due dates, work order totals, and loads named by date an
   await expect(page.getByLabel('Name', { exact: true })).toHaveText('2026-10-01 T-100');
 
   // Changing the net weight formula changes the value on the record page.
-  await page.getByRole('link', { name: 'Back to Loads' }).click();
+  await inMain(page).getByRole('link', { name: 'Back to Loads' }).click();
   await page.getByRole('button', { name: 'Field options for Net weight' }).click();
   await page.getByRole('dialog', { name: 'Field options for Net weight' }).getByRole('button', { name: 'Edit formula' }).click();
   const netEdit = page.getByRole('dialog', { name: 'Edit formula for Net weight' });
@@ -615,8 +615,8 @@ test('formulas: service due dates, work order totals, and loads named by date an
   await expect(page.getByLabel('Net weight', { exact: true })).toHaveText('49900');
 
   // A delivery picks its load by the formula's text, and links show it.
-  await page.getByRole('link', { name: 'Back to Loads' }).click();
-  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await inMain(page).getByRole('link', { name: 'Back to Loads' }).click();
+  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
   await newTable(page, info, 'Deliveries');
   await addField(page, info, { name: 'Note', kind: 'Text' });
   await addField(page, info, { name: 'Load', kind: 'Link to another table', selects: { 'Table to link to': 'Loads' } });
@@ -678,10 +678,10 @@ test('forms: a load entry form filled on a phone, with the farm unit and truck k
   await expect(page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'Fill in Load entry' })).toBeVisible();
 
   // A driver's first tap is the form, from the app page.
-  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'app-forms');
-  await press(info, page.getByRole('link', { name: 'Fill in Load entry' }));
+  await press(info, inMain(page).getByRole('link', { name: 'Fill in Load entry' }));
   await expect(page.getByRole('heading', { name: 'Load entry' })).toBeVisible();
   const labels = await page.locator('.form-fill [data-field-id] .field-label').allTextContents();
   expect(labels).toEqual(['Farm unit', 'Truck', 'Ticket', 'Gross', 'Tare']);
@@ -690,7 +690,8 @@ test('forms: a load entry form filled on a phone, with the farm unit and truck k
   const ticket = page.getByLabel('Ticket', { exact: true });
   await expect(gross).toHaveAttribute('inputmode', 'decimal');
   await expect(tare).toHaveAttribute('inputmode', 'decimal');
-  expect(await gross.evaluate((el) => [getComputedStyle(el).fontSize, el.getBoundingClientRect().height >= 48])).toEqual(['16px', true]);
+  const tap = await tapMin(page);
+  expect(await gross.evaluate((el, min) => [getComputedStyle(el).fontSize, el.getBoundingClientRect().height >= min], tap)).toEqual(['16px', true]);
   await expect(page.getByLabel('Date', { exact: true })).toHaveCount(0);
   await expect(page.getByLabel('Notes', { exact: true })).toHaveCount(0);
 
@@ -720,7 +721,7 @@ test('forms: a load entry form filled on a phone, with the farm unit and truck k
   await tare.fill('20000');
 
   // Leaving now asks first; Stay keeps the entry.
-  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
   const ask = page.getByRole('alertdialog', { name: 'Leave this form? What you typed or added will be lost.' });
   await expect(ask).toBeVisible();
   await ask.getByRole('button', { name: 'Stay' }).click();
@@ -741,13 +742,13 @@ test('forms: a load entry form filled on a phone, with the farm unit and truck k
   await expect(page.getByRole('button', { name: 'Rename app Shop' })).toBeVisible();
 
   // Both loads have today's date in the account's zone (the browser's, taken at sign-up), the unit and the truck.
-  await page.getByRole('link', { name: 'Loads', exact: true }).click();
+  await inMain(page).getByRole('link', { name: 'Loads', exact: true }).click();
   for (const n of [1, 2]) {
     await openRecord(page, info, n);
     expect([before, after]).toContain(await page.getByLabel('Date', { exact: true }).inputValue());
     await expect(page.getByRole('group', { name: 'Farm unit' }).getByRole('link', { name: 'North 40' })).toBeVisible();
     await expect(page.getByRole('group', { name: 'Truck' }).getByRole('link', { name: 'Truck 1' })).toBeVisible();
-    await page.getByRole('link', { name: 'Back to Loads' }).click();
+    await inMain(page).getByRole('link', { name: 'Back to Loads' }).click();
   }
 
   // The form is changed: Tare taken off it and the form renamed Quick load.
@@ -758,9 +759,9 @@ test('forms: a load entry form filled on a phone, with the farm unit and truck k
   await expectNoSidewaysScroll(page, info);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
-  await page.getByRole('link', { name: 'Back to tables' }).click();
-  await expect(page.getByRole('link', { name: 'Fill in Load entry' })).toHaveCount(0);
-  await press(info, page.getByRole('link', { name: 'Fill in Quick load' }));
+  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
+  await expect(inMain(page).getByRole('link', { name: 'Fill in Load entry' })).toHaveCount(0);
+  await press(info, inMain(page).getByRole('link', { name: 'Fill in Quick load' }));
   await expect(page.getByRole('heading', { name: 'Quick load' })).toBeVisible();
   expect(await page.locator('.form-fill [data-field-id] .field-label').allTextContents()).toEqual(['Farm unit', 'Truck', 'Ticket', 'Gross']);
   await expect(page.getByLabel('Tare', { exact: true })).toHaveCount(0);
@@ -831,7 +832,7 @@ test('a failed save on a phone: the message is on the screen, what was typed sta
   await expectTyped(2);
   await press(info, ended.getByRole('button', { name: 'Try again' }));
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
-  await expect(page.getByRole('link', { name: 'Open record 2' })).toBeVisible();
+  await expect(inMain(page).getByRole('link', { name: 'Open record 2' })).toBeVisible();
 
   // In the designer the message sits in the bar with Save, never under it.
   await page.unrouteAll();
@@ -922,7 +923,7 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
     await page.getByLabel('Name', { exact: true }).fill(name);
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page).toHaveURL(/\/tables\/[^/]+$/);
-    await page.getByRole('link', { name: 'Back to tables' }).click();
+    await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
   }
 
   // Loads with a Scale ticket attachment field, and a Load entry form that requires it.
@@ -943,8 +944,8 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
   await expect(page.getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
 
   // The driver opens the form from the app page and fills in the load.
-  await page.getByRole('link', { name: 'Back to tables' }).click();
-  await press(info, page.getByRole('link', { name: 'Fill in Load entry' }));
+  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
+  await press(info, inMain(page).getByRole('link', { name: 'Fill in Load entry' }));
   await expect(page.getByRole('heading', { name: 'Load entry' })).toBeVisible();
   await page.getByLabel('Search for Farm unit').fill('North');
   await page.locator('.link-results').getByRole('button', { name: 'North 40' }).click();
@@ -998,7 +999,7 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
   expect(await thumb.evaluate((img: HTMLImageElement) => [img.naturalHeight, img.getBoundingClientRect().width, img.getBoundingClientRect().height]))
     .toEqual([400, 72, 72]);
   if (isPhone(info)) {
-    for (const control of await ticket.getByRole('button').all()) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+    for (const control of await ticket.getByRole('button').all()) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(await tapMin(page));
   }
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'attachment-form');
@@ -1006,10 +1007,10 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
 
   // The next person finds the load in the table and opens it: the photo is there, upright and shrunk to 2400 px.
-  await page.getByRole('link', { name: 'Back to tables' }).click();
-  await page.getByRole('link', { name: 'Loads', exact: true }).click();
+  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
+  await inMain(page).getByRole('link', { name: 'Loads', exact: true }).click();
   if (isPhone(info)) await expect(page.getByRole('row').nth(1)).toContainText('1 file');
-  else await expect(page.getByRole('link', { name: 'Scale ticket for record 1: 1 file' })).toBeVisible();
+  else await expect(inMain(page).getByRole('link', { name: 'Scale ticket for record 1: 1 file' })).toBeVisible();
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'attachment-grid');
   await openRecord(page, info, 1);
@@ -1038,16 +1039,16 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
   // The grid has drawn the load before it is checked for a file count.
   if (isPhone(info)) {
-    await expect(page.getByRole('link', { name: 'Open record 1' })).toBeVisible();
+    await expect(inMain(page).getByRole('link', { name: 'Open record 1' })).toBeVisible();
     await expect(page.getByRole('row').nth(1)).not.toContainText('1 file');
   } else {
     await expect(page.getByLabel('Ticket for record 1')).toHaveValue('T-100');
-    await expect(page.getByRole('link', { name: /^Scale ticket for record 1/ })).toHaveCount(0);
+    await expect(inMain(page).getByRole('link', { name: /^Scale ticket for record 1/ })).toHaveCount(0);
   }
   expect((await page.request.get(photoPath)).status()).toBe(404);
 
   // Work Orders with Photos: two pictures and a PDF, added on the record page.
-  await page.getByRole('link', { name: 'Back to tables' }).click();
+  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
   await newTable(page, info, 'Work Orders');
   await addField(page, info, { name: 'Title', kind: 'Text' });
   await addField(page, info, { name: 'Photos', kind: 'Attachment' });
@@ -1077,12 +1078,12 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
   // The grid draws the first two of the three files and says how many there are.
   let filesCell: Locator;
   if (isPhone(info)) {
-    await expect(page.getByRole('link', { name: 'Open record 1' })).toBeVisible();
+    await expect(inMain(page).getByRole('link', { name: 'Open record 1' })).toBeVisible();
     await expect(page.getByRole('row').nth(1)).toContainText('3 files');
     filesCell = page.getByRole('row').nth(1).locator('.grid-files');
   } else {
     await expect(page.getByLabel('Title for record 1')).toHaveValue('Hydraulic leak');
-    filesCell = page.getByRole('link', { name: 'Photos for record 1: 3 files' });
+    filesCell = inMain(page).getByRole('link', { name: 'Photos for record 1: 3 files' });
     await expect(filesCell).toBeVisible();
   }
   await expect(filesCell.locator('.file-thumb')).toHaveCount(2);
@@ -1097,8 +1098,8 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
   // They are there for the next person, and deleting the record removes them.
   await openRecord(page, info, 1);
   await expect(page.getByRole('group', { name: 'Photos' }).getByRole('link')).toHaveCount(3);
-  const leftPath = (await page.getByRole('link', { name: 'Open left.jpg' }).getAttribute('href'))!;
-  const pdfPath = (await page.getByRole('link', { name: 'Open invoice.pdf' }).getAttribute('href'))!;
+  const leftPath = (await inMain(page).getByRole('link', { name: 'Open left.jpg' }).getAttribute('href'))!;
+  const pdfPath = (await inMain(page).getByRole('link', { name: 'Open invoice.pdf' }).getAttribute('href'))!;
   expect(await pictureSize(page, leftPath)).toEqual([2400, 1600]);
   const pdf = await page.request.get(pdfPath);
   // A PDF opens in the browser's own viewer, which does not draw a sandboxed document; nothing in it may run or load.
@@ -1146,7 +1147,7 @@ test.describe(() => {
       await page.getByRole('button', { name: 'Save', exact: true }).click();
       await expect(page).toHaveURL(/\/tables\/[^/]+$/);
     }
-    await page.getByRole('link', { name: 'Back to tables' }).click();
+    await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
     await newTable(page, info, 'Work Orders');
     await addField(page, info, { name: 'Title', kind: 'Text', required: true });
     await addField(page, info, { name: 'Equipment', kind: 'Link to another table', selects: { 'Table to link to': 'Equipment' } });
@@ -1190,9 +1191,9 @@ test.describe(() => {
     await page.getByRole('group', { name: 'Totals of Cost' }).getByLabel('Sum', { exact: true }).check();
     if (isPhone(info)) {
       for (const control of await page.locator('.report-design').getByRole('button').all()) {
-        if (await control.isVisible()) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+        if (await control.isVisible()) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(await tapMin(page));
       }
-      for (const control of await page.locator('.report-design select').all()) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+      for (const control of await page.locator('.report-design select').all()) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(await tapMin(page));
     }
     const preview = page.getByRole('region', { name: 'Preview' });
     await press(info, preview.getByRole('button', { name: 'Preview' }));
@@ -1227,7 +1228,7 @@ test.describe(() => {
     await shot(page, info, 'report-list');
 
     // A second condition, Due is on or before today, makes it Overdue work orders.
-    await page.getByRole('link', { name: 'Edit report' }).click();
+    await inMain(page).getByRole('link', { name: 'Edit report' }).click();
     await page.getByLabel('Report name').fill('Overdue work orders');
     await press(info, page.getByRole('button', { name: 'Add condition' }));
     const c2 = page.getByRole('group', { name: 'Condition 2' });
@@ -1236,26 +1237,26 @@ test.describe(() => {
     await expect(c2.getByLabel('Date or period', { exact: true })).toHaveValue('today');
     await press(info, page.getByRole('button', { name: 'Save', exact: true }));
     await expect(page.getByRole('heading', { level: 1, name: 'Overdue work orders' })).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Open Hydraulic leak' })).toBeVisible();
+    await expect(inMain(page).getByRole('link', { name: 'Open Hydraulic leak' })).toBeVisible();
     await expect(page.getByText('Replace filter')).toHaveCount(0);
 
     // On the app page the report opens from its card, and a record opens from the report.
-    await page.getByRole('link', { name: 'Back to Work Orders' }).click();
-    await page.getByRole('link', { name: 'Back to tables' }).click();
-    await press(info, page.getByRole('link', { name: 'Open Overdue work orders' }));
+    await inMain(page).getByRole('link', { name: 'Back to Work Orders' }).click();
+    await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
+    await press(info, inMain(page).getByRole('link', { name: 'Open Overdue work orders' }));
     await expect(page.getByRole('heading', { level: 1, name: 'Overdue work orders' })).toBeVisible();
-    await press(info, page.getByRole('link', { name: 'Open Seat cushion' }));
+    await press(info, inMain(page).getByRole('link', { name: 'Open Seat cushion' }));
     await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
     await expect(page.getByLabel('Title', { exact: true })).toHaveValue('Seat cushion');
 
     // A field the report groups by can't be deleted, and the refusal names the report.
     await page.goBack();
-    await page.getByRole('link', { name: 'Back to Work Orders' }).click();
+    await inMain(page).getByRole('link', { name: 'Back to Work Orders' }).click();
     await page.getByRole('button', { name: 'Field options for Equipment' }).click();
     await page.getByRole('dialog', { name: 'Field options for Equipment' }).getByRole('button', { name: 'Delete field' }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
     await expect(page.getByRole('alertdialog')).toContainText('Reports depend on this field: Overdue work orders');
-    for (const button of await page.getByRole('alertdialog').getByRole('button').all()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+    for (const button of await page.getByRole('alertdialog').getByRole('button').all()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(await tapMin(page));
     await expectNoSidewaysScroll(page, info);
     await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
@@ -1274,7 +1275,7 @@ test.describe(() => {
       await page.getByRole('button', { name: 'Save', exact: true }).click();
       await expect(page).toHaveURL(/\/tables\/[^/]+$/);
     }
-    await page.getByRole('link', { name: 'Back to tables' }).click();
+    await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
     await newTable(page, info, 'Loads');
     await addField(page, info, { name: 'Ticket', kind: 'Text' });
     await addField(page, info, { name: 'Farm unit', kind: 'Link to another table', selects: { 'Table to link to': 'Farm Units' } });
@@ -1499,6 +1500,8 @@ test.describe(() => {
   test('charts: loads this month by farm unit as bars, loads by month as a line, open work orders by status as a pie', async ({ page, request }, info) => {
     // It builds two apps' worth of tables and reports through the API and opens several pages; WebKit has taken over 20 s.
     test.setTimeout(90_000);
+    // A wide desk, so the designer's preview beside its settings has the room for the wide drawing.
+    if (!isPhone(info)) await page.setViewportSize({ width: 1920, height: 1000 });
     await signUpAndOpenShop(page, request, info);
     const made = await farmApp(page, await localDay(page));
 
@@ -1511,7 +1514,7 @@ test.describe(() => {
     const preview = page.getByRole('region', { name: 'Preview' });
     await press(info, preview.getByRole('button', { name: 'Preview' }));
     await expect(preview.getByRole('img', { name: 'Loads, bar chart' })).toBeVisible();
-    // The preview draws the chart as the report's page does: the wide drawing on a desktop, the narrow one on a phone.
+    // The preview draws the chart as the report's page does: the wide drawing where it has the room (a wide desk), the narrow one on a phone.
     await expect(preview.getByRole('img', { name: 'Loads, bar chart' })).toHaveAttribute('data-orient', isPhone(info) ? 'horizontal' : 'vertical');
     await expectNoSidewaysScroll(page, info);
     await press(info, page.getByRole('button', { name: 'Save', exact: true }));
@@ -1520,7 +1523,8 @@ test.describe(() => {
     const bars = page.getByRole('img', { name: 'Loads this month by farm unit, bar chart' });
     await expect(bars).toBeVisible();
     await expect(bars).toHaveAccessibleDescription('Sum of Net by Farm unit. 2 groups. Largest: North 40, 99000.3.');
-    await expect(bars).toHaveAttribute('data-orient', isPhone(info) ? 'horizontal' : 'vertical');
+    // Beside its table the chart has 5 of 12 columns of the page: the narrow drawing, as on a phone.
+    await expect(bars).toHaveAttribute('data-orient', 'horizontal');
     await expect(bars.locator('.chart-bar')).toHaveCount(2);
     await expect(bars.locator('.chart-value')).toHaveText(['99000.3', '30999.5']);
     await expect(bars.locator('.chart-name')).toHaveText(['North 40', 'South 80']);
@@ -1567,7 +1571,7 @@ test.describe(() => {
 
     // Nothing is chosen yet: one line invites choosing.
     await expect(page.getByText('Choose reports to show here.')).toBeVisible();
-    await press(info, page.getByRole('link', { name: 'Choose reports' }));
+    await press(info, inMain(page).getByRole('link', { name: 'Choose reports' }));
     await expect(page.getByRole('heading', { level: 1, name: 'Choose reports' })).toBeVisible();
     const tick = (name: string) => page.getByRole('group', { name, exact: true }).getByLabel('Show on home page', { exact: true });
     for (const name of ['Loads this month by farm unit', 'Loads by month', 'Open work orders by status', 'Overdue work orders']) await tick(name).check();
@@ -1686,7 +1690,7 @@ test.describe(() => {
     await press(info, page.getByRole('button', { name: 'Print', exact: true }));
     expect(await page.evaluate(() => (window as unknown as { printed: number }).printed)).toBe(1);
     await page.emulateMedia({ media: 'print' });
-    for (const gone of [page.locator('.topbar'), page.getByRole('link', { name: 'Edit report' }), exportGroup, page.getByRole('button', { name: 'Print', exact: true }), page.getByRole('link', { name: 'Back to Loads' })]) {
+    for (const gone of [page.locator('.topbar'), inMain(page).getByRole('link', { name: 'Edit report' }), exportGroup, page.getByRole('button', { name: 'Print', exact: true }), inMain(page).getByRole('link', { name: 'Back to Loads' })]) {
       await expect(gone).toBeHidden();
     }
     await expect(chart).toBeVisible();
@@ -1705,13 +1709,13 @@ test.describe(() => {
       totals: [{ fieldId: made.f.cost, fn: 'sum' }] });
     await page.goto(`/reports/${all.id}`);
     await expect(page.locator('.report-totals-block')).toContainText('250 records');
-    await press(info, page.getByRole('link', { name: 'Print', exact: true }));
+    await press(info, inMain(page).getByRole('link', { name: 'Print', exact: true }));
     await expect(page.locator('.print-view .report-range')).toHaveText('All 250 records are ready to print.');
     expect(await page.evaluate(() => (window as unknown as { printed: number }).printed)).toBe(1);
     await expectNoSidewaysScroll(page, info);
     await page.emulateMedia({ media: 'print' });
     await expect(page.locator('.print-view tbody tr:not(.total-row)')).toHaveCount(250);
-    await expect(page.getByRole('link', { name: 'Back to the report' })).toBeHidden();
+    await expect(inMain(page).getByRole('link', { name: 'Back to the report' })).toBeHidden();
     await expect(page.locator('.print-group-head h2')).toHaveText(['JD 8245R', 'Kubota M7']);
     // Where a group starts, its own heading covers the row that names it again for later sheets.
     const covered = await page.locator('.print-group').evaluateAll((groups) => groups.map((g) => {
@@ -1869,7 +1873,7 @@ test('a person field: work orders assigned from the grid and the record page, an
     await openRecord(page, info, 1);
     const picker = page.getByLabel('Assigned To', { exact: true });
     await expect(picker.locator('option')).toHaveText(['No one', me.name]);
-    expect((await picker.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+    expect((await picker.boundingBox())!.height).toBeGreaterThanOrEqual(await tapMin(page));
     await picker.selectOption({ label: me.name });
     await expectNoSidewaysScroll(page, info);
     await press(info, page.getByRole('button', { name: 'Save', exact: true }));
@@ -2012,7 +2016,7 @@ async function bannerRows(banner: Locator) {
 
 /** On a 360 px phone the banner is two rows, whatever the role's name: the role on one line, then Seeing as and Stop. */
 async function expectTwoRowBanner(page: Page, info: TestInfo, banner: Locator) {
-  for (const control of [banner.getByLabel('Seeing as', { exact: true }), banner.getByRole('button', { name: 'Stop', exact: true })]) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+  for (const control of [banner.getByLabel('Seeing as', { exact: true }), banner.getByRole('button', { name: 'Stop', exact: true })]) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(await tapMin(page));
   const rows = await bannerRows(banner);
   expect(rows.shortBottom).toBeGreaterThan(rows.shortTop);
   expect(rows.controlsTop).toBeGreaterThanOrEqual(rows.shortBottom);
@@ -2032,9 +2036,9 @@ test.describe(() => {
 
     // The owner makes Shop crew: Work Orders opened and changed, Cost hidden, Due read-only, only where Assigned To is me; Equipment opened.
     await page.goto(`/apps/${made.app}`);
-    await press(info, page.getByRole('link', { name: 'Roles', exact: true }));
+    await press(info, inMain(page).getByRole('link', { name: 'Roles', exact: true }));
     await expect(page.getByText('No roles yet. People who are not the owner or an App admin need a role to open this app.')).toBeVisible();
-    await press(info, page.getByRole('link', { name: 'New role', exact: true }));
+    await press(info, inMain(page).getByRole('link', { name: 'New role', exact: true }));
     await page.getByLabel('Role name', { exact: true }).fill('Shop crew');
     const wo = page.getByRole('group', { name: 'Work Orders', exact: true });
     await wo.getByLabel('Can open this table', { exact: true }).check();
@@ -2060,7 +2064,7 @@ test.describe(() => {
     await expect(page.getByRole('heading', { level: 1, name: 'Roles' })).toBeFocused();
 
     // Office: everything on both tables.
-    await press(info, page.getByRole('link', { name: 'New role', exact: true }));
+    await press(info, inMain(page).getByRole('link', { name: 'New role', exact: true }));
     await page.getByLabel('Role name', { exact: true }).fill('Office');
     for (const table of ['Work Orders', 'Equipment']) {
       const part = page.getByRole('group', { name: table, exact: true });
@@ -2071,7 +2075,7 @@ test.describe(() => {
     await expect(page.getByRole('listitem').filter({ hasText: 'Shop crew' })).toContainText('No people');
 
     // The People page gives each their role.
-    await press(info, page.getByRole('link', { name: 'People', exact: true }));
+    await press(info, inMain(page).getByRole('link', { name: 'People', exact: true }));
     // Both start with no place in the app: the App admin they held while their work orders were made is gone.
     for (const name of ['Miguel Ortiz', 'Rosa Lind']) await expect(page.getByLabel(`Role of ${name}`, { exact: true }).locator('option:checked')).toHaveText('No role');
     await page.getByLabel('Role of Miguel Ortiz', { exact: true }).selectOption({ label: 'Shop crew' });
@@ -2084,10 +2088,10 @@ test.describe(() => {
     // The mechanic: one app, no way to change it, and the home tiles count his two open work orders.
     await signInAs(page, made.miguel);
     await expect(page.locator('main').getByRole('link')).toHaveText(['Shop']);
-    await press(info, page.getByRole('link', { name: 'Shop', exact: true }));
+    await press(info, inMain(page).getByRole('link', { name: 'Shop', exact: true }));
     await expect(page.getByRole('heading', { level: 1, name: 'Shop' })).toBeVisible();
     for (const name of ['New table', 'Rename app Shop']) await expect(page.getByRole('button', { name })).toHaveCount(0);
-    for (const name of ['Choose reports', 'Roles', 'People']) await expect(page.getByRole('link', { name, exact: true })).toHaveCount(0);
+    for (const name of ['Choose reports', 'Roles', 'People']) await expect(inMain(page).getByRole('link', { name, exact: true })).toHaveCount(0);
     const tile = page.getByRole('article', { name: 'Open work orders by machine' });
     await expect(tile).toContainText('JD 8245R');
     await expect(tile).not.toContainText('Kubota M7');
@@ -2098,7 +2102,7 @@ test.describe(() => {
     // The report: his two, in a group of his machine; no Edit report; nothing of Cost.
     await press(info, tile.getByRole('link', { name: 'Open work orders by machine', exact: true }));
     await expect(page.getByRole('table').getByRole('row')).toHaveText([/Equipment\s*Count/, /JD 8245R\s*2/, /Total\s*2/]);
-    await expect(page.getByRole('link', { name: 'Edit report' })).toHaveCount(0);
+    await expect(inMain(page).getByRole('link', { name: 'Edit report' })).toHaveCount(0);
     await expect(page.getByRole('group', { name: 'Export', exact: true })).toBeVisible();
 
     // The list that shows Cost to the office shows him Title, Status and Due of his two.
@@ -2119,7 +2123,7 @@ test.describe(() => {
     for (const name of ['Add field', 'New record', 'Delete table']) await expect(page.getByRole('button', { name })).toHaveCount(0);
     await expect(page.locator('.grid tbody tr')).toHaveCount(2);
     await expect(page.locator('.grid thead')).not.toContainText('Cost');
-    await expect(page.getByRole('link', { name: 'New report' })).toHaveCount(0);
+    await expect(inMain(page).getByRole('link', { name: 'New report' })).toHaveCount(0);
     await expectNoSidewaysScroll(page, info);
     await shot(page, info, 'role-crew-grid');
     await openRecord(page, info, 1);
@@ -2333,7 +2337,7 @@ test.describe(() => {
     await expect(spareRule.getByText('That person is no longer in this app')).toHaveCount(0);
     await spareRule.getByLabel('Person', { exact: true }).scrollIntoViewIfNeeded();
     await shot(page, info, 'role-editor-person-rule');
-    await press(info, page.getByRole('link', { name: 'Back to roles', exact: true }));
+    await press(info, inMain(page).getByRole('link', { name: 'Back to roles', exact: true }));
     await expect(page.getByRole('heading', { level: 1, name: 'Roles' })).toBeVisible();
     // A role nobody needs is deleted through the page: its question, then the list and the server without it.
     await press(info, page.getByRole('button', { name: 'Delete Spare', exact: true }));
@@ -2341,7 +2345,7 @@ test.describe(() => {
     await press(info, question.getByRole('button', { name: 'Delete', exact: true }));
     await expect(question).toHaveCount(0);
     await expect(page.getByRole('heading', { level: 1, name: 'Roles' })).toBeFocused();
-    await expect(page.getByRole('link', { name: 'Edit Spare', exact: true })).toHaveCount(0);
+    await expect(inMain(page).getByRole('link', { name: 'Edit Spare', exact: true })).toHaveCount(0);
     const rolesLeft = (await (await page.request.get(`/api/apps/${made.app}/roles`)).json()) as { name: string }[];
     expect(rolesLeft.map((r) => r.name).sort()).toEqual(['Shop crew', longName].sort());
     await page.goto(`/tables/${made.orders}`);
@@ -2365,8 +2369,8 @@ test.describe(() => {
     page.off('request', noteDesignRead);
     expect(designReads).toEqual([]);
     await asOwner('DELETE', `/api/roles/${long.id}`);
-    await press(info, page.getByRole('link', { name: 'Back to your apps', exact: true }));
-    await press(info, page.getByRole('link', { name: 'Shop', exact: true }));
+    await press(info, inMain(page).getByRole('link', { name: 'Back to your apps', exact: true }));
+    await press(info, inMain(page).getByRole('link', { name: 'Shop', exact: true }));
     await expect(page.getByRole('heading', { level: 1, name: 'Roles' })).toBeFocused();
     // Said where the band was, for everyone to see.
     const ended = page.getByRole('status', { name: 'Seeing as a role' });
@@ -2401,7 +2405,7 @@ test.describe(() => {
     expect(csv.split('\r\n')[0]).toBe('﻿Title,Status,Due');
     expect(csv.split('\r\n').slice(1, 3).map((line) => line.split(',')[0])).toEqual(['Hydraulic leak', 'Replace filter']);
     expect(csv).not.toContain('Seat cushion');
-    await press(info, page.getByRole('link', { name: 'Print', exact: true }));
+    await press(info, inMain(page).getByRole('link', { name: 'Print', exact: true }));
     await expect(page.locator('.print-view .report-range')).toHaveText('All 2 records are ready to print.');
     expect(await page.evaluate(() => (window as unknown as { printed: number }).printed)).toBe(1);
 
@@ -2418,7 +2422,7 @@ test.describe(() => {
     await expectNoSidewaysScroll(page, info);
     await shot(page, info, 'role-save-refused');
     // His next read follows the new role: no Due, and nothing to type in. He leaves by the page's own link, which asks first.
-    await press(info, page.getByRole('link', { name: 'Back to Work Orders', exact: true }));
+    await press(info, inMain(page).getByRole('link', { name: 'Back to Work Orders', exact: true }));
     await press(info, page.getByRole('alertdialog', { name: 'Leave this form? What you typed or added will be lost.' }).getByRole('button', { name: 'Leave', exact: true }));
     await expect(page.getByRole('heading', { level: 1, name: 'Work Orders' })).toBeVisible();
     await expect(page.locator('.grid tbody tr')).toHaveCount(2);
@@ -2556,7 +2560,7 @@ test('automations: Add net to inventory is designed on the app page, saved, reop
   await expect(page.getByRole('group', { name: 'Trigger', exact: true }).getByLabel('Runs when', { exact: true })).toHaveValue('added');
   await expect(page.getByRole('group', { name: /^(Action 2|Condition 1)$/ })).toHaveCount(0);
   await page.getByLabel('Automation name', { exact: true }).fill('Net to inventory');
-  await press(info, page.getByRole('link', { name: 'Back to the app', exact: true }));
+  await press(info, inMain(page).getByRole('link', { name: 'Back to the app', exact: true }));
   const leave = page.getByRole('alertdialog', { name: 'Leave this page? The changes to this automation will be lost.' });
   await press(info, leave.getByRole('button', { name: 'Stay', exact: true }));
   await press(info, page.getByRole('button', { name: 'Save', exact: true }));
@@ -2623,7 +2627,7 @@ test.describe(() => {
       await expect(page.getByLabel('Inventory', { exact: true })).toHaveValue('51000.1', { timeout: 2_000 });
     }).toPass({ timeout: 30_000 });
     // The record page's list of its loads is drawn, with the load just saved, before the picture is taken.
-    await expect(page.getByRole('link', { name: 'T-1', exact: true })).toBeVisible();
+    await expect(inMain(page).getByRole('link', { name: 'T-1', exact: true })).toBeVisible();
     await expect(page.getByText('Loading records...')).toHaveCount(0);
     await shot(page, info, 'farm-unit-after-load');
 
@@ -2858,7 +2862,7 @@ async function expectTemplateHome(page: Page, info: TestInfo, tiles: string[], t
   const shown = page.getByRole('article');
   await expect(shown).toHaveCount(4);
   await expect(shown.getByRole('heading', { level: 3 })).toHaveText(tiles);
-  for (const table of tables) await expect(page.getByRole('link', { name: table, exact: true })).toBeVisible();
+  for (const table of tables) await expect(inMain(page).getByRole('link', { name: table, exact: true })).toBeVisible();
   await expect(page.getByText('This app came with example records, so its forms and reports have something to show.')).toBeVisible();
   await expect(shown.getByText('Loading report...')).toHaveCount(0);
   await expect(shown.getByRole('alert')).toHaveCount(0);
@@ -2872,7 +2876,7 @@ async function expectTemplateHome(page: Page, info: TestInfo, tiles: string[], t
 /** Opens a report from its tile on the app page and waits for the report's own page, inside the screen. */
 async function openReport(page: Page, info: TestInfo, appUrl: string, name: string) {
   await page.goto(appUrl);
-  await page.getByRole('link', { name: `Open ${name}`, exact: true }).click();
+  await inMain(page).getByRole('link', { name: `Open ${name}`, exact: true }).click();
   await expect(page.getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/reports\//);
   await expect(page.getByText('Loading report...')).toHaveCount(0);
@@ -2936,7 +2940,7 @@ test.describe(() => {
     expect(apps.map((a) => a.name)).toEqual(['Shop']);
 
     // Service due, overdue and cost per machine are worked out on the machine's own page, with its work orders listed.
-    await page.getByRole('link', { name: 'Equipment', exact: true }).click();
+    await inMain(page).getByRole('link', { name: 'Equipment', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Rename table Equipment' })).toBeVisible();
     await openRecord(page, info, 1);
     await expect(page.getByLabel('Name', { exact: true })).toHaveValue('JD 8245R');
@@ -2949,7 +2953,7 @@ test.describe(() => {
     // The entry form, as a mechanic meets it: the machine, a title, who it is for, when it is due and a cost; the status
     // is filled in for him. It is due today, which is not overdue yet.
     await page.goto(app.url);
-    await press(info, page.getByRole('link', { name: 'Fill in New work order' }));
+    await press(info, inMain(page).getByRole('link', { name: 'Fill in New work order' }));
     await expect(page.getByRole('heading', { name: 'New work order' })).toBeVisible();
     expect(await page.locator('.form-fill [data-field-id] .field-label').allTextContents()).toEqual(['Equipment', 'Title', 'Assigned to', 'Due', 'Cost', 'Notes']);
     await expect(page.getByLabel('Status', { exact: true })).toHaveCount(0);
@@ -2966,12 +2970,12 @@ test.describe(() => {
     // orders are open with the new one.
     await openReport(page, info, app.url, 'Overdue work orders');
     await expect(page.getByText('2 records', { exact: true })).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Open Seat cushion', exact: true })).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Open Grease the loader pins', exact: true })).toHaveCount(0);
+    await expect(inMain(page).getByRole('link', { name: 'Open Seat cushion', exact: true })).toBeVisible();
+    await expect(inMain(page).getByRole('link', { name: 'Open Grease the loader pins', exact: true })).toHaveCount(0);
     await openReport(page, info, app.url, 'Open work orders by machine');
     await expect(page.getByText('5 records', { exact: true })).toBeVisible();
     // The work order typed in was saved open, by the form's hidden default.
-    await page.getByRole('link', { name: 'Open Grease the loader pins', exact: true }).click();
+    await inMain(page).getByRole('link', { name: 'Open Grease the loader pins', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
     await expect(page.getByLabel('Status', { exact: true }).locator('option:checked')).toHaveText('Open');
     await expectNoSidewaysScroll(page, info);
@@ -2979,11 +2983,11 @@ test.describe(() => {
     // One step takes the examples away. The work order typed in is the person's, and the machine it is on is kept and said so.
     await page.goto(app.url);
     await removeExamples(page, info, 'Removed 7 example records. 1 was kept because other records link to it.');
-    await page.getByRole('link', { name: 'Work Orders', exact: true }).click();
+    await inMain(page).getByRole('link', { name: 'Work Orders', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
     // One work order is left, the one typed in (`Hydraulic leak at the rear remote` and the other examples are gone): a phone pins its title as the record's link, a desktop's grid shows it in a text box.
     await expect(page.locator('.grid tbody tr')).toHaveCount(1);
-    if (isPhone(info)) await expect(page.getByRole('link', { name: 'Open record 1' })).toHaveText('Grease the loader pins');
+    if (isPhone(info)) await expect(inMain(page).getByRole('link', { name: 'Open record 1' })).toHaveText('Grease the loader pins');
     else await expect(page.getByLabel('Title for record 1', { exact: true })).toHaveValue('Grease the loader pins');
     await expectNoSidewaysScroll(page, info);
   });
@@ -3005,7 +3009,7 @@ test.describe(() => {
     await expectInsideScreen(page, yieldChart);
     await shot(page, info, 'template-farm-home');
 
-    await press(info, page.getByRole('link', { name: 'Fill in Harvest entry' }));
+    await press(info, inMain(page).getByRole('link', { name: 'Fill in Harvest entry' }));
     await pick(page, info, 'Farm unit', 'North 40');
     await pick(page, info, 'Crop', 'Wheat');
     await page.getByLabel('Tons', { exact: true }).fill('63.6');
@@ -3023,7 +3027,7 @@ test.describe(() => {
     await openReport(page, info, app.url, 'Inventory by crop');
     if (isPhone(info)) {
       // A phone shows each record of a list as a card of its fields.
-      const wheat = page.getByRole('link', { name: 'Open Wheat', exact: true });
+      const wheat = inMain(page).getByRole('link', { name: 'Open Wheat', exact: true });
       for (const [field, value] of [['Tons harvested', '200'], ['Tons on hand', '200']]) await expect(wheat.locator(`dt:text-is("${field}") + dd`)).toHaveText(value!);
     } else {
       // Name, Tons harvested, Tons sold and Tons on hand, after the cell that opens the record.
@@ -3031,14 +3035,14 @@ test.describe(() => {
     }
     await openReport(page, info, app.url, 'Harvest by farm unit');
     if (isPhone(info)) {
-      const typed = page.getByRole('link', { name: `Open ${today}`, exact: true });
+      const typed = inMain(page).getByRole('link', { name: `Open ${today}`, exact: true });
       for (const [field, value] of [['Crop', 'Wheat'], ['Tons', '63.6']]) await expect(typed.locator(`dt:text-is("${field}") + dd`)).toHaveText(value!);
     } else {
       // Date, Crop, Tons and Notes, after the cell that opens the record.
       await expect(page.getByRole('row', { name: new RegExp(today) }).getByRole('cell')).toHaveText(['Open', today, 'Wheat', '63.6', '']);
     }
     // The harvest carries its unit's acres and its own tons per acre, to three decimal places.
-    await page.getByRole('link', { name: `Open ${today}`, exact: true }).click();
+    await inMain(page).getByRole('link', { name: `Open ${today}`, exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
     await expect(page.getByLabel('Acres', { exact: true })).toHaveText('40');
     await expect(page.getByLabel('Tons per acre', { exact: true })).toHaveText('1.59');
@@ -3061,12 +3065,12 @@ test.describe(() => {
     await expect(page.getByRole('img', { name: 'Loads by month, line chart' }).locator('.chart-name')).toHaveText([monthName(-1), monthName(0)]);
     await shot(page, info, 'template-loads-home');
 
-    await press(info, page.getByRole('link', { name: 'Fill in Load entry' }));
+    await press(info, inMain(page).getByRole('link', { name: 'Fill in Load entry' }));
     await expect(page.getByRole('heading', { name: 'Load entry' })).toBeVisible();
     expect(await page.locator('.form-fill [data-field-id] .field-label').allTextContents()).toEqual(['Farm unit', 'Crop', 'Truck', 'Ticket', 'Gross (lb)', 'Tare (lb)', 'Ticket photo']);
     const gross = page.getByLabel('Gross (lb)', { exact: true });
     await expect(gross).toHaveAttribute('inputmode', 'decimal');
-    expect(await gross.evaluate((el) => el.getBoundingClientRect().height >= 48)).toBe(true);
+    expect(await gross.evaluate((el, min) => el.getBoundingClientRect().height >= min, await tapMin(page))).toBe(true);
     await pick(page, info, 'Farm unit', 'South 80');
     await pick(page, info, 'Crop', 'Sweet corn');
     await pick(page, info, 'Truck', 'Truck 2');
@@ -3074,7 +3078,7 @@ test.describe(() => {
     await gross.fill('60000');
     await page.getByLabel('Tare (lb)', { exact: true }).fill('29880');
     await page.getByLabel('Add files to Ticket photo').setInputFiles({ name: 'ticket.png', mimeType: 'image/png', buffer: png(600, 400) });
-    await expect(page.getByRole('link', { name: /ticket\.png/ })).toBeVisible();
+    await expect(inMain(page).getByRole('link', { name: /ticket\.png/ })).toBeVisible();
     await expectNoSidewaysScroll(page, info);
     await shot(page, info, 'template-loads-entry');
     await press(info, page.getByRole('button', { name: 'Save and add another' }));
@@ -3085,9 +3089,9 @@ test.describe(() => {
     await expect(page.getByRole('row', { name: /South 80/ }).getByRole('cell', { name: '61500', exact: true })).toBeVisible();
     // The ticket photo was saved with the load.
     await openReport(page, info, app.url, 'Loads this month');
-    await page.getByRole('link', { name: /^Open T-1004\b/ }).click();
+    await inMain(page).getByRole('link', { name: /^Open T-1004\b/ }).click();
     await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
-    await expect(page.getByRole('link', { name: /ticket\.png/ })).toBeVisible();
+    await expect(inMain(page).getByRole('link', { name: /ticket\.png/ })).toBeVisible();
     await expectNoSidewaysScroll(page, info);
     // The template's automation adds the load's net weight to South 80's inventory: once it has run (whether the
     // server's worker or the wait ran it), that example is changed and is kept as one, beside the crop and the truck the load links to.
@@ -3099,7 +3103,7 @@ test.describe(() => {
     const month = page.getByRole('article').filter({ has: page.getByRole('heading', { level: 3, name: 'Loads this month', exact: true }) });
     await expect(month.getByText('1 record', { exact: true })).toBeVisible();
     await expect(month.getByRole('link', { name: /T-1004/ })).toBeVisible();
-    await expect(page.getByRole('link', { name: /T-100[123]/ })).toHaveCount(0);
+    await expect(inMain(page).getByRole('link', { name: /T-100[123]/ })).toHaveCount(0);
     await expectNoSidewaysScroll(page, info);
     await shot(page, info, 'template-loads-examples-removed');
   });
@@ -3115,8 +3119,8 @@ test.describe(() => {
     const lines = lastYearsLoads(8);
     const file = { name: 'loads last year.csv', mimeType: 'text/csv', buffer: csvFile(lines[0] as string[], lines.slice(1).map((l) => l.map((c) => (c instanceof Date ? c.toISOString().slice(0, 10) : String(c))))) };
 
-    await page.getByRole('link', { name: 'Loads', exact: true }).click();
-    await press(info, page.getByRole('link', { name: 'Import records' }));
+    await inMain(page).getByRole('link', { name: 'Loads', exact: true }).click();
+    await press(info, inMain(page).getByRole('link', { name: 'Import records' }));
     await expect(page.getByRole('heading', { name: 'Import records into Loads' })).toBeVisible();
     await page.getByLabel('File', { exact: true }).setInputFiles(file);
     await expect(page.getByText(/^loads last year\.csv, /)).toBeVisible();
@@ -3186,11 +3190,11 @@ test.describe(() => {
     await page.goto(matchUrl);
     await expect(page.getByText('This import is no longer kept. If it was finished, its records are already in the table; upload the file again only if it was not.')).toBeVisible();
     await expectNoSidewaysScroll(page, info);
-    if (isPhone(info)) await expectTall(page.getByRole('link', { name: 'Back to your apps' }));
+    if (isPhone(info)) await expectTall(inMain(page).getByRole('link', { name: 'Back to your apps' }));
 
     // The same file as a new table: a field for each column, its kind guessed from every value.
     await page.goto(app.url);
-    await press(info, page.getByRole('link', { name: 'New table from a file' }));
+    await press(info, inMain(page).getByRole('link', { name: 'New table from a file' }));
     await page.getByLabel('File', { exact: true }).setInputFiles(file);
     await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
     await expect(page.getByRole('heading', { name: 'New table from a file' })).toBeFocused();
@@ -3212,8 +3216,8 @@ test.describe(() => {
     const workbook = { name: longName, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       buffer: workbookFile('Loads', lastYearsLoads(6, { 3: { 'Farm Unit': 'North 4O' }, 5: { Gross: 'lots' } }), [['Notes', [['Note'], ['Kept by the office']]]]) };
     await page.goto(app.url);
-    await page.getByRole('link', { name: 'Loads', exact: true }).click();
-    await press(info, page.getByRole('link', { name: 'Import records' }));
+    await inMain(page).getByRole('link', { name: 'Loads', exact: true }).click();
+    await press(info, inMain(page).getByRole('link', { name: 'Import records' }));
     await page.getByLabel('File', { exact: true }).setInputFiles(workbook);
     await expect(page.getByText(`${longName}, `, { exact: false })).toBeVisible();
     await expectNoSidewaysScroll(page, info);
@@ -3231,14 +3235,14 @@ test.describe(() => {
     await expectNoSidewaysScroll(page, info);
     if (isPhone(info)) {
       await expectTall(page.getByRole('button', { name: 'Import the 4 ready records' }).or(page.getByRole('button', { name: 'Download the problem lines' }))
-        .or(page.getByRole('link', { name: 'Back to matching' })));
+        .or(inMain(page).getByRole('link', { name: 'Back to matching' })));
     }
     await shot(page, info, 'import-check');
 
     // Nothing was added and no table was made: the app has its four tables, and Loads its four examples.
     await page.goto(app.url);
-    await expect(page.getByRole('link', { name: 'loads last year', exact: true })).toHaveCount(0);
-    await page.getByRole('link', { name: 'Open Loads this month', exact: true }).click();
+    await expect(inMain(page).getByRole('link', { name: 'loads last year', exact: true })).toHaveCount(0);
+    await inMain(page).getByRole('link', { name: 'Open Loads this month', exact: true }).click();
     await expect(page.getByText('3 records', { exact: true })).toBeVisible();
 
     // Seen as a role that may add, the pages show what its people see, Import records among them; but nothing can be
@@ -3251,7 +3255,7 @@ test.describe(() => {
     await press(info, page.getByRole('button', { name: 'See the app as Hauler', exact: true }));
     await expect(page.getByRole('region', { name: 'Seeing as a role' })).toBeVisible();
     await page.goto(`/tables/${tables.find((t) => t.name === 'Loads')!.id}`);
-    await press(info, page.getByRole('link', { name: 'Import records' }));
+    await press(info, inMain(page).getByRole('link', { name: 'Import records' }));
     const uploads: string[] = [];
     page.on('request', (req) => { if (req.method() === 'POST' && /\/imports$/.test(new URL(req.url()).pathname)) uploads.push(req.url()); });
     await page.getByLabel('File', { exact: true }).setInputFiles(file);
@@ -3311,8 +3315,8 @@ test.describe(() => {
     };
     const lines = lastYearsLoads(4000, bad);
 
-    await page.getByRole('link', { name: 'Loads', exact: true }).click();
-    await press(info, page.getByRole('link', { name: 'Import records' }));
+    await inMain(page).getByRole('link', { name: 'Loads', exact: true }).click();
+    await press(info, inMain(page).getByRole('link', { name: 'Import records' }));
     await page.getByLabel('File', { exact: true }).setInputFiles({ name: 'loads last year.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: workbookFile('Loads', lines) });
     // The upload's answer is held until its progress has been seen: a bar named for the file, and the status line's word.
     // Not in WebKit, which sends a file's body continued through a held route as empty.
@@ -3365,12 +3369,12 @@ test.describe(() => {
     await expect(page.getByText(/^The lines with problems can be downloaded until .+ at the latest\. Uploading five more files removes them sooner\.$/)).toBeVisible();
     await expectNoSidewaysScroll(page, info);
     if (isPhone(info)) {
-      await expectTall(page.getByRole('link', { name: 'Open Loads' }).or(page.getByRole('link', { name: 'Import another file' }))
+      await expectTall(inMain(page).getByRole('link', { name: 'Open Loads' }).or(inMain(page).getByRole('link', { name: 'Import another file' }))
         .or(page.getByRole('button', { name: 'Download the problem lines' })));
     }
     await shot(page, info, 'import-done');
     await page.goto(app.url);
-    await page.getByRole('link', { name: 'Open Loads by crop' }).click();
+    await inMain(page).getByRole('link', { name: 'Open Loads by crop' }).click();
     await expect(page.locator('.report-totals-block')).toContainText('3,992 records');
 
     // The office fixes the 12 where they stand and imports the file it downloaded.
@@ -3378,8 +3382,8 @@ test.describe(() => {
       .replaceAll('Truck 9', 'Truck 1').replaceAll('Truck 3', 'Truck 2').replaceAll('10/3/25', '10/3/2025').replaceAll(',"1,2,3",', ',80000,').replaceAll('25/12/2025', '12/25/2025').replaceAll('n/a', '80000')
       .split('\r\n').map((row, i) => (i === 0 || row === '' ? row : fillBlanks(row))).join('\r\n');
     await page.goto(app.url);
-    await page.getByRole('link', { name: 'Loads', exact: true }).click();
-    await press(info, page.getByRole('link', { name: 'Import records' }));
+    await inMain(page).getByRole('link', { name: 'Loads', exact: true }).click();
+    await press(info, inMain(page).getByRole('link', { name: 'Import records' }));
     await page.getByLabel('File', { exact: true }).setInputFiles({ name: 'loads fixed.csv', mimeType: 'text/csv', buffer: Buffer.from(fixed, 'utf8') });
     await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
     await expect(page.getByRole('heading', { name: 'Match columns' })).toBeFocused();
@@ -3411,7 +3415,7 @@ test.describe(() => {
     await expect(page.getByRole('heading', { name: 'Import finished' })).toBeVisible();
     await expect(page.getByText('12 records were added to Loads.')).toBeVisible();
     await page.goto(app.url);
-    await page.getByRole('link', { name: 'Open Loads by crop' }).click();
+    await inMain(page).getByRole('link', { name: 'Open Loads by crop' }).click();
     await expect(page.locator('.report-totals-block')).toContainText('4,004 records');
     await expectNoSidewaysScroll(page, info);
 
@@ -3433,8 +3437,8 @@ test.describe(() => {
     await api(page, 'PUT', `/api/apps/${appId}/members/${people.find((m) => m.email === hauler)!.userId}`, { role: role.id });
     await signInAs(page, hauler);
     await page.goto(app.url);
-    await page.getByRole('link', { name: 'Loads', exact: true }).click();
-    await press(info, page.getByRole('link', { name: 'Import records' }));
+    await inMain(page).getByRole('link', { name: 'Loads', exact: true }).click();
+    await press(info, inMain(page).getByRole('link', { name: 'Import records' }));
     const his = [['Ticket', 'Date', 'Farm Unit', 'Crop', 'Truck', 'Gross', 'Tare', 'Notes'],
       ...['H-1', 'H-2', 'H-3'].map((ticket) => [ticket, '10/14/2025', 'South 80', 'Sweet corn', 'Truck 2', '61000', '30000', 'Wet'])];
     await page.getByLabel('File', { exact: true }).setInputFiles({ name: 'hauler.csv', mimeType: 'text/csv', buffer: csvFile(his[0]!, his.slice(1)) });
@@ -3457,7 +3461,7 @@ test.describe(() => {
     const crops = ['Potatoes', 'Sweet corn', 'Wheat'];
     const lines = Array.from({ length: 30 }, (_, i) => [
       String(123 + i).padStart(5, '0'), `10/${(i % 28) + 1}/2025`, crops[i % 3]!, i === 10 ? 'heavy' : (20 + i / 4).toFixed(2), i % 2 ? 'yes' : 'no', i === 3 ? 'Wet, docked at the plant' : '']);
-    await press(info, page.getByRole('link', { name: 'New table from a file' }));
+    await press(info, inMain(page).getByRole('link', { name: 'New table from a file' }));
     await page.getByLabel('File', { exact: true }).setInputFiles({ name: 'Deliveries 2025.csv', mimeType: 'text/csv', buffer: csvFile(['Ticket', 'Hauled', 'Crop', 'Tons', 'Paid', 'Notes'], lines) });
     await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
     await expect(page.getByRole('heading', { name: 'New table from a file' })).toBeFocused();
@@ -3484,14 +3488,14 @@ test.describe(() => {
     await press(info, page.getByRole('button', { name: 'Import the 29 ready records' }));
     await expect(page.getByText('29 records were added to Deliveries.')).toBeVisible();
 
-    await press(info, page.getByRole('link', { name: 'Open Deliveries' }));
+    await press(info, inMain(page).getByRole('link', { name: 'Open Deliveries' }));
     await expect(page.getByRole('button', { name: 'Rename table Deliveries' })).toBeVisible();
     for (const field of ['Ticket', 'Hauled on', 'Crop', 'Tons', 'Paid']) await expect(page.getByRole('button', { name: `Field options for ${field}`, exact: true })).toBeVisible();
     // The renamed field has the name typed, not the column's.
     await expect(page.getByRole('button', { name: 'Field options for Hauled', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Field options for Notes' })).toHaveCount(0);
     // The ticket keeps its leading zeros: a phone pins it as the record's link, a desktop's grid shows it in a text box.
-    if (isPhone(info)) await expect(page.getByRole('link', { name: 'Open record 1', exact: true })).toHaveText('00123');
+    if (isPhone(info)) await expect(inMain(page).getByRole('link', { name: 'Open record 1', exact: true })).toHaveText('00123');
     else await expect(page.getByLabel('Ticket for record 1', { exact: true })).toHaveValue('00123');
     await expectNoSidewaysScroll(page, info);
   });
@@ -3572,7 +3576,7 @@ test('an import that would not fit says how many lines would, adds nothing, and 
   expect((await request.put(`/api/dev/billing/${account}`, { data: { cap: 3 } })).status()).toBe(204);
   // Five lines for a table with room for three: uploaded, matched by name, and checked.
   const file = { name: 'machines.csv', mimeType: 'text/csv', buffer: csvFile(['Name'], [['JD 8245R'], ['Kubota M7'], ['Case 580'], ['Fendt 724'], ['Deere S780']]) };
-  await press(info, page.getByRole('link', { name: 'Import records' }));
+  await press(info, inMain(page).getByRole('link', { name: 'Import records' }));
   await page.getByLabel('File', { exact: true }).setInputFiles(file);
   await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
   await expect(page.getByRole('heading', { name: 'Match columns' })).toBeFocused();
@@ -3717,8 +3721,8 @@ test('an account from trial to paid: payment details on the provider’s page, a
   await expect(line).toContainText('A payment for this account failed.');
   await expect.poll(async () => (await lastEmail()).subject).toBe('A payment for Calaway Farms failed');
   await page.goto('/apps');
-  await page.getByRole('link', { name: 'Shop', exact: true }).click();
-  await page.getByRole('link', { name: 'Machines', exact: true }).click();
+  await inMain(page).getByRole('link', { name: 'Shop', exact: true }).click();
+  await inMain(page).getByRole('link', { name: 'Machines', exact: true }).click();
   await page.getByRole('button', { name: 'New record' }).click();
   await page.getByLabel('Name', { exact: true }).fill('JD 8245R');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -3751,7 +3755,7 @@ test('an account from trial to paid: payment details on the provider’s page, a
   const [download] = await Promise.all([page.waitForEvent('download'), press(info, page.getByRole('group', { name: 'Export', exact: true }).getByRole('button', { name: 'CSV file', exact: true }))]);
   const csv = (await readFile((await download.path())!)).toString('utf8');
   expect(csv.split('\r\n').slice(0, 2)).toEqual(['\uFEFFName', 'JD 8245R']);
-  await press(info, page.getByRole('link', { name: 'Print', exact: true }));
+  await press(info, inMain(page).getByRole('link', { name: 'Print', exact: true }));
   await expect(page.locator('.print-view .report-range')).toContainText('ready to print');
   expect(await page.evaluate(() => (window as unknown as { printed: number }).printed)).toBe(1);
 
@@ -3778,8 +3782,8 @@ test('an account from trial to paid: payment details on the provider’s page, a
   await expect(plan).toContainText(/Your Farm plan is paid\. It renews on \d{4}-\d{2}-\d{2} for \$59\./);
   await expect(line).toBeEmpty();
   await page.goto('/apps');
-  await page.getByRole('link', { name: 'Shop', exact: true }).click();
-  await page.getByRole('link', { name: 'Machines', exact: true }).click();
+  await inMain(page).getByRole('link', { name: 'Shop', exact: true }).click();
+  await inMain(page).getByRole('link', { name: 'Machines', exact: true }).click();
   await expect(page.getByRole('button', { name: 'New record' })).toBeVisible();
 });
 
@@ -3882,7 +3886,7 @@ test('the site can be read with no script: what Tabulary is, the three templates
     expect(r.type, `${r.path} is an image`).toMatch(/^image\//);
   }
   await expect.poll(() => page.getByRole('img').evaluateAll((all) => all.map((img) => (img as HTMLImageElement).naturalWidth))).toEqual([720, 720, 720]);
-  expect((await page.getByRole('link', { name: 'Sign up' }).first().boundingBox())!.height).toBeGreaterThanOrEqual(48);
+  expect((await page.getByRole('link', { name: 'Sign up' }).first().boundingBox())!.height).toBeGreaterThanOrEqual(await tapMin(page));
   await page.getByRole('link', { name: 'Pricing', exact: true }).first().click();
   await expect(page.getByRole('heading', { name: 'Pricing', level: 1 })).toBeVisible();
   await expect(page.getByText(flatPrice)).toBeVisible();
@@ -3932,7 +3936,7 @@ test('a stranger finds the site, signs up with no card, verifies, picks Load she
   await press(info, page.getByRole('button', { name: 'Create' }));
   await expect(page.getByRole('button', { name: 'Rename app Loads' })).toBeVisible();
   // The template's own entry form: a load is entered and saved.
-  await press(info, page.getByRole('link', { name: 'Fill in Load entry' }));
+  await press(info, inMain(page).getByRole('link', { name: 'Fill in Load entry' }));
   await expect(page.getByRole('heading', { name: 'Load entry' })).toBeVisible();
   await pick(page, info, 'Farm unit', 'South 80');
   await pick(page, info, 'Crop', 'Sweet corn');
@@ -3965,7 +3969,7 @@ test('a forgotten password: a link by email that works once, a new password, and
   await press(info, page.getByRole('button', { name: 'Sign out' }));
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Forgot your password?' })).toBeVisible();
-  expect((await page.getByRole('link', { name: 'Forgot your password?' }).boundingBox())!.height).toBeGreaterThanOrEqual(48);
+  expect((await page.getByRole('link', { name: 'Forgot your password?' }).boundingBox())!.height).toBeGreaterThanOrEqual(await tapMin(page));
   await press(info, page.getByRole('link', { name: 'Forgot your password?' }));
   await expect(page.getByRole('heading', { name: 'Forgot your password' })).toBeVisible();
   await page.getByLabel('Email').fill(email);
@@ -4104,4 +4108,52 @@ test('a server that says sign-up is closed shows it on the sign-up page, and the
   await expectNoSidewaysScroll(page, info);
   await page.goto('/terms');
   await expect(page.getByText('The terms are still being written. They will be here before anyone can sign up.')).toBeVisible();
+});
+
+test('at a desk an app has a rail: from one table to another and to a report by the rail alone, with the current page marked; a phone has none', async ({ page, request }, info) => {
+  test.setTimeout(90_000);
+  await signUp(page, request, info);
+  const app = await newApp(page, info, null, 'Load sheets');
+  const rail = appRail(page);
+  const current = rail.locator('[aria-current="page"]');
+
+  if (isPhone(info)) {
+    // The same pages hold no rail at all: not hidden, not drawn.
+    await expect(rail).toHaveCount(0);
+    await press(info, inMain(page).getByRole('link', { name: 'Loads', exact: true }));
+    await expect(inMain(page).getByRole('heading', { level: 1 })).toContainText('Loads');
+    await expect(rail).toHaveCount(0);
+    expect(await page.locator('nav.rail').count()).toBe(0);
+    await expectNoSidewaysScroll(page, info);
+    return;
+  }
+
+  // On the app's own page the rail names the app (the page marked) and its groups.
+  await expect(rail).toBeVisible();
+  expect(await rail.evaluate((el) => Math.round(el.getBoundingClientRect().width))).toBe(248);
+  const appName = rail.locator('a.rail-app');
+  const table = (name: string) => rail.locator('a.rail-link', { hasText: new RegExp(`^${name}$`) });
+  await expect(appName).toHaveText('Loads');
+  await expect(current).toHaveCount(1);
+  await expect(appName).toHaveAttribute('aria-current', 'page');
+  await expect(rail.getByRole('link', { name: 'Roles' })).toBeVisible();
+  await expect(rail.getByRole('link', { name: 'All apps' })).toBeVisible();
+
+  // To a table, then to another, then to a report, by the rail alone; the mark moves with each.
+  await table('Loads').click();
+  await expect(inMain(page).getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
+  await expect(current).toHaveCount(1);
+  await expect(table('Loads')).toHaveAttribute('aria-current', 'page');
+  await table('Crops').click();
+  await expect(inMain(page).getByRole('button', { name: 'Rename table Crops' })).toBeVisible();
+  await expect(current).toHaveCount(1);
+  await expect(table('Crops')).toHaveAttribute('aria-current', 'page');
+  await expect(table('Loads')).not.toHaveAttribute('aria-current', 'page');
+  await rail.getByRole('link', { name: 'Loads by month' }).click();
+  await expect(inMain(page).getByRole('heading', { level: 1, name: 'Loads by month' })).toBeVisible();
+  await expect(current).toHaveCount(1);
+  await expect(current).toHaveText('Loads by month');
+  await expect(table('Crops')).not.toHaveAttribute('aria-current', 'page');
+  await expectNoSidewaysScroll(page, info);
+  void app;
 });
