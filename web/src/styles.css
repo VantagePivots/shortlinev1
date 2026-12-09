@@ -637,7 +637,7 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
   :root { --ground: #ffffff; --paper: #ffffff; --ink: #000000; --muted: #000000; --line: #000000; --rule: #000000; --link: #000000; --accent: #000000; --tint: #ffffff; }
   body { background: #ffffff; }
   main, main:has(.page.wide) { max-width: none; padding: 0; }
-  .topbar, .banner, .back, .report-actions, .report-range, .export-status, .report-paging, .design-actions, .modal-backdrop, button, .button { display: none !important; }
+  .topbar, .rail, .banner, .back, .report-actions, .report-range, .export-status, .report-paging, .design-actions, .modal-backdrop, button, .button { display: none !important; }
   .print-only { display: block; }
   .print-row { display: table-row; }
   .print-pending { display: none !important; }
@@ -900,3 +900,124 @@ fieldset.start-from { min-width: 0; margin: 0 0 8px; padding: 0; border: 0; }
 .examples-part { margin: 0 0 16px; padding: 12px; border: 1px solid var(--rule); border-radius: 8px; overflow-wrap: anywhere; }
 .examples-part p { margin: 0 0 8px; }
 .examples-status:empty, .confirm-status:empty { margin: 0; }
+
+/*
+ * At a desk. Two switches, used for everything below and nothing else: the desk width (1024 px and up) carries layout, the
+ * desk pointer (a wide screen with a fine pointer) carries compact sizes, so a touch screen of any width keeps its 48 px
+ * controls. Under 1024 px nothing here applies.
+ */
+@media screen and (min-width: 1024px) {
+  /* The parent of the rail: the band and its notes across the top, then the rail and the page side by side. */
+  :has(> .rail) { display: grid; grid-template-columns: 248px minmax(0, 1fr); align-items: start; }
+  :has(> .rail) > * { grid-column: 1 / -1; }
+  :has(> .rail) > .rail { grid-column: 1; align-self: stretch; }
+  :root:has(.rail) { --edge: 32px; }
+
+  .rail { min-width: 0; min-height: calc(100vh - 56px); background: var(--paper); border-right: 1px solid var(--rule); }
+  .rail-in { position: sticky; top: 0; max-height: 100vh; overflow-y: auto; padding: 16px 0 24px; }
+  .rail ul { list-style: none; margin: 0; padding: 0; }
+  .rail-app {
+    display: block; padding: 8px 16px 8px 13px; border-left: 3px solid transparent;
+    font-family: var(--serif); font-weight: 400; font-synthesis: none; font-size: 20px; line-height: 1.2; color: var(--ink); text-decoration: none; overflow-wrap: anywhere;
+  }
+  .rail-group { margin: 16px 0 4px; padding: 0 16px; font-size: 14px; font-weight: 600; color: var(--muted); }
+  .rail-link {
+    display: flex; align-items: center; min-height: 36px; padding: 4px 16px 4px 21px; border-left: 3px solid transparent;
+    color: var(--ink); text-decoration: none; overflow-wrap: anywhere;
+  }
+  .rail-link:hover, .rail-link:focus-visible, .rail-app:hover, .rail-app:focus-visible { text-decoration: underline; text-underline-offset: 0.2em; }
+  .rail :is(.rail-link, .rail-app)[aria-current='page'] { border-left-color: var(--wheat); background: var(--tint); }
+  .rail-pair { display: flex; flex-wrap: wrap; margin-top: 16px; }
+  .rail-pair .rail-link { padding-left: 13px; padding-right: 8px; }
+  .rail-pair li:first-child .rail-link { padding-left: 13px; }
+  .rail-end { margin-top: 16px; padding-top: 8px; border-top: 1px solid var(--rule); }
+  .rail-end .rail-link { padding-left: 13px; }
+
+  /* Room: beside the rail the page is fluid up to 1600 px; prose and one field under another keep a readable measure. */
+  :has(> .rail) > main, :has(> .rail) > main:has(.page) { max-width: 1600px; margin: 0; padding: 16px 32px 48px; min-width: 0; width: 100%; grid-column: 2; }
+  :has(> .rail) > main > .page:not(.wide) { max-width: 44rem; }
+  :has(> .rail) > main > .page.account-page, :has(> .rail) > main > .page.run-log, :has(> .rail) > main > .page.import-check { max-width: none; }
+  :has(> .rail) > main .banner { margin-left: 0; }
+  /* Save stays in reach on a long page: the bar is held along the foot of the window, beside the rail. */
+  :has(> .rail) > main .design-actions {
+    position: fixed; z-index: 5; left: 248px; right: 0; bottom: 0; max-width: none; margin: 0; padding: 8px 32px 12px;
+    background: var(--ground); border-top: 1px solid var(--rule);
+  }
+  :has(> .rail) > main .design-actions button[type='submit'] { width: auto; min-width: 10rem; }
+  :has(> .rail) > main .design-actions > * { max-width: 44rem; }
+  :has(> .rail) > main:has(.design-actions) { padding-bottom: 120px; }
+  .record-form, .form-fill, .form-page, .linked-records { max-width: none; }
+
+  /* The grid fills the page and scrolls inside its own box, its head row and its Open column held. */
+  .grid-scroll { max-height: max(420px, calc(100vh - 300px)); overflow: auto; }
+  .grid thead th { position: sticky; top: 0; z-index: 2; border-bottom: 2px solid var(--ink); box-shadow: 0 1px 0 var(--rule); }
+  .grid .open-col { position: sticky; left: 0; z-index: 1; background: var(--paper); border-right: 1px solid var(--rule); }
+  .grid tbody tr:hover td.open-col { background: var(--tint); }
+  .grid thead th.open-col { z-index: 3; background: var(--ground); }
+
+  /* The app's tiles use the wider page. */
+  .tiles { grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); }
+  .app-page .cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
+}
+
+/* The desk pointer: compact controls and a compact grid. */
+@media screen and (min-width: 1024px) and (pointer: fine) {
+  :root { --tap: 36px; }
+  button, .button, input[type='text'], input[type='email'], input[type='password'], input[type='search'], input:not([type]), input[type='date'], input[type='number'], select, textarea,
+  .filter-builder select, .filter-builder input:not([type='checkbox']) { padding-left: 14px; padding-right: 14px; }
+  button, .button, input, select, textarea { padding-top: 4px; padding-bottom: 4px; }
+  input[type='checkbox'], input[type='radio'] { padding: 0; }
+  .grid td.open-col a, .report-table td.open-col a { min-width: 40px; }
+  .grid td.open-col { padding-left: 8px; padding-right: 8px; }
+
+  .grid, .grid td, .grid th { font-size: 15px; }
+  .grid th, .grid td { padding: 4px 8px; }
+  .grid td.calc { padding-top: 8px; }
+  .cell input[type='text'], .cell input[type='date'], .cell select, .cell input[type='number'] { min-height: 32px; padding: 2px 8px; font-size: 15px; }
+  .cell { min-width: 120px; }
+  .grid th { min-width: 130px; }
+  .head .sort { min-height: 32px; padding: 2px 8px; font-size: 15px; }
+  .head-plain { font-size: 15px; }
+  .icon-button { min-width: 32px; min-height: 32px; font-size: 20px; }
+  .cell-check { width: 20px; height: 20px; }
+  .cell-check-hit { min-width: 32px; min-height: 32px; }
+  .grid td.calc { padding-top: 6px; }
+  .grid td:has(.link-picker) { min-width: 160px; }
+  .link-picker { min-height: 32px; }
+  .link-picker > input[type='search'] { min-height: 32px; }
+  /* Change and Clear beside a linked value: small, quiet buttons, drawn out only on hover or focus. */
+  .grid .link-picker > button, .grid .link-cell > button {
+    min-height: 28px; height: 28px; padding: 0 6px; font-size: 13px; font-weight: 400; color: var(--link); background: transparent; border-color: transparent;
+  }
+  .grid .link-picker > button:hover, .grid .link-picker > button:focus-visible, .grid .link-cell > button:hover, .grid .link-cell > button:focus-visible {
+    background: var(--paper); border-color: var(--line);
+  }
+  .grid td.files, .grid-files { min-height: 32px; }
+}
+
+/* Two parts side by side from 1200 px: a record's fields beside its related records and files, a designer's settings beside what it shows. */
+@media screen and (min-width: 1200px) {
+  :has(> .rail) > main > .page:has(> .record-form) {
+    max-width: none; display: grid; grid-template-columns: minmax(0, 44rem) minmax(0, 1fr); column-gap: 48px; align-items: start;
+  }
+  :has(> .rail) > main > .page:has(> .record-form) > * { grid-column: 1 / -1; }
+  :has(> .rail) > main > .page:has(> .record-form) > .record-form { grid-column: 1; }
+  :has(> .rail) > main > .page:has(> .record-form) > .linked-records { grid-column: 2; grid-row: 3; margin-top: 0; max-width: 44rem; }
+
+  /* Designers: the settings in a column of the readable width, the preview or the actions beside them, held in view. */
+  :has(> .rail) > main > .page.report-design { max-width: none; }
+  .report-design > form { display: grid; grid-template-columns: minmax(0, 44rem) minmax(0, 1fr); column-gap: 48px; align-items: start; }
+  .report-design > form > * { grid-column: 1; max-width: none; }
+  .report-design > form > .report-preview, .automation-design > form > fieldset:has(.action-line) {
+    grid-column: 2; grid-row: 1 / span 99; align-self: start; position: sticky; top: 16px;
+    max-height: calc(100vh - 32px); overflow: auto; margin-top: 0;
+  }
+
+  /* A report's chart and its table, side by side. */
+  .report-page .report-result:has(> .chart-room):has(> .report-scroll) {
+    display: grid; grid-template-columns: minmax(420px, 5fr) minmax(0, 7fr); column-gap: 24px; align-items: start;
+  }
+  .report-page .report-result:has(> .chart-room):has(> .report-scroll) > * { grid-column: 1 / -1; }
+  .report-page .report-result:has(> .chart-room):has(> .report-scroll) > .chart-room { grid-column: 1; grid-row: 2; min-width: 0; }
+  .report-page .report-result:has(> .chart-room):has(> .report-scroll) > .report-scroll { grid-column: 2; grid-row: 2; }
+}
