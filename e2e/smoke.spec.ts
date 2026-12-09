@@ -1248,6 +1248,17 @@ test.describe(() => {
     await press(info, inMain(page).getByRole('link', { name: 'Open Seat cushion' }));
     await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
     await expect(page.getByLabel('Title', { exact: true })).toHaveValue('Seat cushion');
+    // At 1200 px and wider a record's fields run in two columns, row by row, none wider than 72rem; on a phone they stay in one.
+    const fieldBoxes = await page.locator('.record-form .field').evaluateAll((els) => els.slice(0, 3).map((el) => el.getBoundingClientRect().toJSON()));
+    expect(fieldBoxes.length).toBe(3);
+    if (isPhone(info)) {
+      expect(fieldBoxes[1]!.x).toBe(fieldBoxes[0]!.x);
+    } else {
+      expect(fieldBoxes[1]!.y).toBe(fieldBoxes[0]!.y);
+      expect(fieldBoxes[1]!.x).toBeGreaterThan(fieldBoxes[0]!.x + fieldBoxes[0]!.width);
+      expect(fieldBoxes[2]!.y).toBeGreaterThan(fieldBoxes[0]!.y);
+      expect(fieldBoxes[2]!.x).toBe(fieldBoxes[0]!.x);
+    }
 
     // A field the report groups by can't be deleted, and the refusal names the report.
     await page.goBack();
@@ -1523,8 +1534,7 @@ test.describe(() => {
     const bars = page.getByRole('img', { name: 'Loads this month by farm unit, bar chart' });
     await expect(bars).toBeVisible();
     await expect(bars).toHaveAccessibleDescription('Sum of Net by Farm unit. 2 groups. Largest: North 40, 99000.3.');
-    // Beside its table the chart has 5 of 12 columns of the page: the narrow drawing, as on a phone.
-    await expect(bars).toHaveAttribute('data-orient', 'horizontal');
+    await expect(bars).toHaveAttribute('data-orient', isPhone(info) ? 'horizontal' : 'vertical');
     await expect(bars.locator('.chart-bar')).toHaveCount(2);
     await expect(bars.locator('.chart-value')).toHaveText(['99000.3', '30999.5']);
     await expect(bars.locator('.chart-name')).toHaveText(['North 40', 'South 80']);
@@ -1534,6 +1544,22 @@ test.describe(() => {
     await expect(page.getByRole('table').getByRole('row')).toHaveText([
       /Farm unit\s*Count\s*Sum of Net\s*Average of Net/, /North 40\s*2\s*99000\.3\s*49500\.15/, /South 80\s*1\s*30999\.5\s*30999\.5/, /Total\s*3\s*129999\.8\s*43333\.2667/]);
     expect(await bars.evaluate((svg, table) => (svg.compareDocumentPosition(table!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0, await page.getByRole('table').elementHandle())).toBe(true);
+    if (!isPhone(info)) {
+      // At 1920 px the chart's column is the wide drawing's room and the table takes the rest beside it.
+      const room = (await page.locator('.report-result > .chart-room').boundingBox())!;
+      const grid = (await page.getByRole('table').boundingBox())!;
+      expect(Math.round(room.width)).toBe(668);
+      expect(grid.x).toBeGreaterThanOrEqual(room.x + room.width);
+      expect(grid.y).toBeLessThan(room.y + room.height);
+      // Narrower than 1640 px they stack: the table below the chart, at the content's full width.
+      await page.setViewportSize({ width: 1500, height: 1000 });
+      const stackedRoom = (await page.locator('.report-result > .chart-room').boundingBox())!;
+      const stackedGrid = (await page.getByRole('table').boundingBox())!;
+      expect(stackedGrid.y).toBeGreaterThanOrEqual(stackedRoom.y + stackedRoom.height);
+      expect(stackedGrid.width).toBeGreaterThan(1000);
+      await expect(bars).toHaveAttribute('data-orient', 'vertical');
+      await page.setViewportSize({ width: 1920, height: 1000 });
+    }
     await expectNoSidewaysScroll(page, info);
     await shot(page, info, 'report-chart-bar');
 
