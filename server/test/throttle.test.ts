@@ -4,6 +4,10 @@ import { THROTTLES, networkOf, throttle } from '../src/auth/throttle.js';
 import { purgeOld } from '../src/auth/purge.js';
 import { trackHarnesses, type Harness } from './harness.js';
 
+// Each sign-up hashes a password and these tests make dozens, some ten at once: a loaded machine, or the CI's, may take well over
+// the default 20 seconds for one, which is no failure.
+vi.setConfig({ testTimeout: 120_000 });
+
 const makeHarness = trackHarnesses();
 const post = (h: Harness, url: string, payload: object, headers: Record<string, string> = {}) => h.app.inject({ method: 'POST', url, payload, headers });
 const signup = (h: Harness, email: string, headers?: Record<string, string>) => post(h, '/api/auth/signup', { email, password: 'correct horse 1', accountName: 'Farm' }, headers);
@@ -134,8 +138,7 @@ test('a burst of requests for one key lets through exactly the limit', async () 
     expect(answers.filter((r) => r.statusCode === 202).length, email).toBe(3);
     expect(answers.filter((r) => r.statusCode === 429).length, email).toBe(7);
   }
-  // Twenty rounds of ten at once: a loaded machine, or the CI's, may take well over the default 20 seconds, which is no failure.
-}, 120_000);
+});
 
 test('a visitor on IPv6 is counted by the first 64 bits of the address, an IPv4-mapped one as its IPv4', async () => {
   expect(['203.0.113.7', '::ffff:203.0.113.7', '2001:db8:1:2:3:4:5:6', '2001:DB8:1:2::9', '2001:db8::1', 'fe80::1%eth0', '::ffff:7f00:1'].map(networkOf)).toEqual([
