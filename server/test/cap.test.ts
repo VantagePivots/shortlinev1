@@ -1,7 +1,15 @@
+import { pausedRefusal } from '@shortline/shared/billing';
+import type { ImportView } from '@shortline/shared/import';
 import { addAdmin } from '../src/apps/service.js';
-import { setPublicUrl } from '../src/billing/counts.js';
+import { reserve, setPublicUrl } from '../src/billing/counts.js';
+import { setComp, setPaused } from '../src/billing/service.js';
+import { withTransaction } from '../src/db.js';
+import { capLetter } from '../src/mail/letters.js';
+import { listTables } from '../src/schema/service.js';
 import { buildFarm } from './farm.js';
 import { trackHarnesses, type Harness } from './harness.js';
+import { importing } from './importing.js';
+import { csvOf } from './sheets.js';
 
 const makeHarness = trackHarnesses();
 type Call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE' | 'PUT', url: string, payload?: object) => Promise<{ statusCode: number; json(): any }>;
@@ -62,13 +70,14 @@ test('two adds at the last free record: one is refused, 20 times', async () => {
   expect((await f.call('GET', `/api/tables/${f.table}/records?limit=100`)).json().items).toHaveLength(20);
 });
 
-test('one email at each threshold of a climb, to the owner, and again only after the count fell below it and rose back', async () => {
+test('one email at each threshold of a climb, to the owner; a full account that makes room for one and adds one is not written to again', async () => {
   const h = await makeHarness();
   const f = await farm(h);
   await setCap(h, f.o.accountId, 20);
   const ids: string[] = [];
   const addN = async (n: number, who = f.call) => { for (let i = 0; i < n; i += 1) ids.push((await f.add(who, `m${ids.length}`)).json().id); };
   const drop = async (n: number) => { for (let i = 0; i < n; i += 1) await f.call('DELETE', `/api/tables/${f.table}/records/${ids.pop()}`); };
+  const letters = async () => (await capMail(h)).map((m) => m[1]!.replace('Calaway Farms has used ', '').replace(' of its records', ''));
   await addN(15);
   expect(await capMail(h)).toEqual([]);
   await addN(1, f.admin);                                    // 16 of 20: 80%, and the owner is told though an admin added it
@@ -76,15 +85,38 @@ test('one email at each threshold of a climb, to the owner, and again only after
   await addN(2);                                             // 18: nothing new
   await addN(1);                                             // 19: 95%
   await addN(1);                                             // 20: all of them
-  expect((await capMail(h)).map((m) => m[1])).toEqual(['Calaway Farms has used 80% of its records', 'Calaway Farms has used 95% of its records', 'Calaway Farms has used all of its records']);
-  const last = h.mailer.sent.at(-1)!.text;
-  expect(last).toMatch(/^Calaway Farms has used all 20 records it is set to hold, so new records can't be added now\. Everything already there can still be read, changed, exported and printed\.\n\nTo add records again, delete records you no longer need or move up a plan: http:\/\/localhost:5173\/account\n\nThe next plan up, Farm, holds 25,000 records for \$59 a month\.\n\n--\nShortline \(http:\/\/localhost:5173\) sent this to dana@example\.com because you are the owner of the Calaway Farms account\.$/);
-  await drop(2);                                             // 18: below 95, still over 80
-  await addN(1);                                             // 19: 95% again, a new climb to it
-  expect((await capMail(h)).map((m) => m[1]).slice(3)).toEqual(['Calaway Farms has used 95% of its records']);
-  await drop(5);                                             // 14: below 80
+  expect(await letters()).toEqual(['80%', '95%', 'all']);
+  // The ordinary life of a full account: one deleted, one added, over and over. No letter, however often.
+  for (let round = 0; round < 5; round += 1) {
+    await drop(1);
+    await addN(1);
+  }
+  expect(await letters()).toEqual(['80%', '95%', 'all']);
+  // After the letter at the cap, another is sent only once the count has fallen below 95% and risen again; the 95% one is not repeated on the way.
+  await drop(2);                                             // 18: below 95%, not below 80%
+  await addN(1);                                             // 19
+  expect(await letters()).toEqual(['80%', '95%', 'all']);
+  await addN(1);                                             // 20
+  expect(await letters()).toEqual(['80%', '95%', 'all', 'all']);
+  // After the 95% letter, another only once the count has fallen below 80%; the 80% one is not repeated on the way.
+  await drop(5);                                             // 15: below 80%, not below 70%
+  await addN(1);                                             // 16
+  expect(await letters()).toHaveLength(4);
+  await addN(3);                                             // 19
+  expect((await letters()).slice(4)).toEqual(['95%']);
+  await drop(3);                                             // 16: not below 80%
+  await addN(3);                                             // 19
+  expect(await letters()).toHaveLength(5);
+  // After the 80% letter, another only once the count has fallen below 70%.
+  await drop(5);                                             // 14: exactly 70%
   await addN(2);                                             // 16
-  expect((await capMail(h)).map((m) => m[1]).slice(4)).toEqual(['Calaway Farms has used 80% of its records']);
+  expect(await letters()).toHaveLength(5);
+  await drop(3);                                             // 13: below 70%
+  await addN(3);                                             // 16
+  expect((await letters()).slice(5)).toEqual(['80%']);
+  await drop(1);                                             // 15
+  await addN(1);                                             // 16
+  expect(await letters()).toHaveLength(6);
   // A refused add writes no mail and moves nothing.
   await addN(4);
   const before = (await capMail(h)).length;
@@ -158,13 +190,72 @@ test('a threshold reached while the process has no address for its letters is no
   expect((await capMail(h)).map((m) => m[1])).toEqual(['Calaway Farms has used 80% of its records']);
 });
 
-test('the letter of an account with a cap of its own does not name its plan\'s cap', async () => {
+test('the letter of an account with a cap of its own names that cap, and does not tell it to move up a plan it cannot move', async () => {
   const h = await makeHarness();
   const f = await farm(h);
   await setCap(h, f.o.accountId, 2);
   for (const n of ['A', 'B']) await f.add(f.call, n);
   await h.mail.drain();
   const text = h.mailer.sent.at(-1)!.text;
-  expect(text).toMatch(/^Calaway Farms has used all 2 records it is set to hold, so new records can't be added now\./);
-  expect(text).not.toMatch(/Starter plan holds/);
+  expect(text).toMatch(/^Calaway Farms has used all 2 records it is set to hold, so new records can't be added now\. Everything already there can still be read, changed, exported and printed\.\n\nTo add records again, delete records you no longer need: http:\/\/localhost:5173\/account\n\n--\n/);
+  expect(text).not.toMatch(/Starter plan holds|move up|next plan|plan is moved up/i);
+  // A plan Shortline gave, at the plan's own cap: the account page offers no plan to move to, so the letters do not either.
+  const g = await h.signUpVerified('comp@example.com', 'Given Farms');
+  await setComp(h.billing.deps, g.accountId, 'starter');
+  const call = as(h, g.cookie);
+  const appId = (await call('POST', '/api/apps', { name: 'Shop' })).json().id as string;
+  const table = (await call('POST', `/api/apps/${appId}/tables`, { name: 'Machines' })).json().id as string;
+  await h.pool.query('update core.billing set record_count = 3999 where account_id = $1', [g.accountId]);
+  expect((await call('POST', `/api/tables/${table}/records`, { values: {} })).statusCode).toBe(201);
+  const near = (await h.sentTo('comp@example.com')).text;
+  expect(near).toBe('Given Farms has used 4,000 of the 5,000 records its Starter plan holds.\n\n'
+    + "Nothing changes yet. When all 5,000 are used, new records can't be added until some are deleted. Nothing already there is ever deleted or locked.\n\n"
+    + 'See the account: http://localhost:5173/account\n\n--\nShortline (http://localhost:5173) sent this to comp@example.com because you are the owner of the Given Farms account.');
+  // An account that pays for its plan is still told of the next one.
+  const base = { publicUrl: 'http://localhost:5173', to: 'dana@example.com', accountName: 'Calaway Farms', plan: 'starter' as const, cap: 5000 };
+  expect(capLetter({ ...base, records: 5000, level: 100 }).text).toContain('To add records again, delete records you no longer need or move up a plan: http://localhost:5173/account\n\nThe next plan up, Farm, holds 25,000 records for $59 a month.\n\n--');
+  expect(capLetter({ ...base, records: 5000, level: 100, fixed: true }).text).toContain('To add records again, delete records you no longer need: http://localhost:5173/account\n\n--');
+  expect(capLetter({ ...base, records: 4750, level: 95, fixed: true }).text).toBe('Calaway Farms has used 4,750 of the 5,000 records its Starter plan holds, so 250 are left.\n\n'
+    + "Nothing changes yet. When all 5,000 are used, new records can't be added until some are deleted. Nothing already there is ever deleted or locked.\n\n"
+    + 'See the account: http://localhost:5173/account\n\n--\nShortline (http://localhost:5173) sent this to dana@example.com because you are the owner of the Calaway Farms account.');
+});
+
+test('an add that was let through before the account was paused is refused where it is counted, in the pause\'s words', async () => {
+  const h = await makeHarness();
+  const f = await farm(h);
+  const member = await h.invitedMember(f.o.cookie, 'pat@example.com');
+  const count = async () => (await h.pool.query<{ n: number }>('select record_count::int as n from core.billing where account_id = $1', [f.o.accountId])).rows[0]!.n;
+  await f.add(f.call, 'A');
+  await setPaused(h.billing.deps, f.o.accountId, true);
+  // A request reads the pause when it begins; one that began before it reaches the count after it.
+  const counted = (userId: string) => withTransaction(h.pool, (c) => reserve(c, { accountId: f.o.accountId, userId }, 1));
+  await expect(counted(f.o.userId)).rejects.toMatchObject({ code: 'forbidden', message: pausedRefusal({ owner: true }, 'operator') });
+  await expect(counted(member.userId)).rejects.toMatchObject({ code: 'forbidden', message: pausedRefusal({ owner: false, ownerName: 'Dana Reyes' }, 'operator') });
+  expect(await count()).toBe(1);
+  // Restored, the same add is counted.
+  await setPaused(h.billing.deps, f.o.accountId, false);
+  await counted(f.o.userId);
+  expect(await count()).toBe(2);
+});
+
+test('a new table from a file that does not fit is refused whole: no table, no field and no record is made', async () => {
+  const t = await importing(makeHarness);
+  const { s } = t;
+  const count = async () => (await s.h.pool.query<{ n: number }>('select record_count::int as n from core.billing where account_id = $1', [s.ctx.accountId])).rows[0]!.n;
+  const tables = async () => (await listTables(s.h.pool, s.ctx.appId)).map((x) => x.name).sort();
+  const lines = Array.from({ length: 5 }, (_, i) => [`D-${i}`, String(20 + i)]);
+  const view = await t.upload(csvOf(['Ticket', 'Tons'], lines), 'Deliveries 2025.csv', `/api/apps/${s.ctx.appId}/imports`);
+  const newTable = { name: 'Deliveries', fields: [{ column: 0, skip: false, name: 'Ticket', kind: 'text' }, { column: 1, skip: false, name: 'Tons', kind: 'number' }] };
+  const [before, had] = [await count(), await tables()];
+  await s.h.pool.query('update core.billing set record_cap = record_count + 2 where account_id = $1', [s.ctx.accountId]);
+  const checked = (await t.call('POST', `/api/imports/${view.id}/check`, { newTable, sourceVersion: view.sourceVersion })).json() as ImportView;
+  expect(checked.check).toMatchObject({ ready: 5, room: 2 });
+  const res = await t.call('POST', `/api/imports/${view.id}/run`, { ready: 5, sourceVersion: checked.sourceVersion });
+  expect([res.statusCode, res.json()]).toEqual([403, { error: { code: 'forbidden',
+    message: `This file has 5 lines ready and the account has room for 2 more records (it has used ${before} of its ${before + 2}), so nothing was added. Import a smaller file, delete records you no longer need, or move up a plan on the Account page.` } }]);
+  expect([await count(), await tables()]).toEqual([before, had]);
+  // With room, the same import makes the table and adds every line.
+  await s.h.pool.query('update core.billing set record_cap = null where account_id = $1', [s.ctx.accountId]);
+  expect((await t.call('POST', `/api/imports/${view.id}/run`, { ready: 5, sourceVersion: checked.sourceVersion })).json().result).toMatchObject({ added: 5 });
+  expect([await count(), await tables()]).toEqual([before + 5, [...had, 'Deliveries'].sort()]);
 });

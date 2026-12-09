@@ -33,13 +33,14 @@ export function inviteLetter(a: { publicUrl: string; to: string; accountName: st
 
 /**
  * To the owner, when the account's count of records reaches 80% or 95% of its cap, or all of it, in a climb. `records`
- * is the count that reached it.
+ * is the count that reached it. `fixed`: moving up a plan is not something this account can do for more room (its plan
+ * was given by Shortline, or its cap is its own), so the letter does not speak of the next plan.
  */
-export function capLetter(a: { publicUrl: string; to: string; accountName: string; plan: PlanId; records: number; cap: number; level: 80 | 95 | 100; ownCap?: boolean }): Letter {
+export function capLetter(a: { publicUrl: string; to: string; accountName: string; plan: PlanId; records: number; cap: number; level: 80 | 95 | 100; ownCap?: boolean; fixed?: boolean }): Letter {
   const plan = planOf(a.plan).name;
   // An account with a cap of its own is told that number, not its plan's.
   const holds = a.ownCap ? 'it is set to hold' : `its ${plan} plan holds`;
-  const largest = nextPlan(a.plan) === null;
+  const largest = a.fixed === true || nextPlan(a.plan) === null;
   const account = `${a.publicUrl}/account`;
   const why = whyLine(a.publicUrl, a.to, `you are the owner of the ${a.accountName} account`);
   if (a.level === 100) {
@@ -48,7 +49,7 @@ export function capLetter(a: { publicUrl: string; to: string; accountName: strin
       subject: `${a.accountName} has used all of its records`,
       text: `${a.accountName} has used all ${num(a.cap)} records ${holds}, so new records can't be added now. `
         + 'Everything already there can still be read, changed, exported and printed.\n\n'
-        + `To add records again, ${room}: ${account}\n\n${nextPlanText(a.plan)}\n\n${why}`,
+        + `To add records again, ${room}: ${account}\n\n${a.fixed ? '' : `${nextPlanText(a.plan)}\n\n`}${why}`,
     };
   }
   const left = a.cap - a.records;

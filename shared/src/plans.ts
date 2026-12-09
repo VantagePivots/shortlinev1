@@ -57,6 +57,11 @@ export const TRIAL_REMINDER_DAYS: readonly number[] = [7, 1];
 export const CAP_NEAR = 80;
 /** Per cent of the cap from which the line is stronger. */
 export const CAP_CLOSE = 95;
+/**
+ * Per cent of the cap the count must fall below before the owner is emailed about CAP_NEAR again. The letter at the cap
+ * is sent again once the count has been below CAP_CLOSE, and the one at CAP_CLOSE once it has been below CAP_NEAR.
+ */
+export const CAP_CLEAR = 70;
 
 export type CapLevel = 'ok' | 'near' | 'close' | 'full';
 
