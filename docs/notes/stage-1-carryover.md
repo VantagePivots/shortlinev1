@@ -367,3 +367,7 @@ Items deliberately left for later stages.
 
 - The inviter's people list shows nothing for an address that has an account elsewhere.
 - A change or a delete of a record already in hand when `delete-account` pauses the account can commit after the backup's snapshot (an add cannot).
+- A warning letter about the record cap can be made to repeat: deleting a few records and adding them back crosses the same line again, and for a cap under 20 a single record does it. A letter is not limited to one a day.
+- An event from the payment provider is kept for 24 hours from when it arrived, not from when the provider first answered for it, so after a long outage the first events tried can be given up sooner than a day of working time.
+- A reminder that a payment failed can still be sent, on days 7 and 13, to an account whose payment was put right while its event was given up; the provider is not asked before the reminder.
+- The account page can offer `Add payment details` after 45 minutes for a checkout that is still waiting for the provider; a press is then answered that the provider has not confirmed yet.
