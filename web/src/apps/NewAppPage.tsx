@@ -7,6 +7,7 @@ import { api, ApiFailure, refusedByServer, UNEXPECTED } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { isSessionEnded } from '../auth/session';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
+import { usePausedWords } from '../account/api';
 import { useReadAgain } from '../reading';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
@@ -75,6 +76,19 @@ type Outcome =
   | { kind: 'failed'; message: string; n: number }
   | { kind: 'unsure'; sent: Sent; err: unknown; n: number };
 
+/** The new-app page of a paused account: why no app can be made, in place of the form; its heading takes focus. */
+function CantMake({ words }: { words: string }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus(), []);
+  return (
+    <section className="page new-app">
+      <Link className="back" to="/apps">Back to your apps</Link>
+      <h1 ref={heading} tabIndex={-1}>New app</h1>
+      <p className="limit-words">{words}</p>
+    </section>
+  );
+}
+
 function NewAppForm() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -82,6 +96,7 @@ function NewAppForm() {
   const heading = useRef<HTMLHeadingElement>(null);
   const createButton = useRef<HTMLButtonElement>(null);
   const templatesRetry = useRef<HTMLButtonElement>(null);
+  const paused = usePausedWords();
   const templates = useQuery({ queryKey: templatesKey, queryFn: fetchTemplates, staleTime: Infinity });
   const read = useReadAgain(templates);
   const [name, setName] = useState('');
@@ -248,6 +263,9 @@ function NewAppForm() {
   }
 
   const templatesFailure = read.failure;
+  // A paused account makes no app: the page says so in place of the form. A form that has been started stays (its refusal
+  // says why), so that nothing typed is lost when the standing is read late.
+  if (paused !== null && name === '' && choice === null && outcome === undefined) return <CantMake words={paused} />;
   return (
     <section className="page new-app">
       <Link className="back" to="/apps">Back to your apps</Link>

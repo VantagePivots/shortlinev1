@@ -193,8 +193,25 @@ test('an answer that the provider has not been paid ends the waiting and gives t
   await user.click(again);
   await waitFor(() => expect(planButtons()).toEqual(['Add payment details for Starter']));
   expect(screen.getByRole('group', { name: 'Plan to pay for' })).toBeVisible();
-  expect(screen.getByRole('status', { name: 'Payment' })).toBeEmptyDOMElement();
+  expect(screen.getByRole('status', { name: 'Payment' })).toHaveTextContent('No payment details were added.');
   await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Account', level: 1 })).toHaveFocus());
+});
+
+test('coming back with the checkout\u2019s address and nothing paid, the answer is not waiting: the page says no payment details were added and offers them again at once', async () => {
+  mockApi({ ...routes(billing()), 'POST /api/account/billing/confirm': { body: billing() } });
+  renderApp(<App />, '/account?checkout=sc_1');
+  const status = await screen.findByRole('status', { name: 'Payment' });
+  await waitFor(() => expect(status).toHaveTextContent('No payment details were added.'));
+  const button = screen.getByRole('button', { name: 'Add payment details for Starter' });
+  expect(button).not.toHaveAttribute('aria-disabled');
+  expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
+});
+
+test('coming back paid says nothing of payment details not added', async () => {
+  mockApi({ ...routes(paid, standing()), 'POST /api/account/billing/confirm': { body: paid } });
+  renderApp(<App />, '/account?checkout=sc_1');
+  await screen.findByText(/^Your Starter plan is paid\./);
+  expect(screen.getByRole('status', { name: 'Payment' })).toBeEmptyDOMElement();
 });
 
 test('the page asks again only once its last ask is answered: never two out at once', async () => {

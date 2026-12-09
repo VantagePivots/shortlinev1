@@ -226,6 +226,8 @@ function OwnerAccount() {
       if (mine > drawn.current) {
         drawn.current = mine;
         queryClient.setQueryData(BILLING_KEY, next);
+        // Back from the provider's page and the provider is not confirming anything and has no payment details: they were not given.
+        if (arrival.checkout !== null) setLeft(!next.waiting && offerOf(next) === 'add');
         // The line under the header follows a state or a cap that is not the one it was drawn from.
         if (standingMoved(queryClient.getQueryData<Standing>(STANDING_KEY), next)) void queryClient.invalidateQueries({ queryKey: STANDING_KEY });
       }

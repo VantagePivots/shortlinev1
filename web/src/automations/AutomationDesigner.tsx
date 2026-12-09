@@ -4,6 +4,7 @@ import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-q
 import type { AppDef, AutomationAction, AutomationDef, AutomationInput, AutomationView, FilterOp, Filter, TableDef } from '@shortline/shared';
 import { AUTOMATION_MESSAGES, RUN_MESSAGES, automationPlace, checkAutomation } from '@shortline/shared/automations';
 import { designsApp } from '../access';
+import { PausedDesignPage, designsWhenOpen } from '../designGate';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { APPS_KEY } from '../apps/AppListPage';
 import { useBarPadding } from '../forms/FormEditor';
@@ -208,6 +209,8 @@ function NewAutomationPage({ appId }: { appId: string }) {
   const tables = useTables(appId, design);
   const waitApps = waiting(apps, 'app', retried, 'apps');
   if (waitApps || !apps.data) return waitApps;
+  const frozen = apps.data.find((a) => a.id === appId);
+  if (frozen && designsWhenOpen(frozen)) return <PausedDesignPage title="New automation" app={frozen} takeFocus={retried.retried} />;
   if (!design) return <NoDesign takeFocus={retried.retried} />;
   const waitTables = waiting(tables, 'app', retried, 'tables');
   if (waitTables || !tables.data) return waitTables;
@@ -237,6 +240,8 @@ function EditAutomationPage({ automationId }: { automationId: string }) {
   if (waitView || !view.data) return waitView;
   const waitApps = waiting(apps, 'app', retried, 'apps');
   if (waitApps || !apps.data) return waitApps;
+  const frozen = apps.data.find((a) => a.id === appId);
+  if (frozen && designsWhenOpen(frozen)) return <PausedDesignPage title="Edit automation" app={frozen} takeFocus={retried.retried} />;
   if (!design) return <NoDesign takeFocus={retried.retried} />;
   const waitTables = waiting(tables, 'app', retried, 'tables');
   if (waitTables || !tables.data) return waitTables;

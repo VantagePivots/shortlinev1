@@ -55,3 +55,42 @@ test('the words in place of a form wrap a word longer than a phone is wide (an o
   const styles = readFileSync(join(__dirname, 'styles.css'), 'utf8');
   expect(/\.limit-words \{[^}]*overflow-wrap: anywhere;/.exec(styles)).not.toBeNull();
 });
+
+const pausedOwner = () => ({
+  ...paused('owner', true),
+  'GET /api/templates': { body: [] },
+  'GET /api/apps/app1/tables': { body: [] },
+  'GET /api/automations/au1': { body: { automation: { id: 'au1' }, table: { id: 't1', appId: 'app1', name: 'Orders', fields: [] }, timeZone: 'America/Los_Angeles' } },
+});
+
+test.each([
+  ['/apps/app1/import', 'New table from a file', 'Back to Shop'],
+  ['/apps/app1/automations/new', 'New automation', 'Back to Shop'],
+])('%s in a paused account says the account is paused, as the other design pages do, and not that the page is not there', async (path, title, back) => {
+  mockApi(pausedOwner());
+  renderApp(<App />, path);
+  expect(await screen.findByText(OWNER_OPERATOR)).toBeVisible();
+  expect(screen.getByRole('heading', { level: 1, name: title })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: back })).toHaveAttribute('href', '/apps/app1');
+  expect(screen.queryByText("This page doesn't exist or you don't have access to it.")).toBeNull();
+  expect(screen.queryByLabelText('File')).toBeNull();
+});
+
+test('an App admin of a paused account is told whom to ask, on the pages that start an import and an automation', async () => {
+  mockApi({ ...pausedOwner(), ...paused('admin', false) });
+  const first = renderApp(<App />, '/apps/app1/import');
+  expect(await screen.findByText(NOT_OWNER)).toBeVisible();
+  first.unmount();
+  renderApp(<App />, '/apps/app1/automations/new');
+  expect(await screen.findByText(NOT_OWNER)).toBeVisible();
+});
+
+test('the new-app page of a paused account says so in place of the form, and a form already being filled in is not taken away', async () => {
+  mockApi(pausedOwner());
+  renderApp(<App />, '/apps/new');
+  expect(await screen.findByText(OWNER_OPERATOR)).toBeVisible();
+  expect(screen.getByRole('heading', { level: 1, name: 'New app' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
+  expect(screen.queryByLabelText('App name')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Create' })).toBeNull();
+});

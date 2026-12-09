@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { TemplateSummary } from '@shortline/shared/templates';
 import { App } from '../App';
+import { standing } from '../account/fixtures';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
 import { APP_NOT_MADE, APP_NOT_THERE_YET, APP_UNSURE, CREATE_WAITS } from './NewAppPage';
 
@@ -457,4 +458,16 @@ test('someone who is not the owner is told who can make apps, and the app list o
   expect(await screen.findByText('Only the account owner can create apps')).toBeInTheDocument();
   expect(screen.queryByLabelText('App name')).not.toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
+});
+
+test('a name already typed stays on the page when the account is found to be paused only afterwards', async () => {
+  const gate = mockApiGated({ ...base, 'GET /api/account/standing': { body: standing({ state: 'paused', pausedWhy: 'trial' }) } }, ['GET /api/account/standing']);
+  renderApp(<App />, '/apps/new');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('App name'), 'Hauling 2026');
+  gate('GET /api/account/standing').release();
+  await vi.waitFor(() => expect(fetchMock.mock.calls.filter((c) => String(c[0]) === '/api/account/standing')).toHaveLength(1));
+  await new Promise((r) => setTimeout(r, 50));
+  expect(screen.getByLabelText('App name')).toHaveValue('Hauling 2026');
+  expect(screen.queryByText(/^This account is paused because its trial has ended, so nothing can be added/)).toBeNull();
 });

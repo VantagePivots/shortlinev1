@@ -97,6 +97,16 @@ export function designsWhenOpen(app: AppDef): boolean {
   return designsApp([open], app.id);
 }
 
+/**
+ * A design page of an app, in a paused account, for a reader who would design it but for that: why nothing can be
+ * changed, in place of the page, as the pages under `useDesignGate` say it. Until the standing has been read, without
+ * whom to ask.
+ */
+export function PausedDesignPage({ title, app, takeFocus }: { title: string; app: AppDef; takeFocus: boolean }) {
+  const paused = usePausedWords();
+  return <PausedDesign title={title} app={app} words={paused ?? pausedRefusal({ owner: true }, null)} takeFocus={takeFocus} />;
+}
+
 /** A design page while the account is paused: why nothing can be changed, in place of the page. */
 function PausedDesign({ title, app, words, takeFocus }: { title: string; app: AppDef; words: string; takeFocus: boolean }) {
   const heading = useRef<HTMLHeadingElement>(null);

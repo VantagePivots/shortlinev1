@@ -6,6 +6,8 @@ import { fileExtension, formatBytes } from '@shortline/shared/files';
 import { IMPORT_LIMITS, IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
 import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import { designsApp, rightsOf } from '../access';
+import { usePausedWords } from '../account/api';
+import { PausedDesignPage, designsWhenOpen } from '../designGate';
 import { api, ApiFailure, refusedByServer } from '../api/client';
 import { APPS_KEY } from '../apps/AppListPage';
 import { useAuth } from '../auth/AuthProvider';
@@ -73,12 +75,14 @@ export function ImportStart() {
 function TableStart({ tableId, arrived }: { tableId: string; arrived: boolean }) {
   const table = useQuery({ queryKey: tableKey(tableId), queryFn: () => fetchTable(tableId) });
   const read = useReadAgain(table);
+  // While the account is paused nothing can be added, and the page says so in place of the role's words.
+  const paused = usePausedWords();
   if (table.data) {
     const def = table.data;
     const back = { to: `/tables/${seg(def.id)}`, label: `Back to ${def.name}` };
     return (
       <StartPage back={back} title={`Import records into ${def.name}`} focusHeading={arrived || read.retried}>
-        {rightsOf(def).add ? <UploadForm place={{ tableId: def.id }} appId={def.appId} /> : <p>{ROLE_MESSAGES.cantAdd}</p>}
+        {rightsOf(def).add ? <UploadForm place={{ tableId: def.id }} appId={def.appId} /> : <p>{paused ?? ROLE_MESSAGES.cantAdd}</p>}
       </StartPage>
     );
   }
@@ -92,6 +96,9 @@ function AppStart({ appId, arrived }: { appId: string; arrived: boolean }) {
   const apps = useQuery({ queryKey: APPS_KEY, queryFn: () => api<AppDef[]>('GET', '/api/apps') });
   const read = useReadAgain(apps);
   if (apps.data) {
+    const found = apps.data.find((a) => a.id === appId);
+    // Someone who designs the app but not while the account is paused is told that.
+    if (found && designsWhenOpen(found)) return <PausedDesignPage title="New table from a file" app={found} takeFocus={arrived || read.retried} />;
     if (!designsApp(apps.data, appId)) {
       // An app the reader holds no place in is not there for them; in one they hold a role in, this page is not.
       const held = apps.data.some((a) => a.id === appId);
