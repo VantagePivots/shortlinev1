@@ -57,7 +57,7 @@ test('whatever the server answers short of a failure, the page says the same thi
     expect(await screen.findByText(AUTH_MESSAGES.forgotSent)).toBeVisible();
     // The button pressed is gone with the form: focus goes back to the heading, never to the page.
     await vi.waitFor(() => expect(heading).toHaveFocus());
-    expect(screen.getByRole('main').textContent).toBe(`Forgot your password${AUTH_MESSAGES.forgotSent}Sign in`);
+    expect(screen.getByRole('main').textContent).toBe(`Forgot your password${AUTH_MESSAGES.forgotSent}Sign inUse a different address`);
     page.unmount();
   }
 });
@@ -110,4 +110,17 @@ test('a request that is never answered is given up after thirty seconds: the pag
   } finally {
     vi.useRealTimers();
   }
+});
+
+test('a mistyped address is put right without leaving: Use a different address brings the form back with what was typed', async () => {
+  mockApi({ ...nobody, 'POST /api/auth/forgot': { status: 202, body: { ok: true } } });
+  const user = userEvent.setup();
+  renderApp(<App />, '/forgot');
+  await user.type(await screen.findByLabelText('Email'), 'dana@exmaple.com');
+  await user.click(screen.getByRole('button', { name: 'Email me a link' }));
+  await screen.findByText(AUTH_MESSAGES.forgotSent);
+  await user.click(screen.getByRole('button', { name: 'Use a different address' }));
+  expect(screen.getByLabelText('Email')).toHaveValue('dana@exmaple.com');
+  expect(screen.getByRole('button', { name: 'Email me a link' })).toBeVisible();
+  expect(screen.getByRole('status')).toBeEmptyDOMElement();
 });

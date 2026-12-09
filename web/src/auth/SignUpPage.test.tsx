@@ -81,7 +81,7 @@ test('while sign-up is closed the page says so in place of its form; a refusal t
   const base = { 'GET /api/me': { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in to continue' } } } };
   mockApi({ ...base, 'GET /api/site': { body: { signUpOpen: false } } });
   const first = renderApp(<App />, '/signup');
-  expect(await screen.findByRole('status')).toHaveTextContent('Sign-up is not open yet.');
+  expect(await screen.findByRole('status')).toHaveTextContent('Sign-up is not open yet. To ask about it, write to support@shortline.example.');
   expect(screen.queryByRole('button', { name: 'Sign up' })).toBeNull();
   expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/signin');
   first.unmount();
@@ -150,7 +150,7 @@ test('Sign up is held while the request is out, keeping focus, and a second pres
   await user.keyboard('{Enter}');
   expect(posts()).toHaveLength(1);
   gate.release();
-  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Check your email for a link to finish signing up.'));
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Check your email for a link to finish signing up. It was sent to dana@example.com.'));
   expect(posts()).toHaveLength(1);
 });
 

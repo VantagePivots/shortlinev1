@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { AUTH_MESSAGES } from '@shortline/shared/auth';
-import { trialPromise } from '@shortline/shared/site';
+import { SUPPORT_EMAIL, trialPromise } from '@shortline/shared/site';
 import { api, formErrors } from '../api/client';
 import { useSite } from '../siteApi';
 import { holdProps } from '../tables/hold';
@@ -17,7 +17,8 @@ function LegalLine() {
   return <p className="hint">{before}<a href="/terms">Terms</a>{middle}<a href="/privacy">Privacy notice</a>{after}</p>;
 }
 
-const CHECK_EMAIL = 'Check your email for a link to finish signing up.';
+/** What is said once the link has been sent: where it went, so a mistyped address can be noticed. */
+const checkEmail = (to: string) => `Check your email for a link to finish signing up. It was sent to ${to}.`;
 
 /** The zone this browser is in, as a body fragment; empty where the browser can't say. */
 function browserTimeZone(): { timeZone?: string } {
@@ -48,6 +49,8 @@ export function SignUpPage() {
   // Set at the first press, so the status line is on the page before its words arrive.
   const [sent, setSent] = useState(false);
   const [done, setDone] = useState(false);
+  // The address the link went to, as it was typed when the button was pressed.
+  const [sentTo, setSentTo] = useState('');
   const sending = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const form = useRef<HTMLFormElement>(null);
@@ -76,6 +79,7 @@ export function SignUpPage() {
     try {
       // The name is sent only when one was typed; without one, others see the email.
       await api('POST', '/api/auth/signup', { accountName, ...(name.trim() ? { name } : {}), email, password, ...browserTimeZone() });
+      setSentTo(email.trim());
       setDone(true);
     } catch (err) {
       setErrors(formErrors(err, ['accountName', 'name', 'email', 'password']));
@@ -90,9 +94,9 @@ export function SignUpPage() {
   const open = !closed && !done;
   return (
     <Page title="Sign up" headingRef={heading}>
-      {shut ? <p role="status">{AUTH_MESSAGES.signUpClosed}</p> : null}
+      {shut ? <p role="status">{`${AUTH_MESSAGES.signUpClosed} To ask about it, write to ${SUPPORT_EMAIL}.`}</p> : null}
       {open ? <p>{trialPromise()}</p> : null}
-      {sent && !shut ? <p role="status">{done ? CHECK_EMAIL : ''}</p> : null}
+      {sent && !shut ? <p role="status">{done ? checkEmail(sentTo) : ''}</p> : null}
       {open ? (
         <form ref={form} onSubmit={submit} noValidate>
           <TextField label="Business name" autoComplete="organization" value={accountName} onChange={(e) => setAccountName(e.target.value)} error={errors.fields.accountName} />

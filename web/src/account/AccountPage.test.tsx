@@ -33,7 +33,7 @@ let went: string[];
 beforeEach(() => { went = []; vi.spyOn(leave, 'to').mockImplementation((url) => { went.push(url); }); });
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
-test('a trial: the plan, the records used, the days left, the next plan up, and one button', async () => {
+test('a trial: the plan, the records used, the days left, the plans to choose from, and one button', async () => {
   mockApi(routes(billing()));
   renderApp(<App />, '/account');
   expect(await screen.findByRole('heading', { name: 'Account', level: 1 })).toBeVisible();

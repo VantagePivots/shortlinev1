@@ -64,6 +64,9 @@ function InviteForm({ onSending, quiet }: { onSending(): void; quiet: number }) 
  * question) takes it back with everything it gave; the two are never out at once. A refusal is said in a new alert each
  * time, and the people are read again.
  */
+/** What taking back an invitation does, said with the question. */
+export const TAKE_BACK_DOES = 'The link stops working and any role they were given in an app is removed.';
+
 export function MembersPanel({ apps }: { apps: AppDef[] }) {
   const queryClient = useQueryClient();
   const members = useQuery({ queryKey: MEMBERS_KEY, queryFn: () => api<Member[]>('GET', '/api/account/members') });
@@ -163,7 +166,7 @@ export function MembersPanel({ apps }: { apps: AppDef[] }) {
       ) : null}
       <InviteForm quiet={quiet} onSending={() => { setSaid(null); setRefusal(null); }} />
       {asking ? (
-        <ConfirmDialog question={`Take back the invitation of ${asking.email}?`} confirmLabel="Take back" busy={sending}
+        <ConfirmDialog question={`Take back the invitation of ${asking.email}? ${TAKE_BACK_DOES}`} confirmLabel="Take back" busy={sending}
           onConfirm={() => void takeBack(asking)} onCancel={() => setAsking(null)} />
       ) : null}
     </section>

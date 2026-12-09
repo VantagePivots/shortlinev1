@@ -49,7 +49,11 @@ export function ForgotPage() {
         {/* There from the start, so its words are read out when they come. */}
         <p role="status">{sent ? AUTH_MESSAGES.forgotSent : null}</p>
         {sent ? (
-          <Link className="button primary" to="/signin">Sign in</Link>
+          <>
+            <Link className="button primary" to="/signin">Sign in</Link>
+            {/* A mistyped address is put right here: the form comes back with what was typed. */}
+            <button type="button" onClick={() => setSent(false)}>Use a different address</button>
+          </>
         ) : (
           <>
             <p className="hint">{FORGOT_HINT}</p>

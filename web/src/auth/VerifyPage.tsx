@@ -40,7 +40,7 @@ export function VerifyPage() {
       {state.status === 'done' ? <Link className="button primary" to="/signin">Sign in</Link> : null}
       {state.status === 'failed' ? (
         <p role="alert" className="form-alert">
-          {state.message} If you already verified your email, <Link to="/signin">sign in</Link>.
+          {state.message} If you already verified your email, or want the email sent again, <Link to="/signin">sign in</Link>.
         </p>
       ) : null}
     </Page>

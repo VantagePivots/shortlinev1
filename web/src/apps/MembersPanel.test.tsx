@@ -138,7 +138,7 @@ test('an invitation is taken back after a question: the dialog names the address
 
   // Cancel: nothing is sent, and focus goes back to the button.
   await user.click(take);
-  const dialog = await screen.findByRole('alertdialog', { name: 'Take back the invitation of sam@example.com?' });
+  const dialog = await screen.findByRole('alertdialog', { name: 'Take back the invitation of sam@example.com? The link stops working and any role they were given in an app is removed.' });
   await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
   expect(screen.queryByRole('alertdialog')).toBeNull();
   expect(take).toHaveFocus();

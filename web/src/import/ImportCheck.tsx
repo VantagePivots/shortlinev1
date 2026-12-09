@@ -438,7 +438,7 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
             {failure.offer === 'back' ? <Link className="button" to={importPage(id)}>Back to matching</Link> : null}
           </div>
         ) : null}
-        {check.room !== undefined ? (
+        {noRoom ? (
           <div className="import-alert">
             <p role="alert" className="form-alert">{importRoomText(check.ready, check.room)}</p>
             {/* The alert stays through the check, so its button stays too: held, and still holding focus. */}

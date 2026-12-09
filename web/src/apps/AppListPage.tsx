@@ -8,9 +8,9 @@ import { usePausedWords } from '../account/api';
 import { MembersPanel } from './MembersPanel';
 
 export const APPS_KEY = ['apps'] as const;
-/** The app list of a member of the account who holds no role in any app. */
 /** What an owner with no app yet is told, over the link that starts from a template. */
 export const FIRST_APP = 'Start with a template: tables, a form and reports already made, with example records you can take away.';
+/** What a member of the account who holds no role in any app is told. */
 export const NO_APPS_MEMBER = "You don't have a role in any app yet. Ask the account owner or an app's admin to give you one.";
 
 export function AppListPage() {

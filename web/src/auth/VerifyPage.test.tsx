@@ -11,7 +11,7 @@ test('a used or expired link shows the server message and points to sign in', as
   });
   renderApp(<VerifyPage />, '/verify?token=used');
   const alert = await screen.findByRole('alert');
-  expect(alert).toHaveTextContent('This verification link is no longer valid If you already verified your email, sign in.');
+  expect(alert).toHaveTextContent('This verification link is no longer valid If you already verified your email, or want the email sent again, sign in.');
   expect(within(alert).getByRole('link', { name: 'sign in' })).toHaveAttribute('href', '/signin');
 });
 
@@ -40,6 +40,6 @@ test('a link with no token says it is not valid and points to sign in', async ()
   });
   renderApp(<VerifyPage />, '/verify');
   const alert = await screen.findByRole('alert');
-  expect(alert).toHaveTextContent('This verification link is not valid If you already verified your email, sign in.');
+  expect(alert).toHaveTextContent('This verification link is not valid If you already verified your email, or want the email sent again, sign in.');
   expect(within(alert).getByRole('link', { name: 'sign in' })).toHaveAttribute('href', '/signin');
 });
