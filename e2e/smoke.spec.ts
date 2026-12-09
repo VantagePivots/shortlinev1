@@ -3802,6 +3802,14 @@ test('a trial that ends unpaid is paused, says so to the owner, and paying bring
   await expectNoSidewaysScroll(page, info);
   await page.getByRole('link', { name: 'Account', exact: true }).click();
   await expect(plan).toContainText('Your trial has ended, so the account is paused.');
+  // A page that would make an app, reached by address, says why it cannot in place of its form.
+  await page.goto('/apps/new');
+  await expect(page.getByRole('heading', { name: 'New app', level: 1 })).toBeFocused();
+  await expect(page.getByText(/^This account is paused because its trial has ended, so nothing can be added or changed\./)).toBeVisible();
+  await expect(page.getByLabel('App name')).toHaveCount(0);
+  await expectNoSidewaysScroll(page, info);
+  await page.goto('/account');
+  await expect(plan).toContainText('Your trial has ended, so the account is paused.');
   await press(info, page.getByRole('radio', { name: /^Farm:/ }));
   await press(info, plan.getByRole('button', { name: /^Add payment details/ }));
   await page.getByRole('button', { name: 'Pay for Farm, $59 a month' }).click();
@@ -3878,6 +3886,8 @@ test('a stranger finds the site, signs up with no card, verifies, picks Load she
   await page.goto(mail.text.match(/https?:\S+/)![0]);
   await expect(page.getByRole('status')).toContainText('Your email is verified. Sign in to make your first app.');
   await page.getByRole('link', { name: 'Sign in' }).click();
+  // Sent here from a link that is gone, focus is on the page's heading, never on the body.
+  await expect(page.getByRole('heading', { name: 'Sign in', level: 1 })).toBeFocused();
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Password').fill(PASSWORD);
   await press(info, page.getByRole('button', { name: 'Sign in' }));
@@ -3950,8 +3960,19 @@ test('a forgotten password: a link by email that works once, a new password, and
   await page.goto('/signin');
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Password').fill(PASSWORD);
+  // While the sign-in is out the button is held, not disabled, and keeps focus.
+  await page.route('**/api/auth/login', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await route.continue();
+  });
   await press(info, page.getByRole('button', { name: 'Sign in' }));
+  const signIn = page.getByRole('button', { name: 'Sign in' });
+  await expect(signIn).toHaveAttribute('aria-disabled', 'true');
+  await expect(signIn).toBeEnabled();
+  await expect(signIn).toBeFocused();
   await expect(page.getByRole('alert')).toContainText('Email or password is incorrect');
+  await page.unroute('**/api/auth/login');
+  await expect(signIn).not.toHaveAttribute('aria-disabled', 'true');
   await page.getByLabel('Password').fill('a new long password');
   await press(info, page.getByRole('button', { name: 'Sign in' }));
   await expect(page.getByRole('heading', { name: 'Your apps' })).toBeVisible();

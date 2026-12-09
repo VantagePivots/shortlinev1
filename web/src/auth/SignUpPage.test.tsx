@@ -1,6 +1,7 @@
 import { cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { THROTTLE_MESSAGES } from '@shortline/shared/auth';
+import { SUPPORT_EMAIL } from '@shortline/shared/site';
 import { App } from '../App';
 import { mockApi, mockApiGated, mockApiHolding, renderApp } from '../test-utils';
 
@@ -81,7 +82,7 @@ test('while sign-up is closed the page says so in place of its form; a refusal t
   const base = { 'GET /api/me': { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in to continue' } } } };
   mockApi({ ...base, 'GET /api/site': { body: { signUpOpen: false } } });
   const first = renderApp(<App />, '/signup');
-  expect(await screen.findByRole('status')).toHaveTextContent('Sign-up is not open yet. To ask about it, write to support@shortline.example.');
+  expect(await screen.findByRole('status')).toHaveTextContent(`Sign-up is not open yet. To ask about it, write to ${SUPPORT_EMAIL}.`);
   expect(screen.queryByRole('button', { name: 'Sign up' })).toBeNull();
   expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/signin');
   first.unmount();
