@@ -142,6 +142,11 @@ export const FILE_KIND_REFUSED = "That kind of file can't be attached";
 export const FILE_EMPTY = 'That file is empty';
 export const NO_FILE_SENT = 'Choose a file to attach';
 export const STORAGE_FULL = "This account's file storage is full";
+
+/** The most an account that has never paid may hold in files: 500 MB. */
+export const TRIAL_FILE_QUOTA_BYTES = 500 * 1024 * 1024;
+/** What a person is told when a trial account's files are at that limit. */
+export const STORAGE_FULL_TRIAL = `${STORAGE_FULL}. A trial account can hold up to ${TRIAL_FILE_QUOTA_BYTES / (1024 * 1024)} MB of files; add payment details to store more.`;
 export const UPLOADS_BUSY = 'Too many uploads at once. Try again in a moment.';
 export const STORE_UNAVAILABLE = "Files can't be stored right now. Try again later.";
 export const FILE_UNAVAILABLE = 'That file is no longer available. Add it again.';

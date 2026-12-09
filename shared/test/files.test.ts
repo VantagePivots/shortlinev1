@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import {
   ATTACHMENT_CANT, FILE_ACCEPT, FILE_EMPTY, FILE_KINDS, FILE_KIND_REFUSED, FILE_LIMITS, FILE_MARKS, FILE_TOO_LARGE, FILE_UNAVAILABLE,
   FILE_UNREADABLE,
-  FILES_NOT_A_LIST, NO_FILE_SENT, STORAGE_FULL, STORE_UNAVAILABLE, TOO_MANY_FILES, UPLOADS_BUSY, attachedFilesText, attachmentInFormula,
+  FILES_NOT_A_LIST, NO_FILE_SENT, STORAGE_FULL, STORAGE_FULL_TRIAL, STORE_UNAVAILABLE, TRIAL_FILE_QUOTA_BYTES, TOO_MANY_FILES, UPLOADS_BUSY, attachedFilesText, attachmentInFormula,
   cleanFileName, fileExtension, fileKind, fileKindOf, filesCountText, formatBytes, isTextKind, mayBeAttached, nameForKind, textContentType,
 } from '../src/files.js';
 
@@ -162,4 +162,9 @@ test('the pattern of removed characters is written in escapes, never as the invi
   const { readFileSync } = await import(fs);
   const source: string = readFileSync(new URL('../src/files.ts', import.meta.url), 'utf8');
   expect(/[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u.test(source.replace(/\n/g, ''))).toBe(false);
+});
+
+test('a trial account holds 500 MB of files, and is told so in the words a person reads', () => {
+  expect(TRIAL_FILE_QUOTA_BYTES).toBe(524_288_000);
+  expect(STORAGE_FULL_TRIAL).toBe("This account's file storage is full. A trial account can hold up to 500 MB of files; add payment details to store more.");
 });

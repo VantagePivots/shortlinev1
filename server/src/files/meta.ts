@@ -104,13 +104,13 @@ export async function claimUpload(pool: Pool, accountId: string, fileId: string,
  * transaction did with it decides.
  */
 export async function addPendingFile(
-  pool: Pool, file: NewFile, quotaBytes: number, log: FilesLog, opts: { claimed?: boolean } = {},
+  pool: Pool, file: NewFile, quotaBytes: number, log: FilesLog, opts: { claimed?: boolean; full?: string } = {},
 ): Promise<AttachmentValue> {
   try {
     return await withTransaction(pool, async (client) => {
       const account = await client.query('select 1 from core.accounts where id = $1 for no key update', [file.accountId]);
       if (account.rowCount === 0) throw notFound();
-      if ((await accountFileBytes(client, file.accountId)) + file.size > quotaBytes) throw new AppError('invalid', STORAGE_FULL);
+      if ((await accountFileBytes(client, file.accountId)) + file.size > quotaBytes) throw new AppError('invalid', opts.full ?? STORAGE_FULL);
       const added = await client.query(
         `insert into core.files (id, account_id, table_id, field_id, name, content_type, size_bytes, sha256, has_thumb, uploaded_by)
          select $1, a.account_id, t.id, f.id, $5, $6, $7, $8, $9, $10

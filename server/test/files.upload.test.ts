@@ -3,9 +3,10 @@ import { request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Readable, Transform } from 'node:stream';
 import pg from 'pg';
-import { FILE_LIMITS } from '@shortline/shared/files';
+import { FILE_LIMITS, STORAGE_FULL_TRIAL, TRIAL_FILE_QUOTA_BYTES } from '@shortline/shared/files';
 import type { FilesLog } from '../src/files/meta.js';
 import type { FileStore } from '../src/files/store.js';
+import { fileQuotaOf } from '../src/files/quota.js';
 import { sweepOnce } from '../src/files/sweeper.js';
 import { addField } from '../src/schema/service.js';
 import { fileKey, thumbKey } from '../src/tenant/names.js';
@@ -660,4 +661,55 @@ test('uploads need a signed-in person of the account and an attachment field of 
     payload: Buffer.from(jpeg()) });
   expect([octets.statusCode, octets.json(), octets.headers.connection]).toEqual([422, refusal('Choose a file to attach'), 'close']);
   expect([await fileIds(s.h), await blobNames(s.h)]).toEqual([[], []]);
+});
+
+/** Counts `bytes` of files against the account without keeping any: a row only, as an upload that was recorded leaves. */
+async function holdBytes(s: Awaited<ReturnType<typeof setup>>['s'], ticket: string, bytes: number) {
+  await s.h.pool.query(
+    `insert into core.files (id, account_id, table_id, field_id, name, content_type, size_bytes, sha256, has_thumb, uploaded_by)
+     values (gen_random_uuid(), $1, $2, $3, 'held.pdf', 'application/pdf', $4, repeat('0', 64), false, $5)`,
+    [s.ctx.accountId, s.loads.id, ticket, bytes, s.ctx.userId]);
+}
+const setState = (s: Awaited<ReturnType<typeof setup>>['s'], state: string, why: string | null = null) =>
+  s.h.pool.query('update core.billing set state = $2, paused_why = $3 where account_id = $1', [s.ctx.accountId, state, why]);
+
+test('a trial account may hold 500 MB of files, to the byte, and is told it is the trial that is full', async () => {
+  const { s, ticket, send } = await setup();
+  expect((await s.h.pool.query('select state from core.billing')).rows[0].state).toBe('trial');
+  // The configured quota of this server is 5 GB: the trial's is the smaller.
+  await holdBytes(s, ticket, TRIAL_FILE_QUOTA_BYTES - 5000);
+  const over = await send({ name: 'b.jpg', bytes: jpeg(5001) });
+  expect([over.statusCode, over.json()]).toEqual([422, refusal(STORAGE_FULL_TRIAL)]);
+  expect((await send({ name: 'a.jpg', bytes: jpeg(5000) })).statusCode).toBe(201);
+  // Full to the byte: told before the file is read.
+  const full = await send({ name: 'c.jpg', bytes: jpeg(2000) });
+  expect([full.statusCode, full.json()]).toEqual([422, refusal(STORAGE_FULL_TRIAL)]);
+});
+
+test('the same files fit once the account pays, or is kept without charge, and a trial that ended unpaid is still held to 500 MB', async () => {
+  const { s, ticket, send } = await setup();
+  await holdBytes(s, ticket, TRIAL_FILE_QUOTA_BYTES);
+  expect((await send({ name: 'a.jpg', bytes: jpeg(3000) })).statusCode).toBe(422);
+  await setState(s, 'active');
+  expect((await send({ name: 'a.jpg', bytes: jpeg(3000) })).statusCode).toBe(201);
+  await setState(s, 'comp');
+  expect((await send({ name: 'b.jpg', bytes: jpeg(3000) })).statusCode).toBe(201);
+});
+
+test('the quota of an account: the trial\'s while it has never paid, the configured one otherwise, and never more than the configured', async () => {
+  const { s } = await setup();
+  const config = (bytes: number) => ({ accountFileQuotaBytes: bytes });
+  const of = async (bytes: number) => fileQuotaOf(s.h.pool, s.ctx.accountId, config(bytes));
+  const big = 5 * 1024 ** 3;
+  expect(await of(big)).toEqual({ bytes: TRIAL_FILE_QUOTA_BYTES, words: STORAGE_FULL_TRIAL });
+  await setState(s, 'paused', 'trial');
+  expect((await of(big)).bytes).toBe(TRIAL_FILE_QUOTA_BYTES);
+  for (const [state, why] of [['paused', 'unpaid'], ['paused', 'ended'], ['paused', 'operator'], ['active', null], ['past_due', null], ['comp', null]] as const) {
+    await setState(s, state, why);
+    expect(await of(big)).toEqual({ bytes: big, words: "This account's file storage is full" });
+  }
+  // A server set lower than the trial's own limit keeps its limit and its plain words.
+  await setState(s, 'trial');
+  expect(await of(1000)).toEqual({ bytes: 1000, words: "This account's file storage is full" });
+  expect((await of(TRIAL_FILE_QUOTA_BYTES)).bytes).toBe(TRIAL_FILE_QUOTA_BYTES);
 });

@@ -9,7 +9,7 @@ import { Readable } from 'node:stream';
 import type { AttachmentValue } from '@shortline/shared';
 import { ROLE_MESSAGES } from '@shortline/shared/roles';
 import {
-  FILE_EMPTY, FILE_KIND_REFUSED, FILE_LIMITS, FILE_TOO_LARGE, FILE_UNREADABLE, NO_FILE_SENT, STORAGE_FULL,
+  FILE_EMPTY, FILE_KIND_REFUSED, FILE_LIMITS, FILE_TOO_LARGE, FILE_UNREADABLE, NO_FILE_SENT,
   type FileKind, LONE_SURROGATE, fileKind, fileKindOf,
 } from '@shortline/shared/files';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -22,6 +22,7 @@ import { AppError } from '../errors.js';
 import { notFound } from '../lib/common.js';
 import { RecordStore, storeError } from '../records/store.js';
 import { fileKey, thumbKey } from '../tenant/names.js';
+import { fileQuotaOf, type FileQuota } from './quota.js';
 import { accountFileBytes, addPendingFile, failureDetails, tableIdOfFile, type FilesLog } from './meta.js';
 import { uploadReceiver, type ReceiveOptions, type UploadReceiver } from './receive.js';
 import type { FileRow } from './records.js';
@@ -148,19 +149,21 @@ export function registerFileRoutes(app: FastifyInstance, deps: FileRouteDeps): v
   async function receive(req: FastifyRequest, place: Place): Promise<AttachmentValue> {
     const { accountId } = place;
     let used: number;
+    let quota: FileQuota;
     try {
       used = await accountFileBytes(pool, accountId);
+      quota = await fileQuotaOf(pool, accountId, config);
     } catch (err) {
       throw storeError(err, log, 'files');
     }
-    if (used >= config.accountFileQuotaBytes) throw new AppError('invalid', STORAGE_FULL);
+    if (used >= quota.bytes) throw new AppError('invalid', quota.words);
     const file = await receiver.receive(req, accountId, ATTACHMENT);
     try {
       const hasThumb = file.thumb !== null && await storeThumb(file.thumb, accountId, file.id);
       return await addPendingFile(pool, {
         id: file.id, accountId, tableId: place.tableId, fieldId: place.fieldId, uploadedBy: place.userId,
         name: file.name, contentType: file.contentType, size: file.size, sha256: file.sha256, hasThumb,
-      }, config.accountFileQuotaBytes, log, { claimed: true });
+      }, quota.bytes, log, { claimed: true, full: quota.words });
     } catch (err) {
       await receiver.abandon(accountId, file.id, err);
       throw err;
