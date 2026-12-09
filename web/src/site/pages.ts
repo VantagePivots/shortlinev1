@@ -86,6 +86,8 @@ ${rows}
 </table>
 ${p(trialPromise(TRIAL_DAYS, flat))}
 <p class="actions">${link('/signup', NAV.signUp, 'button primary')}</p>
+<h2>${escape(PRICING.trialEndHeading)}</h2>
+${p(PRICING.trialEnd)}
 <h2>${escape(PRICING.capHeading)}</h2>
 ${p(PRICING.cap)}
 <h2>${escape(PRICING.failedHeading)}</h2>

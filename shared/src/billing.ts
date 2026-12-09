@@ -246,7 +246,7 @@ export function standingLine(s: Standing): { tone: 'note' | 'warn' | 'stop'; tex
 
 /** What the account page says at the two hand-offs to the payment provider's pages, and while it waits for a plan change to show. */
 export const HANDOFF_MESSAGES = {
-  trialNotCharged: 'You will not be charged until your trial ends.',
+  trialFirstCharge: 'The first payment is taken when your trial ends. If your trial ends in a day or two, it can be taken when you add payment details.',
   portalDelay: "A change made on the provider's page can take a minute to show here.",
   changeChecking: 'Checking whether the plan has changed...',
   changeLate: 'The change has not shown yet. It can take a minute.',

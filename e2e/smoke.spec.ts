@@ -3506,7 +3506,7 @@ function fillBlanks(row: string): string {
   return cells.join(',');
 }
 
-test('the cap: a line as it nears, an add refused in the grid and in a form with nothing lost, room again after a delete', async ({ page, request }, info) => {
+test('the cap: a line as it nears, an add refused in a form with nothing lost, room again after a delete', async ({ page, request }, info) => {
   test.slow(); // many saves, reloads and two screenshots
   const email = await signUp(page, request, info, 'Calaway Farms');
   await newApp(page, info, 'Shop');
@@ -3523,13 +3523,12 @@ test('the cap: a line as it nears, an add refused in the grid and in a form with
   for (const name of ['JD 8245R', 'Kubota M7', 'Case 580']) await addInGrid(name);
   await expect(line).toBeEmpty();
   await addInGrid('Fendt 724'); // 4 of 5: 80%
-  await page.reload();
+  // The line follows the person's own save at once, with no reload.
   await expect(line).toContainText('You have used 4 of your 5 records.');
   await expect(line.getByRole('link', { name: 'See plans' })).toBeVisible();
   await expectTall(line.getByRole('link', { name: 'See plans' }));
   await expectNoSidewaysScroll(page, info);
   await addInGrid('Deere S780'); // 5 of 5
-  await page.reload();
   await expect(line).toContainText('You have used all 5 of your records, so no more can be added.');
   await shot(page, info, 'cap-full-table');
   const tableUrl = page.url();
@@ -3554,6 +3553,9 @@ test('the cap: a line as it nears, an add refused in the grid and in a form with
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Rename table Machines' })).toBeVisible();
+  // The line says there is room again, with no reload.
+  await expect(line).toContainText('You have used 4 of your 5 records.');
+  await expect(line).not.toContainText('so no more can be added');
   await addInGrid('One that fits');
   await expect(page.getByText('One that fits').or(page.getByLabel('Name for record 5'))).toBeVisible();
 });
@@ -3671,28 +3673,25 @@ test('an account from trial to paid: payment details on the provider’s page, a
   await expect(plan).toContainText('1 day left in your trial');
 
   // Payment details, on the provider's own page; back, and the page says so only once the provider has.
-  await press(info, plan.getByRole('button', { name: 'Add payment details' }));
+  await press(info, plan.getByRole('button', { name: /^Add payment details/ }));
   await expect(page.getByRole('heading', { name: 'Stand-in payment page' })).toBeVisible();
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'standin-checkout');
   // The person leaves the provider's page without paying and comes back to the address a paid return uses: the address
-  // alone proves nothing, so the page does not say the plan is paid or starts, and still shows the trial.
-  const providerPage = page.url();
-  const checkout = providerPage.split('/').pop()!;
+  // alone proves nothing, so the page does not say the plan is paid or starts. The provider has nothing paid, so that
+  // checkout ends at once: the page says no payment details were added and offers them again.
+  const checkout = page.url().split('/').pop()!;
   await page.goto(`/account?checkout=${checkout}`);
   await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeVisible();
   const payment = page.getByRole('status', { name: 'Payment' });
-  await expect(payment).toHaveText(/Waiting for the payment provider to confirm\.\.\.|The payment provider has not confirmed yet\./);
+  await expect(payment).toHaveText('No payment details were added.');
   await expect(plan).toContainText('1 day left in your trial');
   await expect(plan).not.toContainText(/is paid|starts on|renews on/);
-  await press(info, plan.getByRole('button', { name: 'Check again' }));
-  await expect(payment).toHaveText(/Waiting for the payment provider to confirm\.\.\.|The payment provider has not confirmed yet\./);
-  await expect(plan).not.toContainText(/is paid|starts on|renews on/);
-  await expect(plan).toContainText('1 day left in your trial');
+  await expect(plan.getByRole('button', { name: 'Check again' })).toHaveCount(0);
   await expectNoSidewaysScroll(page, info);
-  // Only one checkout can be started at a time, so the page offers no second: paying goes through the provider's page already open.
-  await expect(plan.getByRole('button', { name: 'Add payment details' })).toHaveCount(0);
-  await page.goto(providerPage);
+  // Another checkout can be started at once, and paying through it is what puts the plan in force.
+  await press(info, plan.getByRole('button', { name: /^Add payment details/ }));
+  await expect(page.getByRole('heading', { name: 'Stand-in payment page' })).toBeVisible();
   await page.getByRole('button', { name: 'Pay for Starter, $29 a month' }).click();
   await expect(plan).toContainText(/Your Starter plan is paid\. It renews on \d{4}-\d{2}-\d{2} for \$29\./);
   await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeFocused();
@@ -3804,7 +3803,7 @@ test('a trial that ends unpaid is paused, says so to the owner, and paying bring
   await page.getByRole('link', { name: 'Account', exact: true }).click();
   await expect(plan).toContainText('Your trial has ended, so the account is paused.');
   await press(info, page.getByRole('radio', { name: /^Farm:/ }));
-  await press(info, plan.getByRole('button', { name: 'Add payment details' }));
+  await press(info, plan.getByRole('button', { name: /^Add payment details/ }));
   await page.getByRole('button', { name: 'Pay for Farm, $59 a month' }).click();
   await expect(plan).toContainText(/Your Farm plan is paid\. It renews on \d{4}-\d{2}-\d{2} for \$59\./);
   // Restored at once: the owner is offered New app again.
@@ -4012,7 +4011,7 @@ test('an invitation that never arrived is sent again and its new link works; one
   const second = await linkOf(sam);
   expect(second).not.toBe(first);
   await press(info, people.getByRole('button', { name: `Take back: the invitation to ${wrong}` }));
-  const question = page.getByRole('alertdialog', { name: `Take back the invitation of ${wrong}?` });
+  const question = page.getByRole('alertdialog', { name: `Take back the invitation of ${wrong}? The link stops working and any role they were given in an app is removed.` });
   await expect(question).toBeVisible();
   await expectNoSidewaysScroll(page, info);
   await press(info, question.getByRole('button', { name: 'Take back' }));

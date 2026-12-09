@@ -386,7 +386,7 @@ function OwnerAccount() {
             ))}
           </fieldset>
         ) : null}
-        {offer === 'add' && data.state === 'trial' ? <p>{HANDOFF_MESSAGES.trialNotCharged}</p> : null}
+        {offer === 'add' && data.state === 'trial' ? <p>{HANDOFF_MESSAGES.trialFirstCharge}</p> : null}
         {waiting || (portal?.late && !moved) ? button('Check again', () => void ask('press')) : null}
         {offer === 'add' ? button(`Add payment details for ${planOf(plan).name}`, () => void go(() => startCheckout(plan)), true) : null}
         {offer === 'manage' ? <>{button('Change plan', () => void go(openPortal, data), true)}{button('Payment details and invoices', () => void go(openPortal, data))}</> : null}

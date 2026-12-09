@@ -1,4 +1,4 @@
-import { GRACE_DAYS } from '../../../shared/src/plans';
+import { GRACE_DAYS, TRIAL_DAYS } from '../../../shared/src/plans';
 
 // The public site's own sentences, each written once. Every figure in them (a price, a cap, a count of days or people,
 // a date) comes from the shared files through the page that uses them; none is written here.
@@ -34,6 +34,8 @@ export const PRICING = {
   heading: 'Pricing',
   intro: 'One flat price a month for the whole account, with as many people as you like. The price goes by how many records you keep.',
   columns: { plan: 'Plan', records: 'Records', month: 'A month' },
+  trialEndHeading: 'When the trial ends',
+  trialEnd: `If no payment details have been added by the end of the ${TRIAL_DAYS} days, the account is paused: everything can still be read, exported and printed, and adding payment details brings it back. Nothing is deleted for not paying.`,
   capHeading: 'At the cap',
   cap: "When an account has used its plan's records, new records can't be added until some are deleted or the plan is moved up. Nothing already there is ever deleted or locked.",
   failedHeading: 'If a payment fails',

@@ -339,18 +339,18 @@ test('the choice of plan stands above the button that pays, and the button says 
   expect(screen.getByRole('button', { name: 'Add payment details for Farm' })).toBeVisible();
 });
 
-test('in a trial, before leaving, it is said that nothing is charged until the trial ends; not said once the trial is over, or when it is not a trial', async () => {
+test('in a trial, before leaving, it is said that the first payment is taken when the trial ends; not said once the trial is over, or when it is not a trial', async () => {
   mockApi(routes(billing()));
   const first = renderApp(<App />, '/account');
   const plan = within(await screen.findByRole('region', { name: 'Plan' }));
-  const note = plan.getByText('You will not be charged until your trial ends.');
+  const note = plan.getByText('The first payment is taken when your trial ends. If your trial ends in a day or two, it can be taken when you add payment details.');
   const button = plan.getByRole('button', { name: /^Add payment details/ });
   expect(note.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   first.unmount();
   mockApi(routes(billing({ state: 'paused', pausedWhy: 'trial', trialDaysLeft: null }), standing({ state: 'paused', pausedWhy: 'trial' })));
   renderApp(<App />, '/account');
   await screen.findByRole('button', { name: /^Add payment details/ });
-  expect(screen.queryByText('You will not be charged until your trial ends.')).toBeNull();
+  expect(screen.queryByText('The first payment is taken when your trial ends. If your trial ends in a day or two, it can be taken when you add payment details.')).toBeNull();
 });
 
 describe('after Change plan', () => {

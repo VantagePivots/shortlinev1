@@ -65,6 +65,7 @@ test('the arithmetic is worked from the figures, wherever they are changed; the 
   expect(pricing).toContain("When an account has used its plan's records, new records can't be added until some are deleted or the plan is moved up. Nothing already there is ever deleted or locked.");
   expect(pricing).toContain('You are told by email, and nothing changes for 14 days.');
   expect(pricing).toContain('Nothing is deleted for not paying.');
+  expect(pricing).toContain('If no payment details have been added by the end of the 30 days, the account is paused: everything can still be read, exported and printed, and adding payment details brings it back.');
 });
 
 test('terms and privacy say plainly that the text is to come, and show it once it is there, escaped', () => {
