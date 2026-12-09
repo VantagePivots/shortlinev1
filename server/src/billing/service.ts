@@ -153,7 +153,8 @@ async function giveBack(deps: BillingDeps, accountId: string, checkoutId: string
  *   is over); the claim is given back.
  * - `open`: its page can still be paid, and `endOpen` did not ask for it to be ended; the claim stays. With `endOpen`
  *   it is ended at the provider first, and is then `gone`, or `paid` if it was paid a moment before.
- * - `coming`: it was completed with a payment that is still on its way; the claim stays.
+ * - `coming`: it was completed with a payment that is still on its way, or is paid and the provider cannot show the plan
+ *   it made yet; the claim stays, however old, until the provider says what came of it.
  * Throws `ProviderDown`, with nothing changed that the provider did not confirm: a checkout that could not be ended keeps its claim.
  */
 async function settle(deps: BillingDeps, accountId: string, read: ProviderCheckout | null, checkoutId: string, endOpen: boolean): Promise<Settled> {
@@ -162,9 +163,11 @@ async function settle(deps: BillingDeps, accountId: string, read: ProviderChecko
     if (!endOpen) return 'open';
     checkout = await deps.provider.endCheckout(checkoutId);
   }
-  if (checkout && checkout.subscriptionId !== null) {
-    const sub = await deps.provider.subscription(checkout.subscriptionId);
-    if (sub?.status === 'pending') return 'coming';
+  if (checkout && (checkout.paid || checkout.subscriptionId !== null)) {
+    const sub = checkout.subscriptionId === null ? null : await deps.provider.subscription(checkout.subscriptionId);
+    // Its payment is still on its way; or it is paid and the plan it made cannot be read yet. Either way a plan may
+    // come of it, so the claim is not given back.
+    if (sub?.status === 'pending' || (checkout.paid && !sub)) return 'coming';
     if (sub && checkout.paid) {
       // Applying an active plan clears the claim with it, when the claim is this checkout's.
       await applySubscription(deps, accountId, sub, checkoutId);

@@ -211,6 +211,38 @@ test('coming back without paying ends that checkout at the provider and gives th
   expect(await b.state()).toEqual({ state: 'active', plan: 'starter', why: null });
 });
 
+test('a checkout whose payment is still on its way, or whose plan the provider cannot show yet, keeps its claim: nothing is ended and no second one is begun', async () => {
+  let now = NOW;
+  const h = await makeHarness({ now: () => now });
+  const real = { subscription: h.provider.subscription.bind(h.provider), checkout: h.provider.checkout.bind(h.provider) };
+  const slow: [string, Partial<StandinProvider>][] = [
+    // Completed with a payment that takes days: the provider has the plan, not yet paid for.
+    ['coming@example.com', { checkout: async (id) => ({ ...(await real.checkout(id))!, paid: false }), subscription: async (id) => ({ ...(await real.subscription(id))!, status: 'pending' }) }],
+    // Paid, and the plan it made is not there to be read yet.
+    ['unnamed@example.com', { checkout: async (id) => ({ ...(await real.checkout(id))!, subscriptionId: null }) }],
+    ['unread@example.com', { subscription: async () => null }],
+  ];
+  for (const [email, over] of slow) {
+    now = NOW;
+    const a = await account(h, email);
+    const id = idOf((await startCheckout(h.billing.deps, a.me, { plan: 'farm' })).url);
+    h.provider.silent = true;
+    await h.provider.pay(id);
+    const deps = { ...h.billing.deps, provider: providerWith(h, over) };
+    // Back on the page, by either way, and pressing again: the account is still a trial, still waiting, with its one checkout.
+    expect([email, await confirmCheckout(deps, a.me, { checkout: id })]).toEqual([email, expect.objectContaining({ state: 'trial', waiting: true })]);
+    await leaveCheckout(deps, a.me);
+    await expect(startCheckout(deps, a.me, { plan: 'starter' })).rejects.toMatchObject(WAITING);
+    // Nor once the claim has lapsed: a second plan could be paid for beside the first.
+    now = after(60);
+    await expect(startCheckout(deps, a.me, { plan: 'starter' })).rejects.toMatchObject(WAITING);
+    expect([email, (await claimOf(h, a.o.accountId)).checkout_id, await checkoutsOf(h, a.o.accountId)]).toEqual([email, id, [id]]);
+    // The provider then has it whole: the same press applies it.
+    await expect(startCheckout(h.billing.deps, a.me, { plan: 'starter' })).rejects.toMatchObject({ code: 'conflict', message: expect.stringMatching(/^Your Farm plan is paid\./) });
+    expect(await a.state()).toEqual({ state: 'active', plan: 'farm', why: null });
+  }
+});
+
 test('a claim left by a request that died is nobody’s after two minutes', async () => {
   let now = NOW;
   const h = await makeHarness({ now: () => now });
