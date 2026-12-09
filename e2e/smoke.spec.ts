@@ -4043,3 +4043,13 @@ test('an invitation that never arrived is sent again and its new link works; one
   await expect(stranger.getByRole('alert')).toContainText('That invitation link is no longer valid');
   await gone.close();
 });
+
+test('a server that says sign-up is closed shows it on the sign-up page, and the site says the legal text is to come', async ({ page }, info) => {
+  await page.route('**/api/site', (route) => route.fulfill({ json: { signUpOpen: false } }));
+  await page.goto('/signup');
+  await expect(page.getByRole('status')).toContainText('Sign-up is not open yet.');
+  await expect(page.getByRole('button', { name: 'Sign up' })).toHaveCount(0);
+  await expectNoSidewaysScroll(page, info);
+  await page.goto('/terms');
+  await expect(page.getByText('The terms are still being written. They will be here before anyone can sign up.')).toBeVisible();
+});
