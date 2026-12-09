@@ -9,6 +9,7 @@ import { VerifyPage } from './auth/VerifyPage';
 import { ForgotPage } from './auth/ForgotPage';
 import { ResetPage } from './auth/ResetPage';
 import { AppPage } from './apps/AppPage';
+import { AppRail } from './apps/AppRail';
 import { AutomationDesigner } from './automations/AutomationDesigner';
 import { RunLogPage } from './automations/RunLogPage';
 import { HomeChooser } from './apps/HomeChooser';
@@ -32,6 +33,7 @@ import { TablePage } from './tables/TablePage';
 import { AccountLine } from './account/AccountLine';
 import { AccountPage } from './account/AccountPage';
 import { MARK_BOX, MARK_PATH } from './site/brand';
+import { useDesk } from './useDesk';
 
 function Header() {
   const { me, signOut } = useAuth();
@@ -68,11 +70,15 @@ function Header() {
 }
 
 function Layout() {
+  const { me } = useAuth();
+  // At desk width the pages of an app have a rail beside them; below it, nothing is added.
+  const desk = useDesk();
   return (
     <>
       <Header />
       <AccountLine />
       <SeeAsBanner />
+      {desk && me ? <AppRail /> : null}
       <main><Outlet /></main>
     </>
   );
