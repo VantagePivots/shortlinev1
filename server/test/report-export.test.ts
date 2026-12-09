@@ -143,7 +143,7 @@ test('a file\'s name is the report\'s name made safe for a file system, the day 
   const longAgo = new Date(Date.now() - STALE_EXPORT_MS - 60_000);
   for (const name of ['tabulary-export-abc123', 'something-else']) await utimes(join(h.exportDir, name), longAgo, longAgo);
   await clearExports(h.exportDir);
-  expect((await readdir(h.exportDir)).sort()).toEqual(['tabulary-export-live', 'something-else']);
+  expect((await readdir(h.exportDir)).sort()).toEqual(['something-else', 'tabulary-export-live']);
   // Seen from more than an hour later, the live one is left over too.
   await clearExports(h.exportDir, { now: () => new Date(Date.now() + STALE_EXPORT_MS + 60_000) });
   expect(await readdir(h.exportDir)).toEqual(['something-else']);
