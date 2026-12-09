@@ -181,10 +181,37 @@ Items deliberately left for later stages.
 - A brake on the automations an import sets off. An import runs a table's automations for the records it adds, as a form's save does: an import of n records into a table with an automation that is on and runs when a record is added queues n runs of it in the import's transaction, and the worker carries each out in a transaction of its own, so 50,000 lines are 50,000 runs (and as many emails, for an automation that sends one, up to the account's daily limit). The check page's line counting the automations an import can set off is the only brake: an office importing last year's loads turns the inventory automation off first. A limit past which `Import` asks, or a way to import without running them, is still to do.
 - A link column's text is matched as a filter's `is` matches: capitals are folded, but accents and inner runs of spaces count as typed (`JD  8245R` is not `JD 8245R`), and there is no Unicode normalisation, so a decomposed `é`, as some Mac tools write it, does not match a precomposed one. Folding `is` and the import's match together (`normalize(…, NFC)` on both sides) would close both.
 
+## Billing, later
+
+- Annual billing.
+- Coupons.
+- Taxes beyond what the provider's own pages do.
+- Invoices drawn by Shortline (the provider's pages hold them).
+- More than one owner of an account.
+- A plan chosen at sign-up (a new account always starts on Starter).
+- A trial extended from the account page (an account can be given a plan by hand with `comp`, meanwhile).
+- The cap's emails to App admins as well as the owner (they see the line under the header, not the emails).
+- A storage cap per plan (`ACCOUNT_FILE_QUOTA_BYTES` is still one number for every account).
+- Telling a person by email that their plan was moved.
+- The stand-in payment provider keeps its subscriptions in tables that exist in every database and are empty on a server that uses Stripe.
+
 ## Before real users
 
 - Tenant table base-shape migrations.
-- A mail provider implementing `Mailer`. Until then no email leaves any server: every server, with or without `SHORTLINE_DEV`, is given the console mailer (`server/src/main.ts`), which writes each email whole into the server's output (verification and invitation links, and automation emails with up to 100,000 characters of record values) and keeps the last 50 in memory; the run log says `Sent to …` for each. When the provider lands, tell a passing refusal or a timeout (not counted toward turning an automation off) from a permanent rejection of an address and from a fault of Shortline's own code (both counted): today `sendWithin` (`server/src/automations/mail.ts`) takes every error a mailer throws as a refusal.
+- Automation mail goes through the SMTP mailer where `SMTP_URL` is set, but `sendWithin` (`server/src/automations/mail.ts`) still takes every error a mailer throws as a refusal: a passing refusal or a timeout (not counted toward turning an automation off) is not told from a permanent rejection of an address or from a fault of Shortline's own code (both counted).
+- A mail that fails six times over nine hours is given up and is only in `core.mail`, with its reason, and in the log; no page lists it.
+- A queued mail holds its link in the clear until it is sent or given up, when its text is emptied: a copy of the database taken in that time holds working links.
+- Mail is delivered at least once: a server stopped between a send and its note sends that mail again, and one in hand when the server is told to stop may be sent twice, since its hard stop and an SMTP send both allow 25 seconds.
+- The SMTP client has been run against a server of our own only; the launch checklist proves it against the real provider.
+- The Stripe adapter has been run against the documented shapes only, not against Stripe's servers.
+- Each server process runs its own mail worker, event pass and billing clock (the clock's advisory lock keeps two from reminding twice, and `skip locked` two from sending one mail), but a second process has not been run.
+- The count of an account's records is taken `for no key update` by every add, so one account's adds queue behind an import of that account for as long as it runs.
+- A second checkout can be started when the first was paid and its event is still unapplied after the hour a checkout is held for, which leaves two live subscriptions with only a log line to say so; a checkout started while an older paid one is applied loses its marker; a claim left by a process that died blocks new checkouts for an hour, as does an abandoned one; and a process that dies during the provider's call leaves the account waiting for that hour.
+- An event that arrives for a paid subscription overwrites the plan of an account whose plan Shortline set and that is paused.
+- A provider that is down costs one failed call for each event waiting, on every pass of the event worker, and a pass can run about 17 minutes; events that are waiting cost a read of the provider each pass.
+- A read of the provider made for an event is applied outside the account's lock, so a stale one can be applied.
+- The billing clock opens a transaction for every account on a trial at every tick, and recounts each new account once at the next start as well as at night. A recount that cannot finish for an account (a table dropped while it counts, or any other error) leaves that account to the next night.
+- Record adds and an import with the count, measured on the finished build on the development machine (two cores, with other work running beside it), against a server started with `tsx`, over the machine's own address, from request to answer, on one table with one text field; the same against the build before the count was kept, five runs each of both, after 20 adds to warm up. A record added through `POST /api/tables/:id/records`: the middle of 200 adds one at a time was 4.6 ms with the count and 4.2 ms without it (the middles of the five runs lay between 3.3 and 7.4 ms with it and 3.0 and 5.8 ms without), and ten at a time, each request's time in a burst, 24 ms and 20 ms (16 to 26 ms with it, 13 to 23 ms without). An import of 5,000 lines of one column from a CSV file: the upload 17 to 95 ms with the count and 23 to 56 ms without, `Check` 23 to 58 ms and 26 to 84 ms, and `Import` until the import said it was done 43 to 96 ms and 48 to 114 ms. The runs overlap, so a cost of the count cannot be told from the noise at one add at a time; at ten at once the adds of one account wait for each other on the count's row, which is where the few milliseconds are. Not measured: an import of 50,000 lines with the count, adds of two accounts at once, and a second server process.
 - Resend verification email.
 - Resend and revoke invitations.
 - Password reset and change.
@@ -225,7 +252,7 @@ Items deliberately left for later stages.
 - The log's hourly sweep numbers every run of every app (`row_number() over (partition by app_id order by id desc)` over the whole table) to keep 10,000 an app; with many accounts it should walk app by app.
 - A schedule that runs for each record finds its records as a report does: at 100,000 records it reads and sorts them all before taking the first 1,000.
 - The `/api/dev/…` routes (the last email, `settle`, `tick` and `mail-refused`) exist only with `SHORTLINE_DEV=1`.
-- While the console mailer is in use (on every server until a mail provider is added, not only in development), the server's output holds each automation's mail whole (its addresses, subject and message), and the last 50 mails are kept in memory, read only by the development routes (`/api/dev/last-email`).
+- While the console mailer is in use (on every server without `SMTP_URL`, not only in development), the server's output holds each automation's mail whole (its addresses, subject and message), and the last 50 mails are kept in memory, read only by the development routes (`/api/dev/last-email`).
 
 ## Known limits
 
@@ -319,3 +346,12 @@ Items deliberately left for later stages.
 - An upload past a person's five kept imports removes their oldest, finished or not, unless a run is adding it.
 - `Cancel upload` pressed after the file's last byte has been sent may leave the import kept on the server; it is swept with the others a day later and counts toward the person's five.
 - A table made from a file, like any new table, is hidden from every role until a designer shows it to one; an app made from a template has no roles until a designer makes them.
+- A record's number is skipped when its add is refused at the cap: the refusal is found at the end of the add, after the number was taken.
+- The line under the header says what the account's count was up to a minute ago, and again after a refused save: an App admin can see `4,600` for up to a minute after it became `4,650`.
+- A paused account's people can still be invited and removed, and the owner's App admin ticks still work: who is in an account is not its data.
+- A plan moved down below the count already used refuses adds and deletes nothing.
+- A letter about the cap is sent for the highest threshold of a climb only, so an import that takes an account from 70% to 96% sends the 95% letter and never the 80% one; a letter is sent again after the count fell below its threshold and rose back. The 100% letter of an account with a cap of its own still tells its owner to move up a plan.
+- A subscription starts when payment details are added and the rest of a trial is not carried into it: an owner who adds a card on day 3 pays 27 days sooner than they had to.
+- A failed payment starts 14 days by Shortline's own clock, whatever the provider's retries do, so an account can be paused while the provider is still trying, or stay open a few days after it gave up; both end when a payment succeeds.
+- A write that was decided in the instant before an account paused goes through once: whether an account is paused is read with the request's context, not inside the write's own transaction.
+- A new table's import check reads its body before the paused check, so a malformed body on a paused account is answered as unreadable before the pause is said.

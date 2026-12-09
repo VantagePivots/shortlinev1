@@ -1263,6 +1263,7 @@ test.describe(() => {
   });
 
   test('reports: loads this month by farm unit, with the days under each unit', async ({ page, request }, info) => {
+    test.slow(); // on phone-webkit it has run at the edge of the 30 s limit
     await signUpAndOpenShop(page, request, info);
     const today = await localDay(page);
     await newTable(page, info, 'Farm Units');
@@ -3557,6 +3558,79 @@ test('the cap: a line as it nears, an add refused in the grid and in a form with
   await expect(page.getByText('One that fits').or(page.getByLabel('Name for record 5'))).toBeVisible();
 });
 
+test('an import that would not fit says how many lines would, adds nothing, and goes in once there is room', async ({ page, request }, info) => {
+  test.slow();
+  await signUp(page, request, info, 'Calaway Farms');
+  await newApp(page, info, 'Shop');
+  await newTable(page, info, 'Machines');
+  await addField(page, info, { name: 'Name', kind: 'Text' });
+  const tableId = /\/tables\/([^/?#]+)/.exec(page.url())![1]!;
+  const recordCount = async () => (await api<{ items: unknown[] }>(page, 'GET', `/api/tables/${tableId}/records`)).items.length;
+  const account = await accountId(page);
+  expect((await request.put(`/api/dev/billing/${account}`, { data: { cap: 3 } })).status()).toBe(204);
+  // Five lines for a table with room for three: uploaded, matched by name, and checked.
+  const file = { name: 'machines.csv', mimeType: 'text/csv', buffer: csvFile(['Name'], [['JD 8245R'], ['Kubota M7'], ['Case 580'], ['Fendt 724'], ['Deere S780']]) };
+  await press(info, page.getByRole('link', { name: 'Import records' }));
+  await page.getByLabel('File', { exact: true }).setInputFiles(file);
+  await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
+  await expect(page.getByRole('heading', { name: 'Match columns' })).toBeFocused();
+  await press(info, page.getByRole('button', { name: 'Check', exact: true }));
+  const alert = page.getByRole('alert');
+  await expect(alert).toContainText("Only 3 of these 5 lines would fit in the account's plan, so none can be imported yet. Import a smaller file, delete records you no longer need, or move up a plan.");
+  await expect(page.getByRole('button', { name: /^Import the/ })).toHaveCount(0);
+  await expectNoSidewaysScroll(page, info);
+  if (isPhone(info)) await expectTall(page.getByRole('button', { name: 'Check again' }));
+  await shot(page, info, 'import-would-not-fit');
+  expect(await recordCount()).toBe(0);
+  // Room is made: the alert's own Check again reads the file again, and the five lines go in.
+  expect((await request.put(`/api/dev/billing/${account}`, { data: { cap: null } })).status()).toBe(204);
+  await press(info, page.getByRole('button', { name: 'Check again' }));
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await press(info, page.getByRole('button', { name: 'Import the 5 ready records' }));
+  await expect(page.getByRole('heading', { name: 'Import finished' })).toBeVisible();
+  await expect(page.getByText('5 records were added to Machines.')).toBeVisible();
+  expect(await recordCount()).toBe(5);
+});
+
+test('an automation that would add a record at the cap fails in the run log in words, and runs again once there is room', async ({ page, request }, info) => {
+  test.slow();
+  await signUp(page, request, info, 'Calaway Farms');
+  const shop = await newApp(page, info, 'Shop');
+  const appId = /\/apps\/([^/?#]+)/.exec(shop.url)![1]!;
+  const account = await accountId(page);
+  // Loads, and a Service History the automation adds to: made through the API, as the other automation tests make theirs.
+  const loads = (await api<Made>(page, 'POST', `/api/apps/${appId}/tables`, { name: 'Loads' })).id;
+  const ticket = (await api<Made>(page, 'POST', `/api/tables/${loads}/fields`, { name: 'Ticket', type: 'text' })).id;
+  const history = (await api<Made>(page, 'POST', `/api/apps/${appId}/tables`, { name: 'Service History' })).id;
+  const entry = (await api<Made>(page, 'POST', `/api/tables/${history}/fields`, { name: 'Entry', type: 'text' })).id;
+  await api(page, 'POST', `/api/tables/${loads}/automations`, { name: 'Log each load', enabled: true, trigger: { kind: 'added' }, filter: noConditions,
+    actions: [{ id: '', kind: 'add', tableId: history, values: [{ fieldId: entry, source: { from: 'field', fieldId: ticket } }] }] });
+  expect((await request.put(`/api/dev/billing/${account}`, { data: { cap: 1 } })).status()).toBe(204);
+  await page.goto(`/tables/${loads}`);
+  await page.getByRole('button', { name: 'New record' }).click();
+  await page.getByLabel('Ticket', { exact: true }).fill('T-1');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
+  await settle(page, appId);
+  await page.goto(`/apps/${appId}/automations/runs`);
+  const entries = page.getByRole('article');
+  await expect(entries).toHaveCount(1);
+  await expect(entries.first()).toContainText(/Failed: .*This account has used its 1 record, so this one was not added\./);
+  await expectNoSidewaysScroll(page, info);
+  await shot(page, info, 'run-log-cap');
+  // At the cap the account page names the plan to move up to.
+  await page.goto('/account');
+  await expect(page.getByRole('region', { name: 'Plans' })).toContainText('Farm: 25,000 records, $59 a month');
+  await expectNoSidewaysScroll(page, info);
+  // Room is made, and the run is run again from the log.
+  expect((await request.put(`/api/dev/billing/${account}`, { data: { cap: null } })).status()).toBe(204);
+  await page.goto(`/apps/${appId}/automations/runs`);
+  await press(info, entries.first().getByRole('button', { name: 'Run again', exact: true }));
+  await settle(page, appId);
+  await page.reload();
+  await expect(page.getByText(/Added .+ to Service History\./)).toBeVisible();
+});
+
 /** Runs the billing clock for one account as if it were `daysFromNow` days ahead, and expects the server to take it. */
 async function billingTick(request: APIRequestContext, account: string, daysFromNow: number) {
   const now = new Date(Date.now() + daysFromNow * 86_400_000).toISOString();
@@ -3565,8 +3639,15 @@ async function billingTick(request: APIRequestContext, account: string, daysFrom
 
 test('an account from trial to paid: payment details on the provider’s page, a plan moved up, a card that fails, paused, and restored by paying', async ({ page, request }, info) => {
   test.setTimeout(90_000);   // four trips to the stand-in's page and back; WebKit takes about a minute
+  // Printing is counted, never shown: a print dialog would hold the page.
+  await page.addInitScript(() => {
+    const w = window as unknown as { printed: number };
+    w.printed = 0;
+    window.print = () => { w.printed += 1; };
+  });
   const email = await signUp(page, request, info, 'Calaway Farms');
-  await newApp(page, info, 'Shop');
+  const shop = await newApp(page, info, 'Shop');
+  const shopId = /\/apps\/([^/?#]+)/.exec(shop.url)![1]!;
   await newTable(page, info, 'Machines');
   await addField(page, info, { name: 'Name', kind: 'Text' });
   const account = await accountId(page);
@@ -3626,6 +3707,7 @@ test('an account from trial to paid: payment details on the provider’s page, a
   await expect(plan).toContainText('Farm: 25,000 records, $59 a month');
   await expect(plan).toContainText(/Your Farm plan is paid\. It renews on \d{4}-\d{2}-\d{2} for \$59\./);
   await expect(page.getByRole('region', { name: 'Records' })).toContainText('0 of 25,000 records');
+  await expect(page.getByRole('region', { name: 'Plans' })).toContainText('The next plan up, Operation, holds 100,000 records for $119 a month.');
 
   // The card fails: the owner is emailed, the page says so, and nothing else changes.
   await press(info, plan.getByRole('button', { name: 'Payment details and invoices' }));
@@ -3643,6 +3725,14 @@ test('an account from trial to paid: payment details on the provider’s page, a
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('main').getByText('JD 8245R', { exact: true }).or(page.getByLabel('Name for record 1', { exact: true })).first()).toBeVisible();
 
+  // Made before it pauses: a list of the machines to export and print, and an automation that falls due each morning.
+  const machines = (await api<{ id: string; name: string; fields: { id: string; name: string }[] }[]>(page, 'GET', `/api/apps/${shopId}/tables`)).find((t) => t.name === 'Machines')!;
+  const machineName = machines.fields.find((f) => f.name === 'Name')!.id;
+  const list = await api<Made>(page, 'POST', `/api/tables/${machines.id}/reports`, { name: 'All machines', kind: 'list', filter: noFilter, columns: [machineName],
+    sort: [{ fieldId: machineName, dir: 'asc' }], groupBy: null, totals: [] });
+  await api(page, 'POST', `/api/tables/${machines.id}/automations`, { name: 'Morning check', enabled: true, trigger: { kind: 'schedule', repeat: { every: 'day' }, at: '06:00', each: false }, filter: noFilter,
+    actions: [{ id: '', kind: 'add', tableId: machines.id, values: [{ fieldId: machineName, source: { from: 'fixed', value: 'Morning check' } }] }] });
+
   // Fifteen days on it is paused: read, export and print work; nothing can be added, and the page says so before anyone types.
   await billingTick(request, account, 15);
   await page.reload();
@@ -3656,6 +3746,29 @@ test('an account from trial to paid: payment details on the provider’s page, a
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'paused-new-record');
   await expect.poll(async () => (await lastEmail()).subject).toBe('Calaway Farms is paused');
+
+  // Export and print go on: the list is downloaded and printed.
+  await page.goto(`/reports/${list.id}`);
+  const [download] = await Promise.all([page.waitForEvent('download'), press(info, page.getByRole('group', { name: 'Export', exact: true }).getByRole('button', { name: 'CSV file', exact: true }))]);
+  const csv = (await readFile((await download.path())!)).toString('utf8');
+  expect(csv.split('\r\n').slice(0, 2)).toEqual(['\uFEFFName', 'JD 8245R']);
+  await press(info, page.getByRole('link', { name: 'Print', exact: true }));
+  await expect(page.locator('.print-view .report-range')).toContainText('ready to print');
+  expect(await page.evaluate(() => (window as unknown as { printed: number }).printed)).toBe(1);
+
+  // The automation falls due tomorrow morning: its run is in the log as stopped, with the words that say why, and adds nothing.
+  const morning = await page.evaluate(() => {
+    const six = new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate() + 1, 6, 0, 0);
+    return { from: new Date(six.getTime() - 60_000).toISOString(), to: six.toISOString() };
+  });
+  expect(await api(page, 'POST', '/api/dev/automations/tick', { appId: shopId, ...morning })).toEqual({ queued: 1 });
+  await settle(page, shopId);
+  await page.goto(`/apps/${shopId}/automations/runs`);
+  const stopped = page.getByRole('article');
+  await expect(stopped).toHaveCount(1);
+  await expect(stopped.first().locator('.run-status')).toHaveText('Stopped');
+  await expect(stopped.first()).toContainText('This account is paused, so the automation did not run.');
+  await expectNoSidewaysScroll(page, info);
 
   // Paying restores it at once.
   await press(info, line.getByRole('link', { name: 'Restore the account' }));
