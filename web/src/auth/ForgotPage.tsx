@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { AUTH_MESSAGES } from '@shortline/shared/auth';
+import { AUTH_MESSAGES } from '@tabulary/shared/auth';
 import { api, formErrors } from '../api/client';
 import { holdProps } from '../tables/hold';
 import { Page, TextField } from '../ui';

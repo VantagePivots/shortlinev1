@@ -4,8 +4,8 @@
 // its uploader alone, read again another way, checked line by line against its table, run (its ready lines added, once),
 // or discarded; the file of the lines its last check found not ready is sent to its uploader as a report's export is sent.
 import type { ReadGate } from '../records/readGate.js';
-import { fileKind } from '@shortline/shared/files';
-import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
+import { fileKind } from '@tabulary/shared/files';
+import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@tabulary/shared/import';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { authorize } from '../access/authorize.js';
 import type { Pool } from '../db.js';

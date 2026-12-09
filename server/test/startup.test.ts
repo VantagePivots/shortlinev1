@@ -1,14 +1,14 @@
 import { fileURLToPath } from 'node:url';
 import { loadConfig, ENV_VARS } from '../src/config.js';
 import { loadLegal, productionProblems, signUpClosedBecause } from '../src/startup.js';
-import { readLegal } from '@shortline/shared/site';
+import { readLegal } from '@tabulary/shared/site';
 import { buildApp } from '../src/app.js';
 import { trackHarnesses } from './harness.js';
 
 const makeHarness = trackHarnesses();
 const GOOD = {
-  DATABASE_URL: 'postgres://shortline:a-long-real-password@db.internal:5432/shortline', PUBLIC_URL: 'https://app.shortline.farm', FILES_DIR: '/var/lib/shortline/files',
-  SMTP_URL: 'smtp://user:pass@smtp.mailer.net:587', MAIL_FROM: 'hello@shortline.farm', TRUST_PROXY: '1',
+  DATABASE_URL: 'postgres://tabulary:a-long-real-password@db.internal:5432/tabulary', PUBLIC_URL: 'https://app.tabulary.farm', FILES_DIR: '/var/lib/tabulary/files',
+  SMTP_URL: 'smtp://user:pass@smtp.mailer.net:587', MAIL_FROM: 'hello@tabulary.farm', TRUST_PROXY: '1',
   PAYMENTS: 'stripe', STRIPE_SECRET_KEY: 'sk_live_1', STRIPE_WEBHOOK_SECRET: 'whsec_1', STRIPE_PRICE_STARTER: 'price_s', STRIPE_PRICE_FARM: 'price_f', STRIPE_PRICE_OPERATION: 'price_o',
 };
 const problems = (env: Record<string, string>) => productionProblems(loadConfig(env), env);
@@ -18,7 +18,7 @@ const written = { terms: readLegal('# Terms\nYou may use it.'), privacy: readLeg
 
 test('a real server names everything a developer left behind, at once; a configuration that is right has nothing against it', () => {
   expect(problems(GOOD)).toEqual([]);
-  expect(problems({ ...GOOD, PUBLIC_URL: 'http://app.shortline.farm', DATABASE_URL: 'postgres://shortline:shortline@localhost:5432/shortline', SMTP_URL: '', MAIL_FROM: '',
+  expect(problems({ ...GOOD, PUBLIC_URL: 'http://app.tabulary.farm', DATABASE_URL: 'postgres://tabulary:tabulary@localhost:5432/tabulary', SMTP_URL: '', MAIL_FROM: '',
     PAYMENTS: 'standin', TRUST_PROXY: '' })).toEqual([
     'PUBLIC_URL must start with https://',
     'DATABASE_URL still has the development password',
@@ -29,13 +29,13 @@ test('a real server names everything a developer left behind, at once; a configu
   expect(problems({ ...GOOD, STRIPE_SECRET_KEY: 'sk_test_1' })).toEqual(['STRIPE_SECRET_KEY is a test key']);
   for (const from of ['hello@example.com', 'hello@mail.example', 'hello@EXAMPLE.org']) expect(problems({ ...GOOD, MAIL_FROM: from })).toEqual(['MAIL_FROM is an example address']);
   // In development nothing is asked.
-  expect(productionProblems(loadConfig({ DATABASE_URL: GOOD.DATABASE_URL, SHORTLINE_DEV: '1' }), {})).toEqual([]);
+  expect(productionProblems(loadConfig({ DATABASE_URL: GOOD.DATABASE_URL, TABULARY_DEV: '1' }), {})).toEqual([]);
 });
 
 test('no line a real server gives repeats the value of any variable that holds a secret', () => {
   // Every line at once, with a distinctive value in each secret variable that a line could be given by.
   const secrets = {
-    DATABASE_URL: 'postgres://shortline:shortline@db-host-marker.internal:5432/dbname-marker',
+    DATABASE_URL: 'postgres://tabulary:tabulary@db-host-marker.internal:5432/dbname-marker',
     SMTP_URL: 'smtp://smtpuser-marker:smtp-password-marker@smtp-host-marker.net:587',
     STRIPE_SECRET_KEY: 'sk_test_secret-key-marker', STRIPE_WEBHOOK_SECRET: 'whsec_webhook-marker',
   };
@@ -56,10 +56,10 @@ test('no line a real server gives repeats the value of any variable that holds a
 
 test('sign-up is closed while the legal text is to come or the support address is the example one, and never in development', () => {
   const real = loadConfig(GOOD);
-  expect(signUpClosedBecause(real, loadLegal(unwritten), 'help@shortline.farm')).toEqual(['the terms are still to come', 'the privacy notice is still to come']);
-  expect(signUpClosedBecause(real, written, 'support@shortline.example')).toEqual(['the support address is still the example one']);
-  expect(signUpClosedBecause(real, written, 'help@shortline.farm')).toEqual([]);
-  expect(signUpClosedBecause(loadConfig({ DATABASE_URL: GOOD.DATABASE_URL, SHORTLINE_DEV: '1' }), loadLegal(unwritten))).toEqual([]);
+  expect(signUpClosedBecause(real, loadLegal(unwritten), 'help@tabulary.farm')).toEqual(['the terms are still to come', 'the privacy notice is still to come']);
+  expect(signUpClosedBecause(real, written, 'support@tabulary.example')).toEqual(['the support address is still the example one']);
+  expect(signUpClosedBecause(real, written, 'help@tabulary.farm')).toEqual([]);
+  expect(signUpClosedBecause(loadConfig({ DATABASE_URL: GOOD.DATABASE_URL, TABULARY_DEV: '1' }), loadLegal(unwritten))).toEqual([]);
 });
 
 test('a closed sign-up says so before it reads anything, tells the page, and serves everyone who has an account', async () => {
@@ -67,7 +67,7 @@ test('a closed sign-up says so before it reads anything, tells the page, and ser
   expect((await open.app.inject({ method: 'GET', url: '/api/site' })).json()).toEqual({ signUpOpen: true });
   const o = await open.signUpVerified('owner@example.com');
   // The closed app, over the open harness's database: it serves the person made through the open one.
-  const config = loadConfig({ DATABASE_URL: GOOD.DATABASE_URL, SHORTLINE_DEV: '1', PAYMENTS: 'standin' });
+  const config = loadConfig({ DATABASE_URL: GOOD.DATABASE_URL, TABULARY_DEV: '1', PAYMENTS: 'standin' });
   const closed = buildApp({ pool: open.pool, mailer: open.mailer, config, files: open.files, mail: open.mail, billing: open.billing, health: open.health, reads: open.reads, signUpOpen: false });
   const h = { app: closed, pool: open.pool };
   try {
@@ -91,16 +91,16 @@ test('a closed sign-up says so before it reads anything, tells the page, and ser
 
 test('a database address that cannot be read is a problem, and one that can is judged by its password', () => {
   const lines = (url: string) => problems({ ...GOOD, DATABASE_URL: url });
-  expect(lines('postgres://shortline:100%zz@db.internal:5432/shortline')).toEqual(['DATABASE_URL cannot be read as an address']);
+  expect(lines('postgres://tabulary:100%zz@db.internal:5432/tabulary')).toEqual(['DATABASE_URL cannot be read as an address']);
   expect(lines('not a url')).toEqual(['DATABASE_URL cannot be read as an address']);
-  expect(lines('postgres://shortline:shortline@db.internal:5432/shortline')).toEqual(['DATABASE_URL still has the development password']);
-  expect(lines('postgres://shortline@db.internal:5432/shortline?password=shortline')).toEqual(['DATABASE_URL still has the development password']);
-  expect(lines('postgres://shortline@db.internal:5432/shortline?password=a-real-one')).toEqual([]);
-  expect(lines('postgres://shortline@db.internal:5432/shortline')).toEqual([]);
+  expect(lines('postgres://tabulary:tabulary@db.internal:5432/tabulary')).toEqual(['DATABASE_URL still has the development password']);
+  expect(lines('postgres://tabulary@db.internal:5432/tabulary?password=tabulary')).toEqual(['DATABASE_URL still has the development password']);
+  expect(lines('postgres://tabulary@db.internal:5432/tabulary?password=a-real-one')).toEqual([]);
+  expect(lines('postgres://tabulary@db.internal:5432/tabulary')).toEqual([]);
 });
 
 test('every variable the server reads is listed once, with what it is for', () => {
-  expect(ENV_VARS.map((v) => v.name)).toEqual(['DATABASE_URL', 'PORT', 'HOST', 'PUBLIC_URL', 'SHORTLINE_DEV', 'STATEMENT_TIMEOUT_MS', 'FILES_DIR', 'ACCOUNT_FILE_QUOTA_BYTES', 'SMTP_URL', 'MAIL_FROM',
+  expect(ENV_VARS.map((v) => v.name)).toEqual(['DATABASE_URL', 'PORT', 'HOST', 'PUBLIC_URL', 'TABULARY_DEV', 'STATEMENT_TIMEOUT_MS', 'FILES_DIR', 'ACCOUNT_FILE_QUOTA_BYTES', 'SMTP_URL', 'MAIL_FROM',
     'PAYMENTS', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_PRICE_STARTER', 'STRIPE_PRICE_FARM', 'STRIPE_PRICE_OPERATION', 'TRUST_PROXY', 'PG_BIN']);
   expect(ENV_VARS.filter((v) => v.secret).map((v) => v.name)).toEqual(['DATABASE_URL', 'SMTP_URL', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET']);
   expect(ENV_VARS.every((v) => v.what.length > 10)).toBe(true);

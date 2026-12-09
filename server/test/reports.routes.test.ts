@@ -1,4 +1,4 @@
-import type { AppReportSummary, ListResult, ReportView, SummaryResult } from '@shortline/shared';
+import type { AppReportSummary, ListResult, ReportView, SummaryResult } from '@tabulary/shared';
 import { promises as fs } from 'node:fs';
 import { request } from 'node:http';
 import { columnName, qualified, quoteIdent } from '../src/tenant/names.js';
@@ -362,7 +362,7 @@ test('a file that is gone before it can be sent answers busy as JSON, with none 
   const original = fs.open;
   // The file made for the answer is removed just before it is opened, as a cleaner of the temporary directory might.
   const open = vi.spyOn(fs, 'open').mockImplementation((async (path: string, ...rest: unknown[]) => {
-    if (String(path).includes('shortline-export-')) await fs.rm(String(path));
+    if (String(path).includes('tabulary-export-')) await fs.rm(String(path));
     return (original as (...a: unknown[]) => unknown)(path, ...rest);
   }) as typeof fs.open);
   try {
@@ -507,7 +507,7 @@ test('every way an export ends gives its place back: a refused format, a report 
   expect(failed).toBe(true);
   const original = fs.open;
   const open = vi.spyOn(fs, 'open').mockImplementation((async (path: string, ...rest: unknown[]) => {
-    if (String(path).includes('shortline-export-')) throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+    if (String(path).includes('tabulary-export-')) throw Object.assign(new Error('gone'), { code: 'ENOENT' });
     return (original as (...a: unknown[]) => unknown)(path, ...rest);
   }) as typeof fs.open);
   try {

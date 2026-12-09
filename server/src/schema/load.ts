@@ -1,5 +1,5 @@
-import type { FieldDef, TableDef } from '@shortline/shared';
-import { printFormula, readFormulaConfig } from '@shortline/shared/formula';
+import type { FieldDef, TableDef } from '@tabulary/shared';
+import { printFormula, readFormulaConfig } from '@tabulary/shared/formula';
 import type { Db as Queryable } from '../db.js';
 import { fieldColumns, isUuid, toFieldDef, type FieldRow } from '../lib/common.js';
 

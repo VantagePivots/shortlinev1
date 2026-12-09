@@ -3,8 +3,8 @@
 // is the record store's, which every save here ends in. The form is read, then the record written: should the form or
 // a field change in between, the store answers from the table as it then is (a field gone is the plain `busy` clash,
 // a link default's record gone is that field's message), and the next try reads the form afresh.
-import type { FieldDef, FormDef, FormField, LinkValue, RecordDto, TableDef } from '@shortline/shared';
-import { GIVEN_VALUE_BROKEN, NOT_ON_FORM, TODAY_DEFAULT, formInputs, isFormInputField, isRequiredOn } from '@shortline/shared/forms';
+import type { FieldDef, FormDef, FormField, LinkValue, RecordDto, TableDef } from '@tabulary/shared';
+import { GIVEN_VALUE_BROKEN, NOT_ON_FORM, TODAY_DEFAULT, formInputs, isFormInputField, isRequiredOn } from '@tabulary/shared/forms';
 import { authorize, type AccessContext, type Decision } from '../access/authorize.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import type { Pool } from '../db.js';

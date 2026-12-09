@@ -1,4 +1,4 @@
-import type { AutomationInput, RunOutcome } from '@shortline/shared';
+import type { AutomationInput, RunOutcome } from '@tabulary/shared';
 import { authorize } from '../src/access/authorize.js';
 import { automationContext } from '../src/access/context.js';
 import { runAgain } from '../src/automations/log.js';

@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { addDays } from '@shortline/shared/dates';
-import { todayIn } from '@shortline/shared/forms';
-import { TRIAL_DAYS } from '@shortline/shared/plans';
-import type { ImportView } from '@shortline/shared/import';
+import { addDays } from '@tabulary/shared/dates';
+import { todayIn } from '@tabulary/shared/forms';
+import { TRIAL_DAYS } from '@tabulary/shared/plans';
+import type { ImportView } from '@tabulary/shared/import';
 import { authorize } from '../src/access/authorize.js';
 import { automationContext, resolveAppContext } from '../src/access/context.js';
 import { createAutomation } from '../src/automations/service.js';

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import pg from 'pg';
 import { AppError } from '../src/errors.js';
-import { STORE_UNAVAILABLE } from '@shortline/shared/files';
+import { STORE_UNAVAILABLE } from '@tabulary/shared/files';
 import { abandonUpload, accountFileBytes, addPendingFile, claimUpload, ClaimGone, type FilesLog, type NewFile } from '../src/files/meta.js';
 import type { FileStore } from '../src/files/store.js';
 import { addField, createTable, deleteField, deleteTable } from '../src/schema/service.js';

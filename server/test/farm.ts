@@ -1,5 +1,5 @@
 // Farm Units and Loads, Equipment, Work Orders and Service History for the automation tests: the farm manager's and the shop foreman's examples.
-import type { AutomationDef, AutomationInput, Me, RecordDto, TableDef, TableRule } from '@shortline/shared';
+import type { AutomationDef, AutomationInput, Me, RecordDto, TableDef, TableRule } from '@tabulary/shared';
 import { ReadGate } from '../src/records/readGate.js';
 import { authorize, type AccessContext } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';

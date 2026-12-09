@@ -78,7 +78,7 @@ test('a paused account in words: the owner is told why and what they can do; any
   expect(pausedRefusal(OWNER, 'trial')).toBe(`This account is paused because its trial has ended, so ${add}. Add payment details on the Account page to carry on; everything is still here.`);
   expect(pausedRefusal(OWNER, 'unpaid')).toBe(`This account is paused because a payment failed, so ${add}. Update the payment details on the Account page to carry on; everything is still here.`);
   expect(pausedRefusal(OWNER, 'ended')).toBe(`This account is paused because its plan has ended, so ${add}. Add payment details on the Account page to carry on; everything is still here.`);
-  expect(pausedRefusal(OWNER, 'operator')).toBe(`Shortline has paused this account, so ${add}. Write to ${SUPPORT_EMAIL} about it; everything is still here.`);
+  expect(pausedRefusal(OWNER, 'operator')).toBe(`Tabulary has paused this account, so ${add}. Write to ${SUPPORT_EMAIL} about it; everything is still here.`);
   expect(pausedRefusal(OWNER, null)).toBe(`This account is paused, so ${add}; everything is still here.`);
   for (const why of ['trial', 'unpaid', 'ended', 'operator', null] as const) {
     expect(pausedRefusal(OTHER, why)).toBe(`This account is paused, so ${add}. Ask Dana Reyes, the account's owner, about it; everything is still here.`);
@@ -88,9 +88,9 @@ test('a paused account in words: the owner is told why and what they can do; any
   expect(pausedLine(OWNER, 'trial')).toBe(`This account is paused because its trial has ended: ${add} until payment details are added. ${read}`);
   expect(pausedLine(OWNER, 'unpaid')).toBe(`This account is paused because a payment failed: ${add} until the payment details are updated. ${read}`);
   expect(pausedLine(OWNER, 'ended')).toBe(`This account is paused because its plan has ended: ${add} until payment details are added. ${read}`);
-  expect(pausedLine(OWNER, 'operator')).toBe(`Shortline has paused this account: ${add}. Write to ${SUPPORT_EMAIL} about it. ${read}`);
+  expect(pausedLine(OWNER, 'operator')).toBe(`Tabulary has paused this account: ${add}. Write to ${SUPPORT_EMAIL} about it. ${read}`);
   expect(pausedLine(OWNER, null)).toBe(`This account is paused: ${add}. ${read}`);
-  // Paying does not lift a pause Shortline made, and someone who is not the owner is told nothing about payment.
+  // Paying does not lift a pause Tabulary made, and someone who is not the owner is told nothing about payment.
   for (const why of ['operator', null] as const) {
     expect(pausedRefusal(OWNER, why)).not.toMatch(/payment|paid/);
     expect(pausedLine(OWNER, why)).not.toMatch(/payment|paid/);
@@ -119,12 +119,12 @@ test('the account page says each state in words', () => {
   expect(paused('trial')).toBe('Your trial has ended, so the account is paused. Add payment details to carry on; everything is still here.');
   expect(paused('unpaid')).toBe('The account is paused because a payment failed and was not put right. Update the payment details to carry on; everything is still here.');
   expect(paused('ended')).toBe('Your plan has ended, so the account is paused. Add payment details to carry on; everything is still here.');
-  expect(paused('operator')).toBe(`Shortline has paused this account. Write to ${SUPPORT_EMAIL} about it; everything is still here.`);
+  expect(paused('operator')).toBe(`Tabulary has paused this account. Write to ${SUPPORT_EMAIL} about it; everything is still here.`);
   // A fact the server should have sent and did not is left out of the sentence, never printed empty.
   expect(paused(null)).toBe('The account is paused. Everything is still here.');
   expect(stateWords(billing({ state: 'past_due', trialDaysLeft: null }))).toBe('A payment failed. Update the payment details to carry on.');
   expect(stateWords(billing({ trialDaysLeft: null }))).toBe('You are in your trial');
-  expect(stateWords(billing({ state: 'comp', plan: 'farm', trialDaysLeft: null }))).toBe('Your Farm plan was set for you by Shortline. There is nothing to pay.');
+  expect(stateWords(billing({ state: 'comp', plan: 'farm', trialDaysLeft: null }))).toBe('Your Farm plan was set for you by Tabulary. There is nothing to pay.');
   expect([planLine('starter'), planLine('farm'), planLine('operation')]).toEqual(['Starter: 5,000 records, $29 a month', 'Farm: 25,000 records, $59 a month', 'Operation: 100,000 records, $119 a month']);
   expect([nextPlanText('starter'), nextPlanText('farm'), nextPlanText('operation')])
     .toEqual(['The next plan up, Farm, holds 25,000 records for $59 a month.', 'The next plan up, Operation, holds 100,000 records for $119 a month.', 'This is the largest plan.']);
@@ -148,7 +148,7 @@ test('the line under the header is the worst thing true of the account, with one
     expect(standingLine(standing({ state: 'paused', pausedWhy: why, usage: usage(5000) })))
       .toEqual({ tone: 'stop', text: pausedLine(OWNER, why), link: { to: '/account', label: 'Restore the account' } });
   }
-  // Paying does not lift a pause Shortline made, so its owner is given no link to the account page.
+  // Paying does not lift a pause Tabulary made, so its owner is given no link to the account page.
   expect(standingLine(standing({ state: 'paused', pausedWhy: 'operator' }))).toEqual({ tone: 'stop', text: pausedLine(OWNER, 'operator'), link: null });
   expect(standingLine(standing({ state: 'paused', pausedWhy: null }))).toEqual({ tone: 'stop', text: pausedLine(OWNER, null), link: null });
   expect(standingLine(standing({ state: 'paused', isOwner: false, usage: null }))).toEqual({ tone: 'stop', text: pausedLine(OTHER, null), link: null });
@@ -162,7 +162,7 @@ test('the words of the routes are the ones the plan lists', () => {
     plan: 'Choose one of the plans',
     usePortal: 'This account already has payment details. Use Change plan.',
     noDetails: 'This account has no payment details yet. Use Add payment details.',
-    comp: "This account's plan was set for it by Shortline, so there is nothing to pay or change here.",
+    comp: "This account's plan was set for it by Tabulary, so there is nothing to pay or change here.",
     providerDown: "The payment provider can't be reached right now. Try again in a moment.",
     back: 'That is not a page this account came back from',
     delivery: 'That delivery could not be read',
@@ -173,7 +173,7 @@ test('the words of the routes are the ones the plan lists', () => {
   });
 });
 
-test('an account whose plan Shortline set is not told to move up a plan it does not have', () => {
+test('an account whose plan Tabulary set is not told to move up a plan it does not have', () => {
   expect(capLine(usage(5000), false)).toBe('You have used all 5,000 of your records, so no more can be added. Deleting records makes room.');
   expect(capLine(usage(5001), false)).toBe('You have 5,001 records and your plan holds 5,000, so no more can be added. Deleting records makes room.');
   expect(capLine({ records: 0, cap: 0, level: 'full' }, false)).toBe('Your plan holds no records, so none can be added.');

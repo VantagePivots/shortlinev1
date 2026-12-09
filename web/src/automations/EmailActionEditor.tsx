@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import type { AutomationAction, FieldDef, MailTo, TableDef } from '@shortline/shared';
-import { AUTOMATION_LIMITS, AUTOMATION_MESSAGES, mayNameInTemplate, namedInTemplate, printTemplate } from '@shortline/shared/automations';
-import { FIELD_GONE_NAME, fieldValueKind } from '@shortline/shared/filter';
+import type { AutomationAction, FieldDef, MailTo, TableDef } from '@tabulary/shared';
+import { AUTOMATION_LIMITS, AUTOMATION_MESSAGES, mayNameInTemplate, namedInTemplate, printTemplate } from '@tabulary/shared/automations';
+import { FIELD_GONE_NAME, fieldValueKind } from '@tabulary/shared/filter';
 import { LinesPart } from '../reports/ReportDesigner';
 import { holdProps } from '../tables/hold';
 import type { Keyed } from './ActionsPart';

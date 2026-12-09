@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { standingLine } from '@shortline/shared/billing';
+import { standingLine } from '@tabulary/shared/billing';
 import { useAuth } from '../auth/AuthProvider';
 import { useStanding } from './api';
 

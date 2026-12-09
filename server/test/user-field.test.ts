@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { Condition, Me } from '@shortline/shared';
-import { PERSON_CANT } from '@shortline/shared/roles';
+import type { Condition, Me } from '@tabulary/shared';
+import { PERSON_CANT } from '@tabulary/shared/roles';
 import { resolveAppContext } from '../src/access/context.js';
 import { addAdmin, deleteApp } from '../src/apps/service.js';
 import { cellOf, type ExportRecord } from '../src/export/rows.js';

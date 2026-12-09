@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { FileCounts } from '@shortline/shared';
-import { attachedFilesText } from '@shortline/shared/files';
+import type { FileCounts } from '@tabulary/shared';
+import { attachedFilesText } from '@tabulary/shared/files';
 import { fetchFileCounts, fileCountsKey, forgetFileCounts } from '../files/api';
 import { FormAlert } from '../ui';
 import { holdProps } from './hold';

@@ -1,7 +1,7 @@
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SignInPage } from './SignInPage';
-import { AUTH_MESSAGES, THROTTLE_MESSAGES } from '@shortline/shared/auth';
+import { AUTH_MESSAGES, THROTTLE_MESSAGES } from '@tabulary/shared/auth';
 import { mockApi, mockApiHolding, renderApp } from '../test-utils';
 
 test('sign-in shows the server message on failure', async () => {

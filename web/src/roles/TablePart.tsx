@@ -1,7 +1,7 @@
 import { useId } from 'react';
-import type { AppReportSummary, FieldDef, FieldRule, Filter, TableDef } from '@shortline/shared';
-import { isCalculatedFieldType } from '@shortline/shared/formula';
-import { fillsOf, ruleFields } from '@shortline/shared/roles';
+import type { AppReportSummary, FieldDef, FieldRule, Filter, TableDef } from '@tabulary/shared';
+import { isCalculatedFieldType } from '@tabulary/shared/formula';
+import { fillsOf, ruleFields } from '@tabulary/shared/roles';
 import { FilterBuilder } from '../reports/FilterBuilder';
 import { holdProps, holdTick } from '../tables/hold';
 import { nameFieldOf } from '../tables/values';

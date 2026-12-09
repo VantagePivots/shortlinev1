@@ -2268,7 +2268,7 @@ test.describe(() => {
     const leakAt = (await (await page.request.get(leakPath)).json()) as { version: number; values: Record<string, unknown> };
     const read = page.waitForRequest((req) => req.url().endsWith(leakPath));
     await page.goto(`/tables/${made.orders}/records/${made.leak}`);
-    const seeAsValue = (await (await read).allHeaders())['x-shortline-see-as'];
+    const seeAsValue = (await (await read).allHeaders())['x-tabulary-see-as'];
     expect(seeAsValue).toBe(`${made.app}/${crew.id}/${made.miguelId}`);
     const seenTitle = page.getByLabel('Title', { exact: true });
     await expect(seenTitle).toHaveValue('Hydraulic leak');
@@ -2288,7 +2288,7 @@ test.describe(() => {
     await expect(seenTitle).toHaveValue('Hydraulic leak, typed while seeing');
     // Put back as saved, so leaving asks nothing.
     await seenTitle.fill('Hydraulic leak');
-    const tried = await page.request.patch(leakPath, { headers: { 'x-shortline-see-as': seeAsValue! }, data: { values: { [made.f.status]: 'Done' }, version: leakAt.version } });
+    const tried = await page.request.patch(leakPath, { headers: { 'x-tabulary-see-as': seeAsValue! }, data: { values: { [made.f.status]: 'Done' }, version: leakAt.version } });
     expect([tried.status(), ((await tried.json()) as { error: { message: string } }).error.message]).toEqual([403, 'You are seeing this app as a role, so nothing can be changed.']);
 
     // In another app the owner designs, the banner stays and never covers a dialog: the dialog's heading sits in the
@@ -2386,7 +2386,7 @@ test.describe(() => {
     await expect(banner).toBeVisible();
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     await page.waitForURL(/\/signin(\?|$)/);
-    expect(await page.evaluate(() => sessionStorage.getItem('shortline.seeAs'))).toBeNull();
+    expect(await page.evaluate(() => sessionStorage.getItem('tabulary.seeAs'))).toBeNull();
     await page.getByLabel('Email').fill(made.miguel);
     await page.getByLabel('Password').fill(PASSWORD);
     await page.getByRole('button', { name: 'Sign in' }).click();
@@ -3702,7 +3702,7 @@ test('an account from trial to paid: payment details on the provider’s page, a
   // Up a plan, from the same page.
   await press(info, plan.getByRole('button', { name: 'Change plan' }));
   await page.getByRole('button', { name: 'Move to Farm' }).click();
-  await page.getByRole('button', { name: 'Back to Shortline' }).click();
+  await page.getByRole('button', { name: 'Back to Tabulary' }).click();
   await expect(plan).toContainText('Farm: 25,000 records, $59 a month');
   await expect(plan).toContainText(/Your Farm plan is paid\. It renews on \d{4}-\d{2}-\d{2} for \$59\./);
   await expect(page.getByRole('region', { name: 'Records' })).toContainText('0 of 25,000 records');
@@ -3711,7 +3711,7 @@ test('an account from trial to paid: payment details on the provider’s page, a
   // The card fails: the owner is emailed, the page says so, and nothing else changes.
   await press(info, plan.getByRole('button', { name: 'Payment details and invoices' }));
   await page.getByRole('button', { name: 'The card fails' }).click();
-  await page.getByRole('button', { name: 'Back to Shortline' }).click();
+  await page.getByRole('button', { name: 'Back to Tabulary' }).click();
   await expect(plan).toContainText(/A payment failed\. Update the payment details by \d{4}-\d{2}-\d{2}; after that day the account is paused until it is paid\./);
   await expect(plan.getByRole('button', { name: 'Update payment details' })).toBeVisible();
   await expect(line).toContainText('A payment for this account failed.');
@@ -3774,7 +3774,7 @@ test('an account from trial to paid: payment details on the provider’s page, a
   await expect(plan).toContainText('The account is paused because a payment failed and was not put right.');
   await press(info, plan.getByRole('button', { name: 'Update payment details' }));
   await page.getByRole('button', { name: 'The card is put right' }).click();
-  await page.getByRole('button', { name: 'Back to Shortline' }).click();
+  await page.getByRole('button', { name: 'Back to Tabulary' }).click();
   await expect(plan).toContainText(/Your Farm plan is paid\. It renews on \d{4}-\d{2}-\d{2} for \$59\./);
   await expect(line).toBeEmpty();
   await page.goto('/apps');
@@ -3814,7 +3814,7 @@ test('a trial that ends unpaid is paused, says so to the owner, and paying bring
   // Twenty-four days on, six are left: the reminder for the trial's last week goes out, once.
   await billingTick(request, account, 24);
   await billingTick(request, account, 24);
-  await expect.poll(async () => (await (await request.get(`/api/dev/last-email?to=${encodeURIComponent(email)}`)).json()).subject).toBe('Your Shortline trial ends in 7 days');
+  await expect.poll(async () => (await (await request.get(`/api/dev/last-email?to=${encodeURIComponent(email)}`)).json()).subject).toBe('Your Tabulary trial ends in 7 days');
   await billingTick(request, account, 31);
   await page.getByRole('link', { name: 'Account', exact: true }).click();
   const plan = page.getByRole('region', { name: 'Plan', exact: true });
@@ -3847,7 +3847,7 @@ test('a trial that ends unpaid is paused, says so to the owner, and paying bring
   await expect(page.getByRole('status', { name: 'Payment' })).toContainText('No payment details were added.');
 });
 
-test('the site can be read with no script: what Shortline is, the three templates, the flat price, the plans, and the legal pages', async ({ browser }, info) => {
+test('the site can be read with no script: what Tabulary is, the three templates, the flat price, the plans, and the legal pages', async ({ browser }, info) => {
   test.slow();
   const context = await browser.newContext({ ...info.project.use, javaScriptEnabled: false });
   const page = await context.newPage();
@@ -3911,7 +3911,7 @@ test('a stranger finds the site, signs up with no card, verifies, picks Load she
   await press(info, page.getByRole('button', { name: 'Sign up' }));
   await expect(page.getByRole('status')).toContainText('Check your email');
   const mail = await (await request.get(`/api/dev/last-email?to=${encodeURIComponent(email)}`)).json();
-  expect(mail.text).toContain('because this address was used to sign up for Shortline.');
+  expect(mail.text).toContain('because this address was used to sign up for Tabulary.');
   await page.goto(mail.text.match(/https?:\S+/)![0]);
   await expect(page.getByRole('status')).toContainText('Your email is verified. Sign in to make your first app.');
   await page.getByRole('link', { name: 'Sign in' }).click();
@@ -3968,10 +3968,10 @@ test('a forgotten password: a link by email that works once, a new password, and
   await page.getByLabel('Email').fill(email);
   await expectNoSidewaysScroll(page, info);
   await press(info, page.getByRole('button', { name: 'Email me a link' }));
-  await expect(page.getByRole('status')).toContainText('If that address has a Shortline account, a link to choose a new password is on its way. It works for one hour.');
+  await expect(page.getByRole('status')).toContainText('If that address has a Tabulary account, a link to choose a new password is on its way. It works for one hour.');
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'forgot-sent');
-  await expect.poll(async () => (await lastMail(email)).subject).toBe('Choose a new Shortline password');
+  await expect.poll(async () => (await lastMail(email)).subject).toBe('Choose a new Tabulary password');
   const link = (await lastMail(email)).text.match(/https?:\S+/)![0];
   await page.goto(link);
   await page.getByLabel('New password').fill('a new long password');
@@ -4007,7 +4007,7 @@ test('a forgotten password: a link by email that works once, a new password, and
   await expect(page.getByRole('heading', { name: 'Your apps' })).toBeVisible();
   await other.reload();
   await expect(other.getByRole('heading', { name: 'Sign in' })).toBeVisible();
-  await expect.poll(async () => (await lastMail(email)).subject).toBe('Your Shortline password was changed');
+  await expect.poll(async () => (await lastMail(email)).subject).toBe('Your Tabulary password was changed');
   await device.close();
 });
 

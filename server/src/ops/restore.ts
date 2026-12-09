@@ -68,11 +68,11 @@ async function readBackup(from: string): Promise<Backup> {
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new RestoreRefused('This is not a backup Shortline can read: its manifest.json is damaged.');
+    throw new RestoreRefused('This is not a backup Tabulary can read: its manifest.json is damaged.');
   }
   const format = (parsed as { format?: unknown } | null)?.format;
-  if (format !== 1) throw new RestoreRefused(`This is not a backup Shortline can read: its format is ${JSON.stringify(format ?? null)}, and only 1 is known.`);
-  if (!isManifest(parsed)) throw new RestoreRefused('This is not a backup Shortline can read: its manifest.json is damaged.');
+  if (format !== 1) throw new RestoreRefused(`This is not a backup Tabulary can read: its format is ${JSON.stringify(format ?? null)}, and only 1 is known.`);
+  if (!isManifest(parsed)) throw new RestoreRefused('This is not a backup Tabulary can read: its manifest.json is damaged.');
   const manifest = parsed;
 
   for (const [part, sum] of Object.entries(manifest.sha256)) {
@@ -100,7 +100,7 @@ async function readBackup(from: string): Promise<Backup> {
     throw err;
   }
   const listed = new Set(manifest.tables.map((t) => t.table));
-  if (listed.size !== manifest.tables.length) throw new RestoreRefused('This is not a backup Shortline can read: its manifest.json is damaged.');
+  if (listed.size !== manifest.tables.length) throw new RestoreRefused('This is not a backup Tabulary can read: its manifest.json is damaged.');
   for (const l of lines) if (!listed.has(l.table)) throw damaged(`core.jsonl has rows of core.${l.table}, which its manifest does not list.`);
   for (const t of manifest.tables) {
     const n = lines.filter((l) => l.table === t.table).length;
@@ -130,7 +130,7 @@ async function checkTarget(client: Pool, backup: Backup, filesDir: string | null
   try {
     migrations = (await client.query<{ name: string }>('select name from public.schema_migrations order by name')).rows.map((r) => r.name);
   } catch (err) {
-    if ((err as { code?: string }).code === '42P01') throw new RestoreRefused("That database has no Shortline in it yet: run the server's migrations there first.");
+    if ((err as { code?: string }).code === '42P01') throw new RestoreRefused("That database has no Tabulary in it yet: run the server's migrations there first.");
     throw err;
   }
   const extra = migrations.filter((n) => !manifest.migrations.includes(n));
@@ -140,13 +140,13 @@ async function checkTarget(client: Pool, backup: Backup, filesDir: string | null
       ...(extra.length > 0 ? [`the database has ${extra.join(', ')}, which the backup does not`] : []),
       ...(lacking.length > 0 ? [`the backup has ${lacking.join(', ')}, which the database does not`] : []),
     ];
-    throw new RestoreRefused(`This backup was made at another version of Shortline: ${said.join('; ')}.`);
+    throw new RestoreRefused(`This backup was made at another version of Tabulary: ${said.join('; ')}.`);
   }
   const layout = await accountLayout(client);
   const theirs = new Set(layout.tables.map((t) => t.table));
   const ours = new Set(manifest.tables.map((t) => t.table));
   if (theirs.size !== ours.size || [...ours].some((t) => !theirs.has(t))) {
-    throw new RestoreRefused(`This backup was made at another version of Shortline: its tables of core are ${[...ours].sort().join(', ')}; the database's are ${[...theirs].sort().join(', ')}.`);
+    throw new RestoreRefused(`This backup was made at another version of Tabulary: its tables of core are ${[...ours].sort().join(', ')}; the database's are ${[...theirs].sort().join(', ')}.`);
   }
   checkLinks(layout, lines);
 
@@ -258,7 +258,7 @@ export async function restoreAccount(o: { from: string; databaseUrl: string; fil
   }
 
   let placed: { place: string; wasThere: boolean } | null = null;
-  const work = await mkdtemp(join(tmpdir(), 'shortline-restore-'));
+  const work = await mkdtemp(join(tmpdir(), 'tabulary-restore-'));
   try {
     const statements = join(work, 'schema.sql');
     await pgTool('pg_restore', ['--no-owner', '--no-privileges', '--no-tablespaces', `--schema=${schemaName(manifest.accountId)}`, '--file=-'],

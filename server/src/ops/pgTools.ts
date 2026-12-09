@@ -51,7 +51,7 @@ async function findTool(name: PgToolName): Promise<string | null> {
 interface Command { file: string; args: string[] }
 
 /**
- * How a tool is started: from PG_BIN or the path; or, in development only (SHORTLINE_DEV=1) and when neither has it,
+ * How a tool is started: from PG_BIN or the path; or, in development only (TABULARY_DEV=1) and when neither has it,
  * inside the Docker Compose database's own container, where it reaches the database at the container's own port and
  * PGPASSWORD is handed over by name. Everything goes in and out over standard input and output, so the container
  * needs none of this machine's folders.
@@ -59,7 +59,7 @@ interface Command { file: string; args: string[] }
 async function commandFor(name: PgToolName): Promise<(args: string[]) => Command> {
   const local = await findTool(name);
   if (local) return (args) => ({ file: local, args });
-  if (process.env.SHORTLINE_DEV === '1') {
+  if (process.env.TABULARY_DEV === '1') {
     return (args) => ({ file: 'docker', args: ['compose', 'exec', '-T', '-e', 'PGPASSWORD', '-e', 'PGCLIENTENCODING', 'db', name, ...args] });
   }
   throw new Error(process.env.PG_BIN
@@ -152,7 +152,7 @@ const VERB: Record<PgToolName, string> = { pg_dump: 'back up', pg_restore: 'rest
 
 /**
  * Runs `pg_dump`, `pg_restore` or `psql` with `args`: from `PG_BIN` when it is set, else from the path; in development
- * (SHORTLINE_DEV=1), when neither has it, inside the Docker Compose database's own container. `pg_dump` and `psql` are
+ * (TABULARY_DEV=1), when neither has it, inside the Docker Compose database's own container. `pg_dump` and `psql` are
  * given the database as `--dbname` with no password in it; `pg_restore` here only turns an archive into statements and
  * connects to nothing. The tool's major version must be the server's or newer. The password is in PGPASSWORD only.
  */

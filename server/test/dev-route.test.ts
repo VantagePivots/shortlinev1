@@ -53,68 +53,68 @@ test('the dev email route sends what is waiting before it answers', async () => 
   expect([res.statusCode, (res.json() as { subject: string }).subject]).toEqual([200, 'Verify your email address']);
 });
 
-test('NODE_ENV=production without SHORTLINE_DEV leaves the route absent', async () => {
+test('NODE_ENV=production without TABULARY_DEV leaves the route absent', async () => {
   vi.stubEnv('NODE_ENV', 'production');
   const h = await makeHarness({ devMode: false });
   await h.mailer.send({ to: 'a@example.com', subject: 'Hello', text: 'secret link' });
   expect((await get(h, 'a@example.com')).statusCode).toBe(404);
 });
 
-test('dev mode is on only when SHORTLINE_DEV is exactly 1', () => {
-  const base = { DATABASE_URL: 'postgres://x/y', PUBLIC_URL: 'https://example.com', FILES_DIR: '/srv/shortline/files', PAYMENTS: 'standin' };
+test('dev mode is on only when TABULARY_DEV is exactly 1', () => {
+  const base = { DATABASE_URL: 'postgres://x/y', PUBLIC_URL: 'https://example.com', FILES_DIR: '/srv/tabulary/files', PAYMENTS: 'standin' };
   for (const value of [undefined, '', '0', 'true', 'yes']) {
-    const config = loadConfig({ ...base, ...(value === undefined ? {} : { SHORTLINE_DEV: value }) });
+    const config = loadConfig({ ...base, ...(value === undefined ? {} : { TABULARY_DEV: value }) });
     expect(config.devMode, String(value)).toBe(false);
     expect(config.cookieSecure, String(value)).toBe(true);
   }
-  const on = loadConfig({ ...base, SHORTLINE_DEV: '1' });
+  const on = loadConfig({ ...base, TABULARY_DEV: '1' });
   expect(on.devMode).toBe(true);
   expect(on.cookieSecure).toBe(false);
 });
 
-test('PUBLIC_URL is required unless SHORTLINE_DEV=1', () => {
+test('PUBLIC_URL is required unless TABULARY_DEV=1', () => {
   const base = { DATABASE_URL: 'postgres://x/y' };
-  expect(() => loadConfig(base)).toThrowError('PUBLIC_URL is required unless SHORTLINE_DEV=1');
-  expect(() => loadConfig({ ...base, PUBLIC_URL: '' })).toThrowError('PUBLIC_URL is required unless SHORTLINE_DEV=1');
-  expect(() => loadConfig({ ...base, SHORTLINE_DEV: '0' })).toThrowError('PUBLIC_URL is required unless SHORTLINE_DEV=1');
-  expect(loadConfig({ ...base, PUBLIC_URL: 'https://shortline.example.com', FILES_DIR: '/srv/shortline/files', PAYMENTS: 'standin' }).publicUrl).toBe('https://shortline.example.com');
-  expect(loadConfig({ ...base, SHORTLINE_DEV: '1' }).publicUrl).toBe('http://localhost:5173');
-  expect(loadConfig({ ...base, SHORTLINE_DEV: '1', PUBLIC_URL: '' }).publicUrl).toBe('http://localhost:5173');
-  expect(loadConfig({ ...base, SHORTLINE_DEV: '1', PUBLIC_URL: 'http://10.0.0.5:5173' }).publicUrl).toBe('http://10.0.0.5:5173');
+  expect(() => loadConfig(base)).toThrowError('PUBLIC_URL is required unless TABULARY_DEV=1');
+  expect(() => loadConfig({ ...base, PUBLIC_URL: '' })).toThrowError('PUBLIC_URL is required unless TABULARY_DEV=1');
+  expect(() => loadConfig({ ...base, TABULARY_DEV: '0' })).toThrowError('PUBLIC_URL is required unless TABULARY_DEV=1');
+  expect(loadConfig({ ...base, PUBLIC_URL: 'https://tabulary.example.com', FILES_DIR: '/srv/tabulary/files', PAYMENTS: 'standin' }).publicUrl).toBe('https://tabulary.example.com');
+  expect(loadConfig({ ...base, TABULARY_DEV: '1' }).publicUrl).toBe('http://localhost:5173');
+  expect(loadConfig({ ...base, TABULARY_DEV: '1', PUBLIC_URL: '' }).publicUrl).toBe('http://localhost:5173');
+  expect(loadConfig({ ...base, TABULARY_DEV: '1', PUBLIC_URL: 'http://10.0.0.5:5173' }).publicUrl).toBe('http://10.0.0.5:5173');
 });
 
 test('PUBLIC_URL is kept as an origin, so no emailed link reads //verify, and one with a path or no web address is refused', () => {
-  const base = { DATABASE_URL: 'postgres://x/y', FILES_DIR: '/srv/shortline/files', PAYMENTS: 'standin' };
+  const base = { DATABASE_URL: 'postgres://x/y', FILES_DIR: '/srv/tabulary/files', PAYMENTS: 'standin' };
   const read = (url: string) => loadConfig({ ...base, PUBLIC_URL: url }).publicUrl;
-  expect(read('https://shortline.example.com/')).toBe('https://shortline.example.com');
+  expect(read('https://tabulary.example.com/')).toBe('https://tabulary.example.com');
   expect(read('http://10.0.0.5:5173/')).toBe('http://10.0.0.5:5173');
-  expect(read('HTTPS://Shortline.Example.com')).toBe('https://shortline.example.com');
-  for (const bad of ['https://shortline.example.com/app', 'https://shortline.example.com//', 'https://shortline.example.com/?x=1', 'https://shortline.example.com#top', 'shortline.example.com',
-    'ftp://shortline.example.com', 'https://me:pw@shortline.example.com', 'https://', 'not a url', 'https://shortline.example.com?']) {
-    expect(() => read(bad), bad).toThrowError('PUBLIC_URL must be an address such as https://shortline.example.com, with no path after it');
+  expect(read('HTTPS://Tabulary.Example.com')).toBe('https://tabulary.example.com');
+  for (const bad of ['https://tabulary.example.com/app', 'https://tabulary.example.com//', 'https://tabulary.example.com/?x=1', 'https://tabulary.example.com#top', 'tabulary.example.com',
+    'ftp://tabulary.example.com', 'https://me:pw@tabulary.example.com', 'https://', 'not a url', 'https://tabulary.example.com?']) {
+    expect(() => read(bad), bad).toThrowError('PUBLIC_URL must be an address such as https://tabulary.example.com, with no path after it');
   }
 });
 
 test('the server listens on this machine only unless told otherwise, and on every address in development', () => {
-  const base = { DATABASE_URL: 'postgres://x/y', PUBLIC_URL: 'https://example.com', FILES_DIR: '/srv/shortline/files', PAYMENTS: 'standin' };
+  const base = { DATABASE_URL: 'postgres://x/y', PUBLIC_URL: 'https://example.com', FILES_DIR: '/srv/tabulary/files', PAYMENTS: 'standin' };
   expect(loadConfig(base).host).toBe('127.0.0.1');
   expect(loadConfig({ ...base, HOST: '' }).host).toBe('127.0.0.1');
   expect(loadConfig({ ...base, HOST: '0.0.0.0' }).host).toBe('0.0.0.0');
   expect(loadConfig({ ...base, HOST: '10.1.2.3' }).host).toBe('10.1.2.3');
-  expect(loadConfig({ DATABASE_URL: 'postgres://x/y', SHORTLINE_DEV: '1' }).host).toBe('0.0.0.0');
+  expect(loadConfig({ DATABASE_URL: 'postgres://x/y', TABULARY_DEV: '1' }).host).toBe('0.0.0.0');
 });
 
-test('FILES_DIR is required unless SHORTLINE_DEV=1, and the account quota is a whole number of bytes', () => {
+test('FILES_DIR is required unless TABULARY_DEV=1, and the account quota is a whole number of bytes', () => {
   const base = { DATABASE_URL: 'postgres://x/y', PUBLIC_URL: 'https://example.com' };
-  expect(() => loadConfig(base)).toThrowError('FILES_DIR is required unless SHORTLINE_DEV=1');
-  expect(() => loadConfig({ ...base, FILES_DIR: '' })).toThrowError('FILES_DIR is required unless SHORTLINE_DEV=1');
-  expect(loadConfig({ ...base, FILES_DIR: '/srv/shortline/files', PAYMENTS: 'standin' }).filesDir).toBe('/srv/shortline/files');
-  expect(loadConfig({ ...base, SHORTLINE_DEV: '1' }).filesDir).toBe(resolve('data/files'));
-  expect(loadConfig({ ...base, SHORTLINE_DEV: '1', FILES_DIR: 'kept/here' }).filesDir).toBe(resolve('kept/here'));
-  expect(loadConfig({ ...base, SHORTLINE_DEV: '1' }).accountFileQuotaBytes).toBe(5_368_709_120);
-  expect(loadConfig({ ...base, SHORTLINE_DEV: '1', ACCOUNT_FILE_QUOTA_BYTES: '1048576' }).accountFileQuotaBytes).toBe(1_048_576);
+  expect(() => loadConfig(base)).toThrowError('FILES_DIR is required unless TABULARY_DEV=1');
+  expect(() => loadConfig({ ...base, FILES_DIR: '' })).toThrowError('FILES_DIR is required unless TABULARY_DEV=1');
+  expect(loadConfig({ ...base, FILES_DIR: '/srv/tabulary/files', PAYMENTS: 'standin' }).filesDir).toBe('/srv/tabulary/files');
+  expect(loadConfig({ ...base, TABULARY_DEV: '1' }).filesDir).toBe(resolve('data/files'));
+  expect(loadConfig({ ...base, TABULARY_DEV: '1', FILES_DIR: 'kept/here' }).filesDir).toBe(resolve('kept/here'));
+  expect(loadConfig({ ...base, TABULARY_DEV: '1' }).accountFileQuotaBytes).toBe(5_368_709_120);
+  expect(loadConfig({ ...base, TABULARY_DEV: '1', ACCOUNT_FILE_QUOTA_BYTES: '1048576' }).accountFileQuotaBytes).toBe(1_048_576);
   for (const bad of ['0', '-1', '1.5', 'lots', '5GB', ' 10']) {
-    expect(() => loadConfig({ ...base, SHORTLINE_DEV: '1', ACCOUNT_FILE_QUOTA_BYTES: bad }), bad)
+    expect(() => loadConfig({ ...base, TABULARY_DEV: '1', ACCOUNT_FILE_QUOTA_BYTES: bad }), bad)
       .toThrowError('ACCOUNT_FILE_QUOTA_BYTES must be a whole number of bytes, 1 or more');
   }
 });

@@ -1,4 +1,4 @@
-import type { AutomationDef, AutomationSummary, AutomationView } from '@shortline/shared';
+import type { AutomationDef, AutomationSummary, AutomationView } from '@tabulary/shared';
 import { addNet, buildFarm, none, person } from './farm.js';
 import { trackHarnesses } from './harness.js';
 
@@ -36,7 +36,7 @@ test('automations over HTTP: made on a table, listed for the app, read with the 
   const holder = await person(m, 'member@example.com', { name: 'Crew', tables: { [m.loads.id]: { add: true, change: true } } });
   const member = as(holder.cookie);
   const seeing = (method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', url: string, payload?: object) => m.h.app.inject({ method, url,
-    headers: { cookie: m.cookie, 'x-shortline-see-as': `${m.appId}/${holder.roleId}` }, ...(payload ? { payload } : {}) });
+    headers: { cookie: m.cookie, 'x-tabulary-see-as': `${m.appId}/${holder.roleId}` }, ...(payload ? { payload } : {}) });
   const routes = [['GET', list], ['POST', `/api/tables/${m.loads.id}/automations`, body], ['GET', `/api/automations/${a.id}`],
     ['PATCH', `/api/automations/${a.id}`, { ...body, version: 2 }], ['PUT', `${list}/order`, { ids: [a.id] }], ['DELETE', `/api/automations/${a.id}`]] as const;
   for (const [method, url, payload] of routes) {

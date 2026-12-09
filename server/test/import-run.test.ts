@@ -1,8 +1,8 @@
 import pg from 'pg';
 import { ReadGate } from '../src/records/readGate.js';
-import type { Me } from '@shortline/shared';
-import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ImportView } from '@shortline/shared/import';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import type { Me } from '@tabulary/shared';
+import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ImportView } from '@tabulary/shared/import';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { setMemberRole } from '../src/accounts/people.js';
 import { authorize } from '../src/access/authorize.js';
 import { addAdmin } from '../src/apps/service.js';
@@ -778,7 +778,7 @@ test('a new table from a file is made only by whoever designs the app, and never
   expect([await state(theirs.id), await tablesNamed('Deliveries')]).toEqual(['checked', []]);
   const mine = await deliveries(DELIVERED, 'Deliveries');
   const seeing = await s.h.app.inject({ method: 'POST', url: `/api/imports/${mine.id}/run`,
-    headers: { cookie: s.cookie, 'x-shortline-see-as': `${s.ctx.appId}/${person.roleId}` }, payload: { ready: 2, sourceVersion: mine.sourceVersion } });
+    headers: { cookie: s.cookie, 'x-tabulary-see-as': `${s.ctx.appId}/${person.roleId}` }, payload: { ready: 2, sourceVersion: mine.sourceVersion } });
   expect([seeing.statusCode, seeing.json().error]).toEqual([403, { code: 'forbidden', message: ROLE_MESSAGES.seeingAs }]);
   expect([await state(mine.id), await tablesNamed('Deliveries')]).toEqual(['checked', []]);
   // An App admin again, they make it.

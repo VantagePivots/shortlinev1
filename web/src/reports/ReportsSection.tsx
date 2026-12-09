@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ReportSummary, TableDef } from '@shortline/shared';
+import type { ReportSummary, TableDef } from '@tabulary/shared';
 import { rightsOf } from '../access';
 import { ApiFailure } from '../api/client';
 import { ConfirmDialog, deleteQuestion } from '../tables/Dialogs';

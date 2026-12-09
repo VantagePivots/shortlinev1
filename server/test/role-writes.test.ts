@@ -1,6 +1,6 @@
-import { GIVEN_VALUE_BROKEN, UNKNOWN_FIELD } from '@shortline/shared/forms';
+import { GIVEN_VALUE_BROKEN, UNKNOWN_FIELD } from '@tabulary/shared/forms';
 import { ReadGate } from '../src/records/readGate.js';
-import { PERSON_MESSAGES } from '@shortline/shared/roles';
+import { PERSON_MESSAGES } from '@tabulary/shared/roles';
 import { RecordStore } from '../src/records/store.js';
 import { authorize } from '../src/access/authorize.js';
 import { updateRole } from '../src/roles/service.js';

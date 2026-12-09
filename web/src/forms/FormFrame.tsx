@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { Link } from 'react-router-dom';
-import type { FormDef, TableDef } from '@shortline/shared';
+import type { FormDef, TableDef } from '@tabulary/shared';
 
 /**
  * The page a form is filled in on: back link, table name, the form's name, the Saved line, then the form: its fields, the

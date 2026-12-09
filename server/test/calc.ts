@@ -1,5 +1,5 @@
 // A fresh table per call with one record, for reading what formulas work out to over given values.
-import type { CellValue, Me } from '@shortline/shared';
+import type { CellValue, Me } from '@tabulary/shared';
 import { authorize, type AccessContext } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
 import { RecordStore } from '../src/records/store.js';

@@ -46,7 +46,7 @@ function Header() {
   return (
     <>
     <header className="topbar">
-      <Link to="/apps" className="brand">Shortline</Link>
+      <Link to="/apps" className="brand">Tabulary</Link>
       {me ? (
         <div className="who">
           <span className="account">{me.accountName}</span>

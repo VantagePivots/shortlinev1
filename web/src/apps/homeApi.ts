@@ -1,4 +1,4 @@
-import type { AppHome } from '@shortline/shared';
+import type { AppHome } from '@tabulary/shared';
 import { api } from '../api/client';
 
 /** The reports an app's home page shows, in order, as read. */

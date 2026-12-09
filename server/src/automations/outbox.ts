@@ -1,6 +1,6 @@
 // The runs a record write sets off, written into core.automation_runs inside the write's own transaction, so a run is
 // queued exactly when its record is saved.
-import { AUTOMATION_LIMITS, RUN_MESSAGES } from '@shortline/shared/automations';
+import { AUTOMATION_LIMITS, RUN_MESSAGES } from '@tabulary/shared/automations';
 import type { Pool, PoolClient } from '../db.js';
 import type { Fired, Watched, WriteCause, WriteEvent, WriteWatcher } from '../records/watch.js';
 

@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, RouterProvider, useRouteError } from 'react-router-dom';
 import { AuthProvider } from './auth/AuthProvider';
 import userEvent from '@testing-library/user-event';
-import type { Me } from '@shortline/shared';
+import type { Me } from '@tabulary/shared';
 
 export const owner: Me = { userId: 'u1', email: 'ben@example.com', accountId: 'a1', accountName: 'Vantage', isOwner: true };
 

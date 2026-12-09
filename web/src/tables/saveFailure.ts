@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
-import { NOT_ON_FORM, RECORD_CHANGED as SOMEONE_ELSE_CHANGED, UNKNOWN_FIELD } from '@shortline/shared/forms';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { NOT_ON_FORM, RECORD_CHANGED as SOMEONE_ELSE_CHANGED, UNKNOWN_FIELD } from '@tabulary/shared/forms';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { isSessionEnded, SESSION_ENDED_SAVE } from '../auth/session';
 

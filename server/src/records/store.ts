@@ -1,17 +1,17 @@
 import type {
   FieldDef, Filter, GroupValue, LinkConfig, ListGroupHead, ListParts, ListResult, Page, RecordDto, ReportBody, ReportGroup, SummaryGroup, SummaryParts, SummaryResult,
   TableDef, TotalValue, ValueKind,
-} from '@shortline/shared';
-import type { PlainFieldType } from '@shortline/shared';
+} from '@tabulary/shared';
+import type { PlainFieldType } from '@tabulary/shared';
 import { isSeeingAs, seeingAsRefusal, type AccessContext, type Action, type Authorize, type Decision } from '../access/authorize.js';
 import { automationContext, meOf } from '../access/context.js';
-import { AUTOMATION_MESSAGES } from '@shortline/shared/automations';
-import { isDay } from '@shortline/shared/dates';
-import { FILTER_MESSAGES, cleanFilter, filterProblems, fieldValueKind, isRecordId } from '@shortline/shared/filter';
-import { IMPORT_LIMITS } from '@shortline/shared/import';
-import { GIVEN_VALUE_BROKEN, RECORD_CHANGED, RECORD_CHANGED_BY_AUTOMATION, UNKNOWN_FIELD, todayIn } from '@shortline/shared/forms';
-import { EMPTY_GROUP, REPORT_LIMITS, REPORT_MESSAGES, checkReport, groupLabel, reportFieldUses } from '@shortline/shared/reports';
-import { PERSON_MESSAGES, ROLE_MESSAGES, linkedFromText } from '@shortline/shared/roles';
+import { AUTOMATION_MESSAGES } from '@tabulary/shared/automations';
+import { isDay } from '@tabulary/shared/dates';
+import { FILTER_MESSAGES, cleanFilter, filterProblems, fieldValueKind, isRecordId } from '@tabulary/shared/filter';
+import { IMPORT_LIMITS } from '@tabulary/shared/import';
+import { GIVEN_VALUE_BROKEN, RECORD_CHANGED, RECORD_CHANGED_BY_AUTOMATION, UNKNOWN_FIELD, todayIn } from '@tabulary/shared/forms';
+import { EMPTY_GROUP, REPORT_LIMITS, REPORT_MESSAGES, checkReport, groupLabel, reportFieldUses } from '@tabulary/shared/reports';
+import { PERSON_MESSAGES, ROLE_MESSAGES, linkedFromText } from '@tabulary/shared/roles';
 import { peopleOfApp } from '../accounts/people.js';
 import { counterOf, release, reserve } from '../billing/counts.js';
 import { requireOpen } from '../billing/gate.js';

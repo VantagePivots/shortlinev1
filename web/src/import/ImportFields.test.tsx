@@ -1,7 +1,7 @@
 import { screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
-import { IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
+import { IMPORT_MESSAGES, type ImportView } from '@tabulary/shared/import';
 import { App } from '../App';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
 import { importKey, SOURCE_UNSURE } from './api';
@@ -388,7 +388,7 @@ test('a check that fails, refused by a busy server or lost on the way, keeps wha
   fetchMock.mockReject(new TypeError('Failed to fetch'));
   await user.click(check);
   const bar = within(document.querySelector<HTMLElement>('.design-actions')!);
-  await vi.waitFor(() => expect(bar.getByRole('alert')).toHaveTextContent("Can't reach Shortline. Check your connection and try again."));
+  await vi.waitFor(() => expect(bar.getByRole('alert')).toHaveTextContent("Can't reach Tabulary. Check your connection and try again."));
   // A check lost on the way may have been made: the import is read, and while it cannot be, Check is held.
   await within(screen.getByRole('group', { name: 'The file' })).findByText(SOURCE_UNSURE);
   expect(check).toHaveAttribute('aria-disabled', 'true');

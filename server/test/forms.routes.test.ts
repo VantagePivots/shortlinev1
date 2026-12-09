@@ -1,4 +1,4 @@
-import type { AppFormSummary, FormView } from '@shortline/shared';
+import type { AppFormSummary, FormView } from '@tabulary/shared';
 import { trackHarnesses } from './harness.js';
 
 const makeHarness = trackHarnesses();

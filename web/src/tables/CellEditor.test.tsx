@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { FieldDef } from '@shortline/shared';
+import type { FieldDef } from '@tabulary/shared';
 import { CellEditor } from './CellEditor';
 
 const base = { tableId: 't1', required: false, position: 0, options: null, config: null };

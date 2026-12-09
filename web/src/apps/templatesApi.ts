@@ -1,5 +1,5 @@
-import type { AppDef } from '@shortline/shared';
-import type { ExamplesRemoved, ExamplesState, TemplateId, TemplateSummary } from '@shortline/shared/templates';
+import type { AppDef } from '@tabulary/shared';
+import type { ExamplesRemoved, ExamplesState, TemplateId, TemplateSummary } from '@tabulary/shared/templates';
 import { api } from '../api/client';
 
 export const templatesKey = ['templates'] as const;

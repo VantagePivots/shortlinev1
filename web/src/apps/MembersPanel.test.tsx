@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AppListPage } from './AppListPage';
-import { THROTTLE_MESSAGES } from '@shortline/shared/auth';
+import { THROTTLE_MESSAGES } from '@tabulary/shared/auth';
 import { mockApi, mockApiGated, mockApiHolding, owner, renderApp } from '../test-utils';
 
 test('the owner sees who is in the account and who is still invited, with the way to each app\'s people', async () => {

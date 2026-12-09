@@ -1,8 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { BILLING_MESSAGES, HANDOFF_MESSAGES, capLine, firstPaymentWords, nextPlanText, planLine, stateWords, usedText, type AccountBilling, type Leave, type Standing } from '@shortline/shared/billing';
-import { PLAN_IDS, isPlanId, planOf, type PlanId } from '@shortline/shared/plans';
+import { BILLING_MESSAGES, HANDOFF_MESSAGES, capLine, firstPaymentWords, nextPlanText, planLine, stateWords, usedText, type AccountBilling, type Leave, type Standing } from '@tabulary/shared/billing';
+import { PLAN_IDS, isPlanId, planOf, type PlanId } from '@tabulary/shared/plans';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { holdProps, holdTick } from '../tables/hold';
@@ -21,7 +21,7 @@ export const WAIT_ASKS = 20;
 /** How many times, at WAIT_EVERY_MS, a page back from the provider's own page reads the account for a changed plan before it says so. */
 export const PORTAL_ASKS = 10;
 /** Where the page notes, for the length of a visit to the provider's own page, what the plan was when it left. */
-export const PORTAL_MARK = 'shortline.portal';
+export const PORTAL_MARK = 'tabulary.portal';
 /** A mark older than this was not left by a visit that is just ending. */
 const PORTAL_MARK_MAX_MS = 60 * 60 * 1000;
 
@@ -68,7 +68,7 @@ function offerOf(b: AccountBilling): Offer {
     case 'past_due': return b.hasPaymentDetails ? 'update' : 'none';
     case 'paused':
       if (b.pausedWhy === 'trial' || b.pausedWhy === 'ended') return 'add';
-      // Paused by Shortline: paying does not lift it, so nothing is offered; the words say whom to write to.
+      // Paused by Tabulary: paying does not lift it, so nothing is offered; the words say whom to write to.
       return b.pausedWhy === 'unpaid' && b.hasPaymentDetails ? 'update' : 'none';
     case 'comp': return 'none';
   }

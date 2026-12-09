@@ -1,7 +1,7 @@
 // web/src/forms/FormEditor.test.tsx
 import { fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { TableDef } from '@shortline/shared';
+import type { TableDef } from '@tabulary/shared';
 import { App } from '../App';
 import { field } from '../tables/fixtures';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';

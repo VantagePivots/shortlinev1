@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useBlocker, useLocation } from 'react-router-dom';
-import type { CellValue } from '@shortline/shared';
+import type { CellValue } from '@tabulary/shared';
 import { Modal } from '../tables/Dialogs';
 import { sameValue } from '../tables/values';
 

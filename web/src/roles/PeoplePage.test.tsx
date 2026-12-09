@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient } from '@tanstack/react-query';
-import type { AppMember } from '@shortline/shared';
+import type { AppMember } from '@tabulary/shared';
 import { App } from '../App';
 import { peopleKey } from '../people/api';
 import { mockApi, mockApiGated, mockApiHolding, owner, renderApp } from '../test-utils';

@@ -1,14 +1,14 @@
 [Unit]
-Description=Shortline server
+Description=Tabulary server
 After=network-online.target postgresql.service
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=shortline
-Group=shortline
-WorkingDirectory=/opt/shortline
-EnvironmentFile=/etc/shortline/env
+User=tabulary
+Group=tabulary
+WorkingDirectory=/opt/tabulary
+EnvironmentFile=/etc/tabulary/env
 # npm keeps its cache and logs under the home folder, which this unit does not have; /tmp is private to the unit.
 Environment=npm_config_cache=/tmp/npm-cache npm_config_logs_max=0 npm_config_update_notifier=false
 ExecStart=/usr/bin/npm run start -w server
@@ -21,7 +21,7 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 # The files directory is the only place this unit may write (FILES_DIR). It must exist before the unit starts.
-ReadWritePaths=/var/lib/shortline/files
+ReadWritePaths=/var/lib/tabulary/files
 
 [Install]
 WantedBy=multi-user.target

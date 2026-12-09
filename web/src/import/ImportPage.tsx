@@ -1,7 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { useIsMutating, useQuery, useQueryClient } from '@tanstack/react-query';
-import { IMPORT_MESSAGES, linesText, type ImportView } from '@shortline/shared/import';
+import { IMPORT_MESSAGES, linesText, type ImportView } from '@tabulary/shared/import';
 import { ApiFailure } from '../api/client';
 import { Page } from '../ui';
 import { ARRIVED, ReadFailure, useArrived, useFocusOnce, useReadAgain } from '../reading';

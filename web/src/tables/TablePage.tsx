@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { TableDef } from '@shortline/shared';
+import type { TableDef } from '@tabulary/shared';
 import { rightsOf } from '../access';
 import { api, ApiFailure } from '../api/client';
 import { importStartPage } from '../import/api';

@@ -1,8 +1,8 @@
-import type { AttachmentValue, CellValue, FieldDef, FieldType, FormulaType, LinkValue, TableDef } from '@shortline/shared';
-import { filesCountText } from '@shortline/shared/files';
+import type { AttachmentValue, CellValue, FieldDef, FieldType, FormulaType, LinkValue, TableDef } from '@tabulary/shared';
+import { filesCountText } from '@tabulary/shared/files';
 import {
   isCalculatedFieldType, isPlainFieldType, isSimpleFormula, readFormulaConfig, recordNameField as sharedRecordNameField,
-} from '@shortline/shared/formula';
+} from '@tabulary/shared/formula';
 
 /** Lookup, rollup and formula values are worked out by the server; they are shown but never written. */
 export const isCalculated = (field: FieldDef): boolean => isCalculatedFieldType(field.type);

@@ -1,8 +1,8 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient } from '@tanstack/react-query';
-import type { RecordDto } from '@shortline/shared';
-import { RECORD_CHANGED_BY_AUTOMATION } from '@shortline/shared/forms';
+import type { RecordDto } from '@tabulary/shared';
+import { RECORD_CHANGED_BY_AUTOMATION } from '@tabulary/shared/forms';
 import { App } from '../App';
 import { RECORD_CHANGED } from '../tables/saveFailure';
 import { recordKey } from '../tables/useRecords';

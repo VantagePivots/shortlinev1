@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PLANS } from '@shortline/shared/plans';
-import { SUPPORT_EMAIL, readLegal, trialPromise } from '@shortline/shared/site';
+import { PLANS } from '@tabulary/shared/plans';
+import { SUPPORT_EMAIL, readLegal, trialPromise } from '@tabulary/shared/site';
 import { ROBOTS, SITE_PATHS, escape, sitePage, type SiteData } from './pages';
 import { isAppAddress, sitePathOf } from './plugin';
 
@@ -30,7 +30,7 @@ test('each page is one small document with no script, and says what it is to a s
     for (const img of d.querySelectorAll('img')) expect([img.getAttribute('loading'), !!img.getAttribute('alt'), !!img.getAttribute('width'), !!img.getAttribute('height')], path).toEqual(['lazy', true, true, true]);
     // The way in and the way around, on every page.
     const links = [...d.querySelectorAll('a')].map((a) => [a.textContent!.trim(), a.getAttribute('href')]);
-    for (const link of [['Shortline', '/'], ['Pricing', '/pricing'], ['Sign in', '/signin'], ['Sign up', '/signup'], ['Terms', '/terms'], ['Privacy', '/privacy'], [SUPPORT_EMAIL, `mailto:${SUPPORT_EMAIL}`]]) {
+    for (const link of [['Tabulary', '/'], ['Pricing', '/pricing'], ['Sign in', '/signin'], ['Sign up', '/signup'], ['Terms', '/terms'], ['Privacy', '/privacy'], [SUPPORT_EMAIL, `mailto:${SUPPORT_EMAIL}`]]) {
       expect(links, path).toContainEqual(link);
     }
   }
@@ -39,11 +39,11 @@ test('each page is one small document with no script, and says what it is to a s
   expect(ROBOTS).toBe('User-agent: *\nAllow: /\nDisallow: /api/\n');
 });
 
-test('the home page says what Shortline is and who it is for, shows the three templates, and says its one flat price', () => {
+test('the home page says what Tabulary is and who it is for, shows the three templates, and says its one flat price', () => {
   const html = sitePage('/', data());
   const text = textOf(html);
   expect(dom(html).querySelector('h1')!.textContent).toBe('Tables, forms and reports for your operation, at one flat price');
-  expect(text).toContain('Shortline is an app builder for farms and ag businesses.');
+  expect(text).toContain('Tabulary is an app builder for farms and ag businesses.');
   expect(text).toContain('There is no code to write and no charge for each person.');
   for (const name of ['Equipment and work orders', 'Farm units and yield', 'Load sheets']) expect(text).toContain(name);
   expect([...dom(html).querySelectorAll('img')].map((i) => i.getAttribute('src'))).toEqual(['/site/equipment.png', '/site/farm-units.png', '/site/load-sheets.png']);
@@ -66,8 +66,8 @@ test('the pricing page is the plans from their one definition', () => {
 test('terms and privacy say plainly that the text is to come, and show it once it is there, escaped', () => {
   expect(textOf(sitePage('/terms', data()))).toContain('The terms are still being written. They will be here before anyone can sign up.');
   expect(textOf(sitePage('/privacy', data()))).toContain('The privacy notice is still being written. It will be here before anyone can sign up.');
-  const written = sitePage('/terms', data({ terms: readLegal('# Using Shortline\nYou may use it <b>freely</b> & well.\n\n# Payment\nMonthly.') }));
-  expect([...dom(written).querySelectorAll('main h2')].map((h) => h.textContent)).toEqual(['Using Shortline', 'Payment']);
+  const written = sitePage('/terms', data({ terms: readLegal('# Using Tabulary\nYou may use it <b>freely</b> & well.\n\n# Payment\nMonthly.') }));
+  expect([...dom(written).querySelectorAll('main h2')].map((h) => h.textContent)).toEqual(['Using Tabulary', 'Payment']);
   expect(dom(written).querySelector('main p')!.textContent).toBe('You may use it <b>freely</b> & well.');
   expect(written).not.toContain('<b>freely</b>');
   expect(textOf(written)).not.toContain('still being written');

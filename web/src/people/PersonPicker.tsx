@@ -1,6 +1,6 @@
 import { useContext, useId, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import type { Person, UserValue } from '@shortline/shared';
+import type { Person, UserValue } from '@tabulary/shared';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { AppScope, fetchPeople, peopleKey } from './api';

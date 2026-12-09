@@ -83,7 +83,7 @@ export function upload(h: Harness, cookie: string, tableId: string, fieldId: str
   return h.app.inject({ method: 'POST', url: `/api/tables/${tableId}/fields/${fieldId}/files`, headers: { cookie }, payload: form });
 }
 
-const BOUNDARY = 'shortline-test-boundary';
+const BOUNDARY = 'tabulary-test-boundary';
 
 /**
  * A multipart upload made as it is read: one file part of `total` bytes that starts with `head`, 64 KB at a time. With

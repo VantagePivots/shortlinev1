@@ -1,5 +1,5 @@
 // Equipment and Work Orders for the report tests: the shop foreman's example.
-import type { ListParts, Me, RecordDto, ReportBody, SummaryParts, TableDef } from '@shortline/shared';
+import type { ListParts, Me, RecordDto, ReportBody, SummaryParts, TableDef } from '@tabulary/shared';
 import { columnName, qualified, quoteIdent } from '../src/tenant/names.js';
 import { authorize, type AccessContext, type Authorize } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';

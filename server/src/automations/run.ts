@@ -1,18 +1,18 @@
 // One run of an automation, from the run the worker took to the result it writes. A run reads and writes as its app
 // (`automationContext`), through the record store, as any reader and writer does; what goes wrong is the run's result,
 // in words a designer can read, and never stops the worker.
-import type { FieldDef, FieldSetting, LinkRef, RunOutcome, TableDef } from '@shortline/shared';
+import type { FieldDef, FieldSetting, LinkRef, RunOutcome, TableDef } from '@tabulary/shared';
 import {
   AUTOMATION_LIMITS, AUTOMATION_MESSAGES, RUN_MESSAGES, automationPlace, checkAutomation, roundPlaces, runWords, type StoredAction,
   type StoredAutomation,
-} from '@shortline/shared/automations';
-import { addDays } from '@shortline/shared/dates';
-import { fieldValueKind } from '@shortline/shared/filter';
-import { todayIn } from '@shortline/shared/forms';
+} from '@tabulary/shared/automations';
+import { addDays } from '@tabulary/shared/dates';
+import { fieldValueKind } from '@tabulary/shared/filter';
+import { todayIn } from '@tabulary/shared/forms';
 import type { AccessContext } from '../access/authorize.js';
 import { automationContext } from '../access/context.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
-import { RUN_PAUSED } from '@shortline/shared/billing';
+import { RUN_PAUSED } from '@tabulary/shared/billing';
 import { CapReached } from '../billing/counts.js';
 import { AppError } from '../errors.js';
 import { cellOf, type ExportValue } from '../export/rows.js';

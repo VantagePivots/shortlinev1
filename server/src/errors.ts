@@ -1,4 +1,4 @@
-import type { ErrorCode } from '@shortline/shared';
+import type { ErrorCode } from '@tabulary/shared';
 
 export const STATUS_BY_CODE: Record<ErrorCode, number> = {
   unauthenticated: 401,

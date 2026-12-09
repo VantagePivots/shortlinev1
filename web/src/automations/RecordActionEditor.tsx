@@ -1,7 +1,7 @@
 import { useId, type ReactNode } from 'react';
-import type { AutomationAction, CellValue, FieldDef, FieldSetting, LinkRef, TableDef, ValueSource } from '@shortline/shared';
-import { AUTOMATION_LIMITS, AUTOMATION_MESSAGES, settableFields, sourceFits } from '@shortline/shared/automations';
-import { FIELD_GONE_NAME, FILTER_MESSAGES, RECORD_GONE_NAME, fieldValueKind } from '@shortline/shared/filter';
+import type { AutomationAction, CellValue, FieldDef, FieldSetting, LinkRef, TableDef, ValueSource } from '@tabulary/shared';
+import { AUTOMATION_LIMITS, AUTOMATION_MESSAGES, settableFields, sourceFits } from '@tabulary/shared/automations';
+import { FIELD_GONE_NAME, FILTER_MESSAGES, RECORD_GONE_NAME, fieldValueKind } from '@tabulary/shared/filter';
 import { LinesPart } from '../reports/ReportDesigner';
 import { CellEditor } from '../tables/CellEditor';
 import { holdProps } from '../tables/hold';

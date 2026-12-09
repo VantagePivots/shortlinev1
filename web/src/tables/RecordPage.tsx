@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { defaultForm } from '@shortline/shared/forms';
-import type { AttachmentValue, CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { defaultForm } from '@tabulary/shared/forms';
+import type { AttachmentValue, CellValue, FieldDef, RecordDto, TableDef } from '@tabulary/shared';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { mayWrite, rightsOf } from '../access';
 import { usePausedWords } from '../account/api';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';

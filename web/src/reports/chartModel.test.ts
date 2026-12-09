@@ -1,4 +1,4 @@
-import type { SummaryGroup, SummaryResult } from '@shortline/shared';
+import type { SummaryGroup, SummaryResult } from '@tabulary/shared';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CHART_COLOURS, CHART_MESSAGES, chartModel, chartNumber, compareDecimal, fitText, otherText, scaleFor, textWidth, tickText } from './chartModel';

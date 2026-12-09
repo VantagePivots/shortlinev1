@@ -1,7 +1,7 @@
-import type { TableRule } from '@shortline/shared';
+import type { TableRule } from '@tabulary/shared';
 import { ReadGate } from '../src/records/readGate.js';
-import { FILE_LIMITS } from '@shortline/shared/files';
-import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ImportView } from '@shortline/shared/import';
+import { FILE_LIMITS } from '@tabulary/shared/files';
+import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ImportView } from '@tabulary/shared/import';
 import type { ExportCell } from '../src/export/rows.js';
 import { readRole, updateRole } from '../src/roles/service.js';
 import { addField } from '../src/schema/service.js';
@@ -281,7 +281,7 @@ test('who may upload: add on the table, design of the app; a role without them i
   for (const url of [tableUrl, appUrl]) {
     const form = new FormData();
     form.append('file', new File([new Uint8Array(loads)], 'loads.csv'));
-    const res = await s.h.app.inject({ method: 'POST', url, headers: { cookie: s.cookie, 'x-shortline-see-as': `${s.ctx.appId}/${adder.roleId}` }, payload: form });
+    const res = await s.h.app.inject({ method: 'POST', url, headers: { cookie: s.cookie, 'x-tabulary-see-as': `${s.ctx.appId}/${adder.roleId}` }, payload: form });
     expect([url, res.statusCode, res.json().error.message]).toEqual([url, 403, 'You are seeing this app as a role, so nothing can be changed.']);
   }
   const anonymous = new FormData();

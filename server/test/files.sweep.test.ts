@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import pg from 'pg';
-import type { AttachmentValue } from '@shortline/shared';
-import { FILE_LIMITS, STORE_UNAVAILABLE } from '@shortline/shared/files';
+import type { AttachmentValue } from '@tabulary/shared';
+import { FILE_LIMITS, STORE_UNAVAILABLE } from '@tabulary/shared/files';
 import { deleteApp } from '../src/apps/service.js';
 import { addPendingFile, claimUpload, ClaimGone, type FilesLog } from '../src/files/meta.js';
 import { setRecordFiles } from '../src/files/records.js';

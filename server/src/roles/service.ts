@@ -6,8 +6,8 @@
 // told so before anything about its body. Database errors a person can meet are answered plainly (`busy`,
 // `not_found`, or a field message) and logged as the roles'.
 import { randomUUID } from 'node:crypto';
-import type { RoleBody, RoleDef, RoleSummary, TableDef } from '@shortline/shared';
-import { ADMIN_ROLE_NAME, ROLE_LIMITS, ROLE_MESSAGES, checkRole } from '@shortline/shared/roles';
+import type { RoleBody, RoleDef, RoleSummary, TableDef } from '@tabulary/shared';
+import { ADMIN_ROLE_NAME, ROLE_LIMITS, ROLE_MESSAGES, checkRole } from '@tabulary/shared/roles';
 import { authorize, type AccessContext } from '../access/authorize.js';
 import type { Pool, PoolClient } from '../db.js';
 import { AppError } from '../errors.js';

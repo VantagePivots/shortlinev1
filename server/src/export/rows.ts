@@ -1,10 +1,10 @@
 // What a report's file holds, cell by cell: the records of a list or the lines of a summary, each value written as the
 // kind of cell a spreadsheet keeps it as. A number stays the decimal text the database gave and never passes through
 // a JavaScript number, so no digit is lost or changed.
-import type { AttachmentValue, FieldDef, LinkValue, SummaryGroup, SummaryParts, SummaryResult, TableDef, ValueKind } from '@shortline/shared';
-import { isDay } from '@shortline/shared/dates';
-import { FIELD_GONE_NAME } from '@shortline/shared/filter';
-import { TOTAL_NAMES } from '@shortline/shared/reports';
+import type { AttachmentValue, FieldDef, LinkValue, SummaryGroup, SummaryParts, SummaryResult, TableDef, ValueKind } from '@tabulary/shared';
+import { isDay } from '@tabulary/shared/dates';
+import { FIELD_GONE_NAME } from '@tabulary/shared/filter';
+import { TOTAL_NAMES } from '@tabulary/shared/reports';
 
 /** A value of a record as a file reads it: a number is its decimal text, a date `YYYY-MM-DD`. */
 export type ExportValue = string | boolean | LinkValue | AttachmentValue[] | null;

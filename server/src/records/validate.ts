@@ -1,8 +1,8 @@
-import type { FieldDef } from '@shortline/shared';
-import { FILE_LIMITS, FILE_UNAVAILABLE, FILES_NOT_A_LIST, TOO_MANY_FILES } from '@shortline/shared/files';
-import { isRecordId } from '@shortline/shared/filter';
-import { UNKNOWN_FIELD } from '@shortline/shared/forms';
-import { PERSON_MESSAGES } from '@shortline/shared/roles';
+import type { FieldDef } from '@tabulary/shared';
+import { FILE_LIMITS, FILE_UNAVAILABLE, FILES_NOT_A_LIST, TOO_MANY_FILES } from '@tabulary/shared/files';
+import { isRecordId } from '@tabulary/shared/filter';
+import { UNKNOWN_FIELD } from '@tabulary/shared/forms';
+import { PERSON_MESSAGES } from '@tabulary/shared/roles';
 import { isUuid, NUMBER_PATTERN } from '../lib/common.js';
 import { hasColumn, isCalculatedType } from '../schema/fieldTypes.js';
 

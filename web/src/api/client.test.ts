@@ -8,7 +8,7 @@ test('api throws ApiFailure with the server message', async () => {
 
 test('api reports a lost connection in plain words', async () => {
   fetchMock.mockRejectOnce(new TypeError('Failed to fetch'));
-  await expect(api('GET', '/api/me')).rejects.toMatchObject({ message: "Can't reach Shortline. Check your connection and try again." });
+  await expect(api('GET', '/api/me')).rejects.toMatchObject({ message: "Can't reach Tabulary. Check your connection and try again." });
 });
 
 test('a 401 is unauthenticated with its status; a lost connection has status 0', async () => {
@@ -77,7 +77,7 @@ describe('download', () => {
   });
 
   test('download sends the See-As header while seeing as a role, and never otherwise', async () => {
-    const sentHeader = () => new Headers(fetchMock.mock.calls.at(-1)![1]?.headers).get('x-shortline-see-as');
+    const sentHeader = () => new Headers(fetchMock.mock.calls.at(-1)![1]?.headers).get('x-tabulary-see-as');
     try {
       fetchMock.mockResponse('a,b\r\n', { headers: sized(5) });
       await download('/api/reports/rp1/export?format=csv');
@@ -115,7 +115,7 @@ describe('download', () => {
       await expect(download('/api/reports/rp1/export?format=xlsx')).rejects.toMatchObject({ code: 'unauthenticated' });
       expect(heard).toHaveBeenCalledTimes(1);
       fetchMock.mockRejectOnce(new TypeError('Failed to fetch'));
-      await expect(download('/api/reports/rp1/export?format=xlsx')).rejects.toMatchObject({ status: 0, message: "Can't reach Shortline. Check your connection and try again." });
+      await expect(download('/api/reports/rp1/export?format=xlsx')).rejects.toMatchObject({ status: 0, message: "Can't reach Tabulary. Check your connection and try again." });
     } finally {
       stop();
     }
@@ -142,7 +142,7 @@ test('a request that is never answered gives up after thirty seconds and answers
     await vi.advanceTimersByTimeAsync(API_TIMEOUT_MS - 1);
     expect(neverSettled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    expect(await never).toMatchObject({ status: 0, message: "Can't reach Shortline. Check your connection and try again." });
+    expect(await never).toMatchObject({ status: 0, message: "Can't reach Tabulary. Check your connection and try again." });
     // A longer limit, where one is asked for.
     let longSettled = false;
     const long = api('POST', '/api/imports/i1/run', {}, { timeoutMs: 300_000 }).catch((e: unknown) => e).finally(() => { longSettled = true; });
@@ -171,7 +171,7 @@ test('the time limit covers the body of an answer too; an answer that comes afte
     fetchMock.mockResponseOnce(() => Promise.resolve(new Response(new ReadableStream<Uint8Array>({ start() {} }), { headers: { 'Content-Type': 'application/json' } })));
     const slowBody = api('GET', '/api/apps').catch((e: unknown) => e);
     await vi.advanceTimersByTimeAsync(API_TIMEOUT_MS);
-    expect(await slowBody).toMatchObject({ status: 0, message: "Can't reach Shortline. Check your connection and try again." });
+    expect(await slowBody).toMatchObject({ status: 0, message: "Can't reach Tabulary. Check your connection and try again." });
     // A server that answers 401 and 403 a minute late, whatever the signal says: no listener hears it.
     for (const status of [401, 403]) {
       let answer!: () => void;

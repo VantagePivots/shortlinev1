@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
-import { cannotText, columnName, echoCell, IMPORT_MESSAGES, requiredUnmatchedText, type ColumnMatch, type ImportField, type ImportView } from '@shortline/shared/import';
+import { cannotText, columnName, echoCell, IMPORT_MESSAGES, requiredUnmatchedText, type ColumnMatch, type ImportField, type ImportView } from '@tabulary/shared/import';
 import { ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { useBarPadding } from '../forms/FormEditor';

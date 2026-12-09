@@ -1,8 +1,8 @@
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
-const DEFAULT_ADMIN_URL = 'postgres://shortline:shortline@localhost:5432/shortline';
-const DEFAULT_DATABASE = 'shortline_e2e';
+const DEFAULT_ADMIN_URL = 'postgres://tabulary:tabulary@localhost:5432/tabulary';
+const DEFAULT_DATABASE = 'tabulary_e2e';
 
 /** A port from the environment, or `fallback` when it is not set. */
 function portOf(raw: string | undefined, fallback: number, name: string): number {
@@ -21,15 +21,15 @@ export function e2ePorts(env: NodeJS.ProcessEnv = process.env): { api: number; w
 }
 
 /**
- * The server the e2e database lives on, and the database's own name (`E2E_DATABASE`, `shortline_e2e` when not set) and
- * URL. The name starts with `shortline_e2e`, so no other database can be named, and is a plain lower-case identifier,
+ * The server the e2e database lives on, and the database's own name (`E2E_DATABASE`, `tabulary_e2e` when not set) and
+ * URL. The name starts with `tabulary_e2e`, so no other database can be named, and is a plain lower-case identifier,
  * since it is written into the statements that drop and create it. Any other name is refused before anything is dropped.
  */
 export function databaseUrls(env: NodeJS.ProcessEnv = process.env): { admin: string; name: string; url: string } {
   const admin = env.TEST_DATABASE_URL ?? DEFAULT_ADMIN_URL;
   const name = env.E2E_DATABASE || DEFAULT_DATABASE;
-  if (!/^shortline_e2e[a-z0-9_]{0,50}$/.test(name)) {
-    throw new Error('E2E_DATABASE must start with shortline_e2e and hold only lower-case letters, digits and underscores');
+  if (!/^tabulary_e2e[a-z0-9_]{0,50}$/.test(name)) {
+    throw new Error('E2E_DATABASE must start with tabulary_e2e and hold only lower-case letters, digits and underscores');
   }
   const url = new URL(admin);
   url.pathname = `/${name}`;
@@ -43,5 +43,5 @@ export function databaseUrls(env: NodeJS.ProcessEnv = process.env): { admin: str
  */
 export function filesDir(env: NodeJS.ProcessEnv = process.env): string {
   const { name } = databaseUrls(env);
-  return resolve(tmpdir(), name === DEFAULT_DATABASE ? 'shortline-e2e-files' : `shortline-e2e-files-${name}`);
+  return resolve(tmpdir(), name === DEFAULT_DATABASE ? 'tabulary-e2e-files' : `tabulary-e2e-files-${name}`);
 }

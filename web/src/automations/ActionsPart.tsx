@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import type { AutomationAction, TableDef } from '@shortline/shared';
-import { AUTOMATION_LIMITS, AUTOMATION_MESSAGES, automationPlace } from '@shortline/shared/automations';
+import type { AutomationAction, TableDef } from '@tabulary/shared';
+import { AUTOMATION_LIMITS, AUTOMATION_MESSAGES, automationPlace } from '@tabulary/shared/automations';
 import { LinesPart } from '../reports/ReportDesigner';
 import { holdProps } from '../tables/hold';
 import { MoveButtons } from '../ui';

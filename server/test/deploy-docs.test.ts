@@ -30,8 +30,8 @@ test('the guide gives every operator command as it is typed, the backup and rest
     expect(guide).toContain(file);
     expect(read(file).split('\n').slice(0, 3).join(' ')).toMatch(/not (been )?(built|run)/);
   }
-  expect(read('deploy/shortline-backup.timer')).toContain('OnCalendar=*-*-* 03:15:00');
-  expect(read('deploy/shortline.service')).toContain('EnvironmentFile=/etc/shortline/env');
+  expect(read('deploy/tabulary-backup.timer')).toContain('OnCalendar=*-*-* 03:15:00');
+  expect(read('deploy/tabulary.service')).toContain('EnvironmentFile=/etc/tabulary/env');
 });
 
 test('the lines the guide quotes from the operator\'s command are the ones the command writes', () => {
@@ -54,8 +54,8 @@ test('the helper the guide gives for looking at a customer\'s copy leaves nothin
   const helper = /^slscratch\(\) \{ slrun sh -c '([^']+)' sh "\$@"; \}$/m.exec(guide);
   expect(helper, 'the guide defines slscratch').not.toBeNull();
   const live = {
-    DATABASE_URL: 'postgres://shortline:a-long-real-password@db.internal:5432/shortline', PUBLIC_URL: 'https://app.shortline.farm', FILES_DIR: '/var/lib/shortline/files',
-    SMTP_URL: 'smtp://user:pass@smtp.mailer.net:587', MAIL_FROM: 'hello@shortline.farm', TRUST_PROXY: '1', PAYMENTS: 'stripe',
+    DATABASE_URL: 'postgres://tabulary:a-long-real-password@db.internal:5432/tabulary', PUBLIC_URL: 'https://app.tabulary.farm', FILES_DIR: '/var/lib/tabulary/files',
+    SMTP_URL: 'smtp://user:pass@smtp.mailer.net:587', MAIL_FROM: 'hello@tabulary.farm', TRUST_PROXY: '1', PAYMENTS: 'stripe',
     STRIPE_SECRET_KEY: 'sk_live_1', STRIPE_WEBHOOK_SECRET: 'whsec_1', STRIPE_PRICE_STARTER: 'price_s', STRIPE_PRICE_FARM: 'price_f', STRIPE_PRICE_OPERATION: 'price_o',
   };
   // What the shell does with the helper's assignments, in order, over the environment file's.
@@ -68,14 +68,14 @@ test('the helper the guide gives for looking at a customer\'s copy leaves nothin
   expect(config).toMatchObject({ devMode: true, payments: 'standin', stripe: null, smtpUrl: null, mailFrom: null, host: '127.0.0.1', port: 3001, publicUrl: 'http://localhost:3001' });
   // Mail is printed, never handed to a server.
   expect(mailerFor(config)).toBeInstanceOf(ConsoleMailer);
-  expect(config.databaseUrl).toBe('postgres://shortline:a-long-real-password@db.internal:5432/shortline_scratch');
+  expect(config.databaseUrl).toBe('postgres://tabulary:a-long-real-password@db.internal:5432/tabulary_scratch');
   expect(config.filesDir).not.toBe(loadConfig(live).filesDir);
   // Without the development setting a server would not even start on these (the standin provider and no mail are refused), which is why it is there.
-  expect(loadConfig({ ...env, SHORTLINE_DEV: '' }).devMode).toBe(false);
+  expect(loadConfig({ ...env, TABULARY_DEV: '' }).devMode).toBe(false);
   // And what the guide says it does is what the guide's other lines say of it.
   expect(guide).toContain('slscratch npm run start -w server');
   const part = guide.slice(guide.indexOf('### Looking at one account'), guide.indexOf('### Putting a deleted account back'));
-  expect(part).not.toMatch(/--to shortline(\s|$)/);
+  expect(part).not.toMatch(/--to tabulary(\s|$)/);
   expect([...part.matchAll(/npm run start/g)]).toHaveLength(2);
   expect(part.match(/^\s*(slrun|sudo)[^\n]*npm run start/gm)).toBeNull();
 });

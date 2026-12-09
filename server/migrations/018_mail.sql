@@ -1,4 +1,4 @@
--- Every email Shortline sends of its own: written in the transaction of what caused it, so a mail exists exactly when its
+-- Every email Tabulary sends of its own: written in the transaction of what caused it, so a mail exists exactly when its
 -- cause does, and sent by the mail worker, which tries again and in the end gives up where the operator can see it.
 create table core.mail (
   id bigint generated always as identity primary key,

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { addDays } from '@shortline/shared/dates';
-import { todayIn } from '@shortline/shared/forms';
+import { addDays } from '@tabulary/shared/dates';
+import { todayIn } from '@tabulary/shared/forms';
 import { addAdmin } from '../src/apps/service.js';
 import { trackHarnesses } from './harness.js';
 

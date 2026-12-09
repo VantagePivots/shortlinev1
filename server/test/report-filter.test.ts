@@ -1,4 +1,4 @@
-import type { Condition, Filter, SummaryGroup } from '@shortline/shared';
+import type { Condition, Filter, SummaryGroup } from '@tabulary/shared';
 import { addField } from '../src/schema/service.js';
 import { trackHarnesses } from './harness.js';
 import { buildWorkshop, list, summary, type Workshop } from './reporting.js';

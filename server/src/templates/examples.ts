@@ -2,8 +2,8 @@
 // removal in one step. Records are read and deleted only through the record store; the marks in core.example_records
 // are what tells an example from a record a person made, and are deleted in statements of their own, holding no design
 // row (the lock order in schema/service.ts).
-import type { TableDef } from '@shortline/shared';
-import type { ExamplesRemoved, ExamplesState } from '@shortline/shared/templates';
+import type { TableDef } from '@tabulary/shared';
+import type { ExamplesRemoved, ExamplesState } from '@tabulary/shared/templates';
 import { authorize, type AccessContext } from '../access/authorize.js';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';

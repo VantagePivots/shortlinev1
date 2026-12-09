@@ -98,9 +98,9 @@ test('signing up with an address that has an account answers as for a new one, m
   expect(h.mailer.sent.slice(sent).map((m) => [m.to, m.subject])).toEqual([
     ['new@example.com', 'Verify your email address'],
     ['dana@example.com', 'Someone tried to sign up with your address'],
-    ["sam@example.com", "You're invited to Calaway Farms on Shortline"],
+    ["sam@example.com", "You're invited to Calaway Farms on Tabulary"],
   ]);
-  expect((await h.sentTo('dana@example.com')).text).toMatch(/^Someone tried to sign up for Shortline with this address, but you already have an account\. Sign in here:\n\nhttp:\/\/localhost:5173\/signin\n\nIf you have forgotten your password, choose Forgot your password\? on that page\. If it was not you, nothing has changed and you can ignore this email\.\n\n--\nShortline \(http:\/\/localhost:5173\) sent this to dana@example\.com because someone tried to sign up for Shortline with this address\.$/);
+  expect((await h.sentTo('dana@example.com')).text).toMatch(/^Someone tried to sign up for Tabulary with this address, but you already have an account\. Sign in here:\n\nhttp:\/\/localhost:5173\/signin\n\nIf you have forgotten your password, choose Forgot your password\? on that page\. If it was not you, nothing has changed and you can ignore this email\.\n\n--\nTabulary \(http:\/\/localhost:5173\) sent this to dana@example\.com because someone tried to sign up for Tabulary with this address\.$/);
   // The person invited is sent their invitation again with a new link; the older one stops working.
   const tokenOf = (text: string) => new URL(text.match(/https?:\S+/)![0]).searchParams.get('token');
   const again = (await h.sentTo('sam@example.com')).text;

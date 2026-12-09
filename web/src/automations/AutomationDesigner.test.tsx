@@ -1,8 +1,8 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { AutomationView, TableDef } from '@shortline/shared';
-import { AUTOMATION_MESSAGES, RUN_MESSAGES, automationNameTaken } from '@shortline/shared/automations';
-import { FILTER_MESSAGES } from '@shortline/shared/filter';
+import type { AutomationView, TableDef } from '@tabulary/shared';
+import { AUTOMATION_MESSAGES, RUN_MESSAGES, automationNameTaken } from '@tabulary/shared/automations';
+import { FILTER_MESSAGES } from '@tabulary/shared/filter';
 import { App } from '../App';
 import { field } from '../tables/fixtures';
 import { mockApi, mockApiGated, mockApiHolding, owner, renderApp } from '../test-utils';
@@ -484,7 +484,7 @@ test('a save with the connection lost says Not saved, and Try again saves', asyn
   await user.type(await screen.findByLabelText('Automation name'), '!');
   await user.click(screen.getByRole('button', { name: 'Save' }));
   const alert = await screen.findByRole('alert');
-  expect(alert).toHaveTextContent("Not saved. Can't reach Shortline. Check your connection and try again.");
+  expect(alert).toHaveTextContent("Not saved. Can't reach Tabulary. Check your connection and try again.");
   await user.click(within(alert).getByRole('button', { name: 'Try again' }));
   expect(await screen.findByRole('heading', { level: 2, name: 'Automations' })).toBeInTheDocument();
   const body = { ...closeInput, name: 'Close finished work orders!', version: 4 };

@@ -6,7 +6,7 @@ import { standing } from './account/fixtures';
 import { roleRoutes } from './roles/fixtures';
 import { mockApi, mockApiHolding, owner, renderApp } from './test-utils';
 
-const OWNER_OPERATOR = 'Shortline has paused this account, so nothing can be added or changed. Write to support@shortline.example about it; everything is still here.';
+const OWNER_OPERATOR = 'Tabulary has paused this account, so nothing can be added or changed. Write to support@tabulary.example about it; everything is still here.';
 const NOT_OWNER = "This account is paused, so nothing can be added or changed. Ask Dana Reyes, the account's owner, about it; everything is still here.";
 const reads = (path: string) => fetchMock.mock.calls.filter((c) => String(c[0]) === path);
 

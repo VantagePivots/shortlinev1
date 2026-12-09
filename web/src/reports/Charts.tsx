@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { REPORT_LIMITS } from '@shortline/shared/reports';
+import { REPORT_LIMITS } from '@tabulary/shared/reports';
 import { usePhone } from '../usePhone';
 import { CHART_COLOURS, CHART_FONT, fitText, scaleFor, textWidth, type ChartModel, type Scale, type Tick } from './chartModel';
 

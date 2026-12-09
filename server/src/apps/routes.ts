@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { ReadGate } from '../records/readGate.js';
-import { TEMPLATE_MESSAGES } from '@shortline/shared/templates';
+import { TEMPLATE_MESSAGES } from '@tabulary/shared/templates';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { authorize, isSeeingAs, seeingAsRefusal } from '../access/authorize.js';

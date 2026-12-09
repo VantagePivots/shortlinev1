@@ -7,8 +7,8 @@
 // Nothing from the formula's text reaches the SQL: field references become the read plan's own expressions for that
 // field, text literals and the time zone are bound parameters, number literals are digits checked again here, and
 // function and operator names are literals in this file.
-import type { FormulaFn, FormulaNode, FormulaOp, FormulaType } from '@shortline/shared';
-import { FORMULA_LIMITS, NUMBER_LITERAL, readFormulaConfig, typeStoredFormula, type TypedFormula } from '@shortline/shared/formula';
+import type { FormulaFn, FormulaNode, FormulaOp, FormulaType } from '@tabulary/shared';
+import { FORMULA_LIMITS, NUMBER_LITERAL, readFormulaConfig, typeStoredFormula, type TypedFormula } from '@tabulary/shared/formula';
 import type { Params } from './params.js';
 
 export interface FormulaValue { sql: string; type: FormulaType }

@@ -1,5 +1,5 @@
 import { hashKey, type QueryClient, type QueryKey } from '@tanstack/react-query';
-import type { ImportView } from '@shortline/shared/import';
+import type { ImportView } from '@tabulary/shared/import';
 import { ApiFailure } from '../api/client';
 import { importKey } from './api';
 

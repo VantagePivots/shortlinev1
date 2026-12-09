@@ -25,10 +25,10 @@ const QUIT_WAIT_MS = 2_000;
 const MAX_REPLY_CHARS = 64 * 1024;
 
 const NO_STARTTLS = 'The mail server offers no STARTTLS, so nothing was sent in the clear';
-const NO_SIGN_IN = 'The mail server offers no way to sign in that Shortline has';
+const NO_SIGN_IN = 'The mail server offers no way to sign in that Tabulary has';
 const NOT_IN_TIME = 'The mail server did not answer in time';
 const CLOSED = 'The mail server closed the connection before it answered';
-const UNREADABLE = 'The mail server answered in a way Shortline cannot read';
+const UNREADABLE = 'The mail server answered in a way Tabulary cannot read';
 const TOO_MUCH = 'The mail server said more than it was asked';
 const ADDRESS_BEYOND_ASCII = 'That address has characters this mail server cannot send to';
 const NOT_AN_ADDRESS = 'That is not an address mail can be sent to';
@@ -81,7 +81,7 @@ export function mimeMessage(msg: MailMessage, from: string, at: Date, id: string
   if (LINE_BREAKS.test(msg.subject) || LINE_BREAKS.test(msg.fromName ?? '')) throw new SmtpRefused(LINE_BREAK, true);
   const domain = from.slice(from.indexOf('@') + 1);
   const head = [
-    fromHeader(msg.fromName || 'Shortline', from),
+    fromHeader(msg.fromName || 'Tabulary', from),
     `To: ${msg.to}`,
     subjectHeader(msg.subject),
     `Date: ${at.toUTCString().replace(/GMT$/, '+0000')}`,

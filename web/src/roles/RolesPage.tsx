@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { RoleSummary } from '@shortline/shared';
-import { ADMIN_ROLE_NAME } from '@shortline/shared/roles';
+import type { RoleSummary } from '@tabulary/shared';
+import { ADMIN_ROLE_NAME } from '@tabulary/shared/roles';
 import { ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { SAVED_HOME } from '../apps/AppPage';

@@ -4,8 +4,8 @@
 import {
   type ColumnMatch, columnName, IMPORT_LIMITS, IMPORT_MESSAGES, type ImportField, isImportableType, matchKey, type NewField, NEW_FIELD_KINDS, type NewFieldKind, type NewTable,
   PROBLEM_COLUMNS,
-} from '@shortline/shared/import';
-import { LONE_SURROGATE } from '@shortline/shared/files';
+} from '@tabulary/shared/import';
+import { LONE_SURROGATE } from '@tabulary/shared/files';
 import { type ImportCell, plainText } from './cells.js';
 import { MAX_OPTION_LENGTH } from '../schema/service.js';
 import { type NumberOptions, readCheckbox, readDate, readNumber } from './values.js';

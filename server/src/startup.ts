@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SUPPORT_EMAIL, readLegal, type LegalText } from '@shortline/shared/site';
+import { SUPPORT_EMAIL, readLegal, type LegalText } from '@tabulary/shared/site';
 import type { Config } from './config.js';
 
 /** The two legal texts as read. */
@@ -16,7 +16,7 @@ export function loadLegal(dir: string = LEGAL_DIR): Legal {
 }
 
 /** The development database's password: a real server must not still have it. */
-const DEVELOPMENT_PASSWORD = 'shortline';
+const DEVELOPMENT_PASSWORD = 'tabulary';
 
 /** Whether an address is at a domain that is reserved for examples. */
 function isExampleAddress(address: string): boolean {

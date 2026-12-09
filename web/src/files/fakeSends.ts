@@ -1,7 +1,7 @@
 // Uploads the web tests hold and release. A test file first mocks the transport:
 //   vi.mock('<path to>/files/transport', async (original) => ({ ...(await original<typeof import('<path to>/files/transport')>()), sendFile: vi.fn() }));
 // and then calls gateSends() in a beforeEach.
-import type { AttachmentValue } from '@shortline/shared';
+import type { AttachmentValue } from '@tabulary/shared';
 import { sendFile, UploadCancelled } from './transport';
 
 export interface Send {

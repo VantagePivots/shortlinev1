@@ -3,7 +3,7 @@
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient } from '@tanstack/react-query';
-import type { RecordDto } from '@shortline/shared';
+import type { RecordDto } from '@tabulary/shared';
 import { App } from '../App';
 import { load, loadView, pickerLists, saved1, everything } from '../forms/fixtures';
 import { LEAVE_QUESTION } from '../forms/useLeaveGuard';

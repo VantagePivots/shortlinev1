@@ -1,5 +1,5 @@
 // Farm Units / Trucks / Loads fixture for the form tests.
-import type { FormFieldInput, FormInput, Me, RecordDto, TableDef } from '@shortline/shared';
+import type { FormFieldInput, FormInput, Me, RecordDto, TableDef } from '@tabulary/shared';
 import { authorize, type AccessContext } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
 import { RecordStore } from '../src/records/store.js';

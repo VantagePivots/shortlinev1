@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import type { CellValue, FieldDef, FormDef, FormField, FormFieldInput, FormInput, TableDef } from '@shortline/shared';
-import { TODAY_DEFAULT, formDesignProblems, isFormInputField } from '@shortline/shared/forms';
+import type { CellValue, FieldDef, FormDef, FormField, FormFieldInput, FormInput, TableDef } from '@tabulary/shared';
+import { TODAY_DEFAULT, formDesignProblems, isFormInputField } from '@tabulary/shared/forms';
 import { rightsOf } from '../access';
 import { ApiFailure, formErrors, UNEXPECTED } from '../api/client';
 import { CellEditor } from '../tables/CellEditor';

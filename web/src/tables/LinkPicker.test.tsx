@@ -3,7 +3,7 @@ import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { LinkPicker } from './LinkPicker';
 import { mockApi, owner, renderApp } from '../test-utils';
-import type { LinkRef, LinkValue } from '@shortline/shared';
+import type { LinkRef, LinkValue } from '@tabulary/shared';
 import { linkTable, machine } from './fixtures';
 
 const link = linkTable.fields.find((f) => f.id === 'f_link')!;

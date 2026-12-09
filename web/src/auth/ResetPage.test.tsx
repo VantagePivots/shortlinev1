@@ -1,6 +1,6 @@
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { AUTH_MESSAGES } from '@shortline/shared/auth';
+import { AUTH_MESSAGES } from '@tabulary/shared/auth';
 import { App } from '../App';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 
@@ -54,7 +54,7 @@ test('a link that no longer works says so and offers a new one; a password too s
 });
 
 test('a failure that is not about the link keeps the form and what was typed, and the button is held while the request is out', async () => {
-  const gate = mockApiHolding({ ...nobody, 'POST /api/auth/reset': { status: 503, body: { error: { code: 'busy', message: 'Shortline is busy. Try again in a moment.' } } } }, 'POST /api/auth/reset');
+  const gate = mockApiHolding({ ...nobody, 'POST /api/auth/reset': { status: 503, body: { error: { code: 'busy', message: 'Tabulary is busy. Try again in a moment.' } } } }, 'POST /api/auth/reset');
   const user = userEvent.setup();
   renderApp(<App />, '/reset?token=abc');
   await user.type(await screen.findByLabelText('New password'), 'a new long password');
@@ -65,7 +65,7 @@ test('a failure that is not about the link keeps the form and what was typed, an
   await user.click(button);
   expect(fetchMock.requests().filter((r) => r.method === 'POST')).toHaveLength(1);
   gate.release();
-  expect(await screen.findByRole('alert')).toHaveTextContent('Shortline is busy. Try again in a moment.');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Tabulary is busy. Try again in a moment.');
   expect(screen.queryByRole('link', { name: 'Ask for a new link' })).toBeNull();
   expect(screen.getByLabelText('New password')).toHaveValue('a new long password');
   expect(button).not.toHaveAttribute('aria-disabled');

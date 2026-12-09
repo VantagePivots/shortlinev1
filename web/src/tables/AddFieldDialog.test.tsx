@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { AddFieldDialog } from './AddFieldDialog';
 import { RecordGrid } from './RecordGrid';
 import { mockApi, mockApiHolding, owner, renderApp, typeText } from '../test-utils';
-import type { TableDef } from '@shortline/shared';
+import type { TableDef } from '@tabulary/shared';
 import { equipment, field, jobs, machines, orders, visits, workOrder, workOrders } from './fixtures';
 
 const saved = { id: 'f9', tableId: 't1', name: 'Colour', type: 'choice', required: false, position: 2, options: ['Red', 'Green'] };

@@ -1,8 +1,8 @@
 // How a cell of a file is read as the value of a field: every rule of it, in one place. Each reader gives a value or
 // says why it cannot (one of `IMPORT_MESSAGES`' reasons) and never throws. A number stays decimal text from the cell
 // to the database and is never put through a JavaScript number, so no digit is lost or changed.
-import { isDay } from '@shortline/shared/dates';
-import { IMPORT_MESSAGES } from '@shortline/shared/import';
+import { isDay } from '@tabulary/shared/dates';
+import { IMPORT_MESSAGES } from '@tabulary/shared/import';
 import { type ImportCell, plainText } from './cells.js';
 
 /** A cell read as a field's value, or why it cannot be (one of `IMPORT_MESSAGES`' reasons). `note` says what the check page must say. */

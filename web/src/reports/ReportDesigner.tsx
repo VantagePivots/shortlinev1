@@ -4,12 +4,12 @@ import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-q
 import type {
   ChartType, DateBucket, FieldDef, Filter, ListResult, ReportBody, ReportDef, ReportGroup, ReportInput, ReportKind, ReportResult, ReportTotal,
   ReportView, SortDir, SortLevel, TableDef, TotalFn, ValueKind,
-} from '@shortline/shared';
-import { BUCKETS, BUCKET_NAMES } from '@shortline/shared/dates';
-import { FIELD_GONE_NAME } from '@shortline/shared/filter';
+} from '@tabulary/shared';
+import { BUCKETS, BUCKET_NAMES } from '@tabulary/shared/dates';
+import { FIELD_GONE_NAME } from '@tabulary/shared/filter';
 import {
   CHART_NAMES, CHART_TYPES, COUNT_NAME, REPORT_LIMITS, REPORT_MESSAGES, TOTAL_FNS, TOTAL_NAMES, checkReport, problemPlace,
-} from '@shortline/shared/reports';
+} from '@tabulary/shared/reports';
 import { rightsOf } from '../access';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { useBarPadding } from '../forms/FormEditor';

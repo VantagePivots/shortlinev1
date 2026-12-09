@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import type { CellValue, FieldDef, LinkValue } from '@shortline/shared';
-import { NUMBER_TEXT } from '@shortline/shared/formula';
+import type { CellValue, FieldDef, LinkValue } from '@tabulary/shared';
+import { NUMBER_TEXT } from '@tabulary/shared/formula';
 import { PersonPicker } from '../people/PersonPicker';
 import { LinkPicker } from './LinkPicker';
 import { holdProps, holdTick } from './hold';

@@ -3,8 +3,8 @@ import { act, render, screen, within } from '@testing-library/react';
 import { defaultScheduler, notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
-import { IMPORT_LIMITS, IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { IMPORT_LIMITS, IMPORT_MESSAGES, type ImportView } from '@tabulary/shared/import';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { CUT_SHORT } from '../api/client';
 import { App } from '../App';
 import { loads } from '../forms/fixtures';
@@ -157,11 +157,11 @@ test('an Import the server takes thirty-one seconds to answer is shown as done, 
     const button = await screen.findByRole('button', { name: 'Import the 3,988 ready records' });
     await act(async () => { button.click(); });
     await act(() => vi.advanceTimersByTimeAsync(31_000));
-    expect(screen.queryByText("Can't reach Shortline. Check your connection and try again.")).toBeNull();
+    expect(screen.queryByText("Can't reach Tabulary. Check your connection and try again.")).toBeNull();
     routes['GET /api/imports/imp1'] = { body: doneImport };
     gate('POST /api/imports/imp1/run').release();
     expect(await afterTurns(() => screen.getByRole('heading', { name: 'Import finished' }))).toBeInTheDocument();
-    expect(screen.queryByText("Can't reach Shortline. Check your connection and try again.")).toBeNull();
+    expect(screen.queryByText("Can't reach Tabulary. Check your connection and try again.")).toBeNull();
   } finally {
     realTimers();
   }
@@ -452,7 +452,7 @@ test('the page can be left while the import runs: it goes on, and coming back to
   renderApp(<App />, '/imports/imp1/check', client);
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
-  await user.click(screen.getByRole('link', { name: 'Shortline' }));
+  await user.click(screen.getByRole('link', { name: 'Tabulary' }));
   expect(await screen.findByRole('heading', { name: 'Your apps' })).toBeInTheDocument();
   routes['GET /api/imports/imp1'] = { body: doneImport };
   gate('POST /api/imports/imp1/run').release();
@@ -835,7 +835,7 @@ test('a run outlives its page: left and come back, Import is held and says so, o
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
   expect(screen.queryByRole('link', { name: 'Back to matching' })).toBeNull();
-  await user.click(screen.getByRole('link', { name: 'Shortline' }));
+  await user.click(screen.getByRole('link', { name: 'Tabulary' }));
   expect(await screen.findByRole('heading', { name: 'Your apps' })).toBeInTheDocument();
   await act(() => router.navigate('/imports/imp1/check'));
   const button = await screen.findByRole('button', { name: 'Import the 3,988 ready records' });
@@ -924,7 +924,7 @@ test('N-A: a run whose end is not known stays so when the page is left and come 
   read = () => ({ status: 500, body: 'oops' });
   release('POST /api/imports/imp1/run');
   await screen.findByText(IMPORT_UNSURE);
-  await user.click(screen.getByRole('link', { name: 'Shortline' }));
+  await user.click(screen.getByRole('link', { name: 'Tabulary' }));
   expect(await screen.findByRole('heading', { name: 'Your apps' })).toBeInTheDocument();
   // Back to the check, and its first read fails too.
   const reads = fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/imports/imp1')).length;
@@ -957,7 +957,7 @@ test('a run whose end is not known is settled by the first read of a page come b
   read = () => ({ status: 500, body: 'oops' });
   release('POST /api/imports/imp1/run');
   await screen.findByText(IMPORT_UNSURE);
-  await user.click(screen.getByRole('link', { name: 'Shortline' }));
+  await user.click(screen.getByRole('link', { name: 'Tabulary' }));
   await screen.findByRole('heading', { name: 'Your apps' });
   read = () => json(doneImport);
   await act(() => router.navigate('/imports/imp1/check'));
@@ -1004,7 +1004,7 @@ test('P-3 for the run: Import pressed, the page left, the cache cleared, then th
   const { client } = routed('/imports/imp1/check');
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
-  await user.click(screen.getByRole('link', { name: 'Shortline' }));
+  await user.click(screen.getByRole('link', { name: 'Tabulary' }));
   await screen.findByRole('heading', { name: 'Your apps' });
   act(() => client.clear());
   const gets = fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/imports/imp1')).length;
@@ -1021,7 +1021,7 @@ test('a run answered cut short after the cache was cleared reads nothing and mar
   const { client } = routed('/imports/imp1/check');
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
-  await user.click(screen.getByRole('link', { name: 'Shortline' }));
+  await user.click(screen.getByRole('link', { name: 'Tabulary' }));
   await screen.findByRole('heading', { name: 'Your apps' });
   act(() => client.clear());
   read = () => ({ status: 500, body: 'oops' });
@@ -1044,7 +1044,7 @@ test('Check again answered after the page was left and the cache cleared puts no
   await user.click(await screen.findByRole('button', { name: 'Import the 3,988 ready records' }));
   await user.click(within(await screen.findByRole('alert')).getByRole('button', { name: 'Check again' }));
   const put = vi.spyOn(client, 'setQueryData');
-  await user.click(screen.getByRole('link', { name: 'Shortline' }));
+  await user.click(screen.getByRole('link', { name: 'Tabulary' }));
   await screen.findByRole('heading', { name: 'Your apps' });
   act(() => client.clear());
   await act(async () => { release('POST /api/imports/imp1/check'); });

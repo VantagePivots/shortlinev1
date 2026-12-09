@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AppDef } from '@shortline/shared';
-import { TEMPLATE_MESSAGES, type TemplateId, type TemplateSummary } from '@shortline/shared/templates';
+import type { AppDef } from '@tabulary/shared';
+import { TEMPLATE_MESSAGES, type TemplateId, type TemplateSummary } from '@tabulary/shared/templates';
 import { api, ApiFailure, refusedByServer, UNEXPECTED } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { isSessionEnded } from '../auth/session';

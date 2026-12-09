@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query';
-import { examplesRemovedText, TEMPLATE_MESSAGES, type ExamplesState } from '@shortline/shared/templates';
+import { examplesRemovedText, TEMPLATE_MESSAGES, type ExamplesState } from '@tabulary/shared/templates';
 import { refusedByServer } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { ConfirmDialog } from '../tables/Dialogs';

@@ -3,8 +3,8 @@
 // in the deleting transaction, so the list never names a report that is gone. A save takes the app's row, then the
 // chosen reports' rows in id order, then the app's home rows (the design lock order). Database errors a person can
 // meet are answered plainly (`busy`, `not_found`, or a field message) and logged as the home page's.
-import type { AppHome, ReportBody } from '@shortline/shared';
-import { HOME_MESSAGES, REPORT_LIMITS } from '@shortline/shared/reports';
+import type { AppHome, ReportBody } from '@tabulary/shared';
+import { HOME_MESSAGES, REPORT_LIMITS } from '@tabulary/shared/reports';
 import { authorize, type AccessContext } from '../access/authorize.js';
 import { mayRun } from '../access/seen.js';
 import type { Db, Pool } from '../db.js';

@@ -5,7 +5,7 @@ test('the words of account keeping are the ones the plan lists', () => {
   expect(RESET_MINUTES).toBe(60);
   expect(AUTH_MESSAGES).toEqual({
     signUpClosed: 'Sign-up is not open yet.',
-    forgotSent: 'If that address has a Shortline account, a link to choose a new password is on its way. It works for one hour.',
+    forgotSent: 'If that address has a Tabulary account, a link to choose a new password is on its way. It works for one hour.',
     resetInvalid: 'This link no longer works. Ask for a new one.',
     resetDone: 'Your password is changed. Sign in with the new one.',
     currentWrong: 'That is not your current password',
@@ -28,7 +28,7 @@ test('the words of account keeping are the ones the plan lists', () => {
 });
 
 test('a limit changed in its one place changes the words that say it', () => {
-  expect(forgotSentText(120)).toBe('If that address has a Shortline account, a link to choose a new password is on its way. It works for 2 hours.');
+  expect(forgotSentText(120)).toBe('If that address has a Tabulary account, a link to choose a new password is on its way. It works for 2 hours.');
   expect(forgotSentText(30)).toContain('It works for 30 minutes.');
   expect(throttleWords({
     signUp: { limit: 5, minutes: 120 }, verifyMail: { limit: 4, minutes: 30 }, resetMail: { limit: 6, minutes: 180 },

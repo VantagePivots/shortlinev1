@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { Me } from '@shortline/shared';
+import type { Me } from '@tabulary/shared';
 import { api, ApiFailure, onUnauthenticated, UNEXPECTED } from '../api/client';
 import { allowEveryLeave, askEveryLeaveAgain } from '../forms/useLeaveGuard';
 import { seeAs } from '../roles/seeAs';

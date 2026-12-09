@@ -1,8 +1,8 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import type { ListResult, ReportDef, SummaryResult, TableDef } from '@shortline/shared';
-import { REPORT_LIMITS, REPORT_MESSAGES } from '@shortline/shared/reports';
+import type { ListResult, ReportDef, SummaryResult, TableDef } from '@tabulary/shared';
+import { REPORT_LIMITS, REPORT_MESSAGES } from '@tabulary/shared/reports';
 import { rightsOf } from '../access';
 import { ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';

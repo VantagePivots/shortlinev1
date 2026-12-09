@@ -1,7 +1,7 @@
 import { useId, type ReactNode } from 'react';
-import type { AutomationTrigger, FieldDef, TableDef, TriggerKind } from '@shortline/shared';
-import { TRIGGER_KINDS, TRIGGER_NAMES, WEEKDAY_NAMES, triggerText, watchableFields } from '@shortline/shared/automations';
-import { FIELD_GONE_NAME, fieldValueKind } from '@shortline/shared/filter';
+import type { AutomationTrigger, FieldDef, TableDef, TriggerKind } from '@tabulary/shared';
+import { TRIGGER_KINDS, TRIGGER_NAMES, WEEKDAY_NAMES, triggerText, watchableFields } from '@tabulary/shared/automations';
+import { FIELD_GONE_NAME, fieldValueKind } from '@tabulary/shared/filter';
 import { holdProps, holdTick } from '../tables/hold';
 
 /** Under `Only when one of these changes`. */

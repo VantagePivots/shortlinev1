@@ -1,4 +1,4 @@
-import type { SummaryGroup, SummaryParts, ReportBody } from '@shortline/shared';
+import type { SummaryGroup, SummaryParts, ReportBody } from '@tabulary/shared';
 import { authorize } from '../src/access/authorize.js';
 import { RecordStore } from '../src/records/store.js';
 import { addField, updateField } from '../src/schema/service.js';

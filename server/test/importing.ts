@@ -1,8 +1,8 @@
 // For the import tests: a person of the account who holds a role of the app made for them; and Loads, with a tick and
 // a choice list as well, and last year's loads as an office kept them, for the check and import tests.
-import type { TableRule } from '@shortline/shared';
+import type { TableRule } from '@tabulary/shared';
 import { ReadGate } from '../src/records/readGate.js';
-import { type ColumnMatch, type ImportView } from '@shortline/shared/import';
+import { type ColumnMatch, type ImportView } from '@tabulary/shared/import';
 import { setMemberRole } from '../src/accounts/people.js';
 import type { AccessContext } from '../src/access/authorize.js';
 import { cellText } from '../src/import/cells.js';

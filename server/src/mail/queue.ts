@@ -1,4 +1,4 @@
-// The mail queue. Every email Shortline sends of its own is written by `queueMail` in the transaction of what caused it,
+// The mail queue. Every email Tabulary sends of its own is written by `queueMail` in the transaction of what caused it,
 // so it exists exactly when its cause does, and is sent by the mail worker, never inside a person's request. A mail is
 // taken in one statement of its own and noted only once it is sent: a server that stops between the two sends that mail
 // once more, ten minutes after it was taken. So a mail may arrive twice, and is never lost unseen. Any number of

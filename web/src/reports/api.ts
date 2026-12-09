@@ -1,6 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query';
-import type { AppReportSummary, ExportFormat, ReportBody, ReportDef, ReportInput, ReportResult, ReportSummary, ReportView } from '@shortline/shared';
-import { REPORT_LIMITS } from '@shortline/shared/reports';
+import type { AppReportSummary, ExportFormat, ReportBody, ReportDef, ReportInput, ReportResult, ReportSummary, ReportView } from '@tabulary/shared';
+import { REPORT_LIMITS } from '@tabulary/shared/reports';
 import { ApiFailure, api, download, type Download } from '../api/client';
 import { homeKey } from '../apps/homeApi';
 import { tablePath } from '../tables/useRecords';

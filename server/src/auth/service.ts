@@ -1,8 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import type { Me } from '@shortline/shared';
-import { AUTH_MESSAGES, RESET_MINUTES } from '@shortline/shared/auth';
-import { todayIn } from '@shortline/shared/forms';
-import { TRIAL_DAYS, TRIAL_PLAN } from '@shortline/shared/plans';
+import type { Me } from '@tabulary/shared';
+import { AUTH_MESSAGES, RESET_MINUTES } from '@tabulary/shared/auth';
+import { todayIn } from '@tabulary/shared/forms';
+import { TRIAL_DAYS, TRIAL_PLAN } from '@tabulary/shared/plans';
 import type { Config } from '../config.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';

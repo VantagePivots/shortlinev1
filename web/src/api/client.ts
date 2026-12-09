@@ -1,5 +1,5 @@
-import type { ApiError, ErrorCode } from '@shortline/shared';
-import { ROLE_MESSAGES, SEE_AS_HEADER } from '@shortline/shared/roles';
+import type { ApiError, ErrorCode } from '@tabulary/shared';
+import { ROLE_MESSAGES, SEE_AS_HEADER } from '@tabulary/shared/roles';
 import { seeAs, seeAsHeader } from '../roles/seeAs';
 
 export class ApiFailure extends Error {
@@ -28,7 +28,7 @@ export class ApiFailure extends Error {
 export const refusedByServer = (err: unknown): err is ApiFailure =>
   err instanceof ApiFailure && err.fromServer && ((err.status >= 400 && err.status < 500) || err.code === 'busy');
 
-const OFFLINE = "Can't reach Shortline. Check your connection and try again.";
+const OFFLINE = "Can't reach Tabulary. Check your connection and try again.";
 /** The message for a failure the app has nothing more to say about. */
 export const UNEXPECTED = 'Something went wrong. Try again.';
 
@@ -104,7 +104,7 @@ export function answerFailure(status: number, body: string, path: string, sent: 
 export const API_TIMEOUT_MS = 30_000;
 
 /**
- * Calls the Shortline API with the session cookie (and the See-As header while seeing as a role). Throws ApiFailure on
+ * Calls the Tabulary API with the session cookie (and the See-As header while seeing as a role). Throws ApiFailure on
  * any non-2xx answer or lost connection. A request whose answer, its body included, is not in within `opts.timeoutMs`
  * (API_TIMEOUT_MS unless given) is given up: it is aborted and throws what a lost connection throws, and an answer that
  * comes after that changes nothing.

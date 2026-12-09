@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import type { AppDef } from '@shortline/shared';
+import type { AppDef } from '@tabulary/shared';
 import { api } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { Page } from '../ui';

@@ -1,8 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useLocation } from 'react-router-dom';
-import { pausedRefusal, type AccountBilling, type CheckoutBack, type Leave, type PlanChoice, type Standing } from '@shortline/shared/billing';
-import type { PlanId } from '@shortline/shared/plans';
+import { pausedRefusal, type AccountBilling, type CheckoutBack, type Leave, type PlanChoice, type Standing } from '@tabulary/shared/billing';
+import type { PlanId } from '@tabulary/shared/plans';
 import { api, onCountChanged, onForbidden, type ApiFailure } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 

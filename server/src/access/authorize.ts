@@ -1,4 +1,4 @@
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { AppError } from '../errors.js';
 import type { AccessContext } from './context.js';
 

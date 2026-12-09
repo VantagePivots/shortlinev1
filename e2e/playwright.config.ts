@@ -34,7 +34,7 @@ export default defineConfig({
       url: `http://localhost:${ports.api}/api/health`,
       reuseExistingServer: false,
       timeout: 60_000,
-      env: { SHORTLINE_DEV: '1', DATABASE_URL: databaseUrl, PORT: String(ports.api), PUBLIC_URL: webUrl, FILES_DIR: filesDir() },
+      env: { TABULARY_DEV: '1', DATABASE_URL: databaseUrl, PORT: String(ports.api), PUBLIC_URL: webUrl, FILES_DIR: filesDir() },
     },
     {
       command: `npm run dev -w web -- --port ${ports.web} --strictPort`,

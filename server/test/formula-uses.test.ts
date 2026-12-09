@@ -1,4 +1,4 @@
-import type { FormulaConfig } from '@shortline/shared';
+import type { FormulaConfig } from '@tabulary/shared';
 import { resolveAppContext } from '../src/access/context.js';
 import { addField, createTable, setLabelField } from '../src/schema/service.js';
 import { trackHarnesses } from './harness.js';

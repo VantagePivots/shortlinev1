@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
-import { AUTH_MESSAGES, passwordTooShort } from '@shortline/shared/auth';
+import { AUTH_MESSAGES, passwordTooShort } from '@tabulary/shared/auth';
 import { api, formErrors } from '../api/client';
 import { holdProps } from '../tables/hold';
 import { TextField } from '../ui';

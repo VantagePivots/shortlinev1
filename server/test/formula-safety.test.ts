@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { FieldDef, FormulaConfig, FormulaNode, FormulaType, RecordDto, TableDef } from '@shortline/shared';
-import { checkFormula } from '@shortline/shared/formula';
+import type { FieldDef, FormulaConfig, FormulaNode, FormulaType, RecordDto, TableDef } from '@tabulary/shared';
+import { checkFormula } from '@tabulary/shared/formula';
 import { authorize, type Decision } from '../src/access/authorize.js';
 import { FORMULA_BUDGET, type FormulaBudget } from '../src/records/formulaSql.js';
 import { Params } from '../src/records/params.js';

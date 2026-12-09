@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import type { AppMember, RoleDef, RoleInput, RoleSummary } from '@shortline/shared';
+import type { AppMember, RoleDef, RoleInput, RoleSummary } from '@tabulary/shared';
 import { api } from '../api/client';
 
 // The request paths for roles. Ids come from the address (decoded by the router), so each is encoded: an id such as

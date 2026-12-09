@@ -1,11 +1,11 @@
 // Whether each field of an app works with the app's design as given, so a change to a formula can be judged by the
 // design it would leave behind: every field is worked out again against the changed design, not taken from what it
 // stored when it was added.
-import type { FieldDef, FormulaType, TableDef } from '@shortline/shared';
+import type { FieldDef, FormulaType, TableDef } from '@tabulary/shared';
 import {
   FORMULA_LIMITS, fieldFormulaType, formulaRefs, isSimpleFormula, lookupTargetProblem, readFormulaConfig, rollupTargetProblem,
   typeStoredFormula,
-} from '@shortline/shared/formula';
+} from '@tabulary/shared/formula';
 
 /** Whether a field works, and the kind of value it gives a formula ('link' for a link; null when it gives none). */
 export interface FieldState { ok: boolean; type: FormulaType | 'link' | null }

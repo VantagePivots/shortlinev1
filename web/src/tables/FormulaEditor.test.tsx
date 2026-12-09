@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { TableDef } from '@shortline/shared';
+import type { TableDef } from '@tabulary/shared';
 import { FormulaEditor } from './FormulaEditor';
 import { field, formula, machines, orders } from './fixtures';
 import { typeText } from '../test-utils';

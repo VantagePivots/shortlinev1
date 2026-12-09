@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { AUTH_MESSAGES, passwordTooShort } from '@shortline/shared/auth';
-import { SUPPORT_EMAIL, trialPromise } from '@shortline/shared/site';
+import { AUTH_MESSAGES, passwordTooShort } from '@tabulary/shared/auth';
+import { SUPPORT_EMAIL, trialPromise } from '@tabulary/shared/site';
 import { api, formErrors } from '../api/client';
 import { useSite } from '../siteApi';
 import { holdProps } from '../tables/hold';

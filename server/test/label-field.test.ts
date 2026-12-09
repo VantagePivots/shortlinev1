@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Me, TableDef } from '@shortline/shared';
+import type { Me, TableDef } from '@tabulary/shared';
 import { resolveAppContext } from '../src/access/context.js';
 import { authorize, type AccessContext } from '../src/access/authorize.js';
 import { deleteApp } from '../src/apps/service.js';

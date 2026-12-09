@@ -1,7 +1,7 @@
 import { useId, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { FieldConfig, FieldDef, FieldType, RollupFn, TableDef } from '@shortline/shared';
-import { lookupTargetProblem, rollupTargetProblem } from '@shortline/shared/formula';
+import type { FieldConfig, FieldDef, FieldType, RollupFn, TableDef } from '@tabulary/shared';
+import { lookupTargetProblem, rollupTargetProblem } from '@tabulary/shared/formula';
 import { api, ApiFailure, formErrors } from '../api/client';
 import { FormAlert, TextField } from '../ui';
 import { ChoicesField, linesOf } from './ChoicesField';

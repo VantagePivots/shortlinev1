@@ -2,7 +2,7 @@
 // write. A document type is refused, so a file can never define an entity (no entity expansion of any size); only the
 // five named entities and numeric ones are read. What is held between pieces is at most one unfinished tag, comment
 // or entity, each bounded, so memory does not grow with the file.
-import { IMPORT_MESSAGES } from '@shortline/shared/import';
+import { IMPORT_MESSAGES } from '@tabulary/shared/import';
 import { refuse } from './cells.js';
 
 export type XmlEvent =

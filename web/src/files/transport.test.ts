@@ -66,7 +66,7 @@ test('a refusal is the failure the API client would give, with the server\'s mes
 test('a lost connection has status 0; a session that ended tells the listeners; Cancel rejects as cancelled', async () => {
   const lost = start();
   lost.xhr.onerror?.();
-  await expect(lost.sent).rejects.toMatchObject({ status: 0, message: "Can't reach Shortline. Check your connection and try again." });
+  await expect(lost.sent).rejects.toMatchObject({ status: 0, message: "Can't reach Tabulary. Check your connection and try again." });
   const heard = vi.fn();
   const stopListening = onUnauthenticated(heard);
   try {
@@ -113,7 +113,7 @@ test('an upload carries the See-As header while the tab sees the app as a role, 
     await plain.sent;
     seeAs.start({ appId: 'app1', appName: 'Shop', roleId: 'role1', roleName: 'Shop crew', userId: null, userName: null, people: [], by: 'u1' });
     const seen = start();
-    expect(seen.xhr.headers).toEqual({ 'x-shortline-see-as': 'app1/role1' });
+    expect(seen.xhr.headers).toEqual({ 'x-tabulary-see-as': 'app1/role1' });
     seen.xhr.answer(409, { error: { code: 'conflict', message: 'The role or person you were seeing this app as is no longer there.' } });
     await expect(seen.sent).rejects.toMatchObject({ code: 'conflict' });
     expect(seeAs.current()).toBeNull();

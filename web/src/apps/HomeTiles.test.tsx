@@ -1,7 +1,7 @@
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient } from '@tanstack/react-query';
-import type { ListResult, SummaryResult } from '@shortline/shared';
+import type { ListResult, SummaryResult } from '@tabulary/shared';
 import { App } from '../App';
 import { refreshReports } from '../reports/api';
 import { CHART_MESSAGES } from '../reports/chartModel';

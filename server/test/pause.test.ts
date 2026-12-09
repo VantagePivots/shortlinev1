@@ -1,4 +1,4 @@
-import type { ImportView } from '@shortline/shared/import';
+import type { ImportView } from '@tabulary/shared/import';
 import { ReadGate } from '../src/records/readGate.js';
 import { addAdmin } from '../src/apps/service.js';
 import { createForm } from '../src/forms/service.js';
@@ -193,6 +193,6 @@ test('a form\'s save, an import\'s source, check and run, and a role\'s save are
   expect((await s.h.pool.query('select count(*)::int as n from core.roles')).rows[0].n).toBe(1);
   // The owner seeing the app as a role is the owner still: she is told what she can do, not to ask herself.
   const seeing = await s.h.app.inject({ method: 'PATCH', url: `/api/apps/${s.ctx.appId}`, payload: { name: 'Yard' },
-    headers: { cookie: s.cookie, 'x-shortline-see-as': `${s.ctx.appId}/${role.id}` } });
+    headers: { cookie: s.cookie, 'x-tabulary-see-as': `${s.ctx.appId}/${role.id}` } });
   expect([seeing.statusCode, seeing.json().error.message]).toEqual([403, MINE]);
 });

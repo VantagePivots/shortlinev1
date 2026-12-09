@@ -1,5 +1,5 @@
 # This file has not been run: see docs/deploy.md, section 9. Read it, then run `caddy validate`.
-# Replace shortline.example.com below with your domain. Install it as /etc/caddy/Caddyfile and run `systemctl reload caddy`.
+# Replace tabulary.example.com below with your domain. Install it as /etc/caddy/Caddyfile and run `systemctl reload caddy`.
 #
 # Directives used, each on caddyserver.com/docs:
 #   servers (global option, timeouts: read_body, write, write_idle)  /docs/caddyfile/options
@@ -23,7 +23,7 @@
 	}
 }
 
-shortline.example.com {
+tabulary.example.com {
 	encode zstd gzip
 
 	# Every page and answer: https only for a year, no guessing of a type, and never inside another site's frame.
@@ -53,7 +53,7 @@ shortline.example.com {
 
 	# The built web app: a file when there is one, a folder's index.html, and app.html for every other address.
 	handle {
-		root * /opt/shortline/web/dist
+		root * /opt/tabulary/web/dist
 		header /assets/* Cache-Control "public, max-age=31536000, immutable"
 		try_files {path} {path}/index.html /app.html
 		file_server

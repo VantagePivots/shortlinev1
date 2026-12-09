@@ -1,8 +1,8 @@
 // The files of records: read with the records, attached, kept and removed by a record save, removed with a record. Every
 // statement binds the account id and the table id. Removing a row is all that removes a file: core.files' trigger
 // queues its bytes for the sweep.
-import type { AttachmentValue } from '@shortline/shared';
-import { FILE_UNAVAILABLE } from '@shortline/shared/files';
+import type { AttachmentValue } from '@tabulary/shared';
+import { FILE_UNAVAILABLE } from '@tabulary/shared/files';
 import type { PoolClient } from '../db.js';
 import { isUuid } from '../lib/common.js';
 import type { Queryable } from '../schema/load.js';

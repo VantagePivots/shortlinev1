@@ -1,7 +1,7 @@
 import { StrictMode } from 'react';
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { ListResult } from '@shortline/shared';
+import type { ListResult } from '@tabulary/shared';
 import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { JD, KUBOTA, loadsByUnitResult, loadsByUnitView, openView, order, workOrders } from './fixtures';
@@ -91,7 +91,7 @@ test('the print view reads every page of a list in order, says how far it has go
   expect(groups[1]!.querySelector('.total-row')!.textContent).toBe('Total for Kubota M7Sum 247');
   expect(Array.from(document.querySelectorAll('.print-view .report-totals-block p, .print-view .report-totals-block li')).map((e) => e.textContent)).toEqual(['250 records', 'Sum of Cost 250']);
   // Nothing on it is a link to a record or a control, but for the way back.
-  expect(screen.getAllByRole('link').map((a) => a.textContent)).toEqual(['Shortline', 'Account', 'Back to the report']);
+  expect(screen.getAllByRole('link').map((a) => a.textContent)).toEqual(['Tabulary', 'Account', 'Back to the report']);
   expect(document.querySelector('.print-stamp')!.textContent).toMatch(/^Vantage · Printed \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
   expect(document.querySelector('.print-view')).not.toHaveClass('print-landscape');
 });

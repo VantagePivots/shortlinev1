@@ -1,4 +1,4 @@
-import type { CellValue, RecordDto } from '@shortline/shared';
+import type { CellValue, RecordDto } from '@tabulary/shared';
 import { ApiFailure } from '../api/client';
 import { sameValue } from './values';
 

@@ -1,5 +1,5 @@
-import { pausedRefusal } from '@shortline/shared/billing';
-import type { ImportView } from '@shortline/shared/import';
+import { pausedRefusal } from '@tabulary/shared/billing';
+import type { ImportView } from '@tabulary/shared/import';
 import { addAdmin } from '../src/apps/service.js';
 import { reserve, setPublicUrl } from '../src/billing/counts.js';
 import { setComp, setPaused } from '../src/billing/service.js';
@@ -199,7 +199,7 @@ test('the letter of an account with a cap of its own names that cap, and does no
   const text = h.mailer.sent.at(-1)!.text;
   expect(text).toMatch(/^Calaway Farms has used all 2 records it is set to hold, so new records can't be added now\. Everything already there can still be read, changed, exported and printed\.\n\nTo add records again, delete records you no longer need: http:\/\/localhost:5173\/account\n\n--\n/);
   expect(text).not.toMatch(/Starter plan holds|move up|next plan|plan is moved up/i);
-  // A plan Shortline gave, at the plan's own cap: the account page offers no plan to move to, so the letters do not either.
+  // A plan Tabulary gave, at the plan's own cap: the account page offers no plan to move to, so the letters do not either.
   const g = await h.signUpVerified('comp@example.com', 'Given Farms');
   await setComp(h.billing.deps, g.accountId, 'starter');
   const call = as(h, g.cookie);
@@ -210,14 +210,14 @@ test('the letter of an account with a cap of its own names that cap, and does no
   const near = (await h.sentTo('comp@example.com')).text;
   expect(near).toBe('Given Farms has used 4,000 of the 5,000 records its Starter plan holds.\n\n'
     + "Nothing changes yet. When all 5,000 are used, new records can't be added until some are deleted. Nothing already there is ever deleted or locked.\n\n"
-    + 'See the account: http://localhost:5173/account\n\n--\nShortline (http://localhost:5173) sent this to comp@example.com because you are the owner of the Given Farms account.');
+    + 'See the account: http://localhost:5173/account\n\n--\nTabulary (http://localhost:5173) sent this to comp@example.com because you are the owner of the Given Farms account.');
   // An account that pays for its plan is still told of the next one.
   const base = { publicUrl: 'http://localhost:5173', to: 'dana@example.com', accountName: 'Calaway Farms', plan: 'starter' as const, cap: 5000 };
   expect(capLetter({ ...base, records: 5000, level: 100 }).text).toContain('To add records again, delete records you no longer need or move up a plan: http://localhost:5173/account\n\nThe next plan up, Farm, holds 25,000 records for $59 a month.\n\n--');
   expect(capLetter({ ...base, records: 5000, level: 100, fixed: true }).text).toContain('To add records again, delete records you no longer need: http://localhost:5173/account\n\n--');
   expect(capLetter({ ...base, records: 4750, level: 95, fixed: true }).text).toBe('Calaway Farms has used 4,750 of the 5,000 records its Starter plan holds, so 250 are left.\n\n'
     + "Nothing changes yet. When all 5,000 are used, new records can't be added until some are deleted. Nothing already there is ever deleted or locked.\n\n"
-    + 'See the account: http://localhost:5173/account\n\n--\nShortline (http://localhost:5173) sent this to dana@example.com because you are the owner of the Calaway Farms account.');
+    + 'See the account: http://localhost:5173/account\n\n--\nTabulary (http://localhost:5173) sent this to dana@example.com because you are the owner of the Calaway Farms account.');
 });
 
 test('an add that was let through before the account was paused is refused where it is counted, in the pause\'s words', async () => {

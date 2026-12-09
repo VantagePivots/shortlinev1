@@ -1,5 +1,5 @@
-import { reportFieldUses } from '@shortline/shared/reports';
-import type { ReportBody } from '@shortline/shared';
+import { reportFieldUses } from '@tabulary/shared/reports';
+import type { ReportBody } from '@tabulary/shared';
 import { createReport, deleteReport, listReports, readReport, reorderReports, updateReport } from '../src/reports/service.js';
 import { addField, deleteField, deleteTable, getTable } from '../src/schema/service.js';
 import { trackHarnesses } from './harness.js';

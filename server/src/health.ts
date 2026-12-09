@@ -3,7 +3,7 @@ import pg from 'pg';
 import { parse } from 'pg-connection-string';
 
 /** How the health check's connection names itself to the database, so an operator can tell it apart. */
-const APPLICATION_NAME = 'shortline health check';
+const APPLICATION_NAME = 'tabulary health check';
 
 /**
  * Asks the database `select 1` on a connection kept for nothing else; false when it does not answer in `timeoutMs`

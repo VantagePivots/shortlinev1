@@ -1,8 +1,8 @@
 import { useId, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import type { FieldDef, ListGroupHead, ListResult, RecordDto, ReportBody, ReportResult, SummaryGroup, SummaryLine, SummaryResult, TableDef, TotalFn, TotalValue } from '@shortline/shared';
-import { FIELD_GONE_NAME } from '@shortline/shared/filter';
-import { REPORT_MESSAGES, TOTAL_NAMES } from '@shortline/shared/reports';
+import type { FieldDef, ListGroupHead, ListResult, RecordDto, ReportBody, ReportResult, SummaryGroup, SummaryLine, SummaryResult, TableDef, TotalFn, TotalValue } from '@tabulary/shared';
+import { FIELD_GONE_NAME } from '@tabulary/shared/filter';
+import { REPORT_MESSAGES, TOTAL_NAMES } from '@tabulary/shared/reports';
 import { usePhone } from '../usePhone';
 import { displayText, namesWithNumbers } from '../tables/values';
 import { chartModel } from './chartModel';
@@ -36,7 +36,7 @@ export function listPartText(result: ListResult, printable: boolean): string {
 /** A count of records in words: `1 record`, `2,340 records`. */
 export const recordsText = (n: number) => `${count(n)} ${n === 1 ? 'record' : 'records'}`;
 const groupName = (group: ListGroupHead) => (group.continued ? `${group.label} (continued)` : group.label);
-/** A function's name, `Sum`; a function Shortline does not know (a stored report never checked) is named as stored. */
+/** A function's name, `Sum`; a function Tabulary does not know (a stored report never checked) is named as stored. */
 const fnName = (fn: TotalFn): string => TOTAL_NAMES[fn] ?? String(fn);
 /**
  * A summary's value or a list's total in words, the way every report names one: `Sum of Net weight`, with a field no

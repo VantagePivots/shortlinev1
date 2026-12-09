@@ -1,5 +1,5 @@
 import { QueryClient } from '@tanstack/react-query';
-import { IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
+import { IMPORT_MESSAGES, type ImportView } from '@tabulary/shared/import';
 import { ApiFailure } from '../api/client';
 import { mockApi, mockApiGated } from '../test-utils';
 import { fetchImport, importKey } from './api';

@@ -7,9 +7,9 @@
 // Nobody is paused on this server's word alone when the provider knows more. An account that is due to be paused and
 // has a plan at the provider, or a checkout it was waiting for, is asked about there first, once in a tick: paid after
 // all, that is applied and it is not paused; and while the provider cannot be asked it is left as it is.
-import { addDays } from '@shortline/shared/dates';
-import { todayIn } from '@shortline/shared/forms';
-import { daysLeft, DUE_REMINDER_DAYS, GRACE_DAYS, TRIAL_REMINDER_DAYS, type PlanId } from '@shortline/shared/plans';
+import { addDays } from '@tabulary/shared/dates';
+import { todayIn } from '@tabulary/shared/forms';
+import { daysLeft, DUE_REMINDER_DAYS, GRACE_DAYS, TRIAL_REMINDER_DAYS, type PlanId } from '@tabulary/shared/plans';
 import { withTransaction, type PoolClient } from '../db.js';
 import { paymentLetter, trialLetter } from '../mail/letters.js';
 import { ProviderDown, type ProviderSubscription } from './provider.js';

@@ -13,8 +13,8 @@ test('a legal text is to come until its first line stops saying so; headings and
   expect(readLegal('TO COME\nThe terms are still being written.\n')).toEqual({ toCome: true, blocks: [{ kind: 'text', text: 'The terms are still being written.' }] });
   expect(readLegal('\n\n  \nTO COME')).toEqual({ toCome: true, blocks: [] });
   expect([readLegal('').toCome, readLegal(' \n ').toCome]).toEqual([true, true]);
-  expect(readLegal('# Terms of use\r\n\r\nYou may use Shortline\r\nfor your business.\r\n\r\n# Payment\nPlans are billed monthly.')).toEqual({ toCome: false, blocks: [
-    { kind: 'heading', text: 'Terms of use' }, { kind: 'text', text: 'You may use Shortline for your business.' }, { kind: 'heading', text: 'Payment' }, { kind: 'text', text: 'Plans are billed monthly.' }] });
+  expect(readLegal('# Terms of use\r\n\r\nYou may use Tabulary\r\nfor your business.\r\n\r\n# Payment\nPlans are billed monthly.')).toEqual({ toCome: false, blocks: [
+    { kind: 'heading', text: 'Terms of use' }, { kind: 'text', text: 'You may use Tabulary for your business.' }, { kind: 'heading', text: 'Payment' }, { kind: 'text', text: 'Plans are billed monthly.' }] });
   // A text that only mentions the words further down is not to come.
   expect(readLegal('These terms are no longer TO COME.\nTO COME').toCome).toBe(false);
   // It fails closed: a placeholder never reads as ready, however it was saved.
@@ -25,9 +25,9 @@ test('a legal text is to come until its first line stops saying so; headings and
   expect(readLegal('TO COME: later\nSoon.').blocks).toEqual([{ kind: 'text', text: 'Soon.' }]);
   expect(readLegal('Line one\rline two')).toEqual({ toCome: false, blocks: [{ kind: 'text', text: 'Line one line two' }] });
   // A real text that starts with a heading is ready, byte-order mark or not.
-  const ready = { toCome: false, blocks: [{ kind: 'heading', text: 'Terms' }, { kind: 'text', text: 'You may use Shortline.' }] };
-  expect(readLegal('# Terms\nYou may use Shortline.\n')).toEqual(ready);
-  expect(readLegal('\uFEFF# Terms\r\n\r\nYou may use Shortline.')).toEqual(ready);
+  const ready = { toCome: false, blocks: [{ kind: 'heading', text: 'Terms' }, { kind: 'text', text: 'You may use Tabulary.' }] };
+  expect(readLegal('# Terms\nYou may use Tabulary.\n')).toEqual(ready);
+  expect(readLegal('\uFEFF# Terms\r\n\r\nYou may use Tabulary.')).toEqual(ready);
   // As committed, both are to come.
   const fs = 'node:fs'; const { readFileSync } = await import(fs); for (const name of ['terms', 'privacy']) expect(readLegal(readFileSync(new URL(`../legal/${name}.txt`, import.meta.url), 'utf8')).toCome).toBe(true);
 });

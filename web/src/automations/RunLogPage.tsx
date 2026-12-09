@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
-import type { AppDef, RunEntry, RunPage } from '@shortline/shared';
-import { RESULT_NAMES } from '@shortline/shared/automations';
+import type { AppDef, RunEntry, RunPage } from '@tabulary/shared';
+import { RESULT_NAMES } from '@tabulary/shared/automations';
 import { designsApp } from '../access';
 import { designsWhenOpen } from '../designGate';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
@@ -25,7 +25,7 @@ export const RUN_AGAIN_ALREADY = 'This run was already run again. What is shown 
 export const RUNS_STALE = "The run log couldn't be read again, so what is shown may be out of date.";
 export const notRunAgain = (message: string) => `Not run again. ${message}`;
 /** `Run again` was sent but no answer came, and the run could not be read to learn whether it was taken. */
-export const RUN_UNSURE = "Shortline didn't answer, so it isn't known whether this will run again. Check again to see.";
+export const RUN_UNSURE = "Tabulary didn't answer, so it isn't known whether this will run again. Check again to see.";
 /** `Run again` was answered (a refusal that the run is not failed, a failure, an answer that is not a run), and the run could not be read to learn what came of it. */
 export const RUN_UNKNOWN = "It isn't known whether this will run again. Check again to see.";
 /** `Run again` of a run that is no longer there. */
@@ -51,7 +51,7 @@ const codeOf = (err: unknown) => (err instanceof ApiFailure ? err.code : null);
 /** An answer that is not the shape it should be is a failure like any other the server gave no words for. */
 const garbled = () => new ApiFailure('invalid', UNEXPECTED, undefined, 200);
 
-/** The filters of the address: an automation's id, and a result Shortline knows (anything else is none). */
+/** The filters of the address: an automation's id, and a result Tabulary knows (anything else is none). */
 function filtersOf(params: URLSearchParams): RunFilters {
   const result = params.get('result') ?? '';
   return { automation: params.get('automation') ?? '', result: (RESULTS as readonly string[]).includes(result) ? result as ResultFilter : '' };
@@ -92,7 +92,7 @@ async function readRun(runId: string): Promise<RunEntry> {
 /** The server read the request and said, in its own words, why it did not take it. */
 const statedRefusal = (err: unknown) => err instanceof ApiFailure && err.fromServer && err.status >= 400 && err.status < 500;
 const waitingToRun = (run: RunEntry) => run.status === 'queued' || run.status === 'running';
-/** No answer came from Shortline: the connection was lost, or a gateway in between said it had none. */
+/** No answer came from Tabulary: the connection was lost, or a gateway in between said it had none. */
 const noAnswer = (err: unknown) => !(err instanceof ApiFailure) || err.status === 0 || (!err.fromServer && (err.status === 502 || err.status === 504));
 
 /** `/apps/:appId/automations/runs`: the app's runs, newest first, 50 at a time, by automation and by result (`?automation=&result=`). */

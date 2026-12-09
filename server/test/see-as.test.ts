@@ -20,7 +20,7 @@ const NOT_FOUND = { error: { code: 'not_found', message: 'Not found' } };
 /** Calls as `cookie` with the See-As header naming `role` (and `person`) of the crew's app. */
 const seeing = (k: Crew, cookie: string, role: string, person?: string, app = k.w.appId) =>
   (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: object) => k.w.h.app.inject({ method, url, ...(payload ? { payload } : {}),
-    headers: { cookie, 'x-shortline-see-as': [app, role, ...(person ? [person] : [])].join('/') } });
+    headers: { cookie, 'x-tabulary-see-as': [app, role, ...(person ? [person] : [])].join('/') } });
 
 /** The crew's app with a form, three reports (one of Equipment) on the home page, and an attachment field on Work Orders. */
 async function setup() {
@@ -185,7 +185,7 @@ test('every write route of the app is refused in the same words while seeing as 
     expect([method, url, res.statusCode, res.json()]).toEqual([method, url, 403, SEEING]);
   }
   // A body no route would take is refused for the seeing first, whatever is wrong with it: nothing of it is looked at.
-  const header = { cookie: w.cookie, 'x-shortline-see-as': `${w.appId}/${k.roles.office.id}/${k.people.rosa.userId}` };
+  const header = { cookie: w.cookie, 'x-tabulary-see-as': `${w.appId}/${k.roles.office.id}/${k.people.rosa.userId}` };
   const malformed: [string, string | undefined][] = [
     ['{}', 'application/json'], ['[]', 'application/json'], ['"x"', 'application/json'], ['null', 'application/json'],
     ['{"version":"x","values":5,"name":7,"fields":"x","ids":"x","reportIds":"x","role":5,"tables":"x"}', 'application/json'],
@@ -207,7 +207,7 @@ test('every write route of the app is refused in the same words while seeing as 
   const file = new FormData();
   file.append('file', new File([new Uint8Array(jpeg())], 'leak.jpg', { type: 'image/jpeg' }));
   const uploaded = await w.h.app.inject({ method: 'POST', url: `/api/tables/${wo}/fields/${photos}/files`, payload: file,
-    headers: { cookie: w.cookie, 'x-shortline-see-as': `${w.appId}/${k.roles.office.id}/${k.people.rosa.userId}` } });
+    headers: { cookie: w.cookie, 'x-tabulary-see-as': `${w.appId}/${k.roles.office.id}/${k.people.rosa.userId}` } });
   expect([uploaded.statusCode, uploaded.json()]).toEqual([403, SEEING]);
   expect(await state()).toEqual(before);
   // Routes that are not one app's are not narrowed by it: the owner still makes an app and invites a person.
@@ -246,7 +246,7 @@ test('writing in another app while seeing this one as a role is done as ever; a 
   // The same request in the app being seen is refused.
   expect((await asCrew('POST', `/api/tables/${w.workOrders.id}/records`, { values: { [w.f.title]: 'X' } })).json()).toEqual(SEEING);
   for (const value of ['x', `${w.appId}/${k.roles.crew.id}/x`, `${w.appId}/${k.roles.crew.id}`, '']) {
-    const header = { 'x-shortline-see-as': value };
+    const header = { 'x-tabulary-see-as': value };
     const login = await w.h.app.inject({ method: 'POST', url: '/api/auth/login', headers: header, payload: { email: 'miguel@example.com', password: 'member password 1' } });
     expect([value, login.statusCode, Object.keys(login.json()).sort()]).toEqual([value, 200, Object.keys((await w.h.app.inject({
       method: 'POST', url: '/api/auth/login', payload: { email: 'miguel@example.com', password: 'member password 1' } })).json()).sort()]);
@@ -270,7 +270,7 @@ test('the header narrows only its own app for its own designers; a role or perso
   const yard = (await k.as(w)('POST', '/api/apps', { name: 'Yard' })).json().id as string;
   expect((await seeing(k, w.cookie, k.roles.crew.id, undefined, yard)('GET', records)).json().items).toHaveLength(4);
   for (const value of ['x', `${w.appId}`, `${w.appId}/${k.roles.crew.id}/x`, `${w.appId}/${k.roles.crew.id}/${k.people.miguel.userId}/more`]) {
-    const res = await w.h.app.inject({ method: 'GET', url: records, headers: { cookie: w.cookie, 'x-shortline-see-as': value } });
+    const res = await w.h.app.inject({ method: 'GET', url: records, headers: { cookie: w.cookie, 'x-tabulary-see-as': value } });
     expect([value, res.json().items.length]).toEqual([value, 4]);
   }
   // A person who does not hold the role, a role of another app and a role that is gone all end it the same way.
@@ -287,7 +287,7 @@ test('the header is read only as three ids, in any capitals; anything else is as
   const k = await buildCrew(makeHarness);
   const { w } = k;
   const records = `/api/tables/${w.workOrders.id}/records`;
-  const send = (value: string | string[]) => w.h.app.inject({ method: 'GET', url: records, headers: { cookie: w.cookie, 'x-shortline-see-as': value } });
+  const send = (value: string | string[]) => w.h.app.inject({ method: 'GET', url: records, headers: { cookie: w.cookie, 'x-tabulary-see-as': value } });
   const plain = (await k.as(w)('GET', records)).body;
   const [app, role, person] = [w.appId, k.roles.crew.id, k.people.miguel.userId];
   const whole = `${app}/${role}/${person}`;
@@ -301,7 +301,7 @@ test('the header is read only as three ids, in any capitals; anything else is as
   const upper = await send(whole.toUpperCase());
   expect(upper.json().items.map((r: { id: string }) => r.id)).toEqual([k.o.leak.id, k.o.filter.id]);
   expect((await send(`${app.toUpperCase()}/${role}`)).json().items).toEqual([]);
-  const byCapitals = await w.h.app.inject({ method: 'GET', url: `/api/apps/${app.toUpperCase()}/tables`, headers: { cookie: w.cookie, 'x-shortline-see-as': whole } });
+  const byCapitals = await w.h.app.inject({ method: 'GET', url: `/api/apps/${app.toUpperCase()}/tables`, headers: { cookie: w.cookie, 'x-tabulary-see-as': whole } });
   expect([byCapitals.json()[1].access.change, byCapitals.json()[1].appId]).toEqual([true, app]);
 });
 
@@ -337,7 +337,7 @@ test('a designer who stops designing, or a person who leaves, ends the seeing at
 test('the session, the account and the other apps are untouched by the header', async () => {
   const k = await buildCrew(makeHarness);
   const { w } = k;
-  const header = { 'x-shortline-see-as': `${w.appId}/${k.roles.crew.id}/${k.people.miguel.userId}` };
+  const header = { 'x-tabulary-see-as': `${w.appId}/${k.roles.crew.id}/${k.people.miguel.userId}` };
   const both = async (method: 'GET' | 'POST', url: string) => {
     const seen = await w.h.app.inject({ method, url, headers: { cookie: w.cookie, ...header } });
     const plain = await w.h.app.inject({ method, url, headers: { cookie: w.cookie } });

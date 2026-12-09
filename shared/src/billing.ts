@@ -46,7 +46,7 @@ export const BILLING_MESSAGES = {
   plan: 'Choose one of the plans',
   usePortal: 'This account already has payment details. Use Change plan.',
   noDetails: 'This account has no payment details yet. Use Add payment details.',
-  comp: "This account's plan was set for it by Shortline, so there is nothing to pay or change here.",
+  comp: "This account's plan was set for it by Tabulary, so there is nothing to pay or change here.",
   providerDown: "The payment provider can't be reached right now. Try again in a moment.",
   back: 'That is not a page this account came back from',
   delivery: 'That delivery could not be read',
@@ -91,7 +91,7 @@ export function usedText(u: { records: number; cap: number }): string {
 
 /**
  * The line about the cap, as it nears and at it; null while the count is not near it. `canMoveUp` is false for an
- * account whose plan Shortline set, which has no plan to move up to: the line then names only what makes room.
+ * account whose plan Tabulary set, which has no plan to move up to: the line then names only what makes room.
  */
 export function capLine(u: Usage, canMoveUp = true): string | null {
   switch (u.level) {
@@ -138,7 +138,7 @@ const PAUSED_REFUSAL: Record<PausedWhy, string> = {
   trial: 'This account is paused because its trial has ended, so nothing can be added or changed. Add payment details on the Account page to carry on; everything is still here.',
   unpaid: 'This account is paused because a payment failed, so nothing can be added or changed. Update the payment details on the Account page to carry on; everything is still here.',
   ended: 'This account is paused because its plan has ended, so nothing can be added or changed. Add payment details on the Account page to carry on; everything is still here.',
-  operator: `Shortline has paused this account, so nothing can be added or changed. Write to ${SUPPORT_EMAIL} about it; everything is still here.`,
+  operator: `Tabulary has paused this account, so nothing can be added or changed. Write to ${SUPPORT_EMAIL} about it; everything is still here.`,
 };
 
 /** Why a write to a paused account was refused: to the owner, why and what they can do; to anyone else, whom to ask. */
@@ -151,7 +151,7 @@ const PAUSED_LINE: Record<PausedWhy, string> = {
   trial: 'This account is paused because its trial has ended: nothing can be added or changed until payment details are added. Everything can still be read, exported and printed.',
   unpaid: 'This account is paused because a payment failed: nothing can be added or changed until the payment details are updated. Everything can still be read, exported and printed.',
   ended: 'This account is paused because its plan has ended: nothing can be added or changed until payment details are added. Everything can still be read, exported and printed.',
-  operator: `Shortline has paused this account: nothing can be added or changed. Write to ${SUPPORT_EMAIL} about it. Everything can still be read, exported and printed.`,
+  operator: `Tabulary has paused this account: nothing can be added or changed. Write to ${SUPPORT_EMAIL} about it. Everything can still be read, exported and printed.`,
 };
 
 /** The line on every page while the account is paused: to the owner, why and what they can do; to anyone else, whom to ask. */
@@ -176,7 +176,7 @@ const PAUSED_WORDS: Record<PausedWhy, string> = {
   trial: 'Your trial has ended, so the account is paused. Add payment details to carry on; everything is still here.',
   unpaid: 'The account is paused because a payment failed and was not put right. Update the payment details to carry on; everything is still here.',
   ended: 'Your plan has ended, so the account is paused. Add payment details to carry on; everything is still here.',
-  operator: `Shortline has paused this account. Write to ${SUPPORT_EMAIL} about it; everything is still here.`,
+  operator: `Tabulary has paused this account. Write to ${SUPPORT_EMAIL} about it; everything is still here.`,
 };
 
 /**
@@ -202,7 +202,7 @@ export function stateWords(b: AccountBilling): string {
     case 'paused':
       return b.pausedWhy ? PAUSED_WORDS[b.pausedWhy] : 'The account is paused. Everything is still here.';
     case 'comp':
-      return `Your ${plan.name} plan was set for you by Shortline. There is nothing to pay.`;
+      return `Your ${plan.name} plan was set for you by Tabulary. There is nothing to pay.`;
   }
 }
 
@@ -231,7 +231,7 @@ const CAP_TONES: Record<Exclude<CapLevel, 'ok'>, 'note' | 'warn' | 'stop'> = { n
 /**
  * The line a page shows under its header, or null: the worst of paused, a failing payment, the cap and a trial's last
  * week, in that order. `link` is where its one link goes and what it says. A paused account's owner is sent to the
- * Account page to restore it, unless Shortline paused it: paying does not lift that, so there is no link.
+ * Account page to restore it, unless Tabulary paused it: paying does not lift that, so there is no link.
  */
 export function standingLine(s: Standing): { tone: 'note' | 'warn' | 'stop'; text: string; link: { to: '/account'; label: string } | null } | null {
   if (s.state === 'paused') {

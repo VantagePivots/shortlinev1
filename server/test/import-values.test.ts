@@ -1,4 +1,4 @@
-import { IMPORT_LIMITS, IMPORT_MESSAGES as M } from '@shortline/shared/import';
+import { IMPORT_LIMITS, IMPORT_MESSAGES as M } from '@tabulary/shared/import';
 import { guarded, unguarded } from '../src/export/csv.js';
 import { cellText, isBlankLine, plainText, type ImportCell } from '../src/import/cells.js';
 import { plainDecimal, readCheckbox, readChoice, readDate, readNumber, readText, roundDecimal } from '../src/import/values.js';

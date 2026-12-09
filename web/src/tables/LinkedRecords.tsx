@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import type { FieldDef, TableDef } from '@shortline/shared';
+import type { FieldDef, TableDef } from '@tabulary/shared';
 import { rightsOf } from '../access';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { fetchAppTables, tablesKey, useLinkedRecords } from './useRecords';

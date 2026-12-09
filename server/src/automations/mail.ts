@@ -1,12 +1,12 @@
 // The email action: who it goes to, what it says with the record's values put in, each address sent once for a run, and
 // the account's count of the day's emails. A mail is noted as sent only once the provider has taken it, so a server that
 // stops between the two sends that one mail again when the run is taken again: once more, never lost unseen.
-import type { RunOutcome, TableDef } from '@shortline/shared';
+import type { RunOutcome, TableDef } from '@tabulary/shared';
 import {
   AUTOMATION_LIMITS, RUN_MESSAGES, fillTemplate, isEmailAddress, mailFooter, runWords, subjectLine, type StoredAction,
-} from '@shortline/shared/automations';
-import { FIELD_GONE_NAME } from '@shortline/shared/filter';
-import { echoText } from '@shortline/shared/formula';
+} from '@tabulary/shared/automations';
+import { FIELD_GONE_NAME } from '@tabulary/shared/filter';
+import { echoText } from '@tabulary/shared/formula';
 import { emailInApp } from '../accounts/people.js';
 import type { ExportValue } from '../export/rows.js';
 import type { MailMessage } from '../mail/mailer.js';

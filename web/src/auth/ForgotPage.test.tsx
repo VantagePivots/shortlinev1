@@ -1,6 +1,6 @@
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { AUTH_MESSAGES, THROTTLE_MESSAGES } from '@shortline/shared/auth';
+import { AUTH_MESSAGES, THROTTLE_MESSAGES } from '@tabulary/shared/auth';
 import { App } from '../App';
 import { API_TIMEOUT_MS } from '../api/client';
 import { mockApi, mockApiHolding, renderApp } from '../test-utils';
@@ -18,7 +18,7 @@ test('asking for a link says the same thing whoever the address is', async () =>
   await user.click(screen.getByRole('button', { name: 'Email me a link' }));
   // The status line is there from the start, so its words are read out when they come.
   expect(await screen.findByText(AUTH_MESSAGES.forgotSent)).toBeVisible();
-  expect(screen.getByRole('status')).toHaveTextContent('If that address has a Shortline account, a link to choose a new password is on its way. It works for one hour.');
+  expect(screen.getByRole('status')).toHaveTextContent('If that address has a Tabulary account, a link to choose a new password is on its way. It works for one hour.');
   expect(screen.queryByLabelText('Email')).toBeNull();
   expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/signin');
   expect(await posted()[0]!.clone().json()).toEqual({ email: 'dana@example.com' });
@@ -98,14 +98,14 @@ test('a request that is never answered is given up after thirty seconds: the pag
     await user.click(button);
     expect(button).toHaveAttribute('aria-disabled', 'true');
     await vi.advanceTimersByTimeAsync(API_TIMEOUT_MS);
-    expect(await screen.findByRole('alert')).toHaveTextContent("Can't reach Shortline. Check your connection and try again.");
+    expect(await screen.findByRole('alert')).toHaveTextContent("Can't reach Tabulary. Check your connection and try again.");
     expect(screen.getByLabelText('Email')).toHaveValue('dana@example.com');
     expect(button).not.toHaveAttribute('aria-disabled');
     expect(button).toHaveFocus();
     answerLate();
     await vi.advanceTimersByTimeAsync(1_000);
     expect(screen.queryByText(AUTH_MESSAGES.forgotSent)).toBeNull();
-    expect(screen.getByRole('alert')).toHaveTextContent("Can't reach Shortline.");
+    expect(screen.getByRole('alert')).toHaveTextContent("Can't reach Tabulary.");
     expect(screen.getByLabelText('Email')).toHaveValue('dana@example.com');
   } finally {
     vi.useRealTimers();

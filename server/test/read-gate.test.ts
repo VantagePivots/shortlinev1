@@ -274,7 +274,7 @@ test('every place that makes a store gives it the account\'s limit: a read throu
 /** The health check's connections to the harness's database, as the server lists them. */
 async function healthBackends(h: Harness): Promise<number[]> {
   const { rows } = await h.pool.query(
-    `select pid from pg_stat_activity where datname = current_database() and application_name = 'shortline health check' order by pid`);
+    `select pid from pg_stat_activity where datname = current_database() and application_name = 'tabulary health check' order by pid`);
   return rows.map((r: { pid: number }) => r.pid);
 }
 
@@ -442,7 +442,7 @@ test('closing the health check never waits on a network that has stopped answeri
 // Waits the health check's own time limit, set to a fifth of a second.
 test('a check that hangs answers no within its own time limit, both callers of one hung check are answered, and the next ask connects again', async () => {
   const silent = await relay('silent');
-  const hung = new HealthCheck(`postgres://shortline:shortline@127.0.0.1:${silent.port}/shortline`, 200);
+  const hung = new HealthCheck(`postgres://tabulary:tabulary@127.0.0.1:${silent.port}/tabulary`, 200);
   try {
     const started = Date.now();
     expect(await Promise.all([hung.ok(), hung.ok()])).toEqual([false, false]);

@@ -1,4 +1,4 @@
-import { THROTTLE_LIMITS, THROTTLE_MESSAGES } from '@shortline/shared/auth';
+import { THROTTLE_LIMITS, THROTTLE_MESSAGES } from '@tabulary/shared/auth';
 import { withTransaction } from '../db.js';
 import { AppError } from '../errors.js';
 import type { Queryable } from '../schema/load.js';

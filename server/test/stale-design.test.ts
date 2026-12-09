@@ -1,5 +1,5 @@
 // A record store call made with a table definition loaded before someone else dropped the table or one of its fields.
-import type { Me } from '@shortline/shared';
+import type { Me } from '@tabulary/shared';
 import { trackHarnesses } from './harness.js';
 import { authorize } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';

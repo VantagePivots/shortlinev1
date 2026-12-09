@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query';
-import type { AppDef, AppReportSummary, FieldRule, Filter, RoleBody, RoleDef, RoleInput, TableDef, TableRule } from '@shortline/shared';
-import { isCalculatedFieldType } from '@shortline/shared/formula';
-import { ROLE_MESSAGES, checkRole, hiddenBy } from '@shortline/shared/roles';
+import type { AppDef, AppReportSummary, FieldRule, Filter, RoleBody, RoleDef, RoleInput, TableDef, TableRule } from '@tabulary/shared';
+import { isCalculatedFieldType } from '@tabulary/shared/formula';
+import { ROLE_MESSAGES, checkRole, hiddenBy } from '@tabulary/shared/roles';
 import { designsApp } from '../access';
 import { api, ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';

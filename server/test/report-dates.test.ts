@@ -1,6 +1,6 @@
-import type { DateBucket } from '@shortline/shared';
-import { BUCKETS, addDays, bucketStart } from '@shortline/shared/dates';
-import { todayIn } from '@shortline/shared/forms';
+import type { DateBucket } from '@tabulary/shared';
+import { BUCKETS, addDays, bucketStart } from '@tabulary/shared/dates';
+import { todayIn } from '@tabulary/shared/forms';
 import { bucketSql } from '../src/records/reportSql.js';
 import { trackHarnesses } from './harness.js';
 

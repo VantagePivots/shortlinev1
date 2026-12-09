@@ -9,10 +9,10 @@
 // write waits for a second connection while holding the first. Database errors a person can meet are answered plainly
 // (`busy`, `not_found`, or a field message) and logged as the reports'.
 import { randomUUID } from 'node:crypto';
-import type { AppReportSummary, Condition, Filter, ReportBody, ReportDef, ReportKind, ReportResult, ReportSummary, TableDef } from '@shortline/shared';
-import { FILTER_MESSAGES, filterLinks, filterPeople } from '@shortline/shared/filter';
-import { REPORT_LIMITS, REPORT_MESSAGES, checkReport, reportFieldUses, reportNameTaken } from '@shortline/shared/reports';
-import { PERSON_MESSAGES } from '@shortline/shared/roles';
+import type { AppReportSummary, Condition, Filter, ReportBody, ReportDef, ReportKind, ReportResult, ReportSummary, TableDef } from '@tabulary/shared';
+import { FILTER_MESSAGES, filterLinks, filterPeople } from '@tabulary/shared/filter';
+import { REPORT_LIMITS, REPORT_MESSAGES, checkReport, reportFieldUses, reportNameTaken } from '@tabulary/shared/reports';
+import { PERSON_MESSAGES } from '@tabulary/shared/roles';
 import { authorize, type AccessContext } from '../access/authorize.js';
 import { columnsOf, mayRun, seenReport, seenTable } from '../access/seen.js';
 import { namesInApp } from '../accounts/people.js';

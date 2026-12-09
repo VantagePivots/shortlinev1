@@ -1,4 +1,4 @@
-import type { ReportInput } from '@shortline/shared';
+import type { ReportInput } from '@tabulary/shared';
 import pg from 'pg';
 import { authorize } from '../src/access/authorize.js';
 import type { Pool } from '../src/db.js';

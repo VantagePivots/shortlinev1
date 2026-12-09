@@ -1,9 +1,9 @@
-import { RECORD_CHANGED as SERVER_RECORD_CHANGED, RECORD_CHANGED_BY_AUTOMATION } from '@shortline/shared/forms';
+import { RECORD_CHANGED as SERVER_RECORD_CHANGED, RECORD_CHANGED_BY_AUTOMATION } from '@tabulary/shared/forms';
 import { RECORD_CHANGED, recordChanged } from './saveFailure';
 
 // The server's two sentences, given other words here: the page must tell them apart by the shared constants, not a copy.
-vi.mock('@shortline/shared/forms', async (original) => ({
-  ...(await original<typeof import('@shortline/shared/forms')>()),
+vi.mock('@tabulary/shared/forms', async (original) => ({
+  ...(await original<typeof import('@tabulary/shared/forms')>()),
   RECORD_CHANGED: 'A person saved this record first.',
   RECORD_CHANGED_BY_AUTOMATION: 'An automation saved this record first.',
 }));

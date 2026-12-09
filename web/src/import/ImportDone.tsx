@@ -1,7 +1,7 @@
 import { useRef } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { addedText, type ImportView } from '@shortline/shared/import';
+import { addedText, type ImportView } from '@tabulary/shared/import';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { ReadFailure, useArrived, useFocusOnce, useReadAgain } from '../reading';
 import { fetchImport, importCheckPage, importKey, importPage, importStartPage } from './api';

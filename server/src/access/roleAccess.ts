@@ -1,10 +1,10 @@
 // What a role gives its people, worked out from the role as stored and the app's tables as they are now. Every request
 // of a role holder reads both afresh (`resolveAppContext`), so a role or a table changed under an open page takes effect
 // at the next request.
-import type { Filter, RoleBody, TableDef } from '@shortline/shared';
-import { filterProblems } from '@shortline/shared/filter';
-import { isCalculatedFieldType } from '@shortline/shared/formula';
-import { fillsOf, hiddenBy, ruleFields } from '@shortline/shared/roles';
+import type { Filter, RoleBody, TableDef } from '@tabulary/shared';
+import { filterProblems } from '@tabulary/shared/filter';
+import { isCalculatedFieldType } from '@tabulary/shared/formula';
+import { fillsOf, hiddenBy, ruleFields } from '@tabulary/shared/roles';
 import { filterSql } from '../records/filterSql.js';
 import { Marks } from '../records/params.js';
 import { columnName, quoteIdent } from '../tenant/names.js';

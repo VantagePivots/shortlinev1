@@ -6,12 +6,12 @@
 import type { ReadGate } from '../records/readGate.js';
 import type { ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
-import type { AttachmentValue } from '@shortline/shared';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import type { AttachmentValue } from '@tabulary/shared';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import {
   FILE_EMPTY, FILE_KIND_REFUSED, FILE_LIMITS, FILE_TOO_LARGE, FILE_UNREADABLE, NO_FILE_SENT,
   type FileKind, LONE_SURROGATE, fileKind, fileKindOf,
-} from '@shortline/shared/files';
+} from '@tabulary/shared/files';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { authorize, isSeeingAs, seeingAsRefusal, type Decision } from '../access/authorize.js';
 import { resolveTableContext } from '../access/context.js';

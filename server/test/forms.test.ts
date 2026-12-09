@@ -1,4 +1,4 @@
-import type { FormDef, Me } from '@shortline/shared';
+import type { FormDef, Me } from '@tabulary/shared';
 import pg from 'pg';
 import type { AccessContext } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';

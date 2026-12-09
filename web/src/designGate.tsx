@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import type { AppDef } from '@shortline/shared';
-import { pausedRefusal } from '@shortline/shared/billing';
+import type { AppDef } from '@tabulary/shared';
+import { pausedRefusal } from '@tabulary/shared/billing';
 import { designsApp } from './access';
 import { usePausedWords } from './account/api';
 import { useSeeingAs } from './roles/seeAs';

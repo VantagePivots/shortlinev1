@@ -1,7 +1,7 @@
 import { applyEvents, applySubscription, confirmCheckout, leaveCheckout, openPortal, receiveEvent, setComp, setPaused, startCheckout } from '../src/billing/service.js';
 import { paymentLetter, pausedLetter } from '../src/mail/letters.js';
-import { pausedRefusal } from '@shortline/shared/billing';
-import { todayIn } from '@shortline/shared/forms';
+import { pausedRefusal } from '@tabulary/shared/billing';
+import { todayIn } from '@tabulary/shared/forms';
 import { billingOf } from '../src/billing/standing.js';
 import { CHECKOUT_MARK, CHECKOUT_OPEN_MINUTES, ProviderDown, signatureFor } from '../src/billing/provider.js';
 import type { StandinProvider } from '../src/billing/standin.js';
@@ -147,7 +147,7 @@ test('the account’s answer says when a card given now would first be charged, 
   now = new Date(now.getTime() + 1);
   const late = await told(over, 'UTC');
   expect([late.answered, late.provider]).toEqual([['2027-01-04', true], ['2027-01-04', true]]);
-  // Not on trial: paused for it, or given a plan by Shortline, there is nothing to say.
+  // Not on trial: paused for it, or given a plan by Tabulary, there is nothing to say.
   const paused = await account(h, 'paused@example.com', '2026-12-01');
   await h.billing.tick(paused.o.accountId);
   expect(await billingOf(h.pool, paused.o.accountId, () => now)).toMatchObject({ state: 'paused', firstPaymentOn: null, firstPaymentAtOnce: false });
@@ -401,7 +401,7 @@ test('an account that became paid, comp or paused while the provider answered is
   const h = await makeHarness({ now: () => NOW });
   const meanwhile: [string, (id: string) => Promise<unknown>, object][] = [
     ['paid@example.com', async (id) => applySubscription(h.billing.deps, id, (await h.provider.subscription(await subscribeElsewhere(h, id)))!), { code: 'conflict', message: 'Your Starter plan is paid. It renews on 2027-01-07 for $29.' }],
-    ['comp@example.com', (id) => setComp(h.billing.deps, id, 'farm'), { code: 'conflict', message: "This account's plan was set for it by Shortline, so there is nothing to pay or change here." }],
+    ['comp@example.com', (id) => setComp(h.billing.deps, id, 'farm'), { code: 'conflict', message: "This account's plan was set for it by Tabulary, so there is nothing to pay or change here." }],
     ['held@example.com', (id) => setPaused(h.billing.deps, id, true), { code: 'forbidden', message: pausedRefusal({ owner: true }, 'operator') }],
   ];
   for (const [email, change, refusal] of meanwhile) {
@@ -678,11 +678,11 @@ test('only the owner; what each state refuses; a provider that is down changes n
   // The operator's hand: a plan with nothing to pay, a cap of its own, and a pause.
   await setComp(h.billing.deps, a.o.accountId, 'operation', 250_000);
   expect(await billingOf(h.pool, a.o.accountId, () => NOW)).toMatchObject({ state: 'comp', plan: 'operation', usage: { cap: 250000 } });
-  await expect(startCheckout(h.billing.deps, a.me, { plan: 'farm' })).rejects.toMatchObject({ code: 'conflict', message: "This account's plan was set for it by Shortline, so there is nothing to pay or change here." });
+  await expect(startCheckout(h.billing.deps, a.me, { plan: 'farm' })).rejects.toMatchObject({ code: 'conflict', message: "This account's plan was set for it by Tabulary, so there is nothing to pay or change here." });
   await setPaused(h.billing.deps, a.o.accountId, true);
   expect(await a.state()).toMatchObject({ state: 'paused', why: 'operator' });
   await setPaused(h.billing.deps, a.o.accountId, false);
-  // A plan Shortline gave is still Shortline's after a pause.
+  // A plan Tabulary gave is still Tabulary's after a pause.
   expect((await a.state()).state).toBe('comp');
 });
 
@@ -706,7 +706,7 @@ test('what the operator does: a paused account stays paused when the provider sa
   const sub = await subscribe(h, a.me);
   await setPaused(h.billing.deps, a.o.accountId, true);
   expect(await mails(h)).toEqual(['Calaway Farms is paused']);
-  expect(h.mailer.sent.at(-1)!.text).toMatch(/^Shortline has paused Calaway Farms\.\n\nThe account is paused: [^\n]+\n\n--\n/);
+  expect(h.mailer.sent.at(-1)!.text).toMatch(/^Tabulary has paused Calaway Farms\.\n\nThe account is paused: [^\n]+\n\n--\n/);
   // Paused again, nothing more is sent; the provider telling it is paid does not lift what the operator did.
   await setPaused(h.billing.deps, a.o.accountId, true);
   await h.provider.renew(sub);
@@ -744,19 +744,19 @@ test('what the operator does: a paused account stays paused when the provider sa
 
 test('the letters about a failing payment and a paused account say what the plan of its Messages table says', () => {
   const base = { publicUrl: 'http://localhost:5173', to: 'dana@example.com', accountName: 'Calaway Farms', plan: 'starter' as const, payBy: '2026-12-21' };
-  const rest = 'Nothing changes for now. Update the payment details by 2026-12-21: http://localhost:5173/account\n\nIf it is still unpaid after that day, the account is paused: everything stays where it is and can still be read, exported and printed, but nothing can be added or changed until it is paid.\n\n--\nShortline (http://localhost:5173) sent this to dana@example.com because you are the owner of the Calaway Farms account.';
+  const rest = 'Nothing changes for now. Update the payment details by 2026-12-21: http://localhost:5173/account\n\nIf it is still unpaid after that day, the account is paused: everything stays where it is and can still be read, exported and printed, but nothing can be added or changed until it is paid.\n\n--\nTabulary (http://localhost:5173) sent this to dana@example.com because you are the owner of the Calaway Farms account.';
   expect(paymentLetter({ ...base, when: 'now' })).toEqual({ subject: 'A payment for Calaway Farms failed', text: `The payment for the Starter plan of Calaway Farms did not go through.\n\n${rest}` });
   expect(paymentLetter({ ...base, when: 'day7' })).toEqual({ subject: 'A payment for Calaway Farms is still unpaid', text: `The payment for the Starter plan of Calaway Farms is still unpaid.\n\n${rest}` });
   expect(paymentLetter({ ...base, when: 'day13' })).toEqual({ subject: 'Tomorrow is the last day to pay for Calaway Farms',
     text: `The payment for the Starter plan of Calaway Farms is still unpaid, and tomorrow is the last day.\n\n${rest}` });
   expect(paymentLetter({ ...base, when: 'last' })).toEqual({ subject: 'Today is the last day to pay for Calaway Farms',
     text: `The payment for the Starter plan of Calaway Farms is still unpaid, and today is the last day.\n\n${rest}` });
-  const firstLines = { trial: 'The trial of Calaway Farms has ended.', unpaid: 'The payment for Calaway Farms was not put right in time.', ended: 'The plan of Calaway Farms has ended.', operator: 'Shortline has paused Calaway Farms.' } as const;
+  const firstLines = { trial: 'The trial of Calaway Farms has ended.', unpaid: 'The payment for Calaway Farms was not put right in time.', ended: 'The plan of Calaway Farms has ended.', operator: 'Tabulary has paused Calaway Farms.' } as const;
   for (const why of ['trial', 'unpaid', 'ended', 'operator'] as const) {
     const letter = pausedLetter({ publicUrl: base.publicUrl, to: base.to, accountName: base.accountName, why });
     expect(letter.subject).toBe('Calaway Farms is paused');
     expect(letter.text.startsWith(`${firstLines[why]}\n\nThe account is paused: everyone can still sign in`)).toBe(true);
-    // Paying does not lift what Shortline did, so that letter has no link to pay.
+    // Paying does not lift what Tabulary did, so that letter has no link to pay.
     expect(letter.text.includes('To carry on, add or update the payment details: http://localhost:5173/account')).toBe(why !== 'operator');
   }
 });
@@ -821,7 +821,7 @@ test('one active subscription replacing another is logged with both ids', async 
   expect(seen.logged).toEqual([{ details: { oldSubscriptionId: old, subscriptionId: next }, message: 'one active subscription replaced another; the old one may still be billing' }]);
 });
 
-test('an account Shortline paused cannot add payment details', async () => {
+test('an account Tabulary paused cannot add payment details', async () => {
   const h = await makeHarness({ now: () => NOW });
   const a = await account(h);
   await setPaused(h.billing.deps, a.o.accountId, true);
@@ -858,7 +858,7 @@ test('a plan given by the operator is remembered through a pause in the account�
   expect(await remembered()).toBe(true);
   // Nothing of it is a notice, which the clock removes after 400 days.
   expect((await h.pool.query('select count(*)::int as n from core.billing_notices where account_id = $1', [a.o.accountId])).rows).toEqual([{ n: 0 }]);
-  // While it is paused the provider says a plan of the account's is active: the plan and cap Shortline gave are kept.
+  // While it is paused the provider says a plan of the account's is active: the plan and cap Tabulary gave are kept.
   const sub = await subscribeElsewhere(h, a.o.accountId);
   expect(await applySubscription(h.billing.deps, a.o.accountId, (await h.provider.subscription(sub))!)).toBe('paused');
   expect(await a.state()).toEqual({ state: 'paused', plan: 'farm', why: 'operator' });
@@ -1026,7 +1026,7 @@ test('the way back unpaid ends a checkout only when its marker is the account’
   expect(await claimOf(h, a.o.accountId)).toEqual({ checkout_id: null, checkout_at: null });
 });
 
-test('a plan given by Shortline that gains a subscription that charges is logged', async () => {
+test('a plan given by Tabulary that gains a subscription that charges is logged', async () => {
   const h = await makeHarness({ now: () => NOW });
   const a = await account(h);
   const l = logging(h);
@@ -1038,7 +1038,7 @@ test('a plan given by Shortline that gains a subscription that charges is logged
   l.logged.length = 0;
   await confirmCheckout(l.deps, a.me, { checkout: id });
   expect(await a.state()).toMatchObject({ state: 'comp' });
-  expect(l.logged.map((e) => e.message)).toContain('a plan given by Shortline now has a subscription that charges');
+  expect(l.logged.map((e) => e.message)).toContain('a plan given by Tabulary now has a subscription that charges');
 });
 
 test('presses of Add payment details are limited to ten an hour for an account, with a plain refusal; other accounts are not held', async () => {

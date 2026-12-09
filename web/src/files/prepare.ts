@@ -1,4 +1,4 @@
-import { FILE_KINDS, FILE_LIMITS, fileExtension } from '@shortline/shared/files';
+import { FILE_KINDS, FILE_LIMITS, fileExtension } from '@tabulary/shared/files';
 import { decodeImage, type Decoded } from './draw';
 
 /** The extensions of the kinds that are photos: the files worth decoding before they are sent. */

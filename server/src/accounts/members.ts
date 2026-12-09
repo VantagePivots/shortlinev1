@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { withTransaction, type Pool } from '../db.js';
 import { AppError } from '../errors.js';
-import { AUTH_MESSAGES } from '@shortline/shared/auth';
+import { AUTH_MESSAGES } from '@tabulary/shared/auth';
 import { isUuid, notFound } from '../lib/common.js';
 import { hashPassword } from '../auth/passwords.js';
 import { inviteExistsLetter, inviteLetter } from '../mail/letters.js';

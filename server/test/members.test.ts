@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { THROTTLE_LIMITS } from '@shortline/shared/auth';
+import { THROTTLE_LIMITS } from '@tabulary/shared/auth';
 import { trackHarnesses } from './harness.js';
 
 const makeHarness = trackHarnesses();
@@ -118,8 +118,8 @@ test('inviting an address that has an account elsewhere answers as for any addre
   expect(await h.mail.drain()).toBe(1);
   expect(h.mailer.sent).toMatchObject([{ to: 'other@example.com', subject: 'Someone tried to invite your address' }]);
   const text = h.mailer.sent[0]!.text;
-  expect(text).toContain('someone at Calaway Farms tried to invite this address to Shortline');
-  expect(text).toContain('already has a Shortline account');
+  expect(text).toContain('someone at Calaway Farms tried to invite this address to Tabulary');
+  expect(text).toContain('already has a Tabulary account');
   expect(text).toContain('one address belongs to one account');
   expect(text).toContain('nothing has changed');
   expect(text).not.toMatch(/accept-invite|token=/);

@@ -4,7 +4,7 @@ import { StrictMode } from 'react';
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { AUTH_MESSAGES } from '@shortline/shared/auth';
+import { AUTH_MESSAGES } from '@tabulary/shared/auth';
 import { App } from '../App';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
 import { WAIT_ASKS, WAIT_EVERY_MS } from './AccountPage';
@@ -47,7 +47,7 @@ test('a trial: the plan, the records used, the days left, the plans to choose fr
     [true, 'Starter: 5,000 records, $29 a month (your plan)'], [false, 'Farm: 25,000 records, $59 a month'], [false, 'Operation: 100,000 records, $119 a month']]);
   expect(screen.getByRole('link', { name: 'Account' })).toHaveAttribute('href', '/account');
   // The header's links, in order: the account's page stands before Sign out.
-  expect(Array.from(screen.getByRole('banner').querySelectorAll('a, button')).map((e) => e.textContent)).toEqual(['Shortline', 'Account', 'Sign out']);
+  expect(Array.from(screen.getByRole('banner').querySelectorAll('a, button')).map((e) => e.textContent)).toEqual(['Tabulary', 'Account', 'Sign out']);
   await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Account', level: 1 })).toHaveFocus());
 });
 
@@ -278,8 +278,8 @@ test.each([
   [billing({ state: 'paused', pausedWhy: 'unpaid', trialDaysLeft: null, hasPaymentDetails: true }), 'The account is paused because a payment failed and was not put right. Update the payment details to carry on; everything is still here.', ['Update payment details']],
   [billing({ state: 'paused', pausedWhy: 'trial', trialDaysLeft: null }), 'Your trial has ended, so the account is paused. Add payment details to carry on; everything is still here.', ['Add payment details for Starter']],
   [billing({ state: 'paused', pausedWhy: 'ended', trialDaysLeft: null, hasPaymentDetails: true }), 'Your plan has ended, so the account is paused. Add payment details to carry on; everything is still here.', ['Add payment details for Starter']],
-  [billing({ state: 'paused', pausedWhy: 'operator', trialDaysLeft: null, hasPaymentDetails: true }), 'Shortline has paused this account. Write to support@shortline.example about it; everything is still here.', []],
-  [billing({ state: 'comp', plan: 'farm', trialDaysLeft: null }), 'Your Farm plan was set for you by Shortline. There is nothing to pay.', []],
+  [billing({ state: 'paused', pausedWhy: 'operator', trialDaysLeft: null, hasPaymentDetails: true }), 'Tabulary has paused this account. Write to support@tabulary.example about it; everything is still here.', []],
+  [billing({ state: 'comp', plan: 'farm', trialDaysLeft: null }), 'Your Farm plan was set for you by Tabulary. There is nothing to pay.', []],
   [billing({ state: 'active', trialDaysLeft: null, endsOn: '2027-01-06', hasPaymentDetails: true }), 'Your Starter plan is paid until 2027-01-06 and will not renew. After that day the account is paused until payment details are added.', ['Change plan', 'Payment details and invoices']],
   [billing({ state: 'active', trialDaysLeft: null, startsOn: '2027-01-06', hasPaymentDetails: true }), 'Your Starter plan starts on 2027-01-06. You will not be charged before then.', ['Change plan', 'Payment details and invoices']],
   [billing({ state: 'active', trialDaysLeft: null, startsOn: '2027-01-06', endsOn: '2027-01-06', hasPaymentDetails: true }), 'Your Starter plan was cancelled before it started, so you will not be charged. After 2027-01-06 the account is paused until payment details are added.', ['Change plan', 'Payment details and invoices']],
@@ -396,7 +396,7 @@ test('a checkout refused because the plan turned out to be paid reads the accoun
 });
 
 describe('after Change plan', () => {
-  const MARK = 'shortline.portal';
+  const MARK = 'tabulary.portal';
   const farmPaid = billing({ ...paid, plan: 'farm', usage: usage(3_412, 25_000) });
   const statusText = () => screen.getByRole('status', { name: 'Payment' }).textContent;
 
@@ -585,16 +585,16 @@ describe('the Password part', () => {
     expect(button).not.toHaveAttribute('aria-disabled');
     expect(field('New password')).toHaveValue('short');
 
-    gate('POST /api/account/password').after = { status: 503, body: { error: { code: 'busy', message: 'Shortline is busy. Try again in a moment.' } } };
+    gate('POST /api/account/password').after = { status: 503, body: { error: { code: 'busy', message: 'Tabulary is busy. Try again in a moment.' } } };
     await user.click(button);
     gate('POST /api/account/password').release();
     const part = within(screen.getByRole('region', { name: 'Password' }));
     const first = await part.findByRole('alert');
-    expect(first).toHaveTextContent('Shortline is busy. Try again in a moment.');
+    expect(first).toHaveTextContent('Tabulary is busy. Try again in a moment.');
     await user.click(button);
     gate('POST /api/account/password').release();
     await vi.waitFor(() => expect(part.getByRole('alert')).not.toBe(first));
-    expect(part.getByRole('alert')).toHaveTextContent('Shortline is busy. Try again in a moment.');
+    expect(part.getByRole('alert')).toHaveTextContent('Tabulary is busy. Try again in a moment.');
     expect(field('Current password')).toHaveValue('the right one');
     expect(field('New password')).toHaveValue('short');
     expect(button).toHaveFocus();

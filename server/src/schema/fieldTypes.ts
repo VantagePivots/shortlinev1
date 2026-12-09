@@ -1,5 +1,5 @@
-import type { FieldType, PlainFieldType } from '@shortline/shared';
-import { PLAIN_FIELD_TYPES, isCalculatedFieldType, isPlainFieldType } from '@shortline/shared/formula';
+import type { FieldType, PlainFieldType } from '@tabulary/shared';
+import { PLAIN_FIELD_TYPES, isCalculatedFieldType, isPlainFieldType } from '@tabulary/shared/formula';
 import { linkConstraintName, qualified, quoteIdent } from '../tenant/names.js';
 
 /** Postgres column definition for each plain field type. Fixed text, never built from customer input. */

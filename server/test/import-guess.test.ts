@@ -1,4 +1,4 @@
-import { IMPORT_LIMITS, IMPORT_MESSAGES, type ImportField } from '@shortline/shared/import';
+import { IMPORT_LIMITS, IMPORT_MESSAGES, type ImportField } from '@tabulary/shared/import';
 import type { ImportCell } from '../src/import/cells.js';
 import { checkName } from '../src/lib/common.js';
 import { MAX_OPTION_LENGTH, MAX_OPTIONS } from '../src/schema/service.js';

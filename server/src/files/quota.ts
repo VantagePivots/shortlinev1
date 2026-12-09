@@ -1,6 +1,6 @@
 // How many bytes of files an account may hold: the server's configured quota, and for an account that has never paid
 // (a trial, or one paused because its trial ended) no more than the trial's own limit, so a free account cannot fill the disk.
-import { STORAGE_FULL, STORAGE_FULL_TRIAL, TRIAL_FILE_QUOTA_BYTES } from '@shortline/shared/files';
+import { STORAGE_FULL, STORAGE_FULL_TRIAL, TRIAL_FILE_QUOTA_BYTES } from '@tabulary/shared/files';
 import { billingOf } from '../billing/standing.js';
 import type { Config } from '../config.js';
 import type { Queryable } from '../schema/load.js';

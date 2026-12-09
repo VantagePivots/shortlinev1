@@ -21,11 +21,11 @@ afterEach(async () => {
   for (const dir of temp.splice(0)) await rm(dir, { recursive: true, force: true });
   for (const s of scratches.splice(0)) { const c = new pg.Client({ connectionString: s.admin }); await c.connect(); await c.query(`drop database if exists ${s.name} with (force)`); await c.end(); }
 });
-const tempDir = async () => { const d = await mkdtemp(join(tmpdir(), 'shortline-backup-')); temp.push(d); return d; };
-const ADMIN = process.env.TEST_DATABASE_URL ?? 'postgres://shortline:shortline@localhost:5432/shortline';
+const tempDir = async () => { const d = await mkdtemp(join(tmpdir(), 'tabulary-backup-')); temp.push(d); return d; };
+const ADMIN = process.env.TEST_DATABASE_URL ?? 'postgres://tabulary:tabulary@localhost:5432/tabulary';
 /** An empty, migrated database beside the harness's own, dropped after the test. */
 async function scratch(h: Harness): Promise<{ url: string; pool: pg.Pool }> {
-  const name = `shortline_test_restore_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const name = `tabulary_test_restore_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   await h.pool.query(`create database ${name}`);
   scratches.push({ name, admin: ADMIN });
   const url = new URL(ADMIN); url.pathname = `/${name}`;
@@ -310,7 +310,7 @@ test('a restore is refused at another version, and leaves nothing when it fails 
     const empty = await wholeDatabase(target.pool);
     // Another version: a migration the backup never saw.
     await target.pool.query("insert into public.schema_migrations (name) values ('999_later.sql')");
-    await expect(restoreAccount({ from: dir, databaseUrl: target.url, filesDir: null })).rejects.toThrow(/^This backup was made at another version of Shortline: .*999_later\.sql/);
+    await expect(restoreAccount({ from: dir, databaseUrl: target.url, filesDir: null })).rejects.toThrow(/^This backup was made at another version of Tabulary: .*999_later\.sql/);
     await target.pool.query("delete from public.schema_migrations where name = '999_later.sql'");
     // Half way: the account's rows and its first table are in when the database refuses its second (pg_restore makes
     // tables in name order, so the one refused is the one whose name sorts last), and says how many it already holds.
@@ -376,7 +376,7 @@ test('a backup cut short or edited is refused, and so is one whose people alread
     await refused(dir, 'This backup is damaged: a row of core.apps refers to a row of core.accounts that is not in it.');
     dir = await fresh();
     await writeFile(join(dir, 'manifest.json'), (await readFile(join(dir, 'manifest.json'), 'utf8')).slice(0, 40));
-    await refused(dir, 'This is not a backup Shortline can read: its manifest.json is damaged.');
+    await refused(dir, 'This is not a backup Tabulary can read: its manifest.json is damaged.');
     // Someone of the account already has an account in the target.
     await target.pool.query("insert into core.accounts (id, name) values ('00000000-0000-4000-8000-000000000001', 'Other')");
     await target.pool.query("insert into core.users (id, account_id, email) values ('00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000001', 'A@example.com')");
@@ -415,7 +415,7 @@ test('a backup whose manifest names a stored file wrongly is refused, and one th
       said[why] = `${err instanceof RestoreRefused ? 'refused' : 'not refused'}: ${(err as Error | undefined)?.message}`;
       expect([why, await wholeDatabase(target.pool), await readdir(out)]).toEqual([why, empty, []]);
     }
-    expect(said).toEqual(Object.fromEntries(bad.map(([why]) => [why, 'refused: This is not a backup Shortline can read: its manifest.json is damaged.'])));
+    expect(said).toEqual(Object.fromEntries(bad.map(([why]) => [why, 'refused: This is not a backup Tabulary can read: its manifest.json is damaged.'])));
     // The control: a backup whose manifest names a file and its thumbnail by their lower-case ids is read and restored.
     const dir = await fresh();
     const keys = await keysOf(dir);
@@ -446,9 +446,9 @@ test('old backups are removed after their days, but never an account’s newest'
 });
 
 test('the database password reaches the tools only in their environment, and never an error', async () => {
-  expect(connectionFor('postgres://ops:s3cret%21pw@db.example:5433/shortline?sslmode=require')).toEqual({ url: 'postgres://ops@db.example:5433/shortline?sslmode=require', password: 's3cret!pw' });
-  expect(connectionFor('postgres://ops@db.example/shortline?password=s3cret')).toEqual({ url: 'postgres://ops@db.example/shortline', password: 's3cret' });
-  expect(connectionFor('postgres://ops@db.example/shortline')).toEqual({ url: 'postgres://ops@db.example/shortline', password: null });
+  expect(connectionFor('postgres://ops:s3cret%21pw@db.example:5433/tabulary?sslmode=require')).toEqual({ url: 'postgres://ops@db.example:5433/tabulary?sslmode=require', password: 's3cret!pw' });
+  expect(connectionFor('postgres://ops@db.example/tabulary?password=s3cret')).toEqual({ url: 'postgres://ops@db.example/tabulary', password: 's3cret' });
+  expect(connectionFor('postgres://ops@db.example/tabulary')).toEqual({ url: 'postgres://ops@db.example/tabulary', password: null });
   expect(redact('failed for a/b:c, given as a%2Fb%3Ac', 'a/b:c')).toBe('failed for [password], given as [password]');
   const h = await makeHarness();
   const a = await farm(h, 'a@example.com', ['JD 8245R']);
@@ -582,7 +582,7 @@ test('the two commands: one line a table, a last line of what was made, and exit
   const a = await farm(h, 'a@example.com', ['JD 8245R']);
   const here = await tempDir();
   const tsx = join(process.cwd(), '..', 'node_modules', '.bin', 'tsx');
-  const env = { ...process.env, DATABASE_URL: h.databaseUrl, FILES_DIR: h.filesDir, PUBLIC_URL: 'http://localhost:5173', SHORTLINE_DEV: '', PAYMENTS: 'standin', INIT_CWD: here };
+  const env = { ...process.env, DATABASE_URL: h.databaseUrl, FILES_DIR: h.filesDir, PUBLIC_URL: 'http://localhost:5173', TABULARY_DEV: '', PAYMENTS: 'standin', INIT_CWD: here };
   const run = (script: string, args: string[]) => new Promise<{ code: number; out: string[]; err: string }>((done) => {
     execFile(tsx, [`src/ops/${script}.ts`, ...args], { env, encoding: 'utf8' }, (error, stdout, stderr) =>
       done({ code: error ? Number(error.code ?? 1) : 0, out: stdout.trim().split('\n'), err: stderr }));

@@ -1,6 +1,6 @@
 // An app's automations, their tables and runs, for the automation tests: Loads, Farm Units, Work Orders, Equipment and
 // Service History, with automations that between them use every trigger and every action.
-import type { AutomationDef, AutomationSummary, AutomationView, RunEntry, TableDef } from '@shortline/shared';
+import type { AutomationDef, AutomationSummary, AutomationView, RunEntry, TableDef } from '@tabulary/shared';
 import { loads } from '../forms/fixtures';
 import { equipment, farmUnits, workOrders } from '../reports/fixtures';
 import { field } from '../tables/fixtures';
@@ -29,13 +29,13 @@ export const overdue: AutomationDef = { id: 'au3', appId: 'app1', tableId: 't20'
   trigger: { kind: 'schedule', repeat: { every: 'day' }, at: '06:00', each: true },
   filter: { match: 'all', conditions: [{ fieldId: 'f_due', op: 'before', value: { period: 'today' } }, { fieldId: 'f_status', op: 'isNot', value: 'Done' }] },
   actions: [{ id: 'ac1', kind: 'email', to: [{ kind: 'address', address: 'foreman@example.com' }], subject: 'Overdue: {Title}', body: 'Machine: {Equipment}\nDue: {Due}' }] };
-/** The same automation as Shortline leaves it after 20 failed runs in a row: off, for failures. */
+/** The same automation as Tabulary leaves it after 20 failed runs in a row: off, for failures. */
 export const overdueTurnedOff: AutomationDef = { ...overdue, enabled: false, offReason: 'failures' };
 /** A record is changed (its status), turned off by a person: an email to the address in a field of the record. */
 export const statusChanged: AutomationDef = { id: 'au4', appId: 'app1', tableId: 't20', version: 2, offReason: null, name: 'Tell the foreman of a new status', enabled: false,
   trigger: { kind: 'changed', fieldIds: ['f_status'] }, filter: none,
   actions: [{ id: 'ac1', kind: 'email', to: [{ kind: 'field', fieldId: 'f_foreman' }], subject: '{Title} is now {Status}', body: 'Machine: {Equipment}' }] };
-/** A date in a record arrives (two days before it is due), turned off by Shortline after failing again and again. */
+/** A date in a record arrives (two days before it is due), turned off by Tabulary after failing again and again. */
 export const dueSoon: AutomationDef = { id: 'au5', appId: 'app1', tableId: 't20', version: 3, offReason: 'failures', name: 'Work orders due soon', enabled: false,
   trigger: { kind: 'date', fieldId: 'f_due', days: -2, at: '07:00' }, filter: { match: 'all', conditions: [{ fieldId: 'f_done', op: 'notChecked', value: null }] },
   actions: [{ id: 'ac1', kind: 'email', to: [{ kind: 'address', address: 'shop@example.com' }, { kind: 'field', fieldId: 'f_foreman' }],
@@ -48,7 +48,7 @@ export const view = (automation: AutomationDef): AutomationView =>
 const summary = (a: AutomationDef, tableName: string, extra: Partial<AutomationSummary> = {}): AutomationSummary =>
   ({ id: a.id, tableId: a.tableId, tableName, name: a.name, trigger: a.trigger.kind, enabled: a.enabled, offReason: a.offReason, failedInARow: 0, ...extra });
 /**
- * The section's list: on; on with its last three runs failed; turned off by Shortline after 20 failed runs. au3's summary
+ * The section's list: on; on with its last three runs failed; turned off by Tabulary after 20 failed runs. au3's summary
  * is that of `overdueTurnedOff`; `overdue` itself is on.
  */
 export const summaries: AutomationSummary[] = [summary(addNet, 'Loads'), summary(closeDone, 'Work Orders', { failedInARow: 3 }),

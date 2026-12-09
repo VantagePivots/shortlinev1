@@ -4,7 +4,7 @@
 // Every part is held to a limit while it inflates, and a cell, a line and the whole are bounded as they are read, so a
 // crafted file is refused in words before it can take the server's memory. A formula is never worked out: the value
 // the spreadsheet kept with it is read.
-import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
+import { IMPORT_LIMITS, IMPORT_MESSAGES } from '@tabulary/shared/import';
 import { AppError } from '../errors.js';
 import { cellText, type ImportCell, isBlankLine, type ReadPace, refuse, type SheetLine } from './cells.js';
 import type { OpenSheet } from './sheet.js';

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { AttachmentValue, CellValue } from '@shortline/shared';
-import { FILE_KIND_REFUSED, FILE_LIMITS, FILE_TOO_LARGE, mayBeAttached, TOO_MANY_FILES } from '@shortline/shared/files';
+import type { AttachmentValue, CellValue } from '@tabulary/shared';
+import { FILE_KIND_REFUSED, FILE_LIMITS, FILE_TOO_LARGE, mayBeAttached, TOO_MANY_FILES } from '@tabulary/shared/files';
 import { failureMessage, mayGoThroughAgain } from '../tables/saveFailure';
 import { filesOf } from '../tables/values';
 import { uploadPath } from './api';

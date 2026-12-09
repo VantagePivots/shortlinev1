@@ -1,7 +1,7 @@
 import {
   displayText, filesOf, isCalculated, isFilesValue, isLinkValue, isSimpleValue, nameFieldOf, offersRequired, recordNameField, sameValue, toWire, valueKind,
 } from './values';
-import type { FieldDef, TableDef } from '@shortline/shared';
+import type { FieldDef, TableDef } from '@tabulary/shared';
 import { field, formula, machines, orders } from './fixtures';
 
 const byId = (id: string) => [...orders.fields, ...machines.fields].find((f) => f.id === id)!;

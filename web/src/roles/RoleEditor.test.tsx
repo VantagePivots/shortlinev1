@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { App } from '../App';
 import { mockApi, mockApiGated, mockApiHolding, renderApp } from '../test-utils';
 import { EQ, F, WO, machines, roleRoutes, shopCrew, workOrders } from './fixtures';

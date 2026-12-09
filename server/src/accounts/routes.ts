@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import type { SiteState } from '@shortline/shared/site';
+import type { SiteState } from '@tabulary/shared/site';
 import { AppError } from '../errors.js';
 import { emailField, nameField, parse, passwordField, setSessionCookie } from '../auth/routes.js';
 import type { AuthDeps } from '../auth/service.js';

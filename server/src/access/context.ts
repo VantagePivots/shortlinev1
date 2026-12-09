@@ -1,7 +1,7 @@
-import type { Me, RoleBody, TableDef } from '@shortline/shared';
-import type { PausedWhy } from '@shortline/shared/billing';
-import { todayIn } from '@shortline/shared/forms';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import type { Me, RoleBody, TableDef } from '@tabulary/shared';
+import type { PausedWhy } from '@tabulary/shared/billing';
+import { todayIn } from '@tabulary/shared/forms';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { AppError } from '../errors.js';
 import { personNameSql } from '../accounts/people.js';
 import { accountTimeZone } from '../accounts/timeZone.js';

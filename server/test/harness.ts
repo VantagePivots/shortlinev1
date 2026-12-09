@@ -20,7 +20,7 @@ import { RecordStore } from '../src/records/store.js';
 import { ReadGate } from '../src/records/readGate.js';
 import { HealthCheck } from '../src/health.js';
 
-const DEFAULT_TEST_DATABASE_URL = 'postgres://shortline:shortline@localhost:5432/shortline';
+const DEFAULT_TEST_DATABASE_URL = 'postgres://tabulary:tabulary@localhost:5432/tabulary';
 
 export interface Harness {
   pool: Pool;
@@ -130,14 +130,14 @@ export interface HarnessOptions {
 
 export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
   const adminUrl = process.env.TEST_DATABASE_URL ?? DEFAULT_TEST_DATABASE_URL;
-  const dbName = `shortline_test_${randomBytes(6).toString('hex')}`;
+  const dbName = `tabulary_test_${randomBytes(6).toString('hex')}`;
 
   const admin = createPool(adminUrl);
   const endAdmin = endWhenClosed(admin);
   // Made only once the pool exists, and inside the cleanup, so a harness that cannot start leaves no folder behind.
   let made: string | undefined;
   try {
-    made = await mkdtemp(join(tmpdir(), 'shortline-files-'));
+    made = await mkdtemp(join(tmpdir(), 'tabulary-files-'));
     await admin.query(`create database ${dbName}`);
   } catch (err) {
     if (made) await rm(made, { recursive: true, force: true });
@@ -171,7 +171,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
     endPool = endWhenClosed(pool);
     const mailer = new MemoryMailer();
     const config = loadConfig({
-      DATABASE_URL: url.toString(), PUBLIC_URL: 'http://localhost:5173', SHORTLINE_DEV: opts.devMode === false ? '' : '1',
+      DATABASE_URL: url.toString(), PUBLIC_URL: 'http://localhost:5173', TABULARY_DEV: opts.devMode === false ? '' : '1',
       FILES_DIR: filesDir, PAYMENTS: 'standin', ...(opts.trustProxy ? { TRUST_PROXY: '1' } : {}),
       ...(opts.accountFileQuotaBytes === undefined ? {} : { ACCOUNT_FILE_QUOTA_BYTES: String(opts.accountFileQuotaBytes) }),
     });

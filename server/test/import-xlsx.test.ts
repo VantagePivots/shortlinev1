@@ -1,7 +1,7 @@
 import { PassThrough, Readable } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
 import { crc32 } from 'node:zlib';
-import { IMPORT_LIMITS, IMPORT_MESSAGES as M } from '@shortline/shared/import';
+import { IMPORT_LIMITS, IMPORT_MESSAGES as M } from '@tabulary/shared/import';
 import { AppError } from '../src/errors.js';
 import type { ExportCell } from '../src/export/rows.js';
 import { writeXlsx } from '../src/export/xlsx.js';

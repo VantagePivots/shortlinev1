@@ -1,7 +1,7 @@
 // What a field delete does to its table's reports. Kept apart from the report service, which needs the schema service,
 // so that the schema service can call this without the two importing each other (as forms/lacking.ts is).
-import type { ReportBody } from '@shortline/shared';
-import { reportFieldUses, reportsUseField } from '@shortline/shared/reports';
+import type { ReportBody } from '@tabulary/shared';
+import { reportFieldUses, reportsUseField } from '@tabulary/shared/reports';
 import type { PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 

@@ -1,8 +1,8 @@
 import { StrictMode, useState } from 'react';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { AttachmentValue } from '@shortline/shared';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import type { AttachmentValue } from '@tabulary/shared';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { ApiFailure } from '../api/client';
 import { field } from '../tables/fixtures';
 import { AttachmentInput } from './AttachmentInput';
@@ -79,8 +79,8 @@ test('a failed upload stays in the list and Try again sends the same file', asyn
   await vi.waitFor(() => expect(sends).toHaveLength(1));
   sends[0]!.progress(19_456, 20_480);
   expect(await within(group()).findByText('95%')).toBeInTheDocument();
-  sends[0]!.fail(new ApiFailure('invalid', "Can't reach Shortline. Check your connection and try again."));
-  expect(await within(group()).findByText("Not uploaded. Can't reach Shortline. Check your connection and try again.")).toBeInTheDocument();
+  sends[0]!.fail(new ApiFailure('invalid', "Can't reach Tabulary. Check your connection and try again."));
+  expect(await within(group()).findByText("Not uploaded. Can't reach Tabulary. Check your connection and try again.")).toBeInTheDocument();
   expect(screen.getByLabelText('Running')).toHaveTextContent('false');
   expect(listed()).toEqual(['Open kept.jpg']);
   await user.click(within(group()).getByRole('button', { name: 'Try again ticket.jpg' }));

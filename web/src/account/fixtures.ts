@@ -1,5 +1,5 @@
-import type { AccountBilling, Standing, Usage } from '@shortline/shared/billing';
-import { capLevel } from '@shortline/shared/plans';
+import type { AccountBilling, Standing, Usage } from '@tabulary/shared/billing';
+import { capLevel } from '@tabulary/shared/plans';
 
 // An account's standing and its billing as the server sends them.
 

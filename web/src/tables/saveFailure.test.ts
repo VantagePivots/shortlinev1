@@ -1,14 +1,14 @@
 import { ApiFailure } from '../api/client';
 import { act, renderHook } from '@testing-library/react';
-import { NOT_ON_FORM } from '@shortline/shared/forms';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { NOT_ON_FORM } from '@tabulary/shared/forms';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import {
   FORM_CHANGED, RECORD_FIELDS_CHANGED, failureMessage, formChangedUnder, listNames, mayGoThroughAgain, maySendAgain, RECORD_CHANGED, saveFailure, saveOffer, useSaveFailure,
   type SaveFailure, type SaveOffer,
 } from './saveFailure';
 
 const BUSY = 'Someone else is changing this app. Try again.';
-const OFFLINE = "Can't reach Shortline. Check your connection and try again.";
+const OFFLINE = "Can't reach Tabulary. Check your connection and try again.";
 const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
 const FORBIDDEN = "You don't have access to this app";
 

@@ -1,4 +1,4 @@
-import type { FormulaConfig } from '@shortline/shared';
+import type { FormulaConfig } from '@tabulary/shared';
 import { addField, createTable, deleteField, getTable, setLabelField, updateField } from '../src/schema/service.js';
 import { trackHarnesses } from './harness.js';
 import { buildYard, seedYard, type Yard } from './yard.js';

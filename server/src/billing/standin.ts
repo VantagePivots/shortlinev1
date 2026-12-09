@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { PLAN_IDS, isPlanId, planOf, priceText, type PlanId } from '@shortline/shared/plans';
+import { PLAN_IDS, isPlanId, planOf, priceText, type PlanId } from '@tabulary/shared/plans';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import {
   BadDelivery, CHECKOUT_MARK, ProviderDown, TRIAL_END_LEAD_HOURS, signatureFor, signedBy,
   type CheckoutRequest, type PaymentProvider, type ProviderCheckout, type ProviderEvent, type ProviderSubscription,
 } from './provider.js';
 
-// A payment provider of Shortline's own for development and tests: it takes no card and charges nothing. It keeps its
+// A payment provider of Tabulary's own for development and tests: it takes no card and charges nothing. It keeps its
 // checkouts, subscriptions and portal visits in `core.standin`, serves two plain pages a person can click through, and
 // tells what it did the way a provider does, as signed deliveries. A checkout of its can be paid until the moment it
 // was told to close at, or until it is ended, and never after, as the real provider's. It grants paid plans with no
@@ -50,7 +50,7 @@ function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
 
-const PAGE_TEXT = 'This page stands in for the payment provider while Shortline is being developed and tested. No card is asked for and nothing is charged.';
+const PAGE_TEXT = 'This page stands in for the payment provider while Tabulary is being developed and tested. No card is asked for and nothing is charged.';
 const CLOSED_TEXT = 'This payment page has closed. Nothing was charged.';
 
 interface Button { value: string; label: string }
@@ -89,7 +89,7 @@ function pageHtml(lines: string[], buttons: Button[]): string {
 
 /** The buttons of a portal's page: none but the way back once there is no subscription left to change. */
 function portalButtons(sub: SubscriptionBody | null): Button[] {
-  const back = { value: 'back', label: 'Back to Shortline' };
+  const back = { value: 'back', label: 'Back to Tabulary' };
   if (!sub || sub.status === 'ended') return [back];
   return [
     ...PLAN_IDS.filter((id) => id !== sub.plan).map((id) => ({ value: `move:${id}`, label: `Move to ${planOf(id).name}` })),
@@ -267,7 +267,7 @@ export class StandinProvider implements PaymentProvider {
       if (!row) return null;
       const plan = planOf(row.body.plan);
       // Closed unpaid, it offers nothing but the way back, as the provider's own closed page does.
-      if (!row.body.paid && !this.isOpen(row.body)) return pageHtml([CLOSED_TEXT], [{ value: 'leave', label: 'Back to Shortline' }]);
+      if (!row.body.paid && !this.isOpen(row.body)) return pageHtml([CLOSED_TEXT], [{ value: 'leave', label: 'Back to Tabulary' }]);
       const first = row.body.trialEnd ? [`The first payment is taken on ${row.body.trialEnd.slice(0, 10)}; nothing is taken before then.`] : [];
       return pageHtml([row.body.email, ...first], [
         { value: 'pay', label: `Pay for ${plan.name}, ${priceText(plan.monthlyCents)} a month` },

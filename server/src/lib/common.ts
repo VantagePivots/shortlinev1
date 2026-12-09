@@ -1,5 +1,5 @@
-import type { FieldConfig, FieldDef, FieldType } from '@shortline/shared';
-import { LONE_SURROGATE } from '@shortline/shared/files';
+import type { FieldConfig, FieldDef, FieldType } from '@tabulary/shared';
+import { LONE_SURROGATE } from '@tabulary/shared/files';
 import { AppError } from '../errors.js';
 
 const MAX_NAME = 80;
@@ -53,7 +53,7 @@ export function isUuid(id: unknown): id is string {
 }
 
 /** A number cell as text: up to 15 whole digits and 6 decimals (the shared rule). */
-export { NUMBER_TEXT as NUMBER_PATTERN } from '@shortline/shared/formula';
+export { NUMBER_TEXT as NUMBER_PATTERN } from '@tabulary/shared/formula';
 
 export const notFound = (): AppError => new AppError('not_found', 'Not found');
 /** A clash with a design change made at the same time by someone else; trying again works once that change is done. */

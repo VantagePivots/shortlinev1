@@ -1,8 +1,8 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
-import { IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { IMPORT_MESSAGES, type ImportView } from '@tabulary/shared/import';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { App } from '../App';
 import { loads } from '../forms/fixtures';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
@@ -847,7 +847,7 @@ test('a check that passes after its page was left is kept, and moves nobody from
   const user = userEvent.setup();
   await screen.findByRole('heading', { name: 'Match columns' });
   await user.click(screen.getByRole('button', { name: 'Check' }));
-  await user.click(screen.getByRole('link', { name: 'Shortline' }));
+  await user.click(screen.getByRole('link', { name: 'Tabulary' }));
   expect(await screen.findByRole('heading', { name: 'Your apps' })).toBeInTheDocument();
   gate('POST /api/imports/imp1/check').release();
   await vi.waitFor(() => expect(client.getQueryData<ImportView>(importKey('imp1'))?.state).toBe('checked'));
@@ -1177,7 +1177,7 @@ describe('the match in the making, kept by the tab', () => {
   });
 
   test('what was kept in the form used before, which may hold the columns\' names, is dropped when met, not put back', async () => {
-    sessionStorage.setItem('shortline.importChoices.imp1', JSON.stringify({ source: sourceKey(loadsImport), choices: { entries: [{ column: 6, fieldId: 'f_notes', by: null }] } }));
+    sessionStorage.setItem('tabulary.importChoices.imp1', JSON.stringify({ source: sourceKey(loadsImport), choices: { entries: [{ column: 6, fieldId: 'f_notes', by: null }] } }));
     mockApi(base);
     renderApp(<App />, '/imports/imp1', testClient());
     await screen.findByRole('heading', { name: 'Match columns' });

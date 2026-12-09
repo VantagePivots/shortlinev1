@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import multipart, { type Multipart } from '@fastify/multipart';
-import { FILE_LIMITS, STORE_UNAVAILABLE, UPLOADS_BUSY, type FileKind, cleanFileName, isTextKind, nameForKind, textContentType } from '@shortline/shared/files';
+import { FILE_LIMITS, STORE_UNAVAILABLE, UPLOADS_BUSY, type FileKind, cleanFileName, isTextKind, nameForKind, textContentType } from '@tabulary/shared/files';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool } from '../db.js';
 import { AppError, TooLargeError } from '../errors.js';

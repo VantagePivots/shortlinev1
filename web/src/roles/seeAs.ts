@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import type { Person } from '@shortline/shared';
-import { SEE_AS_HEADER } from '@shortline/shared/roles';
+import type { Person } from '@tabulary/shared';
+import { SEE_AS_HEADER } from '@tabulary/shared/roles';
 
 /**
  * A designer seeing an app as one of its roles: the app and the role, the person `is me` stands for (null: the designer
@@ -18,7 +18,7 @@ export interface EndedSeeing { appId: string; appName: string; roleName: string 
  */
 export interface SeeAsState { seeing: SeeingAs | null; endings: number; endedApp: string | null; ended: EndedSeeing | null; announcements: number }
 
-const KEY = 'shortline.seeAs';
+const KEY = 'tabulary.seeAs';
 
 // The tab's sessionStorage is where it is kept, so a reload keeps it and another tab does not start with it. Where the
 // browser refuses the storage, it is kept for this page only.
@@ -82,7 +82,7 @@ function save(next: SeeingAs | null): void {
 }
 
 /**
- * What the app is being seen as, for this tab: kept in sessionStorage (`shortline.seeAs`), so a reload keeps it and
+ * What the app is being seen as, for this tab: kept in sessionStorage (`tabulary.seeAs`), so a reload keeps it and
  * another tab does not have it.
  */
 export const seeAs = {

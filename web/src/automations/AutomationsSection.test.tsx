@@ -2,8 +2,8 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { useRef } from 'react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient } from '@tanstack/react-query';
-import type { AutomationSummary } from '@shortline/shared';
-import { checkAutomation, RUN_MESSAGES, TRIGGER_KINDS } from '@shortline/shared/automations';
+import type { AutomationSummary } from '@tabulary/shared';
+import { checkAutomation, RUN_MESSAGES, TRIGGER_KINDS } from '@tabulary/shared/automations';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { appAutomationsPath, automationKey, automationPath, automationsKey, editAutomationPage, newAutomationPage, runLogPage, runsKey, runsPath } from './api';
 import { AutomationsSection, arrivedFromAutomation, automationDeleteQuestion, SAVED_AUTOMATION, stateText } from './AutomationsSection';

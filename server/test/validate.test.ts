@@ -1,4 +1,4 @@
-import type { FieldDef, FieldType } from '@shortline/shared';
+import type { FieldDef, FieldType } from '@tabulary/shared';
 import { checkFileIds, checkValue, isMissingInput, validateRecordInput } from '../src/records/validate.js';
 
 const F = (id: string, type: FieldType, extra: Partial<FieldDef> = {}): FieldDef =>

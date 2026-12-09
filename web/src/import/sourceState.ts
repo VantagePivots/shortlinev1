@@ -1,4 +1,4 @@
-import type { CsvSeparator } from '@shortline/shared/import';
+import type { CsvSeparator } from '@tabulary/shared/import';
 
 /**
  * What an import's page knows about the source the server holds for it, as one state changed by one function (`next`).

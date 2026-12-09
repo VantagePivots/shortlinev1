@@ -203,7 +203,7 @@ test('its pages work with no script, at a thumb’s size, and escape what they a
   expect(page).toContain('<meta name="viewport" content="width=device-width, initial-scale=1">');
   expect(page).toContain('<link rel="icon" href="data:,">');
   expect(page).toContain('<h1>Stand-in payment page</h1>');
-  expect(page).toContain('This page stands in for the payment provider while Shortline is being developed and tested. No card is asked for and nothing is charged.');
+  expect(page).toContain('This page stands in for the payment provider while Tabulary is being developed and tested. No card is asked for and nothing is charged.');
   expect(page).toContain('<button type="submit" name="do" value="pay">Pay for Starter, $29 a month</button>');
   expect(page).toContain('<button type="submit" name="do" value="leave">Go back without paying</button>');
   expect([page.includes('<script'), page.includes('<b>@example.com'), page.includes('&lt;b&gt;@example.com'), page.includes('min-height: 48px')]).toEqual([false, false, true, true]);
@@ -211,7 +211,7 @@ test('its pages work with no script, at a thumb’s size, and escape what they a
   const portal = await s.p.openPortal({ customerId: (await s.p.checkout(c.id))!.customerId!, returnUrl: 'http://localhost:5173/account' });
   expect(portal.url).toMatch(/^http:\/\/localhost:5173\/api\/standin\/portal\/sp_[0-9a-f-]{36}$/);
   const html = (await s.p.page('portal', portal.url.split('/').at(-1)!))!;
-  for (const name of ['Move to Farm', 'Move to Operation', 'The card fails', 'The card is put right', 'Stop the plan at the end of what is paid', 'Stop the plan now', 'Back to Shortline']) expect(html).toContain(`>${name}</button>`);
+  for (const name of ['Move to Farm', 'Move to Operation', 'The card fails', 'The card is put right', 'Stop the plan at the end of what is paid', 'Stop the plan now', 'Back to Tabulary']) expect(html).toContain(`>${name}</button>`);
   expect(html).not.toContain('Move to Starter');
   expect(html).toContain('<button type="submit" name="do" value="move:farm">Move to Farm</button>');
   expect(await s.p.page('checkout', 'sc_nope')).toBeNull();
@@ -235,7 +235,7 @@ test('a button pressed on its pages does what it names and says where the person
   expect(await s.p.press('portal', pid, 'stop:now')).toEqual({ to: portal.url });
   // With nothing left to change, the portal offers only the way back.
   const ended = (await s.p.page('portal', pid))!;
-  expect([ended.includes('Move to'), ended.includes('>Back to Shortline</button>')]).toEqual([false, true]);
+  expect([ended.includes('Move to'), ended.includes('>Back to Tabulary</button>')]).toEqual([false, true]);
   expect(await s.p.press('portal', pid, 'fix')).toBe('invalid');
   expect(s.told.map((e) => e.type)).toEqual(['checkout.completed', 'subscription.updated', 'payment.failed', 'subscription.ended']);
 });
@@ -255,7 +255,7 @@ test('a checkout can be paid until its time runs out or it is ended, and never a
   await expect(p.pay(late.id)).rejects.toThrow(`The stand-in's checkout ${late.id} can no longer be paid`);
   expect(await p.press('checkout', late.id, 'pay')).toBe('invalid');
   const closed = (await p.page('checkout', late.id))!;
-  expect([closed.includes('This payment page has closed. Nothing was charged.'), closed.includes('value="pay"'), closed.includes('<button type="submit" name="do" value="leave">Back to Shortline</button>')]).toEqual([true, false, true]);
+  expect([closed.includes('This payment page has closed. Nothing was charged.'), closed.includes('value="pay"'), closed.includes('<button type="submit" name="do" value="leave">Back to Tabulary</button>')]).toEqual([true, false, true]);
   expect(await p.press('checkout', late.id, 'leave')).toEqual({ to: 'http://localhost:5173/account?left=1' });
   expect((await s.h.pool.query("select count(*)::int as n from core.standin where kind = 'subscription'")).rows).toEqual([{ n: 0 }]);
   // Ended while open: closed at once, and ending it again or after its time changes nothing.

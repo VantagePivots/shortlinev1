@@ -1,4 +1,4 @@
-import type { RunPage } from '@shortline/shared';
+import type { RunPage } from '@tabulary/shared';
 import { authorize } from '../src/access/authorize.js';
 import { makeAutomations } from '../src/automations/start.js';
 import { RecordStore } from '../src/records/store.js';
@@ -51,7 +51,7 @@ test('the log and Run again over HTTP, for those who may design the app; the dev
   const nobody = as((await person(m, 'nobody@example.com')).cookie);
   const holder = await person(m, 'member@example.com', { name: 'Crew', tables: { [m.loads.id]: { add: true, change: true } } });
   const member = as(holder.cookie);
-  const seeing = (method: 'GET' | 'POST', url: string) => m.h.app.inject({ method, url, headers: { cookie: m.cookie, 'x-shortline-see-as': `${m.appId}/${holder.roleId}` } });
+  const seeing = (method: 'GET' | 'POST', url: string) => m.h.app.inject({ method, url, headers: { cookie: m.cookie, 'x-tabulary-see-as': `${m.appId}/${holder.roleId}` } });
   for (const [method, url] of [['GET', runs], ['POST', `${one}/again`]] as const) {
     const other = await stranger(method, url);
     expect([method, other.statusCode, other.json()]).toEqual([method, 404, notFound]);

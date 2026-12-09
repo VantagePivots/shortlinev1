@@ -306,7 +306,7 @@ describe('what a person may do in the app', () => {
 });
 
 describe('an apps list that could not be read', () => {
-  const busy = { status: 503, body: { error: { code: 'busy', message: 'Shortline is busy. Try again in a moment.' } } };
+  const busy = { status: 503, body: { error: { code: 'busy', message: 'Tabulary is busy. Try again in a moment.' } } };
   const home = { 'GET /api/apps/app1/home': { body: { reportIds: [], version: 1 } }, 'GET /api/apps/app1/reports': { body: [] } };
 
   test('says so with Try again, held while the list is read again; once it comes the owner has the design controls and focus is on the heading', async () => {
@@ -315,7 +315,7 @@ describe('an apps list that could not be read', () => {
     const user = userEvent.setup();
     gate('GET /api/apps').release();
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent(`${APPS_UNREAD} Shortline is busy. Try again in a moment.`);
+    expect(alert).toHaveTextContent(`${APPS_UNREAD} Tabulary is busy. Try again in a moment.`);
     // The tables are still shown, and no design control is drawn meanwhile.
     expect(await screen.findByRole('link', { name: 'Tractors' })).toBeInTheDocument();
     for (const name of ['New table', 'Delete app']) expect([name, screen.queryByRole('button', { name })]).toEqual([name, null]);

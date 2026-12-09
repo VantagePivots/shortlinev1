@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
-import type { FieldDef, LinkRef, LinkValue, Page, RecordDto } from '@shortline/shared';
+import type { FieldDef, LinkRef, LinkValue, Page, RecordDto } from '@tabulary/shared';
 import { api } from '../api/client';
 import { RetryButton } from './RetryButton';
 import { recordsPath } from './useRecords';

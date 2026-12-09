@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import type { AttachmentValue } from '@shortline/shared';
+import type { AttachmentValue } from '@tabulary/shared';
 import { authorize } from '../src/access/authorize.js';
 import { RecordStore, type StoreLog } from '../src/records/store.js';
 import { addField, deleteField, updateField } from '../src/schema/service.js';

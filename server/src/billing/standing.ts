@@ -1,10 +1,10 @@
 // What a person is told about their account: its state, its count against its cap, and the days of a trial or a grace
 // that are left. Every number and date is worked out here, in the account's time zone, and only drawn by the browser.
-import type { Me } from '@shortline/shared';
-import { type AccountBilling, type AccountState, type PausedWhy, type Standing } from '@shortline/shared/billing';
-import { addDays } from '@shortline/shared/dates';
-import { todayIn } from '@shortline/shared/forms';
-import { capLevel, daysLeft, GRACE_DAYS, type PlanId } from '@shortline/shared/plans';
+import type { Me } from '@tabulary/shared';
+import { type AccountBilling, type AccountState, type PausedWhy, type Standing } from '@tabulary/shared/billing';
+import { addDays } from '@tabulary/shared/dates';
+import { todayIn } from '@tabulary/shared/forms';
+import { capLevel, daysLeft, GRACE_DAYS, type PlanId } from '@tabulary/shared/plans';
 import { personNameSql } from '../accounts/people.js';
 import { notFound } from '../lib/common.js';
 import type { Queryable } from '../schema/load.js';

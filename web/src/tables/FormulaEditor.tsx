@@ -1,9 +1,9 @@
 import { useId, useLayoutEffect, useMemo, useRef } from 'react';
-import type { TableDef } from '@shortline/shared';
+import type { TableDef } from '@tabulary/shared';
 import {
   checkFormula, fieldRef, formulaErrorText, FORMULA_FUNCTIONS, FORMULA_RESULT_NAMES, formulaUsesField, isBlankFormula,
   type FormulaCheck,
-} from '@shortline/shared/formula';
+} from '@tabulary/shared/formula';
 
 /** Checks a formula's text against the table it is in, by the same rules the server applies. */
 export function checkFormulaIn(text: string, table: TableDef, tables: readonly TableDef[], fieldId: string | null): FormulaCheck {

@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { IMPORT_MESSAGES } from '@shortline/shared/import';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { IMPORT_MESSAGES } from '@tabulary/shared/import';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { App } from '../App';
 import { SESSION_ENDED_TITLE } from '../auth/session';
 import { FULL_RIGHTS } from '../access';
@@ -155,7 +155,7 @@ test('a refusal is said in a fresh alert and the file stays chosen; one that may
   // A lost connection may go through again too: Try again is offered, and focus stays on Upload.
   FakeXhr.sent[2]!.onerror!();
   const offline = await screen.findByRole('alert');
-  expect(offline).toHaveTextContent("Can't reach Shortline. Check your connection and try again.");
+  expect(offline).toHaveTextContent("Can't reach Tabulary. Check your connection and try again.");
   expect(within(offline).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Upload' })).toHaveFocus();
 });

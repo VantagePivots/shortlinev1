@@ -12,7 +12,7 @@ Items deliberately left for later stages.
 - Files are served with `Cross-Origin-Resource-Policy: same-origin`, which assumes the web app and the API share one origin. A proxy in front of the API must pass request bodies of 25 MB plus the thumbnail, must not buffer request bodies (or the early refusals and the upload progress mean nothing), and must allow a request to last 30 minutes.
 - Each thumbnail read costs 7 statements, a 304 answer as well (measured), so a grid page of 50 records with a picture each can cost about 700.
 - The limit of three uploads at once per person is counted in one server process's memory, and each process runs its own sweeper (harmless: removals can be repeated), so both need a look before there is more than one process. Opening the disk store also clears its temporary folder, so two server processes sharing one `FILES_DIR` would cut off each other's unfinished uploads.
-- The export folder is the system's temporary folder (`AppDeps.exportDir` in tests). Each export is one file in a folder of its own there (`shortline-export-…`) for as long as it takes to make and send, removed when its answer ends. A start removes only export folders last changed more than an hour ago, each on its own (a link of that name judged by itself, so one whose target is gone is removed), logging any it cannot remove and starting regardless, so two server processes sharing a temporary folder do not clear each other's files, and a folder left by a crash stays until a start more than an hour later.
+- The export folder is the system's temporary folder (`AppDeps.exportDir` in tests). Each export is one file in a folder of its own there (`tabulary-export-…`) for as long as it takes to make and send, removed when its answer ends. A start removes only export folders last changed more than an hour ago, each on its own (a link of that name judged by itself, so one whose target is gone is removed), logging any it cannot remove and starting regardless, so two server processes sharing a temporary folder do not clear each other's files, and a folder left by a crash stays until a start more than an hour later.
 - The page saves nothing from an export answer that lacks `X-File-Size` or whose bytes do not match it (`The file didn't arrive whole, so it was not saved. Try again.`), so a proxy in front of the API must pass `X-File-Size` and must not hold an export's answer back until it is whole.
 - The automation email limit is one number for every account (`AUTOMATION_LIMITS.mailsPerDay`, 200 a day); a mail provider's own rate limits and its bounces are still to meet.
 - An account whose time zone is changed has its schedules follow at the next tick, and a schedule whose time already passed that day in the new zone can run twice that day or not at all.
@@ -187,7 +187,7 @@ Items deliberately left for later stages.
 - Annual billing.
 - Coupons.
 - Taxes beyond what the provider's own pages do.
-- Invoices drawn by Shortline (the provider's pages hold them).
+- Invoices drawn by Tabulary (the provider's pages hold them).
 - More than one owner of an account.
 - A plan chosen at sign-up (a new account always starts on Starter).
 - A trial extended from the account page (an account can be given a plan by hand with `comp`, meanwhile).
@@ -199,7 +199,7 @@ Items deliberately left for later stages.
 ## Before real users
 
 - Tenant table base-shape migrations: not needed until a change to every record table is.
-- Automation mail goes through the SMTP mailer where `SMTP_URL` is set, but `sendWithin` (`server/src/automations/mail.ts`) still takes every error a mailer throws as a refusal: a passing refusal or a timeout (not counted toward turning an automation off) is not told from a permanent rejection of an address or from a fault of Shortline's own code (both counted).
+- Automation mail goes through the SMTP mailer where `SMTP_URL` is set, but `sendWithin` (`server/src/automations/mail.ts`) still takes every error a mailer throws as a refusal: a passing refusal or a timeout (not counted toward turning an automation off) is not told from a permanent rejection of an address or from a fault of Tabulary's own code (both counted).
 - A mail that fails six times over nine hours is given up and is only in `core.mail`, with its reason, and in the log; no page lists it.
 - A queued mail holds its link in the clear until it is sent or given up, when its text is emptied: a copy of the database taken in that time holds working links.
 - Mail is delivered at least once: a server stopped between a send and its note sends that mail again, and one in hand when the server is told to stop may be sent twice, since its hard stop and an SMTP send both allow 25 seconds.
@@ -215,7 +215,7 @@ Items deliberately left for later stages.
 - Each server process runs its own mail worker, event pass and billing clock (the clock's advisory lock keeps two from reminding twice, and `skip locked` two from sending one mail), but a second process has not been run.
 - The count of an account's records is taken `for no key update` by every add, so one account's adds queue behind an import of that account for as long as it runs.
 - A checkout's page can be paid for 35 minutes and its claim counts for 45; a press while a page is open ends that page at the provider and begins another, so one page of an account at most can be paid. The one way two could be paid is a plan made by hand in the provider's dashboard while a page of its own is open: that page stays payable until its 35 minutes are up, and a log line says one active plan replaced another. A claim left by a process that died is given back after 2 minutes, and an abandoned one by the clock after 45.
-- An event that arrives for a paid subscription overwrites the plan of an account whose plan Shortline set and that is paused.
+- An event that arrives for a paid subscription overwrites the plan of an account whose plan Tabulary set and that is paused.
 - A provider that is down is asked once in a pass and every event waits for it, never given up for that; an event the provider can never answer for (an error for that one thing, for ever) is tried once a pass for ever, after the others, and logged each time, and nothing gives it up.
 - A read of the provider made for an event is applied outside the account's lock, so a stale one can be applied.
 - The billing clock opens a transaction for every account on a trial at every tick, and recounts each new account once at the next start as well as at night. A recount that cannot finish for an account (a table dropped while it counts, or any other error) leaves that account to the next night.
@@ -250,7 +250,7 @@ Items deliberately left for later stages.
 - The worker's runs share the pool of ten connections with requests, and a tick holds one connection for its lock while it reads with another, so two of the ten for the length of a tick.
 - The log's hourly sweep numbers every run of every app (`row_number() over (partition by app_id order by id desc)` over the whole table) to keep 10,000 an app; with many accounts it should walk app by app.
 - A schedule that runs for each record finds its records as a report does: at 100,000 records it reads and sorts them all before taking the first 1,000.
-- The `/api/dev/…` routes (the last email, `settle`, `tick` and `mail-refused`) exist only with `SHORTLINE_DEV=1`.
+- The `/api/dev/…` routes (the last email, `settle`, `tick` and `mail-refused`) exist only with `TABULARY_DEV=1`.
 - While the console mailer is in use (on every server without `SMTP_URL`, not only in development), the server's output holds each automation's mail whole (its addresses, subject and message), and the last 50 mails are kept in memory, read only by the development routes (`/api/dev/last-email`).
 
 ## Known limits
@@ -349,9 +349,9 @@ Items deliberately left for later stages.
 - The line under the header follows the person's own saves at once (it is read again after a save that adds or removes records) and a refused save, but a count that someone else's save or an automation changed shows only once the address changes after a minute: an App admin can see `4,600` for up to a minute after it became `4,650` by another hand.
 - A paused account's people can still be invited and removed, and the owner's App admin ticks still work: who is in an account is not its data.
 - A plan moved down below the count already used refuses adds and deletes nothing.
-- A letter about the cap is sent for the highest threshold of a climb only, so an import that takes an account from 70% to 96% sends the 95% letter and never the 80% one; a letter is sent again only after the count fell below the next line down (95% for the letter at the cap, 80% for the one at 95%, 70% for the one at 80%) and rose back, so a full account that deletes one record and adds one is not written to again. The letters of an account with a cap of its own or a plan Shortline set do not tell its owner to move up a plan; the words of a refusal on a record, form or import still do, since the server does not carry the account's state to them.
+- A letter about the cap is sent for the highest threshold of a climb only, so an import that takes an account from 70% to 96% sends the 95% letter and never the 80% one; a letter is sent again only after the count fell below the next line down (95% for the letter at the cap, 80% for the one at 95%, 70% for the one at 80%) and rose back, so a full account that deletes one record and adds one is not written to again. The letters of an account with a cap of its own or a plan Tabulary set do not tell its owner to move up a plan; the words of a refusal on a record, form or import still do, since the server does not carry the account's state to them.
 - A card given during a trial does not shorten it: the plan starts the day after the trial's last day and nothing is charged before then, but a bigger plan chosen in the trial has its record cap from the day it is chosen. With under two days of trial left the plan starts at once. Whether that is what is wanted is on `docs/launch-checklist.md`, section 2. Before the person leaves for the provider's page the account page says the first payment is taken when the trial ends, and that it can be taken at once when the trial ends in a day or two; it names no day, since the server's answer carries none until a plan has been paid for.
-- A failed payment starts 14 days by Shortline's own clock, whatever the provider's retries do, so an account can be paused while the provider is still trying, or stay open a few days after it gave up; both end when a payment succeeds.
+- A failed payment starts 14 days by Tabulary's own clock, whatever the provider's retries do, so an account can be paused while the provider is still trying, or stay open a few days after it gave up; both end when a payment succeeds.
 - A write that was decided in the instant before an account paused goes through once: whether an account is paused is read with the request's context, not inside the write's own transaction.
 - A new table's import check reads its body before the paused check, so a malformed body on a paused account is answered as unreadable before the pause is said.
 

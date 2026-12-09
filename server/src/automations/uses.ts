@@ -2,7 +2,7 @@
 // schema service, so that the schema service can call this without the two importing each other (as reports/fields.ts
 // is). Neither takes a lock of its own: a save that would make an automation name the field or the table holds that
 // table's core.tables row first, which the delete already holds, so the automations read here are all there are.
-import { automationsUseField, automationsUseTable } from '@shortline/shared/automations';
+import { automationsUseField, automationsUseTable } from '@tabulary/shared/automations';
 import type { PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 

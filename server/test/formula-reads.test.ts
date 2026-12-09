@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { TableDef } from '@shortline/shared';
+import type { TableDef } from '@tabulary/shared';
 import type { Decision } from '../src/access/authorize.js';
 import { Params } from '../src/records/params.js';
 import { buildReadPlan, type ReadPlan, type RelatedTable } from '../src/records/readPlan.js';

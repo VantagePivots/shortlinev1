@@ -1,4 +1,4 @@
-import type { Condition, LinkRef, ListResult, RecordDto, SortLevel } from '@shortline/shared';
+import type { Condition, LinkRef, ListResult, RecordDto, SortLevel } from '@tabulary/shared';
 import { RecordStore } from '../src/records/store.js';
 import { addField, createTable, getTable, setLabelField, updateField } from '../src/schema/service.js';
 import { columnName, formulaAlias, qualified, quoteIdent } from '../src/tenant/names.js';

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Me } from '@shortline/shared';
+import type { Me } from '@tabulary/shared';
 import { trackHarnesses, type Harness } from './harness.js';
 import { authorize, type AccessContext } from '../src/access/authorize.js';
 import { resolveAppContext, resolveTableContext } from '../src/access/context.js';

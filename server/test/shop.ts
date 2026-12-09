@@ -1,5 +1,5 @@
 // Equipment / Work Orders fixture shared by the link, lookup and rollup store tests.
-import type { Me, RecordDto, TableDef } from '@shortline/shared';
+import type { Me, RecordDto, TableDef } from '@tabulary/shared';
 import type { Harness } from './harness.js';
 import { authorize as allowAll, type AccessContext, type Authorize, type Decision } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';

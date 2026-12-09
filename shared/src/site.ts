@@ -3,8 +3,8 @@ import { TRIAL_DAYS, TRIAL_PLAN, planOf, type Plan } from './plans.js';
 // The public site's figures and the legal text as read. Every figure the site shows comes from here or from plans.ts,
 // each written once. Nothing here reads a file: it runs in a browser too, so a legal text is given to `readLegal`.
 
-/** Where people write for help. A stand-in until the owner of Shortline sets it (docs/launch-checklist.md): sign-up stays closed on a real server while it ends in `.example`. */
-export const SUPPORT_EMAIL = 'support@shortline.example';
+/** Where people write for help. A stand-in until the owner of Tabulary sets it (docs/launch-checklist.md): sign-up stays closed on a real server while it ends in `.example`. */
+export const SUPPORT_EMAIL = 'support@tabulary.example';
 
 /** A count with its digits grouped. */
 const num = (n: number) => n.toLocaleString('en-US');

@@ -20,18 +20,18 @@
 // does not name is never sent.
 import { randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
-import type { FieldDef, LinkConfig, TableDef } from '@shortline/shared';
-import { cleanFileName, FILE_UNREADABLE, fileExtension, type FileKind } from '@shortline/shared/files';
+import type { FieldDef, LinkConfig, TableDef } from '@tabulary/shared';
+import { cleanFileName, FILE_UNREADABLE, fileExtension, type FileKind } from '@tabulary/shared/files';
 import {
   BY_RECORD_NAME, type ColumnMatch, CSV_SEPARATORS, type CsvSeparator, type ImportCheck, type ImportField, type ImportFormat, type ImportResult, type ImportState,
   type ImportProblem, type ImportView, type NewFieldKind, type NewTable, IMPORT_LIMITS, IMPORT_MESSAGES, importableFields, type ImportableType,
   moreProblemsText, PROBLEM_COLUMNS, problemText, tableNameTaken,
-} from '@shortline/shared/import';
+} from '@tabulary/shared/import';
 import { isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext, type Caller } from '../access/context.js';
 import { seenTable } from '../access/seen.js';
 import { automationsSetOffByAdding, automationsTold } from '../automations/service.js';
-import { importFitsText } from '@shortline/shared/billing';
+import { importFitsText } from '@tabulary/shared/billing';
 import { CapReached, counterOf, reserve, roomOf, whoIs } from '../billing/counts.js';
 import { requireOpen } from '../billing/gate.js';
 import { rollbackFailure, transactionOn, withTransaction, type Pool, type PoolClient } from '../db.js';

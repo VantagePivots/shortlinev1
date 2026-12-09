@@ -2,7 +2,7 @@
 // file's values are separated by, and the lines of the sheet chosen. A stored file is read back whole into memory
 // first; it is at most the import's file limit.
 import type { Readable } from 'node:stream';
-import { CSV_SEPARATORS, type CsvSeparator, IMPORT_LIMITS, IMPORT_MESSAGES, type ImportFormat } from '@shortline/shared/import';
+import { CSV_SEPARATORS, type CsvSeparator, IMPORT_LIMITS, IMPORT_MESSAGES, type ImportFormat } from '@tabulary/shared/import';
 import { AppError } from '../errors.js';
 import { FileMissing, type FileStore } from '../files/store.js';
 import { type ReadPace, refuse, type SheetLine, UNTIMED } from './cells.js';

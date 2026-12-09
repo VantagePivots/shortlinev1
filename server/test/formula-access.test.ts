@@ -1,4 +1,4 @@
-import type { TableDef } from '@shortline/shared';
+import type { TableDef } from '@tabulary/shared';
 import { seenTable } from '../src/access/seen.js';
 import { Params } from '../src/records/params.js';
 import { buildReadPlan, type RelatedTable } from '../src/records/readPlan.js';

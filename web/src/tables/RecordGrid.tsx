@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import type { CellValue, FieldDef, RecordDto, TableDef } from '@shortline/shared';
-import { RECORD_CHANGED } from '@shortline/shared/forms';
+import type { CellValue, FieldDef, RecordDto, TableDef } from '@tabulary/shared';
+import { RECORD_CHANGED } from '@tabulary/shared/forms';
 import { mayWrite, rightsOf } from '../access';
 import { AttachmentCell } from '../files/AttachmentCell';
 import { AppScope } from '../people/api';

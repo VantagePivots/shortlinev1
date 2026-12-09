@@ -1,4 +1,4 @@
-import type { RunEntry } from '@shortline/shared';
+import type { RunEntry } from '@tabulary/shared';
 import { resolveAppContext } from '../src/access/context.js';
 import { listRuns, readRun, runAgain } from '../src/automations/log.js';
 import { RecordStore } from '../src/records/store.js';

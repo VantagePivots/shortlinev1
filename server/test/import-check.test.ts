@@ -1,7 +1,7 @@
-import type { Me } from '@shortline/shared';
+import type { Me } from '@tabulary/shared';
 import { ReadGate } from '../src/records/readGate.js';
-import { FILE_LIMITS } from '@shortline/shared/files';
-import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ColumnMatch, type ImportView, tableNameTaken } from '@shortline/shared/import';
+import { FILE_LIMITS } from '@tabulary/shared/files';
+import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ColumnMatch, type ImportView, tableNameTaken } from '@tabulary/shared/import';
 import { authorize } from '../src/access/authorize.js';
 import type { FilesLog } from '../src/files/meta.js';
 import type { FileStore } from '../src/files/store.js';
@@ -501,7 +501,7 @@ test('who may check is who may import: anyone else\'s import is not found, a rol
   expect((await check(theirs, theirs.match, s.cookie)).statusCode).toBe(404);
   // Seeing the app as a role, the owner checks nothing of their own.
   const seeing = await s.h.app.inject({ method: 'POST', url: `/api/imports/${mine.id}/check`,
-    headers: { cookie: s.cookie, 'x-shortline-see-as': `${s.ctx.appId}/${adder.roleId}` }, payload: { match: mine.match, sourceVersion: mine.sourceVersion } });
+    headers: { cookie: s.cookie, 'x-tabulary-see-as': `${s.ctx.appId}/${adder.roleId}` }, payload: { match: mine.match, sourceVersion: mine.sourceVersion } });
   expect([seeing.statusCode, seeing.json().error]).toEqual([403, { code: 'forbidden', message: SEEING }]);
   // The role holder checks their own; once their role may no longer add, they are refused in its words.
   expect((await check(theirs, theirs.match, adder.cookie)).json().check).toMatchObject({ ready: 2, problemLines: 5 });
@@ -575,7 +575,7 @@ test('the problem file is its uploader\'s alone, keeps every problem line, says 
   const adder = await holder(s.h, { cookie: s.cookie, ctx: s.ctx }, 'adder@example.com', { ...others, [s.loads.id]: rule({ add: true }) });
   const stranger = await s.h.signUpVerified();
   const seeing = await s.h.app.inject({ method: 'GET', url: `/api/imports/${bad.id}/problems`,
-    headers: { cookie: s.cookie, 'x-shortline-see-as': `${s.ctx.appId}/${adder.roleId}` } });
+    headers: { cookie: s.cookie, 'x-tabulary-see-as': `${s.ctx.appId}/${adder.roleId}` } });
   for (const answer of [await call('GET', `/api/imports/${bad.id}/problems`, undefined, stranger.cookie),
     await call('GET', `/api/imports/${bad.id}/problems`, undefined, adder.cookie), seeing]) {
     expect([answer.statusCode, answer.payload, answer.headers['content-type']]).toEqual([nothing.statusCode, nothing.payload, nothing.headers['content-type']]);

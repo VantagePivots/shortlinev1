@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { TemplateSummary } from '@shortline/shared/templates';
+import type { TemplateSummary } from '@tabulary/shared/templates';
 import { App } from '../App';
 import { standing } from '../account/fixtures';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';

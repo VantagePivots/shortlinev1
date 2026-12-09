@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { IMPORT_MESSAGES, type ImportCheckInput, type ImportView } from '@shortline/shared/import';
+import { IMPORT_MESSAGES, type ImportCheckInput, type ImportView } from '@tabulary/shared/import';
 import { ApiFailure, refusedByServer } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { checkImport, discardImport, importKey, readImportAgain, separatorOf, setImportSource, type CheckBody } from './api';

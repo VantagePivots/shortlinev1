@@ -1,7 +1,7 @@
 // What a template is: data. Tables, fields, forms, reports, automations and example records, each named in words;
 // `applyTemplate` turns the names into ids as it makes each thing through the service a person's own request would call.
-import type { DateBucket, DateValue, FilterOp, ReportChart, RollupFn, ScheduleRepeat, SortDir, TotalFn } from '@shortline/shared';
-import type { TemplateId } from '@shortline/shared/templates';
+import type { DateBucket, DateValue, FilterOp, ReportChart, RollupFn, ScheduleRepeat, SortDir, TotalFn } from '@tabulary/shared';
+import type { TemplateId } from '@tabulary/shared/templates';
 
 /**
  * An example's value: text, a number as decimal text, yes or no; a day, worked out from today; or the example of that

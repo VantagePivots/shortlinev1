@@ -1,21 +1,21 @@
 [Unit]
-Description=Shortline nightly backup of every account
+Description=Tabulary nightly backup of every account
 After=network-online.target postgresql.service
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=shortline
-Group=shortline
-WorkingDirectory=/opt/shortline
+User=tabulary
+Group=tabulary
+WorkingDirectory=/opt/tabulary
 # The same file as the server: the backup loads the server's configuration and reads the files directory it names.
-EnvironmentFile=/etc/shortline/env
+EnvironmentFile=/etc/tabulary/env
 Environment=npm_config_cache=/tmp/npm-cache npm_config_logs_max=0 npm_config_update_notifier=false
-ExecStart=/opt/shortline/scripts/backup.sh --all --out /var/backups/shortline
+ExecStart=/opt/tabulary/scripts/backup.sh --all --out /var/backups/tabulary
 TimeoutStartSec=4h
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 # The backup folder must exist before the unit runs. The files directory is read, not written.
-ReadWritePaths=/var/backups/shortline
+ReadWritePaths=/var/backups/tabulary

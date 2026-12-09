@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { ReadGate } from '../src/records/readGate.js';
 import pg from 'pg';
-import { rolesUseChoice } from '@shortline/shared/roles';
-import type { Condition, Filter, RoleBody, RoleDef, TableRule } from '@shortline/shared';
+import { rolesUseChoice } from '@tabulary/shared/roles';
+import type { Condition, Filter, RoleBody, RoleDef, TableRule } from '@tabulary/shared';
 import { createRole, deleteRole, listRoles, readRole, updateRole } from '../src/roles/service.js';
 import { addField, createTable, deleteField, deleteTable, updateField } from '../src/schema/service.js';
 import { buildCrew, type Crew } from './crew.js';

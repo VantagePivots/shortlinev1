@@ -1,5 +1,5 @@
-import type { GroupValue, ReportChart, SummaryGroup, SummaryResult } from '@shortline/shared';
-import { COUNT_NAME, REPORT_LIMITS } from '@shortline/shared/reports';
+import type { GroupValue, ReportChart, SummaryGroup, SummaryResult } from '@tabulary/shared';
+import { COUNT_NAME, REPORT_LIMITS } from '@tabulary/shared/reports';
 
 // What a chart of a summary draws, worked out from the summary's result as it arrived: its groups, its lines, stacks or
 // slices, what is left out and the words that say so, its scale and the text that fits a drawing. Nothing here draws.
@@ -107,7 +107,7 @@ function groupDigits(digits: string): string {
 
 /**
  * Beyond these sizes a drawing can't place a number (its scale would pass the largest JavaScript number, or reach zero).
- * No number Shortline stores or works out comes near them: a number field is `numeric(21,6)`, and a formula's numbers
+ * No number Tabulary stores or works out comes near them: a number field is `numeric(21,6)`, and a formula's numbers
  * stay inside ±10^15.
  */
 const LARGEST = 1e300;

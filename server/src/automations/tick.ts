@@ -1,7 +1,7 @@
 // The minute tick: what queues the runs of the date and schedule automations whose time has come, once each, and the
 // sweep that keeps the run log to its limits. Neither runs an automation; the worker takes what they queue.
-import type { AutomationTrigger } from '@shortline/shared';
-import { AUTOMATION_LIMITS, dueDays, isTimeOfDay } from '@shortline/shared/automations';
+import type { AutomationTrigger } from '@tabulary/shared';
+import { AUTOMATION_LIMITS, dueDays, isTimeOfDay } from '@tabulary/shared/automations';
 import type { Pool } from 'pg';
 import { withTransaction } from '../db.js';
 import { reasonOf } from '../files/meta.js';

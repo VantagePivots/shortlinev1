@@ -1,6 +1,6 @@
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { REPORT_MESSAGES } from '@shortline/shared/reports';
+import { REPORT_MESSAGES } from '@tabulary/shared/reports';
 import { CUT_SHORT, fileNameOf } from '../api/client';
 import { App } from '../App';
 import { mockApiGated, owner, renderApp } from '../test-utils';
@@ -144,7 +144,7 @@ test('a file that did not arrive whole is not saved, and the page says so; a los
   await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('This report took too long to run. Narrow its filter and try again.'));
   fetchMock.mockReject(new TypeError('Failed to fetch'));
   await user.click(csv);
-  await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("Can't reach Shortline. Check your connection and try again."));
+  await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("Can't reach Tabulary. Check your connection and try again."));
   expect(saved).toEqual([]);
   expect(CUT_SHORT).toBe("The file didn't arrive whole, so it was not saved. Try again.");
 });

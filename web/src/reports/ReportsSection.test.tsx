@@ -1,7 +1,7 @@
 import { act, screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
-import type { ReportSummary } from '@shortline/shared';
+import type { ReportSummary } from '@tabulary/shared';
 import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { reportKey, reportRunKey } from './api';

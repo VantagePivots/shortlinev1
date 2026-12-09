@@ -1,4 +1,4 @@
-import { BY_RECORD_NAME, IMPORT_MESSAGES as M, linkProblem, type ImportField, type ImportView } from '@shortline/shared/import';
+import { BY_RECORD_NAME, IMPORT_MESSAGES as M, linkProblem, type ImportField, type ImportView } from '@tabulary/shared/import';
 
 const field = (id: string, name: string, type: ImportField['type'], extra: Partial<ImportField> = {}): ImportField =>
   ({ id, name, type, required: false, options: null, link: null, ...extra });

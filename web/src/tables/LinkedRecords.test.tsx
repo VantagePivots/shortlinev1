@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { equipment, field, record, workOrder, workOrders } from './fixtures';
-import type { TableDef } from '@shortline/shared';
+import type { TableDef } from '@tabulary/shared';
 
 const base = {
   'GET /api/me': { body: owner },

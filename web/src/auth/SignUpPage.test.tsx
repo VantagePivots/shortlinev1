@@ -1,7 +1,7 @@
 import { cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { THROTTLE_MESSAGES } from '@shortline/shared/auth';
-import { SUPPORT_EMAIL } from '@shortline/shared/site';
+import { THROTTLE_MESSAGES } from '@tabulary/shared/auth';
+import { SUPPORT_EMAIL } from '@tabulary/shared/site';
 import { App } from '../App';
 import { mockApi, mockApiGated, mockApiHolding, renderApp } from '../test-utils';
 

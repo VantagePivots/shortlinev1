@@ -2,10 +2,10 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient } from '@tanstack/react-query';
-import type { ListResult, ReportDef, ReportView, SummaryResult, TableDef } from '@shortline/shared';
+import type { ListResult, ReportDef, ReportView, SummaryResult, TableDef } from '@tabulary/shared';
 import { field } from '../tables/fixtures';
-import { FIELD_GONE_NAME } from '@shortline/shared/filter';
-import { REPORT_MESSAGES } from '@shortline/shared/reports';
+import { FIELD_GONE_NAME } from '@tabulary/shared/filter';
+import { REPORT_MESSAGES } from '@tabulary/shared/reports';
 import { App } from '../App';
 import { machine } from '../tables/fixtures';
 import { mockApi, mockApiGated, mockApiHolding, owner, renderApp } from '../test-utils';
@@ -1058,9 +1058,9 @@ describe('a report opened again in its designer', () => {
   });
 
   test('when the new read fails, its failure and Try again are shown, never the earlier design', async () => {
-    mockApi({ ...base, 'GET /api/reports/rp1': { status: 503, body: { error: { code: 'busy', message: 'Shortline is busy. Try again in a moment.' } } } });
+    mockApi({ ...base, 'GET /api/reports/rp1': { status: 503, body: { error: { code: 'busy', message: 'Tabulary is busy. Try again in a moment.' } } } });
     renderApp(<App />, '/reports/rp1/edit', withEarlierRead());
-    expect(await screen.findByRole('alert')).toHaveTextContent('Shortline is busy. Try again in a moment.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Tabulary is busy. Try again in a moment.');
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
     expect(screen.queryByLabelText('Report name')).not.toBeInTheDocument();
   });

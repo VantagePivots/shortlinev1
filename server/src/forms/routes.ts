@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { ReadGate } from '../records/readGate.js';
-import type { FormView } from '@shortline/shared';
+import type { FormView } from '@tabulary/shared';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { authorize, isSeeingAs, seeingAsRefusal } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext, type Caller } from '../access/context.js';

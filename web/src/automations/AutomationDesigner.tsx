@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import type { AppDef, AutomationAction, AutomationDef, AutomationInput, AutomationView, FilterOp, Filter, TableDef } from '@shortline/shared';
-import { AUTOMATION_MESSAGES, RUN_MESSAGES, automationPlace, checkAutomation } from '@shortline/shared/automations';
+import type { AppDef, AutomationAction, AutomationDef, AutomationInput, AutomationView, FilterOp, Filter, TableDef } from '@tabulary/shared';
+import { AUTOMATION_MESSAGES, RUN_MESSAGES, automationPlace, checkAutomation } from '@tabulary/shared/automations';
 import { designsApp } from '../access';
 import { PausedDesignPage, designsWhenOpen } from '../designGate';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';

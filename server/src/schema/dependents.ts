@@ -1,6 +1,6 @@
 // The fields whose settings name a table or a field, so a delete that would leave them pointing at nothing can be
 // refused. Settings hold ids in lowercase text; the id asked about is normalised the same way before comparing.
-import { formulaRefs, readFormulaConfig } from '@shortline/shared/formula';
+import { formulaRefs, readFormulaConfig } from '@tabulary/shared/formula';
 import type { Queryable } from './load.js';
 
 /** Each dependent as '<Table name>.<Field name>', ordered by table name, table id, field position. */

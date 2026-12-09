@@ -2,8 +2,8 @@
 // reader. Every route that answers a table (alone, in the app's list, with a form or a report) answers what this gives,
 // so a field a role hides is named nowhere; and a report is answered, listed, run or exported only when `mayRun` says
 // so, since a report that leans on a hidden field cannot be told of without telling of the field.
-import type { ReportBody, TableDef, TableRights } from '@shortline/shared';
-import { reportFieldUses } from '@shortline/shared/reports';
+import type { ReportBody, TableDef, TableRights } from '@tabulary/shared';
+import { reportFieldUses } from '@tabulary/shared/reports';
 import type { Pool } from '../db.js';
 import { notFound } from '../lib/common.js';
 import { labelField } from '../records/readPlan.js';

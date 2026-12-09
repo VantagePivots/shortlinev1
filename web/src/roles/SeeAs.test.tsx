@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { App } from '../App';
 import { appReload } from '../auth/AuthProvider';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
@@ -17,7 +17,7 @@ const members = [
 ];
 const routes = { ...roleRoutes, 'GET /api/apps/app1/members': { body: members }, 'GET /api/apps/app1/home': { body: { reportIds: [], version: 1 } },
   'GET /api/apps/app1/forms': { body: [] }, 'GET /api/account/members': { body: [] } };
-const headerOf = (path: string) => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith(path)).map((c) => new Headers(c[1]?.headers).get('x-shortline-see-as')).at(-1);
+const headerOf = (path: string) => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith(path)).map((c) => new Headers(c[1]?.headers).get('x-tabulary-see-as')).at(-1);
 /** Seeing Shop as Shop crew, started by the owner (`u1`). */
 const shopCrew = { appId: 'app1', appName: 'Shop', roleId: 'role1', roleName: 'Shop crew', userId: null, userName: null, people: [], by: 'u1' };
 
@@ -29,13 +29,13 @@ test('requests carry the header only while seeing as a role, with the person whe
   await api('GET', '/api/apps');
   expect(headerOf('/api/apps')).toBeNull();
   seeAs.start(shopCrew);
-  expect(seeAsHeader()).toEqual({ 'x-shortline-see-as': 'app1/role1' });
+  expect(seeAsHeader()).toEqual({ 'x-tabulary-see-as': 'app1/role1' });
   seeAs.as({ userId: 'u-miguel', name: 'Miguel Ortiz' });
   await api('GET', '/api/apps');
   expect(headerOf('/api/apps')).toBe('app1/role1/u-miguel');
-  expect(JSON.parse(sessionStorage.getItem('shortline.seeAs')!)).toMatchObject({ roleId: 'role1', userId: 'u-miguel' });
+  expect(JSON.parse(sessionStorage.getItem('tabulary.seeAs')!)).toMatchObject({ roleId: 'role1', userId: 'u-miguel' });
   seeAs.stop();
-  expect([seeAsHeader(), sessionStorage.getItem('shortline.seeAs')]).toEqual([{}, null]);
+  expect([seeAsHeader(), sessionStorage.getItem('tabulary.seeAs')]).toEqual([{}, null]);
 });
 
 test('See the app as this role opens the app as the first person who holds it, under a banner, with nothing to change; Stop comes back to the roles', async () => {
@@ -184,22 +184,22 @@ test('a designer made a role holder meanwhile is never told they are back to des
 });
 
 test('a reload keeps it for this tab; signing out ends it', async () => {
-  sessionStorage.setItem('shortline.seeAs', JSON.stringify(shopCrew));
+  sessionStorage.setItem('tabulary.seeAs', JSON.stringify(shopCrew));
   seeAs.subscribe(() => undefined)();        // any reader finds what the tab kept
   mockApi({ ...routes, 'POST /api/auth/logout': { status: 204 } });
   renderApp(<App />, '/apps/app1');
   expect(await screen.findByRole('region', { name: 'Seeing as a role' })).toHaveTextContent('Seeing Shop as Shop crew. Nothing in Shop can be changed until you stop.');
   await userEvent.setup().click(screen.getByRole('button', { name: 'Sign out' }));
-  await waitFor(() => expect(sessionStorage.getItem('shortline.seeAs')).toBeNull());
+  await waitFor(() => expect(sessionStorage.getItem('tabulary.seeAs')).toBeNull());
 });
 
 test('what another person left seeing in the tab is not theirs: no banner, no header, and the app is designed as ever', async () => {
-  sessionStorage.setItem('shortline.seeAs', JSON.stringify({ ...shopCrew, by: 'u-someone-else' }));
+  sessionStorage.setItem('tabulary.seeAs', JSON.stringify({ ...shopCrew, by: 'u-someone-else' }));
   mockApi(routes);
   renderApp(<App />, '/apps/app1');
   expect(await screen.findByRole('button', { name: 'New table' })).toBeInTheDocument();
   expect(screen.queryByRole('region', { name: 'Seeing as a role' })).toBeNull();
-  expect([sessionStorage.getItem('shortline.seeAs'), headerOf('/api/apps/app1/tables')]).toEqual([null, null]);
+  expect([sessionStorage.getItem('tabulary.seeAs'), headerOf('/api/apps/app1/tables')]).toEqual([null, null]);
 });
 
 test('while seeing, a record of a table the role truly may not change has no Save, and a change the server refuses says why', async () => {
@@ -395,7 +395,7 @@ test('the session ends and someone else signs in through the dialog: seeing ends
     await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
     await vi.waitFor(() => expect(reload).toHaveBeenCalledWith('/apps'));
     // Removed before the reload, so the page loaded for the next person has nothing of it.
-    expect([seeAs.current(), sessionStorage.getItem('shortline.seeAs')]).toEqual([null, null]);
+    expect([seeAs.current(), sessionStorage.getItem('tabulary.seeAs')]).toEqual([null, null]);
     expect(screen.queryByRole('region', { name: 'Seeing as a role' })).toBeNull();
   } finally {
     reload.mockRestore();

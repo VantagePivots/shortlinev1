@@ -27,7 +27,7 @@ test('mail is written with its cause and sent only by the worker; a cause that i
   expect(await rows(h)).toMatchObject([{ kind: 'verify' }, { kind: 'signup-exists' }]);
   expect(await h.mail.drain()).toBe(2);
   expect(h.mailer.sent).toMatchObject([{ to: 'ben@example.com', subject: 'Verify your email address' }, { to: 'ben@example.com', subject: 'Someone tried to sign up with your address' }]);
-  expect(h.mailer.sent[0]!.text).toMatch(/^Welcome to Shortline\. Verify your email address to finish setting up Calaway Farms:\n\nhttp:\/\/localhost:5173\/verify\?token=\S+\n\nThis link works for 24 hours\.\n\n--\nShortline \(http:\/\/localhost:5173\) sent this to ben@example\.com because this address was used to sign up for Shortline\.$/);
+  expect(h.mailer.sent[0]!.text).toMatch(/^Welcome to Tabulary\. Verify your email address to finish setting up Calaway Farms:\n\nhttp:\/\/localhost:5173\/verify\?token=\S+\n\nThis link works for 24 hours\.\n\n--\nTabulary \(http:\/\/localhost:5173\) sent this to ben@example\.com because this address was used to sign up for Tabulary\.$/);
   // Sent, the row keeps no link.
   expect(await rows(h)).toMatchObject([{ status: 'sent', attempts: 1, body: '' }, { status: 'sent', attempts: 1, body: '' }]);
   expect(await h.mail.drain()).toBe(0);

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AppDef } from '@shortline/shared';
+import type { AppDef } from '@tabulary/shared';
 import { designsApp } from '../access';
 import { api } from '../api/client';
 import { APPS_KEY } from '../apps/AppListPage';

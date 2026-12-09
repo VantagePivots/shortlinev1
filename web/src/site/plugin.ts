@@ -58,7 +58,7 @@ const serveSite: Connect.NextHandleFunction = (req, res, next) => {
 /** Serves the four pages in development and writes them in a build, beside the app. */
 export function sitePlugin(): Plugin {
   return {
-    name: 'shortline-site',
+    name: 'tabulary-site',
     config: (config) => ({
       appType: 'mpa',
       build: { rolldownOptions: { input: resolve(config.root ?? process.cwd(), 'app.html') } },

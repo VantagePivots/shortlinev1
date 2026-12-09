@@ -1,5 +1,5 @@
 import { useId, type RefObject } from 'react';
-import { SEPARATOR_TEXT, type CsvSeparator, type ImportView } from '@shortline/shared/import';
+import { SEPARATOR_TEXT, type CsvSeparator, type ImportView } from '@tabulary/shared/import';
 import { holdProps, holdTick } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { IMPORT_UNREAD, IMPORT_UNSURE, READING_FILE, separatorOf, SOURCE_UNSURE } from './api';

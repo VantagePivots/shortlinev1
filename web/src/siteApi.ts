@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import type { SiteState } from '@shortline/shared/site';
+import type { SiteState } from '@tabulary/shared/site';
 import { api } from './api/client';
 
 export const SITE_KEY = ['site'] as const;

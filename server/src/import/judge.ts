@@ -2,10 +2,10 @@
 // fields they can go into; each cell of a line read as its field's value by the readers (values.ts); a link column's
 // text found among the linked table's records by the record store, under the importer's own rights; and the record a
 // line would be checked as the store checks a record it is asked to add. Nothing here reads or writes a record table.
-import type { FieldDef, TableDef } from '@shortline/shared';
+import type { FieldDef, TableDef } from '@tabulary/shared';
 import {
   type ColumnMatch, IMPORT_MESSAGES, type ImportField, type ImportProblem, linkProblem, NEW_FIELD_KINDS, type NewField, type NewFieldKind, type NewTable,
-} from '@shortline/shared/import';
+} from '@tabulary/shared/import';
 import type { AccessContext } from '../access/authorize.js';
 import { AppError } from '../errors.js';
 import { checkName } from '../lib/common.js';

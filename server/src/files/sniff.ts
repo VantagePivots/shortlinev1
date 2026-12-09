@@ -1,4 +1,4 @@
-import { fileExtension, fileKind, type FileKind, type FileKindId, type TextEncoding } from '@shortline/shared/files';
+import { fileExtension, fileKind, type FileKind, type FileKindId, type TextEncoding } from '@tabulary/shared/files';
 
 /** How many leading bytes `sniffKind` needs at most. */
 export const SNIFF_BYTES = 16;

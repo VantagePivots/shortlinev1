@@ -1,4 +1,4 @@
-import { addDays } from '@shortline/shared/dates';
+import { addDays } from '@tabulary/shared/dates';
 import { BILLING_LOCK, billingTick } from '../src/billing/clock.js';
 import { ProviderDown } from '../src/billing/provider.js';
 import { confirmCheckout, setComp, startCheckout } from '../src/billing/service.js';
@@ -43,8 +43,8 @@ test('a trial: one email at 7 days left and one at 1, however often the clock ru
   expect(await tickAt(h, on(addDays(last, 1), 0))).toMatchObject({ paused: 1 });
   expect(await tickAt(h, on(addDays(last, 6)))).toMatchObject({ paused: 0 });
   expect(await a.row()).toMatchObject({ state: 'paused', why: 'trial' });
-  expect(await subjects(h)).toEqual(['Your Shortline trial ends in 7 days', 'Your Shortline trial ends tomorrow', 'Calaway Farms is paused']);
-  const first = h.mailer.sent.find((m) => m.subject === 'Your Shortline trial ends in 7 days')!.text;
+  expect(await subjects(h)).toEqual(['Your Tabulary trial ends in 7 days', 'Your Tabulary trial ends tomorrow', 'Calaway Farms is paused']);
+  const first = h.mailer.sent.find((m) => m.subject === 'Your Tabulary trial ends in 7 days')!.text;
   expect(first).toMatch(/^The trial of Calaway Farms ends on \d{4}-\d{2}-\d{2}\. To carry on after that day, add payment details: http:\/\/localhost:5173\/account\n\nThe Starter plan is \$29 a month for up to 5,000 records, with as many people as you like\.\n\nIf you do nothing, the account is paused after that day: everything stays where it is and can still be read, exported and printed, and adding payment details brings it back\.\n\n--\n/);
   expect(h.mailer.sent.at(-1)!.text).toMatch(/^The trial of Calaway Farms has ended\./);
 });
@@ -55,9 +55,9 @@ test('a server that was down over day 7 sends the reminder that is due now, neve
   const last = (await a.row()).last;
   await h.pool.query('update core.billing set trial_ends_on = $2 where account_id = $1', [b.o.accountId, addDays(last, 5)]);
   expect(await tickAt(h, on(addDays(last, -1)), a.o.accountId)).toMatchObject({ reminded: 1 });
-  expect(await subjects(h)).toEqual(['Your Shortline trial ends tomorrow']);
+  expect(await subjects(h)).toEqual(['Your Tabulary trial ends tomorrow']);
   expect(await tickAt(h, on(addDays(last, 5)), b.o.accountId)).toMatchObject({ reminded: 1, paused: 0 });
-  expect(await subjects(h)).toEqual(['Your Shortline trial ends tomorrow', 'Your Shortline trial ends today']);
+  expect(await subjects(h)).toEqual(['Your Tabulary trial ends tomorrow', 'Your Tabulary trial ends today']);
   expect(h.mailer.sent.at(-1)!.text).toMatch(/^The trial of Calaway Farms ends today\. To carry on after today, add payment details: http:\/\/localhost:5173\/account\n\n/);
   expect(await tickAt(h, on(addDays(last, 5), LAST_MOMENT), b.o.accountId)).toMatchObject({ reminded: 0 });
 });

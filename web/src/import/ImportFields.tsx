@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { IMPORT_LIMITS, IMPORT_MESSAGES, NEW_FIELD_KIND_NAMES, NEW_FIELD_KINDS, type ImportView, type NewField, type NewFieldKind } from '@shortline/shared/import';
-import { recordNameField } from '@shortline/shared/formula';
-import type { FieldDef } from '@shortline/shared';
+import { IMPORT_LIMITS, IMPORT_MESSAGES, NEW_FIELD_KIND_NAMES, NEW_FIELD_KINDS, type ImportView, type NewField, type NewFieldKind } from '@tabulary/shared/import';
+import { recordNameField } from '@tabulary/shared/formula';
+import type { FieldDef } from '@tabulary/shared';
 import { ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { useBarPadding } from '../forms/FormEditor';

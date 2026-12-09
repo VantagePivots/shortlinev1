@@ -1,4 +1,4 @@
-import type { FileCounts } from '@shortline/shared';
+import type { FileCounts } from '@tabulary/shared';
 import type { QueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { tablePath } from '../tables/useRecords';

@@ -3,7 +3,7 @@ import { request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Readable, Transform } from 'node:stream';
 import pg from 'pg';
-import { FILE_LIMITS, STORAGE_FULL_TRIAL, TRIAL_FILE_QUOTA_BYTES } from '@shortline/shared/files';
+import { FILE_LIMITS, STORAGE_FULL_TRIAL, TRIAL_FILE_QUOTA_BYTES } from '@tabulary/shared/files';
 import type { FilesLog } from '../src/files/meta.js';
 import type { FileStore } from '../src/files/store.js';
 import { fileQuotaOf } from '../src/files/quota.js';

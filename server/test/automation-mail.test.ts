@@ -1,4 +1,4 @@
-import type { AutomationInput } from '@shortline/shared';
+import type { AutomationInput } from '@tabulary/shared';
 import { authorize } from '../src/access/authorize.js';
 import { listRuns, runAgain } from '../src/automations/log.js';
 import { Worker } from '../src/automations/worker.js';
@@ -12,8 +12,8 @@ import { trackHarnesses } from './harness.js';
 
 // Every text an email is filled into, by its length: what a fill makes is counted, not how long it takes.
 const filled = vi.hoisted(() => ({ lengths: [] as number[] }));
-vi.mock('@shortline/shared/automations', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@shortline/shared/automations')>();
+vi.mock('@tabulary/shared/automations', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@tabulary/shared/automations')>();
   return {
     ...actual,
     fillTemplate: (...args: Parameters<typeof actual.fillTemplate>) => {

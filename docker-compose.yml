@@ -2,15 +2,15 @@ services:
   db:
     image: postgres:16
     environment:
-      POSTGRES_USER: shortline
-      POSTGRES_PASSWORD: shortline
-      POSTGRES_DB: shortline
+      POSTGRES_USER: tabulary
+      POSTGRES_PASSWORD: tabulary
+      POSTGRES_DB: tabulary
     ports:
       - "5432:5432"
     volumes:
       - dbdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U shortline -d shortline"]
+      test: ["CMD-SHELL", "pg_isready -U tabulary -d tabulary"]
       interval: 2s
       timeout: 3s
       retries: 30

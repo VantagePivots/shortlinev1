@@ -1,4 +1,4 @@
-import type { AppReportSummary, FieldDef, Person, RoleDef, TableDef } from '@shortline/shared';
+import type { AppReportSummary, FieldDef, Person, RoleDef, TableDef } from '@tabulary/shared';
 import { owner } from '../test-utils';
 
 // Work Orders and Equipment as a designer reads them, and the role Shop crew.

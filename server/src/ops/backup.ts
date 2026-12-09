@@ -142,7 +142,7 @@ export async function accountLayout(q: Queryable): Promise<AccountLayout> {
        join pg_class p on p.oid = k.confrelid join pg_namespace pn on pn.oid = p.relnamespace
       where k.contype = 'f' and c.relnamespace = 'core'::regnamespace
       order by 2, 1`)).rows;
-  if (!names.includes('accounts')) throw new Error('This database has no core.accounts, so it holds no Shortline accounts.');
+  if (!names.includes('accounts')) throw new Error('This database has no core.accounts, so it holds no Tabulary accounts.');
 
   // Which tables are an account's, and the chain each condition follows: shortest first, ties by name.
   const via = new Map<string, CoreLink | null>([['accounts', null]]);

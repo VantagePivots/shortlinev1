@@ -1,5 +1,5 @@
 // Equipment / Work Orders / Loads / Deliveries fixture for the formula read tests.
-import type { FieldDef, Me, RecordDto, TableDef } from '@shortline/shared';
+import type { FieldDef, Me, RecordDto, TableDef } from '@tabulary/shared';
 import { authorize as allowAll, type AccessContext, type Authorize } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
 import { RecordStore } from '../src/records/store.js';

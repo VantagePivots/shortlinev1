@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import { ReadGate } from '../src/records/readGate.js';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { authorize, type Authorize } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
 import { createAutomation } from '../src/automations/service.js';

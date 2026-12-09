@@ -1,10 +1,10 @@
 // Settings of link, lookup and rollup fields. Ids arriving in a request body are checked for shape before any query
 // uses them, and a table or field outside the caller's app gets the same message as a missing one.
-import type { FieldConfig, FieldDef, FieldType, FormulaConfig, FormulaType, RollupFn, TableDef } from '@shortline/shared';
+import type { FieldConfig, FieldDef, FieldType, FormulaConfig, FormulaType, RollupFn, TableDef } from '@tabulary/shared';
 import {
   checkFormula, fieldFormulaType, formulaErrorText, formulaLengthProblem, isSimpleFormula, lookupTargetProblem, readFormulaConfig,
   rollupTargetProblem, typeStoredFormula, type StoredFormula,
-} from '@shortline/shared/formula';
+} from '@tabulary/shared/formula';
 import { AppError } from '../errors.js';
 import { isUuid, notFound } from '../lib/common.js';
 import { isPlainType } from './fieldTypes.js';

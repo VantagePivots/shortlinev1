@@ -16,7 +16,7 @@ const role = (tables: Record<string, Partial<TableRule>>): RoleBody =>
 const hidden = (r: RoleBody) => Object.fromEntries([...hiddenBy(r, all)].map(([id, set]) => [id, [...set].sort()]));
 
 test('the limits and names of roles are stated once', () => {
-  expect([ROLE_LIMITS, ADMIN_ROLE_NAME, SEE_AS_HEADER]).toEqual([{ maxRoles: 50 }, 'App admin', 'x-shortline-see-as']);
+  expect([ROLE_LIMITS, ADMIN_ROLE_NAME, SEE_AS_HEADER]).toEqual([{ maxRoles: 50 }, 'App admin', 'x-tabulary-see-as']);
   expect(rolesUseField(['Shop crew', 'Office'])).toBe('Roles depend on this field: Shop crew, Office');
   expect([linkedFromText(1, 'Work Orders', 0), linkedFromText(3, 'Work Orders', 0)]).toEqual([
     'This record is linked from 1 record in Work Orders. Remove those links first.',

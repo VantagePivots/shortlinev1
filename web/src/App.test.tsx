@@ -23,7 +23,7 @@ test('the list of apps is at /apps, and the app sends / and any address it does 
   for (const path of ['/apps', '/', '/nowhere']) {
     const view = renderApp(<App />, path);
     expect(await screen.findByRole('heading', { name: 'Your apps' })).toBeVisible();
-    expect(screen.getByRole('link', { name: 'Shortline' })).toHaveAttribute('href', '/apps');
+    expect(screen.getByRole('link', { name: 'Tabulary' })).toHaveAttribute('href', '/apps');
     view.unmount();
   }
 });

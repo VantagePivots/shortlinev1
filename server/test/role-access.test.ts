@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { ReadGate } from '../src/records/readGate.js';
 import pg from 'pg';
-import type { Condition, Filter } from '@shortline/shared';
-import { SEE_AS_HEADER } from '@shortline/shared/roles';
+import type { Condition, Filter } from '@tabulary/shared';
+import { SEE_AS_HEADER } from '@tabulary/shared/roles';
 import { authorize } from '../src/access/authorize.js';
 import { resolveAppContext, resolveTableContext } from '../src/access/context.js';
 import { ruleFragment } from '../src/access/roleAccess.js';

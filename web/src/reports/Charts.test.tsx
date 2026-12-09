@@ -1,6 +1,6 @@
 import { act, render, screen } from '@testing-library/react';
 import { vi } from 'vitest';
-import type { SummaryGroup, SummaryResult } from '@shortline/shared';
+import type { SummaryGroup, SummaryResult } from '@tabulary/shared';
 import { ChartView, MARKERS } from './Charts';
 import { CHART_COLOURS, chartModel, textWidth, type ChartModel } from './chartModel';
 import { loadsByUnitResult, loadsResult, manyGroups } from './fixtures';

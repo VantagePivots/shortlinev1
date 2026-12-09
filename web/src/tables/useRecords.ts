@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { useInfiniteQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
-import type { Page, RecordDto, TableDef } from '@shortline/shared';
+import type { Page, RecordDto, TableDef } from '@tabulary/shared';
 import { api } from '../api/client';
 import type { WireValue } from './values';
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { AttachmentValue, CellValue, FormDef, RecordDto, TableDef } from '@shortline/shared';
-import { TODAY_DEFAULT, formInputs, todayIn } from '@shortline/shared/forms';
+import type { AttachmentValue, CellValue, FormDef, RecordDto, TableDef } from '@tabulary/shared';
+import { TODAY_DEFAULT, formInputs, todayIn } from '@tabulary/shared/forms';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { UploadsHold } from '../files/UploadsHold';
 import { useUploads, withUploadedFile } from '../files/useUploads';

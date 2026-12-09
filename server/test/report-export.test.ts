@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import { lutimes, mkdir, readFile, readdir, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { strFromU8, unzipSync } from 'fflate';
-import type { ReportBody } from '@shortline/shared';
+import type { ReportBody } from '@tabulary/shared';
 import { authorize } from '../src/access/authorize.js';
 import { RecordStore } from '../src/records/store.js';
 import { STALE_EXPORT_MS, clearExports, exportFileName, exportReport } from '../src/reports/export.js';
@@ -136,14 +136,14 @@ test('a file\'s name is the report\'s name made safe for a file system, the day 
   // A folder left more than an hour ago is cleared; one made just now may be another server's file in the making, and
   // stays; nothing else is touched, however old.
   const h = await makeHarness();
-  await mkdir(join(h.exportDir, 'shortline-export-abc123'), { recursive: true });
-  await writeFile(join(h.exportDir, 'shortline-export-abc123', 'report.csv'), 'x');
-  await mkdir(join(h.exportDir, 'shortline-export-live'));
+  await mkdir(join(h.exportDir, 'tabulary-export-abc123'), { recursive: true });
+  await writeFile(join(h.exportDir, 'tabulary-export-abc123', 'report.csv'), 'x');
+  await mkdir(join(h.exportDir, 'tabulary-export-live'));
   await mkdir(join(h.exportDir, 'something-else'));
   const longAgo = new Date(Date.now() - STALE_EXPORT_MS - 60_000);
-  for (const name of ['shortline-export-abc123', 'something-else']) await utimes(join(h.exportDir, name), longAgo, longAgo);
+  for (const name of ['tabulary-export-abc123', 'something-else']) await utimes(join(h.exportDir, name), longAgo, longAgo);
   await clearExports(h.exportDir);
-  expect((await readdir(h.exportDir)).sort()).toEqual(['shortline-export-live', 'something-else']);
+  expect((await readdir(h.exportDir)).sort()).toEqual(['tabulary-export-live', 'something-else']);
   // Seen from more than an hour later, the live one is left over too.
   await clearExports(h.exportDir, { now: () => new Date(Date.now() + STALE_EXPORT_MS + 60_000) });
   expect(await readdir(h.exportDir)).toEqual(['something-else']);
@@ -153,7 +153,7 @@ test('a file\'s name is the report\'s name made safe for a file system, the day 
 test('a folder a start-up cannot clear is told of and passed over: the others are cleared and the start goes on', async () => {
   const h = await makeHarness();
   const longAgo = new Date(Date.now() - STALE_EXPORT_MS - 60_000);
-  for (const name of ['shortline-export-stuck', 'shortline-export-old']) {
+  for (const name of ['tabulary-export-stuck', 'tabulary-export-old']) {
     await mkdir(join(h.exportDir, name), { recursive: true });
     await utimes(join(h.exportDir, name), longAgo, longAgo);
   }
@@ -167,16 +167,16 @@ test('a folder a start-up cannot clear is told of and passed over: the others ar
   } finally {
     rm.mockRestore();
   }
-  expect(told).toEqual([['EPERM', 'shortline-export-stuck']]);
-  expect(await readdir(h.exportDir)).toEqual(['shortline-export-stuck']);
+  expect(told).toEqual([['EPERM', 'tabulary-export-stuck']]);
+  expect(await readdir(h.exportDir)).toEqual(['tabulary-export-stuck']);
 });
 
 test('a link left with a folder\'s name is judged by itself and removed, whether or not what it points to is there', async () => {
   const h = await makeHarness();
   const longAgo = new Date(Date.now() - STALE_EXPORT_MS - 60_000);
   await mkdir(h.exportDir, { recursive: true });
-  await symlink(join(h.exportDir, 'gone-long-ago'), join(h.exportDir, 'shortline-export-dangling'));
-  await lutimes(join(h.exportDir, 'shortline-export-dangling'), longAgo, longAgo);
+  await symlink(join(h.exportDir, 'gone-long-ago'), join(h.exportDir, 'tabulary-export-dangling'));
+  await lutimes(join(h.exportDir, 'tabulary-export-dangling'), longAgo, longAgo);
   const told: [string, string][] = [];
   await clearExports(h.exportDir, { log: (code, name) => { told.push([code, name]); } });
   expect([told, await readdir(h.exportDir)]).toEqual([[], []]);
@@ -185,7 +185,7 @@ test('a link left with a folder\'s name is judged by itself and removed, whether
 test('a log that throws cannot stop the clearing: every other folder is cleared and it still resolves', async () => {
   const h = await makeHarness();
   const longAgo = new Date(Date.now() - STALE_EXPORT_MS - 60_000);
-  for (const name of ['shortline-export-stuck', 'shortline-export-old']) {
+  for (const name of ['tabulary-export-stuck', 'tabulary-export-old']) {
     await mkdir(join(h.exportDir, name), { recursive: true });
     await utimes(join(h.exportDir, name), longAgo, longAgo);
   }
@@ -195,11 +195,11 @@ test('a log that throws cannot stop the clearing: every other folder is cleared 
     : original(path, options))) as typeof fs.rm);
   try {
     await expect(clearExports(h.exportDir, { log: () => { throw new Error('the log is gone'); } })).resolves.toBeUndefined();
-    await expect(clearExports(join(h.exportDir, 'shortline-export-stuck', 'not-a-dir', 'x'), { log: () => { throw new Error('the log is gone'); } })).resolves.toBeUndefined();
+    await expect(clearExports(join(h.exportDir, 'tabulary-export-stuck', 'not-a-dir', 'x'), { log: () => { throw new Error('the log is gone'); } })).resolves.toBeUndefined();
   } finally {
     rm.mockRestore();
   }
-  expect(await readdir(h.exportDir)).toEqual(['shortline-export-stuck']);
+  expect(await readdir(h.exportDir)).toEqual(['tabulary-export-stuck']);
 });
 
 test('an export whose request is abandoned after its first batch asks for no other: its read is rolled back, its connection given back and its folder removed', async () => {

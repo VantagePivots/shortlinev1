@@ -1,5 +1,5 @@
-import type { ExportFormat } from '@shortline/shared';
-import { problemPlace } from '@shortline/shared/reports';
+import type { ExportFormat } from '@tabulary/shared';
+import { problemPlace } from '@tabulary/shared/reports';
 import { useFileDownload } from '../files/useFileDownload';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';

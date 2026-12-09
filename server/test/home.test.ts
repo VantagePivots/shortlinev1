@@ -1,5 +1,5 @@
 // server/test/home.test.ts
-import type { AppHome, Me } from '@shortline/shared';
+import type { AppHome, Me } from '@tabulary/shared';
 import { resolveAppContext } from '../src/access/context.js';
 import { readHome, saveHome } from '../src/apps/home.js';
 import { deleteApp } from '../src/apps/service.js';

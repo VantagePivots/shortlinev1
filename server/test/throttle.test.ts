@@ -1,5 +1,5 @@
 // server/test/throttle.test.ts
-import { THROTTLE_MESSAGES } from '@shortline/shared/auth';
+import { THROTTLE_MESSAGES } from '@tabulary/shared/auth';
 import { THROTTLES, networkOf, throttle } from '../src/auth/throttle.js';
 import { purgeOld } from '../src/auth/purge.js';
 import { trackHarnesses, type Harness } from './harness.js';

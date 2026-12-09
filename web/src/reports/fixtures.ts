@@ -1,5 +1,5 @@
 // Work Orders and Equipment, Loads and Farm Units, their reports and results, for the report tests.
-import type { FieldDef, ListResult, RecordDto, ReportDef, ReportView, SummaryResult, TableDef } from '@shortline/shared';
+import type { FieldDef, ListResult, RecordDto, ReportDef, ReportView, SummaryResult, TableDef } from '@tabulary/shared';
 import { loads } from '../forms/fixtures';
 import { field } from '../tables/fixtures';
 

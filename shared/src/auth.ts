@@ -44,7 +44,7 @@ export const forSpan = (minutes: number) => { const s = span(minutes); return s.
 
 /** The forgot page's words once a link was asked for, with how long it works. */
 export const forgotSentText = (resetMinutes: number): string =>
-  `If that address has a Shortline account, a link to choose a new password is on its way. It works for ${forSpan(resetMinutes)}.`;
+  `If that address has a Tabulary account, a link to choose a new password is on its way. It works for ${forSpan(resetMinutes)}.`;
 
 export const AUTH_MESSAGES = {
   signUpClosed: 'Sign-up is not open yet.',

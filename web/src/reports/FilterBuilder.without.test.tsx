@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { Condition, Filter, FilterOp } from '@shortline/shared';
-import { OPERATORS } from '@shortline/shared/filter';
+import type { Condition, Filter, FilterOp } from '@tabulary/shared';
+import { OPERATORS } from '@tabulary/shared/filter';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { FilterBuilder } from './FilterBuilder';
 import { appTables, workOrders } from './fixtures';

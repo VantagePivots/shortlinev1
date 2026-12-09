@@ -1,4 +1,4 @@
-import type { TableDef } from '@shortline/shared';
+import type { TableDef } from '@tabulary/shared';
 import { designsApp, FULL_RIGHTS, mayWrite, rightsOf } from './access';
 import { seeAs } from './roles/seeAs';
 

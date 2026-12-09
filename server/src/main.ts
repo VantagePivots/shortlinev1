@@ -20,7 +20,7 @@ const config = loadConfig(process.env);
 // A real server that still has a development setting does not start: every problem is named, before any connection is made.
 const problems = productionProblems(config, process.env);
 if (problems.length > 0) {
-  console.error(['Shortline will not start:', ...problems.map((line) => `  ${line}`)].join('\n'));
+  console.error(['Tabulary will not start:', ...problems.map((line) => `  ${line}`)].join('\n'));
   process.exit(1);
 }
 // While the legal text is still to come, nobody new can sign up; everyone who has an account is served.

@@ -1,5 +1,5 @@
-import type { AttachmentValue, FileCounts } from '@shortline/shared';
-import { FILE_LIMITS, STORAGE_FULL, STORE_UNAVAILABLE } from '@shortline/shared/files';
+import type { AttachmentValue, FileCounts } from '@tabulary/shared';
+import { FILE_LIMITS, STORAGE_FULL, STORE_UNAVAILABLE } from '@tabulary/shared/files';
 import type { Pool } from 'pg';
 import { withTransaction } from '../db.js';
 import { AppError } from '../errors.js';

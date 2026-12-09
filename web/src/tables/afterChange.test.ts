@@ -1,4 +1,4 @@
-import type { RecordDto } from '@shortline/shared';
+import type { RecordDto } from '@tabulary/shared';
 import { ApiFailure } from '../api/client';
 import { sameAsSent, sendAgainIfUntouched } from './afterChange';
 
@@ -29,7 +29,7 @@ test('the first refusal stands when a changed field moved, when the read fails, 
   await expect(sendAgainIfUntouched(refusal, 2, before, ['f_notes'], async () => fresh(3, { f_notes: 'Closed by the office' }), send)).rejects.toBe(refusal);
   await expect(sendAgainIfUntouched(refusal, 2, before, ['f_notes'], async () => { throw new Error('offline'); }, send)).rejects.toBe(refusal);
   await expect(sendAgainIfUntouched(refusal, 2, before, ['f_notes'], async () => fresh(2, { f_notes: null }), send)).rejects.toBe(refusal);
-  const busy = new ApiFailure('busy', 'Shortline is busy', undefined, 503);
+  const busy = new ApiFailure('busy', 'Tabulary is busy', undefined, 503);
   await expect(sendAgainIfUntouched(busy, 2, before, ['f_notes'], async () => fresh(3, { f_notes: null }), send)).rejects.toBe(busy);
   expect(send).not.toHaveBeenCalled();
 });

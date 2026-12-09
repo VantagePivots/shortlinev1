@@ -51,7 +51,7 @@ test('a server error from /api/me shows the message and Try again, not the sign-
 test('a lost connection on /api/me says so', async () => {
   fetchMock.mockReject(new TypeError('Failed to fetch'));
   renderApp(<App />, '/');
-  expect(await screen.findByRole('alert')).toHaveTextContent("Can't reach Shortline. Check your connection and try again.");
+  expect(await screen.findByRole('alert')).toHaveTextContent("Can't reach Tabulary. Check your connection and try again.");
 });
 
 const SIGNED_OUT = { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in to continue' } } };

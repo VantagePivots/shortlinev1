@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
-import { AUTH_MESSAGES } from '@shortline/shared/auth';
+import { AUTH_MESSAGES } from '@tabulary/shared/auth';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { holdProps } from '../tables/hold';
 import { Page } from '../ui';

@@ -1,8 +1,8 @@
 // What takes the runs a record write or a tick queued and runs them, one at a time in a process, oldest first. A run is
 // taken in one statement of its own, so nothing is held while its actions run; any number of processes may each run a
 // worker, and no run is taken by two of them at once.
-import type { RunOutcome, TriggerKind } from '@shortline/shared';
-import { AUTOMATION_LIMITS } from '@shortline/shared/automations';
+import type { RunOutcome, TriggerKind } from '@tabulary/shared';
+import { AUTOMATION_LIMITS } from '@tabulary/shared/automations';
 import type { Pool } from '../db.js';
 import { reasonOf } from '../files/meta.js';
 import { pgCode } from '../lib/common.js';

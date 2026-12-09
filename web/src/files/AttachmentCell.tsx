@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
-import type { AttachmentValue } from '@shortline/shared';
-import { filesCountText } from '@shortline/shared/files';
+import type { AttachmentValue } from '@tabulary/shared';
+import { filesCountText } from '@tabulary/shared/files';
 import { Thumb } from './AttachmentInput';
 
 /** How many files a grid cell draws; the count says how many there are in all. */

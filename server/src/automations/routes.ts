@@ -1,8 +1,8 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { ReadGate } from '../records/readGate.js';
 import type { FastifyInstance } from 'fastify';
-import type { AutomationView, Me, RunEntry, RunPage } from '@shortline/shared';
-import { isDay } from '@shortline/shared/dates';
+import type { AutomationView, Me, RunEntry, RunPage } from '@tabulary/shared';
+import { isDay } from '@tabulary/shared/dates';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { authorize } from '../access/authorize.js';
 import { resolveAppContext, resolveTableContext } from '../access/context.js';
@@ -114,7 +114,7 @@ export function registerAutomationRoutes(
     return runAgain(pool, store, ctx, req.params.runId, outbox);
   });
 
-  // Only with SHORTLINE_DEV=1: lets the browser checks wait until what an app's saves set off has run. It runs what is
+  // Only with TABULARY_DEV=1: lets the browser checks wait until what an app's saves set off has run. It runs what is
   // waiting with this process's worker, then looks again until no run of the app is going or due, for ten seconds at most.
   if (deps.config.devMode && worker) {
     const going = worker;

@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import type { PlanId } from '@shortline/shared/plans';
+import type { PlanId } from '@tabulary/shared/plans';
 
-// The payment provider as Shortline sees it. The billing service talks only to this interface: the stand-in
+// The payment provider as Tabulary sees it. The billing service talks only to this interface: the stand-in
 // (standin.ts) answers in development and in every test, the Stripe adapter on a real server. A delivery from the
 // provider says only which checkout or subscription changed; the service asks the provider how that thing is now, so
 // an event read twice, or after a later one, changes nothing a fresh read would not. Each event is told apart by its id.

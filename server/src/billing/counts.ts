@@ -3,8 +3,8 @@
 // snapshot the count equals the records there. `recount` counts afresh and corrects a count that drifted. An add the
 // account has no room for is refused by `reserve`, which also emails the owner once at each threshold of a climb, and
 // refuses an add to an account that was paused after the add's request was let in.
-import { capRefusal, pausedRefusal, type PausedWhy, type Who } from '@shortline/shared/billing';
-import { CAP_CLEAR, CAP_CLOSE, CAP_NEAR, capLevel, planOf, type CapLevel, type PlanId } from '@shortline/shared/plans';
+import { capRefusal, pausedRefusal, type PausedWhy, type Who } from '@tabulary/shared/billing';
+import { CAP_CLEAR, CAP_CLOSE, CAP_NEAR, capLevel, planOf, type CapLevel, type PlanId } from '@tabulary/shared/plans';
 import type { AccessContext } from '../access/authorize.js';
 import { personNameSql } from '../accounts/people.js';
 import { inTransaction, type Pool, type PoolClient } from '../db.js';
@@ -124,7 +124,7 @@ export async function reserve(c: PoolClient, who: Counter, n: number): Promise<v
     ...capLetter({
       publicUrl, to: owner.email, accountName: owner.account, plan: row.plan as PlanId, records: after, cap,
       level: level as 80 | 95 | 100, ownCap: cap !== planOf(row.plan as PlanId).records,
-      // A plan Shortline gave, and a cap that is the account's own, are not changed by moving up a plan.
+      // A plan Tabulary gave, and a cap that is the account's own, are not changed by moving up a plan.
       fixed: row.state === 'comp' || row.record_cap !== null,
     }),
   });

@@ -88,11 +88,11 @@
 // truthfully: the operator is told to try again, a write answers that someone else is changing the app, the clock tries
 // again at its next tick.
 import { randomUUID } from 'node:crypto';
-import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
-import { ATTACHMENT_CANT } from '@shortline/shared/files';
-import { tableNameTaken } from '@shortline/shared/import';
-import { PERSON_CANT } from '@shortline/shared/roles';
-import { checkFormula, formulaErrorText, recordNameField } from '@shortline/shared/formula';
+import type { FieldDef, FieldType, TableDef } from '@tabulary/shared';
+import { ATTACHMENT_CANT } from '@tabulary/shared/files';
+import { tableNameTaken } from '@tabulary/shared/import';
+import { PERSON_CANT } from '@tabulary/shared/roles';
+import { checkFormula, formulaErrorText, recordNameField } from '@tabulary/shared/formula';
 import { authorize, isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
 import { release } from '../billing/counts.js';
 import { requireOpen } from '../billing/gate.js';

@@ -6,8 +6,8 @@
 // form they answer with inside the same transaction, so a write and its answer succeed or fail together. Database
 // errors a person can meet are answered plainly (`busy`, `not_found`, or a field message) and logged.
 import { randomUUID } from 'node:crypto';
-import type { AppFormSummary, FieldDef, FormDef, FormField, FormFieldInput, FormSummary, LinkValue, TableDef } from '@shortline/shared';
-import { DEFAULT_FORM_ID, DEFAULT_FORM_NAME, FORM_LIMITS, TODAY_DEFAULT, formDesignProblems, isFormInputField } from '@shortline/shared/forms';
+import type { AppFormSummary, FieldDef, FormDef, FormField, FormFieldInput, FormSummary, LinkValue, TableDef } from '@tabulary/shared';
+import { DEFAULT_FORM_ID, DEFAULT_FORM_NAME, FORM_LIMITS, TODAY_DEFAULT, formDesignProblems, isFormInputField } from '@tabulary/shared/forms';
 import { authorize, type AccessContext, type Decision } from '../access/authorize.js';
 import { seenTable } from '../access/seen.js';
 import type { Db, Pool, PoolClient } from '../db.js';

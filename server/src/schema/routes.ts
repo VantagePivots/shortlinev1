@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { FieldType } from '@shortline/shared';
+import type { FieldType } from '@tabulary/shared';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { notFound } from '../lib/common.js';

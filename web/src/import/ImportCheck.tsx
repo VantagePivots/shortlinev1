@@ -3,8 +3,8 @@ import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { useIsMutating, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
   automationsText, checkedText, firstProblemsText, IMPORT_LIMITS, IMPORT_MESSAGES, importButtonText, linesText, problemText, roundedText, type ImportView,
-} from '@shortline/shared/import';
-import { importRoomText } from '@shortline/shared/billing';
+} from '@tabulary/shared/import';
+import { importRoomText } from '@tabulary/shared/billing';
 import { ApiFailure, refusedByServer } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { useBarPadding } from '../forms/FormEditor';

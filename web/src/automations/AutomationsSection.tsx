@@ -1,8 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AutomationSummary } from '@shortline/shared';
-import { RUN_MESSAGES } from '@shortline/shared/automations';
+import type { AutomationSummary } from '@tabulary/shared';
+import { RUN_MESSAGES } from '@tabulary/shared/automations';
 import { ApiFailure } from '../api/client';
 import { ConfirmDialog } from '../tables/Dialogs';
 import { failureMessage, notSaved } from '../tables/saveFailure';

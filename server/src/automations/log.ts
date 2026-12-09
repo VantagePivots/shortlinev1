@@ -2,9 +2,9 @@
 // run that failed. Only those who design the app read it or run a run again: an outcome's words name records and values
 // of the app. The record a run was for is named under the reader's own context, so one gone or out of their sight has
 // no name. A run's time is the database's own stamp, shown as the account's wall clock.
-import type { RunEntry, RunOutcome, RunPage, RunStatus, TriggerKind } from '@shortline/shared';
-import { AUTOMATION_LIMITS, RUN_MESSAGES, wallClock } from '@shortline/shared/automations';
-import { isRecordId } from '@shortline/shared/filter';
+import type { RunEntry, RunOutcome, RunPage, RunStatus, TriggerKind } from '@tabulary/shared';
+import { AUTOMATION_LIMITS, RUN_MESSAGES, wallClock } from '@tabulary/shared/automations';
+import { isRecordId } from '@tabulary/shared/filter';
 import { authorize, isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { requireOpen } from '../billing/gate.js';

@@ -10,11 +10,11 @@
 // it is applied. Still open, it is ended at the provider, so it can never be paid. Only then is the claim given back,
 // and only an account with no claim can begin another checkout. So at no moment can two of an account's pages be paid.
 import { createHash, randomUUID } from 'node:crypto';
-import type { Me } from '@shortline/shared';
-import { BILLING_MESSAGES, ownerOnly, pausedRefusal, stateWords, type AccountBilling, type AccountState, type Leave, type PausedWhy } from '@shortline/shared/billing';
-import { addDays } from '@shortline/shared/dates';
-import { todayIn } from '@shortline/shared/forms';
-import { GRACE_DAYS, isPlanId, TRIAL_PLAN, type PlanId } from '@shortline/shared/plans';
+import type { Me } from '@tabulary/shared';
+import { BILLING_MESSAGES, ownerOnly, pausedRefusal, stateWords, type AccountBilling, type AccountState, type Leave, type PausedWhy } from '@tabulary/shared/billing';
+import { addDays } from '@tabulary/shared/dates';
+import { todayIn } from '@tabulary/shared/forms';
+import { GRACE_DAYS, isPlanId, TRIAL_PLAN, type PlanId } from '@tabulary/shared/plans';
 import { personNameSql } from '../accounts/people.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { THROTTLES, throttle } from '../auth/throttle.js';
@@ -263,7 +263,7 @@ export const LEFT_PATH = '/api/account/billing/left';
 export const leaveMark = (accountId: string, begun: Date): string =>
   createHash('sha256').update(`left:${accountId}:${begun.getTime()}`).digest('hex').slice(0, 32);
 
-/** What stops a checkout whatever the clock says: a plan Shortline gave, a plan already paid for, and an account Shortline paused. */
+/** What stops a checkout whatever the clock says: a plan Tabulary gave, a plan already paid for, and an account Tabulary paused. */
 function refuseCheckout(row: BillingRow): void {
   if (row.state === 'comp') throw conflict(BILLING_MESSAGES.comp);
   if (row.subscription_id !== null) throw conflict(BILLING_MESSAGES.usePortal);
@@ -457,9 +457,9 @@ async function applyTo(deps: BillingDeps, c: PoolClient, accountId: string, row:
       // The claim is this subscription's own checkout's, or it is another checkout's and stays for that one to settle.
       const own = checkoutId !== undefined && row.checkout_id === checkoutId;
       const claim = 'checkout_id = case when $4 then null else checkout_id end, checkout_at = case when $4 then null else checkout_at end';
-      // A plan Shortline gave, in force or kept through a pause, is not the provider's to change: only its names are kept.
+      // A plan Tabulary gave, in force or kept through a pause, is not the provider's to change: only its names are kept.
       if (row.state === 'comp' || row.was_comp) {
-        if (!present) deps.log.error({ accountId, subscriptionId: sub.id }, 'a plan given by Shortline now has a subscription that charges');
+        if (!present) deps.log.error({ accountId, subscriptionId: sub.id }, 'a plan given by Tabulary now has a subscription that charges');
         await c.query(`update core.billing set customer_id = $2, subscription_id = $3, ${claim}, updated_at = $5 where account_id = $1`, [accountId, sub.customerId, sub.id, own, at]);
         return row.state;
       }
@@ -473,7 +473,7 @@ async function applyTo(deps: BillingDeps, c: PoolClient, accountId: string, row:
       if (row.subscription_id !== null && !present) {
         deps.log.error({ oldSubscriptionId: row.subscription_id, subscriptionId: sub.id }, 'one active subscription replaced another; the old one may still be billing');
       }
-      // What Shortline paused is lifted by Shortline, not by a payment: the plan and the dates are kept, the pause is not.
+      // What Tabulary paused is lifted by Tabulary, not by a payment: the plan and the dates are kept, the pause is not.
       const held = row.state === 'paused' && row.paused_why === 'operator';
       await c.query(
         `update core.billing set state = $2, paused_why = $3, ${claim}, plan = $5, paid_through = $6, ends = $7, trialing = $8, past_due_since = null,
@@ -545,7 +545,7 @@ export async function setComp(deps: BillingDeps, accountId: string, plan: PlanId
 }
 
 /**
- * The operator pauses an account, or restores one that was paused: a plan Shortline gave comes back as it was; otherwise
+ * The operator pauses an account, or restores one that was paused: a plan Tabulary gave comes back as it was; otherwise
  * the state its dates and its provider give it: with a subscription, what the provider says of it; without, a trial while its last day is not past, else paused for its trial.
  * A pause tells the owner unless `tell` is false, and ends a payment page the account had open: a paused account is not to be charged for a new plan.
  */
@@ -556,7 +556,7 @@ export async function setPaused(deps: BillingDeps, accountId: string, paused: bo
       const row = await takeRow(c, accountId);
       if (row.state === 'paused' && row.paused_why === 'operator') return false;
       await pause(c, deps.publicUrl, accountId, 'operator', at, opts.tell !== false);
-      // The plan and cap Shortline gave stay in the row, and the row remembers that they were given.
+      // The plan and cap Tabulary gave stay in the row, and the row remembers that they were given.
       if (row.state === 'comp') await c.query('update core.billing set was_comp = true where account_id = $1', [accountId]);
       return true;
     });

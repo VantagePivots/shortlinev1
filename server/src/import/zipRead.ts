@@ -5,7 +5,7 @@
 // harmless. Only what a workbook needs is read: entries stored or deflated, no ZIP64 records, no encryption, one disk.
 import { Readable } from 'node:stream';
 import { crc32, createInflateRaw } from 'node:zlib';
-import { IMPORT_MESSAGES } from '@shortline/shared/import';
+import { IMPORT_MESSAGES } from '@tabulary/shared/import';
 import { AppError } from '../errors.js';
 import { type ReadPace, refuse, UNTIMED } from './cells.js';
 

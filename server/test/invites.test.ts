@@ -17,7 +17,7 @@ test('an invitation that never arrived is sent again with a new link, and the ol
   const sam = (await pending(h, o.cookie, 'sam@example.com'))!;
   expect((await call(h, o.cookie, 'POST', `/api/account/invites/${sam.userId}/resend`)).statusCode).toBe(204);
   const again = await h.sentTo('sam@example.com');
-  expect(again.subject).toBe("You're invited to Calaway Farms on Shortline");
+  expect(again.subject).toBe("You're invited to Calaway Farms on Tabulary");
   const second = new URL(again.text.match(/https?:\S+/)![0]).searchParams.get('token');
   expect(second).not.toBe(first);
   const accept = (token: string | null) => call(h, null, 'POST', '/api/auth/accept-invite', { token, password: 'member password 1' });

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { AppDef, Me } from '@shortline/shared';
+import type { AppDef, Me } from '@tabulary/shared';
 import { holdPlace } from '../accounts/people.js';
 import { release } from '../billing/counts.js';
 import type { Db, Pool } from '../db.js';

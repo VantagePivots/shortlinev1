@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import type { AppFormSummary, FormDef, FormInput, FormSummary, FormView } from '@shortline/shared';
+import type { AppFormSummary, FormDef, FormInput, FormSummary, FormView } from '@tabulary/shared';
 import { api } from '../api/client';
 import { tablePath } from '../tables/useRecords';
 

@@ -1,8 +1,8 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { AutomationDef, TableDef } from '@shortline/shared';
-import { AUTOMATION_MESSAGES, noSuchField } from '@shortline/shared/automations';
-import { FIELD_GONE_NAME } from '@shortline/shared/filter';
+import type { AutomationDef, TableDef } from '@tabulary/shared';
+import { AUTOMATION_MESSAGES, noSuchField } from '@tabulary/shared/automations';
+import { FIELD_GONE_NAME } from '@tabulary/shared/filter';
 import { App } from '../App';
 import { field } from '../tables/fixtures';
 import { mockApi, mockApiHolding, owner, renderApp, typeText } from '../test-utils';

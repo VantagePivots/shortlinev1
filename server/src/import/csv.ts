@@ -4,7 +4,7 @@
 // and empty cells past the most columns are only counted, so a file of separators or one giant cell never becomes
 // millions of cells in memory. Nothing is unguarded here: the cells are
 // the file's, and `plainText` unguards when a value is read.
-import { cellTooLong, type CsvSeparator, IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
+import { cellTooLong, type CsvSeparator, IMPORT_LIMITS, IMPORT_MESSAGES } from '@tabulary/shared/import';
 import { AppError } from '../errors.js';
 import { unguarded } from '../export/csv.js';
 import { type ImportCell, isBlankLine, type ReadPace, refuse, type SheetLine, UNTIMED } from './cells.js';

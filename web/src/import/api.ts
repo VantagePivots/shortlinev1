@@ -1,6 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query';
-import type { ColumnMatch, CsvSeparator, ImportCheckInput, ImportRunInput, ImportSourceInput, ImportView, NewTable } from '@shortline/shared/import';
-import { IMPORT_MESSAGES } from '@shortline/shared/import';
+import type { ColumnMatch, CsvSeparator, ImportCheckInput, ImportRunInput, ImportSourceInput, ImportView, NewTable } from '@tabulary/shared/import';
+import { IMPORT_MESSAGES } from '@tabulary/shared/import';
 import { api, ApiFailure, download } from '../api/client';
 import { failureMessage } from '../tables/saveFailure';
 
@@ -66,7 +66,7 @@ export const importDonePage = (importId: string) => `${importPage(importId)}/don
 /** Said while the server reads a file: after an upload, and when the file is read again. */
 export const READING_FILE = 'Reading the file...';
 /** Said when the answer to Import was lost, or a running import could not be read again, and the import could not be read since. */
-export const IMPORT_UNSURE = "Shortline couldn't be reached to find out whether the records were added. Press Try again to find out.";
+export const IMPORT_UNSURE = "Tabulary couldn't be reached to find out whether the records were added. Press Try again to find out.";
 /** Said before why an import did not go through, once it is known that nothing was added. */
 export const NOTHING_ADDED = 'No record was added.';
 /** Said while an import's run is out, or the server says it is running. */

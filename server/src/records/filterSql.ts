@@ -2,9 +2,9 @@
 // value out once per record (see `reportSql.ts`), so a field used by several conditions is still worked out once.
 // Every value a person typed, and every date worked out from a period, is a bound parameter; SQL names come from the
 // level's own aliases and `names.ts`.
-import type { Condition, DateValue, FieldDef, Filter, FilterOp, LinkRef, TableDef, ValueKind } from '@shortline/shared';
-import { dateRange } from '@shortline/shared/dates';
-import { NEGATED, fieldValueKind } from '@shortline/shared/filter';
+import type { Condition, DateValue, FieldDef, Filter, FilterOp, LinkRef, TableDef, ValueKind } from '@tabulary/shared';
+import { dateRange } from '@tabulary/shared/dates';
+import { NEGATED, fieldValueKind } from '@tabulary/shared/filter';
 import type { Params } from './params.js';
 
 /**

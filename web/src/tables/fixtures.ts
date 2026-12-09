@@ -1,4 +1,4 @@
-import type { AttachmentValue, Person, FieldConfig, FieldDef, FieldType, FormulaNode, FormulaType, LinkValue, RecordDto, TableDef } from '@shortline/shared';
+import type { AttachmentValue, Person, FieldConfig, FieldDef, FieldType, FormulaNode, FormulaType, LinkValue, RecordDto, TableDef } from '@tabulary/shared';
 
 export const NAME_ID = 'f_name';
 export const YEAR_ID = 'f_year';

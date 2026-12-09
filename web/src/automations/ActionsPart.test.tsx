@@ -1,7 +1,7 @@
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { AUTOMATION_MESSAGES, requiredMissing } from '@shortline/shared/automations';
-import { FIELD_GONE_NAME, FILTER_MESSAGES } from '@shortline/shared/filter';
+import { AUTOMATION_MESSAGES, requiredMissing } from '@tabulary/shared/automations';
+import { FIELD_GONE_NAME, FILTER_MESSAGES } from '@tabulary/shared/filter';
 import { App } from '../App';
 import { machine } from '../tables/fixtures';
 import { FIX_PARTS } from '../reports/ReportDesigner';

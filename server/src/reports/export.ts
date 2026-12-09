@@ -7,11 +7,11 @@ import { createWriteStream, promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import type { Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
-import type { ExportFormat, ReportBody, TableDef, ValueKind } from '@shortline/shared';
-import { cleanFileName, fileKind } from '@shortline/shared/files';
-import { fieldValueKind } from '@shortline/shared/filter';
-import { todayIn } from '@shortline/shared/forms';
-import { REPORT_MESSAGES } from '@shortline/shared/reports';
+import type { ExportFormat, ReportBody, TableDef, ValueKind } from '@tabulary/shared';
+import { cleanFileName, fileKind } from '@tabulary/shared/files';
+import { fieldValueKind } from '@tabulary/shared/filter';
+import { todayIn } from '@tabulary/shared/forms';
+import { REPORT_MESSAGES } from '@tabulary/shared/reports';
 import type { AccessContext } from '../access/authorize.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import type { Pool } from '../db.js';
@@ -31,7 +31,7 @@ const CONTENT_TYPES: Record<ExportFormat, string> = { csv: fileKind('csv').conte
 const WRITERS: Record<ExportFormat, typeof writeCsv> = { csv: writeCsv, xlsx: writeXlsx };
 
 /** The start of the name of every folder an export is made in, so one left by a server that stopped can be found. */
-const FOLDER_PREFIX = 'shortline-export-';
+const FOLDER_PREFIX = 'tabulary-export-';
 
 /**
  * A file's name: the report's name with each character a file system refuses (`\ / : * ? " < > |`) made a space and
@@ -50,7 +50,7 @@ export const STALE_EXPORT_MS = 3_600_000;
 export interface ClearOptions { olderThanMs?: number; now?: () => Date; log?: (code: string, name: string) => void }
 
 /**
- * Removes the folders exports left in `dir`: those whose name starts `shortline-export-` and that last changed more than
+ * Removes the folders exports left in `dir`: those whose name starts `tabulary-export-` and that last changed more than
  * `olderThanMs` (`STALE_EXPORT_MS`) ago, so another server making a file in the same directory keeps its own. An entry
  * is judged by itself, not by what it points to, so a link of that name is removed whether or not its target is there.
  * Nothing else is touched. Each entry is cleared on its own: one that cannot be read or removed is passed to `log` with

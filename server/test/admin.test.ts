@@ -73,17 +73,17 @@ test('a cap that is not a whole number of at least 1 is refused, and nothing is 
 
 test('mail: what was given up is listed, a test is sent straight through the mailer, and check says what stands against serving real people', async () => {
   const h = await makeHarness();
-  await h.pool.query("insert into core.mail (kind, to_address, subject, body, status, attempts, last_error) values ('reset', 'gone@example.com', 'Choose a new Shortline password', '', 'failed', 6, '550 5.1.1 no such user')");
+  await h.pool.query("insert into core.mail (kind, to_address, subject, body, status, attempts, last_error) values ('reset', 'gone@example.com', 'Choose a new Tabulary password', '', 'failed', 6, '550 5.1.1 no such user')");
   expect((await run(h, 'mail')).out).toMatch(/reset\s+gone@example\.com\s+550 5\.1\.1 no such user/);
-  expect(await run(h, 'mail-test', 'me@example.com')).toEqual({ code: 0, out: 'Sent. Look for "Shortline mail test" at me@example.com.' });
-  expect(h.mailer.sent.at(-1)).toMatchObject({ to: 'me@example.com', subject: 'Shortline mail test' });
+  expect(await run(h, 'mail-test', 'me@example.com')).toEqual({ code: 0, out: 'Sent. Look for "Tabulary mail test" at me@example.com.' });
+  expect(h.mailer.sent.at(-1)).toMatchObject({ to: 'me@example.com', subject: 'Tabulary mail test' });
   h.mailer.refusing.add('me@example.com');
   expect((await run(h, 'mail-test', 'me@example.com')).code).toBe(1);
   expect((await run(h, 'mail-test', 'not an address')).code).toBe(1);
   // The harness is a development configuration: check says so by what it finds, and the legal text is still to come.
   const check = await run(h, 'check');
   expect(check.code).toBe(1);
-  expect(check.out).toContain('SHORTLINE_DEV=1 is set: this configuration is for development.');
+  expect(check.out).toContain('TABULARY_DEV=1 is set: this configuration is for development.');
   expect(check.out).toContain('PAYMENTS=standin is for development');
   expect(check.out).toContain('The database answers.');
   expect(check.out).toContain('The files directory can be written.');
@@ -94,12 +94,12 @@ test('mail: what was given up is listed, a test is sent straight through the mai
 test('check asks the mail server for a sign-in, and a refusal is a line against serving', async () => {
   const h = await makeHarness({ devMode: false });
   let asked = 0;
-  const mailer = Object.assign(h.mailer, { check: async () => { asked += 1; throw new Error('The mail server offers no way to sign in that Shortline has'); } });
+  const mailer = Object.assign(h.mailer, { check: async () => { asked += 1; throw new Error('The mail server offers no way to sign in that Tabulary has'); } });
   const res = await admin({ pool: h.pool, config: h.config, billing: h.billing.deps, mailer, env: {} }, ['check']);
   expect(asked).toBe(1);
   expect(res.code).toBe(1);
-  expect(res.out).toContain('The mail server did not take a sign-in: The mail server offers no way to sign in that Shortline has');
-  expect(res.out).not.toContain('SHORTLINE_DEV=1 is set');
+  expect(res.out).toContain('The mail server did not take a sign-in: The mail server offers no way to sign in that Tabulary has');
+  expect(res.out).not.toContain('TABULARY_DEV=1 is set');
   expect(res.out).toContain('PUBLIC_URL must start with https://');
 });
 
@@ -276,9 +276,9 @@ test('the operator\'s commands need the server\'s configuration, and a missing p
   expect(needsConfig(['list'])).toBe(true);
   expect(needsConfig(['help'])).toBe(false);
   expect(needsConfig([])).toBe(false);
-  const base = { DATABASE_URL: 'postgres://u:secret-pw@db/shortline', PUBLIC_URL: 'https://x.example.org', FILES_DIR: '/tmp/files' };
+  const base = { DATABASE_URL: 'postgres://u:secret-pw@db/tabulary', PUBLIC_URL: 'https://x.example.org', FILES_DIR: '/tmp/files' };
   const missing = loadAdminConfig(base);
-  expect(missing).toEqual({ refusal: 'The server\'s configuration is not complete: PAYMENTS is required unless SHORTLINE_DEV=1. Run this command with the same environment as the server (see help).' });
+  expect(missing).toEqual({ refusal: 'The server\'s configuration is not complete: PAYMENTS is required unless TABULARY_DEV=1. Run this command with the same environment as the server (see help).' });
   const stripe = loadAdminConfig({ ...base, PAYMENTS: 'stripe' });
   expect('refusal' in stripe && stripe.refusal).toContain('STRIPE_SECRET_KEY is required when PAYMENTS=stripe');
   expect('refusal' in stripe && stripe.refusal).not.toContain('secret-pw');
@@ -317,7 +317,7 @@ test('the whole life of a delete on a paying account: no letter, its plan named 
   await confirmCheckout(h.billing.deps, me, { checkout });
   await h.billing.drainEvents();
   const { customerId, subscriptionId } = (await h.provider.checkout(checkout))!;
-  // A provider goes on knowing an account that Shortline has deleted; the stand-in's records go with the account, so they are kept here.
+  // A provider goes on knowing an account that Tabulary has deleted; the stand-in's records go with the account, so they are kept here.
   const known = (await h.pool.query<{ id: string; kind: string; account_id: string; body: object }>('select id, kind, account_id, body from core.standin where account_id = $1', [a.accountId])).rows;
   const out = await folder();
   try {

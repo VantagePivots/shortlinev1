@@ -153,7 +153,7 @@ test('a delivery is answered before it is applied, and the route itself starts t
 
 test('on a real host the stand-in is not there: its addresses answer as any other unknown address does', async () => {
   const h = await makeHarness();
-  const config = loadConfig({ DATABASE_URL: 'postgres://u:p@localhost/db', SHORTLINE_DEV: '1', PAYMENTS: 'stripe', STRIPE_SECRET_KEY: 'sk_test_1', STRIPE_WEBHOOK_SECRET: 'whsec_1',
+  const config = loadConfig({ DATABASE_URL: 'postgres://u:p@localhost/db', TABULARY_DEV: '1', PAYMENTS: 'stripe', STRIPE_SECRET_KEY: 'sk_test_1', STRIPE_WEBHOOK_SECRET: 'whsec_1',
     STRIPE_PRICE_STARTER: 'price_s', STRIPE_PRICE_FARM: 'price_f', STRIPE_PRICE_OPERATION: 'price_o' });
   const quiet = { warn: () => undefined, error: () => undefined };
   const billing = makeBilling({ pool: h.pool, config, mailer: h.mailer, log: quiet });

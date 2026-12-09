@@ -1,5 +1,5 @@
 import { createContext } from 'react';
-import type { Person } from '@shortline/shared';
+import type { Person } from '@tabulary/shared';
 import { api } from '../api/client';
 
 /** The app the fields on screen belong to; a person picker reads its people. Set by each page that draws fields. */

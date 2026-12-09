@@ -1,9 +1,9 @@
 import pg from 'pg';
 import { ReadGate } from '../src/records/readGate.js';
-import type { Filter, ReportDef, TableDef } from '@shortline/shared';
-import { GIVEN_VALUE_BROKEN, NOT_ON_FORM } from '@shortline/shared/forms';
-import { reportFieldUses } from '@shortline/shared/reports';
-import { PERSON_MESSAGES } from '@shortline/shared/roles';
+import type { Filter, ReportDef, TableDef } from '@tabulary/shared';
+import { GIVEN_VALUE_BROKEN, NOT_ON_FORM } from '@tabulary/shared/forms';
+import { reportFieldUses } from '@tabulary/shared/reports';
+import { PERSON_MESSAGES } from '@tabulary/shared/roles';
 import { addAdmin } from '../src/apps/service.js';
 import { saveHome } from '../src/apps/home.js';
 import { createForm, readForm } from '../src/forms/service.js';

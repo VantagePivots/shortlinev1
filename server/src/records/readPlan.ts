@@ -2,8 +2,8 @@
 // read from other tables, and the formulas worked out over each record. Each related table is read under the caller's
 // own `view` decision on it, so a hidden field or a record outside its filter never shows through a link, and a
 // formula is read only when every field it uses, directly or through other fields, can be read.
-import type { CellValue, FieldDef, FormulaType, LinkConfig, PlainFieldType, RecordDto, TableDef } from '@shortline/shared';
-import { formulaRefs, plainFieldKind, readFormulaConfig, recordNameField, rollupTargetProblem } from '@shortline/shared/formula';
+import type { CellValue, FieldDef, FormulaType, LinkConfig, PlainFieldType, RecordDto, TableDef } from '@tabulary/shared';
+import { formulaRefs, plainFieldKind, readFormulaConfig, recordNameField, rollupTargetProblem } from '@tabulary/shared/formula';
 import type { Decision } from '../access/authorize.js';
 import { personNameSql } from '../accounts/people.js';
 import { isPlainType } from '../schema/fieldTypes.js';

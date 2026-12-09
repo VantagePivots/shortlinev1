@@ -24,7 +24,7 @@ const makeHarness = trackHarnesses();
 test('a backup is on the disk, not only in the machine\'s memory, before it is reported made: every part, the manifest and its folders are flushed', async () => {
   const h = await makeHarness();
   const o = await h.signUpVerified('a@example.com');
-  const out = await mkdtemp(join(tmpdir(), 'shortline-backup-sync-'));
+  const out = await mkdtemp(join(tmpdir(), 'tabulary-backup-sync-'));
   try {
     flushed.paths.length = 0;
     const { dir } = await backupAccount({ pool: h.pool, databaseUrl: h.databaseUrl, filesDir: h.filesDir, accountId: o.accountId, outDir: out });

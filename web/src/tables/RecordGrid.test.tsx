@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { Route, Routes, useParams } from 'react-router-dom';
-import type { RecordDto, TableDef } from '@shortline/shared';
+import type { RecordDto, TableDef } from '@tabulary/shared';
 import { RecordGrid } from './RecordGrid';
 import { recordKey } from './useRecords';
 import { mockApi, mockApiGated, owner, renderApp } from '../test-utils';
@@ -899,7 +899,7 @@ test('busy, then a lost connection, then a success: the last typed value is save
   expect(await screen.findByRole('alert')).toHaveTextContent(BUSY);
   await user.clear(input);
   await user.type(input, '2021{Enter}');
-  await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("Can't reach Shortline"));
+  await vi.waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("Can't reach Tabulary"));
   expect(input).toHaveValue('2021');
   expect(input).toHaveAccessibleDescription('Not saved');
   await user.click(screen.getByRole('button', { name: 'Try saving again' }));

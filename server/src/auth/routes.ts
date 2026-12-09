@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import type { Me } from '@shortline/shared';
-import { AUTH_MESSAGES, PASSWORD_MIN_LENGTH, passwordTooShort } from '@shortline/shared/auth';
-import { SEE_AS_HEADER } from '@shortline/shared/roles';
+import type { Me } from '@tabulary/shared';
+import { AUTH_MESSAGES, PASSWORD_MIN_LENGTH, passwordTooShort } from '@tabulary/shared/auth';
+import { SEE_AS_HEADER } from '@tabulary/shared/roles';
 import { z } from 'zod';
 import { seeAsOf, type Caller } from '../access/context.js';
 import { AppError } from '../errors.js';

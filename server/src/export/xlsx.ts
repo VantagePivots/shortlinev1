@@ -3,7 +3,7 @@
 // run; a number is its decimal text as the database gave it; a day is a date. The worksheet is written to the zip as
 // its lines come, a chunk at a time.
 import type { Writable } from 'node:stream';
-import { isDay } from '@shortline/shared/dates';
+import { isDay } from '@tabulary/shared/dates';
 import type { ExportCell } from './rows.js';
 import { ZipWriter } from './zip.js';
 

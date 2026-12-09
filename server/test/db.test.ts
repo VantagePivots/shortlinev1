@@ -2,7 +2,7 @@ import { createPool, encodingProblem } from '../src/db.js';
 import { inspect } from 'node:util';
 import { loadConfig } from '../src/config.js';
 
-const URL = process.env.TEST_DATABASE_URL ?? 'postgres://shortline:shortline@localhost:5432/shortline';
+const URL = process.env.TEST_DATABASE_URL ?? 'postgres://tabulary:tabulary@localhost:5432/tabulary';
 
 test('an error emitted on the pool is passed to the handler and does not throw', async () => {
   const seen: Error[] = [];
@@ -45,7 +45,7 @@ test('the database must be UTF8: anything else is named in one line saying what 
   });
   expect(await encodingProblem(answering('UTF8'))).toBeNull();
   expect(await encodingProblem(answering('SQL_ASCII')))
-    .toBe('Shortline needs a UTF8 database; this one is SQL_ASCII. Text lengths, case and sorting will be wrong.');
+    .toBe('Tabulary needs a UTF8 database; this one is SQL_ASCII. Text lengths, case and sorting will be wrong.');
   expect(asked).toEqual(['show server_encoding', 'show server_encoding']);
   const pool = createPool(URL);
   try {
@@ -86,7 +86,7 @@ test('a pool with a statement timeout runs every connection with it and with JIT
 });
 
 test('STATEMENT_TIMEOUT_MS is a whole number of milliseconds from 1000 to 120000, 15000 when not set', () => {
-  const base = { DATABASE_URL: URL, SHORTLINE_DEV: '1' };
+  const base = { DATABASE_URL: URL, TABULARY_DEV: '1' };
   expect(loadConfig(base).statementTimeoutMs).toBe(15000);
   expect(loadConfig({ ...base, STATEMENT_TIMEOUT_MS: '5000' }).statementTimeoutMs).toBe(5000);
   expect(loadConfig({ ...base, STATEMENT_TIMEOUT_MS: '1000' }).statementTimeoutMs).toBe(1000);
@@ -101,10 +101,10 @@ test('STATEMENT_TIMEOUT_MS is a whole number of milliseconds from 1000 to 120000
 const settingsOf = (pool: unknown) => (pool as { options: Record<string, unknown> }).options;
 
 test('a socket URL with a user and an empty host is read as node-postgres reads it, and gains the start-up settings', async () => {
-  const pool = createPool('postgres://shortline:s3cretpw@/shortline?host=/var/run/postgresql', () => undefined, { statementTimeoutMs: 2000 });
+  const pool = createPool('postgres://tabulary:s3cretpw@/tabulary?host=/var/run/postgresql', () => undefined, { statementTimeoutMs: 2000 });
   try {
     expect(settingsOf(pool)).toMatchObject({
-      host: '/var/run/postgresql', user: 'shortline', database: 'shortline', options: '-c jit=off -c statement_timeout=2000',
+      host: '/var/run/postgresql', user: 'tabulary', database: 'tabulary', options: '-c jit=off -c statement_timeout=2000',
     });
   } finally {
     await pool.end();
@@ -124,7 +124,7 @@ test('options a URL already carries are kept, and the start-up settings come aft
 });
 
 test('a database URL that cannot be read is refused with an error that carries nothing from it', () => {
-  for (const bad of ['postgres://dbuser:s3cretpw@db-host.example:notaport/shortline', 'postgres://dbuser:s3cretpw@[db-host.example/shortline']) {
+  for (const bad of ['postgres://dbuser:s3cretpw@db-host.example:notaport/tabulary', 'postgres://dbuser:s3cretpw@[db-host.example/tabulary']) {
     let caught: unknown;
     try {
       createPool(bad, () => undefined, { statementTimeoutMs: 1000 });

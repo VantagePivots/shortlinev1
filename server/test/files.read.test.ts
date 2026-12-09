@@ -4,7 +4,7 @@ import { request, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
-import { FILE_UNREADABLE, fileKind } from '@shortline/shared/files';
+import { FILE_UNREADABLE, fileKind } from '@tabulary/shared/files';
 import type { Authorize } from '../src/access/authorize.js';
 import { addAdmin } from '../src/apps/service.js';
 import { contentDisposition, contentSecurityPolicy } from '../src/files/routes.js';

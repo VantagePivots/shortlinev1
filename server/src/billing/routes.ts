@@ -5,8 +5,8 @@ import type { Pool } from '../db.js';
 import type { Config } from '../config.js';
 import { AppError, BadRequestError } from '../errors.js';
 import { isUuid, MSG_UNREADABLE, notFound } from '../lib/common.js';
-import { BILLING_MESSAGES } from '@shortline/shared/billing';
-import { isDay } from '@shortline/shared/dates';
+import { BILLING_MESSAGES } from '@tabulary/shared/billing';
+import { isDay } from '@tabulary/shared/dates';
 import { billingTick } from './clock.js';
 import { MAX_RECORD_CAP } from './counts.js';
 import { BadDelivery, ProviderDown } from './provider.js';
@@ -106,7 +106,7 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDe
     });
   }
 
-  // Only with SHORTLINE_DEV=1: gives an account a cap of its own and the last day of its trial, so a check need not add
+  // Only with TABULARY_DEV=1: gives an account a cap of its own and the last day of its trial, so a check need not add
   // thousands of records or wait for days to pass.
   if (deps.config.devMode) {
     // Runs the billing clock for one account as if it were `now`, so a check need not wait for days to pass.

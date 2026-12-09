@@ -1,7 +1,7 @@
 // What every email of the account's own says: its subject and its text. Each ends with a blank line and `whyLine`.
-import { nextPlanText, type PausedWhy } from '@shortline/shared/billing';
-import { nextPlan, planOf, priceText, TRIAL_PLAN, type PlanId } from '@shortline/shared/plans';
-import { forSpan } from '@shortline/shared/auth';
+import { nextPlanText, type PausedWhy } from '@tabulary/shared/billing';
+import { nextPlan, planOf, priceText, TRIAL_PLAN, type PlanId } from '@tabulary/shared/plans';
+import { forSpan } from '@tabulary/shared/auth';
 
 export interface Letter { subject: string; text: string }
 
@@ -10,22 +10,22 @@ const num = (n: number) => n.toLocaleString('en-US');
 
 /** The last lines of every letter: who sent it and why this address got it. */
 export function whyLine(publicUrl: string, to: string, why: string): string {
-  return `--\nShortline (${publicUrl}) sent this to ${to} because ${why}.`;
+  return `--\nTabulary (${publicUrl}) sent this to ${to} because ${why}.`;
 }
 
 export function verifyLetter(a: { publicUrl: string; to: string; accountName: string; token: string }): Letter {
   return {
     subject: 'Verify your email address',
-    text: `Welcome to Shortline. Verify your email address to finish setting up ${a.accountName}:\n\n`
+    text: `Welcome to Tabulary. Verify your email address to finish setting up ${a.accountName}:\n\n`
       + `${a.publicUrl}/verify?token=${a.token}\n\nThis link works for 24 hours.\n\n`
-      + whyLine(a.publicUrl, a.to, 'this address was used to sign up for Shortline'),
+      + whyLine(a.publicUrl, a.to, 'this address was used to sign up for Tabulary'),
   };
 }
 
 export function inviteLetter(a: { publicUrl: string; to: string; accountName: string; token: string; days: number }): Letter {
   return {
-    subject: `You're invited to ${a.accountName} on Shortline`,
-    text: `You've been invited to join ${a.accountName} on Shortline. Choose a password to accept:\n\n`
+    subject: `You're invited to ${a.accountName} on Tabulary`,
+    text: `You've been invited to join ${a.accountName} on Tabulary. Choose a password to accept:\n\n`
       + `${a.publicUrl}/accept-invite?token=${a.token}\n\nThis link works for ${a.days} days.\n\n`
       + whyLine(a.publicUrl, a.to, `the owner of ${a.accountName} invited this address`),
   };
@@ -34,7 +34,7 @@ export function inviteLetter(a: { publicUrl: string; to: string; accountName: st
 /**
  * To the owner, when the account's count of records reaches 80% or 95% of its cap, or all of it, in a climb. `records`
  * is the count that reached it. `fixed`: moving up a plan is not something this account can do for more room (its plan
- * was given by Shortline, or its cap is its own), so the letter does not speak of the next plan.
+ * was given by Tabulary, or its cap is its own), so the letter does not speak of the next plan.
  */
 export function capLetter(a: { publicUrl: string; to: string; accountName: string; plan: PlanId; records: number; cap: number; level: 80 | 95 | 100; ownCap?: boolean; fixed?: boolean }): Letter {
   const plan = planOf(a.plan).name;
@@ -91,10 +91,10 @@ const PAUSED_FIRST_LINE: Record<PausedWhy, (account: string) => string> = {
   trial: (account) => `The trial of ${account} has ended.`,
   unpaid: (account) => `The payment for ${account} was not put right in time.`,
   ended: (account) => `The plan of ${account} has ended.`,
-  operator: (account) => `Shortline has paused ${account}.`,
+  operator: (account) => `Tabulary has paused ${account}.`,
 };
 
-/** To the owner when the account is paused. Paying brings it back, except when Shortline paused it: that letter has no link to pay. */
+/** To the owner when the account is paused. Paying brings it back, except when Tabulary paused it: that letter has no link to pay. */
 export function pausedLetter(a: { publicUrl: string; to: string; accountName: string; why: PausedWhy }): Letter {
   return {
     subject: `${a.accountName} is paused`,
@@ -111,7 +111,7 @@ export function pausedLetter(a: { publicUrl: string; to: string; accountName: st
  */
 export function trialLetter(a: { publicUrl: string; to: string; accountName: string; endsOn: string; days: 7 | 1 | 0 }): Letter {
   const plan = planOf(TRIAL_PLAN);
-  const subject = { 7: 'Your Shortline trial ends in 7 days', 1: 'Your Shortline trial ends tomorrow', 0: 'Your Shortline trial ends today' }[a.days];
+  const subject = { 7: 'Your Tabulary trial ends in 7 days', 1: 'Your Tabulary trial ends tomorrow', 0: 'Your Tabulary trial ends today' }[a.days];
   const first = a.days === 0
     ? `The trial of ${a.accountName} ends today. To carry on after today, add payment details: ${a.publicUrl}/account`
     : `The trial of ${a.accountName} ends on ${a.endsOn}. To carry on after that day, add payment details: ${a.publicUrl}/account`;
@@ -128,10 +128,10 @@ export function trialLetter(a: { publicUrl: string; to: string; accountName: str
 export function signUpExistsLetter(a: { publicUrl: string; to: string }): Letter {
   return {
     subject: 'Someone tried to sign up with your address',
-    text: 'Someone tried to sign up for Shortline with this address, but you already have an account. Sign in here:\n\n'
+    text: 'Someone tried to sign up for Tabulary with this address, but you already have an account. Sign in here:\n\n'
       + `${a.publicUrl}/signin\n\nIf you have forgotten your password, choose Forgot your password? on that page. `
       + 'If it was not you, nothing has changed and you can ignore this email.\n\n'
-      + whyLine(a.publicUrl, a.to, 'someone tried to sign up for Shortline with this address'),
+      + whyLine(a.publicUrl, a.to, 'someone tried to sign up for Tabulary with this address'),
   };
 }
 
@@ -139,18 +139,18 @@ export function signUpExistsLetter(a: { publicUrl: string; to: string }): Letter
 export function inviteExistsLetter(a: { publicUrl: string; to: string; accountName: string }): Letter {
   return {
     subject: 'Someone tried to invite your address',
-    text: `Someone at ${a.accountName} tried to invite this address to Shortline. This address already has a Shortline account, and one address belongs to one account, so nothing has changed. `
+    text: `Someone at ${a.accountName} tried to invite this address to Tabulary. This address already has a Tabulary account, and one address belongs to one account, so nothing has changed. `
       + 'You can ignore this email.\n\n'
       + `To use your account, sign in here: ${a.publicUrl}/signin\n\n`
-      + whyLine(a.publicUrl, a.to, `someone at ${a.accountName} tried to invite this address to Shortline`),
+      + whyLine(a.publicUrl, a.to, `someone at ${a.accountName} tried to invite this address to Tabulary`),
   };
 }
 
 /** A link to choose a new password, which works for `minutes` and once. */
 export function resetLetter(a: { publicUrl: string; to: string; token: string; minutes: number }): Letter {
   return {
-    subject: 'Choose a new Shortline password',
-    text: 'Someone asked to choose a new password for the Shortline account of this address. If it was you, use this link:\n\n'
+    subject: 'Choose a new Tabulary password',
+    text: 'Someone asked to choose a new password for the Tabulary account of this address. If it was you, use this link:\n\n'
       + `${a.publicUrl}/reset?token=${a.token}\n\nIt works for ${forSpan(a.minutes)}, and once. `
       + 'If it was not you, nothing has changed and you can ignore this email.\n\n'
       + whyLine(a.publicUrl, a.to, 'a new password was asked for at this address'),
@@ -160,8 +160,8 @@ export function resetLetter(a: { publicUrl: string; to: string; token: string; m
 /** Tells a person their password was changed, on `day` (`YYYY-MM-DD`, in the account's time zone). */
 export function passwordLetter(a: { publicUrl: string; to: string; day: string }): Letter {
   return {
-    subject: 'Your Shortline password was changed',
-    text: `The password of your Shortline account was changed on ${a.day}. If it was you, there is nothing to do.\n\n`
+    subject: 'Your Tabulary password was changed',
+    text: `The password of your Tabulary account was changed on ${a.day}. If it was you, there is nothing to do.\n\n`
       + `If it was not you, choose a new password now: ${a.publicUrl}/forgot\n\n`
       + whyLine(a.publicUrl, a.to, 'this is the address of the account whose password changed'),
   };
@@ -170,8 +170,8 @@ export function passwordLetter(a: { publicUrl: string; to: string; day: string }
 /** What the operator's mail test sends: a few lines that say where it came from and that nothing is wanted. */
 export function testLetter(a: { publicUrl: string; to: string }): Letter {
   return {
-    subject: 'Shortline mail test',
-    text: 'This is a test of the mail Shortline sends. If you can read it, mail from this server reaches you and there is nothing to do.\n\n'
-      + whyLine(a.publicUrl, a.to, 'the person who runs this Shortline server asked for a test mail to this address'),
+    subject: 'Tabulary mail test',
+    text: 'This is a test of the mail Tabulary sends. If you can read it, mail from this server reaches you and there is nothing to do.\n\n'
+      + whyLine(a.publicUrl, a.to, 'the person who runs this Tabulary server asked for a test mail to this address'),
   };
 }

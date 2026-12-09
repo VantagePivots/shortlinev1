@@ -1,6 +1,6 @@
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { RunPage } from '@shortline/shared';
+import type { RunPage } from '@tabulary/shared';
 import { App } from '../App';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
 import { addNet, closeDone, overdue, run, summaries } from './fixtures';

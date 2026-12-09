@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { addDays } from '@shortline/shared/dates';
-import { todayIn } from '@shortline/shared/forms';
-import { TRIAL_DAYS } from '@shortline/shared/plans';
+import { addDays } from '@tabulary/shared/dates';
+import { todayIn } from '@tabulary/shared/forms';
+import { TRIAL_DAYS } from '@tabulary/shared/plans';
 import { trackHarnesses } from './harness.js';
 import { hashPassword } from '../src/auth/passwords.js';
 import { hashToken } from '../src/auth/service.js';

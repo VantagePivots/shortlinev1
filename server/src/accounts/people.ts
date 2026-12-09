@@ -1,5 +1,5 @@
-import type { AppMember, Person } from '@shortline/shared';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import type { AppMember, Person } from '@tabulary/shared';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import type { AccessContext } from '../access/authorize.js';
 import type { Pool, PoolClient } from '../db.js';
 import { AppError } from '../errors.js';

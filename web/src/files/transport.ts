@@ -1,5 +1,5 @@
-import type { AttachmentValue } from '@shortline/shared';
-import { SEE_AS_HEADER } from '@shortline/shared/roles';
+import type { AttachmentValue } from '@tabulary/shared';
+import { SEE_AS_HEADER } from '@tabulary/shared/roles';
 import { ApiFailure, answerFailure, UNEXPECTED } from '../api/client';
 import { seeAsHeader } from '../roles/seeAs';
 

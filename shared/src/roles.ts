@@ -12,7 +12,7 @@ export const ROLE_LIMITS = { maxRoles: 50 } as const;
 /** The built-in role every app has: everything allowed. No role may take its name. */
 export const ADMIN_ROLE_NAME = 'App admin';
 /** The request header that asks for an app as a role sees it: `<appId>/<roleId>` or `<appId>/<roleId>/<userId>`. */
-export const SEE_AS_HEADER = 'x-shortline-see-as';
+export const SEE_AS_HEADER = 'x-tabulary-see-as';
 
 export const ROLE_MESSAGES = {
   reserved: `${ADMIN_ROLE_NAME} is the built-in role. Choose another name.`,

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { AutomationDef, AutomationInput } from '@shortline/shared';
+import type { AutomationDef, AutomationInput } from '@tabulary/shared';
 import { authorize } from '../src/access/authorize.js';
 import { automationContext, resolveAppContext } from '../src/access/context.js';
 import { createAutomation, deleteAutomation, listAutomations, readAutomation, reorderAutomations, updateAutomation } from '../src/automations/service.js';

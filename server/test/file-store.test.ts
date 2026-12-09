@@ -16,7 +16,7 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 async function open() {
-  const dir = await mkdtemp(join(tmpdir(), 'shortline-store-'));
+  const dir = await mkdtemp(join(tmpdir(), 'tabulary-store-'));
   dirs.push(dir);
   return { dir, store: await DiskFileStore.open(dir) };
 }

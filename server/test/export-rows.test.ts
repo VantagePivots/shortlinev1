@@ -1,4 +1,4 @@
-import type { FieldDef, SummaryParts, SummaryResult, TableDef } from '@shortline/shared';
+import type { FieldDef, SummaryParts, SummaryResult, TableDef } from '@tabulary/shared';
 import { cellOf, listLines, numberCell, summaryLines, trimNumber, type ExportCell, type ExportRecord } from '../src/export/rows.js';
 
 const text = (v: string): ExportCell => ({ t: 'text', v });

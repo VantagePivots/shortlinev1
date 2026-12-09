@@ -10,13 +10,13 @@
 // table the automation reads or writes in id order, then its own row. Database errors a person can meet are answered
 // plainly (`busy`, `not_found`, or a field message) and logged as the automations'.
 import { randomUUID } from 'node:crypto';
-import type { AutomationBody, AutomationDef, AutomationSummary, Condition, FieldDef, OffReason, TableDef, TriggerKind } from '@shortline/shared';
+import type { AutomationBody, AutomationDef, AutomationSummary, Condition, FieldDef, OffReason, TableDef, TriggerKind } from '@tabulary/shared';
 import {
   AUTOMATION_LIMITS, AUTOMATION_MESSAGES, automationNameTaken, automationUses, checkAutomation, shownAutomation,
   type StoredAction, type StoredAutomation,
-} from '@shortline/shared/automations';
-import { FILTER_MESSAGES, filterLinks, filterPeople } from '@shortline/shared/filter';
-import { PERSON_MESSAGES } from '@shortline/shared/roles';
+} from '@tabulary/shared/automations';
+import { FILTER_MESSAGES, filterLinks, filterPeople } from '@tabulary/shared/filter';
+import { PERSON_MESSAGES } from '@tabulary/shared/roles';
 import { authorize, type AccessContext } from '../access/authorize.js';
 import { seenTable } from '../access/seen.js';
 import { namesInApp } from '../accounts/people.js';

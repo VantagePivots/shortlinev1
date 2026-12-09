@@ -1,4 +1,4 @@
-import type { FieldDef, FormulaConfig } from '@shortline/shared';
+import type { FieldDef, FormulaConfig } from '@tabulary/shared';
 import { addField, createTable, getTable, listTables, renameTable, updateField } from '../src/schema/service.js';
 import { validateName } from '../src/lib/common.js';
 import { schemaName, tableName } from '../src/tenant/names.js';

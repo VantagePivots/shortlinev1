@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { Condition, ConditionValue, FieldDef, Filter, FilterOp, LinkRef, LinkValue, PeriodName, TableDef, ValueKind } from '@shortline/shared';
-import { PERIODS, PERIOD_NAMES, takesDays } from '@shortline/shared/dates';
-import { FIELD_GONE_NAME, FILTER_LIMITS, FILTER_MESSAGES, OPERATORS, OP_NAMES, fieldValueKind, takesNoValue } from '@shortline/shared/filter';
-import { PERSON_MESSAGES } from '@shortline/shared/roles';
+import type { Condition, ConditionValue, FieldDef, Filter, FilterOp, LinkRef, LinkValue, PeriodName, TableDef, ValueKind } from '@tabulary/shared';
+import { PERIODS, PERIOD_NAMES, takesDays } from '@tabulary/shared/dates';
+import { FIELD_GONE_NAME, FILTER_LIMITS, FILTER_MESSAGES, OPERATORS, OP_NAMES, fieldValueKind, takesNoValue } from '@tabulary/shared/filter';
+import { PERSON_MESSAGES } from '@tabulary/shared/roles';
 import { AppScope } from '../people/api';
 import { PersonPicker } from '../people/PersonPicker';
 import { LinkPicker } from '../tables/LinkPicker';

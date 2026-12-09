@@ -1,6 +1,6 @@
 import { PassThrough } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
-import { cellTooLong, IMPORT_LIMITS, IMPORT_MESSAGES } from '@shortline/shared/import';
+import { cellTooLong, IMPORT_LIMITS, IMPORT_MESSAGES } from '@tabulary/shared/import';
 import { writeCsv } from '../src/export/csv.js';
 import type { ExportCell } from '../src/export/rows.js';
 import { cellText, plainText, type SheetLine } from '../src/import/cells.js';

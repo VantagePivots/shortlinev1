@@ -1,5 +1,5 @@
-import type { AttachmentValue, FormDef } from '@shortline/shared';
-import { todayIn } from '@shortline/shared/forms';
+import type { AttachmentValue, FormDef } from '@tabulary/shared';
+import { todayIn } from '@tabulary/shared/forms';
 import { createForm, readForm } from '../src/forms/service.js';
 import { createThroughForm, formValues, updateThroughForm } from '../src/forms/records.js';
 import { RecordStore } from '../src/records/store.js';

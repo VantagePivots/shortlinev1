@@ -1,4 +1,4 @@
-import type { FieldDef, RecordDto } from '@shortline/shared';
+import type { FieldDef, RecordDto } from '@tabulary/shared';
 import { trackHarnesses } from './harness.js';
 
 const makeHarness = trackHarnesses();

@@ -9,7 +9,7 @@
  * would be without it. Everything kept goes at sign-out and when another person signs in on the tab.
  */
 
-const PREFIX = 'shortline.importChoices.';
+const PREFIX = 'tabulary.importChoices.';
 const keyOf = (importId: string) => `${PREFIX}${importId}`;
 /** The form of what is kept; anything else found under a key is removed, not read. */
 const FORM = 2;

@@ -2,7 +2,7 @@
 // Cost on Equipment, two roles, and four people of the account who hold them, or nothing.
 import type { FastifyInstance } from 'fastify';
 import { ReadGate } from '../src/records/readGate.js';
-import type { Me, RecordDto, RoleDef, TableRule } from '@shortline/shared';
+import type { Me, RecordDto, RoleDef, TableRule } from '@tabulary/shared';
 import type { AccessContext } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
 import { setMemberRole } from '../src/accounts/people.js';

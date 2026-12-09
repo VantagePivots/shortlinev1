@@ -3,8 +3,8 @@ import { join } from 'node:path';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Link } from 'react-router-dom';
-import { pausedLine } from '@shortline/shared/billing';
-import { SUPPORT_EMAIL } from '@shortline/shared/site';
+import { pausedLine } from '@tabulary/shared/billing';
+import { SUPPORT_EMAIL } from '@tabulary/shared/site';
 import { App } from '../App';
 import { api } from '../api/client';
 import { seeAs } from '../roles/seeAs';
@@ -59,7 +59,7 @@ test('an App admin, whose account page has no plans, is told how full the accoun
   expect(within(el).queryByRole('link')).toBeNull();
 });
 
-test('an account Shortline paused is said to its owner with where to write, and no way on that paying would not give', async () => {
+test('an account Tabulary paused is said to its owner with where to write, and no way on that paying would not give', async () => {
   mockApi(base(standing({ state: 'paused', pausedWhy: 'operator' })));
   renderApp(<App />, '/');
   const el = await line();

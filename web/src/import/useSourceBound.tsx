@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useIsMutating, useQueryClient } from '@tanstack/react-query';
-import type { ImportView } from '@shortline/shared/import';
+import type { ImportView } from '@tabulary/shared/import';
 import { ApiFailure } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { useLeaveGuard } from '../forms/useLeaveGuard';

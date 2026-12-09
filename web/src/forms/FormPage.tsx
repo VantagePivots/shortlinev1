@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import type { FormView, RecordDto } from '@shortline/shared';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import type { FormView, RecordDto } from '@tabulary/shared';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { rightsOf } from '../access';
 import { usePausedWords } from '../account/api';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';

@@ -1,4 +1,4 @@
-import type { AutomationInput } from '@shortline/shared';
+import type { AutomationInput } from '@tabulary/shared';
 import { resolveAppContext } from '../src/access/context.js';
 import { createAutomation, deleteAutomation } from '../src/automations/service.js';
 import { addField, createTable, deleteField, deleteTable } from '../src/schema/service.js';

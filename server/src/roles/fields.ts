@@ -1,9 +1,9 @@
 // A role's stored body as it is read back, and what a field change or delete, or a table delete, does to an app's roles. Kept apart from
 // the role service, which needs the schema service, so that the schema service can call this without the two
 // importing each other (as reports/fields.ts is).
-import type { Condition, FieldRule, Filter, RoleBody, TableDef, TableRule } from '@shortline/shared';
-import { filterProblems } from '@shortline/shared/filter';
-import { rolesUseChoice, rolesUseField } from '@shortline/shared/roles';
+import type { Condition, FieldRule, Filter, RoleBody, TableDef, TableRule } from '@tabulary/shared';
+import { filterProblems } from '@tabulary/shared/filter';
+import { rolesUseChoice, rolesUseField } from '@tabulary/shared/roles';
 import type { PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 

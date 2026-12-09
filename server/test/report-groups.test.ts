@@ -1,4 +1,4 @@
-import type { ListParts, ListResult, ReportBody } from '@shortline/shared';
+import type { ListParts, ListResult, ReportBody } from '@tabulary/shared';
 import { RecordStore } from '../src/records/store.js';
 import { addField, setLabelField, updateField } from '../src/schema/service.js';
 import { SPACE } from '../src/records/filterSql.js';

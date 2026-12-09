@@ -126,12 +126,12 @@ export async function withTransaction<T>(db: Db, fn: (c: PoolClient) => Promise<
 }
 
 /**
- * Why this database can't hold Shortline's data correctly, or null when it can. Text is counted, compared, cased and
+ * Why this database can't hold Tabulary's data correctly, or null when it can. Text is counted, compared, cased and
  * sorted by Postgres, which needs the database's encoding to be UTF8 for any of that to be right.
  */
 export async function encodingProblem(q: { query(sql: string): Promise<{ rows: unknown[] }> }): Promise<string | null> {
   const { rows } = await q.query('show server_encoding');
   const encoding = (rows[0] as { server_encoding?: unknown } | undefined)?.server_encoding;
   if (encoding === 'UTF8') return null;
-  return `Shortline needs a UTF8 database; this one is ${String(encoding)}. Text lengths, case and sorting will be wrong.`;
+  return `Tabulary needs a UTF8 database; this one is ${String(encoding)}. Text lengths, case and sorting will be wrong.`;
 }

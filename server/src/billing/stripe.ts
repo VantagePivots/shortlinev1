@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { PLAN_IDS, type PlanId } from '@shortline/shared/plans';
+import { PLAN_IDS, type PlanId } from '@tabulary/shared/plans';
 import type { StripeConfig } from '../config.js';
 import {
   BadDelivery, CHECKOUT_MARK, DELIVERY_TOLERANCE_SECONDS, ProviderDown, signedBy,

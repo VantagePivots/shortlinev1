@@ -14,13 +14,13 @@ jobs:
         image: postgres:16
         # The development credentials: the tests and the browser tests look for them when no other database is named.
         env:
-          POSTGRES_USER: shortline
-          POSTGRES_PASSWORD: shortline
-          POSTGRES_DB: shortline
+          POSTGRES_USER: tabulary
+          POSTGRES_PASSWORD: tabulary
+          POSTGRES_DB: tabulary
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U shortline -d shortline"
+          --health-cmd "pg_isready -U tabulary -d tabulary"
           --health-interval 5s
           --health-timeout 3s
           --health-retries 20

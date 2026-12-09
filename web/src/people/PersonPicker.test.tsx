@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
-import type { UserValue } from '@shortline/shared';
+import type { UserValue } from '@tabulary/shared';
 import { mockApi, mockApiGated, renderApp } from '../test-utils';
 import { AppScope } from './api';
 import { PersonPicker, plainName } from './PersonPicker';

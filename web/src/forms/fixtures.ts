@@ -1,4 +1,4 @@
-import type { FieldDef, FormDef, FormField, FormView, LinkValue, RecordDto, TableDef } from '@shortline/shared';
+import type { FieldDef, FormDef, FormField, FormView, LinkValue, RecordDto, TableDef } from '@tabulary/shared';
 import { field, formula, machine } from '../tables/fixtures';
 
 const required = (f: FieldDef): FieldDef => ({ ...f, required: true });

@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type ChangeEvent, type FocusEvent } from 'react';
-import type { AttachmentValue, FieldDef } from '@shortline/shared';
-import { FILE_ACCEPT, FILE_KINDS, FILE_LIMITS, FILE_MARKS, fileExtension, fileKindOf, formatBytes } from '@shortline/shared/files';
+import type { AttachmentValue, FieldDef } from '@tabulary/shared';
+import { FILE_ACCEPT, FILE_KINDS, FILE_LIMITS, FILE_MARKS, fileExtension, fileKindOf, formatBytes } from '@tabulary/shared/files';
 import { filePath, thumbPath } from './api';
 import { notUploaded, type UploadItem, type Uploads } from './useUploads';
 

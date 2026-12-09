@@ -1,5 +1,5 @@
-import type { AutomationInput } from '@shortline/shared';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import type { AutomationInput } from '@tabulary/shared';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { authorize } from '../src/access/authorize.js';
 import { deleteAutomation } from '../src/automations/service.js';
 import type { Pool, PoolClient } from '../src/db.js';
@@ -181,7 +181,7 @@ test('a role holder\'s save sets automations off as anyone\'s does and is answer
   expect([outOfSight.statusCode, outOfSight.json().error.message]).toEqual([422, ROLE_MESSAGES.outOfSight]);
   expect((await patch(3, { [m.f.status]: 'Open' })).statusCode).toBe(422);          // a field their role hides
   expect((await patch(1, { [m.f.hours]: '9' })).statusCode).toBe(409);              // a stale version
-  const seeing = await patch(3, { [m.f.hours]: '9' }, { cookie: m.cookie, 'x-shortline-see-as': `${m.appId}/${crew.roleId}` });
+  const seeing = await patch(3, { [m.f.hours]: '9' }, { cookie: m.cookie, 'x-tabulary-see-as': `${m.appId}/${crew.roleId}` });
   expect([seeing.statusCode, seeing.json().error.message]).toEqual([403, 'You are seeing this app as a role, so nothing can be changed.']);
   expect(await runs(m)).toHaveLength(1);
 });

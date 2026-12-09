@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { useNavigate } from 'react-router-dom';
 import { App } from '../App';
 import { mockApi, mockApiHolding, owner, renderApp } from '../test-utils';
@@ -18,7 +18,7 @@ beforeEach(() => { sends = gateSends(); });
 import { recordKey } from './useRecords';
 import { FORM_CHANGED, RECORD_FIELDS_CHANGED } from './saveFailure';
 import { LEAVE_QUESTION } from '../forms/useLeaveGuard';
-import type { TableDef } from '@shortline/shared';
+import type { TableDef } from '@tabulary/shared';
 
 const CONFLICT = 'Someone else changed this record. Reload to see their changes.';
 const CONFLICT_SHOWN = 'This record was changed by someone else. Reload shows the saved record; what you typed or added will be replaced.';
@@ -1123,7 +1123,7 @@ describe('a paused account', () => {
   const FROZEN = { design: false, add: false, change: false, delete: false, export: true, readOnly: [] };
   const NOT_OWNER = "This account is paused, so nothing can be added or changed. Ask Dana Reyes, the account's owner, about it; everything is still here.";
   const OWNER_TRIAL = 'This account is paused because its trial has ended, so nothing can be added or changed. Add payment details on the Account page to carry on; everything is still here.';
-  const OWNER_OPERATOR = 'Shortline has paused this account, so nothing can be added or changed. Write to support@shortline.example about it; everything is still here.';
+  const OWNER_OPERATOR = 'Tabulary has paused this account, so nothing can be added or changed. Write to support@tabulary.example about it; everything is still here.';
   const pausedBase = (isOwner: boolean, pausedWhy: 'trial' | 'operator' | null) => ({ ...base, 'GET /api/me': { body: { ...owner, isOwner } },
     'GET /api/tables/t1': { body: { ...table, access: FROZEN } },
     'GET /api/account/standing': { body: standing({ state: 'paused', isOwner, usage: null, pausedWhy }) } });

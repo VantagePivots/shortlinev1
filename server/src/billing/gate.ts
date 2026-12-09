@@ -1,7 +1,7 @@
 // The one gate of a paused account: a write or a design change is refused here, in words, whoever asks and whatever
 // their role says; a read and an export pass.
-import type { Me } from '@shortline/shared';
-import { pausedRefusal, type PausedWhy } from '@shortline/shared/billing';
+import type { Me } from '@tabulary/shared';
+import { pausedRefusal, type PausedWhy } from '@tabulary/shared/billing';
 import { personNameSql } from '../accounts/people.js';
 import type { AccessContext, Action } from '../access/authorize.js';
 import type { Pool } from '../db.js';

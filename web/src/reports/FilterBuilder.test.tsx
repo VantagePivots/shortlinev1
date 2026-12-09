@@ -1,9 +1,9 @@
 import { useRef, useState } from 'react';
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { Condition, Filter, TableDef } from '@shortline/shared';
-import { filterProblems } from '@shortline/shared/filter';
-import { PERSON_MESSAGES } from '@shortline/shared/roles';
+import type { Condition, Filter, TableDef } from '@tabulary/shared';
+import { filterProblems } from '@tabulary/shared/filter';
+import { PERSON_MESSAGES } from '@tabulary/shared/roles';
 import { field, formula, machine, people } from '../tables/fixtures';
 import { mockApi, owner, renderApp } from '../test-utils';
 import { FilterBuilder, NO_FILTER_FIELDS, filterFields, newCondition } from './FilterBuilder';

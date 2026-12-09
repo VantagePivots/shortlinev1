@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ReportResult } from '@shortline/shared';
-import { REPORT_MESSAGES, describeReport, problemPlace } from '@shortline/shared/reports';
+import type { ReportResult } from '@tabulary/shared';
+import { REPORT_MESSAGES, describeReport, problemPlace } from '@tabulary/shared/reports';
 import { rightsOf } from '../access';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';

@@ -1,4 +1,4 @@
-import type { AutomationInput } from '@shortline/shared';
+import type { AutomationInput } from '@tabulary/shared';
 import { authorize } from '../src/access/authorize.js';
 import { automationContext, resolveAppContext } from '../src/access/context.js';
 import { RecordStore } from '../src/records/store.js';

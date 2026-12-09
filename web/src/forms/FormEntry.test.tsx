@@ -739,7 +739,7 @@ test('after Save the saved record\'s page puts focus on its heading, and Saved a
 describe('a failed save with no message under an input brings its alert, right above the buttons, to the person', () => {
   const failures: [string, { status: number; body: unknown } | 'offline', string][] = [
     ['busy', { status: 503, body: { error: { code: 'busy', message: BUSY } } }, `Not saved. ${BUSY}`],
-    ['a lost connection', 'offline', "Not saved. Can't reach Shortline. Check your connection and try again."],
+    ['a lost connection', 'offline', "Not saved. Can't reach Tabulary. Check your connection and try again."],
     ['a refusal', { status: 403, body: { error: { code: 'forbidden', message: "You don't have access to add records here." } } }, "You don't have access to add records here."],
     ['a changed form', { status: 409, body: { error: { code: 'conflict', message: 'Changed' } } }, FORM_CHANGED],
     ['a session that ended', { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in to continue' } } }, 'Not saved. Your session ended. Sign in, then try again.'],

@@ -15,7 +15,7 @@ create table core.billing (
   ends boolean not null default false,                 -- the plan stops at paid_through
   customer_id text, subscription_id text,              -- the payment provider's names for this account and its plan
   checkout_id text, checkout_at timestamptz,           -- payment details being added, not yet confirmed: the provider's checkout, and when it was begun
-  was_comp boolean not null default false,             -- paused while its plan was one Shortline gave: a restore gives that plan back
+  was_comp boolean not null default false,             -- paused while its plan was one Tabulary gave: a restore gives that plan back
   recounted_at timestamptz,
   updated_at timestamptz not null default now(),
   check ((state = 'paused') = (paused_why is not null)),

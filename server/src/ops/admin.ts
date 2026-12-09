@@ -1,12 +1,12 @@
-// The operator's command: what the person who runs Shortline uses to see accounts, give one a plan by hand, pause and
+// The operator's command: what the person who runs Tabulary uses to see accounts, give one a plan by hand, pause and
 // restore one, back one up and delete it, test the mail and ask whether a server is ready. It is reached only by someone
 // who can run a command on the host with the server's environment; it opens no port and registers no route.
 import { access, constants, mkdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { PLAN_IDS, isPlanId, planOf } from '@shortline/shared/plans';
-import { todayIn } from '@shortline/shared/forms';
-import type { AccountState, PausedWhy } from '@shortline/shared/billing';
+import { PLAN_IDS, isPlanId, planOf } from '@tabulary/shared/plans';
+import { todayIn } from '@tabulary/shared/forms';
+import type { AccountState, PausedWhy } from '@tabulary/shared/billing';
 import { loadConfig, type Config } from '../config.js';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
@@ -341,14 +341,14 @@ async function mailTest(deps: AdminDeps, to: string): Promise<{ code: number; ou
   if (deps.mailer instanceof ConsoleMailer) {
     return { code: 1, out: `The test mail was only printed to the server's log, because no SMTP address (SMTP_URL) is set. Nothing was sent to ${to}.` };
   }
-  return { code: 0, out: `Sent. Look for "Shortline mail test" at ${to}.` };
+  return { code: 0, out: `Sent. Look for "Tabulary mail test" at ${to}.` };
 }
 
 async function check(deps: AdminDeps): Promise<{ code: number; out: string }> {
   const { config } = deps;
   const against: string[] = [];
   const fine: string[] = [];
-  if (config.devMode) against.push('SHORTLINE_DEV=1 is set: this configuration is for development.');
+  if (config.devMode) against.push('TABULARY_DEV=1 is set: this configuration is for development.');
   // Judged as a real server would be, whatever the setting of the command's own environment.
   const real = { ...config, devMode: false };
   against.push(...productionProblems(real, deps.env));

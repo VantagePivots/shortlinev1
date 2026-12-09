@@ -1,7 +1,7 @@
 // The SQL pieces a report is built from beyond the read plan's own: the level that works out each value a report
 // needs once per record, its groups and its totals. Bucket and aggregate names come from the literals here, never from
 // a stored report.
-import type { DateBucket, FieldDef, ReportGroup, ReportTotal, TotalFn, ValueKind } from '@shortline/shared';
+import type { DateBucket, FieldDef, ReportGroup, ReportTotal, TotalFn, ValueKind } from '@tabulary/shared';
 import { boundDate } from './formulaSql.js';
 import { NOT_SPACE, SPACE } from './filterSql.js';
 import type { Params } from './params.js';

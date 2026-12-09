@@ -9,7 +9,7 @@ export type PlanId = 'starter' | 'farm' | 'operation';
 export interface Plan { id: PlanId; name: string; records: number; monthlyCents: number; order: number }
 
 /**
- * The plans. The names, caps and prices here are stand-ins until the owner of Shortline sets them (docs/launch-checklist.md):
+ * The plans. The names, caps and prices here are stand-ins until the owner of Tabulary sets them (docs/launch-checklist.md):
  * this is the one place they are written. The payment provider's own price ids are configuration, never code.
  */
 export const PLANS: readonly Plan[] = [

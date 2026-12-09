@@ -1,4 +1,4 @@
-import type { AppDef, TableDef, TableRights } from '@shortline/shared';
+import type { AppDef, TableDef, TableRights } from '@tabulary/shared';
 import { seeAs } from './roles/seeAs';
 
 // What the reader may do, as the server says it. A page draws a control only for someone who may use it; the server is

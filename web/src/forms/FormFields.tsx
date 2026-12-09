@@ -1,6 +1,6 @@
 import { useId } from 'react';
-import type { CellValue, FieldDef, FormDef, FormField, RecordDto, TableDef } from '@shortline/shared';
-import { formInputs, formShows, isRequiredOn } from '@shortline/shared/forms';
+import type { CellValue, FieldDef, FormDef, FormField, RecordDto, TableDef } from '@tabulary/shared';
+import { formInputs, formShows, isRequiredOn } from '@tabulary/shared/forms';
 import { rightsOf } from '../access';
 import { AttachmentFiles, AttachmentInput } from '../files/AttachmentInput';
 import type { Uploads } from '../files/useUploads';

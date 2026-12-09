@@ -2,10 +2,10 @@
 // records, through the same design services and record store a person's own requests go through, all on one
 // connection in one transaction.
 // What is made is seen by nobody else until it commits, and a failure anywhere leaves nothing at all.
-import type { AppDef, AutomationAction, AutomationInput, FieldType, ReportGroup, ReportInput, TableDef } from '@shortline/shared';
-import { addDays, isDay } from '@shortline/shared/dates';
-import { todayIn } from '@shortline/shared/forms';
-import type { TemplateSummary } from '@shortline/shared/templates';
+import type { AppDef, AutomationAction, AutomationInput, FieldType, ReportGroup, ReportInput, TableDef } from '@tabulary/shared';
+import { addDays, isDay } from '@tabulary/shared/dates';
+import { todayIn } from '@tabulary/shared/forms';
+import type { TemplateSummary } from '@tabulary/shared/templates';
 import type { AccessContext } from '../access/authorize.js';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { saveHome } from '../apps/home.js';

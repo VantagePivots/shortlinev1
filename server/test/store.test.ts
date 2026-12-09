@@ -1,6 +1,6 @@
-import type { TableDef } from '@shortline/shared';
+import type { TableDef } from '@tabulary/shared';
 import { trackHarnesses } from './harness.js';
-import type { Me } from '@shortline/shared';
+import type { Me } from '@tabulary/shared';
 import { authorize, type AccessContext, type Action, type Authorize } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
 import { addField, createTable, getTable } from '../src/schema/service.js';

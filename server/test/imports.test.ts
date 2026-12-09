@@ -3,8 +3,8 @@ import { ReadGate } from '../src/records/readGate.js';
 import { Readable } from 'node:stream';
 import type { PoolClient } from 'pg';
 import type { MockInstance } from 'vitest';
-import type { Me } from '@shortline/shared';
-import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ImportView } from '@shortline/shared/import';
+import type { Me } from '@tabulary/shared';
+import { IMPORT_LIMITS, IMPORT_MESSAGES as M, type ImportView } from '@tabulary/shared/import';
 import { authorize } from '../src/access/authorize.js';
 import { addAdmin } from '../src/apps/service.js';
 import type { FilesLog } from '../src/files/meta.js';
@@ -69,13 +69,13 @@ test('an import is read back with the fields as they are now, and is no longer t
   const mine = await upload(loads);
   for (const seeAs of [`${s.ctx.appId}/${adder.roleId}`, `${s.ctx.appId}/${adder.roleId}/${adder.userId}`]) {
     for (const id of [mine.id, theirs.id]) {
-      const res = await s.h.app.inject({ method: 'GET', url: `/api/imports/${id}`, headers: { cookie: s.cookie, 'x-shortline-see-as': seeAs } });
+      const res = await s.h.app.inject({ method: 'GET', url: `/api/imports/${id}`, headers: { cookie: s.cookie, 'x-tabulary-see-as': seeAs } });
       expect([seeAs, id, res.statusCode, res.json()]).toEqual([seeAs, id, 404, notFound]);
     }
   }
   // Seeing another app as a role does not narrow this one.
   const other = await s.h.app.inject({ method: 'GET', url: `/api/imports/${mine.id}`,
-    headers: { cookie: s.cookie, 'x-shortline-see-as': `00000000-0000-4000-8000-000000000000/${adder.roleId}` } });
+    headers: { cookie: s.cookie, 'x-tabulary-see-as': `00000000-0000-4000-8000-000000000000/${adder.roleId}` } });
   expect(other.json()).toEqual(mine);
   // A role made to hide Notes: the import says so the next time it is read.
   await updateRole(s.h.pool, s.ctx, adder.roleId, { name: 'adder@example.com', version: 1,
@@ -460,7 +460,7 @@ test('while its app is seen as a role, an import is not read, its source is not 
   const adder = await holder(s.h, { cookie: s.cookie, ctx: s.ctx }, 'adder@example.com', { ...others, [s.loads.id]: rule({ add: true }) });
   const mine = await upload(loads);
   const fresh = await upload(loads, 'new.csv', `/api/apps/${s.ctx.appId}/imports`);
-  const headers = { cookie: s.cookie, 'x-shortline-see-as': `${s.ctx.appId}/${adder.roleId}` };
+  const headers = { cookie: s.cookie, 'x-tabulary-see-as': `${s.ctx.appId}/${adder.roleId}` };
   const seeing = { error: { code: 'forbidden', message: 'You are seeing this app as a role, so nothing can be changed.' } };
   for (const view of [mine, fresh]) {
     const url = `/api/imports/${view.id}`;

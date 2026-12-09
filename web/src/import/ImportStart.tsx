@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AppDef } from '@shortline/shared';
-import { fileExtension, formatBytes } from '@shortline/shared/files';
-import { IMPORT_LIMITS, IMPORT_MESSAGES, type ImportView } from '@shortline/shared/import';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import type { AppDef } from '@tabulary/shared';
+import { fileExtension, formatBytes } from '@tabulary/shared/files';
+import { IMPORT_LIMITS, IMPORT_MESSAGES, type ImportView } from '@tabulary/shared/import';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { designsApp, rightsOf } from '../access';
 import { usePausedWords } from '../account/api';
 import { PausedDesignPage, designsWhenOpen } from '../designGate';

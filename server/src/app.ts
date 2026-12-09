@@ -1,6 +1,6 @@
 import cookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-import type { ApiError } from '@shortline/shared';
+import type { ApiError } from '@tabulary/shared';
 import type { Config } from './config.js';
 import type { Pool } from './db.js';
 import { AppError } from './errors.js';
@@ -111,7 +111,7 @@ export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstanc
     return { ok: true };
   });
 
-  // Only with SHORTLINE_DEV=1: lets the browser check reach the emailed links without a mail server.
+  // Only with TABULARY_DEV=1: lets the browser check reach the emailed links without a mail server.
   if (deps.config.devMode) {
     app.get('/api/dev/last-email', async (req) => {
       const to = (req.query as { to?: unknown }).to;

@@ -3,8 +3,8 @@
 // only once that commit is in the queue. An upload's claim is on the same queue, due long after any upload has ended.
 // An import's rows past their time are deleted here too; their files are on the queue already, by their claims, which
 // fall due as the rows go.
-import { FILE_LIMITS } from '@shortline/shared/files';
-import { IMPORT_LIMITS } from '@shortline/shared/import';
+import { FILE_LIMITS } from '@tabulary/shared/files';
+import { IMPORT_LIMITS } from '@tabulary/shared/import';
 import type { Pool } from 'pg';
 import { withTransaction } from '../db.js';
 import { pgCode } from '../lib/common.js';

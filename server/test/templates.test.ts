@@ -1,5 +1,5 @@
-import type { ListResult, Me, RecordDto, SummaryGroup, SummaryResult, TableDef } from '@shortline/shared';
-import { examplesRemovedText } from '@shortline/shared/templates';
+import type { ListResult, Me, RecordDto, SummaryGroup, SummaryResult, TableDef } from '@tabulary/shared';
+import { examplesRemovedText } from '@tabulary/shared/templates';
 import { authorize } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
 import { readHome } from '../src/apps/home.js';

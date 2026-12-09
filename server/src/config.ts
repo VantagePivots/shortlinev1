@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { PLAN_IDS, type PlanId } from '@shortline/shared/plans';
+import { PLAN_IDS, type PlanId } from '@tabulary/shared/plans';
 import { smtpOptions } from './mail/smtp.js';
 
 /** Stripe's settings: the secret API key, the webhook endpoint's signing secret (`whsec_…`) and the price of each plan. */
@@ -8,21 +8,21 @@ export interface StripeConfig { secretKey: string; webhookSecret: string; prices
 export interface Config {
   databaseUrl: string;
   port: number;
-  /** The address the server listens on (HOST): this machine only unless given; 0.0.0.0 with SHORTLINE_DEV=1. */
+  /** The address the server listens on (HOST): this machine only unless given; 0.0.0.0 with TABULARY_DEV=1. */
   host: string;
   publicUrl: string;
   cookieSecure: boolean;
-  /** True only when SHORTLINE_DEV=1. Turns on development-only routes and allows cookies without Secure. */
+  /** True only when TABULARY_DEV=1. Turns on development-only routes and allows cookies without Secure. */
   devMode: boolean;
   /** The longest one database statement of the app may run, in milliseconds (STATEMENT_TIMEOUT_MS, 15000 when not set). */
   statementTimeoutMs: number;
-  /** Where attached files are kept, as an absolute path (FILES_DIR; ./data/files with SHORTLINE_DEV=1). */
+  /** Where attached files are kept, as an absolute path (FILES_DIR; ./data/files with TABULARY_DEV=1). */
   filesDir: string;
   /** The most bytes of files one account may hold (ACCOUNT_FILE_QUOTA_BYTES, 5 GB when not set). */
   accountFileQuotaBytes: number;
   /** Where mail is handed over (SMTP_URL): `smtp://user:password@host:587` starts in the clear and must be upgraded with STARTTLS; `smtps://user:password@host:465` is TLS from its first byte. Null: mail goes to the log (development). */
   smtpUrl: string | null;
-  /** Which payment provider the server uses (PAYMENTS): `stripe` on a real server; `standin` takes no payment and is for development and tests. Required unless SHORTLINE_DEV=1. */
+  /** Which payment provider the server uses (PAYMENTS): `stripe` on a real server; `standin` takes no payment and is for development and tests. Required unless TABULARY_DEV=1. */
   payments: 'standin' | 'stripe';
   /** Stripe's settings; null unless `payments` is `stripe`. */
   stripe: StripeConfig | null;
@@ -38,7 +38,7 @@ export const ENV_VARS: readonly { name: string; what: string; secret: boolean }[
   { name: 'PORT', what: 'The port the server listens on (3000 when not set).', secret: false },
   { name: 'HOST', what: 'The address the server listens on: this machine only (127.0.0.1) when not set, and every address in the container image, whose port is published on this machine only.', secret: false },
   { name: 'PUBLIC_URL', what: 'Where people reach the web app; emailed links and the payment provider\'s return addresses start with it.', secret: false },
-  { name: 'SHORTLINE_DEV', what: 'Set to 1 in development only: turns on the development routes, stand-ins and cookies without Secure.', secret: false },
+  { name: 'TABULARY_DEV', what: 'Set to 1 in development only: turns on the development routes, stand-ins and cookies without Secure.', secret: false },
   { name: 'STATEMENT_TIMEOUT_MS', what: 'The longest one database statement may run, in milliseconds (15000 when not set).', secret: false },
   { name: 'FILES_DIR', what: 'The folder where attached files are kept; it is backed up together with the database.', secret: false },
   { name: 'ACCOUNT_FILE_QUOTA_BYTES', what: 'The most bytes of files one account may hold (5 GB when not set).', secret: false },
@@ -77,7 +77,7 @@ function stripeConfig(env: NodeJS.ProcessEnv): StripeConfig {
  * `//verify`. An address with a path, a query, a fragment or a sign-in part is refused, as is one that is not http or https.
  */
 function publicUrlOf(raw: string): string {
-  const refuse = () => new Error('PUBLIC_URL must be an address such as https://shortline.example.com, with no path after it');
+  const refuse = () => new Error('PUBLIC_URL must be an address such as https://tabulary.example.com, with no path after it');
   let url: URL;
   try { url = new URL(raw); } catch { throw refuse(); }
   if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.pathname !== '/' || url.search !== '' || url.hash !== ''
@@ -90,10 +90,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
   const port = env.PORT ? Number(env.PORT) : 3000;
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('PORT must be a valid port number');
-  const devMode = env.SHORTLINE_DEV === '1';
+  const devMode = env.TABULARY_DEV === '1';
   // Emailed links are built from this, so a real server must say where it is reached.
   const rawPublicUrl = env.PUBLIC_URL || (devMode ? 'http://localhost:5173' : undefined);
-  if (!rawPublicUrl) throw new Error('PUBLIC_URL is required unless SHORTLINE_DEV=1');
+  if (!rawPublicUrl) throw new Error('PUBLIC_URL is required unless TABULARY_DEV=1');
   const publicUrl = publicUrlOf(rawPublicUrl);
   const rawTimeout = env.STATEMENT_TIMEOUT_MS;
   const statementTimeoutMs = rawTimeout ? (/^\d+$/.test(rawTimeout) ? Number(rawTimeout) : NaN) : DEFAULT_TIMEOUT_MS;
@@ -102,9 +102,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   }
   // A real server must say where files are kept: they are backed up together with the database.
   const rawFilesDir = env.FILES_DIR || (devMode ? './data/files' : undefined);
-  if (!rawFilesDir) throw new Error('FILES_DIR is required unless SHORTLINE_DEV=1');
+  if (!rawFilesDir) throw new Error('FILES_DIR is required unless TABULARY_DEV=1');
   const rawPayments = env.PAYMENTS || (devMode ? 'standin' : undefined);
-  if (!rawPayments) throw new Error('PAYMENTS is required unless SHORTLINE_DEV=1');
+  if (!rawPayments) throw new Error('PAYMENTS is required unless TABULARY_DEV=1');
   if (rawPayments !== 'standin' && rawPayments !== 'stripe') throw new Error('PAYMENTS must be standin or stripe');
   const payments: 'standin' | 'stripe' = rawPayments;
   const stripe = payments === 'stripe' ? stripeConfig(env) : null;

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { FormDef, TableDef } from '@shortline/shared';
+import type { FormDef, TableDef } from '@tabulary/shared';
 import { useSaveFailure } from '../tables/saveFailure';
 import { focusField, writableInputs } from './FormFields';
 

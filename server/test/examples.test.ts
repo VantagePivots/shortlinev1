@@ -1,5 +1,5 @@
-import type { Me, TableDef } from '@shortline/shared';
-import { ROLE_MESSAGES } from '@shortline/shared/roles';
+import type { Me, TableDef } from '@tabulary/shared';
+import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { authorize } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
 import { RecordStore } from '../src/records/store.js';
@@ -172,7 +172,7 @@ test('a role holder counts only the examples their role lets them see, and remov
 test('seeing the app as a role, the count is the role\'s and the removal is refused, removing nothing', async () => {
   const s = await shop();
   const crew = await holder(s.h, { cookie: s.owner.cookie, ctx: s.ctx }, 'crew@example.com', { [s.equipment.id]: rule({ delete: true }) });
-  const headers = { cookie: s.owner.cookie, 'x-shortline-see-as': `${s.ctx.appId}/${crew.roleId}` };
+  const headers = { cookie: s.owner.cookie, 'x-tabulary-see-as': `${s.ctx.appId}/${crew.roleId}` };
   const base = `/api/apps/${s.ctx.appId}/examples`;
   expect((await s.h.app.inject({ method: 'GET', url: base, headers })).json()).toEqual({ count: 3 });
   const refused = await s.h.app.inject({ method: 'POST', url: `${base}/remove`, headers });

@@ -133,7 +133,7 @@ test('ending a checkout asks the provider to expire it, then goes by what the ch
 });
 
 test.each([['active', 'active'], ['trialing', 'active'], ['past_due', 'past_due'], ['unpaid', 'past_due'], ['paused', 'past_due'], ['canceled', 'ended'], ['incomplete_expired', 'ended'],
-  ['incomplete', 'pending'], ['something_new', 'pending']])('a subscription that is %s is %s to Shortline', async (status, ours) => {
+  ['incomplete', 'pending'], ['something_new', 'pending']])('a subscription that is %s is %s to Tabulary', async (status, ours) => {
   const s = stripe({ 'GET /v1/subscriptions/sub_1': { body: { ...fixture('subscription.active'), status } } });
   expect((await s.p.subscription('sub_1'))!.status).toBe(ours);
   expect(s.logged.length).toBe(status === 'something_new' ? 1 : 0);
@@ -239,7 +239,7 @@ test('an answer in a shape this adapter does not read is the provider being down
 });
 
 test('the configuration: every variable of PAYMENTS=stripe is asked for by name, a plan added needs its price and no code', () => {
-  const env = { DATABASE_URL: 'postgres://u:p@localhost/db', SHORTLINE_DEV: '1', PAYMENTS: 'stripe', STRIPE_SECRET_KEY: 'sk_test_1', STRIPE_WEBHOOK_SECRET: 'whsec_1',
+  const env = { DATABASE_URL: 'postgres://u:p@localhost/db', TABULARY_DEV: '1', PAYMENTS: 'stripe', STRIPE_SECRET_KEY: 'sk_test_1', STRIPE_WEBHOOK_SECRET: 'whsec_1',
     STRIPE_PRICE_STARTER: 'price_s', STRIPE_PRICE_FARM: 'price_f', STRIPE_PRICE_OPERATION: 'price_o' };
   expect(loadConfig(env)).toMatchObject({ payments: 'stripe', stripe: { secretKey: 'sk_test_1', webhookSecret: 'whsec_1', prices: { starter: 'price_s', farm: 'price_f', operation: 'price_o' } } });
   expect(loadConfig({ ...env, PAYMENTS: '' })).toMatchObject({ payments: 'standin', stripe: null });
@@ -247,7 +247,7 @@ test('the configuration: every variable of PAYMENTS=stripe is asked for by name,
   expect(() => loadConfig({ ...env, STRIPE_WEBHOOK_SECRET: 'secret' })).toThrow('STRIPE_WEBHOOK_SECRET must start with whsec_');
   expect(() => loadConfig({ ...env, STRIPE_PRICE_FARM: 'price_s' })).toThrow('Two plans have the same price');
   expect(() => loadConfig({ ...env, PAYMENTS: 'paypal' })).toThrow('PAYMENTS must be standin or stripe');
-  expect(() => loadConfig({ DATABASE_URL: env.DATABASE_URL, PUBLIC_URL: 'https://a.example', FILES_DIR: '/tmp/x' })).toThrow('PAYMENTS is required unless SHORTLINE_DEV=1');
+  expect(() => loadConfig({ DATABASE_URL: env.DATABASE_URL, PUBLIC_URL: 'https://a.example', FILES_DIR: '/tmp/x' })).toThrow('PAYMENTS is required unless TABULARY_DEV=1');
   // The stand-in is not refused here, on a real host or not: the start-up check of the launch (8b) refuses it.
   expect(loadConfig({ DATABASE_URL: env.DATABASE_URL, PUBLIC_URL: 'https://a.example', FILES_DIR: '/tmp/x', PAYMENTS: 'standin' })).toMatchObject({ payments: 'standin', stripe: null, devMode: false });
 });

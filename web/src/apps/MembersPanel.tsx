@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AppDef } from '@shortline/shared';
-import { inviteSentAgain, inviteTakenBack } from '@shortline/shared/auth';
+import type { AppDef } from '@tabulary/shared';
+import { inviteSentAgain, inviteTakenBack } from '@tabulary/shared/auth';
 import { api, ApiFailure, formErrors, UNEXPECTED } from '../api/client';
 import { ConfirmDialog } from '../tables/Dialogs';
 import { holdProps } from '../tables/hold';

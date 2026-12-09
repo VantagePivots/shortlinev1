@@ -1,5 +1,5 @@
-import type { FieldDef, FormulaType, Me, RecordDto, TableDef } from '@shortline/shared';
-import { fieldFormulaType, formulaChainLength, isSimpleFormula } from '@shortline/shared/formula';
+import type { FieldDef, FormulaType, Me, RecordDto, TableDef } from '@tabulary/shared';
+import { fieldFormulaType, formulaChainLength, isSimpleFormula } from '@tabulary/shared/formula';
 import { authorize, type AccessContext } from '../src/access/authorize.js';
 import { resolveAppContext } from '../src/access/context.js';
 import { RecordStore } from '../src/records/store.js';

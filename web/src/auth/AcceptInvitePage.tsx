@@ -1,4 +1,4 @@
-import { passwordTooShort } from '@shortline/shared/auth';
+import { passwordTooShort } from '@tabulary/shared/auth';
 import { useRef, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, formErrors } from '../api/client';

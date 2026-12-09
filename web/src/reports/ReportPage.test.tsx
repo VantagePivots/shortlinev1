@@ -2,7 +2,7 @@ import { act, cleanup, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
-import type { ListResult, ReportChart, SummaryResult } from '@shortline/shared';
+import type { ListResult, ReportChart, SummaryResult } from '@tabulary/shared';
 import { App } from '../App';
 import { loads } from '../forms/fixtures';
 import { mockApi, owner, renderApp } from '../test-utils';
@@ -516,11 +516,11 @@ test('a report deleted after it was read is not found when it runs', async () =>
 });
 
 test('a report that could not be read says so, and Try again reads it again', async () => {
-  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/reports/rp1': { status: 503, body: { error: { code: 'busy', message: 'Shortline is busy. Try again.' } } },
+  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/reports/rp1': { status: 503, body: { error: { code: 'busy', message: 'Tabulary is busy. Try again.' } } },
     'GET /api/reports/rp1/run': { body: openPage1 } });
   renderApp(<App />, '/reports/rp1');
   const user = userEvent.setup();
-  expect(await screen.findByRole('alert')).toHaveTextContent('Shortline is busy. Try again.');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Tabulary is busy. Try again.');
   mockApi({ ...base, 'GET /api/reports/rp1/run': { body: openPage1 } });
   await user.click(screen.getByRole('button', { name: 'Try again' }));
   expect(await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' })).toBeInTheDocument();

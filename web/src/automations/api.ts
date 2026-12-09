@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import type { AutomationDef, AutomationInput, AutomationSummary, AutomationView, RunEntry, RunPage } from '@shortline/shared';
+import type { AutomationDef, AutomationInput, AutomationSummary, AutomationView, RunEntry, RunPage } from '@tabulary/shared';
 import { api } from '../api/client';
 import { tablePath } from '../tables/useRecords';
 

@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AppHome, AppReportSummary } from '@shortline/shared';
-import { HOME_MESSAGES, REPORT_LIMITS } from '@shortline/shared/reports';
+import type { AppHome, AppReportSummary } from '@tabulary/shared';
+import { HOME_MESSAGES, REPORT_LIMITS } from '@tabulary/shared/reports';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { useBarPadding } from '../forms/FormEditor';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
