@@ -82,13 +82,16 @@ test('the helper the guide gives for looking at a customer\'s copy leaves nothin
 
 test('the log lines the guide tells the owner to look for are the ones the server writes, and the container listens beyond its own address', () => {
   const guide = read('docs/deploy.md');
-  const source = `${read('server/src/billing/service.ts')}\n${read('server/src/billing/clock.ts')}\n${read('server/src/mail/queue.ts')}`;
+  const source = `${read('server/src/billing/service.ts')}\n${read('server/src/billing/clock.ts')}\n${read('server/src/billing/routes.ts')}\n${read('server/src/mail/queue.ts')}`;
   for (const line of [
     'one active subscription replaced another; the old one may still be billing',
     'a subscription has a price that is no plan of ours',
     'the billing clock could not see to an account',
     'a delivery from the payment provider found no account and was given up',
     'a delivery from the payment provider could not be applied and was given up',
+    'an account that was to be paused was left as it is: the payment provider could not be asked first',
+    'a checkout that was not handed out could not be ended',
+    'a checkout that was left could not be ended',
     'mail given up',
   ]) expect([line, guide.includes(line), source.includes(line)]).toEqual([line, true, true]);
   expect(read('Dockerfile')).toMatch(/^ENV .*\bHOST=0\.0\.0\.0\b/m);

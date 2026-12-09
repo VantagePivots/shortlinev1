@@ -204,10 +204,13 @@ journalctl -u shortline --since yesterday | grep -E 'mail given up|record count 
 - `mail given up`: a mail failed for good (a refused address, or retries used up). `slrun npm run admin -- mail` lists the last 30 days with the reason each gave. Several in a row means the mail provider, `SMTP_URL` or `MAIL_FROM` is wrong; `slrun npm run admin -- mail-test <your address>` tells you which.
 - `record count corrected`: the count an account is held to disagreed with what was counted, and was put right. The line gives both numbers. Once in a while is expected after a crash; the same account again and again is a fault to look into. `slrun npm run admin -- recount <account>` counts it afresh.
 - `the payment provider refused a request`: Stripe answered a call with an error. The line has the call, the status, Stripe's `type` and `code`, and `requestId`, which you can look up in Stripe's dashboard under Developers, Logs. A secret is never written to the log.
-- `a delivery from the payment provider could not be applied and was given up`: a Stripe event was not applied for a day. The line has its `eventId` and `type`; Stripe's dashboard shows the delivery.
+- `a delivery from the payment provider could not be applied and was given up`: Stripe answered about an event but it could not be applied for a day (a database refusal, or no account found). The line has its `eventId` and `type`; Stripe's dashboard shows the delivery. It never follows a time when Stripe could not be reached: events wait for Stripe however long that is, and are not given up for it. An event Stripe can never answer for is tried again, and logged, once a pass, after the others.
 - `one active subscription replaced another; the old one may still be billing`: an account's payment details were changed to a new subscription while the old one was live. The line has both ids; stop the old one in Stripe's dashboard, or the customer is charged twice.
-- `a subscription has a price that is no plan of ours`: Stripe sent a subscription whose price is none of the three in `STRIPE_PRICE_`. The line has its id. Give Shortline a Stripe account of its own (or at least its own webhook endpoint and prices), so that another product's subscriptions are never sent to it.
+- `a subscription has a price that is no plan of ours`: Stripe sent a subscription whose price is none of the three in `STRIPE_PRICE_`. The line has its id. Give Shortline a Stripe account of its own, or at least a webhook endpoint of its own with only Shortline's prices behind it, so that another product's subscriptions are never sent to it; a subscription that is not the account's present one or its own checkout's is not taken as its plan either way.
 - `the billing clock could not see to an account`: the ten-minute pass that ends trials and graces, sends reminders and recounts records could not deal with one account. The line has its id and the reason; the pass goes on with the others and tries again.
+- `an account that was to be paused was left as it is: the payment provider could not be asked first`: the billing clock would have paused an account that has a plan or a payment page at Stripe, and Stripe could not be asked whether it was paid. Nobody is paused before Stripe has been asked; the line has the account's id, and the next pass tries again. Several in a row means Stripe or the network.
+- `a checkout that was not handed out could not be ended`: a payment page was made for a person while their account changed (paid, given a plan, paused), and Stripe could not be asked to close it. Nobody was given its address, and Stripe closes it by itself 35 minutes after it was made. The line has the account's id and the checkout's.
+- `a checkout that was left could not be ended`: a person came back from the payment page without paying and Stripe could not be asked to close it. The person is sent on to the account page; the page closes by itself within 35 minutes, and the next press of `Add payment details` ends it first.
 - `a delivery from the payment provider found no account and was given up`: a Stripe event named a subscription that no account has (for a deleted account whose plan was not stopped, or for another product). The line has its `eventId` and `type`.
 - `Database connection error`: PostgreSQL dropped a connection. `curl -fsS http://localhost:3000/api/health` answers `503` while the database cannot be reached, and `{"ok":true}` when it can. Watch that address from outside the machine as your check that the site is up.
 
@@ -311,6 +314,15 @@ The account comes back as it was when it was backed up, including its plan and i
 ### Losing the machine
 
 On a new machine do sections 1 and 3, through step 9 (which migrates an empty database), then restore each account's newest backup into `shortline` with `scripts/restore.sh --from <folder> --to shortline --files-dir /var/lib/shortline/files`, one command a folder. Then `slrun npm run admin -- list` shows them.
+
+### How much to keep, and where
+
+- **The database** recoverable to within 15 minutes: a managed PostgreSQL with point-in-time recovery, or WAL shipping off the machine. The nightly backup in section 6 is the second line, not the first.
+- **The files directory** copied off the machine nightly (section 6).
+- **Three copies, on two providers, one of them off-site**: the live data, a copy at a second place with the host's or the cloud's own snapshots, and a copy at another provider.
+- **How long to keep them**: 7 daily, 4 weekly and 6 monthly copies.
+- **Try a restore once a month**, from the copy that left the machine, into a scratch database (section 6), and write down that you did.
+- **Disk to start**: 40 GB for the database and 100 GB for files is ample for the first fifty accounts. Watch both and act at 70% full; nothing in Shortline tells you when a disk is filling.
 
 ## 7. Updating
 
