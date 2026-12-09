@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
-import { AUTH_MESSAGES } from '@shortline/shared/auth';
+import { AUTH_MESSAGES, passwordTooShort } from '@shortline/shared/auth';
 import { api, formErrors } from '../api/client';
 import { holdProps } from '../tables/hold';
 import { TextField } from '../ui';
@@ -51,7 +51,7 @@ export function PasswordPart() {
           onChange={(e) => setCurrent(e.target.value)} error={errors.fields.current} />
         <TextField label="New password" type="password" autoComplete="new-password" value={password}
           onChange={(e) => setPassword(e.target.value)} error={errors.fields.password} />
-        <p className="hint">Use at least 10 characters.</p>
+        <p className="hint">{`${passwordTooShort}.`}</p>
         {errors.general ? <p key={failures} role="alert" className="form-alert">{errors.general}</p> : null}
         <button type="submit" {...holdProps(busy)}>Change password</button>
       </form>

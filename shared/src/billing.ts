@@ -89,18 +89,21 @@ export function usedText(u: { records: number; cap: number }): string {
   return `${num(u.records)} of ${count(u.cap, 'record')}`;
 }
 
-/** The line about the cap, as it nears and at it; null while the count is not near it. */
-export function capLine(u: Usage): string | null {
+/**
+ * The line about the cap, as it nears and at it; null while the count is not near it. `canMoveUp` is false for an
+ * account whose plan Shortline set, which has no plan to move up to: the line then names only what makes room.
+ */
+export function capLine(u: Usage, canMoveUp = true): string | null {
   switch (u.level) {
     case 'ok': return null;
     case 'near': return `You have used ${num(u.records)} of your ${count(u.cap, 'record')}.`;
     case 'close': return `You have used ${num(u.records)} of your ${count(u.cap, 'record')}. When they are used up, no more can be added.`;
     case 'full': {
-      if (u.cap === 0) return 'Your plan holds no records, so none can be added. Moving up a plan makes room.';
+      if (u.cap === 0) return canMoveUp ? 'Your plan holds no records, so none can be added. Moving up a plan makes room.' : 'Your plan holds no records, so none can be added.';
       const start = u.records > u.cap ? `You have ${count(u.records, 'record')} and your plan holds ${num(u.cap)}`
         : u.cap === 1 ? 'You have used your 1 record'
         : `You have used all ${num(u.cap)} of your records`;
-      return `${start}, so no more can be added. Deleting records or moving up a plan makes room.`;
+      return `${start}, so no more can be added. ${canMoveUp ? 'Deleting records or moving up a plan makes room.' : 'Deleting records makes room.'}`;
     }
   }
 }
@@ -238,7 +241,7 @@ export function standingLine(s: Standing): { tone: 'note' | 'warn' | 'stop'; tex
   }
   if (s.payBy !== null) return { tone: 'warn', text: dueLine(s.payBy), link: { to: TO_ACCOUNT, label: 'Update payment details' } };
   if (s.usage && s.usage.level !== 'ok') {
-    return { tone: CAP_TONES[s.usage.level], text: capLine(s.usage) ?? '', link: { to: TO_ACCOUNT, label: 'See plans' } };
+    return { tone: CAP_TONES[s.usage.level], text: capLine(s.usage, s.state !== 'comp') ?? '', link: { to: TO_ACCOUNT, label: 'See plans' } };
   }
   if (s.trialDaysLeft !== null && s.trialDaysLeft <= 7) {
     return { tone: 'note', text: trialLine(s.trialDaysLeft), link: { to: TO_ACCOUNT, label: 'Add payment details' } };
@@ -248,8 +251,14 @@ export function standingLine(s: Standing): { tone: 'note' | 'warn' | 'stop'; tex
 
 /** What the account page says at the two hand-offs to the payment provider's pages, and while it waits for a plan change to show. */
 export const HANDOFF_MESSAGES = {
-  trialFirstCharge: 'The first payment is taken when your trial ends. If your trial ends in a day or two, it can be taken when you add payment details.',
   portalDelay: "A change made on the provider's page can take a minute to show here.",
   changeChecking: 'Checking whether the plan has changed...',
   changeLate: 'The change has not shown yet. It can take a minute.',
 } as const;
+
+/** When the card given now is first charged, said beside the button that gives it: the day, or today when the trial ends too soon to wait for. */
+export function firstPaymentWords(on: string, atOnce: boolean): string {
+  return atOnce
+    ? 'Your trial ends too soon for the first payment to wait: the card is charged today, when you add payment details.'
+    : `You will not be charged before ${on}, the day after your trial ends.`;
+}

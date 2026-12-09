@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { AUTH_MESSAGES } from '@shortline/shared/auth';
+import { AUTH_MESSAGES, passwordTooShort } from '@shortline/shared/auth';
 import { SUPPORT_EMAIL, trialPromise } from '@shortline/shared/site';
 import { api, formErrors } from '../api/client';
 import { useSite } from '../siteApi';
@@ -103,7 +103,7 @@ export function SignUpPage() {
           <TextField label="Your name" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} error={errors.fields.name} />
           <TextField label="Email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} error={errors.fields.email} />
           <TextField label="Password" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} error={errors.fields.password} />
-          <p className="hint">Use at least 10 characters.</p>
+          <p className="hint">{`${passwordTooShort}.`}</p>
           <FormAlert key={refusals} message={errors.general} />
           <button type="submit" className="primary" {...holdProps(busy)}>Sign up</button>
           <LegalLine />

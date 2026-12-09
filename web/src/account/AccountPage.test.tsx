@@ -112,9 +112,9 @@ test('back from the provider: waiting, then paid, with focus on the heading and 
   await waitFor(() => expect(status).toHaveTextContent('Waiting for the payment provider to confirm...'));
   await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Account', level: 1 })).toHaveFocus());
   expect(screen.queryByText(/is paid/)).toBeNull();
-  // While the provider is confirming, only Check again is offered: nothing that could open a second checkout.
-  expect(planButtons()).toEqual(['Check again']);
-  expect(screen.queryByRole('group', { name: 'Plan to pay for' })).toBeNull();
+  // While the provider is confirming, Check again is offered, and Add payment details beside it for a person who left the page with the browser's Back button: a press ends the open page.
+  expect(planButtons()).toEqual(['Check again', 'Add payment details for Starter']);
+  expect(screen.getByRole('group', { name: 'Plan to pay for' })).toBeVisible();
   await vi.waitFor(() => expect(where.path).toBe('/account'));
   const readsBefore = standingReads();
   mockApi({ ...routes(paid, standing()), 'POST /api/account/billing/confirm': { body: paid } });
@@ -164,18 +164,17 @@ test('a page that is waiting asks again by itself every three seconds, and after
     'The payment provider has not confirmed yet. If you gave payment details, this page will say so once it has; nothing is charged twice.'));
   const stopped = asks();
   expect(stopped).toBe(WAIT_ASKS);
-  // The asks are used up but the answer still says waiting: still only Check again, and no plan to choose.
-  expect(planButtons()).toEqual(['Check again']);
-  expect(screen.queryByRole('group', { name: 'Plan to pay for' })).toBeNull();
+  // The asks are used up but the answer still says waiting: still Check again, with the plan to choose beside it.
+  expect(planButtons()).toEqual(['Check again', 'Add payment details for Starter']);
+  expect(screen.getByRole('group', { name: 'Plan to pay for' })).toBeVisible();
   await vi.advanceTimersByTimeAsync(WAIT_EVERY_MS * 3);
   expect(asks()).toBe(stopped);
   // Check again still asks, and starts no new run of asks by itself.
   await act(async () => { screen.getByRole('button', { name: 'Check again' }).click(); });
   await vi.waitFor(() => expect(asks()).toBe(stopped + 1));
   await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Check again' })).not.toHaveAttribute('aria-disabled'));
-  // Its answer still says waiting, so still only Check again, with the words that it has not confirmed yet.
-  expect(planButtons()).toEqual(['Check again']);
-  expect(screen.queryByRole('radio')).toBeNull();
+  // Its answer still says waiting, so still Check again, with the words that it has not confirmed yet.
+  expect(planButtons()).toEqual(['Check again', 'Add payment details for Starter']);
   expect(screen.getByRole('status', { name: 'Payment' })).toHaveTextContent(
     'The payment provider has not confirmed yet. If you gave payment details, this page will say so once it has; nothing is charged twice.');
   await vi.advanceTimersByTimeAsync(WAIT_EVERY_MS * 3);
@@ -188,7 +187,7 @@ test('an answer that the provider has not been paid ends the waiting and gives t
   const user = userEvent.setup();
   renderApp(<App />, '/account?checkout=sc_1');
   const again = await screen.findByRole('button', { name: 'Check again' });
-  expect(planButtons()).toEqual(['Check again']);
+  expect(planButtons()).toEqual(['Check again', 'Add payment details for Starter']);
   mockApi({ ...routes(billing()), 'POST /api/account/billing/confirm': { body: billing() } });
   await user.click(again);
   await waitFor(() => expect(planButtons()).toEqual(['Add payment details for Starter']));
@@ -343,14 +342,57 @@ test('in a trial, before leaving, it is said that the first payment is taken whe
   mockApi(routes(billing()));
   const first = renderApp(<App />, '/account');
   const plan = within(await screen.findByRole('region', { name: 'Plan' }));
-  const note = plan.getByText('The first payment is taken when your trial ends. If your trial ends in a day or two, it can be taken when you add payment details.');
+  const note = plan.getByText('You will not be charged before 2027-01-06, the day after your trial ends.');
   const button = plan.getByRole('button', { name: /^Add payment details/ });
   expect(note.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   first.unmount();
-  mockApi(routes(billing({ state: 'paused', pausedWhy: 'trial', trialDaysLeft: null }), standing({ state: 'paused', pausedWhy: 'trial' })));
+  mockApi(routes(billing({ state: 'paused', pausedWhy: 'trial', trialDaysLeft: null, firstPaymentOn: null }), standing({ state: 'paused', pausedWhy: 'trial' })));
   renderApp(<App />, '/account');
   await screen.findByRole('button', { name: /^Add payment details/ });
-  expect(screen.queryByText('The first payment is taken when your trial ends. If your trial ends in a day or two, it can be taken when you add payment details.')).toBeNull();
+  expect(screen.queryByText('You will not be charged before 2027-01-06, the day after your trial ends.')).toBeNull();
+});
+
+test('a trial ending too soon to wait for says the card is charged today', async () => {
+  mockApi(routes(billing({ trialDaysLeft: 0, firstPaymentOn: '2026-12-13', firstPaymentAtOnce: true })));
+  renderApp(<App />, '/account');
+  expect(await screen.findByText('Your trial ends too soon for the first payment to wait: the card is charged today, when you add payment details.')).toBeVisible();
+  expect(screen.queryByText(/You will not be charged before/)).toBeNull();
+});
+
+test('the account is read again just before leaving: if the first payment is now taken at once, the page says so and does not leave', async () => {
+  const user = userEvent.setup();
+  mockApi({ ...routes(billing()), 'POST /api/account/billing/checkout': { body: { url: 'https://pay.example/c/1' } } });
+  renderApp(<App />, '/account');
+  const button = await screen.findByRole('button', { name: 'Add payment details for Starter' });
+  mockApi({ ...routes(billing({ trialDaysLeft: 1, firstPaymentOn: '2026-12-13', firstPaymentAtOnce: true })), 'POST /api/account/billing/checkout': { body: { url: 'https://pay.example/c/1' } } });
+  await user.click(button);
+  expect(await screen.findByText(/the card is charged today/)).toBeVisible();
+  expect(went).toEqual([]);
+  expect(fetchMock.requests().filter((r) => r.url.endsWith('/checkout'))).toHaveLength(0);
+  expect(screen.getByRole('button', { name: 'Add payment details for Starter' })).not.toHaveAttribute('aria-disabled');
+  await user.click(screen.getByRole('button', { name: 'Add payment details for Starter' }));
+  await waitFor(() => expect(went).toEqual(['https://pay.example/c/1']));
+});
+
+test('a checkout refused because the plan turned out to be paid reads the account again', async () => {
+  const user = userEvent.setup();
+  const refused = { status: 409, body: { error: { code: 'conflict', message: 'Your Starter plan is paid. It renews on 2027-01-06 for $29.' } } };
+  mockApi({ ...routes(billing()), 'POST /api/account/billing/checkout': refused });
+  renderApp(<App />, '/account');
+  const button = await screen.findByRole('button', { name: 'Add payment details for Starter' });
+  // The read made just before leaving still says trial; the refusal comes after it, and the next read says paid.
+  let reads = 0;
+  fetchMock.mockResponse(async (req) => {
+    const { pathname } = new URL(req.url, 'http://localhost');
+    if (pathname === '/api/account/billing' && req.method === 'GET') { reads += 1; return JSON.stringify(reads === 1 ? billing() : paid); }
+    if (pathname === '/api/account/billing/checkout') return { status: 409, body: JSON.stringify(refused.body) };
+    if (pathname === '/api/account/standing') return JSON.stringify(standing());
+    return JSON.stringify(owner);
+  });
+  await user.click(button);
+  expect(await screen.findByRole('alert')).toHaveTextContent('Your Starter plan is paid.');
+  await waitFor(() => expect(screen.queryByRole('button', { name: /^Add payment details/ })).toBeNull());
+  expect(reads).toBe(2);
 });
 
 describe('after Change plan', () => {
@@ -558,11 +600,11 @@ describe('the Password part', () => {
     expect(button).toHaveFocus();
   });
 
-  test('while the provider is confirming, the plan still offers only Check again, and the page has one status line for each part', async () => {
+  test('while the provider is confirming, the plan offers Check again beside Add payment details, and the page has one status line for each part', async () => {
     mockApi(routes(billing({ waiting: true })));
     renderApp(<App />, '/account');
     await screen.findByRole('region', { name: 'Password' });
-    expect(planButtons()).toEqual(['Check again']);
+    expect(planButtons()).toEqual(['Check again', 'Add payment details for Starter']);
     expect(within(screen.getByRole('main')).getAllByRole('status').map((s) => s.getAttribute('aria-label'))).toEqual(['Payment', 'Password']);
   });
 

@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { BILLING_MESSAGES, HANDOFF_MESSAGES, capLine, nextPlanText, planLine, stateWords, usedText, type AccountBilling, type Leave, type Standing } from '@shortline/shared/billing';
+import { BILLING_MESSAGES, HANDOFF_MESSAGES, capLine, firstPaymentWords, nextPlanText, planLine, stateWords, usedText, type AccountBilling, type Leave, type Standing } from '@shortline/shared/billing';
 import { PLAN_IDS, isPlanId, planOf, type PlanId } from '@shortline/shared/plans';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
@@ -243,6 +243,40 @@ function OwnerAccount() {
     }
   }
 
+  /** The account as the server answers it now, drawn in place of what was drawn; the line under the header follows when the state or cap moved. */
+  async function readNow(): Promise<AccountBilling> {
+    const next = await readBilling();
+    drawn.current = order.current += 1;
+    queryClient.setQueryData(BILLING_KEY, next);
+    if (standingMoved(queryClient.getQueryData<Standing>(STANDING_KEY), next)) void queryClient.invalidateQueries({ queryKey: STANDING_KEY });
+    return next;
+  }
+
+  /**
+   * Sends the browser to the provider's page for payment details for `plan`. The account is read again first: what was
+   * said of when the first payment is taken (or that nothing is offered now) may not be true any more, and then the page
+   * shows what is true and waits for another press instead of leaving. A refusal that says the plan is paid has changed
+   * the account, so it is read again too.
+   */
+  async function addDetails(shown: AccountBilling, chosen: PlanId) {
+    if (outNow.current) return;
+    hold('leaving');
+    setFailure(null);
+    try {
+      const now = await readNow();
+      if (offerOf(now) !== 'add' || now.firstPaymentOn !== shown.firstPaymentOn || now.firstPaymentAtOnce !== shown.firstPaymentAtOnce) {
+        hold(null);
+        return;
+      }
+      const { url } = await startCheckout(chosen);
+      leave.to(url);
+    } catch (err) {
+      say(err, false);
+      if (err instanceof ApiFailure && err.status === 409) await readNow().catch(() => undefined);
+      hold(null);
+    }
+  }
+
   /** Sends the browser to the provider's page that `open` asks for; the page stays held until it has gone. */
   async function go(open: () => Promise<Leave>, noting?: AccountBilling) {
     if (outNow.current) return;
@@ -359,7 +393,7 @@ function OwnerAccount() {
   // For as long as the answer says the provider is confirming, nothing that leads to a checkout (or any other way to the
   // provider) is offered and no plan can be chosen: a second checkout could be paid as well. Only Check again is, also
   // once the page's own asks are used up; an answer that is no longer waiting brings the state's buttons back.
-  const offer = waiting ? 'none' : offerOf(data);
+  const offer = offerOf(data);
   const held = out !== null;
   const plan = chosen ?? data.plan;
   const button = (label: string, press: () => void, primary = false) => (
@@ -386,9 +420,9 @@ function OwnerAccount() {
             ))}
           </fieldset>
         ) : null}
-        {offer === 'add' && data.state === 'trial' ? <p>{HANDOFF_MESSAGES.trialFirstCharge}</p> : null}
+        {offer === 'add' && data.firstPaymentOn ? <p>{firstPaymentWords(data.firstPaymentOn, data.firstPaymentAtOnce)}</p> : null}
         {waiting || (portal?.late && !moved) ? button('Check again', () => void ask('press')) : null}
-        {offer === 'add' ? button(`Add payment details for ${planOf(plan).name}`, () => void go(() => startCheckout(plan)), true) : null}
+        {offer === 'add' ? button(`Add payment details for ${planOf(plan).name}`, () => void addDetails(data, plan), true) : null}
         {offer === 'manage' ? <>{button('Change plan', () => void go(openPortal, data), true)}{button('Payment details and invoices', () => void go(openPortal, data))}</> : null}
         {offer === 'manage' ? <p>{HANDOFF_MESSAGES.portalDelay}</p> : null}
         {offer === 'update' ? button('Update payment details', () => void go(openPortal), true) : null}
@@ -396,7 +430,7 @@ function OwnerAccount() {
       <section aria-labelledby={ids.records}>
         <h2 id={ids.records}>Records</h2>
         <p>{usedText(data.usage)}</p>
-        {capLine(data.usage) ? <p>{capLine(data.usage)}</p> : null}
+        {capLine(data.usage, data.state !== 'comp') ? <p>{capLine(data.usage, data.state !== 'comp')}</p> : null}
       </section>
       {offer === 'add' ? null : (
         <section aria-labelledby={ids.plans}>

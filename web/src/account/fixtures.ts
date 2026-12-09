@@ -25,6 +25,8 @@ export const billing = (over: Partial<AccountBilling> = {}): AccountBilling => (
   plan: 'starter',
   usage: usage(3_412),
   trialDaysLeft: 23,
+  firstPaymentOn: '2027-01-06',
+  firstPaymentAtOnce: false,
   nextPaymentOn: null,
   startsOn: null,
   endsOn: null,

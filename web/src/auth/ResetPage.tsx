@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { AUTH_MESSAGES } from '@shortline/shared/auth';
+import { AUTH_MESSAGES, passwordTooShort } from '@shortline/shared/auth';
 import { api, ApiFailure, formErrors } from '../api/client';
 import { holdProps } from '../tables/hold';
 import { Page, TextField } from '../ui';
@@ -71,7 +71,7 @@ export function ResetPage() {
           <form onSubmit={submit} noValidate>
             <TextField label="New password" type="password" autoComplete="new-password" value={password}
               onChange={(e) => setPassword(e.target.value)} error={errors.fields.password} />
-            <p className="hint">Use at least 10 characters.</p>
+            <p className="hint">{`${passwordTooShort}.`}</p>
             {errors.general ? <p key={failures} role="alert" className="form-alert">{errors.general}</p> : null}
             <button type="submit" className="primary" {...holdProps(busy)}>Choose password</button>
           </form>

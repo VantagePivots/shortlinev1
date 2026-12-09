@@ -172,3 +172,13 @@ test('the words of the routes are the ones the plan lists', () => {
     leaving: "Opening the payment provider's page...",
   });
 });
+
+test('an account whose plan Shortline set is not told to move up a plan it does not have', () => {
+  expect(capLine(usage(5000), false)).toBe('You have used all 5,000 of your records, so no more can be added. Deleting records makes room.');
+  expect(capLine(usage(5001), false)).toBe('You have 5,001 records and your plan holds 5,000, so no more can be added. Deleting records makes room.');
+  expect(capLine({ records: 0, cap: 0, level: 'full' }, false)).toBe('Your plan holds no records, so none can be added.');
+  expect(capLine(usage(5000))).toContain('moving up a plan');
+  const s: Standing = { state: 'comp', isOwner: true, ownerName: 'Dana', usage: usage(5000), pausedWhy: null, trialDaysLeft: null, payBy: null };
+  expect(standingLine(s)!.text).not.toContain('plan makes room');
+  expect(standingLine({ ...s, state: 'active' })!.text).toContain('moving up a plan');
+});
