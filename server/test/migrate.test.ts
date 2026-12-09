@@ -300,10 +300,14 @@ test('019 starts the trial of an account made before it from that account\'s own
   await h.pool.query('drop table core.billing, core.billing_notices, core.payment_events, core.standin');
   await h.pool.query(`delete from public.schema_migrations where name = '019_billing.sql'`);
   await h.pool.query(`insert into ${qualified(o.accountId, t.id)} (created_by, updated_by) select $1, $1 from generate_series(1, 4)`, [o.userId]);
+  const before = new Date();
   expect(await runMigrations(h.pool)).toEqual(['019_billing.sql']);
   const row = async () => (await h.pool.query(`select plan, state, record_count::int as records, trial_ends_on::text as last, recounted_at is not null as counted
     from core.billing where account_id = $1`, [o.accountId])).rows;
-  expect(await row()).toEqual([{ plan: 'starter', state: 'trial', records: 0, last: addDays(todayIn('Pacific/Kiritimati', new Date()), TRIAL_DAYS), counted: false }]);
+  const made = await row();
+  expect(made).toEqual([{ plan: 'starter', state: 'trial', records: 0, last: expect.any(String), counted: false }]);
+  // The account's own today when the migration ran: one day, or either of two when its midnight fell during the run.
+  expect([before, new Date()].map((at) => addDays(todayIn('Pacific/Kiritimati', at), TRIAL_DAYS))).toContain(made[0]!.last);
   expect(await recountMissing(h.pool, { warn: () => undefined })).toBe(1);
   expect((await row())[0]).toMatchObject({ records: 4, counted: true });
   expect(await recountMissing(h.pool, { warn: () => undefined })).toBe(0);

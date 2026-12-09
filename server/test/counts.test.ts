@@ -40,20 +40,29 @@ async function shop(h: Harness) {
   return { o, call, appId, machines, jobs, name, title, machine };
 }
 
+/** The trial's last day of an account made between two readings of the clock: the one day, or either of two when midnight in its zone fell between them. */
+const lastDays = (zone: string, before: Date, after: Date) => [before, after].map((at) => addDays(todayIn(zone, at), TRIAL_DAYS));
+
 test('a new account has a billing row: a trial on the Starter plan whose last day is 30 days on in its own time zone, with no records', async () => {
   const h = await makeHarness();
+  const started = new Date();
   const o = await h.signUpVerified();
   const row = async (accountId: string) => (await h.pool.query(`select plan, state, record_count::text as records, record_cap, cap_level,
     trial_ends_on::text as last, trialing, customer_id from core.billing where account_id = $1`, [accountId])).rows;
-  expect(await row(o.accountId)).toEqual([{ plan: 'starter', state: 'trial', records: '0', record_cap: null, cap_level: 0,
-    last: addDays(todayIn('UTC', new Date()), TRIAL_DAYS), trialing: false, customer_id: null }]);
+  const mine = await row(o.accountId);
+  expect(mine).toEqual([{ plan: 'starter', state: 'trial', records: '0', record_cap: null, cap_level: 0, last: expect.any(String), trialing: false, customer_id: null }]);
+  expect(lastDays('UTC', started, new Date())).toContain(mine[0]!.last);
   expect(await roomOf(h.pool, o.accountId)).toEqual({ records: 0, cap: 5000, room: 5000 });
   // The last day is counted from the account's own date, which can be a day ahead of UTC's.
+  const before = new Date();
   const signup = await h.app.inject({ method: 'POST', url: '/api/auth/signup',
     payload: { email: 'kiri@example.com', password: 'correct horse 1', accountName: 'Line Islands', timeZone: 'Pacific/Kiritimati' } });
   expect(signup.statusCode).toBe(201);
   const far = (await h.pool.query<{ id: string }>(`select account_id as id from core.users where email = 'kiri@example.com'`)).rows[0]!.id;
-  expect((await row(far))[0]!.last).toBe(addDays(todayIn('Pacific/Kiritimati', new Date()), TRIAL_DAYS));
+  expect(lastDays('Pacific/Kiritimati', before, new Date())).toContain((await row(far))[0]!.last);
+  // A day ahead of UTC's for ten hours of every day: the two are told apart at a fixed moment, whatever the hour of this run.
+  expect(lastDays('Pacific/Kiritimati', new Date('2026-12-07T15:00:00Z'), new Date('2026-12-07T15:00:00Z'))).toEqual(['2027-01-07', '2027-01-07']);
+  expect(lastDays('UTC', new Date('2026-12-07T15:00:00Z'), new Date('2026-12-07T15:00:00Z'))).toEqual(['2027-01-06', '2027-01-06']);
 });
 
 test('the count is exact after every kind of write', async () => {

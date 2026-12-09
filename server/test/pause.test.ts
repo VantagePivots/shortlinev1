@@ -41,8 +41,26 @@ const csvForm = () => {
 test('a paused account: every write and design change is refused in words, and every read works', async () => {
   const h = await makeHarness();
   const f = await farm(h);
+  // A form, a second report and an automation made while the account was open: their change, delete and order are asked for while it is paused.
+  const form = (await f.call('POST', `/api/tables/${f.table}/forms`, { name: 'Entry', fields: [{ fieldId: f.name }] })).json().id as string;
+  const list = { name: 'By name', kind: 'list', filter: { match: 'all', conditions: [] }, columns: [f.name], sort: [], groupBy: null, totals: [] };
+  const second = (await f.call('POST', `/api/tables/${f.table}/reports`, list)).json().id as string;
+  const made = await f.call('POST', `/api/tables/${f.table}/automations`, { name: 'Note it', enabled: true, filter: { match: 'all', conditions: [] }, trigger: { kind: 'added' },
+    actions: [{ id: '', kind: 'update', linkFieldId: null, values: [{ fieldId: f.name, source: { from: 'fixed', value: 'Seen' } }] }] });
+  expect([typeof form, typeof second, made.statusCode]).toEqual(['string', 'string', 201]);
+  const automation = made.json().id as string;
   await setState(h, f.o.accountId, 'paused', 'trial');
   const writes: [Parameters<Call>[0], string, object?][] = [
+    ['POST', `/api/tables/${f.table}/reports`, { ...list, name: 'Another' }],
+    ['PATCH', `/api/reports/${f.report.id}`, { ...list, name: 'Renamed', version: f.report.version }],
+    ['PUT', `/api/tables/${f.table}/reports/order`, { ids: [second, f.report.id] }],
+    ['PATCH', `/api/fields/${f.name}`, { name: 'Machine' }],
+    ['DELETE', `/api/fields/${f.photos}`],
+    ['PATCH', `/api/forms/${form}`, { name: 'Intake' }],
+    ['DELETE', `/api/forms/${form}`],
+    ['PATCH', `/api/automations/${automation}`, { name: 'Renamed', enabled: false, version: 1 }],
+    ['PUT', `/api/apps/${f.appId}/automations/order`, { ids: [automation] }],
+    ['DELETE', `/api/automations/${automation}`],
     ['POST', `/api/tables/${f.table}/records`, { values: { [f.name]: 'New' } }],
     ['PATCH', `/api/tables/${f.table}/records/${f.rec.id}`, { version: 1, values: { [f.name]: 'Changed' } }],
     ['DELETE', `/api/tables/${f.table}/records/${f.rec.id}`],
@@ -79,7 +97,11 @@ test('a paused account: every write and design change is refused in words, and e
   }
   expect((await h.pool.query('select count(*)::int as n from core.imports')).rows).toEqual([{ n: 0 }]);
   expect((await h.pool.query('select count(*)::int as n from core.files')).rows).toEqual([{ n: 0 }]);
-  // Nothing was changed, and everything can be read, run and exported; the rights say so before anyone tries.
+  // Nothing was changed: the form, both reports in their order, the fields and the automation are as they were made.
+  const names = async (table: string, order = 'name') => (await h.pool.query<{ name: string }>(`select name from core.${table} order by ${order}`)).rows.map((r) => r.name);
+  expect([await names('forms'), await names('reports', 'position, name'), await names('fields'), await names('automations')]).toEqual([['Entry'], ['All machines', 'By name'], ['Name', 'Photos'], ['Note it']]);
+  expect((await h.pool.query('select enabled from core.automations')).rows).toEqual([{ enabled: true }]);
+  // Everything can be read, run and exported; the rights say so before anyone tries.
   expect((await f.call('GET', `/api/tables/${f.table}/records/${f.rec.id}`)).json().values[f.name]).toBe('JD 8245R');
   expect((await f.call('GET', `/api/tables/${f.table}/records`)).json().items).toHaveLength(1);
   expect((await f.call('GET', `/api/reports/${f.report.id}/run`)).statusCode).toBe(200);
