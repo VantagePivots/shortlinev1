@@ -3622,7 +3622,7 @@ test('an automation that would add a record at the cap fails in the run log in w
   await shot(page, info, 'run-log-cap');
   // At the cap the account page names the plan to move up to.
   await page.goto('/account');
-  await expect(page.getByRole('region', { name: 'Plans' })).toContainText('Farm: 25,000 records, $59 a month');
+  await expect(page.getByRole('region', { name: 'Plan', exact: true })).toContainText('Farm: 25,000 records, $59 a month');
   await expectNoSidewaysScroll(page, info);
   // Room is made, and the run is run again from the log.
   expect((await request.put(`/api/dev/billing/${account}`, { data: { cap: null } })).status()).toBe(204);
