@@ -46,10 +46,11 @@ export interface ProviderSubscription {
 
 /**
  * A checkout as the provider has it. `open`: its page can still be paid, so it is not paid, not ended, and its time has
- * not run out. One that is neither `paid` nor `open` is over (ended, or its time ran out), or is waiting for a payment
- * that takes days to arrive: then its subscription reads `pending`.
+ * not run out. `completed`: the person finished the page, whether or not the payment has arrived yet. One that is
+ * neither `completed` nor `open` expired (it was ended, or its time ran out) and can come to nothing. One that is
+ * `completed` and not `paid` is waiting for a payment that takes days to arrive.
  */
-export interface ProviderCheckout { id: string; accountId: string | null; paid: boolean; open: boolean; customerId: string | null; subscriptionId: string | null }
+export interface ProviderCheckout { id: string; accountId: string | null; paid: boolean; open: boolean; completed: boolean; customerId: string | null; subscriptionId: string | null }
 
 /** One delivery, read: what happened, and to which subscription or checkout. */
 export interface ProviderEvent { id: string; type: string; subscriptionId: string | null; checkoutId: string | null }

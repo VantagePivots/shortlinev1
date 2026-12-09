@@ -171,7 +171,7 @@ export class StandinProvider implements PaymentProvider {
 
   private checkoutOf(id: string, row: { accountId: string | null; body: CheckoutBody }): ProviderCheckout {
     const b = row.body;
-    return { id, accountId: row.accountId, paid: b.paid, open: this.isOpen(b), customerId: b.customerId, subscriptionId: b.subscriptionId };
+    return { id, accountId: row.accountId, paid: b.paid, open: this.isOpen(b), completed: b.paid, customerId: b.customerId, subscriptionId: b.subscriptionId };
   }
 
   async subscription(id: string): Promise<ProviderSubscription | null> {

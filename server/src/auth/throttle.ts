@@ -13,6 +13,8 @@ export const THROTTLES = {
   inviteAccount: { what: 'invite-account', ...THROTTLE_LIMITS.inviteAccount, words: THROTTLE_MESSAGES.inviteAccount }, // invitation emails of one account
   inviteAddress: { what: 'invite-address', ...THROTTLE_LIMITS.inviteAddress, words: THROTTLE_MESSAGES.inviteAddress }, // invitation emails to one address
   // An invitation sent again because someone signed up with an invited address: counted apart from the owner's own resends.
+  // Presses of Add payment details by one account: each can ask the payment provider several times and make a new page there.
+  checkout: { what: 'billing-checkout', ...THROTTLE_LIMITS.signUp, words: 'Too many tries to add payment details in the last hour. Try again later.' },
   inviteSignUp: { what: 'invite-signup', ...THROTTLE_LIMITS.inviteAddress, words: THROTTLE_MESSAGES.inviteAddress },
 } as const satisfies Record<string, Throttle>;
 

@@ -43,15 +43,24 @@ test('going back without paying comes through the server, which ends that checko
   expect(await billing()).toMatchObject({ state: 'trial', waiting: true });
   // The stand-in sends the person where the provider would: to the server's own address for a way back unpaid.
   const left = await post(first, 'do=leave');
-  expect([left.statusCode, left.headers.location]).toEqual([303, 'http://localhost:5173/api/account/billing/left']);
+  expect(left.statusCode).toBe(303);
+  const leftUrl = new URL(String(left.headers.location));
+  expect([leftUrl.origin, leftUrl.pathname, leftUrl.searchParams.get('mark')]).toEqual(['http://localhost:5173', '/api/account/billing/left', expect.stringMatching(/^[0-9a-f]{32}$/)]);
+  const leftPath = `${leftUrl.pathname}${leftUrl.search}`;
   // Someone who is not signed in, and someone who is not the owner, are sent on to the page and change nothing.
   for (const cookie of [null, member.cookie]) {
-    const res = await h.app.inject({ method: 'GET', url: '/api/account/billing/left', ...(cookie ? { headers: { cookie } } : {}) });
+    const res = await h.app.inject({ method: 'GET', url: leftPath, ...(cookie ? { headers: { cookie } } : {}) });
     expect([res.statusCode, res.headers.location, res.headers['cache-control']]).toEqual([303, 'http://localhost:5173/account?left=1', 'no-store']);
   }
   expect(await billing()).toMatchObject({ waiting: true });
   // The owner: the checkout is ended at the provider, and the account's answer no longer says it is waiting.
-  const back = await h.app.inject({ method: 'GET', url: '/api/account/billing/left', headers: { cookie: o.cookie } });
+  // A link without the checkout's own marker, or with another's, changes nothing and still sends the person on.
+  for (const url of ['/api/account/billing/left', '/api/account/billing/left?mark=nope']) {
+    const stale = await h.app.inject({ method: 'GET', url, headers: { cookie: o.cookie } });
+    expect([stale.statusCode, stale.headers.location]).toEqual([303, 'http://localhost:5173/account?left=1']);
+    expect(await billing()).toMatchObject({ waiting: true });
+  }
+  const back = await h.app.inject({ method: 'GET', url: leftPath, headers: { cookie: o.cookie } });
   expect([back.statusCode, back.headers.location]).toEqual([303, 'http://localhost:5173/account?left=1']);
   expect(await billing()).toMatchObject({ state: 'trial', waiting: false, hasPaymentDetails: false });
   expect(await h.provider.checkout(first.split('/').at(-1)!)).toMatchObject({ open: false, paid: false });
@@ -68,7 +77,8 @@ test('going back without paying comes through the server, which ends that checko
   const theirs = new URL((await h.app.inject({ method: 'POST', url: '/api/account/billing/checkout', headers: { cookie: other.cookie }, payload: { plan: 'starter' } })).json().url).pathname.split('/').at(-1)!;
   const real = h.provider.checkout.bind(h.provider);
   h.provider.checkout = async () => { throw new ProviderDown('x'); };
-  const down = await h.app.inject({ method: 'GET', url: '/api/account/billing/left', headers: { cookie: other.cookie } });
+  const theirMark = new URL(await h.provider.leave(theirs)).searchParams.get('mark');
+  const down = await h.app.inject({ method: 'GET', url: `/api/account/billing/left?mark=${theirMark}`, headers: { cookie: other.cookie } });
   h.provider.checkout = real;
   expect([down.statusCode, down.headers.location]).toEqual([303, 'http://localhost:5173/account?left=1']);
   expect((await h.provider.checkout(theirs))!.open).toBe(true);

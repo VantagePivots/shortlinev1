@@ -9,7 +9,7 @@
 // is longer. A claim is never written over: it is settled (`settle`), which asks the provider about its checkout. Paid,
 // it is applied. Still open, it is ended at the provider, so it can never be paid. Only then is the claim given back,
 // and only an account with no claim can begin another checkout. So at no moment can two of an account's pages be paid.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Me } from '@shortline/shared';
 import { BILLING_MESSAGES, ownerOnly, pausedRefusal, stateWords, type AccountBilling, type AccountState, type Leave, type PausedWhy } from '@shortline/shared/billing';
 import { addDays } from '@shortline/shared/dates';
@@ -17,6 +17,7 @@ import { todayIn } from '@shortline/shared/forms';
 import { GRACE_DAYS, isPlanId, TRIAL_PLAN, type PlanId } from '@shortline/shared/plans';
 import { personNameSql } from '../accounts/people.js';
 import { withTransaction, type Pool, type PoolClient } from '../db.js';
+import { THROTTLES, throttle } from '../auth/throttle.js';
 import { AppError } from '../errors.js';
 import { notFound } from '../lib/common.js';
 import { paymentLetter, pausedLetter } from '../mail/letters.js';
@@ -135,12 +136,13 @@ async function giveBack(deps: BillingDeps, accountId: string, checkoutId: string
  * Settles a checkout of the account's by what the provider says of it now, and with it the account's claim, if the claim
  * is for that checkout:
  * - `paid`: it made a plan that is active, which is applied; the claim is gone with it.
- * - `gone`: nothing will come of it (the provider knows none, it was ended or its time ran out unpaid, or what it made
- *   is over); the claim is given back.
+ * - `gone`: nothing will come of it (the provider knows none, it expired, it was completed but what it made is over, or
+ *   the provider cannot find what it made); the claim is given back.
  * - `open`: its page can still be paid, and `endOpen` did not ask for it to be ended; the claim stays. With `endOpen`
  *   it is ended at the provider first, and is then `gone`, or `paid` if it was paid a moment before.
- * - `coming`: it was completed with a payment that is still on its way, or is paid and the provider cannot show the plan
- *   it made yet; the claim stays, however old, until the provider says what came of it.
+ * - `coming`: it was completed and what it made is not over, yet is not an active paid plan: a payment that is still on its
+ *   way (whatever its subscription reads, a delayed method can read `active` at once), a plan reading past due, or a paid
+ *   checkout whose plan the provider cannot show yet; the claim stays, however old, until the provider says what came of it.
  * Throws `ProviderDown`, with nothing changed that the provider did not confirm: a checkout that could not be ended keeps its claim.
  */
 async function settle(deps: BillingDeps, accountId: string, read: ProviderCheckout | null, checkoutId: string, endOpen: boolean): Promise<Settled> {
@@ -149,16 +151,18 @@ async function settle(deps: BillingDeps, accountId: string, read: ProviderChecko
     if (!endOpen) return 'open';
     checkout = await deps.provider.endCheckout(checkoutId);
   }
-  if (checkout && (checkout.paid || checkout.subscriptionId !== null)) {
+  // One that expired can come to nothing, whatever its subscription reads (a declined card leaves one that is incomplete).
+  // One that was completed may still come to a plan, so its claim is given back only when what it made is over.
+  if (checkout?.completed && (checkout.paid || checkout.subscriptionId !== null)) {
     const sub = checkout.subscriptionId === null ? null : await deps.provider.subscription(checkout.subscriptionId);
-    // Its payment is still on its way; or it is paid and the plan it made cannot be read yet. Either way a plan may
-    // come of it, so the claim is not given back.
-    if (sub?.status === 'pending' || (checkout.paid && !sub)) return 'coming';
-    if (sub && checkout.paid) {
+    if (sub && sub.status !== 'ended') {
+      if (!checkout.paid || sub.status !== 'active') return 'coming';
       // Applying an active plan clears the claim with it, when the claim is this checkout's.
       await applySubscription(deps, accountId, sub, checkoutId);
-      if (sub.status === 'active') return 'paid';
+      return 'paid';
     }
+    // Paid and the plan it made cannot be read yet: it may come, so the claim stays.
+    if (checkout.paid && !sub) return 'coming';
   }
   await giveBack(deps, accountId, checkoutId);
   return 'gone';
@@ -186,6 +190,8 @@ export async function startCheckout(deps: BillingDeps, me: Me, raw: unknown): Pr
   let row = await readRow(deps.pool, accountId);
   refuseCheckout(row);
   const at = clockOf(deps);
+  // Each press can ask the provider several times and make a new page there, so presses are counted per account.
+  await throttle(deps.pool, THROTTLES.checkout, accountId, () => at);
   // A checkout begun before is settled first: what the provider says of it is the account's, and a page still open is
   // ended there (it can never be paid after) so that this press begins another. One that turns out paid is applied.
   if (row.checkout_id !== null && !isClaimMark(row.checkout_id)) {
@@ -218,7 +224,7 @@ export async function startCheckout(deps: BillingDeps, me: Me, raw: unknown): Pr
     made = await viaProvider(deps, () => deps.provider.startCheckout({
       accountId, plan, email: me.email, customerId: row.customer_id, trialEnd,
       // Coming back unpaid goes through the server, which settles the checkout before the page is drawn.
-      successUrl: `${deps.publicUrl}/account?checkout=${CHECKOUT_MARK}`, cancelUrl: `${deps.publicUrl}${LEFT_PATH}`,
+      successUrl: `${deps.publicUrl}/account?checkout=${CHECKOUT_MARK}`, cancelUrl: `${deps.publicUrl}${LEFT_PATH}?mark=${leaveMark(accountId, at)}`,
       expiresAt: new Date(at.getTime() + CHECKOUT_OPEN_MINUTES * MS_PER_MINUTE),
     }));
   } catch (err) {
@@ -248,6 +254,14 @@ export async function startCheckout(deps: BillingDeps, me: Me, raw: unknown): Pr
 
 /** Where the provider sends a person who leaves its page without paying: `leaveCheckout`'s route. */
 export const LEFT_PATH = '/api/account/billing/left';
+
+/**
+ * The marker a checkout's way-back address carries: made from the account and the moment the checkout was begun, which
+ * the account's claim keeps until the checkout is settled. A later checkout has a moment of its own, so an address
+ * left in an old tab names a checkout that is no longer the account's present one.
+ */
+export const leaveMark = (accountId: string, begun: Date): string =>
+  createHash('sha256').update(`left:${accountId}:${begun.getTime()}`).digest('hex').slice(0, 32);
 
 /** What stops a checkout whatever the clock says: a plan Shortline gave, a plan already paid for, and an account Shortline paused. */
 function refuseCheckout(row: BillingRow): void {
@@ -282,12 +296,14 @@ export async function confirmCheckout(deps: BillingDeps, me: Me, raw: unknown): 
 /**
  * A person is back from the provider's page without paying: the checkout the account was waiting for is settled at
  * once, so it is ended at the provider and the claim given back (or, paid after all in another window, applied).
- * Anyone but the owner changes nothing. Throws `ProviderDown`, with the claim as it was.
+ * Anyone but the owner changes nothing, and nor does an address whose `mark` is not the present checkout's (`leaveMark`):
+ * a page left in an old tab never ends a later one. Throws `ProviderDown`, with the claim as it was.
  */
-export async function leaveCheckout(deps: BillingDeps, me: Me): Promise<void> {
+export async function leaveCheckout(deps: BillingDeps, me: Me, mark: string | undefined): Promise<void> {
   if (!me.isOwner) return;
   const row = await readRow(deps.pool, me.accountId);
-  if (row.checkout_id === null || isClaimMark(row.checkout_id)) return;
+  if (row.checkout_id === null || isClaimMark(row.checkout_id) || row.checkout_at === null) return;
+  if (mark !== leaveMark(me.accountId, row.checkout_at)) return;
   await settleClaim(deps, me.accountId, row.checkout_id, true);
 }
 
@@ -443,6 +459,7 @@ async function applyTo(deps: BillingDeps, c: PoolClient, accountId: string, row:
       const claim = 'checkout_id = case when $4 then null else checkout_id end, checkout_at = case when $4 then null else checkout_at end';
       // A plan Shortline gave, in force or kept through a pause, is not the provider's to change: only its names are kept.
       if (row.state === 'comp' || row.was_comp) {
+        if (!present) deps.log.error({ accountId, subscriptionId: sub.id }, 'a plan given by Shortline now has a subscription that charges');
         await c.query(`update core.billing set customer_id = $2, subscription_id = $3, ${claim}, updated_at = $5 where account_id = $1`, [accountId, sub.customerId, sub.id, own, at]);
         return row.state;
       }

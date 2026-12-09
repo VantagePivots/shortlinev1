@@ -46,7 +46,8 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDe
   app.get(LEFT_PATH, async (req, reply) => {
     try {
       await app.requireUser(req, reply);
-      await leaveCheckout(billing.deps, req.me);
+      const { mark } = req.query as { mark?: unknown };
+      await leaveCheckout(billing.deps, req.me, typeof mark === 'string' ? mark : undefined);
     } catch (err) {
       if (err instanceof ProviderDown) logDown(billing.deps, err);
       else if (!(err instanceof AppError && err.code === 'unauthenticated')) {

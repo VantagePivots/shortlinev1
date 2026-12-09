@@ -84,6 +84,8 @@ export class StripeProvider implements PaymentProvider {
       success_url: r.successUrl.replace(CHECKOUT_MARK, '{CHECKOUT_SESSION_ID}'),
       cancel_url: r.cancelUrl,
       client_reference_id: r.accountId,
+      // Cards only: a payment that takes days to arrive is never offered, whatever the Stripe account's settings have on.
+      'payment_method_types[0]': 'card',
     };
     if (r.customerId) form.customer = r.customerId;
     else form.customer_email = r.email;
@@ -121,8 +123,9 @@ export class StripeProvider implements PaymentProvider {
       id: readId,
       accountId: reference !== null && isUuid(reference) ? reference : null,
       paid: b.payment_status === 'paid' || b.payment_status === 'no_payment_required',
-      // `complete` and `expired` are the other two: neither can be paid on its page.
+      // `complete` and `expired` are the other two: neither can be paid on its page, and only `complete` can come to a plan.
       open: b.status === 'open',
+      completed: b.status === 'complete',
       customerId: idOf(b.customer),
       subscriptionId: idOf(b.subscription),
     };

@@ -23,6 +23,8 @@ const MINUTE = 60_000;
 const after = (minutes: number, ms = 0) => new Date(NOW.getTime() + minutes * MINUTE + ms);
 /** The harness's stand-in with some of what it does replaced; everything else is still the stand-in's own. */
 const providerWith = (h: Harness, over: Partial<StandinProvider>) => Object.assign(Object.create(h.provider) as StandinProvider, over);
+/** The marker the provider's way-back address carries for a checkout. */
+const markOf = async (h: Harness, checkout: string) => new URL(await h.provider.leave(checkout)).searchParams.get('mark')!;
 const claimOf = async (h: Harness, accountId: string) =>
   (await h.pool.query<{ checkout_id: string | null; checkout_at: Date | null }>('select checkout_id, checkout_at from core.billing where account_id = $1', [accountId])).rows[0]!;
 const checkoutsOf = async (h: Harness, accountId: string) =>
@@ -251,8 +253,9 @@ test('coming back without paying ends that checkout at the provider and gives th
   const a = await account(h);
   const first = idOf((await startCheckout(h.billing.deps, a.me, { plan: 'starter' })).url);
   // The provider sends the person back to the server, which asks it about the checkout before the page is drawn.
-  expect(await h.provider.leave(first)).toBe('http://localhost:5173/api/account/billing/left');
-  await leaveCheckout(h.billing.deps, a.me);
+  expect(await h.provider.leave(first)).toMatch(/^http:\/\/localhost:5173\/api\/account\/billing\/left\?mark=[0-9a-f]{32}$/);
+  const mark = await markOf(h, first);
+  await leaveCheckout(h.billing.deps, a.me, mark);
   expect(await h.provider.checkout(first)).toMatchObject({ open: false, paid: false });
   await expect(h.provider.pay(first)).rejects.toThrow('can no longer be paid');
   expect(await claimOf(h, a.o.accountId)).toEqual({ checkout_id: null, checkout_at: null });
@@ -262,15 +265,15 @@ test('coming back without paying ends that checkout at the provider and gives th
   await h.provider.pay(second);
   expect(await confirmCheckout(h.billing.deps, a.me, { checkout: second })).toMatchObject({ state: 'active', plan: 'farm', waiting: false });
   // Coming back again, with nothing begun, does nothing; nor does anyone's who is not the owner.
-  await leaveCheckout(h.billing.deps, a.me);
+  await leaveCheckout(h.billing.deps, a.me, mark);
   expect(await a.state()).toEqual({ state: 'active', plan: 'farm', why: null });
   const b = await account(h, 'other@example.com');
   const theirs = idOf((await startCheckout(h.billing.deps, b.me, { plan: 'starter' })).url);
-  await leaveCheckout(h.billing.deps, { ...b.me, isOwner: false });
+  await leaveCheckout(h.billing.deps, { ...b.me, isOwner: false }, await markOf(h, theirs));
   expect((await h.provider.checkout(theirs))!.open).toBe(true);
   // Paid in another tab, then the way back pressed in this one: it is applied, not ended.
   await h.provider.pay(theirs);
-  await leaveCheckout(h.billing.deps, b.me);
+  await leaveCheckout(h.billing.deps, b.me, await markOf(h, theirs));
   expect(await b.state()).toEqual({ state: 'active', plan: 'starter', why: null });
 });
 
@@ -284,6 +287,10 @@ test('a checkout whose payment is still on its way, or whose plan the provider c
     // Paid, and the plan it made is not there to be read yet.
     ['unnamed@example.com', { checkout: async (id) => ({ ...(await real.checkout(id))!, subscriptionId: null }) }],
     ['unread@example.com', { subscription: async () => null }],
+    // Completed with a payment on its way, and a subscription that is active at once (a delayed method bypasses incomplete).
+    ['active@example.com', { checkout: async (id) => ({ ...(await real.checkout(id))!, paid: false }) }],
+    // Paid, and the subscription already reads past due.
+    ['due@example.com', { subscription: async (id) => ({ ...(await real.subscription(id))!, status: 'past_due' }) }],
   ];
   for (const [email, over] of slow) {
     now = NOW;
@@ -294,7 +301,7 @@ test('a checkout whose payment is still on its way, or whose plan the provider c
     const deps = { ...h.billing.deps, provider: providerWith(h, over) };
     // Back on the page, by either way, and pressing again: the account is still a trial, still waiting, with its one checkout.
     expect([email, await confirmCheckout(deps, a.me, { checkout: id })]).toEqual([email, expect.objectContaining({ state: 'trial', waiting: true })]);
-    await leaveCheckout(deps, a.me);
+    await leaveCheckout(deps, a.me, await markOf(h, id));
     await expect(startCheckout(deps, a.me, { plan: 'starter' })).rejects.toMatchObject(WAITING);
     // Nor once the claim has lapsed: a second plan could be paid for beside the first.
     now = after(60);
@@ -304,6 +311,50 @@ test('a checkout whose payment is still on its way, or whose plan the provider c
     await expect(startCheckout(h.billing.deps, a.me, { plan: 'starter' })).rejects.toMatchObject({ code: 'conflict', message: expect.stringMatching(/^Your Farm plan is paid\./) });
     expect(await a.state()).toEqual({ state: 'active', plan: 'farm', why: null });
   }
+});
+
+test('a completed checkout whose payment is still on its way keeps its claim, ends nothing, and is applied once by the payment-succeeded event', async () => {
+  const h = await makeHarness({ now: () => NOW });
+  const a = await account(h);
+  const id = idOf((await startCheckout(h.billing.deps, a.me, { plan: 'farm' })).url);
+  h.provider.silent = true;
+  await h.provider.pay(id);
+  const real = h.provider.checkout.bind(h.provider);
+  const ended: string[] = [];
+  const deps = { ...h.billing.deps, provider: providerWith(h, {
+    checkout: async (c) => ({ ...(await real(c))!, paid: false }),
+    endCheckout: async (c) => { ended.push(c); return null; },
+  }) };
+  const subscriptionId = (await real(id))!.subscriptionId!;
+  expect(await confirmCheckout(deps, a.me, { checkout: id })).toMatchObject({ state: 'trial', waiting: true });
+  await expect(startCheckout(deps, a.me, { plan: 'starter' })).rejects.toMatchObject(WAITING);
+  expect(ended).toEqual([]);
+  expect(await h.provider.subscription(subscriptionId)).toMatchObject({ status: 'active' });
+  expect(await claimOf(h, a.o.accountId)).toMatchObject({ checkout_id: id });
+  // The payment arrives: its event applies the plan once, and the claim goes with it.
+  await h.pool.query("insert into core.payment_events (id, type, subscription_id, checkout_id, received_at) values ('se_async', 'checkout.session.async_payment_succeeded', null, $1, $2)", [id, NOW]);
+  expect(await applyEvents(h.billing.deps)).toBe(1);
+  expect(await a.state()).toEqual({ state: 'active', plan: 'farm', why: null });
+  expect(await claimOf(h, a.o.accountId)).toEqual({ checkout_id: null, checkout_at: null });
+  expect(await applyEvents(h.billing.deps)).toBe(0);
+});
+
+test('a card that was declined leaves an open page whose subscription reads incomplete: a press ends that page and begins another', async () => {
+  const h = await makeHarness({ now: () => NOW });
+  const a = await account(h);
+  const first = idOf((await startCheckout(h.billing.deps, a.me, { plan: 'starter' })).url);
+  const real = { checkout: h.provider.checkout.bind(h.provider), end: h.provider.endCheckout.bind(h.provider) };
+  const incomplete = async (c: Awaited<ReturnType<typeof real.checkout>>) => (c ? { ...c, subscriptionId: 'ss_incomplete' } : c);
+  const declined = providerWith(h, {
+    checkout: async (c) => incomplete(await real.checkout(c)),
+    endCheckout: async (c) => incomplete(await real.end(c)),
+    subscription: async (id) => ({ id, customerId: 'scu_1', status: 'pending', plan: 'starter', periodEnd: null, ends: false, trialing: false }),
+  });
+  const deps = { ...h.billing.deps, provider: declined };
+  const second = idOf((await startCheckout(deps, a.me, { plan: 'farm' })).url);
+  expect(second).not.toBe(first);
+  expect(await h.provider.checkout(first)).toMatchObject({ open: false, completed: false, paid: false });
+  expect((await claimOf(h, a.o.accountId)).checkout_id).toBe(second);
 });
 
 test('a claim left by a request that died is nobody’s after two minutes', async () => {
@@ -320,7 +371,7 @@ test('a claim left by a request that died is nobody’s after two minutes', asyn
   await expect(startCheckout(h.billing.deps, a.me, { plan: 'farm' })).rejects.toMatchObject(WAITING);
   now = after(2);
   expect((await billingOf(h.pool, a.o.accountId, () => now)).waiting).toBe(false);
-  await leaveCheckout(h.billing.deps, a.me);                // a claim with no checkout yet is not the provider's to end
+  await leaveCheckout(h.billing.deps, a.me, 'x');           // a claim with no checkout yet is not the provider's to end
   const made = idOf((await startCheckout(h.billing.deps, a.me, { plan: 'farm' })).url);
   expect(await claimOf(h, a.o.accountId)).toEqual({ checkout_id: made, checkout_at: now });
 });
@@ -953,4 +1004,54 @@ test('an event that cannot be applied though the provider answered is left for a
   expect((await h.pool.query("select note from core.payment_events where id = 'se_bad'")).rows).toEqual([{ note: 'given up' }]);
   expect(seen.logged.filter((l) => l.message === 'a delivery from the payment provider could not be applied and was given up')).toHaveLength(1);
   expect(await applyEvents(seen.deps)).toBe(0);
+});
+
+test('the way back unpaid ends a checkout only when its marker is the account’s present one', async () => {
+  let now = NOW;
+  const h = await makeHarness({ now: () => now });
+  const a = await account(h);
+  const first = idOf((await startCheckout(h.billing.deps, a.me, { plan: 'starter' })).url);
+  const stale = await markOf(h, first);
+  now = after(10);
+  const second = idOf((await startCheckout(h.billing.deps, a.me, { plan: 'farm' })).url);
+  const present = await markOf(h, second);
+  expect(present).not.toBe(stale);
+  // A tab left open on the first page, its link pressed late: the second page is not ended.
+  for (const mark of [stale, undefined, '', 'x']) {
+    await leaveCheckout(h.billing.deps, a.me, mark);
+    expect([mark, (await h.provider.checkout(second))!.open, (await claimOf(h, a.o.accountId)).checkout_id]).toEqual([mark, true, second]);
+  }
+  await leaveCheckout(h.billing.deps, a.me, present);
+  expect(await h.provider.checkout(second)).toMatchObject({ open: false });
+  expect(await claimOf(h, a.o.accountId)).toEqual({ checkout_id: null, checkout_at: null });
+});
+
+test('a plan given by Shortline that gains a subscription that charges is logged', async () => {
+  const h = await makeHarness({ now: () => NOW });
+  const a = await account(h);
+  const l = logging(h);
+  const id = idOf((await startCheckout(l.deps, a.me, { plan: 'farm' })).url);
+  // The provider was down when the operator gave the plan, so the open page was not ended.
+  await setComp({ ...l.deps, provider: providerWith(h, { checkout: async () => { throw new ProviderDown('x'); } }) }, a.o.accountId, 'starter');
+  h.provider.silent = true;
+  await h.provider.pay(id);
+  l.logged.length = 0;
+  await confirmCheckout(l.deps, a.me, { checkout: id });
+  expect(await a.state()).toMatchObject({ state: 'comp' });
+  expect(l.logged.map((e) => e.message)).toContain('a plan given by Shortline now has a subscription that charges');
+});
+
+test('presses of Add payment details are limited to ten an hour for an account, with a plain refusal; other accounts are not held', async () => {
+  let now = NOW;
+  const h = await makeHarness({ now: () => now });
+  const a = await account(h);
+  const b = await account(h, 'other@example.com');
+  for (let i = 0; i < 10; i += 1) await startCheckout(h.billing.deps, a.me, { plan: i % 2 ? 'farm' : 'starter' });
+  const before = await checkoutsOf(h, a.o.accountId);
+  await expect(startCheckout(h.billing.deps, a.me, { plan: 'farm' })).rejects.toMatchObject({ code: 'rate_limited', message: 'Too many tries to add payment details in the last hour. Try again later.' });
+  expect(await checkoutsOf(h, a.o.accountId)).toEqual(before);
+  await startCheckout(h.billing.deps, b.me, { plan: 'starter' });
+  now = after(61);
+  await startCheckout(h.billing.deps, a.me, { plan: 'farm' });
+  expect(await checkoutsOf(h, a.o.accountId)).toHaveLength(11);
 });

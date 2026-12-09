@@ -35,6 +35,8 @@ test('starting a checkout asks what the documentation asks, with the key as the 
   expect(s.sent).toEqual([{ key: 'POST /v1/checkout/sessions',
     headers: expect.objectContaining({ authorization: `Basic ${Buffer.from('sk_test_abc123:').toString('base64')}`, 'stripe-version': '2026-11-18.endive', 'content-type': 'application/x-www-form-urlencoded' }),
     form: { mode: 'subscription', 'line_items[0][price]': 'price_1MowQULkdIwHu7ixraBm864M', 'line_items[0][quantity]': '1', client_reference_id: ACCOUNT, customer_email: 'dana@example.com',
+      // Cards only: a payment that takes days to arrive is a decision made in code, not by a dashboard setting.
+      'payment_method_types[0]': 'card',
       success_url: 'https://app.example.com/account?checkout={CHECKOUT_SESSION_ID}', cancel_url: 'https://app.example.com/account?left=1',
       // The page closes at the moment asked for, in whole seconds: the provider refuses a payment after it.
       expires_at: '1796657700' },
@@ -82,11 +84,11 @@ test('a checkout, a portal and a subscription are read as the documentation writ
     'GET /v1/subscriptions/sub_trial': { body: { ...fixture('subscription.active'), status: 'trialing' } },
     'GET /v1/subscriptions/sub_gone': { status: 404, body: fixture('error.resource-missing') },
   });
-  expect(await s.p.checkout(paid.id)).toEqual({ id: paid.id, accountId: ACCOUNT, paid: true, open: false, customerId: 'cus_Na6dX7aXxi11N4', subscriptionId: 'sub_1MowQVLkdIwHu7ixeRlqHVzs' });
-  expect(await s.p.checkout('cs_open')).toMatchObject({ paid: false, open: true, customerId: null, subscriptionId: null });
+  expect(await s.p.checkout(paid.id)).toEqual({ id: paid.id, accountId: ACCOUNT, paid: true, open: false, completed: true, customerId: 'cus_Na6dX7aXxi11N4', subscriptionId: 'sub_1MowQVLkdIwHu7ixeRlqHVzs' });
+  expect(await s.p.checkout('cs_open')).toMatchObject({ paid: false, open: true, completed: false, customerId: null, subscriptionId: null });
   // Only one the provider calls open can still be paid: not one whose time ran out, and not one done whose payment is still to arrive.
-  expect(await s.p.checkout('cs_over')).toMatchObject({ paid: false, open: false });
-  expect(await s.p.checkout('cs_slow')).toMatchObject({ paid: false, open: false, subscriptionId: 'sub_1MowQVLkdIwHu7ixeRlqHVzs' });
+  expect(await s.p.checkout('cs_over')).toMatchObject({ paid: false, open: false, completed: false });
+  expect(await s.p.checkout('cs_slow')).toMatchObject({ paid: false, open: false, completed: true, subscriptionId: 'sub_1MowQVLkdIwHu7ixeRlqHVzs' });
   // A checkout that is not for a plan is none of ours; a reference that is not an account's id names no account.
   expect(await s.p.checkout('cs_pay')).toBeNull();
   expect(await s.p.checkout('cs_other')).toMatchObject({ accountId: null, paid: true });
@@ -110,7 +112,7 @@ test('ending a checkout asks the provider to expire it, then goes by what the ch
   const refusal = { status: 400, body: { error: { type: 'invalid_request_error', code: 'checkout_session_not_open', message: 'Only open sessions can be expired' } } };
   // Ended: the expire is asked for with nothing but the id, and the checkout then reads as closed and unpaid.
   const s = stripe({ [`POST /v1/checkout/sessions/${open.id}/expire`]: { body: fixture('checkout-session.expired') }, [`GET /v1/checkout/sessions/${open.id}`]: { body: fixture('checkout-session.expired') } });
-  expect(await s.p.endCheckout(open.id)).toEqual({ id: open.id, accountId: ACCOUNT, paid: false, open: false, customerId: null, subscriptionId: null });
+  expect(await s.p.endCheckout(open.id)).toEqual({ id: open.id, accountId: ACCOUNT, paid: false, open: false, completed: false, customerId: null, subscriptionId: null });
   expect(s.sent.map((r) => [r.key, r.form])).toEqual([[`POST /v1/checkout/sessions/${open.id}/expire`, {}], [`GET /v1/checkout/sessions/${open.id}`, {}]]);
   expect(s.sent[0]!.headers).toMatchObject({ 'stripe-version': '2026-11-18.endive', 'idempotency-key': expect.stringMatching(/^[0-9a-f-]{36}$/) });
   // Paid a moment before: the provider refuses to expire it, and it is answered as paid.

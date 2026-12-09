@@ -23,11 +23,11 @@ test('a checkout that is paid makes a subscription that renews a month on; one t
   const left = await s.start();
   expect(left.url).toBe(`http://localhost:5173/api/standin/checkout/${left.id}`);
   expect(await s.p.leave(left.id)).toBe('http://localhost:5173/account?left=1');
-  expect(await s.p.checkout(left.id)).toEqual({ id: left.id, accountId: s.o.accountId, paid: false, open: true, customerId: null, subscriptionId: null });
+  expect(await s.p.checkout(left.id)).toEqual({ id: left.id, accountId: s.o.accountId, paid: false, open: true, completed: false, customerId: null, subscriptionId: null });
   const c = await s.start('farm');
   expect(await s.p.pay(c.id)).toBe(`http://localhost:5173/account?checkout=${c.id}`);
   const paid = (await s.p.checkout(c.id))!;
-  expect(paid).toMatchObject({ accountId: s.o.accountId, paid: true, open: false, customerId: expect.stringMatching(/^scu_/), subscriptionId: expect.stringMatching(/^ss_/) });
+  expect(paid).toMatchObject({ accountId: s.o.accountId, paid: true, open: false, completed: true, customerId: expect.stringMatching(/^scu_/), subscriptionId: expect.stringMatching(/^ss_/) });
   expect(await s.p.subscription(paid.subscriptionId!)).toEqual({ id: paid.subscriptionId, customerId: paid.customerId, status: 'active', plan: 'farm', periodEnd: new Date('2027-01-07T15:00:00Z'), ends: false, trialing: false });
   expect(s.told).toEqual([{ id: expect.stringMatching(/^se_/), type: 'checkout.completed', subscriptionId: paid.subscriptionId, checkoutId: c.id }]);
   // Paid twice, nothing more is made or told.
@@ -251,7 +251,7 @@ test('a checkout can be paid until its time runs out or it is ended, and never a
   now = new Date(expiresAt.getTime() - 1);
   expect(await p.checkout(late.id)).toMatchObject({ open: true, paid: false });
   now = expiresAt;
-  expect(await p.checkout(late.id)).toEqual({ id: late.id, accountId: s.o.accountId, paid: false, open: false, customerId: null, subscriptionId: null });
+  expect(await p.checkout(late.id)).toEqual({ id: late.id, accountId: s.o.accountId, paid: false, open: false, completed: false, customerId: null, subscriptionId: null });
   await expect(p.pay(late.id)).rejects.toThrow(`The stand-in's checkout ${late.id} can no longer be paid`);
   expect(await p.press('checkout', late.id, 'pay')).toBe('invalid');
   const closed = (await p.page('checkout', late.id))!;
@@ -261,7 +261,7 @@ test('a checkout can be paid until its time runs out or it is ended, and never a
   // Ended while open: closed at once, and ending it again or after its time changes nothing.
   now = NOW;
   const ended = await start();
-  expect(await p.endCheckout(ended.id)).toEqual({ id: ended.id, accountId: s.o.accountId, paid: false, open: false, customerId: null, subscriptionId: null });
+  expect(await p.endCheckout(ended.id)).toEqual({ id: ended.id, accountId: s.o.accountId, paid: false, open: false, completed: false, customerId: null, subscriptionId: null });
   await expect(p.pay(ended.id)).rejects.toThrow('can no longer be paid');
   expect(await p.endCheckout(ended.id)).toMatchObject({ open: false, paid: false });
   expect(await p.endCheckout(late.id)).toMatchObject({ open: false, paid: false });
