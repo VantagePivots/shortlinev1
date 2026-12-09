@@ -1,6 +1,6 @@
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
-import { signatureFor } from '../src/billing/provider.js';
+import { ProviderDown, signatureFor } from '../src/billing/provider.js';
 import { StandinProvider } from '../src/billing/standin.js';
 import { makeBilling } from '../src/billing/start.js';
 import { trackHarnesses } from './harness.js';
@@ -30,6 +30,48 @@ test('the account’s billing over HTTP: the owner’s only, a plan paid for thr
   expect(confirmed.startsOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   expect((await h.app.inject({ method: 'POST', url: path, headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: 'do=dance' })).statusCode).toBe(422);
   expect((await h.app.inject({ method: 'GET', url: '/api/standin/checkout/sc_nope' })).statusCode).toBe(404);
+});
+
+test('going back without paying comes through the server, which ends that checkout before the account page is drawn', async () => {
+  const h = await makeHarness();
+  const o = await h.signUpVerified('dana@example.com');
+  const member = await h.invitedMember(o.cookie, 'sam@example.com');
+  const post = (path: string, payload: string) => h.app.inject({ method: 'POST', url: path, headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload });
+  const begin = async () => new URL((await h.app.inject({ method: 'POST', url: '/api/account/billing/checkout', headers: { cookie: o.cookie }, payload: { plan: 'farm' } })).json().url).pathname;
+  const billing = async () => (await h.app.inject({ method: 'GET', url: '/api/account/billing', headers: { cookie: o.cookie } })).json();
+  const first = await begin();
+  expect(await billing()).toMatchObject({ state: 'trial', waiting: true });
+  // The stand-in sends the person where the provider would: to the server's own address for a way back unpaid.
+  const left = await post(first, 'do=leave');
+  expect([left.statusCode, left.headers.location]).toEqual([303, 'http://localhost:5173/api/account/billing/left']);
+  // Someone who is not signed in, and someone who is not the owner, are sent on to the page and change nothing.
+  for (const cookie of [null, member.cookie]) {
+    const res = await h.app.inject({ method: 'GET', url: '/api/account/billing/left', ...(cookie ? { headers: { cookie } } : {}) });
+    expect([res.statusCode, res.headers.location, res.headers['cache-control']]).toEqual([303, 'http://localhost:5173/account?left=1', 'no-store']);
+  }
+  expect(await billing()).toMatchObject({ waiting: true });
+  // The owner: the checkout is ended at the provider, and the account's answer no longer says it is waiting.
+  const back = await h.app.inject({ method: 'GET', url: '/api/account/billing/left', headers: { cookie: o.cookie } });
+  expect([back.statusCode, back.headers.location]).toEqual([303, 'http://localhost:5173/account?left=1']);
+  expect(await billing()).toMatchObject({ state: 'trial', waiting: false, hasPaymentDetails: false });
+  expect(await h.provider.checkout(first.split('/').at(-1)!)).toMatchObject({ open: false, paid: false });
+  // The page left behind says it has closed and takes no payment; a new one is begun at once and paid.
+  expect((await h.app.inject({ method: 'GET', url: first })).body).toContain('This payment page has closed. Nothing was charged.');
+  expect((await post(first, 'do=pay')).statusCode).toBe(422);
+  const second = await begin();
+  expect(second).not.toBe(first);
+  const paid = new URL(String((await post(second, 'do=pay')).headers.location));
+  expect((await h.app.inject({ method: 'POST', url: '/api/account/billing/confirm', headers: { cookie: o.cookie }, payload: { checkout: paid.searchParams.get('checkout') } })).json())
+    .toMatchObject({ state: 'active', plan: 'farm', waiting: false });
+  // A provider that cannot be asked: the person still reaches the page, and the checkout is as it was.
+  const other = await h.signUpVerified('other@example.com');
+  const theirs = new URL((await h.app.inject({ method: 'POST', url: '/api/account/billing/checkout', headers: { cookie: other.cookie }, payload: { plan: 'starter' } })).json().url).pathname.split('/').at(-1)!;
+  const real = h.provider.checkout.bind(h.provider);
+  h.provider.checkout = async () => { throw new ProviderDown('x'); };
+  const down = await h.app.inject({ method: 'GET', url: '/api/account/billing/left', headers: { cookie: other.cookie } });
+  h.provider.checkout = real;
+  expect([down.statusCode, down.headers.location]).toEqual([303, 'http://localhost:5173/account?left=1']);
+  expect((await h.provider.checkout(theirs))!.open).toBe(true);
 });
 
 test('the stand-in’s pages: a page that is gone, a button that is not there, a portal and the way back', async () => {
@@ -89,8 +131,8 @@ test('a delivery is answered before it is applied, and the route itself starts t
   const body = JSON.stringify({ id: 'se_9', type: 'checkout.completed', subscriptionId: sub, checkoutId: checkout });
   const posted = h.app.inject({ method: 'POST', url: '/api/billing/events', payload: body,
     headers: { 'content-type': 'application/json', 'stripe-signature': signatureFor(Buffer.from(body), 'standin-secret', new Date()) } });
-  const first = await Promise.race([posted.then((res) => res.json()), new Promise((resolve) => setTimeout(() => resolve('still waiting'), 1500))]);
-  expect(first).toEqual({ received: true });
+  // The answer comes while the provider's is still held: a route that waited for the pass would never answer, and the test would end at its time limit.
+  expect((await posted).json()).toEqual({ received: true });
   const state = async () => (await h.pool.query('select state, plan from core.billing where account_id = $1', [o.accountId])).rows;
   expect(await state()).toEqual([{ state: 'trial', plan: 'starter' }]);
   expect((await h.pool.query('select applied_at from core.payment_events')).rows).toEqual([{ applied_at: null }]);

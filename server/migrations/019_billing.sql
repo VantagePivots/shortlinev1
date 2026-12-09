@@ -14,10 +14,12 @@ create table core.billing (
   trialing boolean not null default false,             -- the plan's first payment is still to come, at paid_through
   ends boolean not null default false,                 -- the plan stops at paid_through
   customer_id text, subscription_id text,              -- the payment provider's names for this account and its plan
-  checkout_id text, checkout_at timestamptz,           -- payment details being added, not yet confirmed
+  checkout_id text, checkout_at timestamptz,           -- payment details being added, not yet confirmed: the provider's checkout, and when it was begun
+  was_comp boolean not null default false,             -- paused while its plan was one Shortline gave: a restore gives that plan back
   recounted_at timestamptz,
   updated_at timestamptz not null default now(),
-  check ((state = 'paused') = (paused_why is not null)));
+  check ((state = 'paused') = (paused_why is not null)),
+  check (not was_comp or state = 'paused'));
 create unique index on core.billing (customer_id) where customer_id is not null;
 create unique index on core.billing (subscription_id) where subscription_id is not null;
 create index on core.billing (state);
@@ -31,7 +33,8 @@ create table core.billing_notices (               -- a reminder sent once: (acco
 create table core.payment_events (                -- what the payment provider told us, each once
   id text primary key, type text not null,
   subscription_id text, checkout_id text,
-  received_at timestamptz not null default now(), applied_at timestamptz, note text);
+  received_at timestamptz not null default now(), applied_at timestamptz, note text,
+  tried_at timestamptz);                          -- when it was last tried and left: the one tried longest ago is tried first
 create index on core.payment_events (received_at) where applied_at is null;
 create table core.standin (                       -- the stand-in provider's own records; empty on a real server
   id text primary key, kind text not null check (kind in ('checkout', 'subscription', 'portal')),

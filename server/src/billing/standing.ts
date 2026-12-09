@@ -48,8 +48,15 @@ interface BillingRow {
   past_due_since: Date | null; paid_through: Date | null; trialing: boolean; ends: boolean; has_details: boolean; waiting: boolean; time_zone: string;
 }
 
-/** How long a checkout that was begun and not yet confirmed is waited for, before a new one may be begun. */
-export const CHECKOUT_WAIT_HOURS = 1;
+/**
+ * How long, in minutes, a checkout that was begun and not come back from counts as being paid for. Longer than the
+ * provider keeps its page open (`CHECKOUT_OPEN_MINUTES`), so a claim that has lapsed is a page that can no longer be paid.
+ */
+export const CHECKOUT_WAIT_MINUTES = 45;
+/** What an account's `checkout_id` begins with while the provider is being asked for its checkout and has not yet answered. */
+export const CLAIM_MARK = 'pending:';
+/** How long, in minutes, such a request is waited for: far longer than the provider is given to answer. After it the request is taken to have died. */
+export const CLAIM_CALL_MINUTES = 2;
 
 /** The account page's facts for the owner: one statement over the billing row and the account. Every date is a day in the account's time zone. */
 export async function billingOf(q: Queryable, accountId: string, now: () => Date = () => new Date()): Promise<AccountBilling> {
@@ -57,9 +64,11 @@ export async function billingOf(q: Queryable, accountId: string, now: () => Date
   const { rows } = await q.query<BillingRow>(
     `select b.state, b.plan, b.record_cap, b.record_count::text as records, b.paused_why, b.trial_ends_on::text as trial_ends_on,
             b.past_due_since, b.paid_through, b.trialing, b.ends, b.customer_id is not null as has_details,
-            coalesce(b.checkout_id is not null and b.checkout_at > $2::timestamptz - make_interval(hours => $3), false) as waiting, a.time_zone
+            coalesce(b.checkout_id is not null and b.subscription_id is null
+              and b.checkout_at > $2::timestamptz - make_interval(mins => case when starts_with(b.checkout_id, $5) then $4::int else $3::int end), false) as waiting,
+            a.time_zone
        from core.billing b join core.accounts a on a.id = b.account_id where b.account_id = $1`,
-    [accountId, at, CHECKOUT_WAIT_HOURS]);
+    [accountId, at, CHECKOUT_WAIT_MINUTES, CLAIM_CALL_MINUTES, CLAIM_MARK]);
   const b = rows[0];
   if (!b) throw notFound();
   const records = Number(b.records);

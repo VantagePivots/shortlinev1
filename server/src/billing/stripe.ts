@@ -89,6 +89,8 @@ export class StripeProvider implements PaymentProvider {
     else form.customer_email = r.email;
     // The first payment is taken when the trial ends, not when the card is given.
     if (r.trialEnd) form['subscription_data[trial_end]'] = String(Math.floor(r.trialEnd.getTime() / 1000));
+    // Stripe itself closes the page at this moment: a checkout nobody came back from cannot be paid after it.
+    form.expires_at = String(Math.floor(r.expiresAt.getTime() / 1000));
     const call = 'POST /v1/checkout/sessions';
     const a = (await this.request(call, form))!;
     const id = idOf(a.body.id);
@@ -112,16 +114,34 @@ export class StripeProvider implements PaymentProvider {
     if (!a) return null;
     const b = a.body;
     const readId = idOf(b.id);
-    if (!readId || typeof b.mode !== 'string' || typeof b.payment_status !== 'string') throw this.unreadable(call, a);
+    if (!readId || typeof b.mode !== 'string' || typeof b.payment_status !== 'string' || typeof b.status !== 'string') throw this.unreadable(call, a);
     if (b.mode !== 'subscription') return null;
     const reference = text(b.client_reference_id);
     return {
       id: readId,
       accountId: reference !== null && isUuid(reference) ? reference : null,
       paid: b.payment_status === 'paid' || b.payment_status === 'no_payment_required',
+      // `complete` and `expired` are the other two: neither can be paid on its page.
+      open: b.status === 'open',
       customerId: idOf(b.customer),
       subscriptionId: idOf(b.subscription),
     };
+  }
+
+  async endCheckout(id: string): Promise<ProviderCheckout | null> {
+    if (!ID_SHAPE.test(id)) return null;
+    // Stripe expires only a session that is open, and answers an error for any other. Whatever it answers, the session
+    // is read again and that reading is what is true: closed, paid a moment before, or unknown.
+    let refused: ProviderDown | null = null;
+    try {
+      await this.request(`POST /v1/checkout/sessions/${id}/expire`, {});
+    } catch (e) {
+      if (!(e instanceof ProviderDown)) throw e;
+      refused = e;
+    }
+    const now = await this.checkout(id);
+    if (now?.open) throw refused ?? new ProviderDown(`POST /v1/checkout/sessions/${id}/expire was answered and the checkout is still open`);
+    return now;
   }
 
   async subscription(id: string): Promise<ProviderSubscription | null> {

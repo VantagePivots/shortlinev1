@@ -23,6 +23,11 @@ export const DELIVERY_TOLERANCE_SECONDS = 300;
 
 /** The least time, in hours, between starting a checkout and its `trialEnd`: Stripe's own floor for a trial on a checkout. */
 export const TRIAL_END_LEAD_HOURS = 48;
+/**
+ * How long, in minutes, a checkout's page can be paid, counted from the moment the checkout was asked for. Stripe takes
+ * nothing under 30 minutes after it makes the checkout; the five more are for a clock that is not Stripe's.
+ */
+export const CHECKOUT_OPEN_MINUTES = 35;
 
 export type SubStatus = 'active' | 'past_due' | 'ended' | 'pending';
 
@@ -39,7 +44,12 @@ export interface ProviderSubscription {
   trialing: boolean;
 }
 
-export interface ProviderCheckout { id: string; accountId: string | null; paid: boolean; customerId: string | null; subscriptionId: string | null }
+/**
+ * A checkout as the provider has it. `open`: its page can still be paid, so it is not paid, not ended, and its time has
+ * not run out. One that is neither `paid` nor `open` is over (ended, or its time ran out), or is waiting for a payment
+ * that takes days to arrive: then its subscription reads `pending`.
+ */
+export interface ProviderCheckout { id: string; accountId: string | null; paid: boolean; open: boolean; customerId: string | null; subscriptionId: string | null }
 
 /** One delivery, read: what happened, and to which subscription or checkout. */
 export interface ProviderEvent { id: string; type: string; subscriptionId: string | null; checkoutId: string | null }
@@ -57,6 +67,8 @@ export interface CheckoutRequest {
    * window the caller passes null and the first payment is taken at once.
    */
   trialEnd: Date | null;
+  /** The moment from which the checkout's page can no longer be paid: the provider itself refuses a payment after it. */
+  expiresAt: Date;
 }
 
 export interface PaymentProvider {
@@ -67,6 +79,13 @@ export interface PaymentProvider {
   openPortal(r: { customerId: string; returnUrl: string }): Promise<{ url: string }>;
   /** A checkout as the provider has it now; null when it knows none of that id. */
   checkout(id: string): Promise<ProviderCheckout | null>;
+  /**
+   * Ends a checkout whose page is open, so that it can never be paid, and answers the checkout as the provider has it
+   * after that: no longer `open`. One that was paid first is answered `paid` and is not ended; one already over is
+   * answered as it is. Null when the provider knows none of that id. Throws `ProviderDown` when it could not be ended
+   * and is still open.
+   */
+  endCheckout(id: string): Promise<ProviderCheckout | null>;
   /** A subscription as the provider has it now; null when it knows none of that id. */
   subscription(id: string): Promise<ProviderSubscription | null>;
   /** Reads a delivery: its signature over the bytes as they came, its age against `now`, then what it is about. Throws `BadDelivery`. */

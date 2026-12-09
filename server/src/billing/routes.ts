@@ -8,8 +8,9 @@ import { isUuid, MSG_UNREADABLE, notFound } from '../lib/common.js';
 import { BILLING_MESSAGES } from '@shortline/shared/billing';
 import { isDay } from '@shortline/shared/dates';
 import { billingTick } from './clock.js';
-import { BadDelivery } from './provider.js';
-import { confirmCheckout, openPortal, receiveEvent, requireOwner, startCheckout } from './service.js';
+import { MAX_RECORD_CAP } from './counts.js';
+import { BadDelivery, ProviderDown } from './provider.js';
+import { confirmCheckout, leaveCheckout, LEFT_PATH, logDown, openPortal, receiveEvent, requireOwner, startCheckout } from './service.js';
 import { StandinProvider } from './standin.js';
 import type { Billing } from './start.js';
 import { billingOf, standingOf } from './standing.js';
@@ -17,7 +18,6 @@ import { billingOf, standingOf } from './standing.js';
 export interface BillingRouteDeps { pool: Pool; config: Config; mail: { nudge(): void }; billing: Billing }
 
 const BILLING_WORDS: PlainWords = { source: 'billing', refused: () => new AppError('invalid', 'Some fields need attention') };
-const MAX_CAP = 10_000_000;
 const unreadable = (): AppError => new AppError('invalid', MSG_UNREADABLE);
 /** The most bytes of a delivery the provider may send. */
 const DELIVERY_LIMIT_BYTES = 1_048_576;
@@ -39,6 +39,23 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDe
   app.post('/api/account/billing/checkout', { preHandler: app.requireUser }, async (req) => write(() => startCheckout(billing.deps, req.me, req.body)));
   app.post('/api/account/billing/portal', { preHandler: app.requireUser }, async (req) => write(() => openPortal(billing.deps, req.me)));
   app.post('/api/account/billing/confirm', { preHandler: app.requireUser }, async (req) => write(() => confirmCheckout(billing.deps, req.me, req.body)));
+
+  // Where the provider sends a person who leaves its page without paying. The browser arrives here itself, so whatever
+  // happens it is sent on to the account page, which says that nothing was added: for the owner, signed in, the checkout
+  // left behind is ended first; for anyone else, and when the provider cannot be asked, nothing is changed.
+  app.get(LEFT_PATH, async (req, reply) => {
+    try {
+      await app.requireUser(req, reply);
+      await leaveCheckout(billing.deps, req.me);
+    } catch (err) {
+      if (err instanceof ProviderDown) logDown(billing.deps, err);
+      else if (!(err instanceof AppError && err.code === 'unauthenticated')) {
+        app.log.error({ message: err instanceof Error ? err.message : String(err) }, 'a checkout that was left could not be ended');
+      }
+    }
+    reply.header('Cache-Control', 'no-store');
+    return reply.redirect(`${billing.deps.publicUrl}/account?left=1`, 303);
+  });
 
   // The provider's deliveries, in a plugin of their own whose JSON arrives as the bytes that were sent: the signature is
   // over those bytes. The answer is given once the delivery is stored; applying it is nobody's wait.
@@ -105,7 +122,7 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDe
       const given = Object.keys(body);
       if (given.length === 0 || given.some((k) => k !== 'cap' && k !== 'trialEndsOn')) throw unreadable();
       const { cap, trialEndsOn } = body as { cap?: unknown; trialEndsOn?: unknown };
-      if ('cap' in body && cap !== null && !(typeof cap === 'number' && Number.isInteger(cap) && cap >= 0 && cap <= MAX_CAP)) throw unreadable();
+      if ('cap' in body && cap !== null && !(typeof cap === 'number' && Number.isInteger(cap) && cap >= 0 && cap <= MAX_RECORD_CAP)) throw unreadable();
       if ('trialEndsOn' in body && !isDay(trialEndsOn)) throw unreadable();
       if (!isUuid(req.params.accountId)) throw notFound();
       const sets: string[] = [];

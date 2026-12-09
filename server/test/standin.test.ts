@@ -5,6 +5,8 @@ import { trackHarnesses } from './harness.js';
 
 const makeHarness = trackHarnesses();
 const NOW = new Date('2026-12-07T15:00:00Z');
+/** When a checkout begun at NOW closes, for the tests that are not about that. */
+const expiresAt = new Date(NOW.getTime() + 35 * 60_000);
 async function standin() {
   const h = await makeHarness();
   const o = await h.signUpVerified('dana@example.com');
@@ -12,7 +14,7 @@ async function standin() {
   const p = new StandinProvider({ pool: h.pool, publicUrl: 'http://localhost:5173', now: () => NOW });
   p.deliver = async (raw, signature) => { told.push(p.readEvent(raw, signature, NOW)); };
   const start = (plan: 'starter' | 'farm' = 'starter', customerId: string | null = null, trialEnd: Date | null = null) => p.startCheckout({ accountId: o.accountId, plan, email: 'dana@example.com', customerId,
-    successUrl: `http://localhost:5173/account?checkout=${CHECKOUT_MARK}`, cancelUrl: 'http://localhost:5173/account?left=1', trialEnd });
+    successUrl: `http://localhost:5173/account?checkout=${CHECKOUT_MARK}`, cancelUrl: 'http://localhost:5173/account?left=1', trialEnd, expiresAt });
   return { h, o, p, told, start };
 }
 
@@ -21,11 +23,11 @@ test('a checkout that is paid makes a subscription that renews a month on; one t
   const left = await s.start();
   expect(left.url).toBe(`http://localhost:5173/api/standin/checkout/${left.id}`);
   expect(await s.p.leave(left.id)).toBe('http://localhost:5173/account?left=1');
-  expect(await s.p.checkout(left.id)).toEqual({ id: left.id, accountId: s.o.accountId, paid: false, customerId: null, subscriptionId: null });
+  expect(await s.p.checkout(left.id)).toEqual({ id: left.id, accountId: s.o.accountId, paid: false, open: true, customerId: null, subscriptionId: null });
   const c = await s.start('farm');
   expect(await s.p.pay(c.id)).toBe(`http://localhost:5173/account?checkout=${c.id}`);
   const paid = (await s.p.checkout(c.id))!;
-  expect(paid).toMatchObject({ accountId: s.o.accountId, paid: true, customerId: expect.stringMatching(/^sk_/), subscriptionId: expect.stringMatching(/^ss_/) });
+  expect(paid).toMatchObject({ accountId: s.o.accountId, paid: true, open: false, customerId: expect.stringMatching(/^scu_/), subscriptionId: expect.stringMatching(/^ss_/) });
   expect(await s.p.subscription(paid.subscriptionId!)).toEqual({ id: paid.subscriptionId, customerId: paid.customerId, status: 'active', plan: 'farm', periodEnd: new Date('2027-01-07T15:00:00Z'), ends: false, trialing: false });
   expect(s.told).toEqual([{ id: expect.stringMatching(/^se_/), type: 'checkout.completed', subscriptionId: paid.subscriptionId, checkoutId: c.id }]);
   // Paid twice, nothing more is made or told.
@@ -54,7 +56,7 @@ test('a customer is made by the first paid checkout of an account and kept after
   await s.p.pay(again.id);
   expect((await s.p.checkout(again.id))!.customerId).toBe(customerId);
   const late = new StandinProvider({ pool: s.h.pool, publicUrl: 'http://localhost:5173/', now: () => new Date('2027-01-31T23:30:00Z') });
-  const c = await late.startCheckout({ accountId: s.o.accountId, plan: 'starter', email: 'dana@example.com', customerId: null, successUrl: 'http://x/', cancelUrl: 'http://x/', trialEnd: null });
+  const c = await late.startCheckout({ accountId: s.o.accountId, plan: 'starter', email: 'dana@example.com', customerId: null, successUrl: 'http://x/', cancelUrl: 'http://x/', trialEnd: null, expiresAt: new Date('2027-02-01T00:00:00Z') });
   expect(c.url).toBe(`http://localhost:5173/api/standin/checkout/${c.id}`);
   await late.pay(c.id);
   const sub = (await late.subscription((await late.checkout(c.id))!.subscriptionId!))!;
@@ -78,7 +80,7 @@ test('a trial end is taken only 48 hours or more after the moment of the call, b
   // The clock it is given, never the real one: in 2020 a trial ending two days on is taken.
   const then = new StandinProvider({ pool: s.h.pool, publicUrl: 'http://localhost:5173', now: () => new Date('2020-01-01T00:00:00Z') });
   await expect(then.startCheckout({ accountId: s.o.accountId, plan: 'starter', email: 'dana@example.com', customerId: null, successUrl: 'http://x/', cancelUrl: 'http://x/',
-    trialEnd: new Date('2020-01-03T00:00:00Z') })).resolves.toMatchObject({ id: expect.stringMatching(/^sc_/) });
+    trialEnd: new Date('2020-01-03T00:00:00Z'), expiresAt })).resolves.toMatchObject({ id: expect.stringMatching(/^sc_/) });
 });
 
 test('one account’s two checkouts paid at the same moment make one customer, every time of 20', async () => {
@@ -86,7 +88,7 @@ test('one account’s two checkouts paid at the same moment make one customer, e
   for (let i = 0; i < 20; i++) {
     const { rows } = await s.h.pool.query<{ id: string }>(
       `insert into core.accounts (id, name) values (gen_random_uuid(), $1) returning id`, [`Race ${i}`]);
-    const start = () => s.p.startCheckout({ accountId: rows[0]!.id, plan: 'starter', email: 'dana@example.com', customerId: null, successUrl: 'http://x/', cancelUrl: 'http://x/', trialEnd: null });
+    const start = () => s.p.startCheckout({ accountId: rows[0]!.id, plan: 'starter', email: 'dana@example.com', customerId: null, successUrl: 'http://x/', cancelUrl: 'http://x/', trialEnd: null, expiresAt });
     const [a, b] = [await start(), await start()];
     await Promise.all([s.p.pay(a.id), s.p.pay(b.id)]);
     expect((await s.p.checkout(a.id))!.customerId).toBe((await s.p.checkout(b.id))!.customerId);
@@ -195,7 +197,7 @@ test('a delivery’s time is whole seconds of at most 12 digits: a 12-digit one 
 
 test('its pages work with no script, at a thumb’s size, and escape what they are given', async () => {
   const s = await standin();
-  const c = await s.p.startCheckout({ accountId: s.o.accountId, plan: 'starter', email: '<b>@example.com', customerId: null, successUrl: `http://localhost:5173/account?checkout=${CHECKOUT_MARK}`, cancelUrl: 'http://localhost:5173/account?left=1', trialEnd: null });
+  const c = await s.p.startCheckout({ accountId: s.o.accountId, plan: 'starter', email: '<b>@example.com', customerId: null, successUrl: `http://localhost:5173/account?checkout=${CHECKOUT_MARK}`, cancelUrl: 'http://localhost:5173/account?left=1', trialEnd: null, expiresAt });
   const page = (await s.p.page('checkout', c.id))!;
   expect(page).toMatch(/^<!doctype html>\n<html lang="en">/);
   expect(page).toContain('<meta name="viewport" content="width=device-width, initial-scale=1">');
@@ -236,4 +238,50 @@ test('a button pressed on its pages does what it names and says where the person
   expect([ended.includes('Move to'), ended.includes('>Back to Shortline</button>')]).toEqual([false, true]);
   expect(await s.p.press('portal', pid, 'fix')).toBe('invalid');
   expect(s.told.map((e) => e.type)).toEqual(['checkout.completed', 'subscription.updated', 'payment.failed', 'subscription.ended']);
+});
+
+test('a checkout can be paid until its time runs out or it is ended, and never after', async () => {
+  const s = await standin();
+  let now = NOW;
+  const p = new StandinProvider({ pool: s.h.pool, publicUrl: 'http://localhost:5173', now: () => now });
+  const start = () => p.startCheckout({ accountId: s.o.accountId, plan: 'starter', email: 'dana@example.com', customerId: null,
+    successUrl: `http://localhost:5173/account?checkout=${CHECKOUT_MARK}`, cancelUrl: 'http://localhost:5173/account?left=1', trialEnd: null, expiresAt });
+  // Its time runs out: open to the last millisecond before, closed from that moment on, with nothing made.
+  const late = await start();
+  now = new Date(expiresAt.getTime() - 1);
+  expect(await p.checkout(late.id)).toMatchObject({ open: true, paid: false });
+  now = expiresAt;
+  expect(await p.checkout(late.id)).toEqual({ id: late.id, accountId: s.o.accountId, paid: false, open: false, customerId: null, subscriptionId: null });
+  await expect(p.pay(late.id)).rejects.toThrow(`The stand-in's checkout ${late.id} can no longer be paid`);
+  expect(await p.press('checkout', late.id, 'pay')).toBe('invalid');
+  const closed = (await p.page('checkout', late.id))!;
+  expect([closed.includes('This payment page has closed. Nothing was charged.'), closed.includes('value="pay"'), closed.includes('<button type="submit" name="do" value="leave">Back to Shortline</button>')]).toEqual([true, false, true]);
+  expect(await p.press('checkout', late.id, 'leave')).toEqual({ to: 'http://localhost:5173/account?left=1' });
+  expect((await s.h.pool.query("select count(*)::int as n from core.standin where kind = 'subscription'")).rows).toEqual([{ n: 0 }]);
+  // Ended while open: closed at once, and ending it again or after its time changes nothing.
+  now = NOW;
+  const ended = await start();
+  expect(await p.endCheckout(ended.id)).toEqual({ id: ended.id, accountId: s.o.accountId, paid: false, open: false, customerId: null, subscriptionId: null });
+  await expect(p.pay(ended.id)).rejects.toThrow('can no longer be paid');
+  expect(await p.endCheckout(ended.id)).toMatchObject({ open: false, paid: false });
+  expect(await p.endCheckout(late.id)).toMatchObject({ open: false, paid: false });
+  // One paid first is not ended: it is answered as paid, with what it made.
+  const paid = await start();
+  await p.pay(paid.id);
+  expect(await p.endCheckout(paid.id)).toMatchObject({ paid: true, open: false, subscriptionId: expect.stringMatching(/^ss_/) });
+  expect(await p.subscription((await p.checkout(paid.id))!.subscriptionId!)).toMatchObject({ status: 'active' });
+  expect(await p.endCheckout('sc_nope')).toBeNull();
+});
+
+test('a checkout paid and ended at the same moment is one or the other, never both, every time of 20', async () => {
+  const s = await standin();
+  for (let run = 0; run < 20; run += 1) {
+    const c = await s.start();
+    const [paid, ended] = await Promise.allSettled([s.p.pay(c.id), s.p.endCheckout(c.id)]);
+    const now = (await s.p.checkout(c.id))!;
+    expect(now.open).toBe(false);
+    expect(now.paid).toBe(paid.status === 'fulfilled');
+    expect(ended.status).toBe('fulfilled');
+    expect((await s.h.pool.query("select count(*)::int as n from core.standin where kind = 'subscription' and created_at >= (select created_at from core.standin where id = $1)", [c.id])).rows).toEqual([{ n: now.paid ? 1 : 0 }]);
+  }
 });

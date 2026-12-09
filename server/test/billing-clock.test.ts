@@ -1,5 +1,6 @@
 import { addDays } from '@shortline/shared/dates';
 import { BILLING_LOCK, billingTick } from '../src/billing/clock.js';
+import { ProviderDown } from '../src/billing/provider.js';
 import { confirmCheckout, setComp, startCheckout } from '../src/billing/service.js';
 import { qualified } from '../src/tenant/names.js';
 import { trackHarnesses, type Harness } from './harness.js';
@@ -110,20 +111,24 @@ test('a payment reminder that is late, first sent on the last day to pay, says t
 test('a plan that was stopped is paused once its paid time is over, and not a moment before; so is one stopped before it began', async () => {
   let now = new Date('2026-12-07T15:00:00Z');
   const h = await makeHarness({ now: () => now });
-  const [a, b] = [await account(h, undefined, true), await account(h, 'early@example.com', true)];
+  const [a, b] = [await account(h, undefined, true), await account(h, 'early@example.com')];
   await h.provider.stop(await subscribe(h, a.me), 'period');
-  await subscribe(h, b.me);
+  // The other gives a card with two weeks of its trial left, and stops the plan before its first payment.
+  await h.pool.query("update core.billing set trial_ends_on = '2026-12-20' where account_id = $1", [b.o.accountId]);
+  await h.provider.stop(await subscribe(h, b.me), 'period');
   await h.billing.drainEvents();
   const paid = (await a.row()).paid!.getTime();
   now = new Date(paid - 1);
-  expect(await tickAt(h, now)).toMatchObject({ paused: 0 });
+  expect(await tickAt(h, now, a.o.accountId)).toMatchObject({ paused: 0 });
   now = new Date(paid);
-  expect(await tickAt(h, now)).toMatchObject({ paused: 1 });
+  expect(await tickAt(h, now, a.o.accountId)).toMatchObject({ paused: 1 });
   expect(await a.row()).toMatchObject({ state: 'paused', why: 'ended' });
-  // A plan stopped before its first payment: its paid time is the trial's end.
-  await h.pool.query("update core.billing set ends = true, trialing = true, paid_through = $2 where account_id = $1", [b.o.accountId, new Date(paid + DAY)]);
-  expect(await tickAt(h, new Date(paid + DAY - 1))).toMatchObject({ paused: 0 });
-  expect(await tickAt(h, new Date(paid + DAY))).toMatchObject({ paused: 1 });
+  // A plan stopped before its first payment: its paid time is the trial's end, the first moment of the day after its last day.
+  const starts = Date.parse('2026-12-21T00:00:00Z');
+  expect((await b.row()).paid!.getTime()).toBe(starts);
+  expect(await tickAt(h, new Date(starts - 1), b.o.accountId)).toMatchObject({ paused: 0 });
+  expect((await b.row()).state).toBe('active');
+  expect(await tickAt(h, new Date(starts), b.o.accountId)).toMatchObject({ paused: 1 });
   expect(await b.row()).toMatchObject({ state: 'paused', why: 'ended' });
 });
 
@@ -234,4 +239,108 @@ test('what is no longer needed goes: sent mail after 30 days, applied events aft
   expect((await h.pool.query("select count(*)::int as n from core.mail where status = 'sent'")).rows).toEqual([{ n: 0 }]);
   expect((await h.pool.query('select id from core.payment_events order by id')).rows).toEqual([{ id: 'new' }, { id: 'open' }]);
   expect((await h.pool.query('select key from core.billing_notices')).rows).toEqual([{ key: 'y' }]);
+});
+
+/** A failing payment on a paid plan, and the day it failed. */
+async function failing(h: Harness, email?: string) {
+  const a = await account(h, email, true);
+  const sub = await subscribe(h, a.me);
+  await h.provider.fail(sub);
+  await h.billing.drainEvents();
+  return { a, sub, sinceDay: (await a.row()).since!.toISOString().slice(0, 10) };
+}
+const errorsOf = (h: Harness, now: () => Date, over: Partial<typeof h.provider> = {}) => {
+  const errors: string[] = [];
+  return { errors, deps: { ...h.billing.deps, provider: Object.assign(Object.create(h.provider) as typeof h.provider, over), now,
+    log: { warn: () => undefined, error: (_d: object, m: string) => { errors.push(m); } } } };
+};
+
+test('a payment put right whose event was lost is not paused on day 15: the provider is asked first, and what it says is applied', async () => {
+  let now = new Date('2026-12-07T15:00:00Z');
+  const h = await makeHarness({ now: () => now });
+  const [paid, unpaid, over] = [await failing(h), await failing(h, 'unpaid@example.com'), await failing(h, 'over@example.com')];
+  // Nothing more is told: one card is put right, one plan is ended by the provider, one stays as it was.
+  h.provider.silent = true;
+  await h.provider.fix(paid.sub);
+  await h.provider.stop(over.sub, 'now');
+  now = on(addDays(paid.sinceDay, 15), 0);
+  expect(await tickAt(h, now)).toMatchObject({ paused: 2 });
+  expect(await paid.a.row()).toMatchObject({ state: 'active', why: null, since: null });
+  expect(await unpaid.a.row()).toMatchObject({ state: 'paused', why: 'unpaid' });
+  expect(await over.a.row()).toMatchObject({ state: 'paused', why: 'unpaid' });
+  // The plan that ended is no longer the account's: paying again begins a new one.
+  expect((await h.pool.query('select subscription_id from core.billing where account_id = $1', [over.a.o.accountId])).rows).toEqual([{ subscription_id: null }]);
+  await h.mail.drain();
+  expect(h.mailer.sent.filter((m) => m.subject === 'Calaway Farms is paused').map((m) => m.to).sort()).toEqual(['over@example.com', 'unpaid@example.com']);
+});
+
+test('while the provider cannot be asked nobody is paused for an unpaid plan, and it is logged; once it answers, the unpaid one is', async () => {
+  let now = new Date('2026-12-07T15:00:00Z');
+  const h = await makeHarness({ now: () => now });
+  const f = await failing(h);
+  now = on(addDays(f.sinceDay, 15), 0);
+  let asked = 0;
+  const down = errorsOf(h, () => now, { subscription: async () => { asked += 1; throw new ProviderDown('no answer'); } });
+  expect(await billingTick(down.deps)).toMatchObject({ paused: 0 });
+  expect(await billingTick(down.deps)).toMatchObject({ paused: 0 });
+  expect(asked).toBe(2);                                       // once a tick, no more
+  expect(await f.a.row()).toMatchObject({ state: 'past_due' });
+  expect(down.errors).toEqual(Array(2).fill(['the payment provider could not be reached', 'an account that was to be paused was left as it is: the payment provider could not be asked first']).flat());
+  expect(await subjects(h)).not.toContain('Calaway Farms is paused');
+  expect(await tickAt(h, now)).toMatchObject({ paused: 1 });
+  expect(await f.a.row()).toMatchObject({ state: 'paused', why: 'unpaid' });
+});
+
+test('a checkout paid whose event was lost is found before its trial is paused, and by the clock once its claim has lapsed', async () => {
+  let now = new Date('2026-12-07T15:00:00Z');
+  const h = await makeHarness({ now: () => now });
+  const [a, b, c, d] = [await account(h), await account(h, 'later@example.com'), await account(h, 'left@example.com'), await account(h, 'open@example.com')];
+  for (const x of [a, c, d]) await h.pool.query("update core.billing set trial_ends_on = '2026-12-07' where account_id = $1", [x.o.accountId]);
+  const begin = async (x: typeof a) => (await startCheckout(h.billing.deps, x.me, { plan: 'starter' })).url.split('/').at(-1)!;
+  h.provider.silent = true;
+  // Paid on the trial's last evening, and the provider's word of it never came.
+  now = new Date('2026-12-07T23:50:00Z');
+  const [mine, theirs] = [await begin(a), await begin(b)];
+  await h.provider.pay(mine);
+  await h.provider.pay(theirs);
+  // Begun and never come back from, and begun and still being paid, as the trial runs out.
+  const walked = await begin(c);
+  now = new Date('2026-12-08T00:01:00Z');
+  const paying = await begin(d);
+  // The day after the last day: the paid one is asked about first and is active; the others are paused for their trial.
+  expect(await tickAt(h, now)).toMatchObject({ paused: 2 });
+  expect(await a.row()).toMatchObject({ state: 'active', why: null });
+  expect(await c.row()).toMatchObject({ state: 'paused', why: 'trial' });
+  expect(await d.row()).toMatchObject({ state: 'paused', why: 'trial' });
+  // A page that is still being paid is not ended by the clock: paying it brings the account back.
+  expect((await h.provider.checkout(paying))!.open).toBe(true);
+  expect((await h.provider.checkout(walked))!.open).toBe(true);
+  // A trial with weeks to run is not due for anything, until its claim has lapsed: then the clock asks, and applies what was paid.
+  expect((await b.row()).state).toBe('trial');
+  now = new Date('2026-12-08T00:35:00Z');                      // 45 minutes after it was begun
+  expect(await tickAt(h, now)).toMatchObject({ paused: 0, reread: 1 });
+  expect((await b.row()).state).toBe('active');
+  // The one never come back from has run out at the provider by then: its claim is given back, and the account can begin again.
+  const claims = async () => (await h.pool.query<{ id: string; c: string | null }>('select account_id as id, checkout_id as c from core.billing')).rows;
+  expect((await claims()).filter((r) => r.c !== null).map((r) => r.id)).toEqual([d.o.accountId]);
+  now = new Date('2026-12-08T00:46:00Z');
+  await tickAt(h, now);
+  expect((await claims()).filter((r) => r.c !== null)).toEqual([]);
+  expect(await tickAt(h, now)).toMatchObject({ reread: 0 });
+});
+
+test('a lapsed claim waits when the provider cannot be asked, and a marker left by a request that died is given back', async () => {
+  let now = new Date('2026-12-07T15:00:00Z');
+  const h = await makeHarness({ now: () => now });
+  const [a, b] = [await account(h), await account(h, 'dead@example.com')];
+  const id = (await startCheckout(h.billing.deps, a.me, { plan: 'starter' })).url.split('/').at(-1)!;
+  await h.pool.query("update core.billing set checkout_id = 'pending:0b6f6c1e-3d5a-4f0e-9d53-3b1f0e8a7c11', checkout_at = $2 where account_id = $1", [b.o.accountId, now]);
+  now = new Date('2026-12-07T15:45:00Z');
+  const down = errorsOf(h, () => now, { checkout: async () => { throw new ProviderDown('no answer'); } });
+  expect(await billingTick(down.deps)).toMatchObject({ paused: 0, reread: 0 });
+  expect(down.errors).toEqual(['the payment provider could not be reached']);
+  const claim = async (accountId: string) => (await h.pool.query('select checkout_id from core.billing where account_id = $1', [accountId])).rows[0].checkout_id;
+  expect([await claim(a.o.accountId), await claim(b.o.accountId)]).toEqual([id, null]);
+  await tickAt(h, now);
+  expect(await claim(a.o.accountId)).toBeNull();
 });

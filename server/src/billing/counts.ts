@@ -23,6 +23,9 @@ export interface Counter { accountId: string; userId: string }
 
 export const counterOf = (ctx: AccessContext): Counter => ({ accountId: ctx.accountId, userId: ctx.userId });
 
+/** The largest cap an account can be given: `record_cap` is a four-byte integer. */
+export const MAX_RECORD_CAP = 2_147_483_647;
+
 /** The cap of a billing row: its own when it has one, else its plan's. */
 export const capOf = (row: { plan: string; record_cap: number | null }): number => row.record_cap ?? planOf(row.plan as PlanId).records;
 

@@ -8,8 +8,9 @@ import {
 
 // A payment provider of Shortline's own for development and tests: it takes no card and charges nothing. It keeps its
 // checkouts, subscriptions and portal visits in `core.standin`, serves two plain pages a person can click through, and
-// tells what it did the way a provider does, as signed deliveries. It grants paid plans with no card, so it must never be made on a real host: whoever makes it
-// (the server's start-up) is the one that guards that.
+// tells what it did the way a provider does, as signed deliveries. A checkout of its can be paid until the moment it
+// was told to close at, or until it is ended, and never after, as the real provider's. It grants paid plans with no
+// card, so it must never be made on a real host: whoever makes it (the server's start-up) is the one that guards that.
 
 export interface StandinDeps { pool: Pool; publicUrl: string; secret?: string; now?: () => Date }
 
@@ -20,6 +21,8 @@ type Status = 'active' | 'past_due' | 'ended';
 interface CheckoutBody {
   plan: PlanId; email: string; customerId: string | null; successUrl: string; cancelUrl: string;
   trialEnd: string | null; paid: boolean; subscriptionId: string | null;
+  /** The moment its page closes by itself, and whether it was ended before that. */
+  expiresAt: string; ended: boolean;
 }
 interface SubscriptionBody {
   customerId: string; plan: PlanId; status: Status; periodEnd: string; ends: boolean; trialing: boolean;
@@ -48,6 +51,7 @@ function escapeHtml(text: string): string {
 }
 
 const PAGE_TEXT = 'This page stands in for the payment provider while Shortline is being developed and tested. No card is asked for and nothing is charged.';
+const CLOSED_TEXT = 'This payment page has closed. Nothing was charged.';
 
 interface Button { value: string; label: string }
 
@@ -127,6 +131,7 @@ export class StandinProvider implements PaymentProvider {
     const body: CheckoutBody = {
       plan: r.plan, email: r.email, customerId: r.customerId, successUrl: r.successUrl, cancelUrl: r.cancelUrl,
       trialEnd: r.trialEnd ? r.trialEnd.toISOString() : null, paid: false, subscriptionId: null,
+      expiresAt: r.expiresAt.toISOString(), ended: false,
     };
     await this.insert(this.pool, 'checkout', id, r.accountId, body);
     return { id, url: this.pageUrl('checkout', id) };
@@ -143,8 +148,30 @@ export class StandinProvider implements PaymentProvider {
 
   async checkout(id: string): Promise<ProviderCheckout | null> {
     const row = await this.read(this.pool, 'checkout', id);
-    if (!row) return null;
-    return { id, accountId: row.accountId, paid: row.body.paid, customerId: row.body.customerId, subscriptionId: row.body.subscriptionId };
+    return row ? this.checkoutOf(id, row) : null;
+  }
+
+  async endCheckout(id: string): Promise<ProviderCheckout | null> {
+    return withTransaction(this.pool, async (c) => {
+      // Taken as `pay` takes it, so a checkout paid and ended at once is one or the other.
+      const row = await this.read(c, 'checkout', id, true);
+      if (!row) return null;
+      if (this.isOpen(row.body)) {
+        row.body = { ...row.body, ended: true };
+        await this.write(c, id, row.body);
+      }
+      return this.checkoutOf(id, row);
+    });
+  }
+
+  /** Whether the checkout's page can still be paid. */
+  private isOpen(b: CheckoutBody): boolean {
+    return !b.paid && !b.ended && this.now().getTime() < Date.parse(b.expiresAt);
+  }
+
+  private checkoutOf(id: string, row: { accountId: string | null; body: CheckoutBody }): ProviderCheckout {
+    const b = row.body;
+    return { id, accountId: row.accountId, paid: b.paid, open: this.isOpen(b), customerId: b.customerId, subscriptionId: b.subscriptionId };
   }
 
   async subscription(id: string): Promise<ProviderSubscription | null> {
@@ -170,7 +197,10 @@ export class StandinProvider implements PaymentProvider {
     return { id: e.id as string, type: e.type as string, subscriptionId: e.subscriptionId as string | null, checkoutId: e.checkoutId as string | null };
   }
 
-  /** A customer and a subscription: a month on, or from the checkout's trial end. Paid twice, it answers the same and makes nothing more. */
+  /**
+   * A customer and a subscription: a month on, or from the checkout's trial end. Paid twice, it answers the same and
+   * makes nothing more. One that was ended, or whose time has run out, can no longer be paid: it throws.
+   */
   async pay(checkoutId: string): Promise<string> {
     const { back, told } = await withTransaction(this.pool, async (c): Promise<{ back: string; told: Told | null }> => {
       const row = await this.read(c, 'checkout', checkoutId, true);
@@ -178,9 +208,10 @@ export class StandinProvider implements PaymentProvider {
       const b = row.body;
       const back = b.successUrl.split(CHECKOUT_MARK).join(checkoutId);
       if (b.paid) return { back, told: null };
+      if (!this.isOpen(b)) throw new Error(`The stand-in's checkout ${checkoutId} can no longer be paid`);
       // One account's checkouts paid at once wait for each other here, so its first paid checkout makes its only customer.
       if (b.customerId === null && row.accountId !== null) await c.query(`select pg_advisory_xact_lock(hashtext('core.standin customer ' || $1))`, [row.accountId]);
-      const customerId = b.customerId ?? (await this.customerOf(c, row.accountId)) ?? `sk_${randomUUID()}`;
+      const customerId = b.customerId ?? (await this.customerOf(c, row.accountId)) ?? `scu_${randomUUID()}`;
       const subscriptionId = `ss_${randomUUID()}`;
       const trialing = b.trialEnd !== null;
       const start = b.trialEnd ? new Date(b.trialEnd) : this.now();
@@ -235,6 +266,8 @@ export class StandinProvider implements PaymentProvider {
       const row = await this.read(this.pool, 'checkout', id);
       if (!row) return null;
       const plan = planOf(row.body.plan);
+      // Closed unpaid, it offers nothing but the way back, as the provider's own closed page does.
+      if (!row.body.paid && !this.isOpen(row.body)) return pageHtml([CLOSED_TEXT], [{ value: 'leave', label: 'Back to Shortline' }]);
       const first = row.body.trialEnd ? [`The first payment is taken on ${row.body.trialEnd.slice(0, 10)}; nothing is taken before then.`] : [];
       return pageHtml([row.body.email, ...first], [
         { value: 'pay', label: `Pay for ${plan.name}, ${priceText(plan.monthlyCents)} a month` },
@@ -254,8 +287,9 @@ export class StandinProvider implements PaymentProvider {
    */
   async press(kind: 'checkout' | 'portal', id: string, action: string): Promise<{ to: string } | 'gone' | 'invalid'> {
     if (kind === 'checkout') {
-      if (!(await this.read(this.pool, 'checkout', id))) return 'gone';
-      if (action === 'pay') return { to: await this.pay(id) };
+      const row = await this.read(this.pool, 'checkout', id);
+      if (!row) return 'gone';
+      if (action === 'pay') return row.body.paid || this.isOpen(row.body) ? { to: await this.pay(id) } : 'invalid';
       if (action === 'leave') return { to: await this.leave(id) };
       return 'invalid';
     }

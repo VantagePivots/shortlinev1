@@ -24,21 +24,24 @@ function stripe(answers: Record<string, { status?: number; body: unknown } | Err
   const log = { warn: () => undefined, error: (d: object) => { logged.push(d); } };
   return { p: new StripeProvider({ config, log, fetch: fake }), sent, logged };
 }
-const start = { accountId: ACCOUNT, plan: 'starter' as const, email: 'd@example.com', customerId: null, successUrl: 'https://a.example/x', cancelUrl: 'https://a.example/y', trialEnd: null };
+const expiresAt = new Date('2026-12-07T15:35:00.999Z');
+const start = { accountId: ACCOUNT, plan: 'starter' as const, email: 'd@example.com', customerId: null, successUrl: 'https://a.example/x', cancelUrl: 'https://a.example/y', trialEnd: null, expiresAt };
 
 test('starting a checkout asks what the documentation asks, with the key as the user of Basic auth and the version named', async () => {
   const s = stripe({ 'POST /v1/checkout/sessions': { body: fixture('checkout-session.open') } });
   const made = await s.p.startCheckout({ accountId: ACCOUNT, plan: 'starter', email: 'dana@example.com', customerId: null,
-    successUrl: `https://app.example.com/account?checkout=${CHECKOUT_MARK}`, cancelUrl: 'https://app.example.com/account?left=1', trialEnd: null });
+    successUrl: `https://app.example.com/account?checkout=${CHECKOUT_MARK}`, cancelUrl: 'https://app.example.com/account?left=1', trialEnd: null, expiresAt });
   expect(made).toEqual({ id: fixture('checkout-session.open').id, url: fixture('checkout-session.open').url });
   expect(s.sent).toEqual([{ key: 'POST /v1/checkout/sessions',
     headers: expect.objectContaining({ authorization: `Basic ${Buffer.from('sk_test_abc123:').toString('base64')}`, 'stripe-version': '2026-11-18.endive', 'content-type': 'application/x-www-form-urlencoded' }),
     form: { mode: 'subscription', 'line_items[0][price]': 'price_1MowQULkdIwHu7ixraBm864M', 'line_items[0][quantity]': '1', client_reference_id: ACCOUNT, customer_email: 'dana@example.com',
-      success_url: 'https://app.example.com/account?checkout={CHECKOUT_SESSION_ID}', cancel_url: 'https://app.example.com/account?left=1' },
+      success_url: 'https://app.example.com/account?checkout={CHECKOUT_SESSION_ID}', cancel_url: 'https://app.example.com/account?left=1',
+      // The page closes at the moment asked for, in whole seconds: the provider refuses a payment after it.
+      expires_at: '1796657700' },
     hasBody: true, signal: expect.any(AbortSignal) }]);
   expect(STRIPE_API_VERSION).toBe('2026-11-18.endive');
   // A customer the provider already knows is named, and no email is sent with it.
-  await s.p.startCheckout({ accountId: ACCOUNT, plan: 'farm', email: 'dana@example.com', customerId: 'cus_Na6dX7aXxi11N4', successUrl: 'https://a.example/x', cancelUrl: 'https://a.example/y', trialEnd: null });
+  await s.p.startCheckout({ accountId: ACCOUNT, plan: 'farm', email: 'dana@example.com', customerId: 'cus_Na6dX7aXxi11N4', successUrl: 'https://a.example/x', cancelUrl: 'https://a.example/y', trialEnd: null, expiresAt });
   expect(s.sent[1]!.form).toMatchObject({ customer: 'cus_Na6dX7aXxi11N4', 'line_items[0][price]': 'price_farm' });
   expect(s.sent[1]!.form).not.toHaveProperty('customer_email');
   expect(s.sent[1]!.form).not.toHaveProperty('subscription_data[trial_end]');
@@ -69,6 +72,7 @@ test('a checkout, a portal and a subscription are read as the documentation writ
   const s = stripe({
     [`GET /v1/checkout/sessions/${paid.id}`]: { body: paid }, 'GET /v1/checkout/sessions/cs_open': { body: fixture('checkout-session.open') },
     'GET /v1/checkout/sessions/cs_gone': { status: 404, body: fixture('error.resource-missing') },
+    'GET /v1/checkout/sessions/cs_over': { body: fixture('checkout-session.expired') }, 'GET /v1/checkout/sessions/cs_slow': { body: { ...paid, payment_status: 'unpaid' } },
     'GET /v1/checkout/sessions/cs_pay': { body: { ...paid, mode: 'payment' } },
     'GET /v1/checkout/sessions/cs_other': { body: { ...paid, client_reference_id: 'order-17', payment_status: 'no_payment_required' } },
     'POST /v1/billing_portal/sessions': { body: fixture('portal-session') },
@@ -78,8 +82,11 @@ test('a checkout, a portal and a subscription are read as the documentation writ
     'GET /v1/subscriptions/sub_trial': { body: { ...fixture('subscription.active'), status: 'trialing' } },
     'GET /v1/subscriptions/sub_gone': { status: 404, body: fixture('error.resource-missing') },
   });
-  expect(await s.p.checkout(paid.id)).toEqual({ id: paid.id, accountId: ACCOUNT, paid: true, customerId: 'cus_Na6dX7aXxi11N4', subscriptionId: 'sub_1MowQVLkdIwHu7ixeRlqHVzs' });
-  expect(await s.p.checkout('cs_open')).toMatchObject({ paid: false, customerId: null, subscriptionId: null });
+  expect(await s.p.checkout(paid.id)).toEqual({ id: paid.id, accountId: ACCOUNT, paid: true, open: false, customerId: 'cus_Na6dX7aXxi11N4', subscriptionId: 'sub_1MowQVLkdIwHu7ixeRlqHVzs' });
+  expect(await s.p.checkout('cs_open')).toMatchObject({ paid: false, open: true, customerId: null, subscriptionId: null });
+  // Only one the provider calls open can still be paid: not one whose time ran out, and not one done whose payment is still to arrive.
+  expect(await s.p.checkout('cs_over')).toMatchObject({ paid: false, open: false });
+  expect(await s.p.checkout('cs_slow')).toMatchObject({ paid: false, open: false, subscriptionId: 'sub_1MowQVLkdIwHu7ixeRlqHVzs' });
   // A checkout that is not for a plan is none of ours; a reference that is not an account's id names no account.
   expect(await s.p.checkout('cs_pay')).toBeNull();
   expect(await s.p.checkout('cs_other')).toMatchObject({ accountId: null, paid: true });
@@ -95,6 +102,32 @@ test('a checkout, a portal and a subscription are read as the documentation writ
   expect(await s.p.subscription('sub_over')).toMatchObject({ status: 'ended' });
   expect([(await s.p.subscription('sub_ending'))!.ends, (await s.p.subscription('sub_flex'))!.ends]).toEqual([true, true]);
   expect(await s.p.subscription('sub_trial')).toMatchObject({ status: 'active', trialing: true });
+});
+
+test('ending a checkout asks the provider to expire it, then goes by what the checkout is read as after', async () => {
+  const open = fixture('checkout-session.open');
+  const paid = fixture('checkout-session.paid');
+  const refusal = { status: 400, body: { error: { type: 'invalid_request_error', code: 'checkout_session_not_open', message: 'Only open sessions can be expired' } } };
+  // Ended: the expire is asked for with nothing but the id, and the checkout then reads as closed and unpaid.
+  const s = stripe({ [`POST /v1/checkout/sessions/${open.id}/expire`]: { body: fixture('checkout-session.expired') }, [`GET /v1/checkout/sessions/${open.id}`]: { body: fixture('checkout-session.expired') } });
+  expect(await s.p.endCheckout(open.id)).toEqual({ id: open.id, accountId: ACCOUNT, paid: false, open: false, customerId: null, subscriptionId: null });
+  expect(s.sent.map((r) => [r.key, r.form])).toEqual([[`POST /v1/checkout/sessions/${open.id}/expire`, {}], [`GET /v1/checkout/sessions/${open.id}`, {}]]);
+  expect(s.sent[0]!.headers).toMatchObject({ 'stripe-version': '2026-11-18.endive', 'idempotency-key': expect.stringMatching(/^[0-9a-f-]{36}$/) });
+  // Paid a moment before: the provider refuses to expire it, and it is answered as paid.
+  const late = stripe({ [`POST /v1/checkout/sessions/${paid.id}/expire`]: refusal, [`GET /v1/checkout/sessions/${paid.id}`]: { body: paid } });
+  expect(await late.p.endCheckout(paid.id)).toMatchObject({ paid: true, open: false, subscriptionId: 'sub_1MowQVLkdIwHu7ixeRlqHVzs' });
+  // Not ended and still open, whatever the answer to the expire was: the provider is down, never "ended".
+  for (const answers of [{ [`POST /v1/checkout/sessions/${open.id}/expire`]: refusal, [`GET /v1/checkout/sessions/${open.id}`]: { body: open } },
+    { [`POST /v1/checkout/sessions/${open.id}/expire`]: { body: fixture('checkout-session.expired') }, [`GET /v1/checkout/sessions/${open.id}`]: { body: open } },
+    { [`GET /v1/checkout/sessions/${open.id}`]: { body: open } }]) {
+    await expect(stripe(answers).p.endCheckout(open.id)).rejects.toBeInstanceOf(ProviderDown);
+  }
+  // The expire went through and the read after it did not: not known to be closed, so the provider is down.
+  await expect(stripe({ [`POST /v1/checkout/sessions/${open.id}/expire`]: { body: fixture('checkout-session.expired') } }).p.endCheckout(open.id)).rejects.toBeInstanceOf(ProviderDown);
+  // One the provider does not know, and an id that is no id: none, and nothing is asked for the second.
+  const none = stripe({ 'POST /v1/checkout/sessions/cs_gone/expire': { status: 404, body: fixture('error.resource-missing') }, 'GET /v1/checkout/sessions/cs_gone': { status: 404, body: fixture('error.resource-missing') } });
+  expect([await none.p.endCheckout('cs_gone'), await none.p.endCheckout('../v1/customers')]).toEqual([null, null]);
+  expect(none.sent.map((r) => r.key)).toEqual(['POST /v1/checkout/sessions/cs_gone/expire', 'GET /v1/checkout/sessions/cs_gone']);
 });
 
 test.each([['active', 'active'], ['trialing', 'active'], ['past_due', 'past_due'], ['unpaid', 'past_due'], ['paused', 'past_due'], ['canceled', 'ended'], ['incomplete_expired', 'ended'],
@@ -189,14 +222,15 @@ test('an answer in a shape this adapter does not read is the provider being down
     'GET /v1/subscriptions/sub_1': { body: { ...fixture('subscription.active'), customer: null } },
     'GET /v1/subscriptions/sub_2': { body: { ...fixture('subscription.active'), items: { data: [] } } },
     'GET /v1/checkout/sessions/cs_1': { body: { object: 'checkout.session', mode: 'subscription' } },
+    'GET /v1/checkout/sessions/cs_3': { body: { ...fixture('checkout-session.open'), status: undefined } },
     'GET /v1/checkout/sessions/cs_2': { body: [1, 2] },
   });
-  for (const call of [() => s.p.startCheckout(start), () => s.p.openPortal({ customerId: 'cus_1', returnUrl: 'https://a.example' }), () => s.p.subscription('sub_1'), () => s.p.checkout('cs_1'), () => s.p.checkout('cs_2')]) {
+  for (const call of [() => s.p.startCheckout(start), () => s.p.openPortal({ customerId: 'cus_1', returnUrl: 'https://a.example' }), () => s.p.subscription('sub_1'), () => s.p.checkout('cs_1'), () => s.p.checkout('cs_2'), () => s.p.checkout('cs_3')]) {
     const err = (await call().catch((e: unknown) => e)) as Error;
     expect(err).toBeInstanceOf(ProviderDown);
     expect(err.message).toMatch(/req_\d+/);
   }
-  expect(s.logged).toHaveLength(5);
+  expect(s.logged).toHaveLength(6);
   expect(s.logged[0]).toEqual({ call: 'POST /v1/checkout/sessions', requestId: 'req_1' });
   // A subscription with no item is read as having no plan and no period, not as an error.
   expect(await s.p.subscription('sub_2')).toMatchObject({ plan: null, periodEnd: null });

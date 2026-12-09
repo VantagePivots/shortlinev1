@@ -156,9 +156,7 @@ async function dispatch(deps: AdminDeps, command: string, { positional, flags }:
     }
     case 'uncomp':
       return first === undefined ? usage('uncomp <account>') : withAccount(deps, first, async (a) => {
-        const { rows } = await deps.pool.query<{ state: string; was_comp: boolean }>(
-          `select state, exists (select 1 from core.billing_notices n where n.account_id = b.account_id and n.kind = 'was_comp') as was_comp
-             from core.billing b where account_id = $1`, [a.id]);
+        const { rows } = await deps.pool.query<{ state: string; was_comp: boolean }>('select state, was_comp from core.billing where account_id = $1', [a.id]);
         const row = rows[0];
         if (!row || (row.state !== 'comp' && !(row.state === 'paused' && row.was_comp))) return { code: 1, out: `${a.name} has no plan given by hand.` };
         await setComp(deps.billing, a.id, null);
