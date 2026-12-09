@@ -3859,7 +3859,7 @@ test('the site can be read with no script: what Tabulary is, the three templates
     if (path.startsWith('/site/')) pictures.push({ path, status: r.status(), type: r.headers()['content-type'] ?? '' });
   });
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Tables, forms and reports for your operation, at one flat price');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Keep the records your work runs on.');
   for (const name of ['Equipment and work orders', 'Farm units and yield', 'Load sheets']) await expect(page.getByRole('heading', { name })).toBeVisible();
   // The word is written in two pieces so that a search of the repository for it finds nothing.
   const OTHER_PRODUCT = ['quick', 'base'].join('');
@@ -3868,10 +3868,13 @@ test('the site can be read with no script: what Tabulary is, the three templates
   expect((await page.content()).toLowerCase()).not.toContain(OTHER_PRODUCT);
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'site-home');
-  // One document and, as they are scrolled to, its three pictures: no script, no stylesheet, no font.
+  // One document, its three pictures and the files of its own look (two typefaces and the icons): no script, no stylesheet, nothing from another host.
   await page.getByRole('img').last().scrollIntoViewIfNeeded();
-  await expect.poll(() => requests.filter((p) => p.startsWith('/site/')).length).toBe(3);
-  expect(requests.filter((p) => !p.startsWith('/site/'))).toEqual(['/']);
+  await expect.poll(() => requests.filter((p) => p.startsWith('/site/')).length).toBeGreaterThanOrEqual(3);
+  const others = requests.filter((p) => !p.startsWith('/site/'));
+  expect(others[0]).toBe('/');
+  for (const p of others.slice(1)) expect(p, 'a file of the site\'s own look').toMatch(/^\/(fonts\/[a-z0-9-]+\.woff2|favicon\.svg|icon-192\.png|apple-touch-icon\.png)$/);
+  expect(others).toContain('/fonts/marcellus-latin-400-normal.woff2');
   // Each picture is a picture: answered 200 as an image (not the app's page or a 404), and drawn with a width.
   expect(pictures.map((r) => r.path).sort()).toEqual(['/site/equipment.png', '/site/farm-units.png', '/site/load-sheets.png']);
   for (const r of pictures) {
@@ -3880,12 +3883,12 @@ test('the site can be read with no script: what Tabulary is, the three templates
   }
   await expect.poll(() => page.getByRole('img').evaluateAll((all) => all.map((img) => (img as HTMLImageElement).naturalWidth))).toEqual([720, 720, 720]);
   expect((await page.getByRole('link', { name: 'Sign up' }).first().boundingBox())!.height).toBeGreaterThanOrEqual(48);
-  await page.getByRole('link', { name: 'See pricing' }).click();
+  await page.getByRole('link', { name: 'Pricing', exact: true }).first().click();
   await expect(page.getByRole('heading', { name: 'Pricing', level: 1 })).toBeVisible();
   await expect(page.getByText(flatPrice)).toBeVisible();
   expect((await page.content()).toLowerCase()).not.toContain(OTHER_PRODUCT);
-  // On a phone each cell of a plan is read with its label.
-  await expect(page.getByRole('row', { name: /^Farm (Records: )?25,000 (A month: )?\$59$/ })).toBeVisible();
+  // The plans are one table at every width.
+  await expect(page.getByRole('row', { name: /^Farm 25,000 \$59$/ })).toBeVisible();
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'site-pricing');
   await page.getByRole('link', { name: 'Terms' }).first().click();
