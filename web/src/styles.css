@@ -973,17 +973,17 @@ fieldset.start-from { min-width: 0; margin: 0 0 8px; padding: 0; border: 0; }
   .grid, .grid td, .grid th { font-size: 15px; }
   .grid th, .grid td { padding: 4px 8px; }
   .grid td.calc { padding-top: 8px; }
-  .cell input[type='text'], .cell input[type='date'], .cell select, .cell input[type='number'] { min-height: 32px; padding: 2px 8px; font-size: 15px; }
-  .cell { min-width: 120px; }
+  .grid .cell input[type='text'], .grid .cell input[type='date'], .grid .cell select, .grid .cell input[type='number'] { min-height: 32px; padding: 2px 8px; font-size: 15px; }
+  .grid .cell { min-width: 120px; }
   .grid th { min-width: 130px; }
-  .head .sort { min-height: 32px; padding: 2px 8px; font-size: 15px; }
+  .grid .head .sort { min-height: 32px; padding: 2px 8px; font-size: 15px; }
   .head-plain { font-size: 15px; }
-  .icon-button { min-width: 32px; min-height: 32px; font-size: 20px; }
-  .cell-check { width: 20px; height: 20px; }
-  .cell-check-hit { min-width: 32px; min-height: 32px; }
+  .grid .icon-button { min-width: 32px; min-height: 32px; font-size: 20px; }
+  .grid .cell-check { width: 20px; height: 20px; }
+  .grid .cell-check-hit { min-width: 32px; min-height: 32px; }
   .grid td.calc { padding-top: 6px; }
   .grid td:has(.link-picker) { min-width: 160px; }
-  .link-picker { min-height: 32px; }
+  .grid .link-picker { min-height: 32px; }
   .grid .link-picker > input[type='search'] { min-height: 32px; padding: 2px 8px; font-size: 15px; }
   /* Change and Clear beside a linked value: small, quiet buttons, drawn out only on hover or focus. */
   .grid .link-picker > button, .grid .link-cell > button {
