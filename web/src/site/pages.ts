@@ -1,5 +1,5 @@
 import { TRIAL_DAYS, TRIAL_PLAN, priceText, type Plan } from '../../../shared/src/plans';
-import { compareLines, trialPromise, type LegalText, type SeatPrice } from '../../../shared/src/site';
+import { trialPromise, type LegalText } from '../../../shared/src/site';
 import { HOME, LEGAL, NAV, PRICING, SITE_NAME } from './copy';
 
 // The four public pages, each a whole HTML document made from strings: no script, its style inside it, and every value
@@ -8,7 +8,7 @@ import { HOME, LEGAL, NAV, PRICING, SITE_NAME } from './copy';
 export type SitePath = '/' | '/pricing' | '/terms' | '/privacy';
 export const SITE_PATHS: readonly SitePath[] = ['/', '/pricing', '/terms', '/privacy'];
 
-export interface SiteData { plans: readonly Plan[]; seat: SeatPrice; people: number; supportEmail: string; terms: LegalText; privacy: LegalText; css: string }
+export interface SiteData { plans: readonly Plan[]; supportEmail: string; terms: LegalText; privacy: LegalText; css: string }
 
 /** `robots.txt`: everything may be read but `/api/`. */
 export const ROBOTS = 'User-agent: *\nAllow: /\nDisallow: /api/\n';
@@ -29,19 +29,8 @@ function trialPlan(plans: readonly Plan[]): Plan {
   return plan;
 }
 
-/** A sentence with the first place it shows `address` made a link to `href`; the whole sentence is the link when it does not show it. */
-function sentenceLinking(sentence: string, address: string, href: string): string {
-  const at = address === '' ? -1 : sentence.indexOf(address);
-  if (at < 0) return link(href, sentence);
-  return escape(sentence.slice(0, at)) + link(href, address) + escape(sentence.slice(at + address.length));
-}
-
-/** An address as `compareLines` shows it: no scheme, no `www.`, no closing slash. */
-const shownAddress = (url: string) => url.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
-
 function home(data: SiteData): { main: string; description: string } {
   const flat = trialPlan(data.plans);
-  const lines = compareLines(data.people, data.seat, flat);
   const { width, height } = HOME.picture;
   const templates = HOME.templates.map((t) => `<li class="template">
 <h3>${escape(t.name)}</h3>
@@ -57,12 +46,9 @@ ${templates}
 </ul>
 ${p(HOME.templatesAfter)}
 </section>
-<section aria-labelledby="compare">
-<h2 id="compare">${escape(HOME.compareHeading)}</h2>
-${p(lines.listed)}
-${p(lines.sum, 'sum')}
-${p(lines.flat, 'sum')}
-<p class="source"><small>${sentenceLinking(lines.source, shownAddress(data.seat.source), data.seat.source)}</small></p>
+<section aria-labelledby="price">
+<h2 id="price">${escape(HOME.priceHeading)}</h2>
+${p(PRICING.intro)}
 </section>
 <section aria-labelledby="try">
 <h2 id="try">${escape(HOME.tryHeading)}</h2>

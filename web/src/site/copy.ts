@@ -13,7 +13,7 @@ export const HOME = {
   heading: 'Tables, forms and reports for your operation, at one flat price',
   intro: [
     'Shortline is an app builder for farms and ag businesses. You define your own tables, link them together, and get forms that work on a phone, reports and automations on top. There is no code to write and no charge for each person.',
-    'It is for the office and the shop of an operation that keeps its equipment, work orders, farm units or loads on paper, in spreadsheets, or in a product that charges by the seat.',
+    'It is for the office and the shop of an operation that keeps its equipment, work orders, farm units or loads on paper, in spreadsheets, or in a product that charges for each person.',
   ],
   templatesHeading: 'Start from something that already works',
   templates: [
@@ -24,7 +24,7 @@ export const HOME = {
   /** The pictures are a 360 px phone's screen, taken at twice its size. */
   picture: { width: 360, height: 740 },
   templatesAfter: 'Each comes with its tables, an entry form for a phone, its reports and a few example records you can take away. Change anything, or start empty.',
-  compareHeading: 'One price for the whole crew',
+  priceHeading: 'One price for the whole crew',
   tryHeading: 'Try it',
   seePricing: 'See pricing',
 };

@@ -3847,7 +3847,7 @@ test('a trial that ends unpaid is paused, says so to the owner, and paying bring
   await expect(page.getByRole('status', { name: 'Payment' })).toContainText('No payment details were added.');
 });
 
-test('the site can be read with no script: what Shortline is, the three templates, the price beside paying by the seat, the plans, and the legal pages', async ({ browser }, info) => {
+test('the site can be read with no script: what Shortline is, the three templates, the flat price, the plans, and the legal pages', async ({ browser }, info) => {
   test.slow();
   const context = await browser.newContext({ ...info.project.use, javaScriptEnabled: false });
   const page = await context.newPage();
@@ -3861,9 +3861,11 @@ test('the site can be read with no script: what Shortline is, the three template
   await page.goto('/');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Tables, forms and reports for your operation, at one flat price');
   for (const name of ['Equipment and work orders', 'Farm units and yield', 'Load sheets']) await expect(page.getByRole('heading', { name })).toBeVisible();
-  await expect(page.getByText('For 12 people that is 12 × $35 = $420 a month.')).toBeVisible();
-  await expect(page.getByText("Shortline's Starter plan is $29 a month for everyone, for up to 5,000 records.")).toBeVisible();
-  await expect(page.getByText(/as listed at quickbase\.com\/plans-and-pricing on 2026-12-07/)).toBeVisible();
+  // The word is written in two pieces so that a search of the repository for it finds nothing.
+  const OTHER_PRODUCT = ['quick', 'base'].join('');
+  const flatPrice = 'One flat price a month for the whole account, with as many people as you like. The price goes by how many records you keep.';
+  await expect(page.getByText(flatPrice)).toBeVisible();
+  expect((await page.content()).toLowerCase()).not.toContain(OTHER_PRODUCT);
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'site-home');
   // One document and, as they are scrolled to, its three pictures: no script, no stylesheet, no font.
@@ -3880,6 +3882,8 @@ test('the site can be read with no script: what Shortline is, the three template
   expect((await page.getByRole('link', { name: 'Sign up' }).first().boundingBox())!.height).toBeGreaterThanOrEqual(48);
   await page.getByRole('link', { name: 'See pricing' }).click();
   await expect(page.getByRole('heading', { name: 'Pricing', level: 1 })).toBeVisible();
+  await expect(page.getByText(flatPrice)).toBeVisible();
+  expect((await page.content()).toLowerCase()).not.toContain(OTHER_PRODUCT);
   // On a phone each cell of a plan is read with its label.
   await expect(page.getByRole('row', { name: /^Farm (Records: )?25,000 (A month: )?\$59$/ })).toBeVisible();
   await expectNoSidewaysScroll(page, info);

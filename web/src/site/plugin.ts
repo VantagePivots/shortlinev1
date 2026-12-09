@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Connect, Plugin } from 'vite';
 import { PLANS } from '../../../shared/src/plans';
-import { COMPARE_PEOPLE, SEAT_PRICE, SUPPORT_EMAIL, readLegal } from '../../../shared/src/site';
+import { SUPPORT_EMAIL, readLegal } from '../../../shared/src/site';
 import { ROBOTS, SITE_PATHS, sitePage, type SitePath } from './pages';
 
 // Serves the four public pages in development and in preview, and writes them in a build, beside the app's own entry
@@ -29,7 +29,7 @@ const fileAt = (path: string) => readFileSync(new URL(path, import.meta.url), 'u
 
 function pageOf(path: SitePath): string {
   return sitePage(path, {
-    plans: PLANS, seat: SEAT_PRICE, people: COMPARE_PEOPLE, supportEmail: SUPPORT_EMAIL,
+    plans: PLANS, supportEmail: SUPPORT_EMAIL,
     terms: readLegal(fileAt('../../../shared/legal/terms.txt')),
     privacy: readLegal(fileAt('../../../shared/legal/privacy.txt')),
     css: fileAt('./site.css'),

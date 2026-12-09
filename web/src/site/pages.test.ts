@@ -1,15 +1,18 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PLANS } from '@shortline/shared/plans';
-import { COMPARE_PEOPLE, SEAT_PRICE, SUPPORT_EMAIL, compareLines, readLegal, trialPromise } from '@shortline/shared/site';
+import { SUPPORT_EMAIL, readLegal, trialPromise } from '@shortline/shared/site';
 import { ROBOTS, SITE_PATHS, escape, sitePage, type SiteData } from './pages';
 import { isAppAddress, sitePathOf } from './plugin';
 
 const css = readFileSync(join(__dirname, 'site.css'), 'utf8');
 const toCome = readLegal('TO COME\nStill being written.');
-const data = (over: Partial<SiteData> = {}): SiteData => ({ plans: PLANS, seat: SEAT_PRICE, people: COMPARE_PEOPLE, supportEmail: SUPPORT_EMAIL, terms: toCome, privacy: toCome, css, ...over });
+const data = (over: Partial<SiteData> = {}): SiteData => ({ plans: PLANS, supportEmail: SUPPORT_EMAIL, terms: toCome, privacy: toCome, css, ...over });
 /** A page as a reader with no script and no pictures gets it: its text, with entities read. */
 const textOf = (html: string) => new DOMParser().parseFromString(html, 'text/html').body.textContent!.replace(/\s+/g, ' ');
+// The word is written in two pieces so that a search of the repository for it finds nothing.
+const OTHER_PRODUCT = ['quick', 'base'].join('');
+const PRICING_SENTENCE = 'One flat price a month for the whole account, with as many people as you like. The price goes by how many records you keep.';
 const dom = (html: string) => new DOMParser().parseFromString(html, 'text/html');
 
 test('each page is one small document with no script, and says what it is to a search engine', () => {
@@ -36,7 +39,7 @@ test('each page is one small document with no script, and says what it is to a s
   expect(ROBOTS).toBe('User-agent: *\nAllow: /\nDisallow: /api/\n');
 });
 
-test('the home page says what Shortline is and who it is for, shows the three templates, and sets its price beside paying by the seat', () => {
+test('the home page says what Shortline is and who it is for, shows the three templates, and says its one flat price', () => {
   const html = sitePage('/', data());
   const text = textOf(html);
   expect(dom(html).querySelector('h1')!.textContent).toBe('Tables, forms and reports for your operation, at one flat price');
@@ -44,20 +47,12 @@ test('the home page says what Shortline is and who it is for, shows the three te
   expect(text).toContain('There is no code to write and no charge for each person.');
   for (const name of ['Equipment and work orders', 'Farm units and yield', 'Load sheets']) expect(text).toContain(name);
   expect([...dom(html).querySelectorAll('img')].map((i) => i.getAttribute('src'))).toEqual(['/site/equipment.png', '/site/farm-units.png', '/site/load-sheets.png']);
-  const lines = compareLines(12);
-  for (const line of [lines.listed, lines.sum, lines.flat, lines.source]) expect(text).toContain(line);
-  expect(text).toContain('12 × $35 = $420 a month');
-  expect(dom(html).querySelector(`a[href="${SEAT_PRICE.source}"]`)).not.toBeNull();
+  expect(text).toContain(PRICING_SENTENCE);
   expect(text).toContain(trialPromise());
 });
 
-test('the arithmetic is worked from the figures, wherever they are changed; the pricing page is the plans from their one definition', () => {
-  const dearer = data({ people: 10, seat: { ...SEAT_PRICE, centsPerSeat: 4000, checked: '2027-02-01' }, plans: [{ ...PLANS[0]!, monthlyCents: 3900, records: 6000 }, PLANS[1]!, PLANS[2]!] });
-  const home = textOf(sitePage('/', dearer));
-  expect(home).toContain('For 10 people that is 10 × $40 = $400 a month.');
-  expect(home).toContain("Shortline's Starter plan is $39 a month for everyone, for up to 6,000 records.");
-  expect(home).toContain('on 2027-02-01');
-  expect(home).not.toContain('$420');
+test('the pricing page is the plans from their one definition', () => {
+  const dearer = data({ plans: [{ ...PLANS[0]!, monthlyCents: 3900, records: 6000 }, PLANS[1]!, PLANS[2]!] });
   const rows = (d: SiteData) => [...dom(sitePage('/pricing', d)).querySelectorAll('tbody tr')].map((tr) => [...tr.querySelectorAll('th, td')].map((c) => c.textContent!.trim()));
   expect(rows(data())).toEqual([['Starter', '5,000', '$29'], ['Farm', '25,000', '$59'], ['Operation', '100,000', '$119']]);
   expect(rows(dearer)[0]).toEqual(['Starter', '6,000', '$39']);
@@ -81,9 +76,9 @@ test('terms and privacy say plainly that the text is to come, and show it once i
 test('nothing on the site is made up', () => {
   const all = SITE_PATHS.map((p) => textOf(sitePage(p, data()))).join(' ');
   expect(all).not.toMatch(/trusted by|testimonial|award|as seen|customers? (say|love|trust)|\d[\d,]* (farms|customers|users|operations|businesses)\b|★|%/i);
-  // The only other product named is the one whose listed price is cited, and it is named with its source and day.
-  expect(all.match(/Quickbase/g)!.length).toBe(3);
-  expect(all).toContain('quickbase.com/plans-and-pricing on 2026-12-07');
+  // No other product is named, and the home and pricing pages both state the flat price.
+  expect(all).not.toMatch(new RegExp(OTHER_PRODUCT, 'i'));
+  for (const path of ['/', '/pricing'] as const) expect(textOf(sitePage(path, data())), path).toContain(PRICING_SENTENCE);
 });
 
 test('which addresses are the site’s, which the app’s, and which neither', () => {
@@ -101,7 +96,7 @@ test('every value put into a page is escaped, wherever it comes from', () => {
     expect(html, path).toContain('mailto:help+&quot;x&quot;@a&amp;b.example');
   }
   expect(textOf(sitePage('/pricing', odd))).toContain('Starter <b>"big"</b> & more');
-  expect(textOf(sitePage('/', odd))).toContain('Shortline\'s Starter <b>"big"</b> & more plan is $29 a month');
+  expect(textOf(sitePage('/', odd))).toContain('Free for 30 days on the Starter <b>"big"</b> & more plan, up to 5,000 records.');
 });
 
 test('the plans stack into one block a plan on a narrow phone, and nothing on a page is wider than the screen', () => {
