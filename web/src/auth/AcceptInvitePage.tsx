@@ -1,8 +1,13 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, formErrors } from '../api/client';
+import { holdProps } from '../tables/hold';
 import { FormAlert, Page, TextField } from '../ui';
 import { useAuth } from './AuthProvider';
+
+/** The words of a link that no longer works (the server's), and what to do then. */
+const DEAD_LINK = 'That invitation link is no longer valid';
+export const ASK_AGAIN = 'Ask whoever invited you to send the invitation again.';
 
 export function AcceptInvitePage() {
   const [params] = useSearchParams();
@@ -13,9 +18,14 @@ export function AcceptInvitePage() {
   const [password, setPassword] = useState('');
   const [errors, setErrors] = useState<ReturnType<typeof formErrors>>({ fields: {}, general: null });
   const [busy, setBusy] = useState(false);
+  // Each refusal is a new alert, so the same words are read out again.
+  const [refusals, setRefusals] = useState(0);
+  const out = useRef(false);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (out.current) return;
+    out.current = true;
     setBusy(true);
     setErrors({ fields: {}, general: null });
     try {
@@ -25,6 +35,8 @@ export function AcceptInvitePage() {
       navigate('/apps');
     } catch (err) {
       setErrors(formErrors(err, ['name', 'password']));
+      setRefusals((n) => n + 1);
+      out.current = false;
       setBusy(false);
     }
   }
@@ -36,8 +48,9 @@ export function AcceptInvitePage() {
         <TextField label="Your name" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} error={errors.fields.name} />
         <TextField label="Password" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} error={errors.fields.password} />
         <p className="hint">Use at least 10 characters.</p>
-        <FormAlert message={errors.general} />
-        <button type="submit" className="primary" disabled={busy}>Join</button>
+        <FormAlert message={errors.general} again={refusals} />
+        {errors.general === DEAD_LINK ? <p className="hint">{ASK_AGAIN}</p> : null}
+        <button type="submit" className="primary" {...holdProps(busy)}>Join</button>
       </form>
     </Page>
   );

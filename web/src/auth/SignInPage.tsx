@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { AUTH_MESSAGES } from '@shortline/shared/auth';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
@@ -47,13 +47,19 @@ export function SignInPage() {
   const { me, loading, signIn } = useAuth();
   // The address a sign-in was refused for as not verified yet; the email goes again to that one, whatever is typed since.
   const [unverified, setUnverified] = useState<string | null>(null);
+  // A person sent here from a link that is gone (the verify, reset and forgot pages) has focus nowhere: it goes to the heading.
+  const heading = useRef<HTMLHeadingElement>(null);
+  const form = !loading && !me;
+  useEffect(() => {
+    if (form) heading.current?.focus();
+  }, [form]);
   // Who is signed in is still being read: no form until it is known whether one is needed.
   if (loading) return <p role="status" className="page">Loading...</p>;
   // Someone signed in, already or just now, has nothing to do here: their apps are where they were going, in this
   // page's place in the history, so Back leaves the list for the page before sign-in.
   if (me) return <Navigate to="/apps" replace />;
   return (
-    <Page title="Sign in">
+    <Page title="Sign in" headingRef={heading}>
       <SignInForm onSignIn={async (email, password) => {
         if (unverified !== null) setUnverified(null);
         try {

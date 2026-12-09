@@ -424,7 +424,7 @@ test('the dialog\'s Sign out sends one logout however often it is pressed, and S
   await user.click(out);
   await user.click(out);
   expect(bodies('POST /api/auth/logout')).toHaveLength(1);
-  expect(within(dialog).getByRole('button', { name: 'Sign in' })).toBeDisabled();
+  expect(within(dialog).getByRole('button', { name: 'Sign in' })).toHaveAttribute('aria-disabled', 'true');
   release();
   expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
   expect(bodies('POST /api/auth/logout')).toHaveLength(1);

@@ -18,9 +18,12 @@ export function TextField({ label, error, ...input }: TextFieldProps) {
   );
 }
 
-/** The general error for a form; sits above the submit button. */
-export function FormAlert({ message }: { message: string | null }) {
-  return message ? <p role="alert" className="form-alert">{message}</p> : null;
+/**
+ * The general error for a form; sits above the submit button. `again` counts the failures: each one is a new alert, so
+ * the same words are read out again.
+ */
+export function FormAlert({ message, again }: { message: string | null; again?: number }) {
+  return message ? <p key={again} role="alert" className="form-alert">{message}</p> : null;
 }
 
 /** `headingRef` makes the heading somewhere focus can be put (a page naming where focus lands after its alert goes). */

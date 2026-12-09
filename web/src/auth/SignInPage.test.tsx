@@ -87,3 +87,38 @@ test('signing in again takes the button away until the address is again found no
   expect(await screen.findByText('Email or password is incorrect')).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Send the email again' })).toBeNull();
 });
+
+const loginRefused = { status: 401, body: { error: { code: 'unauthenticated', message: 'Email or password is incorrect' } } };
+
+test('while a sign-in is out the button is held, not disabled, and keeps focus; a second press sends nothing', async () => {
+  const gate = mockApiHolding({ 'GET /api/me': unverified['GET /api/me'], 'POST /api/auth/login': loginRefused }, 'POST /api/auth/login');
+  renderApp(<SignInPage />, '/signin');
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('Email'), 'ben@example.com');
+  await user.type(screen.getByLabelText('Password'), 'wrong password');
+  const button = screen.getByRole('button', { name: 'Sign in' });
+  await user.click(button);
+  expect(button).toHaveAttribute('aria-disabled', 'true');
+  expect(button).not.toBeDisabled();
+  expect(button).toHaveFocus();
+  await user.click(button);
+  await user.type(screen.getByLabelText('Password'), '{Enter}');
+  gate.release();
+  await screen.findByRole('alert');
+  expect(fetchMock.requests().filter((r) => r.url.endsWith('/api/auth/login'))).toHaveLength(1);
+  expect(button).not.toHaveAttribute('aria-disabled');
+});
+
+test('the same refusal twice is a new alert, so it is read out again; the page opens with focus on its heading', async () => {
+  mockApi({ 'GET /api/me': unverified['GET /api/me'], 'POST /api/auth/login': loginRefused });
+  renderApp(<SignInPage />, '/signin');
+  const user = userEvent.setup();
+  await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Sign in', level: 1 })).toHaveFocus());
+  await user.type(screen.getByLabelText('Email'), 'ben@example.com');
+  await user.type(screen.getByLabelText('Password'), 'wrong password');
+  await user.click(screen.getByRole('button', { name: 'Sign in' }));
+  const first = await screen.findByRole('alert');
+  await user.click(screen.getByRole('button', { name: 'Sign in' }));
+  await vi.waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
+  expect(screen.getByRole('alert')).toHaveTextContent('Email or password is incorrect');
+});
