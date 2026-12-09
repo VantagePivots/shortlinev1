@@ -19,6 +19,9 @@
   --danger-bg: #fdeceb;
   --tint: #f7f3e8;
   --tap: 48px;
+  /* The page's content width and the side space the bands share with it, so a band's mark and links sit on the content's edges. */
+  --page-w: 640px;
+  --edge: max(16px, calc((100% - var(--page-w)) / 2 + 16px));
   --serif: Marcellus, Georgia, 'Times New Roman', serif;
   font-family: 'Libre Franklin Variable', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
   font-size: 16px;
@@ -37,7 +40,7 @@ main { max-width: 640px; margin: 0 auto; padding: 16px; }
 /* The band: dusk, at least 56 px tall, wheat for the one accent. Its focus ring is wheat. */
 .topbar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px;
-  min-height: 56px; padding: 4px 16px; background: var(--dusk); color: #ffffff;
+  min-height: 56px; padding: 4px var(--edge); background: var(--dusk); color: #ffffff;
 }
 .topbar :focus-visible { outline-color: var(--wheat); }
 .brand { color: #ffffff; text-decoration: none; min-height: var(--tap); display: inline-flex; align-items: center; }
@@ -47,7 +50,7 @@ main { max-width: 640px; margin: 0 auto; padding: 16px; }
 .who { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .account-line {
   display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px;
-  padding: 4px 16px; border-bottom: 1px solid var(--rule); border-left: 4px solid var(--wheat-deep); background: var(--tint); color: var(--ink); overflow-wrap: anywhere;
+  padding: 4px var(--edge); padding-left: calc(var(--edge) - 4px); border-bottom: 1px solid var(--rule); border-left: 4px solid var(--wheat-deep); background: var(--tint); color: var(--ink); overflow-wrap: anywhere;
 }
 .account-line:empty { padding: 0; border: 0; }
 .account-line > p { flex: 1 1 20em; min-width: 0; margin: 0; padding: 8px 0; }
@@ -60,7 +63,9 @@ main { max-width: 640px; margin: 0 auto; padding: 16px; }
 .who > a[aria-current] { border-bottom-color: var(--wheat); }
 .who > a, .who > button { flex: none; white-space: nowrap; }
 /* The sign-in family of pages: the heading above one narrow paper panel. */
-.page-panel { max-width: 26rem; }
+.page-panel { max-width: 26rem; margin-left: auto; margin-right: auto; }
+/* A heading focus is put on by the page itself draws no box; controls and links keep their rings. */
+h1[tabindex='-1']:focus, h1[tabindex='-1']:focus-visible { outline: none; }
 .panel-body { padding: 16px; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; overflow-wrap: anywhere; }
 .panel-body > :last-child { margin-bottom: 0; }
 .account-page { overflow-wrap: anywhere; }
@@ -147,6 +152,7 @@ form > button[type='submit'] { width: 100%; }
 /* Tables, grid and record page */
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 main:has(.page.wide) { max-width: 1200px; }
+:root:has(main .page.wide) { --page-w: 1200px; }
 .page.wide { min-width: 0; }
 .back { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--link); font-weight: 500; }
 .title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
@@ -213,7 +219,7 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 
 /* Under 640px the grid shows plain text in its own scrolling box with the first field pinned. The pinned cell holds the
    record's link, and a tap anywhere else in the row opens the record too. Nothing positioned spans a row. */
-.title-button { font: inherit; font-weight: 600; text-align: left; border-color: transparent; background: transparent; padding: 0 4px; min-height: var(--tap); overflow-wrap: anywhere; }
+.title-button { font: inherit; font-weight: 400; text-align: left; border-color: transparent; background: transparent; padding: 0 4px 0 0; min-height: var(--tap); overflow-wrap: anywhere; }
 .grid tr.tappable { cursor: pointer; }
 .record-link { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--link); font-weight: 500; overflow-wrap: anywhere; }
 /* A record name breaks between its words, not at a hyphen inside one; a word too wide for the cell still wraps. */
@@ -738,7 +744,7 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
    pages' action bar 2) and below a dialog's backdrop (10), so it never paints over a dialog. */
 .see-as {
   position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
-  padding: 4px 16px; background: #fff4d6; color: var(--ink); border-bottom: 1px solid var(--rule); border-left: 4px solid #8a5a00;
+  padding: 4px var(--edge); padding-left: calc(var(--edge) - 4px); background: #fff4d6; color: var(--ink); border-bottom: 1px solid var(--rule); border-left: 4px solid #8a5a00;
 }
 .see-as-text { flex: 1 1 100%; min-width: 0; margin: 0; font-size: 14px; font-weight: 500; line-height: 1.3; }
 .see-as-full { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -754,7 +760,7 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .see-as-controls button { flex: none; min-height: var(--tap); }
 .role-see-failure { flex: 1 1 100%; margin: 0; }
 /* Where the band was, once seeing as a role has ended by itself: why, until the next page. */
-.see-as-ended { margin: 0; padding: 8px 16px; background: #fff4d6; color: var(--ink); border-bottom: 1px solid var(--rule); border-left: 4px solid #8a5a00; font-weight: 500; overflow-wrap: anywhere; }
+.see-as-ended { margin: 0; padding: 8px var(--edge); padding-left: calc(var(--edge) - 4px); background: #fff4d6; color: var(--ink); border-bottom: 1px solid var(--rule); border-left: 4px solid #8a5a00; font-weight: 500; overflow-wrap: anywhere; }
 @media print { .see-as, .see-as-ended { display: none !important; } }
 /* Automations: an app's list of them on its page, for those who may design the app */
 .automations-section .button, .automations-section button { min-height: var(--tap); }
