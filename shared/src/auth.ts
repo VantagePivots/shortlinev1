@@ -2,6 +2,11 @@
 // taken back, and the limits on how often each may be asked for. The server answers in these words and the web app
 // shows them; neither writes them anywhere else. Every number and length of time in them comes from a constant here.
 
+/** The fewest characters a password may have: the server refuses a shorter one, and every page that asks for one says so by `passwordTooShort`. */
+export const PASSWORD_MIN_LENGTH = 10;
+/** What is said of a password that is too short, and of the hint under a field that asks for one (which adds a full stop). */
+export const passwordTooShort = `Use at least ${PASSWORD_MIN_LENGTH} characters`;
+
 /** How long a link to choose a new password works. */
 export const RESET_MINUTES = 60;
 

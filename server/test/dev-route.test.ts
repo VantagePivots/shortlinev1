@@ -83,6 +83,27 @@ test('PUBLIC_URL is required unless SHORTLINE_DEV=1', () => {
   expect(loadConfig({ ...base, SHORTLINE_DEV: '1', PUBLIC_URL: 'http://10.0.0.5:5173' }).publicUrl).toBe('http://10.0.0.5:5173');
 });
 
+test('PUBLIC_URL is kept as an origin, so no emailed link reads //verify, and one with a path or no web address is refused', () => {
+  const base = { DATABASE_URL: 'postgres://x/y', FILES_DIR: '/srv/shortline/files', PAYMENTS: 'standin' };
+  const read = (url: string) => loadConfig({ ...base, PUBLIC_URL: url }).publicUrl;
+  expect(read('https://shortline.example.com/')).toBe('https://shortline.example.com');
+  expect(read('http://10.0.0.5:5173/')).toBe('http://10.0.0.5:5173');
+  expect(read('HTTPS://Shortline.Example.com')).toBe('https://shortline.example.com');
+  for (const bad of ['https://shortline.example.com/app', 'https://shortline.example.com//', 'https://shortline.example.com/?x=1', 'https://shortline.example.com#top', 'shortline.example.com',
+    'ftp://shortline.example.com', 'https://me:pw@shortline.example.com', 'https://', 'not a url', 'https://shortline.example.com?']) {
+    expect(() => read(bad), bad).toThrowError('PUBLIC_URL must be an address such as https://shortline.example.com, with no path after it');
+  }
+});
+
+test('the server listens on this machine only unless told otherwise, and on every address in development', () => {
+  const base = { DATABASE_URL: 'postgres://x/y', PUBLIC_URL: 'https://example.com', FILES_DIR: '/srv/shortline/files', PAYMENTS: 'standin' };
+  expect(loadConfig(base).host).toBe('127.0.0.1');
+  expect(loadConfig({ ...base, HOST: '' }).host).toBe('127.0.0.1');
+  expect(loadConfig({ ...base, HOST: '0.0.0.0' }).host).toBe('0.0.0.0');
+  expect(loadConfig({ ...base, HOST: '10.1.2.3' }).host).toBe('10.1.2.3');
+  expect(loadConfig({ DATABASE_URL: 'postgres://x/y', SHORTLINE_DEV: '1' }).host).toBe('0.0.0.0');
+});
+
 test('FILES_DIR is required unless SHORTLINE_DEV=1, and the account quota is a whole number of bytes', () => {
   const base = { DATABASE_URL: 'postgres://x/y', PUBLIC_URL: 'https://example.com' };
   expect(() => loadConfig(base)).toThrowError('FILES_DIR is required unless SHORTLINE_DEV=1');

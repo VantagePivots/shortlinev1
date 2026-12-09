@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { loadConfig, ENV_VARS } from '../src/config.js';
 import { loadLegal, productionProblems, signUpClosedBecause } from '../src/startup.js';
 import { readLegal } from '@shortline/shared/site';
@@ -11,6 +12,8 @@ const GOOD = {
   PAYMENTS: 'stripe', STRIPE_SECRET_KEY: 'sk_live_1', STRIPE_WEBHOOK_SECRET: 'whsec_1', STRIPE_PRICE_STARTER: 'price_s', STRIPE_PRICE_FARM: 'price_f', STRIPE_PRICE_OPERATION: 'price_o',
 };
 const problems = (env: Record<string, string>) => productionProblems(loadConfig(env), env);
+/** Two legal files that are still placeholders: what the repository's own held before the owner wrote them, kept here so writing them does not turn this test red. */
+const unwritten = fileURLToPath(new URL('./fixtures/legal-to-come/', import.meta.url));
 const written = { terms: readLegal('# Terms\nYou may use it.'), privacy: readLegal('# Privacy\nWe keep little.') };
 
 test('a real server names everything a developer left behind, at once; a configuration that is right has nothing against it', () => {
@@ -25,18 +28,38 @@ test('a real server names everything a developer left behind, at once; a configu
   ]);
   expect(problems({ ...GOOD, STRIPE_SECRET_KEY: 'sk_test_1' })).toEqual(['STRIPE_SECRET_KEY is a test key']);
   for (const from of ['hello@example.com', 'hello@mail.example', 'hello@EXAMPLE.org']) expect(problems({ ...GOOD, MAIL_FROM: from })).toEqual(['MAIL_FROM is an example address']);
-  // No line repeats a secret.
-  expect(JSON.stringify(problems({ ...GOOD, PUBLIC_URL: 'http://x', STRIPE_SECRET_KEY: 'sk_test_hunter2xyz' }))).not.toMatch(/hunter2xyz|a-long-real-password/);
   // In development nothing is asked.
   expect(productionProblems(loadConfig({ DATABASE_URL: GOOD.DATABASE_URL, SHORTLINE_DEV: '1' }), {})).toEqual([]);
 });
 
+test('no line a real server gives repeats the value of any variable that holds a secret', () => {
+  // Every line at once, with a distinctive value in each secret variable that a line could be given by.
+  const secrets = {
+    DATABASE_URL: 'postgres://shortline:shortline@db-host-marker.internal:5432/dbname-marker',
+    SMTP_URL: 'smtp://smtpuser-marker:smtp-password-marker@smtp-host-marker.net:587',
+    STRIPE_SECRET_KEY: 'sk_test_secret-key-marker', STRIPE_WEBHOOK_SECRET: 'whsec_webhook-marker',
+  };
+  const raising = { ...GOOD, ...secrets, PUBLIC_URL: 'http://url-marker.example.net', MAIL_FROM: 'from-marker@example.com', TRUST_PROXY: '' };
+  const lines = problems(raising);
+  expect(lines).toEqual([
+    'PUBLIC_URL must start with https://', 'DATABASE_URL still has the development password', 'MAIL_FROM is an example address',
+    'STRIPE_SECRET_KEY is a test key', 'TRUST_PROXY must be 1: the server runs behind a reverse proxy, and without it every visitor counts as one']);
+  const unset = problems({ ...raising, SMTP_URL: '', MAIL_FROM: '', PAYMENTS: 'standin', DATABASE_URL: secrets.DATABASE_URL });
+  expect(unset).toContain('SMTP_URL is required: without it mail only goes to the log');
+  expect(unset).toContain('PAYMENTS=standin is for development: set PAYMENTS=stripe and its variables');
+  const said = JSON.stringify([...lines, ...unset]);
+  for (const marker of ['db-host-marker', 'dbname-marker', 'smtpuser-marker', 'smtp-password-marker', 'smtp-host-marker', 'secret-key-marker',
+    'webhook-marker', 'url-marker', 'from-marker']) {
+    expect(said, marker).not.toContain(marker);
+  }
+});
+
 test('sign-up is closed while the legal text is to come or the support address is the example one, and never in development', () => {
   const real = loadConfig(GOOD);
-  expect(signUpClosedBecause(real, loadLegal(), 'help@shortline.farm')).toEqual(['the terms are still to come', 'the privacy notice is still to come']);
+  expect(signUpClosedBecause(real, loadLegal(unwritten), 'help@shortline.farm')).toEqual(['the terms are still to come', 'the privacy notice is still to come']);
   expect(signUpClosedBecause(real, written, 'support@shortline.example')).toEqual(['the support address is still the example one']);
   expect(signUpClosedBecause(real, written, 'help@shortline.farm')).toEqual([]);
-  expect(signUpClosedBecause(loadConfig({ DATABASE_URL: GOOD.DATABASE_URL, SHORTLINE_DEV: '1' }), loadLegal())).toEqual([]);
+  expect(signUpClosedBecause(loadConfig({ DATABASE_URL: GOOD.DATABASE_URL, SHORTLINE_DEV: '1' }), loadLegal(unwritten))).toEqual([]);
 });
 
 test('a closed sign-up says so before it reads anything, tells the page, and serves everyone who has an account', async () => {
@@ -77,7 +100,7 @@ test('a database address that cannot be read is a problem, and one that can is j
 });
 
 test('every variable the server reads is listed once, with what it is for', () => {
-  expect(ENV_VARS.map((v) => v.name)).toEqual(['DATABASE_URL', 'PORT', 'PUBLIC_URL', 'SHORTLINE_DEV', 'STATEMENT_TIMEOUT_MS', 'FILES_DIR', 'ACCOUNT_FILE_QUOTA_BYTES', 'SMTP_URL', 'MAIL_FROM',
+  expect(ENV_VARS.map((v) => v.name)).toEqual(['DATABASE_URL', 'PORT', 'HOST', 'PUBLIC_URL', 'SHORTLINE_DEV', 'STATEMENT_TIMEOUT_MS', 'FILES_DIR', 'ACCOUNT_FILE_QUOTA_BYTES', 'SMTP_URL', 'MAIL_FROM',
     'PAYMENTS', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_PRICE_STARTER', 'STRIPE_PRICE_FARM', 'STRIPE_PRICE_OPERATION', 'TRUST_PROXY', 'PG_BIN']);
   expect(ENV_VARS.filter((v) => v.secret).map((v) => v.name)).toEqual(['DATABASE_URL', 'SMTP_URL', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET']);
   expect(ENV_VARS.every((v) => v.what.length > 10)).toBe(true);

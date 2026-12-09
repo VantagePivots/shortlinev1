@@ -77,7 +77,7 @@ app = server;
 // starts all the same.
 await clearExports(tmpdir(), { log: (code, name) => server.log.warn({ code, name }, 'export folder not cleared') });
 
-await server.listen({ port: config.port, host: '0.0.0.0' });
+await server.listen({ port: config.port, host: config.host });
 const sweeper = startSweeper((signal) => sweepOnce(pool, files, server.log, { signal }), SWEEP_EVERY_MS);
 // Old sign-in failures, throttle counts, sessions and links are removed at start and every hour.
 const purge = startSweeper(async () => {

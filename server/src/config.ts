@@ -8,6 +8,8 @@ export interface StripeConfig { secretKey: string; webhookSecret: string; prices
 export interface Config {
   databaseUrl: string;
   port: number;
+  /** The address the server listens on (HOST): this machine only unless given; 0.0.0.0 with SHORTLINE_DEV=1. */
+  host: string;
   publicUrl: string;
   cookieSecure: boolean;
   /** True only when SHORTLINE_DEV=1. Turns on development-only routes and allows cookies without Secure. */
@@ -34,6 +36,7 @@ export interface Config {
 export const ENV_VARS: readonly { name: string; what: string; secret: boolean }[] = [
   { name: 'DATABASE_URL', what: 'The Postgres connection string, with the database user and its password.', secret: true },
   { name: 'PORT', what: 'The port the server listens on (3000 when not set).', secret: false },
+  { name: 'HOST', what: 'The address the server listens on: this machine only (127.0.0.1) when not set, and every address in the container image, whose port is published on this machine only.', secret: false },
   { name: 'PUBLIC_URL', what: 'Where people reach the web app; emailed links and the payment provider\'s return addresses start with it.', secret: false },
   { name: 'SHORTLINE_DEV', what: 'Set to 1 in development only: turns on the development routes, stand-ins and cookies without Secure.', secret: false },
   { name: 'STATEMENT_TIMEOUT_MS', what: 'The longest one database statement may run, in milliseconds (15000 when not set).', secret: false },
@@ -69,6 +72,19 @@ function stripeConfig(env: NodeJS.ProcessEnv): StripeConfig {
   return { secretKey, webhookSecret, prices };
 }
 
+/**
+ * Where people reach the app, as every link is built on it: `https://host` with no closing slash, so a link never reads
+ * `//verify`. An address with a path, a query, a fragment or a sign-in part is refused, as is one that is not http or https.
+ */
+function publicUrlOf(raw: string): string {
+  const refuse = () => new Error('PUBLIC_URL must be an address such as https://shortline.example.com, with no path after it');
+  let url: URL;
+  try { url = new URL(raw); } catch { throw refuse(); }
+  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.pathname !== '/' || url.search !== '' || url.hash !== ''
+    || url.username !== '' || url.password !== '' || /[?#]/.test(raw)) throw refuse();
+  return url.origin;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const databaseUrl = env.DATABASE_URL;
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
@@ -76,8 +92,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('PORT must be a valid port number');
   const devMode = env.SHORTLINE_DEV === '1';
   // Emailed links are built from this, so a real server must say where it is reached.
-  const publicUrl = env.PUBLIC_URL || (devMode ? 'http://localhost:5173' : undefined);
-  if (!publicUrl) throw new Error('PUBLIC_URL is required unless SHORTLINE_DEV=1');
+  const rawPublicUrl = env.PUBLIC_URL || (devMode ? 'http://localhost:5173' : undefined);
+  if (!rawPublicUrl) throw new Error('PUBLIC_URL is required unless SHORTLINE_DEV=1');
+  const publicUrl = publicUrlOf(rawPublicUrl);
   const rawTimeout = env.STATEMENT_TIMEOUT_MS;
   const statementTimeoutMs = rawTimeout ? (/^\d+$/.test(rawTimeout) ? Number(rawTimeout) : NaN) : DEFAULT_TIMEOUT_MS;
   if (!(statementTimeoutMs >= MIN_TIMEOUT_MS && statementTimeoutMs <= MAX_TIMEOUT_MS)) {
@@ -106,6 +123,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   return {
     databaseUrl,
     port,
+    host: env.HOST || (devMode ? '0.0.0.0' : '127.0.0.1'),
     publicUrl,
     cookieSecure: !devMode,
     devMode,

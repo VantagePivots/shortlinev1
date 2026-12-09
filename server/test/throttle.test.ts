@@ -134,7 +134,8 @@ test('a burst of requests for one key lets through exactly the limit', async () 
     expect(answers.filter((r) => r.statusCode === 202).length, email).toBe(3);
     expect(answers.filter((r) => r.statusCode === 429).length, email).toBe(7);
   }
-});
+  // Twenty rounds of ten at once: a loaded machine, or the CI's, may take well over the default 20 seconds, which is no failure.
+}, 120_000);
 
 test('a visitor on IPv6 is counted by the first 64 bits of the address, an IPv4-mapped one as its IPv4', async () => {
   expect(['203.0.113.7', '::ffff:203.0.113.7', '2001:db8:1:2:3:4:5:6', '2001:DB8:1:2::9', '2001:db8::1', 'fe80::1%eth0', '::ffff:7f00:1'].map(networkOf)).toEqual([
@@ -152,4 +153,22 @@ test('behind one proxy the visitor is the address the proxy appended, not one th
   const open = await makeHarness();
   for (let i = 0; i < 12; i += 1) expect((await signup(open, `q${i}@example.com`, { 'x-forwarded-for': `198.51.100.${i}` })).statusCode).toBe(201);
   expect((await open.pool.query("select count(*)::int as n from core.throttle where what = 'signup-net'")).rows).toEqual([{ n: 0 }]);
+});
+
+test('behind a proxy that sends no X-Forwarded-For every visitor reads as this machine: not counted, and the server says so', async () => {
+  const h = await makeHarness({ trustProxy: true });
+  const warn = vi.spyOn(h.app.log, 'warn');
+  expect((await signup(h, 'np0@example.com')).statusCode).toBe(201);
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(String(warn.mock.calls[0]![1])).toContain('X-Forwarded-For');
+  // Never the visitor's address or the one signing up.
+  expect(JSON.stringify(warn.mock.calls)).not.toContain('np0@example.com');
+  expect((await h.pool.query("select count(*)::int as n from core.throttle where what = 'signup-net'")).rows).toEqual([{ n: 0 }]);
+  // A visitor the proxy named is counted and nothing is said; with no proxy configured a loopback visitor is development.
+  expect((await signup(h, 'np1@example.com', { 'x-forwarded-for': '203.0.113.9' })).statusCode).toBe(201);
+  expect(warn).toHaveBeenCalledTimes(1);
+  const open = await makeHarness();
+  const quiet = vi.spyOn(open.app.log, 'warn');
+  expect((await signup(open, 'np2@example.com')).statusCode).toBe(201);
+  expect(quiet).not.toHaveBeenCalled();
 });

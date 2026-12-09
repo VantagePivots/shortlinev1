@@ -222,6 +222,10 @@ async function queuePasswordLetter(c: PoolClient, publicUrl: string, who: { acco
 
 /** Spends a reset link: the new password is set, the address counts as verified, every session of the person ends, and they are told by email. */
 export async function resetPassword(deps: AuthDeps, token: string, password: string): Promise<void> {
+  // The link first: a request with none that works costs a read, not a hash of its password.
+  const live = await deps.pool.query(
+    "select 1 from core.email_tokens where token_hash = $1 and purpose = 'reset' and used_at is null and expires_at > now()", [hashToken(token)]);
+  if (live.rowCount === 0) throw new AppError('invalid', AUTH_MESSAGES.resetInvalid);
   const passwordHash = await hashPassword(password);
   await withTransaction(deps.pool, async (c) => {
     const spent = await c.query<{ user_id: string }>(

@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Me } from '@shortline/shared';
-import { AUTH_MESSAGES } from '@shortline/shared/auth';
+import { AUTH_MESSAGES, PASSWORD_MIN_LENGTH, passwordTooShort } from '@shortline/shared/auth';
 import { SEE_AS_HEADER } from '@shortline/shared/roles';
 import { z } from 'zod';
 import { seeAsOf, type Caller } from '../access/context.js';
@@ -23,7 +23,7 @@ export const SESSION_COOKIE = 'sl_session';
 
 export const MESSAGES = {
   email: 'Enter a valid email address',
-  password: 'Use at least 10 characters',
+  password: passwordTooShort,
   passwordLong: 'Keep the password under 200 characters',
   passwordCharacter: "The password contains a character that can't be used",
   token: 'This verification link is not valid',
@@ -46,7 +46,7 @@ const passwordBounds = (tooShort: string, minLength: number) => z.string(tooShor
   .max(MAX_PASSWORD, MESSAGES.passwordLong)
   .refine((v) => !v.includes('\0'), MESSAGES.passwordCharacter);
 
-export const passwordField = passwordBounds(MESSAGES.password, 10);
+export const passwordField = passwordBounds(MESSAGES.password, PASSWORD_MIN_LENGTH);
 
 /** The business (account) name follows the same rules as every other name. */
 const accountNameField = z.unknown().transform((raw, ctx) => {
@@ -136,8 +136,10 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
     // Before the body is read, so a closed sign-up is never counted.
     if (!deps.signUpOpen) throw new AppError('forbidden', AUTH_MESSAGES.signUpClosed);
     const body = parse(signUpBody, req.body);
-    // A visitor on this machine's own address (no proxy in front, as in development) is not counted.
+    // A visitor on this machine's own address (no proxy in front, as in development) is not counted. With a proxy trusted,
+    // that is every visitor behind one that sends no X-Forwarded-For, and the limit is then off without anyone seeing it.
     if (!isLoopback(req.ip)) await throttle(deps.pool, THROTTLES.signUpNet, networkOf(req.ip));
+    else if (deps.config.trustProxy) app.log.warn({}, 'a sign-up came from this machine itself with TRUST_PROXY on: the proxy must send X-Forwarded-For, or sign-ups are not limited');
     await throttle(deps.pool, THROTTLES.verifyMail, body.email);
     await signUp(deps, body);
     deps.mail.nudge();

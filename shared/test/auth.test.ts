@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { AUTH_MESSAGES, RESET_MINUTES, THROTTLE_LIMITS, THROTTLE_MESSAGES, forgotSentText, inviteSentAgain, inviteTakenBack, throttleWords } from '../src/auth.js';
+import { AUTH_MESSAGES, PASSWORD_MIN_LENGTH, RESET_MINUTES, passwordTooShort, THROTTLE_LIMITS, THROTTLE_MESSAGES, forgotSentText, inviteSentAgain, inviteTakenBack, throttleWords } from '../src/auth.js';
 
 test('the words of account keeping are the ones the plan lists', () => {
   expect(RESET_MINUTES).toBe(60);
@@ -41,4 +41,8 @@ test('a limit changed in its one place changes the words that say it', () => {
     inviteAddress: 'That address was sent an invitation 12 times today. Try again tomorrow.',
   });
   expect(throttleWords({ ...THROTTLE_LIMITS, inviteAddress: { limit: 2, minutes: 1440 } }).inviteAddress).toBe('That address was sent an invitation two times today. Try again tomorrow.');
+});
+
+test('the shortest password is stated once, and its words say it', () => {
+  expect([PASSWORD_MIN_LENGTH, passwordTooShort]).toEqual([10, 'Use at least 10 characters']);
 });

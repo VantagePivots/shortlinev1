@@ -118,6 +118,10 @@ export async function revokeInvite(deps: AuthDeps, accountId: string, userId: st
  * person was invited under; none keeps it.
  */
 export async function acceptInvite(deps: AuthDeps, token: string, password: string, name: string | null = null): Promise<{ token: string }> {
+  // The link first: a request with none that works costs a read, not a hash of its password.
+  const live = await deps.pool.query(
+    "select 1 from core.email_tokens where token_hash = $1 and purpose = 'invite' and used_at is null and expires_at > now()", [hashToken(token)]);
+  if (live.rowCount === 0) throw new AppError('invalid', MSG_INVITE_INVALID);
   const passwordHash = await hashPassword(password);
   return withTransaction(deps.pool, async (c) => {
     const { rows } = await c.query<{ user_id: string }>(
