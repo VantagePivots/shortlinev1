@@ -209,6 +209,8 @@ Error cases, each with its words in the Messages table:
 | | the person has already joined | 409 `conflict` `AUTH_MESSAGES.joined` |
 | `POST /api/account/invites`, `resend` | the account's twenty-first invitation email in an hour | 429 `THROTTLE_MESSAGES.inviteAccount` |
 | | a fourth to one address in a day | 429 `THROTTLE_MESSAGES.inviteAddress` |
+| `POST /api/account/invites` | the address has an account in another account | 201, as for any address, counted against both limits above; that address is sent `inviteExistsLetter` and nothing is made |
+| | the address is a person of this account already | 409 `conflict` `That person is already in this account` (not counted) |
 | every record read | the account already has four reads running and this one waited five seconds | 503 `busy` `READS_BUSY` |
 
 Pages of the app: `/apps` (the list of apps, which was `/`), `/forgot`, `/reset`. Pages of the site, served as documents and not by the app: `/`, `/pricing`, `/terms`, `/privacy`.
@@ -240,6 +242,8 @@ Pages of the app: `/apps` (the list of apps, which was `/`), `/forgot`, `/reset`
 | `AUTH_MESSAGES.passwordChanged` | `Your password is changed. Your other devices have been signed out.` | the account page's password part |
 | `AUTH_MESSAGES.verifyAgain` | `If that address is waiting to be verified, the email is on its way again.` | the sign-in page after `Send the email again` |
 | `AUTH_MESSAGES.joined` | `That person has already joined` | invitation `resend` and `DELETE`, 409 |
+| `passwordTooShort` | `Use at least 10 characters` (the hint under a password field adds a full stop; the length is `PASSWORD_MIN_LENGTH`) | `signup`, `reset`, `password`, `accept-invite`: field `password`; the four pages' hints |
+| `STORAGE_FULL_TRIAL` (`shared/src/files.ts`) | `This account's file storage is full. A trial account can hold up to 500 MB of files; add payment details to store more.` | an upload of an account that has never paid, 422 |
 | `inviteSentAgain(email)` | `The invitation was sent to sam@example.com again.` | the people panel's status line |
 | `inviteTakenBack(email)` | `The invitation of sam@example.com was taken back.` | the people panel's status line |
 | `THROTTLE_MESSAGES.signUp` | `Too many sign-ups from this connection. Try again in an hour.` | `signup`, 429 |
@@ -266,6 +270,7 @@ Emails, each plain text and ended by `whyLine` as in 8a (`server/src/mail/letter
 | `resetLetter` | `Choose a new Shortline password` | `Someone asked to choose a new password for the Shortline account of this address. If it was you, use this link:` / `<url>/reset?token=…` / `It works for one hour, and once. If it was not you, nothing has changed and you can ignore this email.` Why: `a new password was asked for at this address`. |
 | `passwordLetter` | `Your Shortline password was changed` | `The password of your Shortline account was changed on 2026-12-07. If it was you, there is nothing to do.` / `If it was not you, choose a new password now: <url>/forgot` Why: `this is the address of the account whose password changed`. |
 | `verifyLetter`, `inviteLetter` | as in 8a | sent again with a new link; the older link stops working. |
+| `inviteExistsLetter` | `Someone tried to invite your address` | `Someone at <account> tried to invite this address to Shortline. This address already has a Shortline account, and one address belongs to one account, so nothing has changed. You can ignore this email.` / `To use your account, sign in here: <url>/signin` Why: `someone at <account> tried to invite this address to Shortline`. Sent to an address that has an account in another account when an owner invites it; the owner is answered as for any address. |
 | `testLetter` | `Shortline mail test` | `This is a test sent from the operator's command of a Shortline server. If you can read it, mail is working.` Why: `the operator of this Shortline server sent a test to this address`. |
 
 Words used exactly so: the links `Forgot your password?`, `Ask for a new link`, `Sign in`, `Sign up`, `See pricing`, `Start with a template`, `Terms`, `Privacy`; the buttons `Email me a link`, `Choose password`, `Change password`, `Send the email again`, `Send again`, `Take back`; the labels `Email`, `New password`, `Current password`; the headings `Forgot your password`, `Choose a new password`, `Password`, `Pricing`, `Terms`, `Privacy`.
@@ -405,7 +410,7 @@ export function signUpClosedBecause(config: Config, legal: Legal, supportEmail?:
 - **`signUpClosedBecause`**: with `devMode`, none. Otherwise `the terms are still to come` when `legal.terms.toCome`, `the privacy notice is still to come` when `legal.privacy.toCome`, `the support address is still the example one` when the address ends `.example`. `main.ts` logs `Sign-up is closed: <each>` as a warning and gives `buildApp` `signUpOpen: false`; the server serves everyone who has an account.
 - `GET /api/site` (no session) answers `{ signUpOpen }`. `POST /api/auth/signup` answers 403 `AUTH_MESSAGES.signUpClosed` when it is false, before its body is read.
 - `buildApp` passes `trustProxy: deps.config.trustProxy` to `Fastify(…)`, so `req.ip` is the visitor's behind the proxy (Task 5 counts by it).
-- `ENV_VARS` lists, with one line of what each is for: `DATABASE_URL`, `PORT`, `PUBLIC_URL`, `SHORTLINE_DEV`, `STATEMENT_TIMEOUT_MS`, `FILES_DIR`, `ACCOUNT_FILE_QUOTA_BYTES`, `SMTP_URL`, `MAIL_FROM`, `PAYMENTS`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_FARM`, `STRIPE_PRICE_OPERATION` (the three made from `PLAN_IDS`), `TRUST_PROXY`. `secret` is true for the database URL, the SMTP URL and the two Stripe secrets.
+- `ENV_VARS` lists, with one line of what each is for: `DATABASE_URL`, `PORT`, `HOST`, `PUBLIC_URL`, `SHORTLINE_DEV`, `STATEMENT_TIMEOUT_MS`, `FILES_DIR`, `ACCOUNT_FILE_QUOTA_BYTES`, `SMTP_URL`, `MAIL_FROM`, `PAYMENTS`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_FARM`, `STRIPE_PRICE_OPERATION` (the three made from `PLAN_IDS`), `TRUST_PROXY`. `secret` is true for the database URL, the SMTP URL and the two Stripe secrets.
 - The harness builds its app with `signUpOpen: true` unless `HarnessOptions.signUpOpen` is false.
 
 - [ ] **Step 1: Write the failing tests**
@@ -467,7 +472,7 @@ test('a closed sign-up says so before it reads anything, tells the page, and ser
 });
 
 test('every variable the server reads is listed once, with what it is for', () => {
-  expect(ENV_VARS.map((v) => v.name)).toEqual(['DATABASE_URL', 'PORT', 'PUBLIC_URL', 'SHORTLINE_DEV', 'STATEMENT_TIMEOUT_MS', 'FILES_DIR', 'ACCOUNT_FILE_QUOTA_BYTES', 'SMTP_URL', 'MAIL_FROM',
+  expect(ENV_VARS.map((v) => v.name)).toEqual(['DATABASE_URL', 'PORT', 'HOST', 'PUBLIC_URL', 'SHORTLINE_DEV', 'STATEMENT_TIMEOUT_MS', 'FILES_DIR', 'ACCOUNT_FILE_QUOTA_BYTES', 'SMTP_URL', 'MAIL_FROM',
     'PAYMENTS', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_PRICE_STARTER', 'STRIPE_PRICE_FARM', 'STRIPE_PRICE_OPERATION', 'TRUST_PROXY']);
   expect(ENV_VARS.filter((v) => v.secret).map((v) => v.name)).toEqual(['DATABASE_URL', 'SMTP_URL', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET']);
   expect(ENV_VARS.every((v) => v.what.length > 10)).toBe(true);

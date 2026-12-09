@@ -1,4 +1,4 @@
-# Written and not run by a CI service: this file was written and read, never run by GitHub Actions. Its first run is its test.
+# This file has not been run by a CI service: see docs/deploy.md, section 9. Its first run is its test.
 name: ci
 
 on:

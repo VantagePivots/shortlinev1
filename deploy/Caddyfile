@@ -1,4 +1,4 @@
-# Written to Caddy's documentation and not run: no Caddy was started against this file. Read it, then run `caddy validate`.
+# This file has not been run: see docs/deploy.md, section 9. Read it, then run `caddy validate`.
 # Replace shortline.example.com below with your domain. Install it as /etc/caddy/Caddyfile and run `systemctl reload caddy`.
 #
 # Directives used, each on caddyserver.com/docs:
@@ -25,6 +25,13 @@
 
 shortline.example.com {
 	encode zstd gzip
+
+	# Every page and answer: https only for a year, no guessing of a type, and never inside another site's frame.
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+	}
 
 	# The payment provider's deliveries (/api/billing/events) are passed here like any other request.
 	handle /api/* {

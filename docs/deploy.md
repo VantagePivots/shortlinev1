@@ -10,26 +10,27 @@ Run one server process. Several limits (three uploads at once per person, four r
 - PostgreSQL 16, the server and its client tools `psql`, `pg_dump` and `pg_restore`. The backup and the restore run the client tools, and a restore refuses a `pg_restore` or `psql` older than 16.10. A distribution's own `postgresql-client` package can be another major version, so install `postgresql-client-16` from the PostgreSQL project's repository (<https://wiki.postgresql.org/wiki/Apt>). `pg_dump --version` should print 16.10 or newer. If the tools are not on the path, set `PG_BIN` (section 2).
 - A reverse proxy that terminates TLS (section 4). `deploy/Caddyfile` is one.
 - A domain name that points at the machine.
-- A directory for attached files on a disk that is backed up, and a second directory for the backups themselves, which must also be copied off the machine (section 6).
+- A directory for attached files on a disk that is backed up, and a second directory for the backups themselves, which must also be copied off the machine (section 6). Both fill with the number of accounts, so size them first (section 6, "How big the disk must be"), and keep the files on a volume of their own, so that a full files disk cannot stop the database.
 - `git`, and a firewall you control.
 
 Things only you have, and where each goes, are in section 10. Read it before you start: the server will not serve real people until they are in place.
 
 ## 2. The variables
 
-The server reads these and nothing else. The operator's commands and the backup read the same ones. They go in `/etc/shortline/env`, one `NAME=value` a line, with no quotes and no spaces around the `=`. A comment line starts with `#`. The file is readable by the service's user only. `.env.example` lists the same variables for development; a real server does not use that file.
+The server reads these and nothing else. The operator's commands and the backup read the same ones. They go in `/etc/shortline/env`, one `NAME=value` a line, with no quotes and no spaces around the `=`. A comment line starts with `#`. The file is readable by the service's user only. systemd reads each line literally, and the helper in section 3 reads the same file with `sh`, so a value must read the same both ways: it may hold letters, digits and `_ - . / : @ % + = , ? ~`, and nothing else. A space, a quote, `$ & ; ( ) * ! < > | # \` or a backtick breaks the helper or changes the value. Where a value is a web address with a password in it (`DATABASE_URL`, `SMTP_URL`), write each such character as its percent code (`%24` for `$`, `%26` for `&`, `%21` for `!`, `%2A` for `*`, `%27` for `'`, `%28` and `%29` for the brackets, `%20` for a space, `%23` for `#`); `encodeURIComponent` leaves `! * ' ( )` as they are, so write those four by hand. A generated password of hexadecimal digits needs none of this. `.env.example` lists the same variables for development; a real server does not use that file.
 
 A real server (anything without `SHORTLINE_DEV=1`) refuses to start unless `PUBLIC_URL` starts with `https://`, `DATABASE_URL` does not still have the development password, `SMTP_URL` is set, `MAIL_FROM` is not an address at an example domain, `PAYMENTS=stripe`, the Stripe key is not a test key, and `TRUST_PROXY=1`. It prints every problem it finds, naming variables and never their values, and exits.
 
 | Variable | What it is for | Secret | Example |
 | --- | --- | --- | --- |
 | `DATABASE_URL` | The PostgreSQL connection string, with the database user and its password. Required. Percent-encode any character in the password that is not a letter or digit, or make the password hexadecimal. | yes | `postgres://shortline:<48 hex digits>@localhost:5432/shortline` |
-| `PORT` | The port the server listens on. It listens on every address of the machine, so the firewall is what closes it (section 4). | no | `3000` (the default) |
-| `PUBLIC_URL` | Where people reach the web app. Emailed links and the payment provider's return addresses start with it. Required, and `https://` on a real server. | no | `https://shortline.example.com` |
+| `PORT` | The port the server listens on. | no | `3000` (the default) |
+| `HOST` | The address the server listens on. Not set, it is `127.0.0.1`: this machine only, which is where the proxy is. The container image sets `0.0.0.0` inside the container, whose port the compose file publishes on this machine only. With `SHORTLINE_DEV=1` the default is every address. | no | not set |
+| `PUBLIC_URL` | Where people reach the web app. Emailed links and the payment provider's return addresses start with it. Required, and `https://` on a real server. Only the address: no path after it, and a closing slash is removed. | no | `https://shortline.example.com` |
 | `SHORTLINE_DEV` | Development only: turns on the development routes, the stand-in payment provider and cookies without `Secure`. Never set it on a real server. | no | not set |
 | `STATEMENT_TIMEOUT_MS` | The longest one database statement may run, in milliseconds, 1000 to 120000. | no | `15000` (the default) |
 | `FILES_DIR` | The folder where attached files are kept. Required. It is the one folder the service may write to, and the backup reads it. | no | `/var/lib/shortline/files` |
-| `ACCOUNT_FILE_QUOTA_BYTES` | The most bytes of files one account may hold. The same number for every account. | no | `5368709120` (5 GB, the default) |
+| `ACCOUNT_FILE_QUOTA_BYTES` | The most bytes of files one paying account (or one kept without charge) may hold. An account that has never paid, in its trial, may hold 500 MB whatever this says, or this number if it is smaller. Set it from the size of the disk (section 6). | no | `5368709120` (5 GB, the default) |
 | `SMTP_URL` | Where mail is handed over. `smtp://` starts in the clear and is upgraded with STARTTLS (port 587 unless given); `smtps://` is TLS from the first byte (465). Required on a real server. Percent-encode the user name and password. | yes | `smtp://user:password@smtp.provider.example:587` |
 | `MAIL_FROM` | The address every mail is from. Required when `SMTP_URL` is set. | no | `hello@<your domain>` |
 | `PAYMENTS` | Which payment provider is used. `stripe` on a real server; `standin` takes no payment and is for development. Required unless `SHORTLINE_DEV=1`. | no | `stripe` |
@@ -158,7 +159,7 @@ Shortline is two things behind one address: the files in `web/dist`, and the ser
 - end a download that has stalled, with a limit on the time the proxy waits to send;
 - set `X-Forwarded-For`: the proxy appends the client's address to `X-Forwarded-For`, and the server (with `TRUST_PROXY=1`) takes the last entry as the visitor, from one proxy and no more.
 
-The server's own port must be closed to everything but the proxy. The sign-up limit, 10 an hour from one network address, depends on that header; a visitor who can reach the port directly can write the header himself and sign up as often as he likes. The server listens on every address of the machine, so close the port in the firewall:
+The server's own port must be closed to everything but the proxy. The sign-up limit, 10 an hour from one network address, depends on that header; a visitor who can reach the port directly can write the header himself and sign up as often as he likes. The server listens on `127.0.0.1` unless `HOST` says otherwise, so nothing outside the machine reaches it; do not set `HOST` to anything else on a machine with a proxy, and still close the port in the firewall, so that a change of that setting is not what lets the world in:
 
 ```
 sudo ufw allow OpenSSH
@@ -167,7 +168,7 @@ sudo ufw allow 443/tcp
 sudo ufw enable
 ```
 
-Port 3000 is not in that list. Check it from another machine: `curl -m 5 http://<the machine's address>:3000/api/health` must fail to connect. (Docker's published ports bypass `ufw`; `compose.prod.yml` publishes only on `127.0.0.1` for that reason.)
+Port 3000 is not in that list. If the proxy is not on this machine, the server must listen on an address the proxy can reach (`HOST`), and only the proxy may be let through to it. Check it from another machine: `curl -m 5 http://<the machine's address>:3000/api/health` must fail to connect. (Docker's published ports bypass `ufw`; `compose.prod.yml` publishes only on `127.0.0.1` for that reason.)
 
 `deploy/Caddyfile` does all of this for Caddy. Each directive in it is named in a comment with the Caddy page it comes from. It was written to that documentation and not run (section 9). To use it:
 
@@ -204,6 +205,10 @@ journalctl -u shortline --since yesterday | grep -E 'mail given up|record count 
 - `record count corrected`: the count an account is held to disagreed with what was counted, and was put right. The line gives both numbers. Once in a while is expected after a crash; the same account again and again is a fault to look into. `slrun npm run admin -- recount <account>` counts it afresh.
 - `the payment provider refused a request`: Stripe answered a call with an error. The line has the call, the status, Stripe's `type` and `code`, and `requestId`, which you can look up in Stripe's dashboard under Developers, Logs. A secret is never written to the log.
 - `a delivery from the payment provider could not be applied and was given up`: a Stripe event was not applied for a day. The line has its `eventId` and `type`; Stripe's dashboard shows the delivery.
+- `one active subscription replaced another; the old one may still be billing`: an account's payment details were changed to a new subscription while the old one was live. The line has both ids; stop the old one in Stripe's dashboard, or the customer is charged twice.
+- `a subscription has a price that is no plan of ours`: Stripe sent a subscription whose price is none of the three in `STRIPE_PRICE_`. The line has its id. Give Shortline a Stripe account of its own (or at least its own webhook endpoint and prices), so that another product's subscriptions are never sent to it.
+- `the billing clock could not see to an account`: the ten-minute pass that ends trials and graces, sends reminders and recounts records could not deal with one account. The line has its id and the reason; the pass goes on with the others and tries again.
+- `a delivery from the payment provider found no account and was given up`: a Stripe event named a subscription that no account has (for a deleted account whose plan was not stopped, or for another product). The line has its `eventId` and `type`.
 - `Database connection error`: PostgreSQL dropped a connection. `curl -fsS http://localhost:3000/api/health` answers `503` while the database cannot be reached, and `{"ok":true}` when it can. Watch that address from outside the machine as your check that the site is up.
 
 journald drops its oldest lines when it reaches its size limit. If you want a longer history, set `SystemMaxUse=` in `/etc/systemd/journald.conf`.
@@ -227,16 +232,35 @@ What is not in a backup: sign-ins, emailed links (verification, invitation and p
 
 **A copy of `/var/backups/shortline` must leave the machine.** A backup on the disk that died is no backup. Use your host's snapshot of the disk, or a copy you set up yourself, for example `rsync -a /var/backups/shortline/ <user>@<other machine>:shortline-backups/` from a nightly job at about 04:30. Check that a copy arrives and that you can restore from the copy, not only from the original. The folder is owned by the service's user and closed to others; give the account that copies it read access.
 
-### Looking at one account from a backup
+### How big the disk must be
 
-A restore goes into a database that already has Shortline's tables in it. It never overwrites: an account that is already there, or a person whose address is already used there, refuses the restore and nothing is written.
+Two things grow with the number of accounts, and a full disk stops the database for everyone.
 
-1. Make a scratch database and migrate it by starting the server on it once, on another port with a files folder of its own. Stop it with Ctrl-C when the journal line `Server listening at` has appeared.
+- **Files.** One account may hold `ACCOUNT_FILE_QUOTA_BYTES` of files (5 GB unless you set it), and an account that has never paid may hold 500 MB. Count the worst case: 500 MB for each account in its trial, plus the quota for each paying account. Sixteen accounts at the default quota are 80 GB. Strangers can sign up and get a trial with no card, so the trial's 500 MB is what to multiply by the number of sign-ups you will allow, not the number you expect to keep. Set `ACCOUNT_FILE_QUOTA_BYTES` so that the quota times the accounts you expect to be paying, plus 500 MB times the accounts in a trial, is well under the disk.
+- **Backups.** Each night's backup of an account holds its own copy of the account's files (its `files` folder) and a dump of its data, and 14 nights are kept. The folder therefore needs about 14 times the files plus 14 times the data, and the copy that leaves the machine needs as much again where it goes. The newest backup of an account is kept however old it is, and the folder of deleted accounts (section 8) is never emptied.
+
+Put `FILES_DIR` on a volume of its own (and the backups on another), so that a files disk that fills up cannot stop PostgreSQL. Watch the free space of all three: `df -h /var/lib/shortline/files /var/backups/shortline /var/lib/postgresql`, from a job that mails you, or from your host's own alerts. A quota is reached with a message to the person (`This account's file storage is full`); a full disk is not announced to anyone.
+
+### Looking at one account from a backup, and getting one record back for a customer
+
+A restored copy holds a customer's people, their data and anything that was waiting to run. Anything that runs on it acts on the real world: an automation's email goes to the real people it names, the billing clock writes to the account's owner, and a server holding the live payment settings would talk to the payment provider about the real customer. So nothing here starts a server on a restored copy except one that cannot do any of that, and nothing needs one: what you want from a copy is read with `psql` and the operator's commands.
+
+A restore goes into a database that already has Shortline's tables in it. It never overwrites: an account that is already there, or a person whose address is already used there, refuses the restore and nothing is written. So it is always done into a scratch database, never the live one (section 6, "Putting a deleted account back", is the one use of the live one).
+
+First define a second helper beside `slrun` (section 3, step 7). It runs a command in the server's environment with the settings that make a copy harmless, each one read from the code: `SHORTLINE_DEV=1` (a server without it refuses `PAYMENTS=standin` and an empty `SMTP_URL`), `PAYMENTS=standin` (the stand-in provider takes no payment and calls nobody; the live Stripe settings in the file are not read), `SMTP_URL=` and `MAIL_FROM=` empty (no mail server: every mail, an automation's email included, is only printed to the server's output), `HOST=127.0.0.1` (listens on this machine only; `SHORTLINE_DEV=1` would otherwise listen on every address), `PUBLIC_URL=http://localhost:3001` (the printed links do not point at the live site), and the scratch database and files folder in place of the live ones. The line assumes `DATABASE_URL` has no `?` part.
+
+```
+slscratch() { slrun sh -c 'DATABASE_URL="${DATABASE_URL%/*}/shortline_scratch" SHORTLINE_DEV=1 PAYMENTS=standin SMTP_URL= MAIL_FROM= HOST=127.0.0.1 PORT=3001 PUBLIC_URL=http://localhost:3001 FILES_DIR=/var/tmp/shortline-scratch-files exec "$@"' sh "$@"; }
+```
+
+Never start a server on a copy with the live mail or payment settings: not by `systemctl`, not by a second `slrun npm run start`, not in a container given the environment file.
+
+1. Make the scratch database and a files folder, and give the database its tables by starting the server on it once under `slscratch`. The database is empty, so nobody is mailed and nothing is charged. Stop it with Ctrl-C when the journal line `Server listening at http://127.0.0.1:3001` has appeared; the port is not reachable from outside the machine.
 
    ```
    sudo -u postgres createdb -E UTF8 -O shortline shortline_scratch
    sudo -u shortline mkdir -p /var/tmp/shortline-scratch-files
-   slrun sh -c 'DATABASE_URL="${DATABASE_URL%/*}/shortline_scratch" PORT=3001 FILES_DIR=/var/tmp/shortline-scratch-files npm run start -w server'
+   slscratch npm run start -w server
    ```
 
 2. Restore the backup into it. `--to` takes the database's name (on the server `DATABASE_URL` names) or a URL without a password in it; the password stays in the environment.
@@ -245,11 +269,33 @@ A restore goes into a database that already has Shortline's tables in it. It nev
    slrun scripts/restore.sh --from /var/backups/shortline/<account id>/<stamp> --to shortline_scratch --files-dir /var/tmp/shortline-scratch-files
    ```
 
-   It prints a line for each table and ends `Restored "<account name>" (<account id>) into shortline_scratch, its files into /var/tmp/shortline-scratch-files.` The restore is one transaction: it all goes in or none of it does. It refuses a backup that was cut short or changed, and a `pg_restore` or `psql` older than 16.10.
+   It prints a line for each table and ends `Restored "<account name>" (<account id>) into shortline_scratch, its files into /var/tmp/shortline-scratch-files.` The restore is one transaction: it all goes in or none of it does. It refuses a backup that was cut short or changed, and a `pg_restore` or `psql` older than 16.10. Do not start a server on the scratch database now that it holds the account.
 
-3. Look at it: `sudo -u postgres psql shortline_scratch -c "select name from core.accounts"`, and `\dn` for the account's schema, `acct_<hex>`. To see it as the owner would, run the server on the scratch database and sign in there, as in step 1 but left running.
+3. Look at it with the operator's commands and `psql`, both of which only read:
 
-4. Drop it when you are done: `sudo -u postgres dropdb shortline_scratch`, and remove `/var/tmp/shortline-scratch-files`.
+   ```
+   slscratch npm run admin -- show <account id>
+   sudo -u postgres psql shortline_scratch -c "select name from core.accounts"
+   ```
+
+   `\dn` in `psql` lists the schemas; the account's is `acct_<its id without dashes>`.
+
+4. To get one record back for a customer, find it in the copy and give it back through the app, so that it is counted and held to the account's cap like any other record. Do not write rows into the live database with SQL.
+
+   1. Choose the backup that was made before the record was lost: the folder names under `/var/backups/shortline/<account id>/` are the times they were made. The record must be in it, or no backup has it.
+   2. Do steps 1 and 2 with that folder.
+   3. Find the table and the name of each of its columns. A table of the account is `acct_<account id without dashes>.t_<table id without dashes>`; a field is a column `f_<field id without dashes>`; the record's own number is the column `id`.
+
+      ```
+      sudo -u postgres psql shortline_scratch -c "select t.name as \"table\", format('acct_%s.t_%s', replace(a.account_id::text, '-', ''), replace(t.id::text, '-', '')) as \"read it from\" from core.tables t join core.apps a on a.id = t.app_id where a.account_id = '<account id>' order by 1"
+      sudo -u postgres psql shortline_scratch -c "select f.name, 'f_' || replace(f.id::text, '-', '') as \"column\" from core.fields f where f.table_id = '<table id>' order by f.position"
+      ```
+
+   4. Read the record: `sudo -u postgres psql shortline_scratch -c "select * from acct_<...>.t_<...> where id = <number>"`, or find it by one of its columns.
+   5. Tell the customer what it held, and have them add it again in the app. For several records, write them to a file with `\copy (select f_<...> as "<field name>", ... from acct_<...>.t_<...> where id in (...)) to '/var/tmp/records.csv' csv header` in `psql`, and have the customer import that file in the app (`Import records` on the table's page), which checks it and counts it. A file attached to the record is in `/var/tmp/shortline-scratch-files/acct_<account id without dashes>/<file id>` (its name and record are in `core.files`); give it to the customer to attach again.
+   6. Take the file out of `/var/tmp` when it has been given: it is a customer's data.
+
+5. Drop it when you are done: `sudo -u postgres dropdb shortline_scratch`, and remove `/var/tmp/shortline-scratch-files` and anything you wrote to `/var/tmp`.
 
 ### Putting a deleted account back
 
@@ -260,13 +306,15 @@ slrun scripts/restore.sh --from /var/backups/shortline-deleted/<account id>/<sta
 slrun npm run admin -- show <account id>
 ```
 
-The account comes back as it was when it was backed up, including its plan and its state. Its subscription at the payment provider is not restored: if it was cancelled there, the account has to add payment details again; compare `show` with what Stripe says.
+The account comes back as it was when it was backed up, including its plan and its state. A deleted account was paused by the operator before it was backed up, so it comes back **paused** (`show` says so), and stays so until you run `slrun npm run admin -- restore <account id>`. Its people have to sign in afresh, and any invitation that was waiting has to be sent again (section 6, "What is not in a backup"). Its subscription at the payment provider is not restored: if it was cancelled there, the account has to add payment details again; compare `show` with what Stripe says.
 
 ### Losing the machine
 
 On a new machine do sections 1 and 3, through step 9 (which migrates an empty database), then restore each account's newest backup into `shortline` with `scripts/restore.sh --from <folder> --to shortline --files-dir /var/lib/shortline/files`, one command a folder. Then `slrun npm run admin -- list` shows them.
 
 ## 7. Updating
+
+If the database already has accounts from before plans existed, the update that adds them (its migration runs when the server starts) gives each of them a 30-day trial from that day, and an account whose trial ends unpaid is paused. Straight after that start, give your own account, and any account that is to carry on without a plan, the plan it keeps without charge: `slrun npm run admin -- comp <the owner's email address> operation`. Otherwise it is paused a month later.
 
 Take a backup first, so a bad update can be undone:
 
@@ -337,11 +385,11 @@ A plan is one of `starter`, `farm`, `operation`. A paused account stays paused u
 
 ## 9. What is provided and not proven
 
-Provided, written against the code and documentation, and not run:
+Provided, kept to the code and documentation, and not run:
 
-- `Dockerfile` and `compose.prod.yml` were written and not built; there was no Docker daemon where they were written. The Dockerfile copies files that exist and runs only this repository's scripts, and the compose file parses as YAML; that is all that was checked. They give a Node 24 image with the PostgreSQL 16 client tools, `postgres:16`, the server published on `127.0.0.1:3000`, and two volumes (the database, the files). The compose file has no folder for backups and no nightly job: under Docker, backups are yours to arrange, with `docker compose --env-file /etc/shortline/env -f compose.prod.yml exec server scripts/backup.sh --all --out <folder>` into a folder you mount. The operator's commands run the same way: `... exec server npm run admin -- list`.
-- `.github/workflows/ci.yml` was written and not run by a CI service. It runs the type checks, the tests and the browser tests on every push and pull request, against a `postgres:16` service with the development credentials and the PostgreSQL 16 client tools, and keeps the Playwright report when a browser test fails. Its first run is its first test, and the versions of the actions it uses are not checked.
-- `deploy/Caddyfile` was written to Caddy's documentation and not run. Each directive is named in a comment with its page. Run `caddy validate` before you trust it, and read the timeouts against your Caddy version: `write_idle` and `read_body_idle` are the stalled-transfer limits, and a Caddy that does not know them refuses the file.
+- `Dockerfile` and `compose.prod.yml` have not been built. The Dockerfile copies files that exist and runs only this repository's scripts, and the compose file parses as YAML; that is all that was checked. They give a Node 24 image with the PostgreSQL 16 client tools, `postgres:16`, the server published on `127.0.0.1:3000`, and two volumes (the database, the files). The compose file has no folder for backups and no nightly job: under Docker, backups are yours to arrange, with `docker compose --env-file /etc/shortline/env -f compose.prod.yml exec server scripts/backup.sh --all --out <folder>` into a folder you mount. The operator's commands run the same way: `... exec server npm run admin -- list`.
+- `.github/workflows/ci.yml` has not been run by a CI service. It runs the type checks, the tests and the browser tests on every push and pull request, against a `postgres:16` service with the development credentials and the PostgreSQL 16 client tools, and keeps the Playwright report when a browser test fails. Its first run is its first test, and the versions of the actions it uses are not checked.
+- `deploy/Caddyfile` follows Caddy's documentation and has not been run. Each directive is named in a comment with its page. Run `caddy validate` before you trust it, and read the timeouts against your Caddy version: `write_idle` and `read_body_idle` are the stalled-transfer limits, and a Caddy that does not know them refuses the file.
 
 Checked: the three units pass `systemd-analyze verify` (the only complaints were the paths that did not exist on the machine it ran on), and the backup, the restore into a second database, the restore of a deleted account, `delete-account`, `list`, `show` and `check` were run against a database owned by an ordinary role, as section 3 sets one up. Not run on a fresh machine: the package installs, `useradd`, `ufw`, the units starting and Caddy. Expect to correct a path or a package name.
 
@@ -357,9 +405,9 @@ Nothing here is in the repository, and nothing in it is invented. Each item says
 - **The comparison price.** The site sets Shortline beside another product's per-user price, kept with its source and the day it was read (`SEAT_PRICE` in `shared/src/site.ts`). Read the source page again before launch and correct the figure and the day.
 - **The Stripe account and its keys.**
   1. In Stripe, make one recurring monthly price for each plan, in the amount `PLANS` says, and put the three ids in `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_FARM` and `STRIPE_PRICE_OPERATION`. Stripe charges the amount on its price and the site says the amount in `PLANS`; nothing in Shortline compares them, so check by eye that they agree.
-  2. Put the live secret key in `STRIPE_SECRET_KEY`. The server refuses a test key. To rehearse with test keys, run a second copy with `SHORTLINE_DEV=1`, which the production check does not look at, on a database of its own.
+  2. Put the live secret key in `STRIPE_SECRET_KEY`. The server refuses a test key. To rehearse with test keys, run a second copy with `SHORTLINE_DEV=1`, which the production check does not look at, on a database of its own. Such a copy opens the development routes (anyone who can reach it can set an account's cap or the end of its trial, and read the mail it would have sent) and opens sign-up: keep it on this machine (`HOST=127.0.0.1`) or on a machine that is not on the internet, and put only test data in it. Give Shortline a Stripe account of its own, or at least its own webhook endpoint and prices: an account shared with another product sends Shortline that product's subscriptions.
   3. Make a webhook endpoint at `https://<domain>/api/billing/events` for these events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid` and `invoice.payment_failed`. Put its signing secret in `STRIPE_WEBHOOK_SECRET`.
-  4. Save the customer portal's settings in Stripe's dashboard; Stripe does not open a portal for an account that has not.
+  4. Save the customer portal's settings in Stripe's dashboard; Stripe does not open a portal for an account that has not. The settings that matter (the three prices as the catalog, a plan stopped at the end of its period, `trial_update_behavior` set to `continue_trial`, and cards only) are in `docs/launch-checklist.md`, section 1. Without `continue_trial`, a change of plan in the trial is charged at once, against the account page's `You will not be charged before then.`
   5. Restart the server.
 
   Works when `check` says `Every plan has a price configured.`, Stripe's dashboard shows deliveries to the endpoint answered with 2xx, and an account (yours) can add payment details on its account page, is `active` afterward in `slrun npm run admin -- show <account>`, and can open the portal. `check` sends nothing to Stripe, so it proves the settings are present and not that they are right; the payment through the page is the proof. Cancel and refund your own test payment in Stripe afterward.

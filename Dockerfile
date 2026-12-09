@@ -1,4 +1,4 @@
-# Written and not built: there was no Docker daemon where this file was written. Build it with `docker compose -f compose.prod.yml build`.
+# This file has not been built: see docs/deploy.md, section 9. Build it with `docker compose -f compose.prod.yml build`.
 # One image for the server and its operator's commands: Node 24, the PostgreSQL 16 client tools the backup and restore run,
 # every dependency (the server starts through tsx and the web app builds with Vite, both development dependencies), and the web app built.
 FROM node:24-bookworm-slim
@@ -26,7 +26,8 @@ RUN npm run build -w web
 
 # The files directory is a volume (compose.prod.yml); the unprivileged user owns it.
 RUN mkdir -p /data/files && chown -R node:node /data
-ENV FILES_DIR=/data/files PORT=3000
+# HOST: inside the container the server listens on every address; compose.prod.yml publishes the port on the host's own address only.
+ENV FILES_DIR=/data/files PORT=3000 HOST=0.0.0.0
 USER node
 EXPOSE 3000
 CMD ["npm", "run", "start", "-w", "server"]

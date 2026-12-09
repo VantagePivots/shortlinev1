@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { ENV_VARS } from '../src/config.js';
+import { ENV_VARS, loadConfig } from '../src/config.js';
+import { ConsoleMailer } from '../src/mail/mailer.js';
+import { mailerFor } from '../src/mail/smtp.js';
 import { ADMIN_HELP } from '../src/ops/admin.js';
 
 const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
@@ -45,4 +47,51 @@ test('the lines the guide quotes from the operator\'s command are the ones the c
   ]) expect([line, guide.includes(line), source.includes(line)]).toEqual([line, true, true]);
   expect(source).toContain('is left paused: restore it with "restore ${a.id}"');
   expect(guide).toContain('is left paused: restore it with "restore <account id>"');
+});
+
+test('the helper the guide gives for looking at a customer\'s copy leaves nothing live: no mail, no payment provider, this machine only, other database and files', () => {
+  const guide = read('docs/deploy.md');
+  const helper = /^slscratch\(\) \{ slrun sh -c '([^']+)' sh "\$@"; \}$/m.exec(guide);
+  expect(helper, 'the guide defines slscratch').not.toBeNull();
+  const live = {
+    DATABASE_URL: 'postgres://shortline:a-long-real-password@db.internal:5432/shortline', PUBLIC_URL: 'https://app.shortline.farm', FILES_DIR: '/var/lib/shortline/files',
+    SMTP_URL: 'smtp://user:pass@smtp.mailer.net:587', MAIL_FROM: 'hello@shortline.farm', TRUST_PROXY: '1', PAYMENTS: 'stripe',
+    STRIPE_SECRET_KEY: 'sk_live_1', STRIPE_WEBHOOK_SECRET: 'whsec_1', STRIPE_PRICE_STARTER: 'price_s', STRIPE_PRICE_FARM: 'price_f', STRIPE_PRICE_OPERATION: 'price_o',
+  };
+  // What the shell does with the helper's assignments, in order, over the environment file's.
+  const before = helper![1]!.split(' exec ')[0]!;
+  const env: Record<string, string> = { ...live };
+  for (const m of before.matchAll(/([A-Z_]+)=("[^"]*"|\S*)/g)) {
+    env[m[1]!] = m[2]!.replace(/^"|"$/g, '').replace('${DATABASE_URL%/*}', live.DATABASE_URL.slice(0, live.DATABASE_URL.lastIndexOf('/')));
+  }
+  const config = loadConfig(env);
+  expect(config).toMatchObject({ devMode: true, payments: 'standin', stripe: null, smtpUrl: null, mailFrom: null, host: '127.0.0.1', port: 3001, publicUrl: 'http://localhost:3001' });
+  // Mail is printed, never handed to a server.
+  expect(mailerFor(config)).toBeInstanceOf(ConsoleMailer);
+  expect(config.databaseUrl).toBe('postgres://shortline:a-long-real-password@db.internal:5432/shortline_scratch');
+  expect(config.filesDir).not.toBe(loadConfig(live).filesDir);
+  // Without the development setting a server would not even start on these (the standin provider and no mail are refused), which is why it is there.
+  expect(loadConfig({ ...env, SHORTLINE_DEV: '' }).devMode).toBe(false);
+  // And what the guide says it does is what the guide's other lines say of it.
+  expect(guide).toContain('slscratch npm run start -w server');
+  const part = guide.slice(guide.indexOf('### Looking at one account'), guide.indexOf('### Putting a deleted account back'));
+  expect(part).not.toMatch(/--to shortline(\s|$)/);
+  expect([...part.matchAll(/npm run start/g)]).toHaveLength(2);
+  expect(part.match(/^\s*(slrun|sudo)[^\n]*npm run start/gm)).toBeNull();
+});
+
+test('the log lines the guide tells the owner to look for are the ones the server writes, and the container listens beyond its own address', () => {
+  const guide = read('docs/deploy.md');
+  const source = `${read('server/src/billing/service.ts')}\n${read('server/src/billing/clock.ts')}\n${read('server/src/mail/queue.ts')}`;
+  for (const line of [
+    'one active subscription replaced another; the old one may still be billing',
+    'a subscription has a price that is no plan of ours',
+    'the billing clock could not see to an account',
+    'a delivery from the payment provider found no account and was given up',
+    'a delivery from the payment provider could not be applied and was given up',
+    'mail given up',
+  ]) expect([line, guide.includes(line), source.includes(line)]).toEqual([line, true, true]);
+  expect(read('Dockerfile')).toMatch(/^ENV .*\bHOST=0\.0\.0\.0\b/m);
+  expect(read('compose.prod.yml')).toContain('"127.0.0.1:3000:3000"');
+  expect(read('deploy/Caddyfile')).toMatch(/Strict-Transport-Security[\s\S]*X-Content-Type-Options[\s\S]*X-Frame-Options/);
 });

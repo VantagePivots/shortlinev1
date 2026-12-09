@@ -1,4 +1,4 @@
-# Written and not built: there was no Docker daemon where this file was written. See docs/deploy.md, "What is provided and not proven".
+# This file has not been built or run: see docs/deploy.md, section 9.
 # Start it with: docker compose --env-file /etc/shortline/env -f compose.prod.yml up -d --build
 # /etc/shortline/env is the file docs/deploy.md describes, with two differences: DATABASE_URL names the host db
 # (postgres://shortline:<password>@db:5432/shortline) and the file also has POSTGRES_PASSWORD, the same password.
