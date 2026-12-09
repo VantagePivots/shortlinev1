@@ -367,6 +367,8 @@ export async function backupAccount(o: BackupOptions): Promise<{ dir: string; ma
     await syncTree(partial);
     await rename(partial, dir);
     await syncPath(accountDir);
+    // The folder that holds the account's folder gains an entry when this is the account's first backup.
+    await syncPath(o.outDir);
     return { dir, manifest };
   } catch (err) {
     await rm(partial, { recursive: true, force: true });

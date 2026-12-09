@@ -34,6 +34,8 @@ test('a backup is on the disk, not only in the machine\'s memory, before it is r
     // And the folders: the backup's own, and the account's, which holds its name.
     const dirs = flushed.paths.map((p) => relative(out, p));
     expect(dirs.some((p) => p === o.accountId), 'the account folder').toBe(true);
+    // And the folder that holds the account's folder, whose new entry the first backup of an account makes.
+    expect(dirs.includes(''), 'the folder the backups are in').toBe(true);
     expect((await readdir(join(out, o.accountId))).length).toBe(1);
     expect(dir.startsWith(out)).toBe(true);
   } finally {
