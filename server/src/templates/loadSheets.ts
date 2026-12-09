@@ -13,6 +13,7 @@ export const loadSheets: TemplateDef = {
         { name: 'Inventory (lb)', type: 'number' },
         { name: 'Loads', type: 'rollup', from: 'loads', link: 'Farm unit', fn: 'count' },
         { name: 'Net hauled (lb)', type: 'rollup', from: 'loads', link: 'Farm unit', fn: 'sum', field: 'Net (lb)' },
+        { name: 'Net hauled (tons)', type: 'formula', formula: 'round([Net hauled (lb)] / 2000, 2)' },
       ],
       examples: [
         { key: 'north', values: { Name: 'North 40', Acres: '40' } },
@@ -34,6 +35,7 @@ export const loadSheets: TemplateDef = {
         { name: 'Gross (lb)', type: 'number' },
         { name: 'Tare (lb)', type: 'number' },
         { name: 'Net (lb)', type: 'formula', formula: '[Gross (lb)] - [Tare (lb)]' },
+        { name: 'Net (tons)', type: 'formula', formula: 'round([Net (lb)] / 2000, 2)' },
         { name: 'Notes', type: 'text' },
         { name: 'Ticket photo', type: 'attachment' },
       ],
@@ -47,18 +49,18 @@ export const loadSheets: TemplateDef = {
   forms: [
     { table: 'loads', name: 'Load entry', fields: [
       { field: 'Farm unit', keep: true }, { field: 'Crop', keep: true }, { field: 'Truck', keep: true }, { field: 'Ticket' },
-      { field: 'Gross (lb)', required: true }, { field: 'Tare (lb)' }, { field: 'Net (lb)' }, { field: 'Ticket photo' },
+      { field: 'Gross (lb)', required: true }, { field: 'Tare (lb)' }, { field: 'Net (lb)' }, { field: 'Net (tons)' }, { field: 'Ticket photo' },
       { field: 'Date', hidden: true, default: 'today' },
     ] },
   ],
   reports: [
     { table: 'loads', name: 'Loads this month by farm unit', home: true, kind: 'summary',
       conditions: [{ field: 'Date', op: 'is', value: { period: 'thisMonth' } }],
-      groups: [{ field: 'Farm unit' }], values: [{ field: 'Net (lb)', fn: 'sum' }, { field: 'Net (lb)', fn: 'avg' }], chart: { type: 'bar', value: 1 } },
+      groups: [{ field: 'Farm unit' }], values: [{ field: 'Net (lb)', fn: 'sum' }, { field: 'Net (lb)', fn: 'avg' }, { field: 'Net (tons)', fn: 'sum' }], chart: { type: 'bar', value: 1 } },
     { table: 'loads', name: 'Loads by month', home: true, kind: 'summary',
       groups: [{ field: 'Date', bucket: 'month' }], values: [{ field: 'Net (lb)', fn: 'sum' }], chart: { type: 'line', value: 1 } },
     { table: 'loads', name: 'Loads by crop', home: true, kind: 'summary',
-      groups: [{ field: 'Crop' }], values: [{ field: 'Net (lb)', fn: 'sum' }], chart: { type: 'pie', value: 1 } },
+      groups: [{ field: 'Crop' }], values: [{ field: 'Net (lb)', fn: 'sum' }, { field: 'Net (tons)', fn: 'sum' }], chart: { type: 'pie', value: 1 } },
     { table: 'loads', name: 'Loads this month', home: true, kind: 'list',
       conditions: [{ field: 'Date', op: 'is', value: { period: 'thisMonth' } }],
       columns: ['Ticket', 'Date', 'Farm unit', 'Crop', 'Truck', 'Gross (lb)', 'Tare (lb)', 'Net (lb)', 'Ticket photo'],

@@ -24,7 +24,7 @@ export const HOME = {
   templatesHeading: 'Start from a template',
   templatesIntro: 'Three examples of what people build, each ready to open and change.',
   templates: [
-    { name: 'Load sheets', text: 'A load entered from the cab in a few taps, with net weights totalled by farm unit.', picture: '/site/load-sheets.png', alt: 'The Load sheets template on a phone' },
+    { name: 'Load sheets', text: 'A load entered from the cab in a few taps, with net weights kept in pounds and shown in tons, totalled by farm unit.', picture: '/site/load-sheets.png', alt: 'The Load sheets template on a phone' },
     { name: 'Equipment and work orders', text: 'Every machine with its work orders: what is open, what is overdue, and what each one cost.', picture: '/site/equipment.png', alt: 'The Equipment and work orders template on a phone' },
     { name: 'Farm units and yield', text: 'Each farm unit with what it yielded, totalled by unit and by crop.', picture: '/site/farm-units.png', alt: 'The Farm units and yield template on a phone' },
   ],
