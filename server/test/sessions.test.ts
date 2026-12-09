@@ -26,3 +26,34 @@ test('a session in use is renewed once a day, with its cookie; one left alone fo
   await h.pool.query("update core.sessions set expires_at = now() - interval '1 second'");
   expect((await me()).statusCode).toBe(401);
 });
+
+test('a session that was renewed still ends at sign-out, at a change of password elsewhere and at a reset', async () => {
+  const h = await makeHarness();
+  const o = await h.signUpVerified('dana@example.com');
+  const login = async () => String((await h.app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'dana@example.com', password: 'correct horse 1' } })).headers['set-cookie']).split(';')[0]!;
+  const me = (cookie: string) => h.app.inject({ method: 'GET', url: '/api/me', headers: { cookie } });
+  /** A device whose session is two days old and has just been renewed by a request. */
+  const renewedDevice = async () => {
+    const cookie = await login();
+    await h.pool.query("update core.sessions set expires_at = expires_at - interval '2 days' where user_id = $1", [o.userId]);
+    expect(String((await me(cookie)).headers['set-cookie'])).toContain('Max-Age=2592000');
+    return cookie;
+  };
+  // Sign-out.
+  const phone = await renewedDevice();
+  expect((await h.app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie: phone } })).statusCode).toBe(204);
+  expect((await me(phone)).statusCode).toBe(401);
+  // A change of password from another device.
+  const tablet = await renewedDevice();
+  expect((await h.app.inject({ method: 'POST', url: '/api/account/password', headers: { cookie: o.cookie }, payload: { current: 'correct horse 1', password: 'a new long password' } })).statusCode).toBe(204);
+  expect([(await me(tablet)).statusCode, (await me(o.cookie)).statusCode]).toEqual([401, 200]);
+  // A reset from a link.
+  const laptop = String((await h.app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'dana@example.com', password: 'a new long password' } })).headers['set-cookie']).split(';')[0]!;
+  await h.pool.query("update core.sessions set expires_at = expires_at - interval '2 days' where user_id = $1", [o.userId]);
+  expect(String((await me(laptop)).headers['set-cookie'])).toContain('Max-Age=2592000');
+  await h.app.inject({ method: 'POST', url: '/api/auth/forgot', payload: { email: 'dana@example.com' } });
+  const token = new URL((await h.sentTo('dana@example.com')).text.match(/https?:\S+/)![0]).searchParams.get('token');
+  expect((await h.app.inject({ method: 'POST', url: '/api/auth/reset', payload: { token, password: 'a third long password' } })).statusCode).toBe(204);
+  expect([(await me(laptop)).statusCode, (await me(o.cookie)).statusCode]).toEqual([401, 401]);
+  expect((await h.pool.query('select count(*)::int as n from core.sessions')).rows[0].n).toBe(0);
+});
