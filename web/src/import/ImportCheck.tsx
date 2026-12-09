@@ -440,7 +440,7 @@ function CheckShell({ view, focusHeading, unread }: CheckShellProps) {
         ) : null}
         {noRoom ? (
           <div className="import-alert">
-            <p role="alert" className="form-alert">{importRoomText(check.ready, check.room)}</p>
+            <p role="alert" className="form-alert">{importRoomText(check.ready, check.room ?? 0)}</p>
             {/* The alert stays through the check, so its button stays too: held, and still holding focus. */}
             <button type="button" onClick={() => void checkAgain()} {...holdProps(held)}>Check again</button>
           </div>
