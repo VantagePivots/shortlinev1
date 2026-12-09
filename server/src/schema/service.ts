@@ -10,7 +10,9 @@
 //   9. core.automations rows, in id order, then core.automation_runs rows, then core.automation_effects rows;
 //  10. core.example_records rows;
 //  11. core.billing, the account's row, last of all of the rows above; after it come only a notice row (core.billing_notices)
-//      and a mail row (core.mail), which nothing else locks, so they close no cycle with the rows above.
+//      and a mail row (core.mail), which nothing else locks, so they close no cycle with the rows above. The operator's
+//      delete-account is the one call that takes this row after it has dropped the account's tables, and then deletes the
+//      account's own row (see the last paragraph).
 // Taking them in any other order lets two calls deadlock. Each call re-checks, after taking its locks, that the table
 // or field still belongs to the caller's app; one that finds its app or table gone answers not_found. A design call
 // given a client inside a transaction joins it and inherits the caller's lock order, its locks added to those the

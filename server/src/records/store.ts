@@ -336,7 +336,11 @@ export interface BulkAdd extends BulkCheck {
    * (`reserve`), so the account's billing row is held only for the moment before the commit.
    */
   add(client: PoolClient, inputs: readonly Record<string, unknown>[]): Promise<string[]>;
-  /** How many records `add` has written through this object: what the transaction that holds them counts with `reserve` before it commits. */
+  /**
+   * How many records `add` has written through this object: what the transaction that holds them counts with `reserve`
+   * before it commits. One object counts one transaction's adds: when that transaction rolls back, the adds it kept
+   * count stays, so an object is not used for a second transaction.
+   */
   readonly added: number;
   /** For the owner of the transaction to call once it has committed: tells the watcher when `add` queued any run. */
   committed(): void;
