@@ -44,7 +44,7 @@ export function ForgotPage() {
   }
 
   return (
-    <Page title="Forgot your password" headingRef={heading}>
+    <Page panel title="Forgot your password" headingRef={heading}>
       <div className="auth-page">
         {/* There from the start, so its words are read out when they come. */}
         <p role="status">{sent ? AUTH_MESSAGES.forgotSent : null}</p>

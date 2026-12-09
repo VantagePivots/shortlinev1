@@ -1,44 +1,68 @@
+/* Tokens. The public pages' style (site/site.css) repeats the ones it uses. */
 :root {
-  --ink: #17202a;
-  --muted: #4a5561;
+  --dusk: #232833;
+  --night: #1a1e27;
+  --wheat: #e3b35a;
+  --wheat-deep: #c9973b;
+  --ground: #f2f3f1;
   --paper: #ffffff;
-  --ground: #f2f4f6;
-  --line: #8a95a1;
-  --accent: #0b5cad;
+  --ink: #1f232b;
+  --muted: #555c6a;
+  --line: #848c99;
+  --rule: #d9dce1;
+  --link: #2d4a7a;
+  --focus: #8a6417;
+  --on-dusk: #c5cad3;
+  --accent: #232833;
   --accent-ink: #ffffff;
   --danger: #a4161a;
   --danger-bg: #fdeceb;
+  --tint: #f7f3e8;
   --tap: 48px;
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --serif: Marcellus, Georgia, 'Times New Roman', serif;
+  font-family: 'Libre Franklin Variable', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
   font-size: 16px;
-  line-height: 1.45;
+  line-height: 1.5;
   color: var(--ink);
 }
 
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--ground); }
+h1, h2, h3 { line-height: 1.15; }
+a { color: var(--link); text-decoration: underline; text-underline-offset: 0.2em; }
 main { max-width: 640px; margin: 0 auto; padding: 16px; }
 
-:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 
+/* The band: dusk, at least 56 px tall, wheat for the one accent. Its focus ring is wheat. */
 .topbar {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 8px 16px; background: var(--ink); color: var(--paper);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px;
+  min-height: 56px; padding: 4px 16px; background: var(--dusk); color: #ffffff;
 }
-.brand { color: var(--paper); font-weight: 700; font-size: 1.25rem; text-decoration: none; min-height: var(--tap); display: inline-flex; align-items: center; }
+.topbar :focus-visible { outline-color: var(--wheat); }
+.brand { color: #ffffff; text-decoration: none; min-height: var(--tap); display: inline-flex; align-items: center; }
+.brand-line { display: inline-flex; align-items: baseline; gap: 10px; }
+.mark { flex: none; width: 32px; height: 24px; fill: var(--wheat); }
+.wordmark { font-family: var(--serif); font-weight: 400; font-synthesis: none; font-size: 22px; line-height: 1.15; letter-spacing: 0.02em; }
 .who { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .account-line {
   display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px;
-  padding: 4px 16px; border-bottom: 4px solid var(--accent); background: #e8f0f9; color: var(--ink); overflow-wrap: anywhere;
+  padding: 4px 16px; border-bottom: 1px solid var(--rule); border-left: 4px solid var(--wheat-deep); background: var(--tint); color: var(--ink); overflow-wrap: anywhere;
 }
 .account-line:empty { padding: 0; border: 0; }
 .account-line > p { flex: 1 1 20em; min-width: 0; margin: 0; padding: 8px 0; }
-.account-line > a { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--accent); font-weight: 600; }
-.account-line[data-tone='warn'] { border-color: #8a5300; background: #fff3d9; }
-.account-line[data-tone='stop'] { border-color: var(--danger); background: var(--danger-bg); }
+.account-line > a { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--link); font-weight: 600; }
+.account-line[data-tone='warn'] { border-left-color: #8a5300; background: #fff3d9; }
+.account-line[data-tone='stop'] { border-left-color: var(--danger); background: var(--danger-bg); }
 @media print { .account-line { display: none !important; } }
-.who > a { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--paper); font-weight: 600; }
+.who > a { display: inline-flex; align-items: center; min-height: var(--tap); color: #ffffff; font-weight: 500; border-bottom: 2px solid transparent; }
+.who > a:hover { text-decoration-thickness: 2px; }
+.who > a[aria-current] { border-bottom-color: var(--wheat); }
 .who > a, .who > button { flex: none; white-space: nowrap; }
+/* The sign-in family of pages: the heading above one narrow paper panel. */
+.page-panel { max-width: 26rem; }
+.panel-body { padding: 16px; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; overflow-wrap: anywhere; }
+.panel-body > :last-child { margin-bottom: 0; }
 .account-page { overflow-wrap: anywhere; }
 .account-page section { margin-bottom: 24px; }
 .account-page p { margin: 0 0 12px; }
@@ -51,34 +75,41 @@ main { max-width: 640px; margin: 0 auto; padding: 16px; }
 .auth-page { overflow-wrap: anywhere; }
 .auth-page [role='status']:empty, .members-status:empty { margin: 0; }
 .auth-page > .button, .auth-page > button { width: 100%; margin-bottom: 16px; }
-.auth-link { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--accent); font-weight: 600; }
+.auth-link { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--link); font-weight: 500; }
 .member-actions { flex-wrap: wrap; margin-top: 4px; }
 .members-status { overflow-wrap: anywhere; }
 .account { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-h1 { font-size: 1.5rem; margin: 8px 0 16px; }
-h2 { font-size: 1.2rem; margin: 0 0 12px; }
+h1 { font-family: var(--serif); font-weight: 400; font-synthesis: none; font-size: 32px; margin: 8px 0 16px; }
+h2 { font-size: 20px; font-weight: 600; margin: 0 0 12px; }
+h3 { font-weight: 600; }
+.report-table, .grid, .tile-groups, .report-totals, .report-count, .group-count, .summary-table, .chart-svg, .file-size, .report-cards dd, .people-list, .run-when { font-variant-numeric: tabular-nums; }
 
 .field { margin-bottom: 16px; }
-.field label, .field-caption { display: block; font-weight: 600; margin-bottom: 4px; }
+.field label, .field-caption { display: block; font-weight: 500; margin-bottom: 4px; }
 input[type='text'], input[type='email'], input[type='password'], input[type='search'], input:not([type]) {
   display: block; width: 100%; min-height: var(--tap); padding: 8px 12px;
   font: inherit; font-size: 16px; color: var(--ink); background: var(--paper);
-  border: 2px solid var(--line); border-radius: 6px;
+  border: 1px solid var(--line); border-radius: 6px;
 }
 input[aria-invalid='true'] { border-color: var(--danger); }
-.field-error { color: var(--danger); font-weight: 600; margin: 4px 0 0; }
-.form-alert { color: var(--danger); background: var(--danger-bg); border-left: 4px solid var(--danger); padding: 8px 12px; margin: 0 0 16px; font-weight: 600; }
+.field-error { color: var(--danger); font-weight: 500; margin: 4px 0 0; }
+.form-alert { color: var(--danger); background: var(--danger-bg); border-left: 4px solid var(--danger); padding: 8px 12px; margin: 0 0 16px; font-weight: 500; }
 .hint, .aside { color: var(--muted); margin: 0 0 16px; }
 
 button, .button {
   display: inline-flex; align-items: center; justify-content: center;
-  min-height: var(--tap); padding: 8px 16px; font: inherit; font-size: 16px; font-weight: 600;
-  color: var(--ink); background: var(--paper); border: 2px solid var(--ink); border-radius: 6px;
+  min-height: var(--tap); padding: 8px 16px; font: inherit; font-size: 16px; font-weight: 500;
+  color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 6px;
   cursor: pointer; text-decoration: none;
 }
-.topbar button { color: var(--paper); background: transparent; border-color: var(--paper); }
+button:hover, .button:hover { background: var(--ground); }
 button.primary, .button.primary { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+button.primary:hover, .button.primary:hover { background: var(--night); border-color: var(--night); }
+.topbar button { color: #ffffff; background: transparent; border-color: #ffffff; }
+.topbar button:hover { background: var(--night); }
+.topbar button.primary, .topbar .button.primary { color: var(--ink); background: var(--wheat); border-color: var(--wheat); }
+.topbar button.primary:hover, .topbar .button.primary:hover { background: var(--wheat-deep); border-color: var(--wheat-deep); }
 button:disabled { opacity: 0.55; cursor: not-allowed; }
 /*
  * A held control (`aria-disabled` through `holdProps`, which keeps focus) looks held on every page: a button, a link drawn
@@ -87,21 +118,22 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 :is(button, .button):not([role='tab'], [role='menuitem'], [aria-current])[aria-disabled='true'],
 :is(select, input)[aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 form > button[type='submit'] { width: 100%; }
+.page > .button + .button { margin-left: 12px; }
 .actions { display: flex; gap: 12px; }
 
 .cards { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 12px; }
 .card {
   display: flex; align-items: center; min-height: 72px; padding: 16px;
-  font-size: 1.15rem; font-weight: 700; color: var(--ink); background: var(--paper);
-  border: 2px solid var(--ink); border-radius: 8px; text-decoration: none; overflow-wrap: anywhere;
+  font-size: 18px; font-weight: 500; color: var(--ink); background: var(--paper);
+  border: 1px solid var(--rule); border-radius: 8px; text-decoration: none; overflow-wrap: anywhere;
 }
-.card:hover { border-color: var(--accent); color: var(--accent); }
+.card:hover { border-color: var(--dusk); text-decoration: underline; text-underline-offset: 0.2em; }
 
-.panel { margin-top: 24px; padding: 16px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+.panel { margin-top: 24px; padding: 16px; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; }
 .members { list-style: none; margin: 0 0 16px; padding: 0; }
-.members li { padding: 12px 0; border-bottom: 1px solid var(--line); }
-.member-email { margin: 0 0 4px; font-weight: 600; overflow-wrap: anywhere; }
-.badge { margin-left: 8px; padding: 2px 8px; font-size: 0.85rem; color: var(--ink); background: var(--ground); border: 1px solid var(--line); border-radius: 999px; }
+.members li { padding: 12px 0; border-bottom: 1px solid var(--rule); }
+.member-email { margin: 0 0 4px; font-weight: 500; overflow-wrap: anywhere; }
+.badge { margin-left: 8px; padding: 2px 8px; font-size: 14px; color: var(--ink); background: var(--ground); border: 1px solid var(--line); border-radius: 999px; }
 .member-email .badge { overflow-wrap: normal; white-space: nowrap; }
 .checks { display: grid; }
 .check { display: flex; align-items: center; gap: 12px; min-height: var(--tap); }
@@ -116,7 +148,7 @@ form > button[type='submit'] { width: 100%; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 main:has(.page.wide) { max-width: 1200px; }
 .page.wide { min-width: 0; }
-.back { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--accent); font-weight: 600; }
+.back { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--link); font-weight: 500; }
 .title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .title-row h1 { overflow-wrap: anywhere; }
 .toolbar { flex-wrap: wrap; margin-bottom: 16px; }
@@ -127,67 +159,68 @@ button.danger { color: var(--danger); border-color: var(--danger); }
 select, textarea {
   display: block; width: 100%; min-height: var(--tap); padding: 8px 12px;
   font: inherit; font-size: 16px; color: var(--ink); background: var(--paper);
-  border: 2px solid var(--line); border-radius: 6px;
+  border: 1px solid var(--line); border-radius: 6px;
 }
 input[type='date'], input[type='number'] {
   display: block; width: 100%; min-height: var(--tap); padding: 8px 12px;
   font: inherit; font-size: 16px; color: var(--ink); background: var(--paper);
-  border: 2px solid var(--line); border-radius: 6px;
+  border: 1px solid var(--line); border-radius: 6px;
 }
 select[aria-invalid='true'], textarea[aria-invalid='true'], input[type='date'][aria-invalid='true'] { border-color: var(--danger); }
 
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 10; display: flex; align-items: flex-start; justify-content: center;
-  padding: 16px; overflow-y: auto; background: rgba(23, 32, 42, 0.6);
+  padding: 16px; overflow-y: auto; background: rgba(35, 40, 51, 0.6);
 }
-.modal { width: 100%; max-width: 440px; margin-top: 8vh; padding: 16px; background: var(--paper); border: 2px solid var(--ink); border-radius: 8px; }
+.modal { width: 100%; max-width: 440px; margin-top: 8vh; padding: 16px; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; }
 .modal h2 { overflow-wrap: anywhere; }
 .modal button { min-height: var(--tap); }
 .menu-list { display: grid; gap: 8px; margin-bottom: 16px; }
-.menu-list button[aria-pressed='true'] { background: var(--ink); color: var(--paper); }
+.menu-list button[aria-pressed='true'] { background: var(--dusk); border-color: var(--dusk); color: #ffffff; }
 .menu-list .menu-note { margin: 0; padding: 8px 0; color: var(--muted); overflow-wrap: anywhere; }
 
 .grid-wrap { margin-bottom: 16px; }
 .grid-alert { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 /* Positioned so hidden helper text inside the box cannot stretch the page sideways. */
-.grid-scroll { position: relative; max-width: 100%; overflow-x: auto; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+.grid-scroll { position: relative; max-width: 100%; overflow-x: auto; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; }
 .grid { border-collapse: separate; border-spacing: 0; width: 100%; }
-.grid th, .grid td { padding: 4px 8px; text-align: left; vertical-align: top; background: var(--paper); border-bottom: 1px solid var(--line); }
-.grid th { min-width: 160px; background: var(--ground); }
+.grid th, .grid td { padding: 4px 8px; text-align: left; vertical-align: top; background: var(--paper); border-bottom: 1px solid var(--rule); }
+.grid th { min-width: 160px; font-weight: 600; background: var(--ground); border-bottom: 2px solid var(--ink); }
+.grid tbody tr:hover td { background: var(--tint); }
 .grid .open-col { width: 56px; min-width: 56px; text-align: center; vertical-align: middle; }
-.grid td.open-col a { display: inline-flex; align-items: center; justify-content: center; min-width: 48px; min-height: var(--tap); color: var(--accent); font-weight: 600; }
+.grid td.open-col a { display: inline-flex; align-items: center; justify-content: center; min-width: 48px; min-height: var(--tap); color: var(--link); font-weight: 500; }
 .head { display: flex; align-items: center; gap: 4px; }
 .head .sort { flex: 1; justify-content: flex-start; min-height: var(--tap); padding: 4px 8px; border-color: transparent; background: transparent; text-align: left; }
 .head-name { overflow-wrap: anywhere; }
 /* A field records are not sorted by: its name sits where the sort button's text would. */
 .head-plain { flex: 1; padding: 4px 10px; font-size: 16px; font-weight: 600; }
-.icon-button { flex: none; min-width: var(--tap); padding: 4px; border-color: transparent; background: transparent; font-size: 1.4rem; }
+.icon-button { flex: none; min-width: var(--tap); padding: 4px; border-color: transparent; background: transparent; font-size: 25px; }
 .cell { min-width: 140px; }
 .cell input[type='text'], .cell input[type='date'], .cell select { min-height: var(--tap); }
 .cell-check { width: 28px; height: 28px; margin: 0; }
 /* The grid's tick box is drawn 28 px; the label round it is a full tap square, so a tap beside the box still ticks it. */
 .cell-check-hit { display: inline-flex; align-items: center; justify-content: center; min-width: var(--tap); min-height: var(--tap); cursor: pointer; }
-.cell-error { margin: 2px 0 4px; font-size: 0.9rem; }
+.cell-error { margin: 2px 0 4px; font-size: 14px; }
 .cell-retry { margin-top: 4px; }
 /* After a conflict a cell takes no input until Reload, and looks it. */
 .cell-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 .cell input:disabled, .cell select:disabled { color: var(--muted); background: var(--ground); border-style: dashed; cursor: not-allowed; }
 .load-more { margin-top: 12px; }
-.saved { color: var(--accent); font-weight: 600; }
+.saved { color: var(--link); font-weight: 500; }
 .record-form { max-width: 640px; }
 /* Holds the record form's inputs and buttons so a version conflict can lock them all at once; it draws nothing itself. */
 fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 
 /* Under 640px the grid shows plain text in its own scrolling box with the first field pinned. The pinned cell holds the
    record's link, and a tap anywhere else in the row opens the record too. Nothing positioned spans a row. */
-.title-button { font: inherit; font-weight: 700; text-align: left; border-color: transparent; background: transparent; padding: 0 4px; min-height: var(--tap); overflow-wrap: anywhere; }
+.title-button { font: inherit; font-weight: 600; text-align: left; border-color: transparent; background: transparent; padding: 0 4px; min-height: var(--tap); overflow-wrap: anywhere; }
 .grid tr.tappable { cursor: pointer; }
-.record-link { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--accent); font-weight: 600; overflow-wrap: anywhere; }
+.record-link { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--link); font-weight: 500; overflow-wrap: anywhere; }
 /* A record name breaks between its words, not at a hyphen inside one; a word too wide for the cell still wraps. */
 .record-link .words { min-width: 0; }
 .record-link .word { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 @media (max-width: 639px) {
-  .grid th.pin, .grid td.pin { position: sticky; left: 0; z-index: 1; box-shadow: 2px 0 0 var(--line); }
+  .grid th.pin, .grid td.pin { position: sticky; left: 0; z-index: 1; border-right: 1px solid var(--rule); }
   .grid th, .grid td.pin { min-width: 150px; }
   .grid td { min-height: var(--tap); padding: 12px 8px; overflow-wrap: anywhere; }
   /* The link's 48 px tap height reaches into the cell padding so its text lines up with the other cells. */
@@ -197,13 +230,13 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 
 /* Link picker and calculated values */
 .grid td.calc { padding-top: 15px; overflow-wrap: anywhere; }
-.calculated { display: block; min-height: var(--tap); padding: 8px 12px; overflow-wrap: anywhere; background: var(--ground); border: 2px solid var(--line); border-radius: 6px; }
+.calculated { display: block; min-height: var(--tap); padding: 8px 12px; overflow-wrap: anywhere; background: var(--ground); border: 1px solid var(--line); border-radius: 6px; }
 .link-cell { min-width: 140px; }
 .grid td:has(.link-picker) { min-width: 240px; }
 /* Closed, the picker is one line as tall as an input, so a row with a link is no taller than the others. */
 .link-picker { display: flex; align-items: center; gap: 4px; min-height: var(--tap); }
 .link-picker > input[type='search'] { min-height: var(--tap); }
-.link-picker .link-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); font-weight: 600; }
+.link-picker .link-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--link); font-weight: 600; }
 /* The picker's own buttons stay as tall as an input (48 px), so a grid line with a link is no taller than the others. */
 .link-picker > button { flex: none; min-height: var(--tap); padding: 4px 8px; }
 .link-cell > button { margin-top: 4px; }
@@ -220,7 +253,7 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 /* Fixed to the screen so the grid's scrolling box cannot clip the list; the script sets its left, top or bottom, width and height. */
 .link-results {
   position: fixed; z-index: 20; overflow-y: auto; padding: 4px;
-  background: var(--paper); border: 2px solid var(--ink); border-radius: 6px; box-shadow: 0 4px 12px rgba(23, 32, 42, 0.25);
+  background: var(--paper); border: 1px solid var(--line); border-radius: 6px;
 }
 .link-results ul { list-style: none; margin: 0; padding: 0; }
 .link-results li button { width: 100%; justify-content: flex-start; text-align: left; border-color: transparent; overflow-wrap: anywhere; }
@@ -232,7 +265,7 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 .linked-section { margin-bottom: 24px; }
 .linked-section h2 { overflow-wrap: anywhere; }
 .linked-list { list-style: none; margin: 0 0 8px; padding: 0; }
-.linked-list li { border-bottom: 1px solid var(--line); }
+.linked-list li { border-bottom: 1px solid var(--rule); }
 .linked-section .actions { flex-wrap: wrap; }
 /* A long table name with no spaces wraps inside its button instead of pushing the page sideways. */
 .linked-section .actions button { max-width: 100%; overflow-wrap: anywhere; }
@@ -244,38 +277,38 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 .formula-fields { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
 .formula-fields button { min-height: var(--tap); max-width: 100%; overflow-wrap: anywhere; text-align: left; }
 .formula-functions { margin-bottom: 16px; }
-.formula-functions summary { display: flex; align-items: center; gap: 8px; min-height: var(--tap); font-weight: 600; cursor: pointer; list-style: none; }
+.formula-functions summary { display: flex; align-items: center; gap: 8px; min-height: var(--tap); font-weight: 500; cursor: pointer; list-style: none; }
 .formula-functions summary::-webkit-details-marker { display: none; }
 .formula-functions summary::before { content: '\25B8'; content: '\25B8' / ''; flex: none; }
 .formula-functions[open] summary::before { content: '\25BE'; content: '\25BE' / ''; }
 .formula-functions ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
 .formula-functions li { overflow-wrap: anywhere; }
-.formula-functions code { font-weight: 700; overflow-wrap: anywhere; }
+.formula-functions code { font-weight: 500; overflow-wrap: anywhere; }
 
 /* Filling in a form: one column at every width, labels above inputs, every control a full tap tall with 16 px text so a
    phone does not zoom in. Nothing is wider than the screen; button groups wrap. */
 .form-page { max-width: 640px; }
 .form-page h1 { margin-top: 0; overflow-wrap: anywhere; }
-.form-table { margin: 0; color: var(--muted); font-weight: 600; overflow-wrap: anywhere; }
+.form-table { margin: 0; color: var(--muted); font-weight: 500; overflow-wrap: anywhere; }
 .form-page > .saved { margin: 0 0 8px; min-height: 1.45em; }
 .form-fill { max-width: 640px; min-width: 0; }
 .form-fill .cell, .form-fill .link-cell { min-width: 0; }
 .form-fill input, .form-fill select { min-height: var(--tap); max-width: 100%; min-width: 0; font-size: 16px; }
 .form-fill button { min-height: var(--tap); font-size: 16px; }
 .form-fill .field-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-bottom: 4px; }
-.form-fill .field-label { display: inline; margin: 0; font-weight: 600; overflow-wrap: anywhere; }
-.required-mark { padding: 0 8px; font-size: 0.9rem; font-weight: 600; color: var(--ink); border: 1px solid var(--line); border-radius: 999px; }
+.form-fill .field-label { display: inline; margin: 0; font-weight: 500; overflow-wrap: anywhere; }
+.required-mark { padding: 0 8px; font-size: 14px; font-weight: 600; color: var(--ink); border: 1px solid var(--rule); border-radius: 999px; }
 .choice-group { display: flex; flex-wrap: wrap; gap: 8px; }
 .choice-group button { min-width: var(--tap); max-width: 100%; overflow-wrap: anywhere; text-align: left; border-color: var(--line); }
 /* The chosen button is filled and carries a tick, so the choice does not rest on colour alone. */
-.choice-group button[aria-pressed='true'] { color: var(--paper); background: var(--ink); border-color: var(--ink); }
+.choice-group button[aria-pressed='true'] { color: #ffffff; background: var(--dusk); border-color: var(--dusk); }
 .choice-group button[aria-pressed='true']::before { content: '\2713'; content: '\2713' / ''; margin-right: 6px; }
 .choice-group + .cell-error { margin-top: 4px; }
 .form-fill > button[type='submit'] { margin-top: 8px; }
 .form-fill .form-actions { margin-top: 8px; flex-wrap: wrap; }
 /* A failed save's message sits right above the buttons that were pressed. */
 .save-alert { margin: 16px 0 8px; }
-.save-alert:focus { outline: 3px solid var(--ink); outline-offset: 2px; }
+.save-alert:focus { outline: 3px solid var(--focus); outline-offset: 2px; }
 .tap { min-height: var(--tap); }
 /* While a form's save is out its controls keep focus but take nothing, and look it. */
 .form-fill input[readonly] { background: var(--ground); }
@@ -288,20 +321,20 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
 .form-design input[readonly] { background: var(--ground); }
 .design-lines { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 8px; }
 .design-lines > li { min-width: 0; }
-fieldset.design-line { min-width: 0; margin: 0; padding: 4px 8px 8px 12px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+fieldset.design-line { min-width: 0; margin: 0; padding: 4px 8px 8px 12px; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; }
 /* Floated, the name sits inside the box and wraps beside the two Move buttons. */
-.design-line legend { float: left; width: calc(100% - 2 * var(--tap) - 8px); padding: 12px 0 4px; font-weight: 700; overflow-wrap: anywhere; }
+.design-line legend { float: left; width: calc(100% - 2 * var(--tap) - 8px); padding: 12px 0 4px; font-weight: 600; overflow-wrap: anywhere; }
 .move-actions { float: right; display: flex; gap: 4px; }
-.move-actions .move { min-width: var(--tap); width: var(--tap); padding: 0; font-size: 1.25rem; }
+.move-actions .move { min-width: var(--tap); width: var(--tap); padding: 0; font-size: 20px; }
 .line-body { clear: both; padding-right: 4px; }
 .design-line .field { margin-bottom: 4px; }
 .design-line .check { gap: 10px; }
 .design-line .field label.check { display: flex; margin: 0; font-weight: 400; }
-.design-line .hint { margin: -8px 0 4px 34px; font-size: 0.9rem; }
+.design-line .hint { margin: -8px 0 4px 34px; font-size: 14px; }
 .design-line .line-body > .field-error { margin: 4px 0 0; }
 .design-actions .save-alert { margin: 0 0 8px; }
 /* Save stays in reach on a long list; the page's scroll padding follows the bar's height (set by the page). */
-.design-actions { position: sticky; bottom: 0; z-index: 2; margin: 0 -16px; padding: 8px 16px 12px; background: var(--ground); border-top: 2px solid var(--line); }
+.design-actions { position: sticky; bottom: 0; z-index: 2; margin: 0 -16px; padding: 8px 16px 12px; background: var(--ground); border-top: 1px solid var(--rule); }
 .design-actions .list-problem { margin: 0 0 8px; }
 .design-actions .list-problem:empty { margin: 0; }
 .design-actions button[type='submit'] { width: 100%; }
@@ -310,13 +343,13 @@ fieldset.design-line { min-width: 0; margin: 0; padding: 4px 8px 8px 12px; backg
 .forms-section { min-width: 0; margin-top: 24px; }
 .forms-section h2 { overflow-wrap: anywhere; }
 .form-list { list-style: none; margin: 0 0 16px; padding: 0; }
-.form-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.form-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
 .form-name { flex: 1 1 12rem; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .form-row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .forms-section .button, .forms-section button { min-height: var(--tap); }
 .form-card { flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; width: 100%; min-height: max(72px, var(--tap)); }
 .form-card span { max-width: 100%; overflow-wrap: anywhere; }
-.form-card .form-card-table { font-size: 0.95rem; font-weight: 400; color: var(--muted); }
+.form-card .form-card-table { font-size: 14px; font-weight: 400; color: var(--muted); }
 
 /* An attachment field: its files, each a 72 px thumbnail (or the word for its kind) with its name and size, then its
    uploads, then Add files. Lines wrap, names break anywhere, and every button is a full tap tall with 16 px text, so
@@ -326,12 +359,12 @@ fieldset.design-line { min-width: 0; margin: 0; padding: 4px 8px 8px 12px; backg
 .file-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; min-width: 0; }
 .file-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 /* The link draws no underline of its own, so its thumbnail and kind word carry none; the name inside it is underlined. */
-.file-open { display: flex; align-items: center; gap: 8px; flex: 1 1 12rem; min-width: 0; min-height: var(--tap); color: var(--accent); font-weight: 600; text-decoration: none; }
+.file-open { display: flex; align-items: center; gap: 8px; flex: 1 1 12rem; min-width: 0; min-height: var(--tap); color: var(--link); font-weight: 600; text-decoration: none; }
 .file-name { min-width: 0; overflow-wrap: anywhere; }
 .file-open .file-name { text-decoration: underline; }
 .upload-line > .file-name { flex: 1 1 12rem; font-weight: 600; }
-.file-thumb { flex: none; width: 72px; height: 72px; object-fit: cover; border: 1px solid var(--line); border-radius: 4px; background: var(--ground); }
-.file-mark { display: flex; align-items: center; justify-content: center; padding: 2px; color: var(--ink); font-size: 0.9rem; font-weight: 700; text-align: center; overflow-wrap: anywhere; }
+.file-thumb { flex: none; width: 72px; height: 72px; object-fit: cover; border: 1px solid var(--rule); border-radius: 4px; background: var(--ground); }
+.file-mark { display: flex; align-items: center; justify-content: center; padding: 2px; color: var(--ink); font-size: 14px; font-weight: 600; text-align: center; overflow-wrap: anywhere; }
 .file-size { color: var(--muted); white-space: nowrap; }
 .upload-status { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .upload-status.field-error { margin: 0; }
@@ -340,7 +373,7 @@ fieldset.design-line { min-width: 0; margin: 0; padding: 4px 8px 8px 12px; backg
 .attachments button { min-height: var(--tap); max-width: 100%; font-size: 16px; overflow-wrap: anywhere; }
 /* An attachment field's cell in the grid: two 40 px thumbnails and the count, wrapping inside the field's width. */
 .grid td.files { vertical-align: middle; }
-.grid-files { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; max-width: 100%; min-height: var(--tap); color: var(--accent); font-weight: 600; text-decoration: none; }
+.grid-files { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; max-width: 100%; min-height: var(--tap); color: var(--link); font-weight: 500; text-decoration: none; }
 .grid-files .file-thumb { width: 40px; height: 40px; }
 .grid-files .file-mark { font-size: 0.6rem; }
 /* As in the file list, the link draws no underline of its own: the count carries it, the kind word does not. */
@@ -352,7 +385,7 @@ a.grid-files .grid-files-count { text-decoration: underline; }
 
 /* A part of a design (a report's filter, its sorting, its groups): a box whose legend reads as its heading */
 fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
-.design-part > legend { padding: 0; margin: 0 0 8px; font-size: 1.25rem; font-weight: 700; overflow-wrap: anywhere; }
+.design-part > legend { padding: 0; margin: 0 0 8px; font-size: 20px; font-weight: 600; overflow-wrap: anywhere; }
 .design-part > .field-error { margin: 0 0 8px; }
 
 /* The filter builder: each condition's field, condition and value one under another on a phone, side by side from
@@ -361,7 +394,7 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .filter-builder { max-width: 100%; }
 .filter-builder select, .filter-builder input:not([type='checkbox']) {
   display: block; width: 100%; min-width: 0; max-width: 100%; min-height: var(--tap); padding: 8px 12px;
-  font: inherit; font-size: 16px; color: var(--ink); background: var(--paper); border: 2px solid var(--line); border-radius: 6px;
+  font: inherit; font-size: 16px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 6px;
 }
 .filter-builder button { min-height: var(--tap); max-width: 100%; font-size: 16px; overflow-wrap: anywhere; }
 .filter-builder .link-picker > button { flex: none; }
@@ -388,13 +421,13 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .report-page { min-width: 0; }
 .report-page h1, .report-page .back { overflow-wrap: anywhere; }
 .report-page .back { max-width: 100%; }
-.report-of { margin: 0; color: var(--muted); font-weight: 600; overflow-wrap: anywhere; }
+.report-of { margin: 0; color: var(--muted); font-weight: 500; overflow-wrap: anywhere; }
 .report-words { margin: 0 0 12px; overflow-wrap: anywhere; }
 /* The report page's actions in one line that wraps: Edit report, Print, and Export with its two files. The export's
    status line and its alert take lines of their own beneath them. */
 .report-actions { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; }
 .report-export { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.report-export-label { font-weight: 600; }
+.report-export-label { font-weight: 500; }
 .report-actions > .export-status, .report-actions > .form-alert { flex: 1 0 100%; min-width: 0; margin: 0; }
 .export-status { color: var(--muted); }
 /* An empty status line takes no room: out of the flow it makes no line of its own and adds no gap, yet it stays on the
@@ -405,36 +438,37 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .report-range:empty { margin: 0; }
 /* The report's totals near the top of its page, and in a tile. */
 .report-totals-block { margin: 0 0 12px; }
-.report-totals-block .report-count { margin: 0; font-weight: 700; }
+.report-totals-block .report-count { margin: 0; font-weight: 600; }
 .report-problems p { margin: 0 0 4px; }
 .report-problems ul { margin: 0; padding-left: 20px; }
 .report-problems li { overflow-wrap: anywhere; }
-.report-empty { padding: 16px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
-.report-scroll { max-width: 100%; overflow-x: auto; margin-bottom: 16px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+.report-empty { padding: 16px; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; }
+.report-scroll { max-width: 100%; overflow-x: auto; margin-bottom: 16px; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; }
 .report-table { border-collapse: collapse; width: 100%; }
-.report-table th, .report-table td { min-width: 8rem; max-width: 24rem; padding: 4px 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
-.report-table thead th { background: var(--ground); }
+.report-table th, .report-table td { min-width: 8rem; max-width: 24rem; padding: 4px 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; border-bottom: 1px solid var(--rule); }
+.report-table thead th { font-weight: 600; background: var(--ground); border-bottom: 2px solid var(--ink); }
+.report-table tbody tr:hover td { background: var(--tint); }
 .report-table .open-col { width: 56px; min-width: 56px; vertical-align: middle; }
-.report-table td.open-col a { display: inline-flex; align-items: center; justify-content: center; min-width: 48px; min-height: var(--tap); color: var(--accent); font-weight: 600; }
-.report-table .group-row th { max-width: none; padding-top: 16px; font-weight: 700; background: var(--ground); }
+.report-table td.open-col a { display: inline-flex; align-items: center; justify-content: center; min-width: 48px; min-height: var(--tap); color: var(--link); font-weight: 500; }
+.report-table .group-row th { max-width: none; padding-top: 16px; font-weight: 600; background: var(--ground); }
 .report-table .group-count { margin-left: 8px; font-weight: 400; color: var(--muted); }
 .summary-table td, .summary-table thead th:not(:first-child) { text-align: right; white-space: nowrap; overflow-wrap: normal; }
 .summary-table .level-2 th { padding-left: 24px; font-weight: 400; }
 .summary-table .cut-off td { padding-left: 24px; color: var(--muted); text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .total-row td { overflow-wrap: normal; }
-.total-row th, .total-row td { font-weight: 700; border-top: 2px solid var(--ink); }
+.total-row th, .total-row td { font-weight: 600; border-top: 2px solid var(--ink); }
 .report-table tfoot .total-row th, .report-table tfoot .total-row td { border-top-width: 4px; border-bottom: 0; }
 .report-cards { min-width: 0; }
 .report-group { min-width: 0; margin-bottom: 24px; }
 .report-group-head { margin-bottom: 8px; padding: 8px 12px; background: var(--paper); border-left: 4px solid var(--ink); }
 .report-group-head h2 { margin: 0; overflow-wrap: anywhere; }
 .report-group-head .group-count { margin: 0; color: var(--muted); }
-.report-totals { margin: 4px 0 0; padding: 0; list-style: none; font-weight: 700; overflow-wrap: anywhere; }
+.report-totals { margin: 4px 0 0; padding: 0; list-style: none; font-weight: 600; overflow-wrap: anywhere; }
 .record-cards { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .record-cards > li { min-width: 0; }
-.record-card { display: block; min-height: var(--tap); padding: 12px; color: var(--ink); background: var(--paper); border: 2px solid var(--line); border-radius: 8px; text-decoration: none; }
-.record-card:hover { border-color: var(--accent); }
-.record-card-name { display: block; color: var(--accent); font-weight: 700; text-decoration: underline; overflow-wrap: anywhere; }
+.record-card { display: block; min-height: var(--tap); padding: 12px; color: var(--ink); background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; text-decoration: none; }
+.record-card:hover { border-color: var(--link); }
+.record-card-name { display: block; color: var(--link); font-weight: 600; text-decoration: underline; overflow-wrap: anywhere; }
 .report-cards dl { margin: 8px 0 0; }
 .report-cards dl > div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 0 12px; padding: 2px 0; }
 .report-cards dt { font-weight: 600; color: var(--muted); overflow-wrap: anywhere; }
@@ -469,7 +503,7 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .report-design .report-line .line-remove { display: flex; justify-content: flex-end; margin-top: 4px; }
 .report-design .report-line .totals-fns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .report-design .totals-fns .check { font-weight: 400; }
-.report-preview > h2 { font-size: 1.25rem; margin: 0 0 8px; }
+.report-preview > h2 { font-size: 20px; margin: 0 0 8px; }
 .report-preview > button { margin-bottom: 8px; }
 .report-preview .report-range { margin: 0 0 8px; overflow-wrap: anywhere; }
 .report-preview .report-range:empty { margin: 0; }
@@ -483,11 +517,11 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 /* A chart: one drawing in a paper box, never wider than its own units or than the box it is in, so it fits a phone
    without scrolling sideways; its legend and what it left out beneath it. Grid lines and the zero line are thin and in
    the line colour, never a chart colour, so a black line or part is not taken for an axis. */
-.chart { width: fit-content; max-width: 100%; margin: 0 0 16px; padding: 12px; min-width: 0; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+.chart { width: fit-content; max-width: 100%; margin: 0 0 16px; padding: 12px; min-width: 0; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; }
 .chart-svg { display: block; max-width: 100%; height: auto; font-family: inherit; }
 .chart-svg text { fill: var(--ink); }
 .chart-svg .chart-tick { fill: var(--muted); }
-.chart-svg .chart-value { font-weight: 600; }
+.chart-svg .chart-value { font-weight: 500; }
 .chart-grid { stroke: var(--line); stroke-width: 1; opacity: 0.4; }
 .chart-zero { stroke: var(--line); stroke-width: 1; }
 .chart-slice { stroke: var(--paper); stroke-width: 1.5; }
@@ -498,7 +532,7 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .chart-legend li { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
 .chart-legend svg { flex: none; }
 .chart-note, .chart-none, .chart-words { margin: 8px 0 0; color: var(--muted); overflow-wrap: anywhere; }
-.chart-none { margin: 0 0 16px; padding: 12px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+.chart-none { margin: 0 0 16px; padding: 12px; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; }
 /* On a phone the box has no sides, so a narrow drawing (296 units) is drawn at its own size or larger in the 328 px of a
    360 px screen and in a tile 296 px inside: its text is never under 12 px. The legend and notes keep their own inset. */
 @media (max-width: 639px) {
@@ -516,11 +550,11 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .home-tiles .button, .home-tiles button, .app-reports button { min-height: var(--tap); }
 .tiles { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); }
 .tiles > li { min-width: 0; }
-.tile { min-width: 0; height: 100%; padding: 12px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+.tile { min-width: 0; height: 100%; padding: 12px; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; }
 .tile-loading { min-height: 400px; }
 @media (min-width: 640px) { .tile-loading { min-height: 420px; } }
-.tile h3 { margin: 0; font-size: 1.1rem; overflow-wrap: anywhere; }
-.tile h3 a { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--accent); }
+.tile h3 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
+.tile h3 a { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--link); }
 .tile .tile-table { margin: 0 0 8px; color: var(--muted); overflow-wrap: anywhere; }
 .tile .hint:empty { margin: 0; }
 /* The tile is the chart's box: the chart has no padding, border or corner of its own here, at any screen width. */
@@ -529,28 +563,28 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 /* A chart that is not drawn says why in the tile's own box, not in a box of its own. */
 .home-tile .chart-none { margin: 0 0 8px; padding: 0; border: 0; border-radius: 0; color: var(--ink); }
 .tile-records { list-style: none; margin: 0 0 8px; padding: 0; }
-.tile-records a { display: flex; align-items: center; min-height: var(--tap); color: var(--accent); font-weight: 600; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
+.tile-records a { display: flex; align-items: center; min-height: var(--tap); color: var(--link); font-weight: 500; overflow-wrap: anywhere; border-bottom: 1px solid var(--rule); }
 .tile-groups { width: 100%; border-collapse: collapse; }
-.tile-groups th, .tile-groups td { padding: 4px 6px; text-align: left; vertical-align: top; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
-.tile-groups tfoot th, .tile-groups tfoot td { border-top: 3px solid var(--line); border-bottom: 0; font-weight: 700; }
+.tile-groups th, .tile-groups td { padding: 4px 6px; text-align: left; vertical-align: top; overflow-wrap: anywhere; border-bottom: 1px solid var(--rule); }
+.tile-groups tfoot th, .tile-groups tfoot td { border-top: 2px solid var(--ink); border-bottom: 0; font-weight: 600; }
 /* On a phone the count keeps its heading and number whole, and a group's name has room for a date before it wraps. */
 .tile-groups th:nth-child(2), .tile-groups td:nth-child(2) { width: 1%; white-space: nowrap; }
 .tile-groups tbody th { min-width: 6.5em; }
 .tile-problem, .tile-empty, .tile-note { margin: 0 0 8px; overflow-wrap: anywhere; }
-.tile-problem[role='alert'] { color: var(--danger); font-weight: 600; }
+.tile-problem[role='alert'] { color: var(--danger); font-weight: 500; }
 .home-invite { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .home-invite .hint { margin: 0; }
 /* The app's reports as a compact list: each name a line a finger can press. */
 .app-reports { margin: 0 0 16px; }
 .report-links h3 { margin: 8px 0 0; font-size: 1rem; color: var(--muted); overflow-wrap: anywhere; }
 .report-links ul { list-style: none; margin: 0 0 8px; padding: 0; }
-.report-links a { display: flex; align-items: center; min-height: var(--tap); color: var(--accent); font-weight: 600; overflow-wrap: anywhere; }
+.report-links a { display: flex; align-items: center; min-height: var(--tap); color: var(--link); font-weight: 500; overflow-wrap: anywhere; }
 /* Choosing the home page's reports: the designers' lines and their sticky Save. */
 .home-chooser { min-width: 0; }
 .home-chooser h1, .home-chooser .back { overflow-wrap: anywhere; }
 .home-chooser button, .home-chooser .button { min-height: var(--tap); max-width: 100%; font-size: 16px; }
-.home-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 4px 12px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
-.home-line-name { min-width: 0; display: grid; font-weight: 700; overflow-wrap: anywhere; }
+.home-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 4px 12px; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; }
+.home-line-name { min-width: 0; display: grid; font-weight: 600; overflow-wrap: anywhere; }
 .home-line-table { font-weight: 400; color: var(--muted); }
 .home-line .move-actions { float: none; flex: none; }
 /* The report's name inside its box (a legend that is not floated sits on the border), the tick on a line of its own under it. */
@@ -568,9 +602,9 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .print-view .form-alert p { margin: 0 0 8px; overflow-wrap: anywhere; }
 .print-view .form-alert ul { margin: 0 0 8px; }
 .print-stamp { margin: 0 0 12px; color: var(--muted); overflow-wrap: anywhere; }
-.print-cut, .print-part { margin: 0 0 12px; font-weight: 700; }
+.print-cut, .print-part { margin: 0 0 12px; font-weight: 500; }
 .print-group { margin: 0 0 16px; }
-.print-group-head h2 { margin: 0; font-size: 1.1rem; overflow-wrap: anywhere; }
+.print-group-head h2 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
 .print-group-head p { margin: 0; color: var(--muted); }
 /* Each table scrolls sideways in its own box when its words do not fit the screen, so no word is broken apart and the
    page itself never scrolls. The box draws nothing, so the group's heading lies exactly over the table's first row. */
@@ -593,7 +627,7 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .print-view .report-table thead th { background: var(--ground); }
 
 @media print {
-  :root { --ground: #ffffff; --paper: #ffffff; --ink: #000000; --muted: #000000; --line: #000000; --accent: #000000; }
+  :root { --ground: #ffffff; --paper: #ffffff; --ink: #000000; --muted: #000000; --line: #000000; --rule: #000000; --link: #000000; --accent: #000000; --tint: #ffffff; }
   body { background: #ffffff; }
   main, main:has(.page.wide) { max-width: none; padding: 0; }
   .topbar, .banner, .back, .report-actions, .report-range, .export-status, .report-paging, .design-actions, .modal-backdrop, button, .button { display: none !important; }
@@ -603,7 +637,7 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
   /* Paper has nothing to open: the `Open` cells are not printed, nor the heading cell of a line of totals that sits under
      them; that heading is printed on its own line above the totals. */
   .report-table .open-col, .report-table .total-head { display: none; }
-  .report-table .total-head-row td { font-weight: 700; border-top: 2px solid var(--ink); border-bottom: 0; break-after: avoid; }
+  .report-table .total-head-row td { font-weight: 600; border-top: 2px solid var(--ink); border-bottom: 0; break-after: avoid; }
   .report-table tfoot .total-head-row td { border-top-width: 4px; }
   .report-table .total-head-row + .total-row td { border-top: 0; }
   a { color: inherit; text-decoration: none; }
@@ -640,8 +674,8 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 
 /* The Roles page */
 .role-list { list-style: none; margin: 0 0 16px; padding: 0; }
-.role-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
-.role-name { flex: 1 1 100%; font-weight: 700; overflow-wrap: anywhere; }
+.role-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.role-name { flex: 1 1 100%; font-weight: 600; overflow-wrap: anywhere; }
 .role-about { flex: 1 1 12rem; min-width: 0; color: var(--muted); }
 .roles-unread { margin-bottom: 16px; }
 .roles-unread .form-alert { margin-bottom: 8px; }
@@ -652,13 +686,13 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 /* The role editor: every select and tick a full-width line a finger can hit; a field's name above its select */
 .role-editor select { min-height: var(--tap); }
 .role-editor .check { width: 100%; }
-fieldset.design-part.role-table { padding: 12px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
+fieldset.design-part.role-table { padding: 12px; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; }
 .role-rights { min-width: 0; margin: 0 0 12px; padding: 0; border: 0; }
-.role-rights > legend { padding: 0; margin: 8px 0 4px; font-size: 1.05rem; font-weight: 700; }
+.role-rights > legend { padding: 0; margin: 8px 0 4px; font-size: 18px; font-weight: 600; }
 .role-delete-hint { margin: -4px 0 8px 36px; }
 .role-fields { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
 .role-field { min-width: 0; }
-.role-field label { display: block; margin-bottom: 4px; font-weight: 600; overflow-wrap: anywhere; }
+.role-field label { display: block; margin-bottom: 4px; font-weight: 500; overflow-wrap: anywhere; }
 .role-field .field-error { margin: 4px 0 0; }
 .role-table > .hint { margin: 0 0 8px; }
 .role-table .filter-builder { margin-bottom: 8px; }
@@ -677,9 +711,9 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .people-unread { margin-bottom: 16px; }
 .people-unread .form-alert { margin-bottom: 8px; }
 .people-list { list-style: none; margin: 0 0 16px; padding: 0; }
-.people-line { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.people-line { padding: 12px 0; border-bottom: 1px solid var(--rule); }
 .people-who { min-width: 0; }
-.people-name { margin: 0; font-size: 1.05rem; overflow-wrap: anywhere; }
+.people-name { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
 .people-email { margin: 2px 0 0; color: var(--muted); overflow-wrap: anywhere; }
 .people-badges { display: flex; flex-wrap: wrap; gap: 4px 8px; margin: 4px 0 0; }
 .people-badges .badge { margin: 0; }
@@ -703,9 +737,9 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
    pages' action bar 2) and below a dialog's backdrop (10), so it never paints over a dialog. */
 .see-as {
   position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
-  padding: 4px 16px; background: #fff4d6; color: var(--ink); border-bottom: 3px solid #8a5a00;
+  padding: 4px 16px; background: #fff4d6; color: var(--ink); border-bottom: 1px solid var(--rule); border-left: 4px solid #8a5a00;
 }
-.see-as-text { flex: 1 1 100%; min-width: 0; margin: 0; font-size: 0.9rem; font-weight: 600; line-height: 1.3; }
+.see-as-text { flex: 1 1 100%; min-width: 0; margin: 0; font-size: 14px; font-weight: 500; line-height: 1.3; }
 .see-as-full { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .see-as-short { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 @media (min-width: 640px) {
@@ -714,12 +748,12 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
   .see-as-short { display: none; }
 }
 .see-as-controls { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; justify-content: flex-end; }
-.see-as-controls label { font-weight: 600; white-space: nowrap; }
+.see-as-controls label { font-weight: 500; white-space: nowrap; }
 .see-as-controls select { flex: 0 1 14rem; min-width: 0; min-height: var(--tap); text-overflow: ellipsis; font: inherit; font-size: 16px; }
 .see-as-controls button { flex: none; min-height: var(--tap); }
 .role-see-failure { flex: 1 1 100%; margin: 0; }
 /* Where the band was, once seeing as a role has ended by itself: why, until the next page. */
-.see-as-ended { margin: 0; padding: 8px 16px; background: #fff4d6; color: var(--ink); border-bottom: 3px solid #8a5a00; font-weight: 600; overflow-wrap: anywhere; }
+.see-as-ended { margin: 0; padding: 8px 16px; background: #fff4d6; color: var(--ink); border-bottom: 1px solid var(--rule); border-left: 4px solid #8a5a00; font-weight: 500; overflow-wrap: anywhere; }
 @media print { .see-as, .see-as-ended { display: none !important; } }
 /* Automations: an app's list of them on its page, for those who may design the app */
 .automations-section .button, .automations-section button { min-height: var(--tap); }
@@ -751,11 +785,11 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .run-filters .run-filter-hint { margin: 4px 0 0; }
 .run-log-status { margin: 8px 0; min-height: 1.5em; }
 .runs { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 12px; }
-.run-card { min-width: 0; padding: 12px; border: 2px solid var(--line); border-radius: 6px; background: var(--paper); overflow-wrap: anywhere; }
-.run-card h2 { margin: 0 0 4px; font-size: 1.125rem; }
+.run-card { min-width: 0; padding: 12px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper); overflow-wrap: anywhere; }
+.run-card h2 { margin: 0 0 4px; font-size: 18px; }
 .run-card p { margin: 0 0 8px; }
 .run-when { display: flex; flex-wrap: wrap; gap: 4px 12px; }
-.run-status { font-weight: 700; }
+.run-status { font-weight: 500; }
 .run-status[data-status='failed'] { color: var(--danger); }
 .run-card .record-link { margin: 0 0 8px; }
 .run-outcomes { margin: 0 0 8px; padding-left: 1.25rem; }
@@ -769,7 +803,7 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 .automation-design .trigger-checks .check { min-width: 0; max-width: 100%; font-weight: 400; overflow-wrap: anywhere; }
 .automation-design input[type='time'] {
   display: block; width: 100%; padding: 8px 12px;
-  font: inherit; font-size: 16px; color: var(--ink); background: var(--paper); border: 2px solid var(--line); border-radius: 6px;
+  font: inherit; font-size: 16px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 6px;
 }
 .automation-design input[type='time'][aria-invalid='true'] { border-color: var(--danger); }
 .automation-design [data-place='trigger'] > .field { margin: 0 0 12px; }
@@ -812,8 +846,8 @@ fieldset.design-part.role-table { padding: 12px; background: var(--paper); borde
 /* Matching a file's columns: every list a full tap tall and the page's width, one under the other; long names wrap */
 .import-page select, .import-page input[type='text'] { display: block; width: 100%; max-width: 100%; min-width: 0; min-height: var(--tap); font-size: 16px; }
 .import-page { overflow-wrap: anywhere; }
-fieldset.import-source { min-width: 0; margin: 0 0 16px; padding: 4px 12px 8px; background: var(--paper); border: 2px solid var(--line); border-radius: 8px; }
-.import-page legend { font-weight: 700; overflow-wrap: anywhere; }
+fieldset.import-source { min-width: 0; margin: 0 0 16px; padding: 4px 12px 8px; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; }
+.import-page legend { font-weight: 600; overflow-wrap: anywhere; }
 .import-page .design-line legend { float: none; width: auto; padding: 8px 0 4px; }
 .import-page .design-line .hint { margin: 0 0 8px; overflow-wrap: anywhere; }
 .import-source .hint:empty, .import-match > [role='status']:empty { margin: 0; }
@@ -830,7 +864,7 @@ fieldset.import-source { min-width: 0; margin: 0 0 16px; padding: 4px 12px 8px; 
    value in them wraps, never widening the page; the bar's button the page's width */
 .import-check, .import-done, .import-problems li, .import-done p { overflow-wrap: anywhere; }
 .import-problems { margin: 0 0 16px; padding: 0; list-style: none; }
-.import-problems li { padding: 4px 0; border-bottom: 1px solid var(--line); }
+.import-problems li { padding: 4px 0; border-bottom: 1px solid var(--rule); }
 .import-download { margin-bottom: 16px; }
 .import-download [role='status']:empty { margin: 0; }
 .import-check .design-actions .actions { flex-direction: column; gap: 8px; }
@@ -843,12 +877,12 @@ fieldset.start-from { min-width: 0; margin: 0 0 8px; padding: 0; border: 0; }
 .start-from legend { padding: 0; margin-bottom: 4px; font-weight: 600; }
 .start-from .choice {
   display: flex; align-items: flex-start; gap: 12px; width: 100%; min-height: var(--tap); margin-bottom: 8px; padding: 12px;
-  background: var(--paper); border: 2px solid var(--line); border-radius: 8px; cursor: pointer; overflow-wrap: anywhere;
+  background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; cursor: pointer; overflow-wrap: anywhere;
 }
-.start-from .choice:has(input:checked) { border-color: var(--accent); }
+.start-from .choice:has(input:checked) { border-color: var(--link); }
 .start-from .choice input { flex: none; width: 24px; height: 24px; margin: 0; }
 .start-from .choice-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.start-from .choice-name { font-weight: 700; }
+.start-from .choice-name { font-weight: 600; }
 .start-from .choice-line { color: var(--muted); }
 .new-app .templates-status:empty, .new-app .new-app-status:empty { margin: 0; }
 .templates-unread p, .new-app-unsure .form-alert { margin: 0 0 8px; }
@@ -856,6 +890,6 @@ fieldset.start-from { min-width: 0; margin: 0 0 8px; padding: 0; border: 0; }
 .new-app-unsure { margin-bottom: 16px; }
 .new-app .actions { margin-bottom: 8px; }
 /* The app page's example records: the sentence and its button in one bordered block; an empty status line takes no room */
-.examples-part { margin: 0 0 16px; padding: 12px; border: 2px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+.examples-part { margin: 0 0 16px; padding: 12px; border: 1px solid var(--rule); border-radius: 8px; overflow-wrap: anywhere; }
 .examples-part p { margin: 0 0 8px; }
 .examples-status:empty, .confirm-status:empty { margin: 0; }

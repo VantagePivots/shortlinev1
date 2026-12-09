@@ -37,7 +37,7 @@ export const OTHER = 'Other';
  * darkened, matched the vermillion for a red-green colour-blind reader). The first four, which most charts use, are the
  * four of the seven that stay furthest apart; black is last, since a part of a stacked bar in solid black reads as a hole.
  */
-export const CHART_COLOURS = ['#0072B2', '#D55E00', '#882255', '#C2739F', '#009E73', '#97902A', '#4795C1', '#000000'] as const;
+export const CHART_COLOURS = ['#0072B2', '#D55E00', '#882255', '#C2739F', '#009E73', '#908A28', '#4492BD', '#000000'] as const;
 
 export const CHART_FONT = 12;
 /** Characters an East Asian script writes full width: Hangul, kana, CJK ideographs and their marks, full-width forms. */

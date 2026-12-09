@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Link, Navigate, Outlet, Route, Routes } from 'react-router-dom';
+import { Link, Navigate, NavLink, Outlet, Route, Routes } from 'react-router-dom';
 import { AppListPage } from './apps/AppListPage';
 import { AcceptInvitePage } from './auth/AcceptInvitePage';
 import { useAuth } from './auth/AuthProvider';
@@ -31,6 +31,7 @@ import { RecordPage } from './tables/RecordPage';
 import { TablePage } from './tables/TablePage';
 import { AccountLine } from './account/AccountLine';
 import { AccountPage } from './account/AccountPage';
+import { MARK_BOX, MARK_PATH } from './site/brand';
 
 function Header() {
   const { me, signOut } = useAuth();
@@ -46,11 +47,16 @@ function Header() {
   return (
     <>
     <header className="topbar">
-      <Link to="/apps" className="brand">Tabulary</Link>
+      <Link to="/apps" className="brand">
+        <span className="brand-line">
+          <svg className="mark" viewBox={MARK_BOX} width="32" height="24" aria-hidden="true" focusable="false"><path fillRule="evenodd" d={MARK_PATH} /></svg>
+          <span className="wordmark">Tabulary</span>
+        </span>
+      </Link>
       {me ? (
         <div className="who">
           <span className="account">{me.accountName}</span>
-          <Link to="/account">Account</Link>
+          <NavLink to="/account">Account</NavLink>
           {/* A page with something typed asks first, as it does before any other leave. */}
           <button type="button" onClick={() => askBeforeLeaving(() => void leave())}>Sign out</button>
         </div>

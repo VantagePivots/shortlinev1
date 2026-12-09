@@ -26,12 +26,12 @@ export function FormAlert({ message, again }: { message: string | null; again?: 
   return message ? <p key={again} role="alert" className="form-alert">{message}</p> : null;
 }
 
-/** `headingRef` makes the heading somewhere focus can be put (a page naming where focus lands after its alert goes). */
-export function Page({ title, headingRef, children }: { title: string; headingRef?: Ref<HTMLHeadingElement>; children: ReactNode }) {
+/** `headingRef` makes the heading somewhere focus can be put (a page naming where focus lands after its alert goes). `panel` sets the page's words in one narrow paper panel under the heading (the sign-in family of pages). */
+export function Page({ title, headingRef, panel, children }: { title: string; headingRef?: Ref<HTMLHeadingElement>; panel?: boolean; children: ReactNode }) {
   return (
-    <section className="page">
+    <section className={panel ? 'page page-panel' : 'page'}>
       <h1 ref={headingRef} tabIndex={headingRef ? -1 : undefined}>{title}</h1>
-      {children}
+      {panel ? <div className="panel-body">{children}</div> : children}
     </section>
   );
 }

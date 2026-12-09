@@ -34,7 +34,7 @@ export function VerifyPage() {
   }, [token]);
 
   return (
-    <Page title="Verify your email" headingRef={heading}>
+    <Page panel title="Verify your email" headingRef={heading}>
       {/* One status line from the start, so the outcome arrives in a line already there. */}
       {state.status === 'failed' ? null : <p role="status">{state.status === 'done' ? VERIFIED_NEXT : 'Checking your link...'}</p>}
       {state.status === 'done' ? <Link className="button primary" to="/signin">Sign in</Link> : null}

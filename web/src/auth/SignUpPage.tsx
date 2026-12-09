@@ -93,7 +93,7 @@ export function SignUpPage() {
   const shut = closed && !done;
   const open = !closed && !done;
   return (
-    <Page title="Sign up" headingRef={heading}>
+    <Page panel title="Sign up" headingRef={heading}>
       {shut ? <p role="status">{`${AUTH_MESSAGES.signUpClosed} To ask about it, write to ${SUPPORT_EMAIL}.`}</p> : null}
       {open ? <p>{trialPromise()}</p> : null}
       {sent && !shut ? <p role="status">{done ? checkEmail(sentTo) : ''}</p> : null}

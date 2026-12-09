@@ -59,7 +59,7 @@ export function SignInPage() {
   // page's place in the history, so Back leaves the list for the page before sign-in.
   if (me) return <Navigate to="/apps" replace />;
   return (
-    <Page title="Sign in" headingRef={heading}>
+    <Page panel title="Sign in" headingRef={heading}>
       <SignInForm onSignIn={async (email, password) => {
         if (unverified !== null) setUnverified(null);
         try {

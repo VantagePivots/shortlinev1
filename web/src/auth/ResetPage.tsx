@@ -56,7 +56,7 @@ export function ResetPage() {
   }
 
   return (
-    <Page title="Choose a new password" headingRef={heading}>
+    <Page panel title="Choose a new password" headingRef={heading}>
       <div className="auth-page">
         {/* There from the start, so its words are read out when they come. */}
         <p role="status">{state === 'done' ? AUTH_MESSAGES.resetDone : null}</p>

@@ -43,7 +43,7 @@ export function AcceptInvitePage() {
   }
 
   return (
-    <Page title="Join your team">
+    <Page panel title="Join your team">
       <p>Choose a password to join.</p>
       <form onSubmit={submit} noValidate>
         <TextField label="Your name" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} error={errors.fields.name} />
