@@ -964,10 +964,10 @@ fieldset.start-from { min-width: 0; margin: 0 0 8px; padding: 0; border: 0; }
 @media screen and (min-width: 1024px) and (pointer: fine) {
   :root { --tap: 36px; }
   button, .button, input[type='text'], input[type='email'], input[type='password'], input[type='search'], input:not([type]), input[type='date'], input[type='number'], select, textarea,
-  .filter-builder select, .filter-builder input:not([type='checkbox']) { padding-left: 14px; padding-right: 14px; }
-  button, .button, input, select, textarea { padding-top: 4px; padding-bottom: 4px; }
+  .filter-builder select, .filter-builder input:not([type='checkbox']) { padding: 4px 14px; }
   input[type='checkbox'], input[type='radio'] { padding: 0; }
-  .grid td.open-col a, .report-table td.open-col a { min-width: 40px; }
+  .grid td.open-col a { min-width: 40px; min-height: 32px; }
+  .report-table td.open-col a { min-width: 40px; }
   .grid td.open-col { padding-left: 8px; padding-right: 8px; }
 
   .grid, .grid td, .grid th { font-size: 15px; }
@@ -984,7 +984,7 @@ fieldset.start-from { min-width: 0; margin: 0 0 8px; padding: 0; border: 0; }
   .grid td.calc { padding-top: 6px; }
   .grid td:has(.link-picker) { min-width: 160px; }
   .link-picker { min-height: 32px; }
-  .link-picker > input[type='search'] { min-height: 32px; }
+  .grid .link-picker > input[type='search'] { min-height: 32px; padding: 2px 8px; font-size: 15px; }
   /* Change and Clear beside a linked value: small, quiet buttons, drawn out only on hover or focus. */
   .grid .link-picker > button, .grid .link-cell > button {
     min-height: 28px; height: 28px; padding: 0 6px; font-size: 13px; font-weight: 400; color: var(--link); background: transparent; border-color: transparent;

@@ -65,10 +65,10 @@ function useAppOf(place: RailPlace): { appId: string; current: RailCurrent } | n
 function Group({ title, children }: { title: string; children: ReactNode }) {
   const id = useId();
   return (
-    <section aria-labelledby={id}>
+    <div>
       <p id={id} className="rail-group">{title}</p>
-      <ul>{children}</ul>
-    </section>
+      <ul aria-labelledby={id}>{children}</ul>
+    </div>
   );
 }
 
