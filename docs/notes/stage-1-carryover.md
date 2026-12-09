@@ -169,7 +169,7 @@ Items deliberately left for later stages.
 ## Import and templates, later
 
 - Updating existing records from a file by a key column.
-- Importing a Quickbase app's structure (its exported CSV files are read like any CSV).
+- Importing another product's app structure (its exported CSV files are read like any CSV).
 - Scheduled imports.
 - A list of a person's waiting imports (an import is reached only by its address or by uploading again).
 - Numbers written with a decimal comma (`1.234,56` is a problem).

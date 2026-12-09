@@ -8,7 +8,7 @@ Every `npm run admin -- …` command below is run on the server through `slrun`,
 
 `docs/deploy.md` is the guide to running the server: the variables, the first start, the proxy, the backups and the operator's command. This list points to it and does not repeat it.
 
-A good order: settle the name (section 6), then the plans (2) and the other product's price (7), because their figures and words are printed on the public pages, in mail and in Stripe. Do the Stripe setup (1) and the mail provider (3) next, the host (4) beside them, and write the legal text (5) and the support address (8) last: those two are what open sign-up on a real server.
+A good order: settle the name (section 6), then the plans (2) and the words on the home page (7), because their figures and words are printed on the public pages, in mail and in Stripe. Do the Stripe setup (1) and the mail provider (3) next, the host (4) beside them, and write the legal text (5) and the support address (8) last: those two are what open sign-up on a real server.
 
 ## 1. The payment provider (Stripe)
 
@@ -97,13 +97,9 @@ Things about the Stripe adapter that could not be checked without an account, an
 | --- | --- | --- |
 | A decision on the product's name. Only a web search for software of the same name has been done, no trademark search. Settle it before the legal text is written and before the Stripe products are named: the name is in page titles, in the subjects and bodies of mail, on the home page and in the legal text. | A trademark search for "Shortline" in software and a decision whether to register it; the domain bought. If the name changes, it changes in the code (a search of the repository for the old name). | Your own record of the search and the registrar's receipt. Nothing in the code depends on either but the domain, which is in `PUBLIC_URL`. |
 
-## 7. The other product's listed price
+## 7. Words on the home page to confirm
 
-| What is needed | Where it goes | What proves it |
-| --- | --- | --- |
-| Your confirmation of the home page's comparison with Quickbase's listed price, its figure and its four sentences. As the page prints them today: `Quickbase's Team plan is listed at $35 per user, per month, priced annually, not counting its platform minimum fee.` `For 12 people that is 12 × $35 = $420 a month.` `Shortline's Starter plan is $29 a month for everyone, for up to 5,000 records.` `Quickbase's price is as listed at quickbase.com/plans-and-pricing on 2026-12-07. Quickbase is a trademark of its owner, which has no connection with Shortline.` Keep it, reword it or take it out; say which. | `SEAT_PRICE` (the figure, its basis, its source and the day it was read), `COMPARE_PEOPLE` and the sentences in `compareLines`, all in `shared/src/site.ts`. The figure was read on 2026-12-07 from that page: plan `Team`, `Starts at $35`, `Per user, per month, priced annually`, `Cost shown does not include platform minimum`. Read the page again in the week of launch; correct the figure and the day if either changed. | The home page's sum and its `as listed … on <day>` date show what you set. `shared/test/site.test.ts`, `web/src/site/pages.test.ts` and the site test in `e2e/smoke.spec.ts` state the figure and the day, and are changed with them. |
-
-Two more things on the home page are yours to confirm or reword, because they are said as facts about other products and about your own: the sentence that other products charge by the seat (`HOME.intro`, in `web/src/site/copy.ts`, line 16: `or in a product that charges by the seat`; the word `seat` is one the app's pages do not use, so `charges for each person` may suit better), and the line and the picture for Farm units and yield (`HOME.templates`, `web/src/site/copy.ts` line 21: `totalled by unit and by crop`, and `web/public/site/farm-units.png`, whose bars add each unit's crops' tons per acre; the notes say such a total is not a yield). Change the words, and make the picture again with `SITE_SHOTS=1 npx playwright test site-shots --project=phone`, then rebuild.
+One thing on the home page is yours to confirm or reword, because it is said as a fact about your own product: the line and the picture for Farm units and yield (`HOME.templates`, `web/src/site/copy.ts`: `totalled by unit and by crop`, and `web/public/site/farm-units.png`, whose bars add each unit's crops' tons per acre; the notes say such a total is not a yield). Change the words, and make the picture again with `SITE_SHOTS=1 npx playwright test site-shots --project=phone`, then rebuild.
 
 ## 8. A support address
 
