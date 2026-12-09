@@ -2,13 +2,26 @@ import { access, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { admin, ADMIN_HELP, loadAdminConfig, needsConfig } from '../src/ops/admin.js';
+import { ProviderDown } from '../src/billing/provider.js';
+import { confirmCheckout, startCheckout, type BillingDeps } from '../src/billing/service.js';
 import { ConsoleMailer } from '../src/mail/mailer.js';
+import { restoreAccount } from '../src/ops/restore.js';
 import { schemaName } from '../src/tenant/names.js';
 import { filesIn, jpeg, upload } from './files.js';
 import { trackHarnesses, type Harness } from './harness.js';
 
 const makeHarness = trackHarnesses();
 const run = (h: Harness, ...argv: string[]) => admin({ pool: h.pool, config: h.config, billing: h.billing.deps, mailer: h.mailer, env: {} }, argv);
+const runWith = (h: Harness, billing: BillingDeps, ...argv: string[]) => admin({ pool: h.pool, config: h.config, billing, mailer: h.mailer, env: {} }, argv);
+/**
+ * The billing parts with a mail worker that sends what is queued the moment it is nudged, as the running server's does
+ * within seconds, and that runs `then` first: a place to do what happens between an account's pause and its backup.
+ */
+function prompt(h: Harness, then: () => Promise<unknown> = async () => undefined) {
+  const sent: Promise<unknown>[] = [];
+  return { sent, deps: { ...h.billing.deps, mail: { nudge: () => { sent.push(then().then(() => h.mail.drain())); } } } };
+}
+const toOwner = (h: Harness, email: string) => h.mailer.sent.filter((m) => m.to === email && m.subject !== 'Verify your email address').map((m) => m.subject);
 
 test('the operator lists accounts with their plan, records and state, shows one, and gives one a plan by hand', async () => {
   const h = await makeHarness();
@@ -161,16 +174,20 @@ test('a backup that cannot be made deletes nothing and leaves the account paused
   const h = await makeHarness();
   const a = await populated(h, 'dana@example.com', 'Calaway Farms');
   const out = await folder();
-  const notAFolder = join(out, 'a-file');
-  await writeFile(notAFolder, 'x');
   try {
-    const res = await run(h, 'delete-account', a.accountId, '--yes', 'Calaway Farms', '--backup-to', notAFolder);
+    // The folder and the tools are there; the backup itself fails, on a table of the account's that it cannot find.
+    const live = prompt(h, () => h.pool.query('alter table core.files rename to files_away'));
+    const res = await runWith(h, live.deps, 'delete-account', a.accountId, '--yes', 'Calaway Farms', '--backup-to', out);
+    await Promise.all(live.sent);
+    await h.pool.query('alter table core.files_away rename to files');
     expect(res.code).toBe(1);
     expect(res.out).toMatch(/^The backup could not be made, so nothing was deleted\. Calaway Farms is left paused: restore it with "restore /);
     expect(res.out).toContain(a.accountId);
     expect((await h.pool.query('select state, paused_why from core.billing where account_id = $1', [a.accountId])).rows).toEqual([{ state: 'paused', paused_why: 'operator' }]);
     expect(await schemas(h)).toEqual([schemaName(a.accountId)]);
     expect((await filesOf(h, a.accountId)).length).toBeGreaterThanOrEqual(2);
+    // The owner is told nothing: no letter says the account is paused, and none that nothing will be deleted.
+    expect(toOwner(h, 'dana@example.com')).toEqual([]);
     expect((await run(h, 'restore', a.accountId)).out).toBe('Calaway Farms is restored: trial.');
   } finally {
     await rm(out, { recursive: true, force: true });
@@ -266,4 +283,143 @@ test('the operator\'s commands need the server\'s configuration, and a missing p
   expect('refusal' in stripe && stripe.refusal).toContain('STRIPE_SECRET_KEY is required when PAYMENTS=stripe');
   expect('refusal' in stripe && stripe.refusal).not.toContain('secret-pw');
   expect('config' in loadAdminConfig({ ...base, PAYMENTS: 'standin' })).toBe(true);
+});
+
+test('a delete writes the owner no letter: the pause before it says nothing, however fast the mail goes out', async () => {
+  const h = await makeHarness();
+  const a = await populated(h, 'dana@example.com', 'Calaway Farms');
+  const out = await folder();
+  try {
+    // The operator's own pause, for comparison, does write.
+    const b = await h.signUpVerified('ben@example.com', 'North Forty');
+    const told = prompt(h);
+    await runWith(h, told.deps, 'pause', b.accountId);
+    await Promise.all(told.sent);
+    expect(toOwner(h, 'ben@example.com')).toEqual(['North Forty is paused']);
+    const live = prompt(h);
+    const res = await runWith(h, live.deps, 'delete-account', a.accountId, '--yes', 'Calaway Farms', '--backup-to', out);
+    await Promise.all(live.sent);
+    await h.mail.drain();
+    expect(res.code).toBe(0);
+    expect(toOwner(h, 'dana@example.com')).toEqual([]);
+    expect(h.mailer.sent.filter((m) => /Nothing has been deleted and nothing will be/.test(m.text)).map((m) => m.to)).toEqual(['ben@example.com']);
+  } finally {
+    await rm(out, { recursive: true, force: true });
+  }
+});
+
+test('the whole life of a delete on a paying account: no letter, its plan named to stop, restored from the folder it named, paused by the operator until restored', async () => {
+  const h = await makeHarness();
+  const a = await populated(h, 'dana@example.com', 'Calaway Farms');
+  const me = { userId: a.userId, email: 'dana@example.com', accountId: a.accountId, accountName: 'Calaway Farms', isOwner: true };
+  const checkout = (await startCheckout(h.billing.deps, me, { plan: 'farm' })).url.split('/').at(-1)!;
+  await h.provider.pay(checkout);
+  await confirmCheckout(h.billing.deps, me, { checkout });
+  await h.billing.drainEvents();
+  const { customerId, subscriptionId } = (await h.provider.checkout(checkout))!;
+  // A provider goes on knowing an account that Shortline has deleted; the stand-in's records go with the account, so they are kept here.
+  const known = (await h.pool.query<{ id: string; kind: string; account_id: string; body: object }>('select id, kind, account_id, body from core.standin where account_id = $1', [a.accountId])).rows;
+  const out = await folder();
+  try {
+    const live = prompt(h);
+    const res = await runWith(h, live.deps, 'delete-account', 'dana@example.com', '--yes', 'Calaway Farms', '--backup-to', out);
+    await Promise.all(live.sent);
+    const dir = join(out, a.accountId, (await readdir(join(out, a.accountId)))[0]!);
+    expect(res).toEqual({ code: 0, out: `Calaway Farms is backed up to ${dir}, and deleted: its records, its people and its files. Stop its plan at the payment provider: customer ${customerId}, subscription ${subscriptionId}.` });
+    expect(toOwner(h, 'dana@example.com')).toEqual([]);
+    expect((await h.pool.query('select count(*)::int as n from core.accounts where id = $1', [a.accountId])).rows).toEqual([{ n: 0 }]);
+    // Put back from the folder the command named: it is as it was backed up, paused by the operator.
+    await restoreAccount({ from: dir, databaseUrl: h.databaseUrl, filesDir: h.filesDir });
+    for (const k of known) await h.pool.query('insert into core.standin (id, kind, account_id, body) values ($1, $2, $3, $4)', [k.id, k.kind, k.account_id, JSON.stringify(k.body)]);
+    const show = (await run(h, 'show', a.accountId)).out;
+    expect(show).toContain('Plan: Farm (paused, operator)');
+    expect(show).toContain('Payment provider: knows it (a customer, a subscription)');
+    expect((await filesOf(h, a.accountId)).length).toBeGreaterThanOrEqual(2);
+    // Restored by the operator, it is what the provider says of its plan.
+    expect(await run(h, 'restore', a.accountId)).toEqual({ code: 0, out: 'Calaway Farms is restored: active.' });
+    expect((await h.pool.query('select state, plan, subscription_id from core.billing where account_id = $1', [a.accountId])).rows).toEqual([{ state: 'active', plan: 'farm', subscription_id: subscriptionId }]);
+  } finally {
+    await rm(out, { recursive: true, force: true });
+  }
+});
+
+test('what the provider knows of a deleted account is read as it is deleted: a plan paid during the backup is named, and so is a checkout left open', async () => {
+  const h = await makeHarness();
+  const [a, b] = [await h.signUpVerified('dana@example.com', 'Calaway Farms'), await h.signUpVerified('ben@example.com', 'North Forty')];
+  const out = await folder();
+  try {
+    // The provider's word arrives after the pause, while the backup is being made.
+    const during = prompt(h, () => h.pool.query("update core.billing set customer_id = 'cus_late', subscription_id = 'sub_late' where account_id = $1", [a.accountId]));
+    const res = await runWith(h, during.deps, 'delete-account', a.accountId, '--yes', 'Calaway Farms', '--backup-to', out);
+    await Promise.all(during.sent);
+    expect(res.code).toBe(0);
+    expect(res.out).toMatch(/Stop its plan at the payment provider: customer cus_late, subscription sub_late\.$/);
+    // Payment details were being added, and the provider could not be asked to end the page when the account was paused.
+    const me = { userId: b.userId, email: 'ben@example.com', accountId: b.accountId, accountName: 'North Forty', isOwner: true };
+    const open = (await startCheckout(h.billing.deps, me, { plan: 'starter' })).url.split('/').at(-1)!;
+    const down = { ...h.billing.deps, provider: Object.assign(Object.create(h.provider) as typeof h.provider, { checkout: async () => { throw new ProviderDown('x'); } }) };
+    const left = await runWith(h, down, 'delete-account', b.accountId, '--yes', 'North Forty', '--backup-to', out);
+    expect(left.code).toBe(0);
+    expect(left.out).toMatch(new RegExp(`Payment details were being added to it: look at the payment provider for checkout ${open}, end it if it is open and stop any plan it made\\.$`));
+    expect(left.out).not.toContain('It had no plan');
+    // With the provider answering, the page is ended at the pause, and there is nothing left there.
+    const c = await h.signUpVerified('cy@example.com', 'Cy Acres');
+    await startCheckout(h.billing.deps, { ...me, userId: c.userId, email: 'cy@example.com', accountId: c.accountId, accountName: 'Cy Acres' }, { plan: 'starter' });
+    expect((await run(h, 'delete-account', c.accountId, '--yes', 'Cy Acres', '--backup-to', out)).out).toMatch(/It had no plan at the payment provider\.$/);
+  } finally {
+    await rm(out, { recursive: true, force: true });
+  }
+});
+
+test('a backup folder that cannot be written, or a backup tool that is not there, is found before the account is paused', async () => {
+  const h = await makeHarness();
+  const a = await populated(h, 'dana@example.com', 'Calaway Farms');
+  const out = await folder();
+  const notAFolder = join(out, 'a-file');
+  await writeFile(notAFolder, 'x');
+  const untouched = async () => {
+    expect((await h.pool.query('select state, paused_why from core.billing where account_id = $1', [a.accountId])).rows).toEqual([{ state: 'trial', paused_why: null }]);
+    expect(await schemas(h)).toEqual([schemaName(a.accountId)]);
+  };
+  const pgBin = process.env.PG_BIN;
+  try {
+    const res = await run(h, 'delete-account', a.accountId, '--yes', 'Calaway Farms', '--backup-to', notAFolder);
+    expect(res.code).toBe(1);
+    expect(res.out).toMatch(/^The backup folder cannot be written: .+ Nothing was deleted, and Calaway Farms is as it was\.$/);
+    await untouched();
+    // No pg_dump where the tools are looked for.
+    process.env.PG_BIN = join(out, 'no-tools');
+    const tool = await run(h, 'delete-account', a.accountId, '--yes', 'Calaway Farms', '--backup-to', join(out, 'backups'));
+    expect(tool.code).toBe(1);
+    expect(tool.out).toMatch(/^The backup cannot be made: pg_dump is not in PG_BIN .+ Nothing was deleted, and Calaway Farms is as it was\.$/);
+    await untouched();
+  } finally {
+    if (pgBin === undefined) delete process.env.PG_BIN;
+    else process.env.PG_BIN = pgBin;
+    await rm(out, { recursive: true, force: true });
+  }
+});
+
+test('comp says when a plan at the provider goes on charging and when it lifted a pause; restore says when an account stays paused, and why', async () => {
+  const h = await makeHarness();
+  const a = await h.signUpVerified('dana@example.com', 'Calaway Farms');
+  const me = { userId: a.userId, email: 'dana@example.com', accountId: a.accountId, accountName: 'Calaway Farms', isOwner: true };
+  await h.pool.query("update core.billing set trial_ends_on = '2020-01-01' where account_id = $1", [a.accountId]);
+  // Paused for its trial: the operator's restore cannot bring it back, and says what can.
+  await h.billing.tick(a.accountId);
+  expect(await run(h, 'restore', a.accountId)).toEqual({ code: 1, out: 'Calaway Farms is still paused: its trial has ended. Payment details added by its owner bring it back.' });
+  // Paused by the operator on top of that: the operator's pause is lifted, and the trial's is still there.
+  await run(h, 'pause', a.accountId);
+  expect(await run(h, 'restore', a.accountId)).toEqual({ code: 0, out: "The operator's pause of Calaway Farms is lifted, but it is still paused: its trial has ended. Payment details added by its owner bring it back." });
+  // It pays, and is then given a plan by hand while paused by the operator.
+  const checkout = (await startCheckout(h.billing.deps, me, { plan: 'starter' })).url.split('/').at(-1)!;
+  await h.provider.pay(checkout);
+  await confirmCheckout(h.billing.deps, me, { checkout });
+  const { customerId, subscriptionId } = (await h.provider.checkout(checkout))!;
+  await run(h, 'pause', a.accountId);
+  expect(await run(h, 'comp', a.accountId, 'farm')).toEqual({ code: 0, out: 'Calaway Farms now has the Farm plan with nothing to pay, and room for 25,000 records. It was paused, and is not now. '
+    + `It still has a plan at the payment provider, which goes on charging: stop it there (customer ${customerId}, subscription ${subscriptionId}).` });
+  // The largest cap is the one a cap can be.
+  expect((await run(h, 'comp', a.accountId, 'farm', '--cap', '2147483647')).code).toBe(0);
+  expect((await run(h, 'comp', a.accountId, 'farm', '--cap', '2147483648')).out).toBe('A cap is a whole number from 1 to 2,147,483,647.');
 });

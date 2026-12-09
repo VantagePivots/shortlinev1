@@ -1,24 +1,25 @@
 // The operator's command: what the person who runs Shortline uses to see accounts, give one a plan by hand, pause and
 // restore one, back one up and delete it, test the mail and ask whether a server is ready. It is reached only by someone
 // who can run a command on the host with the server's environment; it opens no port and registers no route.
-import { access, constants, rm, unlink, writeFile } from 'node:fs/promises';
+import { access, constants, mkdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { PLAN_IDS, isPlanId, planOf } from '@shortline/shared/plans';
 import { todayIn } from '@shortline/shared/forms';
-import type { AccountState } from '@shortline/shared/billing';
+import type { AccountState, PausedWhy } from '@shortline/shared/billing';
 import { loadConfig, type Config } from '../config.js';
 import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { isUuid } from '../lib/common.js';
-import { capOf, recount } from '../billing/counts.js';
-import { setComp, setPaused, type BillingDeps } from '../billing/service.js';
+import { capOf, MAX_RECORD_CAP, recount } from '../billing/counts.js';
+import { isClaimMark, setComp, setPaused, type BillingDeps } from '../billing/service.js';
 import { billingOf } from '../billing/standing.js';
 import { testLetter } from '../mail/letters.js';
 import { ConsoleMailer, isMailAddress, type Mailer } from '../mail/mailer.js';
 import { loadLegal, productionProblems, signUpClosedBecause } from '../startup.js';
 import { quoteIdent, schemaName } from '../tenant/names.js';
 import { backupAccount, typedPath } from './backup.js';
+import { pgTool } from './pgTools.js';
 
 export interface AdminDeps { pool: Pool; config: Config; billing: BillingDeps; mailer: Mailer & { check?(): Promise<void> }; env: NodeJS.ProcessEnv; now?: () => Date }
 
@@ -51,7 +52,6 @@ export const ADMIN_HELP = [
 
 const COMMANDS = ['list', 'show', 'comp', 'uncomp', 'pause', 'restore', 'recount', 'mail', 'mail-test', 'check', 'delete-account'];
 const STATES: readonly AccountState[] = ['trial', 'active', 'past_due', 'paused', 'comp'];
-const MAX_CAP = 2_147_483_647;
 const num = (n: number) => n.toLocaleString('en-US');
 /** A value from the database as one line of plain text: no line break or control character gets through to the terminal. */
 const plain = (text: string) => text.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
@@ -146,12 +146,18 @@ async function dispatch(deps: AdminDeps, command: string, { positional, flags }:
       let cap: number | null = null;
       if (rawCap !== undefined) {
         cap = typeof rawCap === 'string' && /^\d+$/.test(rawCap) ? Number(rawCap) : NaN;
-        if (!(Number.isSafeInteger(cap) && cap >= 1 && cap <= MAX_CAP)) return { code: 1, out: `A cap is a whole number from 1 to ${num(MAX_CAP)}.` };
+        if (!(Number.isSafeInteger(cap) && cap >= 1 && cap <= MAX_RECORD_CAP)) return { code: 1, out: `A cap is a whole number from 1 to ${num(MAX_RECORD_CAP)}.` };
       }
       return withAccount(deps, first, async (a) => {
+        const wasPaused = (await stateOf(deps.pool, a.id)) === 'paused';
         await setComp(deps.billing, a.id, second, cap);
         const plan = planOf(second);
-        return { code: 0, out: `${a.name} now has the ${plan.name} plan with nothing to pay, and room for ${num(cap ?? plan.records)} records.` };
+        // Nothing to pay here does not stop what the provider charges: a plan it still has is the operator's to stop.
+        const at = await providerIds(deps.pool, a.id);
+        const said = [`${a.name} now has the ${plan.name} plan with nothing to pay, and room for ${num(cap ?? plan.records)} records.`];
+        if (wasPaused) said.push('It was paused, and is not now.');
+        if (at.subscription_id !== null) said.push(`It still has a plan at the payment provider, which goes on charging: stop it there (${namesOf(at).join(', ')}).`);
+        return { code: 0, out: said.join(' ') };
       });
     }
     case 'uncomp':
@@ -169,9 +175,16 @@ async function dispatch(deps: AdminDeps, command: string, { positional, flags }:
       });
     case 'restore':
       return first === undefined ? usage('restore <account>') : withAccount(deps, first, async (a) => {
-        if ((await stateOf(deps.pool, a.id)) !== 'paused') return { code: 1, out: `${a.name} is not paused.` };
+        const before = await pauseOf(deps.pool, a.id);
+        if (before.state !== 'paused') return { code: 1, out: `${a.name} is not paused.` };
         await setPaused(deps.billing, a.id, false);
-        return { code: 0, out: `${a.name} is restored: ${await stateOf(deps.pool, a.id)}.` };
+        const now = await pauseOf(deps.pool, a.id);
+        if (now.state !== 'paused') return { code: 0, out: `${a.name} is restored: ${now.state}.` };
+        // Only a pause of the operator's is the operator's to lift: one for a trial or a payment waits for the owner.
+        const why = STILL_PAUSED[now.why ?? 'trial'];
+        return before.why === 'operator'
+          ? { code: 0, out: `The operator's pause of ${a.name} is lifted, but it is still paused: ${why}` }
+          : { code: 1, out: `${a.name} is still paused: ${why}` };
       });
     case 'recount': {
       const log = { warn: () => undefined };
@@ -209,6 +222,32 @@ async function withAccount(deps: AdminDeps, typed: string, then: (a: Found) => P
 async function stateOf(pool: Pool, accountId: string): Promise<string> {
   return (await pool.query<{ state: string }>('select state from core.billing where account_id = $1', [accountId])).rows[0]!.state;
 }
+
+async function pauseOf(pool: Pool, accountId: string): Promise<{ state: string; why: PausedWhy | null }> {
+  return (await pool.query<{ state: string; why: PausedWhy | null }>('select state, paused_why as why from core.billing where account_id = $1', [accountId])).rows[0]!;
+}
+
+/** Why an account the operator restored is paused all the same, and what brings it back. */
+const STILL_PAUSED: Record<PausedWhy, string> = {
+  trial: 'its trial has ended. Payment details added by its owner bring it back.',
+  unpaid: 'a payment failed and was not put right. Payment details updated by its owner bring it back.',
+  ended: 'its plan has ended. Payment details added by its owner bring it back.',
+  operator: 'the operator paused it.',
+};
+
+/** What the payment provider calls an account and what it is doing there, as the billing row has it. */
+interface ProviderIds { customer_id: string | null; subscription_id: string | null; checkout_id: string | null }
+const NO_IDS: ProviderIds = { customer_id: null, subscription_id: null, checkout_id: null };
+
+async function providerIds(q: Pick<Pool, 'query'>, accountId: string, take = false): Promise<ProviderIds> {
+  const { rows } = await q.query<ProviderIds>(
+    `select customer_id, subscription_id, checkout_id from core.billing where account_id = $1${take ? ' for update' : ''}`, [accountId]);
+  return rows[0] ?? NO_IDS;
+}
+
+/** The provider's names for an account, for the operator to look it up there by. */
+const namesOf = (ids: ProviderIds): string[] =>
+  [ids.customer_id ? `customer ${plain(ids.customer_id)}` : null, ids.subscription_id ? `subscription ${plain(ids.subscription_id)}` : null].filter((x) => x !== null);
 
 async function list(deps: AdminDeps, state: string | true | undefined): Promise<{ code: number; out: string }> {
   if (state !== undefined && !(typeof state === 'string' && (STATES as readonly string[]).includes(state))) {
@@ -359,12 +398,28 @@ async function deleteAccount(deps: AdminDeps, a: Found, yes: string | true | und
   if (outDir === accountFiles || outDir.startsWith(accountFiles + sep)) {
     return { code: 1, out: 'The backup folder is inside the account\'s own files, which are deleted with it. Choose another folder. Nothing was deleted.' };
   }
-  const { rows } = await deps.pool.query<{ customer_id: string | null; subscription_id: string | null }>(
-    'select customer_id, subscription_id from core.billing where account_id = $1', [a.id]);
-  const provider = rows[0] ?? { customer_id: null, subscription_id: null };
-  // Paused first, so nothing is written to the account between the backup's moment and the drop. Whatever goes wrong
-  // from here on leaves it paused, and the line says how to restore it.
-  await setPaused(deps.billing, a.id, true);
+  // What the backup needs is looked for before anything is changed: a folder it can write to, and the tool that makes it.
+  const untouched = `Nothing was deleted, and ${a.name} is as it was.`;
+  const probe = join(outDir, `.check-${randomBytes(6).toString('hex')}`);
+  try {
+    await mkdir(outDir, { recursive: true });
+    await writeFile(probe, 'check');
+    await unlink(probe);
+  } catch (err) {
+    return { code: 1, out: `The backup folder cannot be written: ${reasonOf(err)}. ${untouched}` };
+  }
+  try {
+    // The tool is there, is new enough for this database, signs in and reads the account's own tables: it writes their
+    // definitions to nowhere.
+    await pgTool('pg_dump', ['--schema-only', '--lock-wait-timeout=10s', `--schema=${schemaName(a.id)}`], deps.config.databaseUrl);
+  } catch (err) {
+    return { code: 1, out: `The backup cannot be made: ${reasonOf(err)} ${untouched}` };
+  }
+  // Paused first, so no request that begins from here on writes to the account, and no add already begun is counted
+  // (`reserve` refuses it): the backup holds every record the drop takes. The owner is told nothing of this pause, whose
+  // letter would say that nothing will be deleted. Whatever goes wrong from here on leaves the account paused, and the
+  // line says how to restore it.
+  await setPaused(deps.billing, a.id, true, { tell: false });
   const left = `${a.name} is left paused: restore it with "restore ${a.id}".`;
   let dir: string;
   try {
@@ -379,10 +434,14 @@ async function deleteAccount(deps: AdminDeps, a: Found, yes: string | true | und
     return { code: 1, out: `The backup could not be made, so nothing was deleted. ${left} ${reasonOf(err)}` };
   }
   const client = await deps.pool.connect();
+  let provider = NO_IDS;
   try {
     await client.query('begin');
     await client.query("set local lock_timeout = '60s'");
     await client.query(`drop schema if exists ${quoteIdent(schemaName(a.id))} cascade`);
+    // What the provider knows of the account is read as it goes, after its tables (a write in hand takes the billing row
+    // last, so it has finished or is behind the drop): a plan paid for during the backup is not missed.
+    provider = await providerIds(client, a.id, true);
     await client.query('delete from core.accounts where id = $1', [a.id]);
     await client.query('commit');
   } catch (err) {
@@ -397,7 +456,13 @@ async function deleteAccount(deps: AdminDeps, a: Found, yes: string | true | und
   } catch (err) {
     return { code: 1, out: `${a.name} is deleted from the database and backed up to ${dir}, but its files could not be removed from ${accountFiles}: ${reasonOf(err)}. Remove that folder by hand.` };
   }
-  const ids = [provider.customer_id ? `customer ${plain(provider.customer_id)}` : null, provider.subscription_id ? `subscription ${plain(provider.subscription_id)}` : null].filter((x) => x !== null);
-  const hand = ids.length > 0 ? `Stop its plan at the payment provider: ${ids.join(', ')}.` : 'It had no plan at the payment provider.';
-  return { code: 0, out: `${a.name} is backed up to ${dir}, and deleted: its records, its people and its files. ${hand}` };
+  const ids = namesOf(provider);
+  const hand = ids.length > 0 ? [`Stop its plan at the payment provider: ${ids.join(', ')}.`] : [];
+  // A payment page that could not be ended at the pause may still be paid, or may have been.
+  if (provider.checkout_id !== null && provider.subscription_id === null) {
+    const which = isClaimMark(provider.checkout_id) ? `a checkout with the reference ${a.id}` : `checkout ${plain(provider.checkout_id)}`;
+    hand.push(`Payment details were being added to it: look at the payment provider for ${which}, end it if it is open and stop any plan it made.`);
+  }
+  if (hand.length === 0) hand.push('It had no plan at the payment provider.');
+  return { code: 0, out: `${a.name} is backed up to ${dir}, and deleted: its records, its people and its files. ${hand.join(' ')}` };
 }

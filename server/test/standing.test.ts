@@ -33,9 +33,11 @@ test('a person is told their account’s standing: the owner and an App admin th
   const put = (id: string, payload: object) => h.app.inject({ method: 'PUT', url: `/api/dev/billing/${id}`, payload });
   expect([(await put(o.accountId, { cap: 5 })).statusCode, (await put(o.accountId, { cap: -1 })).statusCode, (await put(randomUUID(), { cap: 5 })).statusCode, (await put('nope', { cap: 5 })).statusCode]).toEqual([204, 422, 404, 404]);
   expect((await get(o.cookie))[1].usage.cap).toBe(5);
-  for (const bad of [{ cap: 1.5 }, { cap: 10_000_001 }, { cap: '5' }, {}, { cap: 5, plan: 'farm' }, { trialEndsOn: '2026-02-30' }, { trialEndsOn: null }]) {
+  for (const bad of [{ cap: 1.5 }, { cap: 2_147_483_648 }, { cap: '5' }, {}, { cap: 5, plan: 'farm' }, { trialEndsOn: '2026-02-30' }, { trialEndsOn: null }]) {
     expect([(await put(o.accountId, bad)).json().error]).toEqual([{ code: 'invalid', message: 'That request could not be read' }]);
   }
+  // The largest cap is the one the operator's command takes too: the most the column holds.
+  expect((await put(o.accountId, { cap: 2_147_483_647 })).statusCode).toBe(204);
   expect((await put(o.accountId, { cap: null })).statusCode).toBe(204);
   expect((await get(o.cookie))[1].usage.cap).toBe(5000);
   const real = await makeHarness({ devMode: false });
