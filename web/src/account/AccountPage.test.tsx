@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { StrictMode } from 'react';
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { AUTH_MESSAGES } from '@shortline/shared/auth';
@@ -40,7 +40,7 @@ test('a trial: the plan, the records used, the days left, the next plan up, and 
   const plan = within(screen.getByRole('region', { name: 'Plan' }));
   expect(plan.getByText('Starter: 5,000 records, $29 a month')).toBeVisible();
   expect(plan.getByText('23 days left in your trial')).toBeVisible();
-  expect(plan.getAllByRole('button').map((b) => b.textContent)).toEqual(['Add payment details']);
+  expect(plan.getAllByRole('button').map((b) => b.textContent)).toEqual(['Add payment details for Starter']);
   expect(within(screen.getByRole('region', { name: 'Records' })).getByText('3,412 of 5,000 records')).toBeVisible();
   const plans = within(screen.getByRole('group', { name: 'Plan to pay for' }));
   expect(plans.getAllByRole('radio').map((r) => [(r as HTMLInputElement).checked, r.closest('label')!.textContent])).toEqual([
@@ -66,7 +66,7 @@ test('Add payment details pays for the plan chosen and leaves for the provider�
   const user = userEvent.setup();
   renderApp(<App />, '/account');
   await user.click(await screen.findByRole('radio', { name: /^Farm:/ }));
-  const button = screen.getByRole('button', { name: 'Add payment details' });
+  const button = screen.getByRole('button', { name: /^Add payment details for / });
   await user.click(button);
   expect(button).toHaveAttribute('aria-disabled', 'true');
   expect(button).not.toBeDisabled();
@@ -88,7 +88,7 @@ test('a provider that cannot be reached says so, lets the button go and keeps fo
   const user = userEvent.setup();
   renderApp(<App />, '/account');
   await user.click(await screen.findByRole('radio', { name: /^Farm:/ }));
-  const button = screen.getByRole('button', { name: 'Add payment details' });
+  const button = screen.getByRole('button', { name: /^Add payment details for / });
   await user.click(button);
   const first = await screen.findByRole('alert');
   expect(first).toHaveTextContent("The payment provider can't be reached right now. Try again in a moment.");
@@ -191,7 +191,7 @@ test('an answer that the provider has not been paid ends the waiting and gives t
   expect(planButtons()).toEqual(['Check again']);
   mockApi({ ...routes(billing()), 'POST /api/account/billing/confirm': { body: billing() } });
   await user.click(again);
-  await waitFor(() => expect(planButtons()).toEqual(['Add payment details']));
+  await waitFor(() => expect(planButtons()).toEqual(['Add payment details for Starter']));
   expect(screen.getByRole('group', { name: 'Plan to pay for' })).toBeVisible();
   expect(screen.getByRole('status', { name: 'Payment' })).toBeEmptyDOMElement();
   await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Account', level: 1 })).toHaveFocus());
@@ -260,8 +260,8 @@ test('someone else’s page, and coming back having given nothing', async () => 
 test.each([
   [billing({ state: 'past_due', trialDaysLeft: null, payBy: '2026-12-21', hasPaymentDetails: true }), 'A payment failed. Update the payment details by 2026-12-21; after that day the account is paused until it is paid.', ['Update payment details']],
   [billing({ state: 'paused', pausedWhy: 'unpaid', trialDaysLeft: null, hasPaymentDetails: true }), 'The account is paused because a payment failed and was not put right. Update the payment details to carry on; everything is still here.', ['Update payment details']],
-  [billing({ state: 'paused', pausedWhy: 'trial', trialDaysLeft: null }), 'Your trial has ended, so the account is paused. Add payment details to carry on; everything is still here.', ['Add payment details']],
-  [billing({ state: 'paused', pausedWhy: 'ended', trialDaysLeft: null, hasPaymentDetails: true }), 'Your plan has ended, so the account is paused. Add payment details to carry on; everything is still here.', ['Add payment details']],
+  [billing({ state: 'paused', pausedWhy: 'trial', trialDaysLeft: null }), 'Your trial has ended, so the account is paused. Add payment details to carry on; everything is still here.', ['Add payment details for Starter']],
+  [billing({ state: 'paused', pausedWhy: 'ended', trialDaysLeft: null, hasPaymentDetails: true }), 'Your plan has ended, so the account is paused. Add payment details to carry on; everything is still here.', ['Add payment details for Starter']],
   [billing({ state: 'paused', pausedWhy: 'operator', trialDaysLeft: null, hasPaymentDetails: true }), 'Shortline has paused this account. Write to support@shortline.example about it; everything is still here.', []],
   [billing({ state: 'comp', plan: 'farm', trialDaysLeft: null }), 'Your Farm plan was set for you by Shortline. There is nothing to pay.', []],
   [billing({ state: 'active', trialDaysLeft: null, endsOn: '2027-01-06', hasPaymentDetails: true }), 'Your Starter plan is paid until 2027-01-06 and will not renew. After that day the account is paused until payment details are added.', ['Change plan', 'Payment details and invoices']],
@@ -308,6 +308,107 @@ test('Payment details and invoices opens the provider’s own page too', async (
   renderApp(<App />, '/account');
   await user.click(await screen.findByRole('button', { name: 'Payment details and invoices' }));
   await waitFor(() => expect(went).toEqual(['https://pay.example/p/2']));
+});
+
+test('the choice of plan stands above the button that pays, and the button says which plan it is for', async () => {
+  mockApi(routes(billing()));
+  const user = userEvent.setup();
+  renderApp(<App />, '/account');
+  const button = await screen.findByRole('button', { name: 'Add payment details for Starter' });
+  const choice = screen.getByRole('group', { name: 'Plan to pay for' });
+  expect(choice.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'Plan' })).toContainElement(choice);
+  await user.click(screen.getByRole('radio', { name: /^Farm:/ }));
+  expect(screen.getByRole('button', { name: 'Add payment details for Farm' })).toBeVisible();
+});
+
+test('in a trial, before leaving, it is said that nothing is charged until the trial ends; not said once the trial is over, or when it is not a trial', async () => {
+  mockApi(routes(billing()));
+  const first = renderApp(<App />, '/account');
+  const plan = within(await screen.findByRole('region', { name: 'Plan' }));
+  const note = plan.getByText('You will not be charged until your trial ends.');
+  const button = plan.getByRole('button', { name: /^Add payment details/ });
+  expect(note.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  first.unmount();
+  mockApi(routes(billing({ state: 'paused', pausedWhy: 'trial', trialDaysLeft: null }), standing({ state: 'paused', pausedWhy: 'trial' })));
+  renderApp(<App />, '/account');
+  await screen.findByRole('button', { name: /^Add payment details/ });
+  expect(screen.queryByText('You will not be charged until your trial ends.')).toBeNull();
+});
+
+describe('after Change plan', () => {
+  const MARK = 'shortline.portal';
+  const farmPaid = billing({ ...paid, plan: 'farm', usage: usage(3_412, 25_000) });
+  const statusText = () => screen.getByRole('status', { name: 'Payment' }).textContent;
+
+  test('it is said, beside the button, that a change on the provider’s page can take a minute to show', async () => {
+    mockApi(routes(paid, standing()));
+    renderApp(<App />, '/account');
+    await screen.findByRole('button', { name: 'Change plan' });
+    expect(within(screen.getByRole('region', { name: 'Plan' })).getByText("A change made on the provider's page can take a minute to show here.")).toBeVisible();
+  });
+
+  test('leaving by Change plan marks the way out; the page, back, reads again until its plan or cap is not the one it left with', async () => {
+    sessionStorage.removeItem(MARK);
+    mockApi({ ...routes(paid, standing()), 'POST /api/account/billing/portal': { body: { url: 'https://pay.example/p/2' } } });
+    const user = userEvent.setup();
+    const first = renderApp(<App />, '/account');
+    await user.click(await screen.findByRole('button', { name: 'Change plan' }));
+    await waitFor(() => expect(went).toEqual(['https://pay.example/p/2']));
+    expect(sessionStorage.getItem(MARK)).not.toBeNull();
+    first.unmount();
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const reads = () => fetchMock.requests().filter((r) => r.url.endsWith('/api/account/billing') && r.method === 'GET').length;
+    mockApi(routes(paid, standing()));
+    renderApp(<App />, '/account');
+    await waitFor(() => expect(statusText()).toBe('Checking whether the plan has changed...'));
+    expect(sessionStorage.getItem(MARK)).toBeNull();
+    const before = reads();
+    mockApi(routes(farmPaid, standing({ usage: usage(3_412, 25_000) })));
+    await act(async () => { await vi.advanceTimersByTimeAsync(WAIT_EVERY_MS + 100); });
+    await screen.findByText(/^Your Farm plan is paid\./);
+    await waitFor(() => expect(statusText()).toBe(''));
+    expect(reads()).toBeGreaterThan(before);
+    const settled = reads();
+    await act(async () => { await vi.advanceTimersByTimeAsync(WAIT_EVERY_MS * 3); });
+    expect(reads()).toBe(settled);
+    expect(screen.getByText('3,412 of 25,000 records')).toBeVisible();
+  });
+
+  test('when the answer never shows a change the page stops, says it can take a minute, and offers Check again, held while it checks', async () => {
+    sessionStorage.setItem(MARK, JSON.stringify({ at: Date.now(), plan: 'starter', cap: 5_000, state: 'active' }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockApi(routes(paid, standing()));
+    renderApp(<App />, '/account');
+    await waitFor(() => expect(statusText()).toBe('Checking whether the plan has changed...'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(WAIT_EVERY_MS * 12); });
+    await waitFor(() => expect(statusText()).toBe('The change has not shown yet. It can take a minute.'));
+    const button = screen.getByRole('button', { name: 'Check again' });
+    const reads = () => fetchMock.requests().filter((r) => r.url.endsWith('/api/account/billing')).length;
+    const stopped = reads();
+    await act(async () => { await vi.advanceTimersByTimeAsync(WAIT_EVERY_MS * 3); });
+    expect(reads()).toBe(stopped);
+    mockApi(routes(farmPaid, standing({ usage: usage(3_412, 25_000) })));
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await user.click(button);
+    await screen.findByText(/^Your Farm plan is paid\./);
+    expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
+    expect(statusText()).toBe('');
+  });
+
+  test('a mark that is old, or one the page did not make, is not read as a return', async () => {
+    sessionStorage.setItem(MARK, JSON.stringify({ at: Date.now() - 3 * 3_600_000, plan: 'starter', cap: 5_000, state: 'active' }));
+    mockApi(routes(paid, standing()));
+    renderApp(<App />, '/account');
+    await screen.findByRole('button', { name: 'Change plan' });
+    expect(screen.getByRole('status', { name: 'Payment' })).toBeEmptyDOMElement();
+    sessionStorage.setItem(MARK, 'not json');
+    cleanup();
+    renderApp(<App />, '/account');
+    await screen.findByRole('button', { name: 'Change plan' });
+    expect(screen.getByRole('status', { name: 'Payment' })).toBeEmptyDOMElement();
+  });
 });
 
 test('the cap is said on the page too; anyone but the owner is told who looks after it, and asked nothing more', async () => {
@@ -387,7 +488,7 @@ describe('the Password part', () => {
     expect(part.queryByText('That is not your current password')).toBeNull();
     expect(button).toHaveFocus();
     // The plan's part is as it was.
-    expect(planButtons()).toEqual(['Add payment details']);
+    expect(planButtons()).toEqual(['Add payment details for Starter']);
     first.unmount();
 
     // Anyone but the owner has the part too, under who looks after the plan.

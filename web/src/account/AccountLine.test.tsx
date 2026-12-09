@@ -51,6 +51,14 @@ test('a role holder is shown no count; a paused account is said to everyone, wit
   expect(await within(await line()).findByRole('link', { name: 'Restore the account' })).toHaveAttribute('href', '/account');
 });
 
+test('an App admin, whose account page has no plans, is told how full the account is and is sent nowhere', async () => {
+  mockApi(base(standing({ isOwner: false, usage: usage(4800) })));
+  renderApp(<App />, '/');
+  const el = await line();
+  await within(el).findByText(/^You have used 4,800 of your 5,000 records\./);
+  expect(within(el).queryByRole('link')).toBeNull();
+});
+
 test('an account Shortline paused is said to its owner with where to write, and no way on that paying would not give', async () => {
   mockApi(base(standing({ state: 'paused', pausedWhy: 'operator' })));
   renderApp(<App />, '/');
@@ -81,6 +89,34 @@ test('a refused save reads the standing again, so the line says what is true now
   mockApi({ ...routes, 'GET /api/account/standing': { body: standing({ usage: usage(5000) }) } });
   await expect(api('POST', '/api/tables/t1/records', { values: {} })).rejects.toMatchObject({ code: 'forbidden' });
   await within(await line()).findByText(/^You have used all 5,000 of your records/);
+});
+
+test.each([
+  ['POST', '/api/tables/t1/records'],
+  ['DELETE', '/api/tables/t1/records/r1'],
+  ['POST', '/api/forms/f1/records'],
+  ['POST', '/api/imports/i1/run'],
+  ['POST', '/api/apps'],
+  ['POST', '/api/apps/a1/examples/remove'],
+  ['DELETE', '/api/tables/t1'],
+  ['DELETE', '/api/apps/a1'],
+])('a saved %s %s that changes how many records there are reads the standing again, so the line is true at once', async (method, path) => {
+  const routes = { ...base(standing({ usage: usage(5000) })), [`${method} ${path}`]: { body: {} } };
+  mockApi(routes);
+  renderApp(<App />, '/');
+  await within(await line()).findByText(/^You have used all 5,000 of your records/);
+  mockApi({ ...routes, 'GET /api/account/standing': { body: standing({ usage: usage(100) }) } });
+  await api(method, path, {});
+  await vi.waitFor(() => expect(line()).resolves.toBeEmptyDOMElement());
+});
+
+test('a save that does not change the count, and one that fails, read nothing again', async () => {
+  mockApi({ ...base(standing({ usage: usage(5000) })), 'PATCH /api/tables/t1/records/r1': { body: {} }, 'POST /api/tables/t1/records': { status: 409, body: { error: { code: 'conflict', message: 'No' } } } });
+  renderApp(<App />, '/');
+  await within(await line()).findByText(/^You have used all 5,000 of your records/);
+  await api('PATCH', '/api/tables/t1/records/r1', {});
+  await expect(api('POST', '/api/tables/t1/records', {})).rejects.toMatchObject({ code: 'conflict' });
+  expect(standingReads()).toBe(1);
 });
 
 test('a move to another page within the minute reads nothing again; one after the minute reads the standing again', async () => {

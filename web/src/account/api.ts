@@ -3,7 +3,7 @@ import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-q
 import { useLocation } from 'react-router-dom';
 import { pausedRefusal, type AccountBilling, type CheckoutBack, type Leave, type PlanChoice, type Standing } from '@shortline/shared/billing';
 import type { PlanId } from '@shortline/shared/plans';
-import { api, onForbidden, type ApiFailure } from '../api/client';
+import { api, onCountChanged, onForbidden, type ApiFailure } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 
 export const STANDING_KEY = ['standing'] as const;
@@ -22,7 +22,7 @@ function useStandingQuery(): UseQueryResult<Standing, ApiFailure> {
 }
 
 /**
- * The signed-in person's standing: read once signed in, kept for a minute, and read again after any 403 and whenever the
+ * The signed-in person's standing: read once signed in, kept for a minute, and read again after any 403, after any save that adds or takes away records, and whenever the
  * address changes after that minute. A read that fails shows nothing and is not tried again: the server refuses what it
  * must whatever the page shows.
  */
@@ -33,6 +33,9 @@ export function useStanding(): { standing: Standing | undefined; failure: ApiFai
 
   // A save refused for a role, the cap or a paused account may mean the standing has changed since it was read.
   useEffect(() => onForbidden(() => void queryClient.invalidateQueries({ queryKey: STANDING_KEY })), [queryClient]);
+
+  // A save that added or took away records changes what the line counts: it is read again at once, not after the minute.
+  useEffect(() => onCountChanged(() => void queryClient.invalidateQueries({ queryKey: STANDING_KEY })), [queryClient]);
 
   // A new address reads again only once the minute has passed; the address the page opened at was just read.
   const seen = useRef(pathname);

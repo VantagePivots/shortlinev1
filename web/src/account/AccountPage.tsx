@@ -1,8 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { BILLING_MESSAGES, capLine, nextPlanText, planLine, stateWords, usedText, type AccountBilling, type Leave, type Standing } from '@shortline/shared/billing';
-import { PLAN_IDS, type PlanId } from '@shortline/shared/plans';
+import { BILLING_MESSAGES, HANDOFF_MESSAGES, capLine, nextPlanText, planLine, stateWords, usedText, type AccountBilling, type Leave, type Standing } from '@shortline/shared/billing';
+import { PLAN_IDS, isPlanId, planOf, type PlanId } from '@shortline/shared/plans';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { holdProps, holdTick } from '../tables/hold';
@@ -17,6 +17,40 @@ export const ACCOUNT_UNREAD = (message: string) => `The account couldn't be read
 export const WAIT_EVERY_MS = 3_000;
 /** How often it asks, the first time included, before it stops and says so. */
 export const WAIT_ASKS = 20;
+
+/** How many times, at WAIT_EVERY_MS, a page back from the provider's own page reads the account for a changed plan before it says so. */
+export const PORTAL_ASKS = 10;
+/** Where the page notes, for the length of a visit to the provider's own page, what the plan was when it left. */
+export const PORTAL_MARK = 'shortline.portal';
+/** A mark older than this was not left by a visit that is just ending. */
+const PORTAL_MARK_MAX_MS = 60 * 60 * 1000;
+
+/** What the account looked like when the person left for the provider's own page. */
+interface Left { plan: PlanId; cap: number; state: string }
+
+const leftOf = (b: AccountBilling): Left => ({ plan: b.plan, cap: b.usage.cap, state: b.state });
+const sameAs = (b: AccountBilling, l: Left) => b.plan === l.plan && b.usage.cap === l.cap && b.state === l.state;
+
+/** The mark a visit to the provider's own page left, or null when there is none, it is old, or it is not one this page wrote. */
+function readMark(): Left | null {
+  try {
+    const raw = sessionStorage.getItem(PORTAL_MARK);
+    if (!raw) return null;
+    const m = JSON.parse(raw) as { at?: unknown; plan?: unknown; cap?: unknown; state?: unknown };
+    if (typeof m.at !== 'number' || Date.now() - m.at > PORTAL_MARK_MAX_MS || !isPlanId(m.plan) || typeof m.cap !== 'number' || typeof m.state !== 'string') return null;
+    return { plan: m.plan, cap: m.cap, state: m.state };
+  } catch {
+    return null;
+  }
+}
+function writeMark(l: Left | null): void {
+  try {
+    if (l) sessionStorage.setItem(PORTAL_MARK, JSON.stringify({ at: Date.now(), ...l }));
+    else sessionStorage.removeItem(PORTAL_MARK);
+  } catch {
+    // Storage is not there (a private window, say): the page reads once, as it did.
+  }
+}
 
 const LOADING = 'Loading...';
 /** The loading line: plain text, not a live region; the page's one status line is the `Payment` line. */
@@ -153,6 +187,13 @@ function OwnerAccount() {
   // The page asks no more by itself: its asks are used up, or one of them failed.
   const [spent, setSpent] = useState(false);
   const [chosen, setChosen] = useState<PlanId | null>(null);
+  // Back from the provider's own page after Change plan: what the account was when it left, and whether the page is still
+  // reading for the change or has said it can take a minute. Read, not taken, here (an arrival can render twice).
+  const [portal, setPortal] = useState<{ base: Left; late: boolean } | null>(() => {
+    const base = arrival.checkout === null ? readMark() : null;
+    return base ? { base, late: false } : null;
+  });
+  const portalAsks = useRef(0);
   const ids = { plan: useId(), records: useId(), plans: useId() };
 
   const say = (err: unknown, confirming: boolean) => {
@@ -168,13 +209,14 @@ function OwnerAccount() {
    * Asks whether the provider has confirmed: about the checkout come back from, or, with none, by reading the account.
    * Only Check again (`press`) holds the buttons; the page's own asks go on beside whatever the person does.
    */
-  async function ask(by: 'arrival' | 'itself' | 'press') {
+  async function ask(by: 'arrival' | 'itself' | 'press' | 'portal') {
     if (by === 'press') {
       if (outNow.current) return;
       hold('asking');
       setFailure(null);
     } else {
-      sent.current += 1;
+      // The reads that wait for a plan change are not the checkout's asks and are not counted with them.
+      if (by !== 'portal') sent.current += 1;
       asking.current += 1;
     }
     order.current += 1;
@@ -187,11 +229,12 @@ function OwnerAccount() {
         // The line under the header follows a state or a cap that is not the one it was drawn from.
         if (standingMoved(queryClient.getQueryData<Standing>(STANDING_KEY), next)) void queryClient.invalidateQueries({ queryKey: STANDING_KEY });
       }
-      if (by !== 'press' && sent.current >= WAIT_ASKS) setSpent(true);
+      if ((by === 'arrival' || by === 'itself') && sent.current >= WAIT_ASKS) setSpent(true);
     } catch (err) {
       say(err, arrival.checkout !== null);
       if (by === 'arrival') setReadOwn(true);
       if (by === 'itself') setSpent(true);
+      if (by === 'portal') setPortal((now) => now && { ...now, late: true });
     } finally {
       if (by === 'press') hold(null);
       else asking.current -= 1;
@@ -199,12 +242,14 @@ function OwnerAccount() {
   }
 
   /** Sends the browser to the provider's page that `open` asks for; the page stays held until it has gone. */
-  async function go(open: () => Promise<Leave>) {
+  async function go(open: () => Promise<Leave>, noting?: AccountBilling) {
     if (outNow.current) return;
     hold('leaving');
     setFailure(null);
     try {
       const { url } = await open();
+      // Where it was left, so that coming back the page can tell whether the change it went for has shown.
+      if (noting) writeMark(leftOf(noting));
       leave.to(url);
     } catch (err) {
       say(err, false);
@@ -226,6 +271,7 @@ function OwnerAccount() {
       }, { replace: true });
     }
     if (arrival.left) setLeft(true);
+    writeMark(null);
     if (arrival.checkout) void ask('arrival');
   }, []); // once, on arrival
 
@@ -242,10 +288,38 @@ function OwnerAccount() {
     return () => clearInterval(timer);
   }, [waiting, spent]); // `ask` reads what it needs through refs
 
+  // Back from the provider's own page after Change plan the page reads again, every WAIT_EVERY_MS, until the plan, the cap
+  // or the state is not the one it left with; after PORTAL_ASKS reads it stops and says the change can take a minute.
+  const moved = portal !== null && data !== undefined && !sameAs(data, portal.base);
+  useEffect(() => {
+    if (moved) setPortal(null);
+  }, [moved]);
+  const reading = portal !== null && !portal.late && data !== undefined && !moved;
+  useEffect(() => {
+    if (!reading) return;
+    const timer = setInterval(() => {
+      if (portalAsks.current >= PORTAL_ASKS) {
+        clearInterval(timer);
+        setPortal((now) => now && { ...now, late: true });
+      } else if (asking.current === 0 && outNow.current === null) {
+        portalAsks.current += 1;
+        void ask('portal');
+      }
+    }, WAIT_EVERY_MS);
+    return () => clearInterval(timer);
+  }, [reading]); // `ask` reads what it needs through refs
+
   // Coming back to this page from the provider's with the browser's Back can restore it as it was left: held.
   useEffect(() => {
     const shown = (e: PageTransitionEvent) => {
-      if (e.persisted) hold(null);
+      if (!e.persisted) return;
+      hold(null);
+      const base = readMark();
+      if (base) {
+        writeMark(null);
+        portalAsks.current = 0;
+        setPortal({ base, late: false });
+      }
     };
     window.addEventListener('pageshow', shown);
     return () => window.removeEventListener('pageshow', shown);
@@ -262,6 +336,7 @@ function OwnerAccount() {
   const words = out === 'leaving' ? BILLING_MESSAGES.leaving
     : waiting ? (spent ? BILLING_MESSAGES.notYet : BILLING_MESSAGES.waiting)
     : left ? BILLING_MESSAGES.left
+    : portal && !moved ? (portal.late ? HANDOFF_MESSAGES.changeLate : HANDOFF_MESSAGES.changeChecking)
     : null;
   // Drawn from the start, while the account is still being read, so it is there before its words.
   const status = <p role="status" aria-label="Payment" className="account-status">{words}</p>;
@@ -298,18 +373,6 @@ function OwnerAccount() {
         <p>{planLine(data.plan)}</p>
         <p>{stateWords(data)}</p>
         {failure ? <p key={failure.key} role="alert" className="form-alert">{failure.text}</p> : null}
-        {waiting ? button('Check again', () => void ask('press')) : null}
-        {offer === 'add' ? button('Add payment details', () => void go(() => startCheckout(plan)), true) : null}
-        {offer === 'manage' ? <>{button('Change plan', () => void go(openPortal), true)}{button('Payment details and invoices', () => void go(openPortal))}</> : null}
-        {offer === 'update' ? button('Update payment details', () => void go(openPortal), true) : null}
-      </section>
-      <section aria-labelledby={ids.records}>
-        <h2 id={ids.records}>Records</h2>
-        <p>{usedText(data.usage)}</p>
-        {capLine(data.usage) ? <p>{capLine(data.usage)}</p> : null}
-      </section>
-      <section aria-labelledby={ids.plans}>
-        <h2 id={ids.plans}>Plans</h2>
         {offer === 'add' ? (
           <fieldset>
             <legend>Plan to pay for</legend>
@@ -320,13 +383,26 @@ function OwnerAccount() {
               </label>
             ))}
           </fieldset>
-        ) : (
-          <>
-            <ul>{PLAN_IDS.map((id) => <li key={id}>{named(id)}</li>)}</ul>
-            <p>{nextPlanText(data.plan)}</p>
-          </>
-        )}
+        ) : null}
+        {offer === 'add' && data.state === 'trial' ? <p>{HANDOFF_MESSAGES.trialNotCharged}</p> : null}
+        {waiting || (portal?.late && !moved) ? button('Check again', () => void ask('press')) : null}
+        {offer === 'add' ? button(`Add payment details for ${planOf(plan).name}`, () => void go(() => startCheckout(plan)), true) : null}
+        {offer === 'manage' ? <>{button('Change plan', () => void go(openPortal, data), true)}{button('Payment details and invoices', () => void go(openPortal, data))}</> : null}
+        {offer === 'manage' ? <p>{HANDOFF_MESSAGES.portalDelay}</p> : null}
+        {offer === 'update' ? button('Update payment details', () => void go(openPortal), true) : null}
       </section>
+      <section aria-labelledby={ids.records}>
+        <h2 id={ids.records}>Records</h2>
+        <p>{usedText(data.usage)}</p>
+        {capLine(data.usage) ? <p>{capLine(data.usage)}</p> : null}
+      </section>
+      {offer === 'add' ? null : (
+        <section aria-labelledby={ids.plans}>
+          <h2 id={ids.plans}>Plans</h2>
+          <ul>{PLAN_IDS.map((id) => <li key={id}>{named(id)}</li>)}</ul>
+          <p>{nextPlanText(data.plan)}</p>
+        </section>
+      )}
       <PasswordPart key="password" />
     </AccountFrame>
   );

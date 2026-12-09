@@ -14,10 +14,12 @@ export function AccountLine() {
   const { standing } = useStanding();
   if (!me) return null;
   const line = standing ? standingLine(standing) : null;
+  // The plans are on the owner's page only: an App admin is told how full the account is and is sent nowhere.
+  const link = standing?.isOwner ? line?.link : null;
   return (
     <aside className="account-line" aria-label="Account" role="status" data-tone={line?.tone}>
       {line ? <p>{line.text}</p> : null}
-      {line?.link ? <Link to={line.link.to}>{line.link.label}</Link> : null}
+      {link ? <Link to={link.to}>{link.label}</Link> : null}
     </aside>
   );
 }

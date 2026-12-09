@@ -54,6 +54,28 @@ export function onForbidden(listener: () => void): () => void {
   };
 }
 
+const countListeners = new Set<() => void>();
+
+/** Hears every saved request that changes how many records the account holds (see `changesCount`); returns a function that stops listening. */
+export function onCountChanged(listener: () => void): () => void {
+  countListeners.add(listener);
+  return () => {
+    countListeners.delete(listener);
+  };
+}
+
+/**
+ * Whether a request that was answered with success added or took away records: a record added (in a table or through a
+ * form) or deleted, an import's run, an app made (a template's examples with it), the examples taken out, a table or an
+ * app deleted.
+ */
+function changesCount(method: string, path: string): boolean {
+  const route = path.split('?')[0]!;
+  if (method === 'POST') return /^\/api\/(tables|forms)\/[^/]+\/records$/.test(route) || /^\/api\/imports\/[^/]+\/run$/.test(route) || route === '/api/apps' || /^\/api\/apps\/[^/]+\/examples\/remove$/.test(route);
+  if (method === 'DELETE') return /^\/api\/tables\/[^/]+(\/records\/[^/]+)?$/.test(route) || /^\/api\/apps\/[^/]+$/.test(route);
+  return false;
+}
+
 /**
  * What an answer that is not a success means, for a request and an upload alike. Status 0 is a lost connection; a 401
  * outside /api/auth/ (a session that ended) tells the listeners; `seeAsGone` ends the seeing as a role that `sent` (the
@@ -124,7 +146,9 @@ export async function api<T>(method: string, path: string, body?: unknown, opts:
     }
   }
   try {
-    return await Promise.race([answered(), gaveUp]);
+    const answer = await Promise.race([answered(), gaveUp]);
+    if (changesCount(method, path)) for (const listener of [...countListeners]) listener();
+    return answer;
   } finally {
     clearTimeout(timer);
   }
