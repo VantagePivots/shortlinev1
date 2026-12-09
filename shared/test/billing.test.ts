@@ -9,7 +9,8 @@ const OWNER: Who = { owner: true };
 const OTHER: Who = { owner: false, ownerName: 'Dana Reyes' };
 const usage = (records: number, cap = 5000) => ({ records, cap, level: records >= cap ? 'full' : records * 100 >= cap * 95 ? 'close' : records * 100 >= cap * 80 ? 'near' : 'ok' }) as const;
 const billing = (over: Partial<AccountBilling>): AccountBilling => ({
-  state: 'trial', pausedWhy: null, plan: 'starter', usage: usage(3412), trialDaysLeft: 23, nextPaymentOn: null, startsOn: null, endsOn: null, payBy: null, hasPaymentDetails: false, waiting: false, ...over });
+  state: 'trial', pausedWhy: null, plan: 'starter', usage: usage(3412), trialDaysLeft: 23, nextPaymentOn: null, startsOn: null, endsOn: null, payBy: null, hasPaymentDetails: false, waiting: false,
+  firstPaymentOn: '2026-12-30', firstPaymentAtOnce: false, ...over });
 const standing = (over: Partial<Standing>): Standing => ({ state: 'active', isOwner: true, ownerName: 'Dana Reyes', usage: usage(100), pausedWhy: null, trialDaysLeft: null, payBy: null, ...over });
 
 test('the count and the cap in words, as the cap nears and at it', () => {

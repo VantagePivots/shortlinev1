@@ -135,8 +135,9 @@ const reason = (err: unknown): string => (err instanceof Error ? err.message : S
 /**
  * One tick. For every account, or for the one named: reminds a trial that is ending and a payment that is still failing,
  * pauses what has run out (asking the provider first), reads again from the provider an active account whose paid day
- * has passed, settles a checkout whose claim has lapsed, and recounts the accounts not counted for a day. Answers what it did, or null when another process holds the lock. A tick for one
- * named account takes no lock (tests and the dev route) and removes nothing that is old.
+ * has passed, settles a checkout whose claim has lapsed, and recounts the accounts not counted for a day. Answers what
+ * it did, or null when another process holds the lock. A tick for one named account takes no lock (tests and the dev
+ * route) and removes nothing that is old.
  */
 export async function billingTick(deps: BillingDeps, opts: { accountId?: string } = {}): Promise<TickResult | null> {
   if (opts.accountId !== undefined) return work(deps, opts.accountId);

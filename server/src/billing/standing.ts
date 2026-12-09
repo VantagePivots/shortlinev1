@@ -9,6 +9,46 @@ import { personNameSql } from '../accounts/people.js';
 import { notFound } from '../lib/common.js';
 import type { Queryable } from '../schema/load.js';
 import { capOf } from './counts.js';
+import { TRIAL_END_LEAD_HOURS } from './provider.js';
+
+const MS_PER_HOUR = 3_600_000;
+
+/** The first instant of `day` (`YYYY-MM-DD`) in `timeZone`: the first moment the zone's own date reads that day. */
+function startOfDay(timeZone: string, day: string): Date {
+  const middle = Date.parse(`${day}T00:00:00Z`);
+  // No zone's day begins more than 14 hours before or 12 hours after the same day's start in UTC.
+  let before = middle - 15 * MS_PER_HOUR;
+  let after = middle + 15 * MS_PER_HOUR;
+  while (after - before > 1) {
+    const between = before + Math.floor((after - before) / 2);
+    if (todayIn(timeZone, new Date(between)) >= day) after = between;
+    else before = between;
+  }
+  return new Date(after);
+}
+
+/** When the first payment is taken of payment details given at some moment: see `firstPayment`. */
+export interface FirstPayment {
+  /** The moment the provider is asked to take it; null: at once. */
+  trialEnd: Date | null;
+  /** The day it is taken, in the account's time zone. */
+  on: string;
+  atOnce: boolean;
+}
+
+/**
+ * The one rule for when the first payment is taken, if payment details are given at `at` by an account whose trial's
+ * last day is `trialEndsOn`: a card given in the trial does not shorten it, so the provider is asked to take the payment
+ * at the start of the day after the trial's last day, in the account's time zone. The provider carries no wait shorter
+ * than `TRIAL_END_LEAD_HOURS`, and an hour more is kept for the request to reach it: nearer than that, the payment is
+ * taken at once, which is today. The checkout asks the provider by this, and the account page is told by it.
+ */
+export function firstPayment(timeZone: string, trialEndsOn: string, at: Date): FirstPayment {
+  const day = addDays(trialEndsOn, 1);
+  const first = startOfDay(timeZone, day);
+  if (first.getTime() - at.getTime() >= (TRIAL_END_LEAD_HOURS + 1) * MS_PER_HOUR) return { trialEnd: first, on: day, atOnce: false };
+  return { trialEnd: null, on: todayIn(timeZone, at), atOnce: true };
+}
 
 interface StandingRow {
   state: AccountState; plan: string; record_cap: number | null; records: string; paused_why: PausedWhy | null;
@@ -45,7 +85,7 @@ export async function standingOf(q: Queryable, me: Me, now: () => Date = () => n
 
 interface BillingRow {
   state: AccountState; plan: PlanId; record_cap: number | null; records: string; paused_why: PausedWhy | null; trial_ends_on: string | null;
-  past_due_since: Date | null; paid_through: Date | null; trialing: boolean; ends: boolean; has_details: boolean; waiting: boolean; time_zone: string;
+  past_due_since: Date | null; paid_through: Date | null; trialing: boolean; ends: boolean; has_details: boolean; has_plan: boolean; waiting: boolean; time_zone: string;
 }
 
 /**
@@ -63,7 +103,7 @@ export async function billingOf(q: Queryable, accountId: string, now: () => Date
   const at = now();
   const { rows } = await q.query<BillingRow>(
     `select b.state, b.plan, b.record_cap, b.record_count::text as records, b.paused_why, b.trial_ends_on::text as trial_ends_on,
-            b.past_due_since, b.paid_through, b.trialing, b.ends, b.customer_id is not null as has_details,
+            b.past_due_since, b.paid_through, b.trialing, b.ends, b.customer_id is not null as has_details, b.subscription_id is not null as has_plan,
             coalesce(b.checkout_id is not null and b.subscription_id is null
               and b.checkout_at > $2::timestamptz - make_interval(mins => case when starts_with(b.checkout_id, $5) then $4::int else $3::int end), false) as waiting,
             a.time_zone
@@ -76,6 +116,8 @@ export async function billingOf(q: Queryable, accountId: string, now: () => Date
   const dayOf = (instant: Date | null): string | null => (instant ? todayIn(b.time_zone, instant) : null);
   const active = b.state === 'active';
   const paidDay = active ? dayOf(b.paid_through) : null;
+  // Only a trial with no plan at the provider has a first payment still to foretell.
+  const first = b.state === 'trial' && b.trial_ends_on && !b.has_plan ? firstPayment(b.time_zone, b.trial_ends_on, at) : null;
   return {
     state: b.state,
     pausedWhy: b.state === 'paused' ? b.paused_why : null,
@@ -88,5 +130,7 @@ export async function billingOf(q: Queryable, accountId: string, now: () => Date
     payBy: b.state === 'past_due' && b.past_due_since ? addDays(todayIn(b.time_zone, b.past_due_since), GRACE_DAYS) : null,
     hasPaymentDetails: b.has_details,
     waiting: b.waiting,
+    firstPaymentOn: first ? first.on : null,
+    firstPaymentAtOnce: first ? first.atOnce : false,
   };
 }

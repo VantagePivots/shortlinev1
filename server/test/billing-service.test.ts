@@ -1,6 +1,7 @@
 import { applyEvents, applySubscription, confirmCheckout, leaveCheckout, openPortal, receiveEvent, setComp, setPaused, startCheckout } from '../src/billing/service.js';
 import { paymentLetter, pausedLetter } from '../src/mail/letters.js';
 import { pausedRefusal } from '@shortline/shared/billing';
+import { todayIn } from '@shortline/shared/forms';
 import { billingOf } from '../src/billing/standing.js';
 import { CHECKOUT_MARK, CHECKOUT_OPEN_MINUTES, ProviderDown, signatureFor } from '../src/billing/provider.js';
 import type { StandinProvider } from '../src/billing/standin.js';
@@ -59,7 +60,7 @@ test('adding payment details: leave, pay, come back, and the account is active w
   await h.provider.pay(idOf(leave.url));
   const back = await confirmCheckout(h.billing.deps, a.me, { checkout: idOf(leave.url) });
   expect(back).toEqual({ state: 'active', pausedWhy: null, plan: 'starter', usage: { records: 0, cap: 5000, level: 'ok' }, trialDaysLeft: null,
-    nextPaymentOn: '2027-01-07', startsOn: null, endsOn: null, payBy: null, hasPaymentDetails: true, waiting: false });
+    nextPaymentOn: '2027-01-07', startsOn: null, endsOn: null, payBy: null, hasPaymentDetails: true, waiting: false, firstPaymentOn: null, firstPaymentAtOnce: false });
   // Confirmed again, by the page or by the event, nothing changes.
   await confirmCheckout(h.billing.deps, a.me, { checkout: idOf(leave.url) });
   expect(await h.billing.drainEvents()).toBe(1);
@@ -102,6 +103,55 @@ test('the trial’s last day becomes the provider’s instant in the account’s
     await h.provider.pay(checkout);
     expect([zone, (await confirmCheckout(h.billing.deps, a.me, { checkout })).startsOn]).toEqual([zone, '2027-01-07']);
   }
+});
+
+test('the account’s answer says when a card given now would first be charged, and the provider is told that same day', async () => {
+  let now = NOW;
+  const h = await makeHarness({ now: () => now });
+  const told = async (a: Awaited<ReturnType<typeof account>>, zone: string) => {
+    const before = await billingOf(h.pool, a.o.accountId, () => now);
+    const checkout = idOf((await startCheckout(h.billing.deps, a.me, { plan: 'starter' })).url);
+    const trialEnd = await trialEndOf(h, checkout);
+    // The day the provider was told, read in the account's zone; with no trial end it charges the day it is paid: today.
+    return { answered: [before.firstPaymentOn, before.firstPaymentAtOnce], provider: [todayIn(zone, trialEnd ? new Date(trialEnd) : now), trialEnd === null], checkout };
+  };
+  const cases: [string, string, string, [string, boolean]][] = [
+    // Weeks of trial left: the day after its last day, in the account's own zone.
+    ['far@example.com', 'UTC', '2027-01-06', ['2027-01-07', false]],
+    ['la@example.com', 'America/Los_Angeles', '2027-01-06', ['2027-01-07', false]],
+    ['ki@example.com', 'Pacific/Kiritimati', '2027-01-06', ['2027-01-07', false]],
+    // The day after tomorrow is the nearest the provider can carry (57 hours off); tomorrow is 33, so the card is charged at once: today.
+    ['carried@example.com', 'UTC', '2026-12-09', ['2026-12-10', false]],
+    ['near@example.com', 'UTC', '2026-12-08', ['2026-12-07', true]],
+    ['last@example.com', 'UTC', '2026-12-07', ['2026-12-07', true]],
+    // Today is the account's own: in Kiritimati it is already the 8th.
+    ['kinear@example.com', 'Pacific/Kiritimati', '2026-12-08', ['2026-12-08', true]],
+  ];
+  for (const [email, zone, last, expected] of cases) {
+    const a = await account(h, email, last);
+    await h.pool.query('update core.accounts set time_zone = $2 where id = $1', [a.o.accountId, zone]);
+    const got = await told(a, zone);
+    expect([email, got.answered]).toEqual([email, expected]);
+    expect([email, got.provider]).toEqual([email, expected]);
+    // Once payment details are given there is no first payment to foretell: the plan's own dates say it.
+    await h.provider.pay(got.checkout);
+    expect([email, await confirmCheckout(h.billing.deps, a.me, { checkout: got.checkout })]).toEqual([email, expect.objectContaining({ state: 'active', firstPaymentOn: null, firstPaymentAtOnce: false })]);
+  }
+  // The edge, to the millisecond: 49 hours before the day after the last day it is still carried, and a moment later it is not.
+  const edge = await account(h, 'edge@example.com', '2027-01-06');
+  now = new Date(Date.parse('2027-01-07T00:00:00Z') - 49 * 3_600_000);
+  expect((await told(edge, 'UTC')).answered).toEqual(['2027-01-07', false]);
+  const over = await account(h, 'over@example.com', '2027-01-06');
+  now = new Date(now.getTime() + 1);
+  const late = await told(over, 'UTC');
+  expect([late.answered, late.provider]).toEqual([['2027-01-04', true], ['2027-01-04', true]]);
+  // Not on trial: paused for it, or given a plan by Shortline, there is nothing to say.
+  const paused = await account(h, 'paused@example.com', '2026-12-01');
+  await h.billing.tick(paused.o.accountId);
+  expect(await billingOf(h.pool, paused.o.accountId, () => now)).toMatchObject({ state: 'paused', firstPaymentOn: null, firstPaymentAtOnce: false });
+  const comp = await account(h, 'comp@example.com', '2027-03-01');
+  await setComp(h.billing.deps, comp.o.accountId, 'farm');
+  expect(await billingOf(h.pool, comp.o.accountId, () => now)).toMatchObject({ state: 'comp', firstPaymentOn: null, firstPaymentAtOnce: false });
 });
 
 test('a trial that ends within the provider’s lead time takes the card’s first payment at once', async () => {

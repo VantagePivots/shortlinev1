@@ -265,7 +265,7 @@ export function useStanding(): { standing: Standing | undefined; refetch(): void
 | Method and path | Body | Answer | Needs |
 | --- | --- | --- | --- |
 | `GET /api/account/standing` | | `Standing` | signed in |
-| `GET /api/account/billing` | | `AccountBilling` | the account's owner |
+| `GET /api/account/billing` | | `AccountBilling`. For a trial with no plan at the provider yet it says when a card given now would first be charged: `firstPaymentOn`, the day after the trial's last day, or today with `firstPaymentAtOnce` when the trial ends too soon for the provider to wait for (under 49 hours before that day begins); the checkout asks the provider by the same rule | the account's owner |
 | `POST /api/account/billing/checkout` | `PlanChoice` | `Leave`: the provider's page where payment details are given for that plan. The page can be paid for 35 minutes; one begun before is asked about at the provider first, and is applied if it was paid, or ended there if its 45 minutes of waiting are over | the owner; no plan being paid for; no page of the account's that can still be paid |
 | `POST /api/account/billing/portal` | | `Leave`: the provider's page of payment details, invoices and the plan | the owner; `hasPaymentDetails` |
 | `POST /api/account/billing/confirm` | `CheckoutBack` | `AccountBilling`, read after the provider was asked about that checkout: paid, it is applied; still open, it is ended there and the account is no longer `waiting` | the owner |

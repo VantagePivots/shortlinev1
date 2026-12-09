@@ -34,6 +34,8 @@ export interface AccountBilling {
   payBy: string | null;              // past_due: the last day to put the payment right; paused once the account's date is past it
   hasPaymentDetails: boolean;        // the provider knows this account, so its own page of payment details can be opened
   waiting: boolean;                  // payment details were being added and the provider has not confirmed them yet
+  firstPaymentOn: string | null;     // trial, with no plan at the provider yet: the day the first payment would be taken if payment details were added now; null for every other account
+  firstPaymentAtOnce: boolean;       // with firstPaymentOn: true when that day is today, because the trial ends too soon for the provider to wait for its end; false when it is the day after the trial's last day
 }
 
 export interface PlanChoice { plan: PlanId }                        // POST /api/account/billing/checkout

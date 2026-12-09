@@ -24,10 +24,10 @@ import { queueMail } from '../mail/queue.js';
 import type { StoreLog } from '../records/store.js';
 import type { Queryable } from '../schema/load.js';
 import {
-  CHECKOUT_MARK, CHECKOUT_OPEN_MINUTES, ProviderDown, TRIAL_END_LEAD_HOURS,
+  CHECKOUT_MARK, CHECKOUT_OPEN_MINUTES, ProviderDown,
   type PaymentProvider, type ProviderCheckout, type ProviderSubscription,
 } from './provider.js';
-import { billingOf, CLAIM_CALL_MINUTES, CLAIM_MARK, CHECKOUT_WAIT_MINUTES } from './standing.js';
+import { billingOf, CLAIM_CALL_MINUTES, CLAIM_MARK, CHECKOUT_WAIT_MINUTES, firstPayment } from './standing.js';
 
 export interface BillingLog extends StoreLog { error(details: object, message: string): void }
 
@@ -52,20 +52,6 @@ export const isClaimMark = (checkoutId: string): boolean => checkoutId.startsWit
 
 const clockOf = (deps: BillingDeps): Date => (deps.now ? deps.now() : new Date());
 const conflict = (message: string) => new AppError('conflict', message);
-
-/** The first instant of `day` (`YYYY-MM-DD`) in `timeZone`: the first moment the zone's own date reads that day. */
-function startOfDay(timeZone: string, day: string): Date {
-  const middle = Date.parse(`${day}T00:00:00Z`);
-  // No zone's day begins more than 14 hours before or 12 hours after the same day's start in UTC.
-  let before = middle - 15 * MS_PER_HOUR;
-  let after = middle + 15 * MS_PER_HOUR;
-  while (after - before > 1) {
-    const between = before + Math.floor((after - before) / 2);
-    if (todayIn(timeZone, new Date(between)) >= day) after = between;
-    else before = between;
-  }
-  return new Date(after);
-}
 
 /** What the provider's page needs from a billing row. */
 interface BillingRow {
@@ -191,8 +177,7 @@ async function alreadyPaid(deps: BillingDeps, accountId: string): Promise<AppErr
 
 /**
  * Starts the adding of payment details for the plan chosen: where the browser goes. The owner only; not while a plan is
- * being paid for. A card given in the trial does not shorten it: the provider is asked to take the first payment at the
- * start of the day after the trial's last day, in the account's time zone, unless that is too near for it to take.
+ * being paid for. A card given in the trial does not shorten it: when the first payment is taken is `firstPayment`'s rule.
  */
 export async function startCheckout(deps: BillingDeps, me: Me, raw: unknown): Promise<Leave> {
   await requireOwner(deps.pool, me);
@@ -227,11 +212,8 @@ export async function startCheckout(deps: BillingDeps, me: Me, raw: unknown): Pr
     refuseCheckout(await readRow(deps.pool, accountId));
     throw conflict(BILLING_MESSAGES.notYet);
   }
-  let trialEnd: Date | null = null;
-  if (row.state === 'trial' && row.trial_ends_on) {
-    const first = startOfDay(row.time_zone, addDays(row.trial_ends_on, 1));
-    if (first.getTime() - at.getTime() >= (TRIAL_END_LEAD_HOURS + 1) * MS_PER_HOUR) trialEnd = first;
-  }
+  // In a trial the first payment waits for the trial's end, by the rule the account page is told by; otherwise it is taken at once.
+  const trialEnd = row.state === 'trial' && row.trial_ends_on ? firstPayment(row.time_zone, row.trial_ends_on, at).trialEnd : null;
   let made: { id: string; url: string };
   try {
     made = await viaProvider(deps, () => deps.provider.startCheckout({
