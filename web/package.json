@@ -24,6 +24,8 @@
     "vitest-fetch-mock": "^0.4.5"
   },
   "dependencies": {
+    "@fontsource-variable/libre-franklin": "^5.3.1",
+    "@fontsource/marcellus": "^5.3.1",
     "@tabulary/shared": "^0.0.0",
     "@tanstack/react-query": "^5.108.4",
     "react": "^19.3.1",
