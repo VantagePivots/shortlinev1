@@ -166,28 +166,41 @@ test('a trial that ends within the provider’s lead time takes the card’s fir
   expect(await trialEndOf(h, idOf((await startCheckout(h.billing.deps, far.me, { plan: 'starter' })).url))).toBe('2026-12-10T00:00:00.000Z');
 });
 
-test('a checkout can be paid for 35 minutes and its claim lasts 45: a second press is refused while the first can be paid, and allowed once it cannot', async () => {
+test('a checkout can be paid for 35 minutes and its claim lasts 45; a press while one is open ends it at the provider and begins another, so one page at most can be paid', async () => {
   let now = NOW;
   const h = await makeHarness({ now: () => now });
   const a = await account(h);
   const first = idOf((await startCheckout(h.billing.deps, a.me, { plan: 'starter' })).url);
   // The provider is told when the page closes, and the claim is the longer of the two.
   expect((await h.pool.query("select body->>'expiresAt' as t from core.standin where id = $1", [first])).rows).toEqual([{ t: after(35).toISOString() }]);
-  await expect(startCheckout(h.billing.deps, a.me, { plan: 'farm' })).rejects.toMatchObject(WAITING);
-  now = after(35, -1);
-  await expect(startCheckout(h.billing.deps, a.me, { plan: 'farm' })).rejects.toMatchObject(WAITING);
   expect(await billingOf(h.pool, a.o.accountId, () => now)).toMatchObject({ waiting: true });
-  // Past its time the page cannot be paid, so nothing is waited for: the old claim is given back and a new checkout made.
-  now = after(35);
-  await expect(h.provider.pay(first)).rejects.toThrow('can no longer be paid');
+  // A person who left the page with the browser's Back button presses again: the old page is ended and cannot be paid after.
+  now = after(10);
   const second = idOf((await startCheckout(h.billing.deps, a.me, { plan: 'farm' })).url);
+  expect(second).not.toBe(first);
+  expect(await h.provider.checkout(first)).toMatchObject({ open: false, paid: false });
+  await expect(h.provider.pay(first)).rejects.toThrow('can no longer be paid');
   expect(await checkoutsOf(h, a.o.accountId)).toEqual([first, second]);
   expect(await claimOf(h, a.o.accountId)).toEqual({ checkout_id: second, checkout_at: now });
+  // Exactly one page of the account is open.
+  const open = [];
+  for (const id of await checkoutsOf(h, a.o.accountId)) if ((await h.provider.checkout(id))!.open) open.push(id);
+  expect(open).toEqual([second]);
+  // Paying the new one makes the one plan.
+  h.provider.silent = true;
+  await h.provider.pay(second);
+  await confirmCheckout(h.billing.deps, a.me, { checkout: second });
+  expect(await a.state()).toEqual({ state: 'active', plan: 'farm', why: null });
+  expect((await h.pool.query("select count(*)::int as n from core.standin where kind = 'subscription' and account_id = $1", [a.o.accountId])).rows).toEqual([{ n: 1 }]);
+  h.provider.silent = false;
   // A claim nobody came back from stops counting as waiting after 45 minutes.
-  now = after(35 + 45, -1);
-  expect((await billingOf(h.pool, a.o.accountId, () => now)).waiting).toBe(true);
-  now = after(35 + 45);
-  expect((await billingOf(h.pool, a.o.accountId, () => now)).waiting).toBe(false);
+  const b = await account(h, 'late@example.com');
+  now = NOW;
+  await startCheckout(h.billing.deps, b.me, { plan: 'starter' });
+  now = after(45, -1);
+  expect((await billingOf(h.pool, b.o.accountId, () => now)).waiting).toBe(true);
+  now = after(45);
+  expect((await billingOf(h.pool, b.o.accountId, () => now)).waiting).toBe(false);
 });
 
 test('a lapsed claim is never simply replaced: a checkout the provider still has open is ended there before another is made', async () => {
@@ -721,13 +734,16 @@ test('two checkouts begun at the same moment make one session at the provider an
   expect((await h.pool.query("select count(*)::int as n from core.standin where kind = 'checkout'")).rows).toEqual([{ n: 1 }]);
 });
 
-test('checkouts begun together on twenty accounts each make one session', async () => {
+test('checkouts begun together on twenty accounts leave exactly one page that can be paid, the one of the answer that came last', async () => {
   const h = await makeHarness({ now: () => NOW });
   for (let run = 0; run < 20; run += 1) {
     const a = await account(h, `twice${run}@example.com`);
     const results = await Promise.allSettled([startCheckout(h.billing.deps, a.me, { plan: 'starter' }), startCheckout(h.billing.deps, a.me, { plan: 'starter' })]);
-    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
-    expect((await h.pool.query("select count(*)::int as n from core.standin where kind = 'checkout' and account_id = $1", [a.o.accountId])).rows).toEqual([{ n: 1 }]);
+    expect(results.some((r) => r.status === 'fulfilled')).toBe(true);
+    // Whatever order they met in, one page at most can be paid, and it is the one the account's claim holds.
+    const open: string[] = [];
+    for (const id of await checkoutsOf(h, a.o.accountId)) if ((await h.provider.checkout(id))!.open) open.push(id);
+    expect(open).toEqual([(await claimOf(h, a.o.accountId)).checkout_id]);
   }
 }, 120_000);
 

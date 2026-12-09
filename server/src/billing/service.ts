@@ -186,12 +186,11 @@ export async function startCheckout(deps: BillingDeps, me: Me, raw: unknown): Pr
   let row = await readRow(deps.pool, accountId);
   refuseCheckout(row);
   const at = clockOf(deps);
-  // A checkout begun before is settled first. While its claim counts, it is only asked about: one that can still be
-  // paid is left to be paid, and this press waits. Once the claim has lapsed, one still open is ended at the provider.
+  // A checkout begun before is settled first: what the provider says of it is the account's, and a page still open is
+  // ended there (it can never be paid after) so that this press begins another. One that turns out paid is applied.
   if (row.checkout_id !== null && !isClaimMark(row.checkout_id)) {
     const old = row.checkout_id;
-    const lapsed = row.checkout_at === null || row.checkout_at.getTime() <= at.getTime() - CHECKOUT_WAIT_MINUTES * MS_PER_MINUTE;
-    const was = await viaProvider(deps, () => settleClaim(deps, accountId, old, lapsed));
+    const was = await viaProvider(deps, () => settleClaim(deps, accountId, old, true));
     if (was === 'paid') throw await alreadyPaid(deps, accountId);
     if (was !== 'gone') throw conflict(BILLING_MESSAGES.notYet);
     row = await readRow(deps.pool, accountId);
