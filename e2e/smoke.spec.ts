@@ -3671,17 +3671,17 @@ test('an account from trial to paid: payment details on the provider’s page, a
   expect((await request.put(`/api/dev/billing/${account}`, { data: { trialEndsOn: tomorrow } })).status()).toBe(204);
   await page.reload();
   await expect(plan).toContainText('1 day left in your trial');
+  // With the trial ending that soon the card is charged when it is given, and the page says so before leaving.
+  await expect(plan).toContainText('the card is charged today');
 
   // Payment details, on the provider's own page; back, and the page says so only once the provider has.
   await press(info, plan.getByRole('button', { name: /^Add payment details/ }));
   await expect(page.getByRole('heading', { name: 'Stand-in payment page' })).toBeVisible();
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'standin-checkout');
-  // The person leaves the provider's page without paying and comes back to the address a paid return uses: the address
-  // alone proves nothing, so the page does not say the plan is paid or starts. The provider has nothing paid, so that
-  // checkout ends at once: the page says no payment details were added and offers them again.
-  const checkout = page.url().split('/').pop()!;
-  await page.goto(`/account?checkout=${checkout}`);
+  // The person leaves the provider's page by its own way back without paying: that checkout ends at once on the server's
+  // way back, so the page says no payment details were added and offers them again.
+  await page.getByRole('button', { name: 'Go back without paying' }).click();
   await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeVisible();
   const payment = page.getByRole('status', { name: 'Payment' });
   await expect(payment).toHaveText('No payment details were added.');
@@ -3781,6 +3781,31 @@ test('an account from trial to paid: payment details on the provider’s page, a
   await page.getByRole('link', { name: 'Shop', exact: true }).click();
   await page.getByRole('link', { name: 'Machines', exact: true }).click();
   await expect(page.getByRole('button', { name: 'New record' })).toBeVisible();
+});
+
+test('a person who comes back from the payment page with the browser’s Back button presses Add payment details again, and pays once', async ({ page, request }, info) => {
+  test.slow();
+  await signUp(page, request, info, 'Calaway Farms');
+  const plan = page.getByRole('region', { name: 'Plan', exact: true });
+  await page.getByRole('link', { name: 'Account', exact: true }).click();
+  await expect(plan).toContainText('Starter: 5,000 records, $29 a month');
+  await press(info, plan.getByRole('button', { name: /^Add payment details/ }));
+  await expect(page.getByRole('heading', { name: 'Stand-in payment page' })).toBeVisible();
+  const first = page.url();
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeVisible();
+  // The page may be restored as it was left; whichever it is, Add payment details can be pressed.
+  await press(info, plan.getByRole('button', { name: /^Add payment details/ }));
+  await expect(page.getByRole('heading', { name: 'Stand-in payment page' })).toBeVisible();
+  const second = page.url();
+  expect(second).not.toBe(first);
+  // The first page was ended: it cannot be paid.
+  await page.goto(first);
+  await expect(page.getByText('This payment page has closed. Nothing was charged.')).toBeVisible();
+  await page.goto(second);
+  await page.getByRole('button', { name: 'Pay for Starter, $29 a month' }).click();
+  await expect(plan).toContainText(/Your Starter plan (is paid|starts on)/);
+  await expect(plan.getByRole('button', { name: /^Add payment details/ })).toHaveCount(0);
 });
 
 test('a trial that ends unpaid is paused, says so to the owner, and paying brings it back', async ({ page, request }, info) => {
