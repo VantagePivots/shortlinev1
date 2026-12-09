@@ -134,6 +134,17 @@ export function signUpExistsLetter(a: { publicUrl: string; to: string }): Letter
   };
 }
 
+/** To an address that already has an account, when the owner of another account tried to invite it. */
+export function inviteExistsLetter(a: { publicUrl: string; to: string; accountName: string }): Letter {
+  return {
+    subject: 'Someone tried to invite your address',
+    text: `Someone at ${a.accountName} tried to invite this address to Shortline. This address already has a Shortline account, and one address belongs to one account, so nothing has changed. `
+      + 'You can ignore this email.\n\n'
+      + `To use your account, sign in here: ${a.publicUrl}/signin\n\n`
+      + whyLine(a.publicUrl, a.to, `someone at ${a.accountName} tried to invite this address to Shortline`),
+  };
+}
+
 /** A link to choose a new password, which works for `minutes` and once. */
 export function resetLetter(a: { publicUrl: string; to: string; token: string; minutes: number }): Letter {
   return {

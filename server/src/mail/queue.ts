@@ -10,7 +10,7 @@ import type { Queryable } from '../schema/load.js';
 import { Passes, type Step } from '../lib/passes.js';
 import { LINE_BREAKS, SmtpRefused, type Mailer } from './mailer.js';
 
-export type MailKind = 'verify' | 'invite' | 'signup-exists' | 'cap' | 'trial' | 'payment' | 'paused' | 'reset' | 'notice' | 'test';
+export type MailKind = 'verify' | 'invite' | 'signup-exists' | 'invite-exists' | 'cap' | 'trial' | 'payment' | 'paused' | 'reset' | 'notice' | 'test';
 export interface QueuedMail { kind: MailKind; accountId: string | null; to: string; subject: string; text: string; fromName?: string }
 
 /** Seconds a mail waits after its first, second … fifth failed try; the sixth failure gives it up. */

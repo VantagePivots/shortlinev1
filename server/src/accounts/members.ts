@@ -2,16 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { withTransaction, type Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { AUTH_MESSAGES } from '@shortline/shared/auth';
-import { isUniqueViolation, isUuid, notFound } from '../lib/common.js';
+import { isUuid, notFound } from '../lib/common.js';
 import { hashPassword } from '../auth/passwords.js';
-import { inviteLetter } from '../mail/letters.js';
+import { inviteExistsLetter, inviteLetter } from '../mail/letters.js';
 import { queueMail } from '../mail/queue.js';
 import { createSession, hashToken, INVITE_DAYS, inviteAgain, newToken, throttleInvitation, type AuthDeps } from '../auth/service.js';
 
 export interface Member { userId: string; email: string; isOwner: boolean; pending: boolean }
 
 export const MSG_INVITE_INVALID = 'That invitation link is no longer valid';
-const MSG_EMAIL_TAKEN = 'Someone with that email already has a Shortline account';
+const MSG_ALREADY_HERE = 'That person is already in this account';
 
 export async function listMembers(pool: Pool, accountId: string): Promise<Member[]> {
   const { rows } = await pool.query<{ id: string; email: string; is_owner: boolean; pending: boolean }>(
@@ -23,34 +23,50 @@ export async function listMembers(pool: Pool, accountId: string): Promise<Member
   return rows.map((r) => ({ userId: r.id, email: r.email, isOwner: r.is_owner, pending: r.pending }));
 }
 
-/** Invites a person to the account by email, under the name the owner typed for them (null for none). */
+/**
+ * Invites a person to the account by email, under the name the owner typed for them (null for none). An address that
+ * already has a person in another account is answered, counted and limited exactly as any other address: nothing is made
+ * in this account and that address is sent an email saying someone at this account tried to invite it. Only an address
+ * already in this account, which the owner can see in their own list, is a conflict.
+ */
 export async function inviteMember(
   deps: AuthDeps, accountId: string, accountName: string, email: string, name: string | null = null,
 ): Promise<void> {
   const token = newToken();
   const userId = randomUUID();
-  try {
-    await withTransaction(deps.pool, async (c) => {
-      // Before the person and the link are written: the count commits only with the mail, and an address taken is not counted.
-      await throttleInvitation(c, accountId, email);
-      await c.query('insert into core.users (id, account_id, email, is_owner, name) values ($1, $2, $3, false, $4)',
-        [userId, accountId, email, name]);
-      await c.query(
-        `insert into core.email_tokens (id, user_id, purpose, token_hash, expires_at)
-         values ($1, $2, 'invite', $3, now() + make_interval(days => $4))`,
-        [randomUUID(), userId, hashToken(token), INVITE_DAYS],
-      );
-      // Last: the invitation's mail exists exactly when the invitation does, and the worker sends it, trying again until
-      // the provider takes it.
+  await withTransaction(deps.pool, async (c) => {
+    // Before the person and the link are written, and kept whatever the address turns out to be: the count commits with the mail.
+    await throttleInvitation(c, accountId, email);
+    const made = await c.query(
+      `insert into core.users (id, account_id, email, is_owner, name) values ($1, $2, $3, false, $4)
+       on conflict (email) do nothing`,
+      [userId, accountId, email, name],
+    );
+    if (made.rowCount === 0) {
+      const { rows } = await c.query<{ account_id: string; email: string }>(
+        'select account_id, email::text as email from core.users where email = $1', [email]);
+      const person = rows[0];
+      if (!person) throw new AppError('busy', 'Try again in a moment');
+      // The owner can see their own people, so this says nothing they could not read in their list. The count is not kept.
+      if (person.account_id === accountId) throw new AppError('conflict', MSG_ALREADY_HERE);
       await queueMail(c, {
-        kind: 'invite', accountId, to: email,
-        ...inviteLetter({ publicUrl: deps.config.publicUrl, to: email, accountName, token, days: INVITE_DAYS }),
+        kind: 'invite-exists', accountId: person.account_id, to: person.email,
+        ...inviteExistsLetter({ publicUrl: deps.config.publicUrl, to: person.email, accountName }),
       });
+      return;
+    }
+    await c.query(
+      `insert into core.email_tokens (id, user_id, purpose, token_hash, expires_at)
+       values ($1, $2, 'invite', $3, now() + make_interval(days => $4))`,
+      [randomUUID(), userId, hashToken(token), INVITE_DAYS],
+    );
+    // Last: the invitation's mail exists exactly when the invitation does, and the worker sends it, trying again until
+    // the provider takes it.
+    await queueMail(c, {
+      kind: 'invite', accountId, to: email,
+      ...inviteLetter({ publicUrl: deps.config.publicUrl, to: email, accountName, token, days: INVITE_DAYS }),
     });
-  } catch (err) {
-    if (isUniqueViolation(err)) throw new AppError('conflict', MSG_EMAIL_TAKEN);
-    throw err;
-  }
+  });
 }
 
 /** Sends a pending person a new invitation link; their older links stop working. Their email address. */
@@ -80,7 +96,10 @@ export async function resendInvite(deps: AuthDeps, accountId: string, accountNam
 export async function revokeInvite(deps: AuthDeps, accountId: string, userId: string): Promise<string> {
   if (!isUuid(userId)) throw notFound();
   return withTransaction(deps.pool, async (c) => {
-    await c.query('delete from core.email_tokens where user_id = $1', [userId]);
+    await c.query(
+      'delete from core.email_tokens t using core.users u where t.user_id = u.id and u.id = $1 and u.account_id = $2',
+      [userId, accountId],
+    );
     const { rows } = await c.query<{ email: string; joined: boolean }>(
       `select email::text as email, (password_hash is not null) as joined from core.users
        where id = $1 and account_id = $2 for update`,

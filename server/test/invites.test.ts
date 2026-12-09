@@ -61,3 +61,16 @@ test('only the owner, only their own account’s people, and never the owner the
   }
   expect((await pending(h, o.cookie, 'new@example.com'))!.pending).toBe(true);
 });
+
+test('another account cannot take an invitation back, and the invited person\'s link still works', async () => {
+  const h = await makeHarness();
+  const o = await h.signUpVerified('dana@example.com', 'Calaway Farms');
+  const stranger = await h.signUpVerified('stranger@example.com', 'Other Farm');
+  await call(h, o.cookie, 'POST', '/api/account/invites', { email: 'sam@example.com' });
+  const token = await tokenOf(h, 'sam@example.com');
+  const sam = (await pending(h, o.cookie, 'sam@example.com'))!;
+  expect((await call(h, stranger.cookie, 'DELETE', `/api/account/invites/${sam.userId}`)).statusCode).toBe(404);
+  const links = await h.pool.query("select count(*)::int as n from core.email_tokens where user_id = $1 and used_at is null", [sam.userId]);
+  expect(links.rows[0].n).toBe(1);
+  expect((await call(h, null, 'POST', '/api/auth/accept-invite', { token, password: 'member password 1' })).statusCode).toBe(200);
+});

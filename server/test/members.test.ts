@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { THROTTLE_LIMITS } from '@shortline/shared/auth';
 import { trackHarnesses } from './harness.js';
 
 const makeHarness = trackHarnesses();
@@ -104,18 +105,56 @@ test('a pending member cannot sign in until the invitation is accepted', async (
   expect(res.json().error.message).toBe('Email or password is incorrect');
 });
 
-test('inviting an email that already has an account is a conflict', async () => {
+test('inviting an address that has an account elsewhere answers as for any address, counts, and mails that address', async () => {
   const h = await makeHarness();
-  const owner = await h.signUpVerified('owner@example.com');
+  const owner = await h.signUpVerified('owner@example.com', 'Calaway Farms');
   await h.signUpVerified('other@example.com', 'Other Farm');
+  await h.mail.drain();
+  h.mailer.sent.length = 0;
   const res = await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: owner.cookie }, payload: { email: 'OTHER@example.com' } });
-  expect(res.statusCode).toBe(409);
-  expect(res.json().error).toMatchObject({ code: 'conflict', message: 'Someone with that email already has a Shortline account' });
-  const self = await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: owner.cookie }, payload: { email: 'owner@example.com' } });
-  expect(self.statusCode).toBe(409);
+  expect([res.statusCode, res.json()]).toEqual([201, { ok: true }]);
+  // Nothing is made in the inviter's account, and the one email is to the address that was named.
+  expect((await h.app.inject({ method: 'GET', url: '/api/account/members', headers: { cookie: owner.cookie } })).json()).toHaveLength(1);
+  expect(await h.mail.drain()).toBe(1);
+  expect(h.mailer.sent).toMatchObject([{ to: 'other@example.com', subject: 'Someone tried to invite your address' }]);
+  const text = h.mailer.sent[0]!.text;
+  expect(text).toContain('someone at Calaway Farms tried to invite this address to Shortline');
+  expect(text).toContain('already has a Shortline account');
+  expect(text).toContain('one address belongs to one account');
+  expect(text).toContain('nothing has changed');
+  expect(text).not.toMatch(/accept-invite|token=/);
+  // The person's own account is as it was.
+  const kept = await h.pool.query("select count(*)::int as n from core.users where email = 'other@example.com'");
+  expect(kept.rows[0].n).toBe(1);
   const bad = await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: owner.cookie }, payload: { email: 'nope' } });
   expect(bad.statusCode).toBe(422);
   expect(bad.json().error.fields).toEqual({ email: 'Enter a valid email address' });
+});
+
+test('an invitation to an address with an account elsewhere is counted: the same limits end it as end any address', async () => {
+  const h = await makeHarness();
+  const owner = await h.signUpVerified('owner@example.com');
+  await h.signUpVerified('other@example.com', 'Other Farm');
+  const invite = (email: string) => h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: owner.cookie }, payload: { email } });
+  const codes: number[] = [];
+  for (let i = 0; i < THROTTLE_LIMITS.inviteAddress.limit + 1; i++) codes.push((await invite('other@example.com')).statusCode);
+  expect(codes).toEqual([...Array<number>(THROTTLE_LIMITS.inviteAddress.limit).fill(201), 429]);
+  // Each asked about spent the account's own hourly allowance, as an invitation to a new address does.
+  const spent = await h.pool.query("select count(*)::int as n from core.throttle where what = 'invite-account'");
+  expect(spent.rows[0].n).toBe(THROTTLE_LIMITS.inviteAddress.limit);
+  const fresh = await invite('fresh@example.com');
+  expect(fresh.statusCode).toBe(201);
+});
+
+test('inviting a person already in this account is a conflict the owner can see for themselves', async () => {
+  const h = await makeHarness();
+  const owner = await h.signUpVerified('owner@example.com');
+  const self = await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: owner.cookie }, payload: { email: 'owner@example.com' } });
+  expect([self.statusCode, self.json().error.code]).toEqual([409, 'conflict']);
+  await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: owner.cookie }, payload: { email: 'sam@example.com' } });
+  const again = await h.app.inject({ method: 'POST', url: '/api/account/invites', headers: { cookie: owner.cookie }, payload: { email: 'Sam@example.com' } });
+  expect(again.statusCode).toBe(409);
+  expect(again.json().error.message).toBe('That person is already in this account');
 });
 
 test('members list shows the owner first and marks pending invitees, and is read by the account owner alone', async () => {
