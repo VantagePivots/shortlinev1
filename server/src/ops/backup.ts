@@ -314,6 +314,33 @@ async function copySummed(from: string, to: string): Promise<string> {
 
 interface BackupOptions { pool: Pool; databaseUrl: string; filesDir: string; accountId: string; outDir: string; now?: () => Date }
 
+/** Flushes a file or a folder to the disk. A folder cannot be opened for it on every system: that is not a failure. */
+async function syncPath(path: string): Promise<void> {
+  let handle;
+  try {
+    handle = await open(path, 'r');
+  } catch (err) {
+    if (['EISDIR', 'EPERM', 'EACCES'].includes((err as NodeJS.ErrnoException).code ?? '')) return;
+    throw err;
+  }
+  try {
+    await handle.sync();
+  } catch (err) {
+    if (!['EINVAL', 'EPERM', 'EISDIR'].includes((err as NodeJS.ErrnoException).code ?? '')) throw err;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Flushes every file under `dir` and then every folder, `dir` last. */
+async function syncTree(dir: string): Promise<void> {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) await syncTree(join(dir, entry.name));
+    else await syncPath(join(dir, entry.name));
+  }
+  await syncPath(dir);
+}
+
 /**
  * Writes one account's backup into `<outDir>/<account id>/<stamp>/` and answers that folder and its manifest.
  *
@@ -336,7 +363,10 @@ export async function backupAccount(o: BackupOptions): Promise<{ dir: string; ma
   await mkdir(join(partial, 'files'), { recursive: true });
   try {
     const manifest = await writeBackup(o, accountId, at, partial);
+    // On the disk before the backup is reported made: a delete that follows must not outlive a backup a power cut loses.
+    await syncTree(partial);
     await rename(partial, dir);
+    await syncPath(accountDir);
     return { dir, manifest };
   } catch (err) {
     await rm(partial, { recursive: true, force: true });

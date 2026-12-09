@@ -9,7 +9,8 @@
 //   8. core.app_home_reports rows;
 //   9. core.automations rows, in id order, then core.automation_runs rows, then core.automation_effects rows;
 //  10. core.example_records rows;
-//  11. core.billing, the account's row, last of all.
+//  11. core.billing, the account's row, last of all of the rows above; after it come only a notice row (core.billing_notices)
+//      and a mail row (core.mail), which nothing else locks, so they close no cycle with the rows above.
 // Taking them in any other order lets two calls deadlock. Each call re-checks, after taking its locks, that the table
 // or field still belongs to the caller's app; one that finds its app or table gone answers not_found. A design call
 // given a client inside a transaction joins it and inherits the caller's lock order, its locks added to those the
@@ -77,6 +78,13 @@
 // them once, as its last step (an import's run before it marks its import imported, a template once its automations
 // are made). No call takes a billing row and then an app, table, form, field, report, role, member, home, automation or
 // record row.
+//
+// A mail row and the account's own row. A mail's insert takes the account's row (core.accounts) for key share through its
+// foreign key, and a record write at a threshold, a payment event and the billing clock queue mail after the billing row.
+// A call that takes the account's own row first, in a mode that excludes key share (the operator's delete-account), can
+// therefore wait on one of them while that waits on it. Postgres ends one of the two with a deadlock, and each answers
+// truthfully: the operator is told to try again, a write answers that someone else is changing the app, the clock tries
+// again at its next tick.
 import { randomUUID } from 'node:crypto';
 import type { FieldDef, FieldType, TableDef } from '@shortline/shared';
 import { ATTACHMENT_CANT } from '@shortline/shared/files';

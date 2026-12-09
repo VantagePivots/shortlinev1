@@ -175,7 +175,11 @@ test('one account is restored into a scratch database, the same as it was, and t
   await h.pool.query('update core.users set name = $1 where id = $2', [odd, a.o.userId]);
   await h.pool.query(`update ${qualified(a.o.accountId, a.equipment)} set ${columnName(a.name)} = $1 where id = 2`, [odd]);
   const out = await tempDir();
+  // A reminder that was sent and a comp's memory: rows of billing_notices that must come back, so the round trip below compares something.
+  await h.pool.query("insert into core.billing_notices (account_id, kind, key) values ($1, 'trial7', '2026-12-01'), ($1, 'comp', 'was')", [a.o.accountId]);
   const before = { a: await everything(h.pool, a.o.accountId), b: await everything(h.pool, b.o.accountId) };
+  expect(before.a.core.billing_notices!.map((n) => JSON.parse(n).kind).sort()).toEqual(['comp', 'trial7']);
+  expect(before.b.core.billing_notices).toEqual([]);
   expect(before.a.core.users!.some((u) => JSON.parse(u).name === odd)).toBe(true);
   // Every column type the app makes is in this account, so every shape the restore's statement check admits is used.
   const types = new Set(before.a.columns.map((c) => String(c.type).replace(/\(.*\)$/, '')));
