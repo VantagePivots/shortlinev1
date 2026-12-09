@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import type { Connect, Plugin } from 'vite';
 import { PLANS } from '../../../shared/src/plans';
 import { SUPPORT_EMAIL, readLegal } from '../../../shared/src/site';
+import { FONT_FILES, fontCss, headLinks } from './fonts';
 import { ROBOTS, SITE_PATHS, sitePage, type SitePath } from './pages';
 
 // Serves the four public pages in development and in preview, and writes them in a build, beside the app's own entry
@@ -39,6 +41,13 @@ function pageOf(path: SitePath): string {
 /** Where a build writes each page. */
 const FILE_OF: Record<SitePath, string> = { '/': 'index.html', '/pricing': 'pricing/index.html', '/terms': 'terms/index.html', '/privacy': 'privacy/index.html' };
 
+const requireFrom = createRequire(import.meta.url);
+/** A font file's bytes, from the font package that holds it. */
+const fontBytes = (name: string): Buffer | null => {
+  const font = FONT_FILES.find((f) => f.file === name);
+  return font ? readFileSync(requireFrom.resolve(font.from)) : null;
+};
+
 const serveSite: Connect.NextHandleFunction = (req, res, next) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') return next();
   const url = new URL(req.url ?? '/', 'http://site');
@@ -50,6 +59,14 @@ const serveSite: Connect.NextHandleFunction = (req, res, next) => {
   };
   const page = sitePathOf(url.pathname);
   if (page) return answer('text/html; charset=utf-8', pageOf(page));
+  const font = url.pathname.startsWith('/fonts/') ? fontBytes(url.pathname.slice('/fonts/'.length)) : null;
+  if (font) {
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'font/woff2');
+    res.setHeader('Content-Length', font.length);
+    res.end(req.method === 'HEAD' ? undefined : font);
+    return;
+  }
   if (url.pathname === '/robots.txt') return answer('text/plain; charset=utf-8', ROBOTS);
   if (isAppAddress(url.pathname) && (req.headers.accept ?? '').includes('text/html')) req.url = '/app.html';
   next();
@@ -69,7 +86,12 @@ export function sitePlugin(): Plugin {
     configurePreviewServer(server) {
       server.middlewares.use(serveSite);
     },
+    transformIndexHtml: {
+      order: 'pre',
+      handler: (html) => html.replace('</head>', `${headLinks()}\n<style>\n${fontCss()}\n</style>\n</head>`),
+    },
     generateBundle() {
+      for (const font of FONT_FILES) this.emitFile({ type: 'asset', fileName: `fonts/${font.file}`, source: readFileSync(requireFrom.resolve(font.from)) });
       for (const path of SITE_PATHS) this.emitFile({ type: 'asset', fileName: FILE_OF[path], source: pageOf(path) });
       this.emitFile({ type: 'asset', fileName: 'robots.txt', source: ROBOTS });
     },

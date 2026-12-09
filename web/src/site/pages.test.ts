@@ -21,20 +21,24 @@ test('each page is one small document with no script, and says what it is to a s
     const html = sitePage(path, data());
     expect(html.startsWith('<!doctype html>\n<html lang="en">')).toBe(true);
     expect(new TextEncoder().encode(html).length, path).toBeLessThan(30_000);
-    expect([/<script/i.test(html), /<link[^>]+stylesheet/i.test(html), /@import|url\(|@font-face/i.test(html)], path).toEqual([false, false, false]);
+    expect([/<script/i.test(html), /<link[^>]+stylesheet/i.test(html), /@import/i.test(html)], path).toEqual([false, false, false]);
+    // Every address the style asks for is on this site, and the two upright latin faces are asked for ahead of time.
+    expect([...html.matchAll(/url\(([^)]*)\)/g)].every((m) => m[1]!.startsWith('/fonts/')), path).toBe(true);
+    expect([...dom(html).querySelectorAll('link[rel="preload"]')].map((l) => l.getAttribute('href')), path).toEqual(['/fonts/marcellus-latin-400-normal.woff2', '/fonts/libre-franklin-latin-wght-normal.woff2']);
+    expect([dom(html).querySelector('meta[name="theme-color"]')!.getAttribute('content'), dom(html).querySelector('link[rel="apple-touch-icon"]')!.getAttribute('href'), dom(html).querySelector('link[rel="icon"][type="image/svg+xml"]')!.getAttribute('href')], path).toEqual(['#232833', '/apple-touch-icon.png', '/favicon.svg']);
     const d = dom(html);
     expect([d.querySelectorAll('title').length, d.querySelectorAll('h1').length, d.querySelectorAll('style').length], path).toEqual([1, 1, 1]);
     expect(d.querySelector('meta[name="viewport"]')!.getAttribute('content')).toBe('width=device-width, initial-scale=1');
     expect(d.querySelector('meta[name="description"]')!.getAttribute('content')!.length).toBeGreaterThan(60);
     expect(d.querySelector('link[rel="canonical"]')!.getAttribute('href')).toBe(path);
-    for (const img of d.querySelectorAll('img')) expect([img.getAttribute('loading'), !!img.getAttribute('alt'), !!img.getAttribute('width'), !!img.getAttribute('height')], path).toEqual(['lazy', true, true, true]);
+    for (const img of d.querySelectorAll('img:not(.arcade img)')) expect([img.getAttribute('loading'), !!img.getAttribute('alt'), !!img.getAttribute('width'), !!img.getAttribute('height')], path).toEqual(['lazy', true, true, true]);
     // The way in and the way around, on every page.
     const links = [...d.querySelectorAll('a')].map((a) => [a.textContent!.trim(), a.getAttribute('href')]);
     for (const link of [['Tabulary', '/'], ['Pricing', '/pricing'], ['Sign in', '/signin'], ['Sign up', '/signup'], ['Terms', '/terms'], ['Privacy', '/privacy'], [SUPPORT_EMAIL, `mailto:${SUPPORT_EMAIL}`]]) {
       expect(links, path).toContainEqual(link);
     }
   }
-  expect(new TextEncoder().encode(css).length).toBeLessThan(8_000);
+  expect(new TextEncoder().encode(css).length).toBeLessThan(9_000);
   expect([/\.button\s*\{[^}]*min-height:\s*48px/.test(css), /img\s*\{[^}]*max-width:\s*100%/.test(css)]).toEqual([true, true]);
   expect(ROBOTS).toBe('User-agent: *\nAllow: /\nDisallow: /api/\n');
 });
@@ -42,11 +46,18 @@ test('each page is one small document with no script, and says what it is to a s
 test('the home page says what Tabulary is and who it is for, shows the three templates, and says its one flat price', () => {
   const html = sitePage('/', data());
   const text = textOf(html);
-  expect(dom(html).querySelector('h1')!.textContent).toBe('Tables, forms and reports for your operation, at one flat price');
-  expect(text).toContain('Tabulary is an app builder for farms and ag businesses.');
-  expect(text).toContain('There is no code to write and no charge for each person.');
+  expect(dom(html).querySelector('h1')!.textContent).toBe('Keep the records your work runs on.');
+  expect(text).toContain('One flat price for the whole account, however many people use it.');
+  expect(text).toContain('Tabulary is for any small operation that keeps its records in spreadsheets and paper forms.');
   for (const name of ['Equipment and work orders', 'Farm units and yield', 'Load sheets']) expect(text).toContain(name);
-  expect([...dom(html).querySelectorAll('img')].map((i) => i.getAttribute('src'))).toEqual(['/site/equipment.png', '/site/farm-units.png', '/site/load-sheets.png']);
+  for (const term of ['Tables with your own fields', 'Tables linked to each other', 'Forms for entry from a phone', 'Reports with totals, groups and charts', 'Automations']) expect(text).toContain(term);
+  expect(dom(html).querySelectorAll('dl.build > div').length).toBe(5);
+  expect(text).toContain('A table can also be started from a CSV or Excel file, or from nothing.');
+  // The arcade shows the top of each picture without a text of its own; the same three pictures follow in full, with their words.
+  const pictures = ['/site/load-sheets.png', '/site/equipment.png', '/site/farm-units.png'];
+  expect([...dom(html).querySelectorAll('.arcade img')].map((i) => [i.getAttribute('src'), i.getAttribute('alt')])).toEqual(pictures.map((src) => [src, '']));
+  expect([...dom(html).querySelectorAll('.template img')].map((i) => i.getAttribute('src'))).toEqual(pictures);
+  expect(dom(html).querySelectorAll('table.plans caption').length).toBe(1);
   expect(text).toContain(PRICING_SENTENCE);
   expect(text).toContain(trialPromise());
 });
@@ -99,12 +110,11 @@ test('every value put into a page is escaped, wherever it comes from', () => {
   expect(textOf(sitePage('/', odd))).toContain('Free for 30 days on the Starter <b>"big"</b> & more plan, up to 5,000 records.');
 });
 
-test('the plans stack into one block a plan on a narrow phone, and nothing on a page is wider than the screen', () => {
-  const narrow = css.match(/@media \(max-width: 480px\) \{([\s\S]*?)\n\}/)?.[1] ?? '';
-  expect(narrow).toMatch(/\.plans (tr|tbody|td)[^{]*\{[^}]*display:\s*block/);
-  expect(narrow).toMatch(/\.plans thead[^{]*\{[^}]*(position:\s*absolute|display:\s*none)/);
-  const cells = [...dom(sitePage('/pricing', data())).querySelectorAll('tbody td')].map((td) => td.getAttribute('data-label'));
-  expect(cells).toEqual(['Records', 'A month', 'Records', 'A month', 'Records', 'A month']);
+test('the plans stay one real table at every width, and nothing on a page is wider than the screen', () => {
+  expect(css).not.toMatch(/\.plans[^{]*\{[^}]*display:\s*block/);
+  const d = dom(sitePage('/pricing', data()));
+  expect([d.querySelectorAll('table.plans').length, d.querySelectorAll('thead th').length, d.querySelectorAll('tbody tr').length]).toEqual([1, 3, 3]);
+  expect(css).toMatch(/\.arcade\s*\{[^}]*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
 });
 
 test('the three pictures are there, are the size the page says, and are small enough for a weak signal', () => {
@@ -115,4 +125,15 @@ test('the three pictures are there, are the size the page says, and are small en
   }
   const img = dom(sitePage('/', data())).querySelector('img')!;
   expect([img.getAttribute('width'), img.getAttribute('height')]).toEqual(['360', '740']);
+});
+
+test('no page asks another host for anything: the only web addresses are links a person clicks', () => {
+  for (const path of SITE_PATHS) {
+    const d = dom(sitePage(path, data()));
+    const stripped = sitePage(path, data()).replace(/<a\b[^>]*>/g, '');
+    expect(stripped, path).not.toMatch(/https?:\/\/|\/\/[a-z0-9.-]+\.[a-z]{2,}/i);
+    for (const el of d.querySelectorAll('link, img, source, iframe, script, svg[xmlns]')) {
+      expect([el.getAttribute('href') ?? el.getAttribute('src') ?? '', path].join(' '), path).not.toMatch(/^(https?:)?\/\//);
+    }
+  }
 });
