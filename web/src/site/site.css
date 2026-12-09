@@ -27,8 +27,8 @@
 body { margin: 0; background: var(--ground); overflow-wrap: break-word; }
 main { display: block; }
 .wrap { max-width: 64rem; margin: 0 auto; padding: 16px; }
-.inner .wrap { max-width: 44rem; }
-.prose .wrap { max-width: 40rem; }
+.inner .wrap > * { max-width: 44rem; }
+.prose .wrap > * { max-width: 40rem; }
 .prose p { font-size: 18px; }
 
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
@@ -41,6 +41,7 @@ h1, h2 { font-family: var(--serif); font-weight: 400; font-synthesis: none; line
 h3 { font-weight: 600; line-height: 1.15; }
 h1 { font-size: 32px; margin: 24px 0 16px; }
 h2 { font-size: 25px; margin: 40px 0 12px; }
+@media (min-width: 640px) { h2 { font-size: 32px; } }
 h3 { font-size: 20px; margin: 0 0 8px; }
 p { margin: 0 0 16px; }
 
@@ -83,22 +84,23 @@ img { display: block; max-width: 100%; height: auto; }
 .hero .button.primary { color: var(--ink); background: var(--wheat); border-color: var(--wheat); }
 .hero .button.primary:hover { background: var(--wheat-deep); border-color: var(--wheat-deep); }
 .arcade { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+/* Each arch is an opening: the ground colour shows through it, and the picture stands inside, clear of the curve (its top is 0.55 of the radius below the arch's top, its sides 8% in) and cut off by the hero's bottom edge. */
 .arcade li {
-  aspect-ratio: 3 / 4; overflow: hidden; background: var(--night);
+  aspect-ratio: 3 / 4; overflow: hidden; background: var(--ground); padding: 27.5% 8% 0;
   border: 2px solid var(--wheat); border-bottom: 0; border-top-left-radius: 9999px; border-top-right-radius: 9999px;
 }
-.arcade img { width: 100%; height: 100%; max-width: none; object-fit: cover; object-position: top; }
+.arcade img { width: 100%; height: auto; max-width: none; border-radius: 4px 4px 0 0; }
 
 .build { margin: 0 0 16px; border-top: 1px solid var(--rule); }
 .build > div { padding: 12px 0; border-bottom: 1px solid var(--rule); }
 .build dt { font-weight: 600; }
 .build dd { margin: 0; }
 
-.templates { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 24px; }
-.template { display: grid; grid-template-columns: 1fr 112px; grid-template-rows: auto 1fr; gap: 0 16px; align-items: start; padding: 0 0 24px; border-bottom: 1px solid var(--rule); }
-.template h3, .template p { grid-column: 1; }
-.template p { margin: 0; }
-.template img { grid-column: 2; grid-row: 1 / span 2; border: 1px solid var(--rule); border-radius: 4px; }
+.templates { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 32px; }
+.template { padding: 0 0 32px; border-bottom: 1px solid var(--rule); }
+.template h3 { margin: 0 0 8px; }
+.template p { margin: 0 0 16px; }
+.template img { width: 100%; max-width: 320px; border: 1px solid var(--rule); border-radius: 4px; }
 
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; }
 
@@ -122,8 +124,8 @@ img { display: block; max-width: 100%; height: auto; }
   .hero h1 { font-size: 44px; }
   .hero-in { padding-top: 56px; }
   .build > div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 0 24px; }
-  .templates { grid-template-columns: repeat(3, 1fr); }
-  .template { grid-template-columns: 1fr; grid-template-rows: none; border-bottom: 0; padding: 0; }
-  .template h3, .template p, .template img { grid-column: 1; grid-row: auto; }
-  .template img { margin-top: 12px; }
+  /* Three across, their heading, sentence and picture on shared rows, so the pictures start level. */
+  .templates { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: auto auto auto; gap: 0 24px; }
+  .template { display: grid; grid-row: span 3; grid-template-rows: subgrid; row-gap: 0; border-bottom: 0; padding: 0; }
+  .template img { max-width: none; }
 }
