@@ -995,14 +995,13 @@ fieldset.start-from { min-width: 0; margin: 0 0 8px; padding: 0; border: 0; }
   .grid td.files, .grid-files { min-height: 32px; }
 }
 
-/* Two parts side by side from 1200 px: a record's fields beside its related records and files, a designer's settings beside what it shows. */
+/* From 1200 px a record's fields run in two columns, filled row by row; a file field and the related records span both. */
 @media screen and (min-width: 1200px) {
-  :has(> .rail) > main > .page:has(> .record-form) {
-    max-width: none; display: grid; grid-template-columns: minmax(0, 44rem) minmax(0, 1fr); column-gap: 48px; align-items: start;
-  }
-  :has(> .rail) > main > .page:has(> .record-form) > * { grid-column: 1 / -1; }
-  :has(> .rail) > main > .page:has(> .record-form) > .record-form { grid-column: 1; }
-  :has(> .rail) > main > .page:has(> .record-form) > .linked-records { grid-column: 2; grid-row: 3; margin-top: 0; max-width: 44rem; }
+  :has(> .rail) > main > .page:has(> .record-form) { max-width: 72rem; }
+  .record-form > fieldset.record-lock:first-of-type { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; align-items: start; }
+  .record-form > fieldset.record-lock:first-of-type > .field { min-width: 0; }
+  .record-form > fieldset.record-lock:first-of-type > .field:has(textarea, .attachment-cell, .file-list) { grid-column: 1 / -1; }
+  .record-form > fieldset.record-lock:first-of-type > .field > * { max-width: 100%; }
 
   /* Designers: the settings in a column of the readable width, the preview or the actions beside them, held in view. */
   :has(> .rail) > main > .page.report-design { max-width: none; }
@@ -1012,10 +1011,12 @@ fieldset.start-from { min-width: 0; margin: 0 0 8px; padding: 0; border: 0; }
     grid-column: 2; grid-row: 1 / span 99; align-self: start; position: sticky; top: 16px;
     max-height: calc(100vh - 32px); overflow: auto; margin-top: 0;
   }
+}
 
-  /* A report's chart and its table, side by side. */
+/* A report's chart and its table sit side by side only when the window holds the wide drawing and a useful table; below that they stack. */
+@media screen and (min-width: 1640px) {
   .report-page .report-result:has(> .chart-room):has(> .report-scroll) {
-    display: grid; grid-template-columns: minmax(420px, 5fr) minmax(0, 7fr); column-gap: 24px; align-items: start;
+    display: grid; grid-template-columns: 668px minmax(0, 1fr); column-gap: 24px; align-items: start;
   }
   .report-page .report-result:has(> .chart-room):has(> .report-scroll) > * { grid-column: 1 / -1; }
   .report-page .report-result:has(> .chart-room):has(> .report-scroll) > .chart-room { grid-column: 1; grid-row: 2; min-width: 0; }
