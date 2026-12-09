@@ -89,10 +89,16 @@ export async function press(info: TestInfo, target: Locator, options: { notACont
   if (isPhone(info)) {
     if (options.notAControl === undefined) {
       await expect(target).toBeVisible();
-      const height = await target.evaluate((el) => {
-        const tick = el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio');
-        return ((tick ? el.closest('label') : null) ?? el).getBoundingClientRect().height;
-      });
+      // A press often follows a click that changes the page, and the page it leaves can hold a control of the same name that
+      // is still drawn when it is found and gone when it is measured. A detached element has no height, so it is found again.
+      let height: number | null = null;
+      for (let tries = 0; height === null && tries < 5; tries++) {
+        height = await target.evaluate((el) => {
+          if (!el.isConnected) return null;
+          const tick = el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio');
+          return ((tick ? el.closest('label') : null) ?? el).getBoundingClientRect().height;
+        });
+      }
       expect(height, 'a control tapped on a phone is at least 48 px tall').toBeGreaterThanOrEqual(48);
     }
     await target.tap();
