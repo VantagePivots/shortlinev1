@@ -20,6 +20,8 @@ COPY server server
 COPY web web
 COPY e2e e2e
 COPY scripts scripts
+# A checkout on Windows carries no execute bit, and the image runs these on Linux.
+RUN chmod +x scripts/*.sh
 # Not --omit=dev: `npm run start -w server` runs tsx and the web build needs Vite.
 RUN npm ci
 RUN npm run build -w web

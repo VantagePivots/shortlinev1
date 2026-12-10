@@ -7,3 +7,5 @@ playwright-report/
 test-results/
 e2e/screenshots/
 data/
+*.env
+!*.env.example

@@ -1,0 +1,16 @@
+# Text is stored with LF and checked out with LF, on Windows too: the shell scripts, the Dockerfile, the compose file,
+# the migrations and the legal text are read on Linux (in the image and on a server), and a carriage return breaks them.
+* text=auto eol=lf
+*.sh text eol=lf
+*.sql text eol=lf
+*.yml text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf
+*.env.example text eol=lf
+.env.example text eol=lf
+shared/legal/*.txt text eol=lf
+*.ps1 text eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.xlsx binary

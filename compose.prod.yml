@@ -1,15 +1,19 @@
 # This file has not been built or run: see docs/deploy.md, section 9.
 # Start it with: docker compose --env-file /etc/tabulary/env -f compose.prod.yml up -d --build
-# /etc/tabulary/env is the file docs/deploy.md describes, with two differences: DATABASE_URL names the host db
+# The env file is /etc/tabulary/env unless TABULARY_ENV names another (on Windows the kit in deploy/windows sets it), and is
+# named twice: by --env-file, which fills the ${...} below, and by TABULARY_ENV, which hands it to the server's container.
+# It is the file docs/deploy.md describes, with two differences: DATABASE_URL names the host db
 # (postgres://tabulary:<password>@db:5432/tabulary) and the file also has POSTGRES_PASSWORD, the same password.
 # Put the reverse proxy in front of 127.0.0.1:3000 as docs/deploy.md describes.
+# A fixed name, so the volumes keep their names (tabulary_dbdata, tabulary_files) whatever the folder holding this file is called.
+name: tabulary
 services:
   db:
     image: postgres:16
     restart: unless-stopped
     environment:
       POSTGRES_USER: tabulary
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in /etc/tabulary/env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in the env file}
       POSTGRES_DB: tabulary
     volumes:
       - dbdata:/var/lib/postgresql/data
@@ -25,7 +29,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    env_file: /etc/tabulary/env
+    env_file: ${TABULARY_ENV:-/etc/tabulary/env}
     environment:
       FILES_DIR: /data/files
       PORT: "3000"

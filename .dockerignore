@@ -3,6 +3,7 @@ node_modules
 .git
 .github
 .worktrees
+.superpowers
 .env
 data
 web/dist
@@ -10,3 +11,5 @@ e2e/test-results
 e2e/playwright-report
 e2e/screenshots
 **/*.log
+# Whatever holds a password stays out of the image's build context.
+**/*.env
