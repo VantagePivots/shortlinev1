@@ -2,6 +2,8 @@
 
 This is the one supported way to run Tabulary: one Linux machine with systemd, PostgreSQL on the same machine, a reverse proxy in front, and a nightly backup. The commands assume Debian or Ubuntu. Where a step is not proven, section 9 says so.
 
+To run it on a Windows PC instead, follow `docs/host-on-windows.md`; to move from that PC to this kind of server, its last section says how.
+
 Run one server process. Several limits (three uploads at once per person, four reads at once per account, file downloads included) are counted in the process's memory, and two processes sharing one files directory cut off each other's unfinished uploads.
 
 ## 1. What it needs

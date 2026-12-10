@@ -107,10 +107,10 @@ Attached files are kept in the directory `FILES_DIR` names, one folder per accou
 
 ## Run it for real
 
-- `docs/deploy.md` is the guide: the machine, the variables, the first start, the proxy, the logs, the backups, updating and looking after accounts.
+- `docs/host-on-windows.md` is the guide for a Windows PC (Docker Desktop, a tunnel, a kit of PowerShell scripts in `deploy/windows`); `docs/deploy.md` is the guide for a Linux server: the machine, the variables, the first start, the proxy, the logs, the backups, updating and looking after accounts.
 - `docs/launch-checklist.md` lists what only the owner can supply or decide before real customers: the payment provider, the plans' figures, the mail provider, the host, the legal text, the name and domain, the words on the home page, a support address and the checks on real devices.
 - `npm run admin -- check`, run on the server, ends `Ready.` only when nothing stands against serving real people.
-- Sign-up stays closed on a real server until the terms, the privacy notice and the support address are written.
+- Sign-up stays closed on a real server until the terms, the privacy notice and the support address are written. While it is closed, `npm run admin -- add-account "<account name>" <owner's email> [--comp]` makes an account and prints the owner's link to choose a password.
 - Nothing in either document is needed to run the tests or the development server.
 
 ## Test

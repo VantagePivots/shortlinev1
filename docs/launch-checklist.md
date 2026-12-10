@@ -75,6 +75,8 @@ Things about the Stripe adapter that could not be checked without an account, an
 
 ## 4. The host
 
+A Windows PC is run by `docs/host-on-windows.md`; a Linux server is run by `docs/deploy.md`. The rows below are the second one's checks; the first guide ends with what it tested and what it did not.
+
 | What is needed | Where it goes | What proves it |
 | --- | --- | --- |
 | A machine, a domain name that points at it, and TLS at the proxy. `docs/deploy.md` sets out the machine, the user, the folders, the database and the first start. | `PUBLIC_URL` (it must start `https://`), `DATABASE_URL`, `FILES_DIR`, in `/etc/tabulary/env`. The files directory is on a disk that is backed up. | `curl -fsS https://<the domain>/api/health` prints `{"ok":true}` with a certificate your browser accepts. `npm run admin -- check` ends `Ready.` |
