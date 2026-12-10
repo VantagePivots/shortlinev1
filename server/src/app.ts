@@ -26,6 +26,7 @@ import { MemoryMailer, type Mailer } from './mail/mailer.js';
 import type { FileStore } from './files/store.js';
 import type { HealthCheck } from './health.js';
 import type { ReadGate } from './records/readGate.js';
+import { webFiles } from './webfiles.js';
 
 export interface AppDeps {
   pool: Pool;
@@ -101,7 +102,10 @@ export function buildApp(deps: AppDeps, opts: BuildOptions = {}): FastifyInstanc
     return reply.status(500).send(body);
   });
 
-  app.setNotFoundHandler((_req, reply) => {
+  // The web app's files when this server gives them (WEB_DIR); every other address that is not a route is a plain not found.
+  const webFile = deps.config.webDir === null ? null : webFiles(deps.config.webDir, deps.config.publicUrl.startsWith('https://'));
+  app.setNotFoundHandler(async (req, reply) => {
+    if (webFile !== null && (await webFile(req, reply))) return reply;
     const body: ApiError = { error: { code: 'not_found', message: 'Not found' } };
     return reply.status(404).send(body);
   });

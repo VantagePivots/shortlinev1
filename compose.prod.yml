@@ -32,6 +32,8 @@ services:
     env_file: ${TABULARY_ENV:-/etc/tabulary/env}
     environment:
       FILES_DIR: /data/files
+      # The server gives the web app's files itself (a tunnel in front has no proxy to do it); a proxy in front may do it instead.
+      WEB_DIR: /app/web/dist
       PORT: "3000"
     ports:
       # Published on this machine only: the reverse proxy reaches it here and nobody else can.

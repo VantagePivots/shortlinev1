@@ -32,6 +32,8 @@ export interface Config {
   trustProxy: boolean;
   /** True only when CLOSED_TESTING=1: a real server that nobody can sign up to may run on the stand-in payments and with mail written to its log. */
   closedTesting: boolean;
+  /** The folder of the web app's built files, as an absolute path (WEB_DIR), when this server is to give them itself; null otherwise. */
+  webDir: string | null;
 }
 
 /** Every variable the server and its commands read, with what it is for: the one list the deployment guide's table and `.env.example` are checked against. */
@@ -51,6 +53,7 @@ export const ENV_VARS: readonly { name: string; what: string; secret: boolean }[
   { name: 'STRIPE_WEBHOOK_SECRET', what: 'The signing secret of Stripe\'s webhook endpoint (starts whsec_); required with PAYMENTS=stripe.', secret: true },
   ...PLAN_IDS.map((id) => ({ name: `STRIPE_PRICE_${id.toUpperCase()}`, what: `The id of the Stripe price of the ${id} plan; required with PAYMENTS=stripe.`, secret: false })),
   { name: 'TRUST_PROXY', what: 'Set to 1 when the server runs behind a reverse proxy, so the visitor\'s address is read from the proxy\'s header.', secret: false },
+  { name: 'WEB_DIR', what: 'The folder of the built web app (web/dist). When set, the server gives the app\'s pages and files itself, for a host with no proxy in front that serves them; the container image\'s compose file sets it.', secret: false },
   { name: 'CLOSED_TESTING', what: 'Set to 1 on a server that only the people given accounts by hand use: payments may be the stand-in and mail may go only to the log, and the server refuses to start once sign-up would be open.', secret: false },
   { name: 'PG_BIN', what: 'The folder where pg_dump, pg_restore and psql are, when they are not on the path.', secret: false },
 ];
@@ -139,5 +142,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     mailFrom,
     trustProxy: env.TRUST_PROXY === '1',
     closedTesting: env.CLOSED_TESTING === '1',
+    webDir: env.WEB_DIR ? resolve(env.WEB_DIR) : null,
   };
 }

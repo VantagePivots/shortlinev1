@@ -40,6 +40,7 @@ A real server (anything without `TABULARY_DEV=1`) refuses to start unless `PUBLI
 | `STRIPE_PRICE_FARM` | The id of the Stripe price for the farm plan. Required with `PAYMENTS=stripe`. | no | `price_<from Stripe>` |
 | `STRIPE_PRICE_OPERATION` | The id of the Stripe price for the operation plan. Required with `PAYMENTS=stripe`. | no | `price_<from Stripe>` |
 | `TRUST_PROXY` | Set to `1` when the server runs behind a reverse proxy, so each visitor is counted by their own address. Required on a real server. | no | `1` |
+| `WEB_DIR` | The folder of the built web app (`web/dist`). When it is set the server gives the app's pages and files itself (a file, a folder's own page, `app.html` for any other address, a gzip copy to browsers that take one, and the same headers as `deploy/Caddyfile`), so a host whose only front is a tunnel needs no proxy. Not set, the server serves `/api/` only and a proxy serves the files (section 4). `compose.prod.yml` sets it to the folder inside the image. | no | not set |
 | `CLOSED_TESTING` | Set to `1` on a real server that only people given accounts by hand use (`docs/host-on-windows.md` is the guide that uses it). Payments may then be `PAYMENTS=standin` and `SMTP_URL` may be left out, so mail is only written to the server's log. Every other check still holds, and the server will not start once sign-up would be open, so strangers never reach the stand-in payments. | no | not set |
 | `PG_BIN` | The folder where `pg_dump`, `pg_restore` and `psql` are, when they are not on the path. | no | `/usr/lib/postgresql/16/bin` |
 
