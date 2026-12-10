@@ -227,7 +227,7 @@ To change `PUBLIC_URL` (a domain later, a renamed PC): edit the settings file an
 
 ## What was tested and what was not
 
-Run on a Linux workspace with no Docker daemon and no Windows:
+Run on a Linux machine with no Docker daemon and no Windows:
 
 - **The operator command `add-account`** has automated tests next to the other operator tests: the account and its owner are made as a verified sign-up makes them (same rows, same trial, same first plan), the owner can sign in after choosing a password through the link, the link works once and for one hour, `--comp`, each refusal, and that the help lists it.
 - **The server given the web app's files** (`WEB_DIR`) and **`CLOSED_TESTING`** have automated tests.

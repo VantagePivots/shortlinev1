@@ -98,3 +98,33 @@ test('the log lines the guide tells the owner to look for are the ones the serve
   expect(read('compose.prod.yml')).toContain('"127.0.0.1:3000:3000"');
   expect(read('deploy/Caddyfile')).toMatch(/Strict-Transport-Security[\s\S]*X-Content-Type-Options[\s\S]*X-Frame-Options/);
 });
+
+test('the Windows kit: its example settings are a configuration a closed-testing server starts on, every script is named in the walk-through, and the compose file takes its env file from a variable', async () => {
+  const { readdirSync } = await import('node:fs');
+  const { productionProblems, loadLegal } = await import('../src/startup.js');
+  const example = read('deploy/windows/tabulary.env.example');
+  const env: Record<string, string> = { FILES_DIR: '/data/files', WEB_DIR: '/app/web/dist' };
+  for (const m of example.matchAll(/^([A-Z][A-Z0-9_]*)=(.*)$/gm)) env[m[1]!] = m[2]!;
+  // What the example asks the person to replace, replaced as the walk-through says.
+  const password = 'a1b2c3d4e5f60718293a4b5c6d7e8f9011223344556677aa';
+  env.POSTGRES_PASSWORD = password;
+  env.DATABASE_URL = env.DATABASE_URL!.replace('REPLACE_WITH_THE_SAME_48_HEX_DIGITS', password);
+  env.PUBLIC_URL = 'https://my-pc.my-tailnet.ts.net';
+  const unwritten = new URL('./fixtures/legal-to-come/', import.meta.url);
+  const config = loadConfig(env);
+  expect(config).toMatchObject({ devMode: false, payments: 'standin', closedTesting: true, trustProxy: true, smtpUrl: null });
+  expect(productionProblems(config, env, loadLegal(unwritten.pathname))).toEqual([]);
+  // Every variable it sets is one the server reads (or the compose file's own password).
+  for (const name of Object.keys(env)) expect([name, ENV_VARS.some((v) => v.name === name) || name === 'POSTGRES_PASSWORD']).toEqual([name, true]);
+  const guide = read('docs/host-on-windows.md');
+  for (const file of readdirSync(new URL('../../deploy/windows/', import.meta.url)).filter((f) => f.endsWith('.ps1') && !f.startsWith('_'))) {
+    expect([file, guide.includes(`.\\${file}`)]).toEqual([file, true]);
+  }
+  const compose = read('compose.prod.yml');
+  expect(compose.match(/\$\{TABULARY_ENV:-\/etc\/tabulary\/env\}/g)).toHaveLength(1);
+  expect(compose).not.toMatch(/env_file: \/etc\/tabulary\/env/);
+  expect(read('README.md')).toMatch(/docs\/host-on-windows\.md[^\n]*Windows PC[^\n]*docs\/deploy\.md[^\n]*Linux server/);
+  expect(read('docs/launch-checklist.md')).toContain('`docs/host-on-windows.md`');
+  // Nothing in the kit asks for a quote mark inside a value, and every script is plain ASCII, which Windows PowerShell 5.1 reads without a byte-order mark.
+  for (const f of readdirSync(new URL('../../deploy/windows/', import.meta.url))) expect([f, /^[\x00-\x7f]*$/.test(read(`deploy/windows/${f}`))]).toEqual([f, true]);
+});
