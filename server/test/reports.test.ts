@@ -239,7 +239,8 @@ test('a link condition names its record by label when read; a record gone is ref
 
 test('ten saves with link conditions at once on a pool of two connections all finish', async () => {
   const w = await buildWorkshop(makeHarness);
-  const small: Pool = new pg.Pool({ ...(w.h.pool as unknown as { options: pg.PoolConfig }).options, max: 2 });
+  // A pool keeps its password out of the options it shows, so it is given again here.
+  const small: Pool = new pg.Pool({ ...(w.h.pool as unknown as { options: pg.PoolConfig }).options, password: decodeURIComponent(new URL(w.h.databaseUrl).password), max: 2 });
   checkBoundValues(small);
   try {
     const store = new RecordStore(small, authorize);

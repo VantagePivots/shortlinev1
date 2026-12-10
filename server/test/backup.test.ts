@@ -457,7 +457,11 @@ test('the database password reaches the tools only in their environment, and nev
   const real = execFileSync('sh', ['-c', 'command -v pg_dump'], { encoding: 'utf8' }).trim();
   await writeFile(join(bin, 'pg_dump'), `#!/bin/sh\necho "args: $*" >> "${log}"\necho "env: $PGPASSWORD" >> "${log}"\nexec "${real}" "$@"\n`);
   await chmod(join(bin, 'pg_dump'), 0o755);
+  // A login of its own, so the password looked for is one the server really asks for and no other text of the command.
+  const login = `pw_check_${process.pid}_${Date.now()}`;
+  await h.pool.query(`create role ${login} login superuser password 'not-on-a-command-line'`);
   const url = new URL(h.databaseUrl);
+  url.username = login;
   url.password = 'not-on-a-command-line';
   const was = process.env.PG_BIN;
   process.env.PG_BIN = bin;
@@ -476,6 +480,7 @@ test('the database password reaches the tools only in their environment, and nev
     expect((await readdir(join(out, a.o.accountId))).length).toBe(1);
   } finally {
     if (was === undefined) delete process.env.PG_BIN; else process.env.PG_BIN = was;
+    await h.pool.query(`drop role if exists ${login}`);
   }
 });
 

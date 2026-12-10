@@ -214,7 +214,8 @@ test('sign-up keeps a time zone Postgres knows and stores UTC for anything else'
 test('sign-up stores UTC for a name Postgres lists but the runtime reads differently or not at all', async () => {
   const h = await makeHarness();
   const listed = async (name: string) => (await h.pool.query('select 1 from pg_timezone_names where name = $1', [name])).rowCount;
-  expect([await listed('posixrules'), await listed('CET')]).toEqual([1, 1]);
+  // CET and its like are listed by some Postgres builds and not by others (it depends on their time zone data), so only posixrules is checked here.
+  expect(await listed('posixrules')).toBe(1);
   const { knownTimeZone } = await import('../src/accounts/timeZone.js');
   for (const name of ['posixrules', 'CET', 'EET', 'WET', 'MET']) expect(await knownTimeZone(h.pool, name), name).toBe('UTC');
   expect(await knownTimeZone(h.pool, 'Europe/Paris')).toBe('Europe/Paris');
