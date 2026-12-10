@@ -21,7 +21,7 @@ test('the deployment guide and the example file name every variable the server r
 
 test('the guide gives every operator command as it is typed, the backup and restore commands, and says what was not proven', () => {
   const guide = read('docs/deploy.md');
-  for (const command of ['list', 'show', 'comp', 'pause', 'restore', 'recount', 'mail-test', 'check', 'delete-account']) {
+  for (const command of ['add-account', 'list', 'show', 'comp', 'pause', 'restore', 'recount', 'mail-test', 'check', 'delete-account']) {
     expect([command, guide.includes(`npm run admin -- ${command}`), ADMIN_HELP.includes(command)]).toEqual([command, true, true]);
   }
   expect(guide).toContain('scripts/backup.sh --all --out');

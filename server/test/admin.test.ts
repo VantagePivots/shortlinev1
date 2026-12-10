@@ -423,3 +423,106 @@ test('comp says when a plan at the provider goes on charging and when it lifted 
   expect((await run(h, 'comp', a.accountId, 'farm', '--cap', '2147483647')).code).toBe(0);
   expect((await run(h, 'comp', a.accountId, 'farm', '--cap', '2147483648')).out).toBe('A cap is a whole number from 1 to 2,147,483,647.');
 });
+
+const linkOf = (out: string): string => out.match(/https?:\/\/\S+/)![0];
+const tokenOf = (out: string): string => new URL(linkOf(out)).searchParams.get('token')!;
+const post = (h: Harness, url: string, payload: object) => h.app.inject({ method: 'POST', url, payload });
+
+test('add-account makes an account and its owner as a verified sign-up would, with no password, and a link to set one', async () => {
+  const h = await makeHarness();
+  const normal = await h.signUpVerified('dana@example.com', 'Calaway Farms');
+  const added = await run(h, 'add-account', 'North Forty', 'Ben@Example.com');
+  expect(added.code).toBe(0);
+  expect(linkOf(added.out)).toMatch(/^http:\/\/localhost:5173\/reset\?token=[\w-]{43}$/);
+  const rows = async (accountId: string) => (await h.pool.query(
+    `select a.time_zone, b.plan, b.state, b.record_cap, b.trial_ends_on - (now() at time zone a.time_zone)::date as trial_days,
+            (select count(*)::int from information_schema.schemata s where s.schema_name = 'acct_' || replace(a.id::text, '-', '')) as tenant_schema,
+            u.is_owner, u.password_hash is null as no_password, u.email_verified_at is not null as verified
+       from core.accounts a join core.billing b on b.account_id = a.id join core.users u on u.account_id = a.id where a.id = $1`, [accountId])).rows;
+  const made = (await h.pool.query<{ account_id: string }>("select account_id from core.users where email = 'ben@example.com'")).rows[0]!.account_id;
+  const [want] = await rows(normal.accountId);
+  const [got] = await rows(made);
+  expect(got).toEqual({ ...want, no_password: true });
+  expect(got).toMatchObject({ plan: 'starter', state: 'trial', trial_days: 30, tenant_schema: 1, is_owner: true, verified: true });
+  expect((await run(h, 'show', 'ben@example.com')).out).toContain('North Forty');
+});
+
+test('add-account: the link sets the password once, for an hour, and then the owner can sign in', async () => {
+  const h = await makeHarness();
+  const added = await run(h, 'add-account', 'Calaway Farms', 'ben@example.com');
+  const token = tokenOf(added.out);
+  expect((await post(h, '/api/auth/login', { email: 'ben@example.com', password: 'a long password 1' })).statusCode).toBe(401);
+  expect((await h.pool.query("select round(extract(epoch from expires_at - now()) / 60)::int as minutes from core.email_tokens where purpose = 'reset' and used_at is null")).rows).toEqual([{ minutes: 60 }]);
+  expect((await post(h, '/api/auth/reset', { token, password: 'a long password 1' })).statusCode).toBe(204);
+  const login = await post(h, '/api/auth/login', { email: 'ben@example.com', password: 'a long password 1' });
+  expect(login.statusCode).toBe(200);
+  const me = await h.app.inject({ method: 'GET', url: '/api/me', headers: { cookie: String(login.headers['set-cookie']).split(';')[0]! } });
+  expect(me.json()).toMatchObject({ email: 'ben@example.com', accountName: 'Calaway Farms', isOwner: true });
+  expect((await post(h, '/api/auth/reset', { token, password: 'another long password' })).json()).toEqual({ error: { code: 'invalid', message: 'This link no longer works. Ask for a new one.' } });
+  // Only the link's hash is kept.
+  expect((await h.pool.query('select count(*)::int as n from core.email_tokens where token_hash = $1', [token])).rows).toEqual([{ n: 0 }]);
+});
+
+test('add-account says which happened: a letter queued when mail is set, only the link when it is not', async () => {
+  const h = await makeHarness();
+  const sent = await run(h, 'add-account', 'Calaway Farms', 'ben@example.com');
+  expect(sent.out).toContain('A letter with the link is queued for ben@example.com');
+  expect(sent.out).not.toContain('No letter was sent');
+  const letter = await h.sentTo('ben@example.com');
+  expect(letter.subject).toBe('Choose a new Tabulary password');
+  expect(letter.text).toContain(linkOf(sent.out));
+  // Without a mail server nothing is queued: the link printed here is all there is.
+  const printed = await admin({ pool: h.pool, config: h.config, billing: h.billing.deps, mailer: new ConsoleMailer(), env: {} }, ['add-account', 'North Forty', 'dana@example.com']);
+  expect(printed.code).toBe(0);
+  expect(printed.out).toContain('No letter was sent: no mail server is set (SMTP_URL).');
+  expect((await h.pool.query("select count(*)::int as n from core.mail where to_address = 'dana@example.com'")).rows).toEqual([{ n: 0 }]);
+  expect((await post(h, '/api/auth/reset', { token: tokenOf(printed.out), password: 'a long password 1' })).statusCode).toBe(204);
+});
+
+test('add-account never prints a password or a token but the one link', async () => {
+  const h = await makeHarness();
+  const { out } = await run(h, 'add-account', 'Calaway Farms', 'ben@example.com');
+  expect(out.match(/token=/g)).toHaveLength(1);
+  const rest = out.replace(linkOf(out), '');
+  expect(rest).not.toMatch(/\$argon|password_hash|[A-Za-z0-9_-]{32,}/);
+  const hash = (await h.pool.query('select token_hash from core.email_tokens')).rows[0]!.token_hash as string;
+  expect(out).not.toContain(hash);
+});
+
+test('add-account --comp gives a plan from Tabulary, so a trial never ends on it', async () => {
+  const h = await makeHarness();
+  const added = await run(h, 'add-account', 'Calaway Farms', 'ben@example.com', '--comp');
+  expect(added.code).toBe(0);
+  expect(added.out).toContain('a plan given by Tabulary');
+  expect((await h.pool.query('select plan, state, record_cap from core.billing')).rows).toEqual([{ plan: 'operation', state: 'comp', record_cap: null }]);
+  expect((await run(h, 'list', '--state', 'comp')).out).toMatch(/Calaway Farms\s+ben@example\.com\s+operation\s+comp/);
+  await h.pool.query("update core.billing set trial_ends_on = '2020-01-01'");
+  await h.billing.tick((await h.pool.query('select id from core.accounts')).rows[0]!.id);
+  expect((await h.pool.query('select state from core.billing')).rows).toEqual([{ state: 'comp' }]);
+  // Without the switch it is a trial.
+  await run(h, 'add-account', 'North Forty', 'dana@example.com');
+  expect((await h.pool.query("select state from core.billing b join core.users u on u.account_id = b.account_id where u.email = 'dana@example.com'")).rows).toEqual([{ state: 'trial' }]);
+});
+
+test('add-account refuses an address that has an account, one that is not an address and an empty name, in a line each, and writes nothing', async () => {
+  const h = await makeHarness();
+  await h.signUpVerified('dana@example.com', 'Calaway Farms');
+  const before = async () => (await h.pool.query('select (select count(*)::int from core.accounts) as accounts, (select count(*)::int from core.users) as users, (select count(*)::int from core.email_tokens) as tokens, (select count(*)::int from core.mail) as mail')).rows[0];
+  const was = await before();
+  expect(await run(h, 'add-account', 'Second Farm', 'dana@example.com')).toEqual({ code: 1, out: 'dana@example.com already has an account.' });
+  expect(await run(h, 'add-account', 'Second Farm', 'DANA@example.com', '--comp')).toEqual({ code: 1, out: 'DANA@example.com already has an account.' });
+  for (const bad of ['dana', 'dana@', 'a b@example.com', '@example.com', '']) {
+    expect(await run(h, 'add-account', 'Second Farm', bad)).toEqual({ code: 1, out: `"${bad}" is not an email address.` });
+  }
+  for (const name of ['', '   ']) expect(await run(h, 'add-account', name, 'new@example.com')).toEqual({ code: 1, out: 'The account needs a name.' });
+  expect(await before()).toEqual(was);
+  expect(await run(h, 'add-account')).toEqual({ code: 1, out: 'Usage: add-account "<account name>" <owner\'s email> [--comp]' });
+  expect((await run(h, 'add-account', 'Second Farm')).out).toMatch(/^Usage: add-account/);
+  expect((await run(h, 'add-account', 'a', 'b@example.com', 'c')).out).toMatch(/^Usage: add-account/);
+  expect(await run(h, 'add-account', 'Second Farm', 'new@example.com', '--wat')).toEqual({ code: 1, out: ADMIN_HELP });
+});
+
+test('the help lists add-account, and it needs the server\'s configuration', () => {
+  expect(ADMIN_HELP).toMatch(/^ {2}add-account "<account name>" <owner's email> \[--comp\]$/m);
+  expect(needsConfig(['add-account'])).toBe(true);
+});

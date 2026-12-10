@@ -48,6 +48,26 @@ let dummyHash: Promise<string> | undefined;
 const USERS_EMAIL_KEY = 'users_email_key';
 
 /**
+ * Makes an account and its owner in the caller's transaction: the account, its billing row (a trial whose last day is
+ * counted from the account's own today), its tables and its owner. The owner has no password when `passwordHash` is
+ * null (they choose one through a link), and counts as verified when `verified` is true.
+ */
+export async function createAccount(
+  c: PoolClient,
+  a: { accountId: string; userId: string; email: string; passwordHash: string | null; accountName: string; name?: string | null; timeZone?: unknown; verified: boolean },
+): Promise<void> {
+  await c.query('insert into core.accounts (id, name, time_zone) values ($1, $2, $3)',
+    [a.accountId, a.accountName, await knownTimeZone(c, a.timeZone)]);
+  await c.query(`insert into core.billing (account_id, plan, trial_ends_on)
+    select id, $2, (now() at time zone time_zone)::date + $3::int from core.accounts where id = $1`, [a.accountId, TRIAL_PLAN, TRIAL_DAYS]);
+  await createTenantSchema(c, a.accountId);
+  await c.query(
+    'insert into core.users (id, account_id, email, password_hash, is_owner, name, email_verified_at) values ($1, $2, $3, $4, true, $5, case when $6::boolean then now() end)',
+    [a.userId, a.accountId, a.email, a.passwordHash, a.name ?? null, a.verified],
+  );
+}
+
+/**
  * Makes an account, its owner and their verification link, and queues the verification email. An address that already
  * has a person makes nothing and answers the same, so sign-up never says whether an address has an account: that
  * address is told instead (`addressTaken`). The answer is then null.
@@ -62,16 +82,7 @@ export async function signUp(
   const token = newToken();
   try {
     await withTransaction(deps.pool, async (c) => {
-      await c.query('insert into core.accounts (id, name, time_zone) values ($1, $2, $3)',
-        [accountId, input.accountName, await knownTimeZone(c, input.timeZone)]);
-      // The account's billing row: a trial whose last day is counted from the account's own today.
-      await c.query(`insert into core.billing (account_id, plan, trial_ends_on)
-        select id, $2, (now() at time zone time_zone)::date + $3::int from core.accounts where id = $1`, [accountId, TRIAL_PLAN, TRIAL_DAYS]);
-      await createTenantSchema(c, accountId);
-      await c.query(
-        'insert into core.users (id, account_id, email, password_hash, is_owner, name) values ($1, $2, $3, $4, true, $5)',
-        [userId, accountId, input.email, passwordHash, input.name ?? null],
-      );
+      await createAccount(c, { accountId, userId, email: input.email, passwordHash, accountName: input.accountName, name: input.name, timeZone: input.timeZone, verified: false });
       await c.query(
         `insert into core.email_tokens (id, user_id, purpose, token_hash, expires_at)
          values ($1, $2, 'verify', $3, now() + make_interval(hours => $4))`,
@@ -187,6 +198,18 @@ async function closeLinks(c: PoolClient, userId: string, purpose: 'verify' | 're
   );
 }
 
+/** Makes a person's link to choose a new password, in the caller's transaction: their older ones stop working. Answers its token. */
+export async function newResetLink(c: PoolClient, userId: string): Promise<string> {
+  await closeLinks(c, userId, 'reset');
+  const token = newToken();
+  await c.query(
+    `insert into core.email_tokens (id, user_id, purpose, token_hash, expires_at)
+     values ($1, $2, 'reset', $3, now() + make_interval(mins => $4))`,
+    [randomUUID(), userId, hashToken(token), RESET_MINUTES],
+  );
+  return token;
+}
+
 /** Emails a link to choose a new password, when the address is a person who has one. Answers nothing either way. */
 export async function forgotPassword(deps: AuthDeps, email: string): Promise<void> {
   await withTransaction(deps.pool, async (c) => {
@@ -200,13 +223,7 @@ export async function forgotPassword(deps: AuthDeps, email: string): Promise<voi
       await closeLinks(c, NOBODY, 'reset');
       return;
     }
-    await closeLinks(c, person.id, 'reset');
-    const token = newToken();
-    await c.query(
-      `insert into core.email_tokens (id, user_id, purpose, token_hash, expires_at)
-       values ($1, $2, 'reset', $3, now() + make_interval(mins => $4))`,
-      [randomUUID(), person.id, hashToken(token), RESET_MINUTES],
-    );
+    const token = await newResetLink(c, person.id);
     await queueMail(c, {
       kind: 'reset', accountId: person.account_id, to: person.email,
       ...resetLetter({ publicUrl: deps.config.publicUrl, to: person.email, token, minutes: RESET_MINUTES }),

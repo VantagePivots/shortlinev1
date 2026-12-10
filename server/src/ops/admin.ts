@@ -3,18 +3,21 @@
 // who can run a command on the host with the server's environment; it opens no port and registers no route.
 import { access, constants, mkdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
-import { randomBytes } from 'node:crypto';
-import { PLAN_IDS, isPlanId, planOf } from '@tabulary/shared/plans';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { RESET_MINUTES } from '@tabulary/shared/auth';
+import { PLAN_IDS, TRIAL_DAYS, isPlanId, planOf } from '@tabulary/shared/plans';
 import { todayIn } from '@tabulary/shared/forms';
 import type { AccountState, PausedWhy } from '@tabulary/shared/billing';
 import { loadConfig, type Config } from '../config.js';
-import type { Pool } from '../db.js';
+import { withTransaction, type Pool } from '../db.js';
 import { AppError } from '../errors.js';
-import { isUuid } from '../lib/common.js';
+import { checkName, isUniqueViolation, isUuid } from '../lib/common.js';
 import { capOf, MAX_RECORD_CAP, recount } from '../billing/counts.js';
 import { isClaimMark, setComp, setPaused, type BillingDeps } from '../billing/service.js';
 import { billingOf } from '../billing/standing.js';
-import { testLetter } from '../mail/letters.js';
+import { createAccount, newResetLink } from '../auth/service.js';
+import { resetLetter, testLetter } from '../mail/letters.js';
+import { queueMail } from '../mail/queue.js';
 import { ConsoleMailer, isMailAddress, type Mailer } from '../mail/mailer.js';
 import { loadLegal, productionProblems, signUpClosedBecause } from '../startup.js';
 import { quoteIdent, schemaName } from '../tenant/names.js';
@@ -28,6 +31,9 @@ export const ADMIN_HELP = [
   '',
   'An account is named by its id or by its owner\'s email address.',
   '',
+  '  add-account "<account name>" <owner\'s email> [--comp]',
+  '                                            makes an account and its owner with no password, and a link to choose one;',
+  '                                            --comp puts it on a plan given by Tabulary, which no trial ends',
   '  list [--state <state>]                    every account: id, name, owner, plan, state, records, last seen',
   '  show <account>                            everything about one account',
   '  comp <account> <plan> [--cap <n>]         a plan with nothing to pay, with a cap of its own when given (1 or more)',
@@ -50,7 +56,7 @@ export const ADMIN_HELP = [
   'Add SMTP_URL and MAIL_FROM for mail-test and check to reach the mail server.',
 ].join('\n');
 
-const COMMANDS = ['list', 'show', 'comp', 'uncomp', 'pause', 'restore', 'recount', 'mail', 'mail-test', 'check', 'delete-account'];
+const COMMANDS = ['add-account', 'list', 'show', 'comp', 'uncomp', 'pause', 'restore', 'recount', 'mail', 'mail-test', 'check', 'delete-account'];
 const STATES: readonly AccountState[] = ['trial', 'active', 'past_due', 'paused', 'comp'];
 const num = (n: number) => n.toLocaleString('en-US');
 /** A value from the database as one line of plain text: no line break or control character gets through to the terminal. */
@@ -73,7 +79,7 @@ export function loadAdminConfig(env: NodeJS.ProcessEnv): { config: Config } | { 
 
 interface Parsed { positional: string[]; flags: Map<string, string | true> }
 const VALUE_FLAGS = new Set(['--state', '--cap', '--yes', '--backup-to']);
-const SWITCH_FLAGS = new Set(['--all']);
+const SWITCH_FLAGS = new Set(['--all', '--comp']);
 
 /** Splits what was typed into words and flags; null when a flag is not one of ours. A flag that takes a value and has none is true. */
 function parse(args: string[]): Parsed | null {
@@ -137,6 +143,7 @@ async function dispatch(deps: AdminDeps, command: string, { positional, flags }:
   const now = deps.now ?? (() => new Date());
   const [first, second] = positional;
   switch (command) {
+    case 'add-account': return positional.length === 2 ? addAccount(deps, positional[0]!, positional[1]!, flags.has('--comp')) : usage('add-account "<account name>" <owner\'s email> [--comp]');
     case 'list': return list(deps, flags.get('--state'));
     case 'show': return first === undefined ? usage('show <account>') : withAccount(deps, first, (a) => show(deps, a));
     case 'comp': {
@@ -248,6 +255,49 @@ async function providerIds(q: Pick<Pool, 'query'>, accountId: string, take = fal
 /** The provider's names for an account, for the operator to look it up there by. */
 const namesOf = (ids: ProviderIds): string[] =>
   [ids.customer_id ? `customer ${plain(ids.customer_id)}` : null, ids.subscription_id ? `subscription ${plain(ids.subscription_id)}` : null].filter((x) => x !== null);
+
+/** The plan an account made with `--comp` is given: the largest, since a tester's account is not to meet a cap. */
+const COMP_PLAN = PLAN_IDS[PLAN_IDS.length - 1]!;
+
+/**
+ * Makes an account and its owner as a finished sign-up would, with no password, and a link to choose one, made as the
+ * forgotten-password link is. When a mail server is set the letter with the link is queued, in the same transaction, for
+ * the server's mail worker; when none is, only the link printed here exists.
+ */
+async function addAccount(deps: AdminDeps, rawName: string, rawEmail: string, comp: boolean): Promise<{ code: number; out: string }> {
+  const checked = checkName(rawName, 'Business');
+  if ('problem' in checked) return { code: 1, out: rawName.trim() === '' ? 'The account needs a name.' : `The account's name cannot be used: ${checked.problem.replace(/^Business name /, '')}.` };
+  const email = rawEmail.trim();
+  if (!isMailAddress(email)) return { code: 1, out: `"${plain(rawEmail)}" is not an email address.` };
+  const taken = `${plain(email)} already has an account.`;
+  if ((await deps.pool.query('select 1 from core.users where email = $1', [email])).rowCount !== 0) return { code: 1, out: taken };
+  const accountId = randomUUID();
+  const userId = randomUUID();
+  const mailSet = !(deps.mailer instanceof ConsoleMailer);
+  let link: string;
+  try {
+    link = await withTransaction(deps.pool, async (c) => {
+      await createAccount(c, { accountId, userId, email, passwordHash: null, accountName: checked.name, verified: true });
+      const token = await newResetLink(c, userId);
+      const letter = resetLetter({ publicUrl: deps.config.publicUrl, to: email, token, minutes: RESET_MINUTES });
+      if (mailSet) await queueMail(c, { kind: 'reset', accountId, to: email, ...letter });
+      return /https?:\S+/.exec(letter.text)![0];
+    });
+  } catch (err) {
+    if (isUniqueViolation(err) && (err as { constraint?: unknown }).constraint === 'users_email_key') return { code: 1, out: taken };
+    throw err;
+  }
+  const lines = [`${checked.name} is made, with ${email} as its owner and no password yet.`];
+  if (comp) {
+    await setComp(deps.billing, accountId, COMP_PLAN);
+    lines.push(`It has the ${planOf(COMP_PLAN).name} plan, a plan given by Tabulary, so no trial ends on it. Change it with: comp ${email} <plan>`);
+  } else lines.push(`It starts a ${TRIAL_DAYS}-day trial.`);
+  lines.push(`The link to choose a password works for one hour, and once:`, link);
+  lines.push(mailSet
+    ? `A letter with the link is queued for ${email}: the running server sends it within a minute, or when it next starts.`
+    : 'No letter was sent: no mail server is set (SMTP_URL). Open the link yourself, or give it to the owner.');
+  return { code: 0, out: lines.join('\n') };
+}
 
 async function list(deps: AdminDeps, state: string | true | undefined): Promise<{ code: number; out: string }> {
   if (state !== undefined && !(typeof state === 'string' && (STATES as readonly string[]).includes(state))) {
