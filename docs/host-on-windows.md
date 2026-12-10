@@ -134,7 +134,7 @@ Sign-up is closed, so make your account from the command line:
 .\admin.ps1 add-account "Calaway Farms" ben@example.com --comp
 ```
 
-(Use your own name and address.) It makes the account and you as its owner, with no password yet, and prints a link to choose one; the link starts with your `PUBLIC_URL`. The link works for one hour, and once. `--comp` puts the account on a plan given by Tabulary (the Operation plan), so no trial ever ends on it. A name with spaces goes in quotes; do not put a quote mark inside a name. The command says whether it also queued a letter: with no mail provider it says `No letter was sent`, and the printed link is all there is. Open the link in your browser, choose a password, and sign in.
+(Use your own name and address.) It makes the account and you as its owner, with no password yet, and prints a link to choose one; the link starts with your `PUBLIC_URL`. The link works for one hour, and once. `--comp` puts the account on a plan given by Tabulary (the Operation plan), so no trial ever ends on it. If you miss the hour, `.\admin.ps1 password-link ben@example.com` makes a fresh link. A name with spaces goes in quotes; do not put a quote mark inside a name. The command says whether it also queued a letter: with no mail provider it says `No letter was sent`, and the printed link is all there is. Open the link in your browser, choose a password, and sign in.
 
 The same script runs every operator command: `.\admin.ps1 help` lists them, `.\admin.ps1 list` shows the accounts, `.\admin.ps1 check` says whether anything stands against serving people.
 
@@ -147,7 +147,7 @@ The same script runs every operator command: `.\admin.ps1 help` lists them, `.\a
 
 Two ways. Both need you to hand over a link yourself, since there is no mail provider yet.
 
-- **Their own account**: `.\admin.ps1 add-account "Their Farm" their@example.com` (add `--comp` to keep a trial from ever ending on it). Give them the printed link, and give it when they are ready: it works for one hour, and once. If the hour passes before they choose a password, **Forgot password** does nothing for an account that has no password yet, and `add-account` refuses the address because it already has an account. Remove the empty account and make it again: `.\admin.ps1 delete-account their@example.com --yes "Their Farm" --backup-to /tmp/deleted-accounts` (the folder is inside the container), then `add-account` again.
+- **Their own account**: `.\admin.ps1 add-account "Their Farm" their@example.com` (add `--comp` to keep a trial from ever ending on it). Give them the printed link, and give it when they are ready: it works for one hour, and once. If the hour passes before they choose a password, or they lose the link, `.\admin.ps1 password-link their@example.com` makes a new one (and the old one stops working); it works whether or not they have a password yet, and prints the link the same way.
 - **A person in your account**: sign in, open `/apps`, and under **People** use **Invite by email**. The invitation letter goes to the log: `.\logs.ps1 -Mail` shows it and you copy the link to them. An invitation link lasts 7 days, and **Send again** beside the person makes a new one. For a tester who will be slow to answer, this is the easier way.
 
 ## 9. Where letters go, and adding a mail provider later

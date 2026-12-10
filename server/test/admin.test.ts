@@ -509,8 +509,8 @@ test('add-account refuses an address that has an account, one that is not an add
   await h.signUpVerified('dana@example.com', 'Calaway Farms');
   const before = async () => (await h.pool.query('select (select count(*)::int from core.accounts) as accounts, (select count(*)::int from core.users) as users, (select count(*)::int from core.email_tokens) as tokens, (select count(*)::int from core.mail) as mail')).rows[0];
   const was = await before();
-  expect(await run(h, 'add-account', 'Second Farm', 'dana@example.com')).toEqual({ code: 1, out: 'dana@example.com already has an account.' });
-  expect(await run(h, 'add-account', 'Second Farm', 'DANA@example.com', '--comp')).toEqual({ code: 1, out: 'DANA@example.com already has an account.' });
+  expect(await run(h, 'add-account', 'Second Farm', 'dana@example.com')).toEqual({ code: 1, out: 'dana@example.com already has an account: password-link dana@example.com makes it a new link to choose a password.' });
+  expect(await run(h, 'add-account', 'Second Farm', 'DANA@example.com', '--comp')).toEqual({ code: 1, out: 'DANA@example.com already has an account: password-link DANA@example.com makes it a new link to choose a password.' });
   for (const bad of ['dana', 'dana@', 'a b@example.com', '@example.com', '']) {
     expect(await run(h, 'add-account', 'Second Farm', bad)).toEqual({ code: 1, out: `"${bad}" is not an email address.` });
   }
@@ -541,4 +541,46 @@ test('check on a server in closed testing says what it is and can end Ready, whi
   const plain = await admin({ pool: h.pool, config: { ...testing, closedTesting: false }, billing: h.billing.deps, mailer: new ConsoleMailer(), env: {} }, ['check']);
   expect(plain.code).toBe(1);
   expect(plain.out).toContain('Against it: PAYMENTS=standin is for development');
+});
+
+test('password-link makes a fresh link for a person with no password yet, and an older link stops working', async () => {
+  const h = await makeHarness();
+  const added = await run(h, 'add-account', 'Calaway Farms', 'ben@example.com');
+  const first = tokenOf(added.out);
+  const again = await run(h, 'password-link', 'Ben@Example.com');
+  expect(again.code).toBe(0);
+  expect(again.out).toContain('A letter with the link is queued for ben@example.com');
+  const second = tokenOf(again.out);
+  expect(second).not.toBe(first);
+  expect((await h.sentTo('ben@example.com')).text).toContain(linkOf(again.out));
+  expect((await post(h, '/api/auth/reset', { token: first, password: 'a long password 1' })).statusCode).toBe(422);
+  expect((await post(h, '/api/auth/reset', { token: second, password: 'a long password 1' })).statusCode).toBe(204);
+  expect((await post(h, '/api/auth/login', { email: 'ben@example.com', password: 'a long password 1' })).statusCode).toBe(200);
+  // The link works once.
+  expect((await post(h, '/api/auth/reset', { token: second, password: 'another long password' })).statusCode).toBe(422);
+});
+
+test('password-link for a person who has a password gives a link that changes it; with no mail server it prints the link and says no letter was sent', async () => {
+  const h = await makeHarness();
+  await h.signUpVerified('dana@example.com', 'Calaway Farms');
+  const printed = await admin({ pool: h.pool, config: h.config, billing: h.billing.deps, mailer: new ConsoleMailer(), env: {} }, ['password-link', 'dana@example.com']);
+  expect(printed.code).toBe(0);
+  expect(printed.out).toContain('No letter was sent: no mail server is set (SMTP_URL).');
+  expect(printed.out.match(/token=/g)).toHaveLength(1);
+  expect((await h.pool.query("select count(*)::int as n from core.mail where to_address = 'dana@example.com' and kind = 'reset'")).rows).toEqual([{ n: 0 }]);
+  expect((await post(h, '/api/auth/reset', { token: tokenOf(printed.out), password: 'a new long password' })).statusCode).toBe(204);
+  expect((await post(h, '/api/auth/login', { email: 'dana@example.com', password: 'a new long password' })).statusCode).toBe(200);
+});
+
+test('password-link refuses an address nobody has, and a missing or extra word, and the help lists it', async () => {
+  const h = await makeHarness();
+  const before = async () => (await h.pool.query('select (select count(*)::int from core.email_tokens) as tokens, (select count(*)::int from core.mail) as mail')).rows[0];
+  const was = await before();
+  expect(await run(h, 'password-link', 'nobody@example.com')).toEqual({ code: 1, out: 'Nobody has the address nobody@example.com.' });
+  expect(await run(h, 'password-link', 'not an address')).toEqual({ code: 1, out: '"not an address" is not an email address.' });
+  expect(await run(h, 'password-link')).toEqual({ code: 1, out: 'Usage: password-link <email>' });
+  expect((await run(h, 'password-link', 'a@example.com', 'b@example.com')).out).toBe('Usage: password-link <email>');
+  expect(await before()).toEqual(was);
+  expect(ADMIN_HELP).toMatch(/^ {2}password-link <email> {2,}\S/m);
+  expect(needsConfig(['password-link'])).toBe(true);
 });

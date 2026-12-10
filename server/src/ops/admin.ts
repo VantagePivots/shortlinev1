@@ -9,7 +9,7 @@ import { PLAN_IDS, TRIAL_DAYS, isPlanId, planOf } from '@tabulary/shared/plans';
 import { todayIn } from '@tabulary/shared/forms';
 import type { AccountState, PausedWhy } from '@tabulary/shared/billing';
 import { loadConfig, type Config } from '../config.js';
-import { withTransaction, type Pool } from '../db.js';
+import { withTransaction, type Pool, type PoolClient } from '../db.js';
 import { AppError } from '../errors.js';
 import { checkName, isUniqueViolation, isUuid } from '../lib/common.js';
 import { capOf, MAX_RECORD_CAP, recount } from '../billing/counts.js';
@@ -34,6 +34,8 @@ export const ADMIN_HELP = [
   '  add-account "<account name>" <owner\'s email> [--comp]',
   '                                            makes an account and its owner with no password, and a link to choose one;',
   '                                            --comp puts it on a plan given by Tabulary, which no trial ends',
+  '  password-link <email>                     a new link to choose a password for a person, with or without one now;',
+  '                                            older links of theirs stop working',
   '  list [--state <state>]                    every account: id, name, owner, plan, state, records, last seen',
   '  show <account>                            everything about one account',
   '  comp <account> <plan> [--cap <n>]         a plan with nothing to pay, with a cap of its own when given (1 or more)',
@@ -56,7 +58,7 @@ export const ADMIN_HELP = [
   'Add SMTP_URL and MAIL_FROM for mail-test and check to reach the mail server.',
 ].join('\n');
 
-const COMMANDS = ['add-account', 'list', 'show', 'comp', 'uncomp', 'pause', 'restore', 'recount', 'mail', 'mail-test', 'check', 'delete-account'];
+const COMMANDS = ['add-account', 'password-link', 'list', 'show', 'comp', 'uncomp', 'pause', 'restore', 'recount', 'mail', 'mail-test', 'check', 'delete-account'];
 const STATES: readonly AccountState[] = ['trial', 'active', 'past_due', 'paused', 'comp'];
 const num = (n: number) => n.toLocaleString('en-US');
 /** A value from the database as one line of plain text: no line break or control character gets through to the terminal. */
@@ -144,6 +146,7 @@ async function dispatch(deps: AdminDeps, command: string, { positional, flags }:
   const [first, second] = positional;
   switch (command) {
     case 'add-account': return positional.length === 2 ? addAccount(deps, positional[0]!, positional[1]!, flags.has('--comp')) : usage('add-account "<account name>" <owner\'s email> [--comp]');
+    case 'password-link': return positional.length === 1 ? passwordLink(deps, positional[0]!) : usage('password-link <email>');
     case 'list': return list(deps, flags.get('--state'));
     case 'show': return first === undefined ? usage('show <account>') : withAccount(deps, first, (a) => show(deps, a));
     case 'comp': {
@@ -269,7 +272,7 @@ async function addAccount(deps: AdminDeps, rawName: string, rawEmail: string, co
   if ('problem' in checked) return { code: 1, out: rawName.trim() === '' ? 'The account needs a name.' : `The account's name cannot be used: ${checked.problem.replace(/^Business name /, '')}.` };
   const email = rawEmail.trim();
   if (!isMailAddress(email)) return { code: 1, out: `"${plain(rawEmail)}" is not an email address.` };
-  const taken = `${plain(email)} already has an account.`;
+  const taken = `${plain(email)} already has an account: password-link ${plain(email)} makes it a new link to choose a password.`;
   if ((await deps.pool.query('select 1 from core.users where email = $1', [email])).rowCount !== 0) return { code: 1, out: taken };
   const accountId = randomUUID();
   const userId = randomUUID();
@@ -278,10 +281,7 @@ async function addAccount(deps: AdminDeps, rawName: string, rawEmail: string, co
   try {
     link = await withTransaction(deps.pool, async (c) => {
       await createAccount(c, { accountId, userId, email, passwordHash: null, accountName: checked.name, verified: true });
-      const token = await newResetLink(c, userId);
-      const letter = resetLetter({ publicUrl: deps.config.publicUrl, to: email, token, minutes: RESET_MINUTES });
-      if (mailSet) await queueMail(c, { kind: 'reset', accountId, to: email, ...letter });
-      return /https?:\S+/.exec(letter.text)![0];
+      return choosePasswordLink(c, deps, { accountId, userId, email });
     });
   } catch (err) {
     if (isUniqueViolation(err) && (err as { constraint?: unknown }).constraint === 'users_email_key') return { code: 1, out: taken };
@@ -292,11 +292,38 @@ async function addAccount(deps: AdminDeps, rawName: string, rawEmail: string, co
     await setComp(deps.billing, accountId, COMP_PLAN);
     lines.push(`It has the ${planOf(COMP_PLAN).name} plan, a plan given by Tabulary, so no trial ends on it. Change it with: comp ${email} <plan>`);
   } else lines.push(`It starts a ${TRIAL_DAYS}-day trial.`);
-  lines.push(`The link to choose a password works for one hour, and once:`, link);
-  lines.push(mailSet
-    ? `A letter with the link is queued for ${email}: the running server sends it within a minute, or when it next starts.`
-    : 'No letter was sent: no mail server is set (SMTP_URL). Open the link yourself, or give it to the owner.');
+  lines.push(...linkLines(link, email, mailSet));
   return { code: 0, out: lines.join('\n') };
+}
+
+/** Makes a person's link to choose a password, as the forgotten-password flow does, and queues its letter when a mail server is set. Answers the link. */
+async function choosePasswordLink(c: PoolClient, deps: AdminDeps, who: { accountId: string; userId: string; email: string }): Promise<string> {
+  const token = await newResetLink(c, who.userId);
+  const letter = resetLetter({ publicUrl: deps.config.publicUrl, to: who.email, token, minutes: RESET_MINUTES });
+  if (!(deps.mailer instanceof ConsoleMailer)) await queueMail(c, { kind: 'reset', accountId: who.accountId, to: who.email, ...letter });
+  return /https?:\S+/.exec(letter.text)![0];
+}
+
+const linkLines = (link: string, email: string, mailSet: boolean): string[] => [
+  'The link to choose a password works for one hour, and once:', link,
+  mailSet
+    ? `A letter with the link is queued for ${email}: the running server sends it within a minute, or when it next starts.`
+    : 'No letter was sent: no mail server is set (SMTP_URL). Open the link yourself, or give it to the person.',
+];
+
+/** A fresh link to choose a password for a person who has an account, whether or not they have a password: their older links stop working. */
+async function passwordLink(deps: AdminDeps, rawEmail: string): Promise<{ code: number; out: string }> {
+  const email = rawEmail.trim();
+  if (!isMailAddress(email)) return { code: 1, out: `"${plain(rawEmail)}" is not an email address.` };
+  const link = await withTransaction(deps.pool, async (c) => {
+    // The person's row is held while their links are made, as a reset holds it.
+    const { rows } = await c.query<{ id: string; account_id: string; email: string }>(
+      'select id, account_id, email::text as email from core.users where email = $1 for update', [email]);
+    const person = rows[0];
+    return person ? { link: await choosePasswordLink(c, deps, { accountId: person.account_id, userId: person.id, email: person.email }), email: person.email } : null;
+  });
+  if (link === null) return { code: 1, out: `Nobody has the address ${plain(email)}.` };
+  return { code: 0, out: [`A new link for ${link.email}; their older links no longer work.`, ...linkLines(link.link, link.email, !(deps.mailer instanceof ConsoleMailer))].join('\n') };
 }
 
 async function list(deps: AdminDeps, state: string | true | undefined): Promise<{ code: number; out: string }> {

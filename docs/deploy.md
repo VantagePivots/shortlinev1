@@ -363,6 +363,7 @@ An account is named by its id or by its owner's email address. Every command loa
 ```
 slrun npm run admin -- add-account "Calaway Farms" owner@farm.example   # makes an account and its owner with no password, and a link to choose one
 slrun npm run admin -- add-account "Calaway Farms" owner@farm.example --comp   # the same, on a plan given by Tabulary (the operation plan), so no trial ends
+slrun npm run admin -- password-link owner@farm.example      # a new link to choose a password, for a person with or without one; older links stop working
 slrun npm run admin -- list                                  # every account: id, name, owner, plan, state, records, last seen
 slrun npm run admin -- list --state past_due                 # only those in a state: trial, active, past_due, paused or comp
 slrun npm run admin -- show owner@farm.example               # everything about one account
@@ -377,7 +378,7 @@ slrun npm run admin -- mail-test you@yourdomain.example      # one test mail thr
 slrun npm run admin -- check                                 # whether this server may serve real people
 ```
 
-`add-account` is the way to make an account while sign-up is closed. It makes the account and its owner as a finished, verified sign-up would (a 30-day trial, the starter plan's cap), with no password, and prints a link to choose one; the link works for an hour and once, as the forgotten-password link does. With `SMTP_URL` set it also queues the letter the forgotten-password flow sends, and says so; without it, it says `No letter was sent` and the printed link is all there is. It refuses an address that already has an account, a word that is not an address and an empty name, and writes nothing then. `--comp` gives the account the operation plan, a plan given by Tabulary, so no trial ends on it; `comp <account> <plan>` changes that later.
+`add-account` is the way to make an account while sign-up is closed. It makes the account and its owner as a finished, verified sign-up would (a 30-day trial, the starter plan's cap), with no password, and prints a link to choose one; the link works for an hour and once, as the forgotten-password link does. With `SMTP_URL` set it also queues the letter the forgotten-password flow sends, and says so; without it, it says `No letter was sent` and the printed link is all there is. It refuses an address that already has an account, a word that is not an address and an empty name, and writes nothing then. `password-link <email>` makes a fresh link by the same mechanism for any person who has an account, whether or not they have a password yet, prints it, and queues the same letter when `SMTP_URL` is set; their older links stop working. `--comp` gives the account the operation plan, a plan given by Tabulary, so no trial ends on it; `comp <account> <plan>` changes that later.
 
 A plan is one of `starter`, `farm`, `operation`. A paused account stays paused until you run `restore`; a payment does not reopen it. `npm run admin -- restore` is about a paused account and is not the backup's restore (`scripts/restore.sh`, section 6).
 
