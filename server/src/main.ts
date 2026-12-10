@@ -26,6 +26,7 @@ if (problems.length > 0) {
 // While the legal text is still to come, nobody new can sign up; everyone who has an account is served.
 const closedBecause = signUpClosedBecause(config, loadLegal());
 for (const why of closedBecause) console.warn(`Sign-up is closed: ${why}`);
+if (config.closedTesting) console.warn('Closed testing: payments are the stand-in and mail goes only to the log unless SMTP_URL is set.');
 let app: ReturnType<typeof buildApp> | undefined;
 // Only the message and code are logged: the whole error object can carry connection details.
 const onError = (err: Error) => {

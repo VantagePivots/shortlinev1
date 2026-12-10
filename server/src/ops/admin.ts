@@ -401,8 +401,13 @@ async function check(deps: AdminDeps): Promise<{ code: number; out: string }> {
   if (config.devMode) against.push('TABULARY_DEV=1 is set: this configuration is for development.');
   // Judged as a real server would be, whatever the setting of the command's own environment.
   const real = { ...config, devMode: false };
-  against.push(...productionProblems(real, deps.env));
-  against.push(...signUpClosedBecause(real, loadLegal()).map((why) => `Sign-up would be closed: ${why}.`));
+  const legal = loadLegal();
+  against.push(...productionProblems(real, deps.env, legal));
+  const closedBy = signUpClosedBecause(real, legal);
+  if (config.closedTesting) {
+    // What closed testing allows is said as it is, and is no hindrance: the server will not start once sign-up would be open.
+    if (closedBy.length > 0) fine.push(`Closed testing: sign-up is closed (${closedBy.join('; ')}).`);
+  } else against.push(...closedBy.map((why) => `Sign-up would be closed: ${why}.`));
   try {
     await deps.pool.query('select 1');
     fine.push('The database answers.');
@@ -418,6 +423,7 @@ async function check(deps: AdminDeps): Promise<{ code: number; out: string }> {
   } catch (err) {
     against.push(`The files directory cannot be written: ${reasonOf(err)}`);
   }
+  if (config.closedTesting && config.smtpUrl === null) fine.push('Closed testing: no mail server is set, so letters are only written to the server\'s log.');
   if (deps.mailer.check) {
     try {
       await deps.mailer.check();
@@ -426,7 +432,8 @@ async function check(deps: AdminDeps): Promise<{ code: number; out: string }> {
       against.push(`The mail server did not take a sign-in: ${reasonOf(err)}`);
     }
   }
-  if (config.stripe === null) against.push('No plan has a price configured: PAYMENTS is not stripe.');
+  if (config.closedTesting && config.payments === 'standin') fine.push('Closed testing: payments are the stand-in, so nobody is charged.');
+  else if (config.stripe === null) against.push('No plan has a price configured: PAYMENTS is not stripe.');
   else {
     const missing = PLAN_IDS.filter((id) => !config.stripe!.prices[id]);
     if (missing.length > 0) against.push(`No price is configured for: ${missing.join(', ')}.`);

@@ -30,6 +30,8 @@ export interface Config {
   mailFrom: string | null;
   /** TRUST_PROXY=1: the server runs behind a reverse proxy, and the visitor's address is read from the proxy's header. */
   trustProxy: boolean;
+  /** True only when CLOSED_TESTING=1: a real server that nobody can sign up to may run on the stand-in payments and with mail written to its log. */
+  closedTesting: boolean;
 }
 
 /** Every variable the server and its commands read, with what it is for: the one list the deployment guide's table and `.env.example` are checked against. */
@@ -49,6 +51,7 @@ export const ENV_VARS: readonly { name: string; what: string; secret: boolean }[
   { name: 'STRIPE_WEBHOOK_SECRET', what: 'The signing secret of Stripe\'s webhook endpoint (starts whsec_); required with PAYMENTS=stripe.', secret: true },
   ...PLAN_IDS.map((id) => ({ name: `STRIPE_PRICE_${id.toUpperCase()}`, what: `The id of the Stripe price of the ${id} plan; required with PAYMENTS=stripe.`, secret: false })),
   { name: 'TRUST_PROXY', what: 'Set to 1 when the server runs behind a reverse proxy, so the visitor\'s address is read from the proxy\'s header.', secret: false },
+  { name: 'CLOSED_TESTING', what: 'Set to 1 on a server that only the people given accounts by hand use: payments may be the stand-in and mail may go only to the log, and the server refuses to start once sign-up would be open.', secret: false },
   { name: 'PG_BIN', what: 'The folder where pg_dump, pg_restore and psql are, when they are not on the path.', secret: false },
 ];
 
@@ -135,5 +138,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     smtpUrl,
     mailFrom,
     trustProxy: env.TRUST_PROXY === '1',
+    closedTesting: env.CLOSED_TESTING === '1',
   };
 }

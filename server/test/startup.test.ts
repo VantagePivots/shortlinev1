@@ -101,7 +101,36 @@ test('a database address that cannot be read is a problem, and one that can is j
 
 test('every variable the server reads is listed once, with what it is for', () => {
   expect(ENV_VARS.map((v) => v.name)).toEqual(['DATABASE_URL', 'PORT', 'HOST', 'PUBLIC_URL', 'TABULARY_DEV', 'STATEMENT_TIMEOUT_MS', 'FILES_DIR', 'ACCOUNT_FILE_QUOTA_BYTES', 'SMTP_URL', 'MAIL_FROM',
-    'PAYMENTS', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_PRICE_STARTER', 'STRIPE_PRICE_FARM', 'STRIPE_PRICE_OPERATION', 'TRUST_PROXY', 'PG_BIN']);
+    'PAYMENTS', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_PRICE_STARTER', 'STRIPE_PRICE_FARM', 'STRIPE_PRICE_OPERATION', 'TRUST_PROXY', 'CLOSED_TESTING', 'PG_BIN']);
   expect(ENV_VARS.filter((v) => v.secret).map((v) => v.name)).toEqual(['DATABASE_URL', 'SMTP_URL', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET']);
   expect(ENV_VARS.every((v) => v.what.length > 10)).toBe(true);
+});
+
+const TESTING = { ...GOOD, CLOSED_TESTING: '1', PAYMENTS: 'standin', SMTP_URL: '', MAIL_FROM: '' };
+const testingProblems = (env: Record<string, string>, legal = loadLegal(unwritten)) => productionProblems(loadConfig(env), env, legal);
+
+test('closed testing lets a server that nobody can sign up to run on the stand-in payments and with mail in its log, and nothing else', () => {
+  expect(loadConfig(GOOD).closedTesting).toBe(false);
+  expect(loadConfig({ ...GOOD, CLOSED_TESTING: '0' }).closedTesting).toBe(false);
+  expect(ENV_VARS.map((v) => v.name)).toContain('CLOSED_TESTING');
+  // Without it the same settings are refused, as before.
+  expect(problems({ ...TESTING, CLOSED_TESTING: '' })).toEqual([
+    'SMTP_URL is required: without it mail only goes to the log',
+    'PAYMENTS=standin is for development: set PAYMENTS=stripe and its variables',
+  ]);
+  expect(testingProblems(TESTING)).toEqual([]);
+  // Every other check stands.
+  expect(testingProblems({ ...TESTING, PUBLIC_URL: 'http://app.tabulary.farm', DATABASE_URL: 'postgres://tabulary:tabulary@localhost:5432/tabulary', TRUST_PROXY: '' })).toEqual([
+    'PUBLIC_URL must start with https://',
+    'DATABASE_URL still has the development password',
+    'TRUST_PROXY must be 1: the server runs behind a reverse proxy, and without it every visitor counts as one',
+  ]);
+  expect(testingProblems({ ...TESTING, SMTP_URL: GOOD.SMTP_URL, MAIL_FROM: 'hello@example.com' })).toEqual(['MAIL_FROM is an example address']);
+  expect(testingProblems({ ...TESTING, PAYMENTS: 'stripe', STRIPE_SECRET_KEY: 'sk_test_1' })).toEqual(['STRIPE_SECRET_KEY is a test key']);
+});
+
+test('closed testing is refused once sign-up would be open, so strangers never reach the stand-in payments', () => {
+  expect(testingProblems(TESTING, written)).toEqual([]); // the support address is still the example one
+  const open = productionProblems(loadConfig(TESTING), TESTING, written, 'help@tabulary.farm');
+  expect(open).toEqual(['CLOSED_TESTING=1 is only for a server that nobody can sign up to, and sign-up would be open: write the legal text and the support address only when payments and mail are real, and then remove CLOSED_TESTING']);
 });

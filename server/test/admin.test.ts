@@ -526,3 +526,19 @@ test('the help lists add-account, and it needs the server\'s configuration', () 
   expect(ADMIN_HELP).toMatch(/^ {2}add-account "<account name>" <owner's email> \[--comp\]$/m);
   expect(needsConfig(['add-account'])).toBe(true);
 });
+
+test('check on a server in closed testing says what it is and can end Ready, while one that is not still says what stands against it', async () => {
+  const h = await makeHarness({ devMode: false });
+  const testing = { ...h.config, closedTesting: true, publicUrl: 'https://tabulary.example.net', trustProxy: true, databaseUrl: 'postgres://tabulary:a-long-real-password@db:5432/tabulary' };
+  const res = await admin({ pool: h.pool, config: testing, billing: h.billing.deps, mailer: new ConsoleMailer(), env: {} }, ['check']);
+  expect(res.out).toContain('Closed testing: payments are the stand-in, so nobody is charged.');
+  expect(res.out).toContain('Closed testing: no mail server is set, so letters are only written to the server\'s log.');
+  expect(res.out).toMatch(/Closed testing: sign-up is closed \(/);
+  expect(res.out).not.toContain('Against it');
+  expect(res.out.split('\n').at(-1)).toBe('Ready.');
+  expect(res.code).toBe(0);
+  // The same configuration without the setting is not ready.
+  const plain = await admin({ pool: h.pool, config: { ...testing, closedTesting: false }, billing: h.billing.deps, mailer: new ConsoleMailer(), env: {} }, ['check']);
+  expect(plain.code).toBe(1);
+  expect(plain.out).toContain('Against it: PAYMENTS=standin is for development');
+});
