@@ -2,8 +2,6 @@ node_modules
 **/node_modules
 .git
 .github
-.worktrees
-.superpowers
 .env
 data
 web/dist
