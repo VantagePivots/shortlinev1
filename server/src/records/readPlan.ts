@@ -7,6 +7,9 @@ import { formulaRefs, plainFieldKind, readFormulaConfig, recordNameField, rollup
 import type { Decision } from '../access/authorize.js';
 import { personNameSql } from '../accounts/people.js';
 import { isPlainType } from '../schema/fieldTypes.js';
+
+/** The plain type a field is read as: its own, or text for an Automatic number; null for any other field. */
+const readAsPlain = (type: FieldDef['type']): PlainFieldType | null => (isPlainType(type) ? type : type === 'autonumber' ? 'text' : null);
 import { columnName, formulaAlias, formulaStepAlias, labelAlias, qualified, quoteIdent } from '../tenant/names.js';
 import {
   addCost, boundDate, boundNumber, compileFormula, FORMULA_BUDGET, formulaCost, formulaOutput, formulaText, FormulaSpend,
@@ -165,9 +168,10 @@ type FormulaInput = FormulaValue & { subquery?: true; cost?: FormulaCost };
 function plainInputs(alias: string, table: TableDef, decision: Decision): Map<string, FormulaInput> {
   const inputs = new Map<string, FormulaInput>();
   for (const f of table.fields) {
-    if (!isPlainType(f.type) || decision.hiddenFieldIds.has(f.id)) continue;
+    const as = readAsPlain(f.type);
+    if (as === null || decision.hiddenFieldIds.has(f.id)) continue;
     const c = `${alias}.${col(f.id)}`;
-    inputs.set(f.id, { sql: f.type === 'date' ? boundDate(c) : c, type: plainFieldKind(f.type)! });
+    inputs.set(f.id, { sql: as === 'date' ? boundDate(c) : c, type: plainFieldKind(as)! });
   }
   return inputs;
 }
@@ -368,11 +372,12 @@ export function buildReadPlan(
 
     // Files are read apart from the record row, and a record cannot be sorted by them.
     if (f.type === 'attachment') return { select: [], readAs: 'files', sort: null };
-    if (isPlainType(f.type)) {
+    const plain = readAsPlain(f.type);
+    if (plain !== null) {
       return {
-        select: [f.type === 'date' ? `r.${c}::text as ${c}` : `r.${c}`],
-        readAs: f.type === 'number' ? 'number' : 'as-is',
-        sort: { sql: `r.${c}`, cast: SORT_CAST[f.type] },
+        select: [plain === 'date' ? `r.${c}::text as ${c}` : `r.${c}`],
+        readAs: plain === 'number' ? 'number' : 'as-is',
+        sort: { sql: `r.${c}`, cast: SORT_CAST[plain] },
       };
     }
     if (f.type === 'link' && config?.kind === 'link') {
@@ -417,9 +422,10 @@ export function buildReadPlan(
       let kind: FormulaType;
       let inner = '';
       let cost = NO_COST;
-      if (isPlainType(shown.type)) {
+      const shownPlain = readAsPlain(shown.type);
+      if (shownPlain !== null) {
         value = `t.${col(shown.id)}`;
-        kind = plainFieldKind(shown.type)!;
+        kind = plainFieldKind(shownPlain)!;
       } else if (shown.type === 'formula') {
         // Its kind is the one its tree works out to over the target table as it is now.
         const made = relatedFormula(target, 't', shown);

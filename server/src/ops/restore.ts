@@ -328,6 +328,8 @@ function statementShapes(schema: string): { statement: RegExp[]; copy: RegExp } 
       new RegExp(`^ALTER TABLE ONLY ${t}\\n    ADD CONSTRAINT ${IDENT} PRIMARY KEY \\(${IDENT}\\);$`),
       new RegExp(`^ALTER TABLE ONLY ${t}\\n    ADD CONSTRAINT ${IDENT} FOREIGN KEY \\(${IDENT}\\) REFERENCES ${t}\\(id\\) ON DELETE RESTRICT;$`),
       new RegExp(`^CREATE INDEX ${IDENT} ON ${t} USING btree \\(${IDENT}\\);$`),
+      // An Automatic number field's index: the one unique index the app makes.
+      new RegExp(`^CREATE UNIQUE INDEX an_[0-9a-f]{32} ON ${t} USING btree \\(${IDENT}\\);$`),
     ],
     copy: new RegExp(`^COPY ${t} \\(${IDENT}(?:, ${IDENT})*\\) FROM stdin;$`),
   };

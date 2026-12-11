@@ -27,6 +27,7 @@ export const equipment: TemplateDef = {
     { key: 'orders', name: 'Work Orders',
       fields: [
         { name: 'Title', type: 'text', required: true },
+        { name: 'Work order no.', type: 'autonumber', prefix: 'WO-', digits: 4, next: 1 },
         { name: 'Equipment', type: 'link', to: 'equipment' },
         { name: 'Status', type: 'choice', options: ['Open', 'Waiting', 'Done'] },
         { name: 'Assigned to', type: 'user' },
@@ -45,17 +46,17 @@ export const equipment: TemplateDef = {
   ],
   forms: [
     { table: 'orders', name: 'New work order', fields: [
-      { field: 'Equipment', keep: true }, { field: 'Title' }, { field: 'Assigned to' }, { field: 'Due' }, { field: 'Cost' }, { field: 'Notes' },
+      { field: 'Work order no.' }, { field: 'Equipment', keep: true }, { field: 'Title' }, { field: 'Assigned to' }, { field: 'Due' }, { field: 'Cost' }, { field: 'Notes' },
       { field: 'Status', hidden: true, default: 'Open' }, { field: 'Serial number' },
     ] },
   ],
   reports: [
     { table: 'orders', name: 'Open work orders by machine', home: true, kind: 'list',
       conditions: [{ field: 'Status', op: 'isNot', value: 'Done' }],
-      columns: ['Title', 'Status', 'Due', 'Cost'], sort: [{ field: 'Due', dir: 'asc' }], groupBy: { field: 'Equipment' }, totals: [{ field: 'Cost', fn: 'sum' }] },
+      columns: ['Work order no.', 'Title', 'Status', 'Due', 'Cost'], sort: [{ field: 'Due', dir: 'asc' }], groupBy: { field: 'Equipment' }, totals: [{ field: 'Cost', fn: 'sum' }] },
     { table: 'orders', name: 'Overdue work orders', home: true, kind: 'list',
       conditions: [{ field: 'Status', op: 'isNot', value: 'Done' }, { field: 'Due', op: 'before', value: { period: 'today' } }],
-      columns: ['Title', 'Due', 'Cost'], sort: [{ field: 'Due', dir: 'asc' }], groupBy: { field: 'Equipment' }, totals: [{ field: 'Cost', fn: 'sum' }] },
+      columns: ['Work order no.', 'Title', 'Due', 'Cost'], sort: [{ field: 'Due', dir: 'asc' }], groupBy: { field: 'Equipment' }, totals: [{ field: 'Cost', fn: 'sum' }] },
     { table: 'orders', name: 'Cost by machine this year', home: true, kind: 'summary',
       conditions: [{ field: 'Due', op: 'is', value: { period: 'thisYear' } }],
       groups: [{ field: 'Equipment' }], values: [{ field: 'Cost', fn: 'sum' }], chart: { type: 'bar', value: 1 } },
@@ -64,7 +65,7 @@ export const equipment: TemplateDef = {
       groups: [{ field: 'Status' }], chart: { type: 'pie', value: 0 } },
     { table: 'orders', name: 'My open work orders', kind: 'list',
       conditions: [{ field: 'Assigned to', op: 'isMe', value: null }, { field: 'Status', op: 'isNot', value: 'Done' }],
-      columns: ['Title', 'Equipment', 'Status', 'Due'], sort: [{ field: 'Due', dir: 'asc' }] },
+      columns: ['Work order no.', 'Title', 'Equipment', 'Status', 'Due'], sort: [{ field: 'Due', dir: 'asc' }] },
   ],
   // Made off: the shop turns it on once its work orders are given to the people who should hear of them.
   automations: [

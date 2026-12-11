@@ -25,6 +25,7 @@ import { getTables, type Queryable } from '../schema/load.js';
 import { columnName, fieldIdFromConstraint, qualified, quoteIdent } from '../tenant/names.js';
 import { FORMULA_BUDGET, type FormulaBudget } from './formulaSql.js';
 import { SPACE, filterSql } from './filterSql.js';
+import { giveNumbers } from './autoNumber.js';
 import { Params } from './params.js';
 import { trimNumber, type ExportRecord } from '../export/rows.js';
 import { ValueLevel, foldText, groupSql, totalSql, type GroupSql } from './reportSql.js';
@@ -180,13 +181,21 @@ export function storeError(err: unknown, log: StoreLog, source = 'record store',
     return answer;
   };
   if (isQueryCanceled(err)) return answered(slow());
-  switch (pgCode(err)) {
+  const code = pgCode(err);
+  if (isUniqueViolation(err) && AUTONUMBER_INDEX.test(String((err as { constraint?: unknown }).constraint ?? ''))) return new AppError('conflict', NUMBER_TAKEN);
+  switch (code) {
     case '42P01': return answered(notFound());
+    // A column gone, a number column left empty (a field added since the design was read), or a deadlock.
     case '42703':
+    case '23502':
     case '40P01': return answered(appChanging());
     default: return err;
   }
 }
+
+/** The index that keeps an Automatic number field's numbers apart (`autoNumberIndexName`). */
+const AUTONUMBER_INDEX = /^an_[0-9a-f]{32}$/;
+export const NUMBER_TAKEN = 'The next number of an automatic number field was given to another record already. Ask the person who designs this table to raise the next number.';
 
 type Row = Record<string, unknown>;
 
@@ -295,8 +304,9 @@ export const BULK_NO_PEOPLE = "People can't be set this way";
 export const BULK_MATCH_FIELD = 'Choose a text field of the linked table, or its record name';
 
 /** The array each kind of column is bound as, one array a column. Fixed text, never from a table's design. */
-const ARRAY_TYPE: Record<PlainFieldType | 'link' | 'user', string> = {
+const ARRAY_TYPE: Record<PlainFieldType | 'link' | 'user' | 'autonumber', string> = {
   text: 'text[]', number: 'numeric[]', date: 'date[]', checkbox: 'boolean[]', choice: 'text[]', link: 'bigint[]', user: 'uuid[]',
+  autonumber: 'text[]',
 };
 
 /** What a bulk add checks a record against, with nothing written and no automation read (`RecordStore.bulkCheck`). */
@@ -1146,11 +1156,16 @@ export class RecordStore {
       cols.push(quoteIdent(columnName(fieldId)));
       vals.push(p.add(value));
     }
-    const sql = `insert into ${qualified(ctx.accountId, table.id)} (${cols.join(', ')}) values (${vals.join(', ')}) returning id::text as id`;
     const watching = await this.watchFor(ctx, table, null, cause);
     const made = (await this.writeAndRead(ctx, table, view, async (c) => {
       const gone = await this.goneLinks(c, ctx, table, givenLinks, true);
       if (gone.length > 0) throw linksGone(gone);
+      // The record's numbers are taken last before its insert, in its own transaction: a record that is not made gives them back.
+      for (const [fieldId, numbers] of await giveNumbers(c, table, 1)) {
+        cols.push(quoteIdent(columnName(fieldId)));
+        vals.push(p.add(numbers[0]!));
+      }
+      const sql = `insert into ${qualified(ctx.accountId, table.id)} (${cols.join(', ')}) values (${vals.join(', ')}) returning id::text as id`;
       const row = (await c.query<Row>(sql, this.bound(p))).rows[0]!;
       await this.saveFiles(c, ctx, table, String(row.id), files);
       await watching?.after(c, String(row.id), null);
@@ -1205,7 +1220,8 @@ export class RecordStore {
     const fill = decision.fill;
     // A rule names no field hidden from its role (`fittingRule`), so every field it fills is one of the writer's.
     const fillIds = (fill?.fieldIds ?? []).filter((id) => fields.some((f) => f.id === id));
-    const columns = fields.filter((f) => hasColumn(f.type));
+    // Every Automatic number field of the table is written, whether or not the writer may see it: the server gives it.
+    const columns = [...fields.filter((f) => hasColumn(f.type) && f.type !== 'autonumber'), ...table.fields.filter((f) => f.type === 'autonumber')];
     // The link fields whose target this writer may not view, or sees only part of, by target table: checked for each
     // batch, as `linksInSight` checks a save.
     const ruled = new Map<string, { seen: Decision; fieldIds: string[] }>();
@@ -1250,7 +1266,7 @@ export class RecordStore {
     const names = columns.map((f) => quoteIdent(columnName(f.id)));
     /** One array for each column, so the values bound do not grow with the number of records. */
     const arrays = (p: Params, rows: readonly Record<string, string | boolean | null>[]): string[] => columns.map((f) =>
-      `${p.add(rows.map((values) => values[f.id] ?? (f.type === 'checkbox' ? false : null)))}::${ARRAY_TYPE[f.type as PlainFieldType | 'link' | 'user']}`);
+      `${p.add(rows.map((values) => values[f.id] ?? (f.type === 'checkbox' ? false : null)))}::${ARRAY_TYPE[f.type as PlainFieldType | 'link' | 'user' | 'autonumber']}`);
     const valuesOf = (inputs: readonly Record<string, unknown>[]) => inputs.map((input, n) => {
       const checked = check(input);
       if (!checked.ok) throw new AppError('invalid', 'Some fields need attention', { ...checked.fields, record: String(n) });
@@ -1338,6 +1354,10 @@ export class RecordStore {
           // see: judged before anything is written, so a refused batch leaves nothing in the caller's transaction.
           const unseen = await outOfSightAll(client, rows);
           if (unseen.length > 0) throw new AppError('invalid', ROLE_MESSAGES.outOfSight, { record: String(unseen[0]) });
+          // Each record's numbers, taken in this transaction after everything that could refuse the batch has been judged.
+          for (const [fieldId, numbers] of await giveNumbers(client, table, rows.length)) {
+            rows.forEach((values, n) => { values[fieldId] = numbers[n]!; });
+          }
           const aliases = columns.map((_, i) => `c${i}`);
           const ids: string[] = [];
           for (const piece of pieces(rows)) {

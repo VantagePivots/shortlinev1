@@ -112,10 +112,13 @@ test('Equipment and work orders: service due, overdue and cost by machine are wo
   const jd = (await m.store.list(m.ctx, m.tables.get('Equipment')!, { limit: 1 })).items[0]!;
   const saved = await createThroughForm(m.h.pool, m.store, m.ctx, m.forms.get('New work order')!, { [m.id(orders, 'Title')]: 'Oil change', [m.id(orders, 'Equipment')]: jd.id });
   expect([saved.values[m.id(orders, 'Status')], saved.values[m.id(orders, 'Serial number')]]).toEqual(['Open', '1RW8245RCJD012345']);
+  // The five example work orders were numbered from 1 as they were made, and the next one a person makes carries on.
+  expect(await m.rows('Work Orders', ['Work order no.'])).toEqual([['WO-0001'], ['WO-0002'], ['WO-0003'], ['WO-0004'], ['WO-0005'], ['WO-0006']]);
+  expect(saved.values[m.id(orders, 'Work order no.')]).toBe('WO-0006');
   // The form gives a work order to someone, so a shop that only uses the form fills My open work orders.
   const form = (await readForm(m.h.pool, m.store, m.ctx, m.forms.get('New work order')!)).form;
   expect(form.fields.map((e) => orders.fields.find((x) => x.id === e.fieldId)!.name)).toEqual(
-    ['Equipment', 'Title', 'Assigned to', 'Due', 'Cost', 'Notes', 'Status', 'Serial number']);
+    ['Work order no.', 'Equipment', 'Title', 'Assigned to', 'Due', 'Cost', 'Notes', 'Status', 'Serial number']);
   await createThroughForm(m.h.pool, m.store, m.ctx, m.forms.get('New work order')!,
     { [m.id(orders, 'Title')]: 'Grease the loader pins', [m.id(orders, 'Equipment')]: jd.id, [m.id(orders, 'Assigned to')]: m.owner.userId });
   expect((await m.listOf('My open work orders')).records.map((r) => r.values[m.id(orders, 'Title')])).toEqual(['Hydraulic leak at the rear remote', 'Grease the loader pins']);

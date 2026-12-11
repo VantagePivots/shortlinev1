@@ -19,7 +19,8 @@
     "./filter": "./src/filter.ts",
     "./reports": "./src/reports.ts",
     "./automations": "./src/automations.ts",
-    "./roles": "./src/roles.ts"
+    "./roles": "./src/roles.ts",
+    "./autonumber": "./src/autonumber.ts"
   },
   "scripts": {
     "test": "vitest run",

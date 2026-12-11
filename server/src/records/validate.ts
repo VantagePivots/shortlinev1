@@ -134,6 +134,7 @@ export function validateRecordInput(
     if (input[id] === undefined) continue;
     const field = byId.get(id);
     if (!field) problems[id] = UNKNOWN_FIELD;
+    else if (field.type === 'autonumber') problems[id] = READ_ONLY;
     else if (isCalculated(field)) problems[id] = 'This field is calculated';
     else if (readOnlyFieldIds.has(id)) problems[id] = READ_ONLY;
   }

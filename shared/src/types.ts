@@ -1,5 +1,5 @@
 export type PlainFieldType = 'text' | 'number' | 'date' | 'checkbox' | 'choice';
-export type FieldType = PlainFieldType | 'link' | 'lookup' | 'rollup' | 'formula' | 'attachment' | 'user';
+export type FieldType = PlainFieldType | 'link' | 'lookup' | 'rollup' | 'formula' | 'attachment' | 'user' | 'autonumber';
 export type RollupFn = 'count' | 'sum' | 'avg' | 'min' | 'max';
 export type FormulaType = 'number' | 'text' | 'date' | 'checkbox';          // checkbox = yes/no
 export type FormulaOp = 'or' | 'and' | '=' | '!=' | '<' | '<=' | '>' | '>=' | '&' | '+' | '-' | '*' | '/';
@@ -23,7 +23,13 @@ export interface FormulaConfig {
   kind: 'formula'; ast: FormulaNode; resultType: FormulaType;
   expression: string;   // rebuilt from ast with the fields' current names on every read; never stored
 }
-export type FieldConfig = LinkConfig | LookupConfig | RollupConfig | FormulaConfig;
+/**
+ * An Automatic number field's settings: new records are given `prefix` and then the next number, padded with zeros on
+ * the left to at least `digits` digits. `next` is the number the next record gets; it is read from the field's counter,
+ * and only ever raised by a designer.
+ */
+export interface AutoNumberConfig { kind: 'autonumber'; prefix: string; digits: number; next: number }
+export type FieldConfig = LinkConfig | LookupConfig | RollupConfig | FormulaConfig | AutoNumberConfig;
 export interface FieldDef {
   id: string; tableId: string; name: string; type: FieldType;
   required: boolean; position: number; options: string[] | null; // options: choice only

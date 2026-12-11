@@ -1,6 +1,7 @@
 // Settings of link, lookup and rollup fields. Ids arriving in a request body are checked for shape before any query
 // uses them, and a table or field outside the caller's app gets the same message as a missing one.
-import type { FieldConfig, FieldDef, FieldType, FormulaConfig, FormulaType, RollupFn, TableDef } from '@tabulary/shared';
+import type { AutoNumberConfig, FieldConfig, FieldDef, FieldType, FormulaConfig, FormulaType, RollupFn, TableDef } from '@tabulary/shared';
+import { checkAutoNumberSettings } from '@tabulary/shared/autonumber';
 import {
   checkFormula, fieldFormulaType, formulaErrorText, formulaLengthProblem, isSimpleFormula, lookupTargetProblem, readFormulaConfig,
   rollupTargetProblem, typeStoredFormula, type StoredFormula,
@@ -14,6 +15,16 @@ const ROLLUP_FNS: readonly RollupFn[] = ['count', 'sum', 'avg', 'min', 'max'];
 
 /** Settings as they are stored: a formula keeps its tree and result kind, and its text is rebuilt whenever it is read. */
 export type StoredConfig = Exclude<FieldConfig, FormulaConfig> | StoredFormula;
+
+/**
+ * An Automatic number's settings from a request body: the prefix, the digits and the number to start from, each checked
+ * as a field message. Of these the field's own row keeps the first two; the third starts its counter (core.field_counters).
+ */
+export function checkAutoNumberConfig(raw: unknown): AutoNumberConfig {
+  const checked = checkAutoNumberSettings(raw);
+  if (!checked.ok) throw new AppError('invalid', 'Some fields need attention', checked.problems);
+  return { kind: 'autonumber', ...checked.settings };
+}
 
 const invalid = (key: string, message: string) => new AppError('invalid', 'Some fields need attention', { [key]: message });
 
@@ -145,6 +156,7 @@ export async function checkFieldConfig(
     return null;
   }
   if (type === 'formula') return checkFormulaConfig(q, appId, tableId, raw);
+  if (type === 'autonumber') return checkAutoNumberConfig(raw);
   if (!isObject(raw)) throw invalid('config', 'Choose what this field connects to');
 
   if (type === 'link') {

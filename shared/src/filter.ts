@@ -53,6 +53,7 @@ export function fieldValueKind(field: FieldDef, scope: Scope): ValueKind | null 
     case 'text': case 'number': case 'date': case 'checkbox': case 'choice': case 'link': case 'attachment':
       return field.type;
     case 'user': return 'user';
+    case 'autonumber': return 'text';
     case 'lookup': case 'rollup': case 'formula': {
       const kind = fieldFormulaType(field, scope);
       return kind === 'text' || kind === 'number' || kind === 'date' || kind === 'checkbox' ? kind : null;
