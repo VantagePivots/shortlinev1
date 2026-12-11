@@ -11,6 +11,7 @@ export const peopleUnreadText = (message: string) => `The people of this app cou
 export const NO_ONE = 'No one';
 /** How long the people of an app, once read, are used before they are read again. */
 const KEPT_FOR = 5 * 60 * 1000;
+export const PEOPLE_KEPT_FOR = KEPT_FOR;
 
 /** The people of an app: read once, kept a while, and shared by every picker and notice of that app. */
 export function usePeople(appId: string) {

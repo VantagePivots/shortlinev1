@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReportResult } from '@tabulary/shared';
+import { reportFilterParams, reportFilterQuery, readReportFilters, type ReportFilters } from '@tabulary/shared/report-filters';
 import { REPORT_MESSAGES, describeReport, problemPlace } from '@tabulary/shared/reports';
 import { rightsOf } from '../access';
 import { ApiFailure, UNEXPECTED } from '../api/client';
@@ -11,6 +12,7 @@ import { Page } from '../ui';
 import { fetchReport, placesOf, reportKey, reportPrintPath, reportRunKey, runReport } from './api';
 import { usePrintedText } from './print';
 import { ReportExport } from './ReportExport';
+import { ReportFilterBar } from './ReportFilterBar';
 import { ReportResultView, ReportTotals, listPartText, pageText, rangeText } from './ReportResult';
 
 const LOADING = 'Loading report...';
@@ -42,7 +44,12 @@ function ReportScreen({ reportId }: { reportId: string }) {
   const view = useQuery({ queryKey: reportKey(reportId), queryFn: () => fetchReport(reportId) });
   // While another page loads, the last one stays on screen. Every visit runs the report again, so it shows the records
   // as they are now.
-  const run = useQuery({ queryKey: reportRunKey(reportId, page), queryFn: () => runReport(reportId, page), placeholderData: keepPreviousData });
+  // The page's own filters are in the address and nowhere else; each different set is a run of its own.
+  const filters = useMemo(() => readReportFilters(params), [params]);
+  const filterKey = reportFilterQuery(filters);
+  const run = useQuery({
+    queryKey: reportRunKey(reportId, page, undefined, filterKey), queryFn: () => runReport(reportId, page, undefined, filters), placeholderData: keepPreviousData,
+  });
   const heading = useRef<HTMLHeadingElement>(null);
   const { me } = useAuth();
   // Before the report is read the account's zone is not known; the stamp is not drawn until it is.
@@ -84,13 +91,13 @@ function ReportScreen({ reportId }: { reportId: string }) {
   const answered = settled && run.data.kind === 'list' ? run.data.page : null;
   useEffect(() => {
     if (answered === null || answered === page) return;
-    queryClient.setQueryData(reportRunKey(reportId, answered), run.data);
+    queryClient.setQueryData(reportRunKey(reportId, answered, undefined, filterKey), run.data);
     setParams((now) => {
       const next = new URLSearchParams(now);
       next.set('page', String(answered));
       return next;
     }, { replace: true });
-  }, [answered, page, reportId, queryClient, setParams, run.data]);
+  }, [answered, page, reportId, filterKey, queryClient, setParams, run.data]);
 
   if (view.isPending) return <p role="status" className="page">{LOADING}</p>;
   const viewCode = codeOf(view.error);
@@ -108,6 +115,16 @@ function ReportScreen({ reportId }: { reportId: string }) {
   const { report, table } = view.data;
   // Changing the report is offered, as a quiet link, to someone who may design its table; printing and export, to someone who may export.
   const rights = rightsOf(table);
+
+  /** Puts other filters on: they replace the ones in the address, and the report is shown from its first page. */
+  function filter(next: ReportFilters) {
+    setParams((now) => {
+      const out = new URLSearchParams();
+      for (const [key, value] of now) if (key !== 'date' && key !== 'from' && key !== 'to' && key !== 'page' && !key.startsWith('f.')) out.append(key, value);
+      for (const [key, value] of reportFilterParams(next)) out.append(key, value);
+      return out;
+    }, { replace: true });
+  }
 
   /** Shows another page: the address changes, so Back returns to this one. A press while a page loads waits for it. */
   function goTo(n: number) {
@@ -139,7 +156,10 @@ function ReportScreen({ reportId }: { reportId: string }) {
   const failureText = failure ? (result ? `${STALE} ${failure.error.message}` : failure.error.message) : '';
   // On paper, a page of a list that is not the whole report says which part it is (the range and paging lines are not printed).
   const part = result?.kind === 'list' ? listPartText(result, rights.export) : '';
-  const status = rerunning ? LOADING : failed ? '' : !result ? LOADING : result.kind === 'list' ? rangeText(result) : result.truncated ? REPORT_MESSAGES.truncated : '';
+  const base = rerunning ? LOADING : failed ? '' : !result ? LOADING : result.kind === 'list' ? rangeText(result) : result.truncated ? REPORT_MESSAGES.truncated : '';
+  // What the page's own filters are, in words, with the range: `1–25 of 25. Filtered: Farm unit is North 40`.
+  const said = result?.filtered && !rerunning && !failed ? result.filtered : '';
+  const status = [base, said].filter(Boolean).join('. ');
 
   return (
     <section className="page wide report-page">
@@ -154,11 +174,13 @@ function ReportScreen({ reportId }: { reportId: string }) {
         <div className="report-actions">
           {/* A list prints whole from its print view; a summary, with its chart, prints as this page draws it. */}
           {!rights.export ? null : report.kind === 'list'
-            ? <Link className="button" to={reportPrintPath(reportId)}>Print</Link>
+            ? <Link className="button" to={reportPrintPath(reportId, filters)}>Print</Link>
             : <button type="button" onClick={() => window.print()}>Print</button>}
-          {rights.export ? <ReportExport reportId={reportId} /> : null}
+          {rights.export ? <ReportExport reportId={reportId} filters={filters} /> : null}
         </div>
       ) : null}
+      <ReportFilterBar table={table} report={report} timeZone={view.data.timeZone} filters={filters} onChange={filter} />
+      {said ? <p className="print-only print-filtered">{said}</p> : null}
       <p role="status" className="report-range">{status}</p>
       {failure && places ? (
         <div key={failure.at} role="alert" className="form-alert report-problems">

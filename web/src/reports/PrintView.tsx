@@ -1,8 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { Link, Navigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { FieldDef, ListGroupHead, ListResult, RecordDto, ReportResult, ReportView } from '@tabulary/shared';
+import { readReportFilters, reportFilterQuery } from '@tabulary/shared/report-filters';
 import { REPORT_LIMITS, REPORT_MESSAGES, describeReport, problemPlace } from '@tabulary/shared/reports';
 import { ROLE_MESSAGES } from '@tabulary/shared/roles';
 import { rightsOf } from '../access';
@@ -120,6 +121,10 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
   const { report, table, timeZone } = view;
   const { me } = useAuth();
   const printed = usePrintedText(timeZone);
+  // The filters the report page was left with, in this address; they narrow every page read.
+  const [params] = useSearchParams();
+  const filterKey = reportFilterQuery(readReportFilters(params));
+  const filters = useMemo(() => readReportFilters(new URLSearchParams(filterKey.slice(1))), [filterKey]);
   // The pages read so far, in order. The ref is what the reading goes on from; the state is what is drawn.
   const read = useRef<ListResult[]>([]);
   const [pages, setPages] = useState<ListResult[]>([]);
@@ -140,7 +145,7 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
     // This run's reading: it stops when the page is left (or the run is replaced), and only it, uncancelled, prints.
     let cancelled = false;
     const ask = (n: number) => {
-      if (out.current?.n !== n) out.current = { n, answer: runReport(reportId, n) };
+      if (out.current?.n !== n) out.current = { n, answer: runReport(reportId, n, undefined, filters) };
       return out.current.answer;
     };
     void (async () => {
@@ -181,7 +186,7 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
     return () => {
       cancelled = true;
     };
-  }, [reportId, attempt]);
+  }, [reportId, attempt, filters]);
 
   useLayoutEffect(() => {
     if (phase === 'reading' || !focusHeading.current) return;
@@ -216,10 +221,11 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
 
   return (
     <section className={`page wide print-view${landscape ? ' print-landscape' : ''}${fields.length > FULL_TYPE_FIELDS ? ' print-dense' : ''}`}>
-      <Link className="back" to={`/reports/${encodeURIComponent(reportId)}`}>Back to the report</Link>
+      <Link className="back" to={`/reports/${encodeURIComponent(reportId)}${filterKey === '' ? '' : `?${filterKey.slice(1)}`}`}>Back to the report</Link>
       <p className="report-of">{table.name}</p>
       <h1 ref={heading} tabIndex={-1}>{report.name}</h1>
       <p className="report-words">{describeReport(report, table)}</p>
+      {first?.filtered ? <p className="print-filtered">{first.filtered}</p> : null}
       <p className="print-stamp">{[me?.accountName, printed].filter(Boolean).join(' · ')}</p>
       <p role="status" className="report-range">{status}</p>
       {failure && places ? (

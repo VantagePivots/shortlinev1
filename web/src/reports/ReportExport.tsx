@@ -1,4 +1,5 @@
 import type { ExportFormat } from '@tabulary/shared';
+import type { ReportFilters } from '@tabulary/shared/report-filters';
 import { problemPlace } from '@tabulary/shared/reports';
 import { useFileDownload } from '../files/useFileDownload';
 import { holdProps } from '../tables/hold';
@@ -16,8 +17,8 @@ const FILES: readonly { format: ExportFormat; label: string }[] = [
  * The report page's Export: a button for each kind of file, a status line that says what is happening, and the last
  * failure's alert. A file is handed to the browser only once every byte of it has arrived.
  */
-export function ReportExport({ reportId }: { reportId: string }) {
-  const { out, said, failure, start } = useFileDownload((signal, format: ExportFormat) => exportReport(reportId, format, signal));
+export function ReportExport({ reportId, filters }: { reportId: string; filters?: ReportFilters }) {
+  const { out, said, failure, start } = useFileDownload((signal, format: ExportFormat) => exportReport(reportId, format, signal, filters));
 
   const places = failure ? placesOf(failure.error) : null;
   return (
