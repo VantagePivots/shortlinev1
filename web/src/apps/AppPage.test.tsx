@@ -309,3 +309,38 @@ test('an app missing from the apps list read is not one the reader designs', asy
   await vi.waitFor(() => expect(client.getQueryState(['apps'])?.status).toBe('success'));
   expect(screen.queryByRole('link', { name: 'Build' })).toBeNull();
 });
+
+describe('the plain list of reports under the tiles', () => {
+  const report = (id: string, name: string) => ({ id, tableId: 't1', tableName: 'Tractors', name, kind: 'list', columns: [], uses: [] });
+  const listed = () => [...document.querySelectorAll('.report-links > div li a')].map((a) => a.textContent);
+  const open = (home: unknown, reports: unknown[]) => {
+    mockApi({ ...base, 'GET /api/apps/app1/reports': { body: reports }, 'GET /api/apps/app1/home': home as { body: unknown } });
+    renderApp(<App />, '/apps/app1');
+  };
+
+  test('lists only the reports that are not tiles, under their table', async () => {
+    open({ body: { reportIds: ['rp1'], version: 1 } }, [report('rp1', 'By year'), report('rp2', 'By make')]);
+    await screen.findByRole('heading', { level: 3, name: 'Tractors' });
+    expect(listed()).toEqual(['By make']);
+  });
+
+  test('draws no list and no table heading when every report is a tile', async () => {
+    open({ body: { reportIds: ['rp1', 'rp2'], version: 1 } }, [report('rp1', 'By year'), report('rp2', 'By make')]);
+    await screen.findByRole('heading', { level: 2, name: 'Reports' });
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(listed()).toEqual([]);
+    expect(document.querySelector('.report-links > div h3')).toBeNull();
+  });
+
+  test('is the whole section when there are no tiles', async () => {
+    open({ body: { reportIds: [], version: 1 } }, [report('rp1', 'By year'), report('rp2', 'By make')]);
+    await screen.findByRole('heading', { level: 3, name: 'Tractors' });
+    expect(listed()).toEqual(['By year', 'By make']);
+  });
+
+  test('lists every report when the tiles could not be read', async () => {
+    open({ status: 500, body: { error: { code: 'server', message: 'No' } } }, [report('rp1', 'By year'), report('rp2', 'By make')]);
+    await screen.findByRole('heading', { level: 3, name: 'Tractors' });
+    expect(listed()).toEqual(['By year', 'By make']);
+  });
+});

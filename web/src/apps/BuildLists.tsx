@@ -59,7 +59,7 @@ function KindLines({ tables, items, none, noTables, newLabel, newPath, editPath,
               <Link className="button" to={newPath(table.id)} aria-describedby={`${prefix}-${n}`}>{newLabel}</Link>
             </div>
             {mine.length > 0 ? (
-              <ul className="form-list">
+              <ul className="form-list build-items" aria-labelledby={`${prefix}-${n}`}>
                 {mine.map((item) => (
                   <li key={item.id}>
                     <span className="form-name">{item.name}</span>

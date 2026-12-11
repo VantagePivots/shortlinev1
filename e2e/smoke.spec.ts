@@ -1662,8 +1662,8 @@ test.describe(() => {
     await expectNoSidewaysScroll(page, info);
     await shot(page, info, 'home-tiles');
 
-    // The app's own lists are still below, and a tile's name opens its report, a tile's record its record.
-    await expect(page.getByRole('region', { name: 'Reports' }).getByRole('link', { name: 'Open Loads by month' })).toBeVisible();
+    // A tile's name opens its report, a tile's record its record; the plain list under the tiles does not repeat a report that is a tile.
+    await expect(page.getByRole('region', { name: 'Reports' }).getByRole('link', { name: 'Open Loads by month' })).toHaveCount(1);
     await press(info, list.getByRole('link', { name: /Seat cushion/ }));
     await expect(page.getByLabel('Title', { exact: true })).toHaveValue('Seat cushion');
     await page.goBack();

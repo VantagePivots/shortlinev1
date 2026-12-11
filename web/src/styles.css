@@ -685,7 +685,12 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .build-box > :last-child { margin-bottom: 0; }
 .build-head, .build-subhead { display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin: 0 0 12px; }
 .build-head h2, .build-subhead h3 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.build-subhead h3 { font-size: 1rem; }
+.build-subhead { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 0; }
+.build-subhead h3 { font-size: 13px; font-weight: 600; color: var(--muted); }
+/* Two levels: a table's name is a small label row, and its forms or reports sit under it, indented, rule between items only */
+.build-items { margin-left: 16px; }
+.build-items li { border-bottom: 0; }
+.build-items li + li { border-top: 1px solid var(--rule); }
 .build-actions { display: flex; flex-wrap: wrap; gap: 8px 12px; }
 .build-box .button, .build-box button { min-height: var(--tap); }
 .build-box .hint { margin: 0 0 12px; }
@@ -696,7 +701,7 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .build-line-text .hint { margin: 0; }
 .build-form { margin: 0 0 12px; }
 @media (min-width: 640px) {
-  .build-head, .build-subhead { flex-direction: row; align-items: center; justify-content: space-between; }
+  .build-head { flex-direction: row; align-items: center; justify-content: space-between; }
   .build-actions { justify-content: flex-end; }
 }
 .build-box.forms-section { margin-top: 0; }

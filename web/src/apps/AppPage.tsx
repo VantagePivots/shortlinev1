@@ -15,6 +15,7 @@ import { fetchAppTables } from '../tables/useRecords';
 import { APPS_KEY } from './AppListPage';
 import { buildPath } from './buildPath';
 import { HomeTiles } from './HomeTiles';
+import { fetchHome, homeKey } from './homeApi';
 import { WrenchIcon } from './icons';
 import { MADE_APP } from './templatesApi';
 
@@ -39,7 +40,11 @@ const FIRST_REPORTS = 10;
  * The app's reports: the chosen ones as tiles (`tiles`), then a compact list, in the order the server gives, under the name of each one's table: the first 10,
  * then `Show all`, which brings in the rest and puts focus on the first of them.
  */
-function ReportLinks({ reports, tiles }: { reports: AppReportSummary[] | undefined; tiles: ReactNode }) {
+function ReportLinks({ appId, reports, tiles }: { appId: string; reports: AppReportSummary[] | undefined; tiles: ReactNode }) {
+  // The reports that are tiles are not listed again. The list waits for the home page's answer, so it does not shrink once it comes.
+  const home = useQuery({ queryKey: homeKey(appId), queryFn: () => fetchHome(appId) });
+  const tiled = new Set(home.isError ? [] : home.data?.reportIds ?? []);
+  const homeAnswered = !home.isPending || home.isError;
   const [all, setAll] = useState(false);
   const [focusNew, setFocusNew] = useState(false);
   const firstNew = useRef<HTMLAnchorElement>(null);
@@ -47,7 +52,8 @@ function ReportLinks({ reports, tiles }: { reports: AppReportSummary[] | undefin
   // Each link is described by its table's heading, so two reports of one name under two tables are told apart.
   const groupId = useId();
   const has = reports !== undefined && reports.length > 0;
-  const shown = !has ? [] : all ? reports : reports.slice(0, FIRST_REPORTS);
+  const rest = reports === undefined || !homeAnswered ? [] : reports.filter((r) => !tiled.has(r.id));
+  const shown = all ? rest : rest.slice(0, FIRST_REPORTS);
   // The reports of each table together, the tables in the order their first report comes.
   const byTable = new Map<string, { name: string; reports: { report: AppReportSummary; n: number }[] }>();
   shown.forEach((report, n) => {
@@ -83,8 +89,8 @@ function ReportLinks({ reports, tiles }: { reports: AppReportSummary[] | undefin
           </ul>
         </div>
       ))}
-      {has && !all && reports.length > FIRST_REPORTS ? (
-        <button type="button" onClick={() => { setAll(true); setFocusNew(true); }}>{`Show all ${reports.length} reports`}</button>
+      {!all && rest.length > FIRST_REPORTS ? (
+        <button type="button" onClick={() => { setAll(true); setFocusNew(true); }}>{`Show all ${rest.length} reports`}</button>
       ) : null}
     </section>
   );
@@ -180,7 +186,7 @@ export function AppPage() {
           </ul>
         </section>
       ) : null}
-      <ReportLinks reports={reports.data} tiles={tiles} />
+      <ReportLinks appId={appId} reports={reports.data} tiles={tiles} />
       <section className="app-tables" aria-labelledby="app-tables-heading">
         <h2 id="app-tables-heading">Tables</h2>
         {tables.isPending ? <p role="status">Loading your tables...</p> : null}
