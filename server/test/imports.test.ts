@@ -185,10 +185,15 @@ test('the source is read again only for the reading the page holds: an older ver
   expect([stale.statusCode, stale.json()]).toEqual([409, changed]);
   expect((await call('GET', `/api/imports/${mine.id}`)).json()).toEqual(next);
   const both = await Promise.all([read({ sheet: 0, firstLineNames: true, sourceVersion: 2 }), read({ sheet: 0, firstLineNames: true, sourceVersion: 2 })]);
-  expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+  // The one that loses is told the source changed or, when both reach the file in the same moment, that the account is
+  // already reading one (an account reads one file at a time): either way it changed nothing.
+  const codes = both.map((r) => r.statusCode).sort();
+  expect(codes[0]).toBe(200);
+  expect([409, 503]).toContain(codes[1]);
   const won = both.find((r) => r.statusCode === 200)!.json() as ImportView;
   expect([won.sourceVersion, won.source.firstLineNames]).toEqual([3, true]);
-  expect(both.find((r) => r.statusCode === 409)!.json()).toEqual(changed);
+  const lost = both.find((r) => r.statusCode !== 200)!;
+  if (lost.statusCode === 409) expect(lost.json()).toEqual(changed);
   expect((await call('GET', `/api/imports/${mine.id}`)).json()).toEqual(won);
 });
 
