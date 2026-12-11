@@ -4185,3 +4185,35 @@ test('at a desk an app has a rail: from one table to another and to a report by 
   await expectNoSidewaysScroll(page, info);
   void app;
 });
+
+test('at a desk the rail collapses to a strip, a group opens beside it, a link is followed, and the strip is still there after a reload', async ({ page, request }, info) => {
+  test.skip(isPhone(info), 'desk width only');
+  test.setTimeout(90_000);
+  await signUp(page, request, info);
+  await newApp(page, info, null, 'Load sheets');
+  const rail = appRail(page);
+  const width = () => rail.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+  await expect(rail.getByRole('link', { name: 'Loads by month' })).toBeVisible();
+  expect(await width()).toBe(248);
+
+  await rail.getByRole('button', { name: 'Collapse the menu' }).click();
+  await expect(rail.getByRole('button', { name: 'Open the menu' })).toBeVisible();
+  expect(await width()).toBe(56);
+  await expect(rail.getByRole('link', { name: 'Loads by month' })).toHaveCount(0);
+
+  await rail.getByRole('button', { name: 'Reports' }).click();
+  const link = rail.getByRole('link', { name: 'Loads by month' });
+  await expect(link).toBeVisible();
+  const box = (await link.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(56);
+  expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  await link.click();
+  await expect(page).toHaveURL(/\/reports\//);
+  await expect(rail.getByRole('link', { name: 'Loads by month' })).toHaveCount(0);
+
+  await page.reload();
+  await expect(rail.getByRole('button', { name: 'Open the menu' })).toBeVisible();
+  expect(await width()).toBe(56);
+  await expect(rail.getByRole('button', { name: 'Reports' })).toHaveAttribute('data-here', 'true');
+  await expectNoSidewaysScroll(page, info);
+});
