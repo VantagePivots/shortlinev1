@@ -1,11 +1,13 @@
 import { execFile, execFileSync } from 'node:child_process';
+import { createWriteStream } from 'node:fs';
+import { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
 import { accountTables, backupAccount, backupAll, NOT_BACKED_UP } from '../src/ops/backup.js';
-import { connectionFor, redact, tooOldToRestore } from '../src/ops/pgTools.js';
+import { connectionFor, pgTool, redact, tooOldToRestore } from '../src/ops/pgTools.js';
 import { checkStatements, RECORD_COLUMN_TYPES, RestoreRefused, restoreAccount } from '../src/ops/restore.js';
 import { runMigrations } from '../src/migrate.js';
 import { createPool } from '../src/db.js';
@@ -455,6 +457,22 @@ test('old backups are removed after their days, but never an account’s newest'
   expect((await readdir(join(out, a.o.accountId))).sort()).toEqual(['20261125T030000000Z', '20261207T030000000Z']);
   // An account that is no longer in the database keeps its last backup.
   expect(await readdir(join(out, gone))).toEqual(['20261002T030000000Z']);
+});
+
+test('a tool that exits well before it has been handed all its input has not failed', async () => {
+  const h = await makeHarness();
+  const bin = await tempDir();
+  const real = execFileSync('sh', ['-c', 'command -v pg_restore'], { encoding: 'utf8' }).trim();
+  await writeFile(join(bin, 'pg_restore'), `#!/bin/sh\ncase "$1" in --version) exec "${real}" --version;; esac\nexit 0\n`);
+  await chmod(join(bin, 'pg_restore'), 0o755);
+  const was = process.env.PG_BIN;
+  process.env.PG_BIN = bin;
+  try {
+    const much = Readable.from((function* () { for (let i = 0; i < 400; i += 1) yield Buffer.alloc(64 * 1024, 120); })());
+    await expect(pgTool('pg_restore', ['--file=-'], h.databaseUrl, { stdin: much, stdout: createWriteStream(join(bin, 'out.sql')) })).resolves.toBeUndefined();
+  } finally {
+    if (was === undefined) delete process.env.PG_BIN; else process.env.PG_BIN = was;
+  }
 });
 
 test('the database password reaches the tools only in their environment, and never an error', async () => {
