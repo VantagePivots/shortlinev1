@@ -4,13 +4,14 @@
   --night: #1a1e27;
   --wheat: #e3b35a;
   --wheat-deep: #c9973b;
-  --ground: #f2f3f1;
+  --ground: #e6e9ee;
   --paper: #ffffff;
   --ink: #1f232b;
   --muted: #555c6a;
   --line: #848c99;
-  --rule: #d9dce1;
+  --rule: #c8cdd6;
   --link: #2d4a7a;
+  --lift: 0 1px 2px rgba(26,30,39,.07), 0 2px 8px rgba(26,30,39,.06);
   --focus: #8a6417;
   --on-dusk: #c5cad3;
   --tap: 48px;
@@ -104,7 +105,7 @@ img { display: block; max-width: 100%; height: auto; }
 
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; }
 
-.plans { width: 100%; border-collapse: collapse; margin: 0 0 16px; background: var(--paper); border: 1px solid var(--rule); }
+.plans { width: 100%; border-collapse: collapse; margin: 0 0 16px; background: var(--paper); border: 1px solid var(--rule); box-shadow: var(--lift); }
 .plans caption { padding: 0 0 8px; text-align: left; color: var(--muted); }
 .plans th, .plans td { padding: 12px; text-align: left; border-bottom: 1px solid var(--rule); }
 .plans thead th { background: var(--ground); font-weight: 600; border-bottom: 2px solid var(--ink); }
@@ -129,3 +130,5 @@ img { display: block; max-width: 100%; height: auto; }
   .template { display: grid; grid-row: span 3; grid-template-rows: subgrid; row-gap: 0; border-bottom: 0; padding: 0; }
   .template img { max-width: none; }
 }
+
+@media print { .plans { box-shadow: none; } }

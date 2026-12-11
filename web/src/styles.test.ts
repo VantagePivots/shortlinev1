@@ -65,3 +65,34 @@ test('the held look is stated once, for no single page', () => {
 test('the print rule for the band that says a role is being seen as is written once', () => {
   expect(styles.match(/@media print \{ \.see-as\b/g)).toHaveLength(1);
 });
+
+const channel = (v: number) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const lum = (hex: string) => { const [r, g, b] = rgb(hex).map(channel); return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!; };
+const ratio = (a: string, b: string) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi! + 0.05) / (lo! + 0.05); };
+const over = (fg: string, alpha: number, bg: string) => `#${rgb(fg).map((c, i) => Math.round(c * alpha + rgb(bg)[i]! * (1 - alpha)).toString(16).padStart(2, '0')).join('')}`;
+const token = (name: string) => new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{6})\\s*;`).exec(styles)?.[1] ?? '';
+
+test('the page colour and the box edge are the ones chosen, and text on the page reaches 4.5:1', () => {
+  expect(token('ground')).toBe('#e6e9ee');
+  expect(token('rule')).toBe('#c8cdd6');
+  expect(styles).toContain('--lift: 0 1px 2px rgba(26,30,39,.07), 0 2px 8px rgba(26,30,39,.06);');
+  for (const name of ['ink', 'muted', 'link']) expect(ratio(token(name), token('ground')), name).toBeGreaterThanOrEqual(4.5);
+  // The focus ring is not text: it needs 3:1.
+  expect(ratio(token('focus'), token('ground'))).toBeGreaterThanOrEqual(3);
+});
+
+test('every text colour on the dark side column reaches 4.5:1 on its background', () => {
+  const dusk = token('dusk');
+  const here = over('#e3b35a', 0.14, dusk);
+  const hover = over('#ffffff', 0.06, dusk);
+  const pairs: [string, string][] = [
+    ['#e8eaee', dusk], ['#a9b0bc', dusk], ['#ffffff', dusk], ['#ffffff', here], ['#e8eaee', hover], ['#a9b0bc', hover],
+  ];
+  for (const [fg, bg] of pairs) expect(ratio(fg, bg), `${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+});
+
+test('the boxes carry the lift and print carries none', () => {
+  expect(styles).toMatch(/\.panel-body, [^{]*\.tile[^{]*\{ box-shadow: var\(--lift\); \}/);
+  expect(styles).toMatch(/@media print \{\s*\*, \*::before, \*::after \{ box-shadow: none !important; \}/);
+});
