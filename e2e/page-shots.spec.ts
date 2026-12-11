@@ -43,3 +43,34 @@ test('the app\'s page and Build on a phone', async ({ page, request }, info) => 
   await expect(page.getByRole('heading', { level: 1, name: 'Build' })).toBeVisible();
   await shot(page, 'build-360');
 });
+
+/** A report with a farm unit and this month's dates on, the way a person would have left it. */
+async function filteredReport(page: Page, phone: boolean) {
+  await newApp(page, test.info(), 'Shop', 'Load sheets');
+  await page.getByRole('main').getByRole('link', { name: 'Open Loads this month', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Loads this month' })).toBeVisible();
+  const filters = page.getByRole('region', { name: 'Filters' });
+  if (phone) await filters.getByRole('button', { name: /^Filters/ }).click();
+  await filters.getByRole('button', { name: 'This month' }).click();
+  await filters.getByRole('button', { name: 'Farm unit' }).click();
+  await filters.getByRole('checkbox', { name: 'South 80' }).click();
+  await expect(page.locator('.report-range')).toContainText('Filtered:');
+  // The list is closed again so the picture shows the bar, not a list over it.
+  await filters.getByRole('button', { name: 'Farm unit (1)' }).click();
+}
+
+test('a report with two filters on, at a desk', async ({ page, request }, info) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signUp(page, request, info, 'Example Farm');
+  await filteredReport(page, false);
+  await shot(page, 'report-filtered');
+});
+
+test('a report with two filters on, on a phone with the Filters disclosure open', async ({ page, request }, info) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 360, height: 740 });
+  await signUp(page, request, info, 'Example Farm');
+  await filteredReport(page, true);
+  await shot(page, 'report-filtered-360');
+});
