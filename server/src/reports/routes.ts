@@ -3,6 +3,7 @@ import type { ReadGate } from '../records/readGate.js';
 import { tmpdir } from 'node:os';
 import type { FastifyInstance } from 'fastify';
 import type { ExportFormat, ReportView } from '@tabulary/shared';
+import { readReportFiltersFrom } from '@tabulary/shared/report-filters';
 import { REPORT_LIMITS, REPORT_MESSAGES } from '@tabulary/shared/reports';
 import { accountTimeZone } from '../accounts/timeZone.js';
 import { authorize } from '../access/authorize.js';
@@ -114,8 +115,9 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
   app.get<{ Params: { reportId: string } }>('/api/reports/:reportId/run', guard, async (req) => {
     const page = pageOf(req.query);
     const size = sizeOf(req.query);
+    const filters = readReportFiltersFrom(req.query);
     const ctx = await reportContext(req.me, req.params.reportId);
-    return runReport(pool, store, ctx, req.params.reportId, page, size);
+    return runReport(pool, store, ctx, req.params.reportId, page, size, filters);
   });
 
   // The whole file is made, and opened, before any header of it is set, so every failure is the usual JSON answer with
@@ -127,6 +129,7 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
   // left, and it is no failure.
   app.get<{ Params: { reportId: string } }>('/api/reports/:reportId/export', guard, async (req, reply) => {
     const format = formatOf(req.query);
+    const filters = readReportFiltersFrom(req.query);
     const ctx = await reportContext(req.me, req.params.reportId);
     // A report the caller may not run, or not export, is answered so before any place is asked for, so a busy server
     // never tells them it is there.
@@ -148,7 +151,7 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
     if (req.raw.socket.destroyed) abandon.abort();
     let file: ExportFile;
     try {
-      file = await exportReport(pool, store, ctx, req.params.reportId, format, { dir: exportDir, signal: abandon.signal, found });
+      file = await exportReport(pool, store, ctx, req.params.reportId, format, { dir: exportDir, signal: abandon.signal, found, filters });
     } catch (err) {
       givePlaceBack();
       if (!abandon.signal.aborted) throw err;

@@ -9,6 +9,7 @@ import { AUTOMATION_MESSAGES } from '@tabulary/shared/automations';
 import { isDay } from '@tabulary/shared/dates';
 import { FILTER_MESSAGES, cleanFilter, filterProblems, fieldValueKind, isRecordId } from '@tabulary/shared/filter';
 import { IMPORT_LIMITS } from '@tabulary/shared/import';
+import { REPORT_FILTER_MESSAGES } from '@tabulary/shared/report-filters';
 import { GIVEN_VALUE_BROKEN, RECORD_CHANGED, RECORD_CHANGED_BY_AUTOMATION, UNKNOWN_FIELD, todayIn } from '@tabulary/shared/forms';
 import { EMPTY_GROUP, REPORT_LIMITS, REPORT_MESSAGES, checkReport, groupLabel, reportFieldUses } from '@tabulary/shared/reports';
 import { PERSON_MESSAGES, ROLE_MESSAGES, linkedFromText } from '@tabulary/shared/roles';
@@ -24,7 +25,7 @@ import { hasColumn } from '../schema/fieldTypes.js';
 import { getTables, type Queryable } from '../schema/load.js';
 import { columnName, fieldIdFromConstraint, qualified, quoteIdent } from '../tenant/names.js';
 import { FORMULA_BUDGET, type FormulaBudget } from './formulaSql.js';
-import { SPACE, filterSql } from './filterSql.js';
+import { SPACE, filterSql, type FilterEnv, type ValueRefs } from './filterSql.js';
 import { Params } from './params.js';
 import { trimNumber, type ExportRecord } from '../export/rows.js';
 import { ValueLevel, foldText, groupSql, totalSql, type GroupSql } from './reportSql.js';
@@ -213,6 +214,16 @@ interface ReportStart {
   decision: Decision; related: Related; tables: ReadonlyMap<string, TableDef>; report: ReportBody; timeZone: string; today: string;
   full: ReadPlan; fullParams: Params;
   choose: ReadPlan; chooseParams: Params;
+  /** The conditions a report page's own filters add, all of which must hold besides the report's own filter; none when there are none. */
+  extra: Filter;
+}
+
+const NO_EXTRA: Filter = { match: 'all', conditions: [] };
+
+/** The report's own filter and the page's, both of which must hold, as one SQL condition; null when neither has a condition. */
+function reportCondition(start: ReportStart, own: Filter, refs: ValueRefs, p: Params, env: FilterEnv): string | null {
+  const parts = [filterSql(own, refs, p, env), filterSql(start.extra, refs, p, env)].filter((c): c is string => c !== null);
+  return parts.length === 0 ? null : parts.join(' and ');
 }
 
 /**
@@ -1724,7 +1735,7 @@ export class RecordStore {
    * needs a field this reader's plan cannot read (hidden from them, or a formula past the budget or damaged), answers
    * `invalid` with each problem under its place; it never runs as something else.
    */
-  private async reportStart(ctx: AccessContext, table: TableDef, body: unknown): Promise<ReportStart> {
+  private async reportStart(ctx: AccessContext, table: TableDef, body: unknown, extra: Filter = NO_EXTRA): Promise<ReportStart> {
     const decision = await this.decide(ctx, table, 'view');
     const related = await this.related(ctx, table);
     const tables = tablesOf(related);
@@ -1740,7 +1751,9 @@ export class RecordStore {
     const labels = new Set(report.kind === 'list'
       ? [...report.sort.map((s) => s.fieldId), ...(report.groupBy ? [report.groupBy.fieldId] : [])]
       : report.groups.map((g) => g.fieldId));
-    const choose = await this.plan(ctx, table, decision, chooseParams, { related, timeZone, only: reportFieldUses(report).uses, labels });
+    const uses = new Set(reportFieldUses(report).uses);
+    for (const c of extra.conditions) uses.add(c.fieldId);
+    const choose = await this.plan(ctx, table, decision, chooseParams, { related, timeZone, only: uses, labels });
 
     // A field is read for a report when the full plan reads it and the choosing plan has its value (files have none).
     const reads = new Set(full.fields.filter((f) => full.readAs.get(f.id) === 'files' || choose.value(f.id) !== null).map((f) => f.id));
@@ -1758,7 +1771,13 @@ export class RecordStore {
       report.values.forEach((v, n) => need(v.fieldId, `values.${n}`, REPORT_MESSAGES.totalField));
     }
     if (Object.keys(problems).length > 0) throw new AppError('invalid', REPORT_MESSAGES.needsFixing, problems);
-    return { decision, related, tables, report, timeZone, today, full, fullParams, choose, chooseParams };
+    // What a page's filters name is judged by the same reading, in the filter bar's words, which say nothing of the field.
+    const unread: Record<string, string> = {};
+    extra.conditions.forEach((c, n) => {
+      if (!reads.has(c.fieldId)) unread[`filters.${n}`] = REPORT_FILTER_MESSAGES.field;
+    });
+    if (Object.keys(unread).length > 0) throw new AppError('invalid', REPORT_FILTER_MESSAGES.title, unread);
+    return { decision, related, tables, report, timeZone, today, full, fullParams, choose, chooseParams, extra };
   }
 
   /**
@@ -1804,9 +1823,9 @@ export class RecordStore {
     const { choose, chooseParams: p, decision } = start;
     const level = new ValueLevel('q');
     const refs = new Map<string, string>();
-    for (const c of report.filter.conditions) {
+    for (const c of [...report.filter.conditions, ...start.extra.conditions]) {
       const value = choose.value(c.fieldId);
-      if (value) refs.set(c.fieldId, level.add(value.sql));
+      if (value && !refs.has(c.fieldId)) refs.set(c.fieldId, level.add(value.sql));
     }
     // `checkReport` keeps a grouping only by a field of this table whose value has a kind.
     const g = report.groupBy;
@@ -1831,7 +1850,7 @@ export class RecordStore {
       if (grouping.label) named.push(`${grouping.label} as _gl`);
       from = `select q.*, ${named.join(', ')} from (${from}) as q`;
     }
-    const cond = filterSql(report.filter, refs, p, {
+    const cond = reportCondition(start, report.filter, refs, p, {
       accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId, me: meOf(ctx),
     });
     return { g, kind, grouping, order, totalRefs, kept: `from (${from}) as q${cond ? ` where ${cond}` : ''}` };
@@ -1854,13 +1873,14 @@ export class RecordStore {
    */
   async reportPage(
     ctx: AccessContext, table: TableDef, body: { filter: Filter } & ListParts, page: number, size: number = REPORT_LIMITS.pageSize,
+    extra?: Filter,
   ): Promise<ListResult> {
     if (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1) throw new AppError('invalid', REPORT_MESSAGES.page);
     if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 1 || size > REPORT_LIMITS.pageSize) {
       throw new AppError('invalid', REPORT_MESSAGES.size);
     }
     return this.reading(ctx, () => this.reportGuarded(async () => {
-      const start = await this.reportStart(ctx, table, body);
+      const start = await this.reportStart(ctx, table, body, extra);
       const { report, chooseParams: p } = start;
       if (report.kind !== 'list') throw new AppError('invalid', REPORT_MESSAGES.needsFixing, { kind: REPORT_MESSAGES.kind });
 
@@ -1969,11 +1989,11 @@ export class RecordStore {
    */
   async reportRecords<T>(
     ctx: AccessContext, table: TableDef, body: { filter: Filter } & ListParts, use: (records: ReportRecords) => Promise<T>,
-    opts: { signal?: AbortSignal } = {},
+    opts: { signal?: AbortSignal; extra?: Filter } = {},
   ): Promise<T> {
     const { signal } = opts;
     return this.reading(ctx, () => this.reportGuarded(async () => {
-      const start = await this.reportStart(ctx, table, body);
+      const start = await this.reportStart(ctx, table, body, opts.extra);
       const { report, chooseParams: p } = start;
       if (report.kind !== 'list') throw new AppError('invalid', REPORT_MESSAGES.needsFixing, { kind: REPORT_MESSAGES.kind });
 
@@ -2056,17 +2076,17 @@ export class RecordStore {
    * group: the statement then also groups by the second key alone (`grouping sets`), and each second-level group takes
    * the name of its key's line, a line that is not itself returned. The grand total comes first.
    */
-  async summarise(ctx: AccessContext, table: TableDef, body: { filter: Filter } & SummaryParts): Promise<SummaryResult> {
+  async summarise(ctx: AccessContext, table: TableDef, body: { filter: Filter } & SummaryParts, extra?: Filter): Promise<SummaryResult> {
     return this.reading(ctx, () => this.reportGuarded(async () => {
-      const start = await this.reportStart(ctx, table, body);
+      const start = await this.reportStart(ctx, table, body, extra);
       const { report, choose, chooseParams: p, decision } = start;
       if (report.kind !== 'summary') throw new AppError('invalid', REPORT_MESSAGES.needsFixing, { kind: REPORT_MESSAGES.kind });
 
       const level = new ValueLevel('q');
       const refs = new Map<string, string>();
-      for (const c of report.filter.conditions) {
+      for (const c of [...report.filter.conditions, ...start.extra.conditions]) {
         const value = choose.value(c.fieldId);
-        if (value) refs.set(c.fieldId, level.add(value.sql));
+        if (value && !refs.has(c.fieldId)) refs.set(c.fieldId, level.add(value.sql));
       }
       // `checkReport` keeps a grouping only by a field of this table whose value has a kind.
       const levels = report.groups.map((g) => {
@@ -2076,7 +2096,7 @@ export class RecordStore {
       });
       const valueRefs = report.values.map((v) => level.add(choose.value(v.fieldId)!.sql));
 
-      const cond = filterSql(report.filter, refs, p, {
+      const cond = reportCondition(start, report.filter, refs, p, {
         accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId, me: meOf(ctx),
       });
       const fenced = `select ${level.select} from ${qualified(ctx.accountId, table.id)} as r${choose.from}`

@@ -2,7 +2,7 @@
 // value out once per record (see `reportSql.ts`), so a field used by several conditions is still worked out once.
 // Every value a person typed, and every date worked out from a period, is a bound parameter; SQL names come from the
 // level's own aliases and `names.ts`.
-import type { Condition, DateValue, FieldDef, Filter, FilterOp, LinkRef, TableDef, ValueKind } from '@tabulary/shared';
+import type { Condition, DateSpan, DateValue, FieldDef, Filter, FilterOp, LinkRef, TableDef, ValueKind } from '@tabulary/shared';
 import { dateRange } from '@tabulary/shared/dates';
 import { NEGATED, fieldValueKind } from '@tabulary/shared/filter';
 import type { Params } from './params.js';
@@ -53,6 +53,7 @@ function personCondition(op: FilterOp, value: Condition['value'], v: string, p: 
     const id = (value as LinkRef).id;
     return `(${v} = ${p.add(id)}::uuid and ${personExists(`${p.add(id)}::uuid`, p, env)})`;
   }
+  if (op === 'anyOf') return `(${v} = any(${p.add((value as LinkRef[]).map((r) => r.id))}::uuid[]) and ${personExists(v, p, env)})`;
   return null;
 }
 
@@ -85,6 +86,12 @@ function positive(kind: ValueKind, op: FilterOp, value: Condition['value'], v: s
       break;
     }
     case 'date': {
+      if (op === 'between') {
+        // A run's span: either end may be open.
+        const { from, to } = value as DateSpan;
+        const ends = [...(from !== null ? [`${v} >= ${p.add(from)}::date`] : []), ...(to !== null ? [`${v} <= ${p.add(to)}::date`] : [])];
+        return ends.join(' and ');
+      }
       const { from, to } = dateRange(value as DateValue, env.today);
       if (op === 'is') return `${v} between ${p.add(from)}::date and ${p.add(to)}::date`;
       if (op === 'before') return `${v} < ${p.add(from)}::date`;
@@ -102,6 +109,7 @@ function positive(kind: ValueKind, op: FilterOp, value: Condition['value'], v: s
       break;
     case 'link':
       if (op === 'is') return `${v} = ${p.add((value as LinkRef).id)}::bigint`;
+      if (op === 'anyOf') return `${v} = any(${p.add((value as LinkRef[]).map((r) => r.id))}::bigint[])`;
       break;
   }
   throw new Error(`no condition ${op} for a ${kind} field`);

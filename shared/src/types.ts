@@ -88,14 +88,17 @@ export type FilterOp =
   | 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte'
   | 'before' | 'after' | 'onOrBefore' | 'onOrAfter'
   | 'checked' | 'notChecked' | 'anyOf'
-  | 'isMe' | 'isNotMe';                                       // a person field's; neither takes a value
+  | 'isMe' | 'isNotMe'                                        // a person field's; neither takes a value
+  | 'between';                                                // a date field's, for a run only (a report page's filter bar), never saved
 export type PeriodName = 'today' | 'yesterday' | 'tomorrow' | 'thisWeek' | 'lastWeek' | 'thisMonth' | 'lastMonth'
   | 'thisYear' | 'lastYear' | 'lastDays' | 'nextDays';
 /** A date condition's value: one day, or a named period worked out when the report runs (`days` only for lastDays and nextDays). */
 export type DateValue = { date: string } | { period: PeriodName; days?: number };
 /** A link condition's record. As read, `label` is the record's name, or null when it no longer exists or can't be seen. */
 export interface LinkRef { id: string; label: string | null }
-export type ConditionValue = string | string[] | DateValue | LinkRef | null;
+/** A date condition's span for `between`: both days included; either may be null for no limit on that side, not both. */
+export interface DateSpan { from: string | null; to: string | null }
+export type ConditionValue = string | string[] | DateValue | LinkRef | LinkRef[] | DateSpan | null;
 export interface Condition { fieldId: string; op: FilterOp; value: ConditionValue }
 export interface Filter { match: 'all' | 'any'; conditions: Condition[] }
 
@@ -138,10 +141,11 @@ export interface ListResult {
   page: number; pages: number; pageSize: number;
   groups: ListGroupHead[] | null;   // null when the report is not grouped
   totals: TotalValue[];          // for the whole report
+  filtered?: string;             // what the page's own filters were, in words (`Filtered: ...`); left out when none were on
 }
 export interface SummaryLine { count: number; values: (string | null)[] }   // values in the report's order
 export interface SummaryGroup extends SummaryLine { value: GroupValue; label: string; groups: SummaryGroup[] | null }
-export interface SummaryResult { kind: 'summary'; groups: SummaryGroup[]; total: SummaryLine; truncated: boolean }
+export interface SummaryResult { kind: 'summary'; groups: SummaryGroup[]; total: SummaryLine; truncated: boolean; filtered?: string }
 export type ReportResult = ListResult | SummaryResult;
 
 /** The reports an app's home page shows, in order, and the version a change of the list starts from. */

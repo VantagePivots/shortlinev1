@@ -72,11 +72,29 @@ export const OPERATORS: Readonly<Record<ValueKind, readonly FilterOp[]>> = {
   user: ['isMe', 'isNotMe', 'is', 'isNot', 'empty', 'notEmpty'],
 };
 
+/**
+ * The operators a run takes besides `OPERATORS`: what a report page's filter bar asks for (any of several records or
+ * people, dates between two days). They are never saved in a report or a record rule, and no builder offers them.
+ */
+export const RUN_ONLY_OPERATORS: Readonly<Partial<Record<ValueKind, readonly FilterOp[]>>> = {
+  date: ['between'],
+  link: ['anyOf'],
+  user: ['anyOf'],
+};
+
+/** What is said of a run-only operator's value that does not fit. */
+export const RUN_ONLY_MESSAGES = {
+  span: 'Enter real dates, the start no later than the end',
+  people: 'Choose one or more people',
+  records: 'Choose one or more records',
+} as const;
+
 export const OP_NAMES: Record<FilterOp, string> = {
   is: 'is', isNot: 'is not', contains: 'contains', notContains: 'does not contain', startsWith: 'starts with',
   empty: 'is empty', notEmpty: 'is not empty', eq: '=', ne: '≠', gt: '>', gte: '≥', lt: '<', lte: '≤',
   before: 'is before', after: 'is after', onOrBefore: 'is on or before', onOrAfter: 'is on or after',
   checked: 'is checked', notChecked: 'is not checked', anyOf: 'is any of', isMe: 'is me', isNotMe: 'is not me',
+  between: 'is between',
 };
 
 const NO_VALUE: ReadonlySet<FilterOp> = new Set<FilterOp>(['empty', 'notEmpty', 'checked', 'notChecked', 'isMe', 'isNotMe']);
@@ -162,7 +180,28 @@ function choicesProblem(v: unknown, field: FieldDef, mode: CheckMode): string | 
   return mode === 'save' && v.some((x: string) => !(field.options ?? []).includes(x)) ? FILTER_MESSAGES.choiceGone : null;
 }
 
+/** A span of days: each end a real day or null, at least one of them a day, and the start no later than the end. */
+function spanProblem(raw: unknown): string | null {
+  if (!isObject(raw)) return RUN_ONLY_MESSAGES.span;
+  const from = own(raw, 'from') ?? null;
+  const to = own(raw, 'to') ?? null;
+  if ((from !== null && !isDay(from)) || (to !== null && !isDay(to)) || (from === null && to === null)) return RUN_ONLY_MESSAGES.span;
+  return from !== null && to !== null && from > to ? RUN_ONLY_MESSAGES.span : null;
+}
+
+/** Records or people, one or more, each named by an id of its kind, none twice. */
+function refsProblem(raw: unknown, isId: (v: unknown) => boolean, message: string): string | null {
+  if (!Array.isArray(raw) || raw.length === 0) return message;
+  if (raw.length > FILTER_LIMITS.maxChoices) return FILTER_MESSAGES.tooManyChoices;
+  const ids = raw.map((r) => (isObject(r) ? own(r, 'id') : undefined));
+  if (!ids.every(isId)) return message;
+  return new Set(ids.map((id) => String(id).toLowerCase())).size === ids.length ? null : message;
+}
+
 function valueProblem(kind: ValueKind, op: FilterOp, value: unknown, field: FieldDef, mode: CheckMode): string | null {
+  if (kind === 'date' && op === 'between') return spanProblem(value);
+  if (kind === 'link' && op === 'anyOf') return refsProblem(value, isRecordId, RUN_ONLY_MESSAGES.records);
+  if (kind === 'user' && op === 'anyOf') return refsProblem(value, isPersonId, RUN_ONLY_MESSAGES.people);
   switch (kind) {
     case 'text': return textProblem(value);
     case 'number': return typeof value === 'string' && NUMBER_TEXT.test(value) ? null : FILTER_MESSAGES.number;
@@ -186,7 +225,8 @@ export function conditionProblem(raw: unknown, scope: Scope, mode: CheckMode): s
   const kind = fieldValueKind(field, scope);
   if (!kind) return FILTER_MESSAGES.cantFilter;
   const op = own(raw, 'op');
-  if (typeof op !== 'string' || !(OPERATORS[kind] as readonly string[]).includes(op)) return FILTER_MESSAGES.op;
+  const runOnly = mode === 'run' && typeof op === 'string' && ((RUN_ONLY_OPERATORS[kind] ?? []) as readonly string[]).includes(op);
+  if (typeof op !== 'string' || !((OPERATORS[kind] as readonly string[]).includes(op) || runOnly)) return FILTER_MESSAGES.op;
   const value = own(raw, 'value');
   if (takesNoValue(op as FilterOp)) return value === null || value === undefined ? null : FILTER_MESSAGES.op;
   return valueProblem(kind, op as FilterOp, value, field, mode);

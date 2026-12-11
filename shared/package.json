@@ -18,6 +18,7 @@
     "./dates": "./src/dates.ts",
     "./filter": "./src/filter.ts",
     "./reports": "./src/reports.ts",
+    "./report-filters": "./src/reportFilters.ts",
     "./automations": "./src/automations.ts",
     "./roles": "./src/roles.ts"
   },

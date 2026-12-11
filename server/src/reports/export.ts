@@ -20,7 +20,8 @@ import { writeCsv } from '../export/csv.js';
 import { listLines, summaryLines, type ExportCell } from '../export/rows.js';
 import { writeXlsx } from '../export/xlsx.js';
 import type { RecordStore, StoreLog } from '../records/store.js';
-import { plainlyReports, scopeOf, storedReport } from './service.js';
+import type { ReportFilters } from '@tabulary/shared/report-filters';
+import { pageFilters, plainlyReports, scopeOf, storedReport } from './service.js';
 
 /** A report's file, made whole: where it is, the name it is sent under, its size and type, and how to remove it. */
 export interface ExportFile { path: string; name: string; size: number; contentType: string; remove(): Promise<void> }
@@ -153,7 +154,7 @@ export type Exportable = Awaited<ReturnType<typeof exportable>>;
 /**
  * Makes a saved report's file. The report is found and judged as `exportable` says (or is `opts.found`, which the
  * caller has just had from `exportable` for this context and id), and the day in its name is today
- * in the account's time zone. A list is written as its records are read, inside the record store's one read of them
+ * in the account's time zone; `opts.filters` are the page's own filters, which narrow the file as they narrow the page. A list is written as its records are read, inside the record store's one read of them
  * (`reportRecords`); a summary is run (`summarise`) and refused when it was cut short, then written from its groups
  * with each grouping's kind worked out as the store works it out. The file is `report.<format>` in a folder of its own made in `opts.dir`.
  *
@@ -163,13 +164,15 @@ export type Exportable = Awaited<ReturnType<typeof exportable>>;
  */
 export async function exportReport(
   pool: Pool, store: RecordStore, ctx: AccessContext, reportId: string, format: ExportFormat,
-  opts: { dir: string; now?: () => Date; signal?: AbortSignal; found?: Exportable },
+  opts: { dir: string; now?: () => Date; signal?: AbortSignal; found?: Exportable; filters?: ReportFilters },
 ): Promise<ExportFile> {
   const now = opts.now ?? (() => new Date());
   const { signal } = opts;
   return plainlyReports(store.log, 'read', async () => {
     const { name, body, table } = opts.found ?? await exportable(pool, store, ctx, reportId);
     const day = todayIn(await accountTimeZone(pool, ctx.accountId), now());
+    // The page's own filters narrow the file as they narrow the page; a file carries no title to say so in.
+    const { extra } = await pageFilters(pool, store, ctx, table, opts.filters ?? { date: null, picks: [] });
     let folder: string | null = null;
     try {
       signal?.throwIfAborted();
@@ -180,9 +183,9 @@ export async function exportReport(
         await store.reportRecords(ctx, table, body, async (records) => {
           const { header, rows } = listLines(records);
           await writeFile(path, format, header, rows);
-        }, { signal });
+        }, { signal, extra });
       } else {
-        const result = await store.summarise(ctx, table, body);
+        const result = await store.summarise(ctx, table, body, extra);
         signal?.throwIfAborted();
         if (result.truncated) throw new AppError('invalid', REPORT_MESSAGES.exportTruncated);
         const scope = { fields: table.fields, tables: await scopeOf(pool, table) };

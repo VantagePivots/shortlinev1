@@ -298,9 +298,9 @@ export function describeReport(report: ReportBody, table: TableDef): string {
 }
 
 const PLACES: Record<string, string> = {
-  kind: 'Kind', filter: 'Filter', columns: 'Fields shown', sort: 'Sorting', groupBy: 'Grouping', totals: 'Totals', groups: 'Groupings', values: 'Values', chart: 'Chart',
+  kind: 'Kind', filter: 'Filter', columns: 'Fields shown', sort: 'Sorting', groupBy: 'Grouping', totals: 'Totals', groups: 'Groupings', values: 'Values', chart: 'Chart', filters: 'Filters',
 };
-const PLACE_LINES: Record<string, string> = { filter: 'Condition', sort: 'Sort', totals: 'Total', groups: 'Grouping', values: 'Value' };
+const PLACE_LINES: Record<string, string> = { filter: 'Condition', sort: 'Sort', totals: 'Total', groups: 'Grouping', values: 'Value', filters: 'Filter' };
 
 /** Where a problem is, as the report page words it: `filter.1` is `Condition 2`; a key that is not a place is returned as it is. */
 export function problemPlace(key: string): string {

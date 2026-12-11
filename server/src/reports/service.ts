@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AppReportSummary, Condition, Filter, ReportBody, ReportDef, ReportKind, ReportResult, ReportSummary, TableDef } from '@tabulary/shared';
 import { FILTER_MESSAGES, filterLinks, filterPeople } from '@tabulary/shared/filter';
+import { REPORT_FILTER_MESSAGES, checkReportFilters, pickKindOf, reportFiltersWords, type ReportFilters } from '@tabulary/shared/report-filters';
 import { REPORT_LIMITS, REPORT_MESSAGES, checkReport, reportFieldUses, reportNameTaken } from '@tabulary/shared/reports';
 import { PERSON_MESSAGES } from '@tabulary/shared/roles';
 import { authorize, type AccessContext } from '../access/authorize.js';
@@ -271,11 +272,49 @@ async function seenRows<R extends Pick<ReportRow, 'table_id' | 'definition'>>(ct
   return out;
 }
 
-/** Runs a body through the record store, which checks it again against the table as it is now. */
-function runBody(
-  store: RecordStore, ctx: AccessContext, table: TableDef, body: ReportBody, page: number, size?: number,
+/** What a page's own filters come to: the conditions to add to the report's, and the words that say what is on (empty when none are). */
+export interface PageFilters { extra: Filter; words: string }
+const NO_PAGE_FILTERS: PageFilters = { extra: { match: 'all', conditions: [] }, words: '' };
+
+/**
+ * A report page's own filters (a date range and pick-lists) as conditions on the table, judged against the table as
+ * this person is told of it (`seenTable`), so a field they may not read is refused in the words for a field that is not
+ * there. Each record or person picked is named as the asker sees them, for the words. A refusal is `invalid` with
+ * `REPORT_FILTER_MESSAGES.title` and each problem under `filters.<n>`.
+ */
+export async function pageFilters(pool: Pool, store: RecordStore, ctx: AccessContext, table: TableDef, raw: ReportFilters): Promise<PageFilters> {
+  if (raw.picks.length === 0 && raw.date === null) return NO_PAGE_FILTERS;
+  const seen = await seenTable(ctx, table);
+  const checked = checkReportFilters(raw, seen);
+  if (!checked.ok) throw new AppError('invalid', REPORT_FILTER_MESSAGES.title, checked.problems);
+  if (checked.filter.conditions.length === 0) return NO_PAGE_FILTERS;
+  const wanted = new Map<string, Set<string>>();
+  const people: string[] = [];
+  const targets = new Map<string, string>();
+  for (const p of checked.filters.picks) {
+    const field = seen.fields.find((f) => f.id === p.fieldId)!;
+    const kind = pickKindOf(field);
+    if (kind === 'link' && field.config?.kind === 'link') {
+      targets.set(field.id, field.config.targetTableId);
+      wanted.set(field.config.targetTableId, new Set([...(wanted.get(field.config.targetTableId) ?? []), ...p.values]));
+    } else if (kind === 'user') people.push(...p.values);
+  }
+  const names = await recordNames(pool, store, ctx, wanted);
+  const peopleBy = await namesInApp(pool, ctx.accountId, ctx.appId, people);
+  const words = reportFiltersWords(checked.filters, seen, (fieldId, value) => {
+    const target = targets.get(fieldId);
+    return target ? names.get(target)?.get(value) ?? null : peopleBy.get(value) ?? null;
+  });
+  return { extra: checked.filter, words };
+}
+
+/** Runs a body through the record store, which checks it again against the table as it is now; the page's filters add to its own. */
+async function runBody(
+  store: RecordStore, ctx: AccessContext, table: TableDef, body: ReportBody, page: number, size?: number, filters?: PageFilters,
 ): Promise<ReportResult> {
-  return body.kind === 'summary' ? store.summarise(ctx, table, body) : store.reportPage(ctx, table, body, page, size);
+  const extra = filters?.extra;
+  const result = body.kind === 'summary' ? await store.summarise(ctx, table, body, extra) : await store.reportPage(ctx, table, body, page, size, extra);
+  return filters && filters.words !== '' ? { ...result, filtered: filters.words } : result;
 }
 
 /** A reorder's ids, lower case, or null when they are not a list of report ids no longer than a table's reports can be. */
@@ -473,14 +512,15 @@ export async function reorderReports(pool: Pool, ctx: AccessContext, tableId: st
 /**
  * Runs a saved report: a list's page `page` of `size` records (the full page when not given), or a summary. The stored
  * definition is checked again by the record store against the table as it is now; one that no longer fits answers
- * `invalid` with `REPORT_MESSAGES.needsFixing` and each problem under its place.
+ * `invalid` with `REPORT_MESSAGES.needsFixing` and each problem under its place. The page's own `filters` narrow it
+ * further, all of them together with the report's filter (`pageFilters`).
  */
 export async function runReport(
-  pool: Pool, store: RecordStore, ctx: AccessContext, reportId: string, page: number, size?: number,
+  pool: Pool, store: RecordStore, ctx: AccessContext, reportId: string, page: number, size?: number, filters: ReportFilters = { date: null, picks: [] },
 ): Promise<ReportResult> {
   return plainlyReports(store.log, 'read', async () => {
     const { body, table } = await storedReport(pool, ctx, reportId);
-    return runBody(store, ctx, table, body, page, size);
+    return runBody(store, ctx, table, body, page, size, await pageFilters(pool, store, ctx, table, filters));
   });
 }
 
